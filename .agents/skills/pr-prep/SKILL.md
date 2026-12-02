@@ -17,7 +17,7 @@ committed and uncommitted. `/pr-prep [title]` gives the PR title.
   Never tick it or skip it quietly.
 - No size exemption. A one-line diff runs every step.
 - Keep behavior and the look as the user last approved them. Touch only what
-  the branch added, changed or made dead.
+  the branch added, changed, duplicated or made dead.
 - Never bare `git stash`. Never deploy. Push and open a PR only when this
   request asks for it. A refused tool call is a stop.
 
@@ -39,37 +39,69 @@ committed and uncommitted. `/pr-prep [title]` gives the PR title.
    Fix each finding where the wrong decision is made.
    Evidence: the list of findings, each fixed or named in the report.
 
-3. **Comments.** List every comment, docstring and prompt line the branch
-   added or changed:
-   `git diff origin/main -U0 | grep -nE '^\+.*(#|//|/\*|\*/|"""|<!--)'`.
-   A comment is lasting knowledge about the code, something a reader needs
-   as reference a year from now. It is never a one-off note about this
-   feature or this change.
-   Judge each line on the list. Delete it when it:
-   - says what the code does, or repeats a name, type or return value;
-   - tells the story of the change ("now", "instead of", "no longer", "previously", "new", "fix");
-   - describes the feature, a dropped approach or a task;
-   - is a section label or a divider.
+3. **Comments.** Run the `no-comments` skill with the branch's diff against
+   `origin/main` as its scope, working tree included. It owns the comment
+   rule, so apply it as written. Fix or report each `MUST KILL` flag it
+   accepts.
+   Evidence: the skill's report, and
+   `git diff origin/main -U0 | grep -nE '^\+.*(#|//|/\*|\*/|"""|<!--)'`
+   showing only comments its keep list covers.
 
-   Keep it only when it states a non-obvious invariant, hazard or ordering, in
-   one or two lines. Run what you keep through `unslop`.
-   Evidence: the list again, with every remaining line one you can defend.
+4. **Duplicate code.** A branch copies what its neighbours already do, so
+   search by what the code does, never by its name. The third copy of a
+   pattern is merged in this PR, the two older copies included. Check each:
+   - every helper, constant, condition, query, type and component the branch
+     added: grep the calls it makes and the literals it holds for one that
+     does the same job;
+   - every added block of six lines or more: look for a sibling of the same
+     shape in the same owner and in the files the branch touched (error
+     wrapping and mapping, load then not-found, row scans, transaction and
+     `pg_notify` wiring, lease and status updates, query and mutation wiring,
+     pending and toast handling);
+   - every Go type, SQL query, Pydantic model and web type the branch added:
+     one that restates another field for field reuses it, and a type that
+     restates a generated one (oapi-codegen, sqlc, buf, `datamodel-codegen`,
+     `bun run apigen`) is replaced by it;
+   - every fixture, factory, fake and seed helper a test file defines: a
+     second definition moves to a shared test helper in its owner's package
+     or `conftest.py`, and no test imports helpers from another test file;
+   - every flag, param and prop all callers pass the same way, every function
+     that only forwards to one other, and every interface or base class with
+     one implementation: remove it.
 
-4. **Duplicate code.** For each helper, constant, condition and query the
-   branch added, grep for an existing one that does the same job. Merge them
-   into one, living with the owner of what it wraps, and point every copy at
-   it. Remove any flag or param every caller passes the same way.
-   Evidence: the greps.
+   One copy stays, living with the owner of what it wraps, and every caller
+   points at it.
+   Evidence: one line per added definition and block with the grep and what
+   it found, and the merged copies named.
 
-5. **Dead code and files.** For each name the branch removed, renamed or
-   stopped using, grep code, tests, docs and dynamic imports and delete what
-   is left: helpers, exports, imports, constants, CSS, fixtures, files,
-   settings, props, tests of deleted code. Remove scratch files, debug logs
-   and test scripts. Remove planning, notes, status and analysis files an
-   agent wrote, old ones included: markdown plans, task lists, findings,
-   summaries. AGENTS.md files and skills stay.
-   Evidence: the greps come back empty, and `git status` and
-   `git diff origin/main --stat -- '*.md'` show no stray files.
+5. **Dead code and files.** Three sources, each checked:
+   - **Removed.** For each name the branch removed, renamed or stopped using,
+     grep code, tests, docs and dynamic imports and delete what is left:
+     helpers, exports, imports, constants, CSS, fixtures, files, settings,
+     props, tests of deleted code.
+   - **Superseded.** For each endpoint, function, component, column, proto
+     message and setting the branch added, name the older one that did the
+     job. If nothing reaches it any more, delete it in this PR with its
+     handler, owner code, queries, contract entry, regenerated bindings and
+     tests. An operation in `contracts/openapi.yaml` counts as used only when
+     the web (`web/src` outside `generated`), the SDK or CLI (`python/`), the
+     runner, a doc or a deploy probe calls it; a host proto message only when
+     the agent or server sends it.
+   - **Reported by tools.** Run `uvx vulture python/lazycloud/src
+     python/runner/src --exclude '*/_examples/*,*_models.py' --min-confidence 60`
+     and, in `web/`, `bunx knip --exclude enumMembers`; Go's unused code is
+     caught by `golangci-lint` in `./check.sh`. Fix or explain every hit in a
+     file the branch touched; the public SDK's API shows up as unused and
+     stays. Response fields no client reads, query params no client sends and
+     dependencies nothing imports go too.
+
+   Remove scratch files, debug logs and test scripts. Remove planning, notes,
+   status and analysis files an agent wrote, old ones included: markdown
+   plans, task lists, findings, summaries. AGENTS.md files, skills and
+   each ad's `NOTES.md` stay.
+   Evidence: the greps come back empty, the superseded list with each old
+   path deleted or its live caller named, both tool outputs, and `git status`
+   and `git diff origin/main --stat -- '*.md'` showing no stray files.
 
 6. **Docs.** For each behavior, rule, command, route or setting the branch
    changed, grep the README files, the AGENTS.md nearest the code and any
@@ -89,13 +121,19 @@ committed and uncommitted. `/pr-prep [title]` gives the PR title.
 
 ## Subagents
 
-Use them for a fresh read: one reviewing the diff for step 2, one judging the
-comment list in step 3, one hunting duplicates and dead code for steps 4 and 5.
-Give each the step text and the files, not your conclusions. You own every
-edit, and you tick a step only after checking the agent's evidence yourself.
+Steps 2, 4 and 5 each need a fresh read, because the author of a branch does
+not see its copies. Start one read-only agent on the diff for step 2 and one
+for steps 4 and 5, in one message. Step 3 spawns its own through
+`no-comments`.
+Give each the step text, the diff and the changed files, not your
+conclusions. Ask for verified findings only, each with both file:line
+locations or the grep that shows no caller.
+You own every edit, and you tick a step only after checking the agent's
+evidence yourself.
 
 ## Report
 
 One line with the PR link and "N of 7 steps ticked", then at most three
-bullets: what the review found and fixed, what the cleanup cut, and each
-unticked step with why.
+bullets: what the review found and fixed, what the cleanup cut with the net
+lines from `git diff origin/main --shortstat`, and each unticked step with
+why.

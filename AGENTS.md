@@ -101,9 +101,13 @@ constraints.
   Preserve declared Python support, including Python 3.10+ for SDK and runner.
   Use Pydantic at Python wire boundaries.
 - Use apply_patch for manual edits. Read consumers before changing contracts,
-  statuses, defaults or ownership. Load unslop before writing prose. Comments
-  state current constraints, never why something changed or what a fix was
-  for; that belongs in the commit. Describe LazyCloud directly.
+  statuses, defaults or ownership. Comments, docstrings and field comments
+  follow the `no-comments` skill: they state current constraints, never why
+  something changed or what a fix was for; that belongs in the commit.
+  Describe LazyCloud directly.
+- Write all prose (replies, comments, docs, prompts, commits, PRs) with the
+  `unslop` skill.
+- Update the owning AGENTS.md when the user sets a recurring rule.
 
 ## Data and contracts
 
@@ -181,6 +185,46 @@ constraints.
   Name unverified boundaries and clean up every task resource.
 - Back simplification and performance claims with before/after measurements of
   the same capability.
+
+## Replies
+
+- Lead with the answer or result in one sentence, then at most three short
+  bullets with only what the user needs to act or decide, then one question
+  only if something blocks you.
+- No paragraphs, headers, tables, bold labels or caveat sections in chat. Fold
+  a real risk into one sentence. Don't restate the question or list what you
+  checked.
+- Plain words, no jargon or internal names when a plain word works. Status
+  lines while working are one short line.
+- Go longer only when asked for detail, a plan or an explanation.
+
+## Skills
+
+Shared skills live in `.agents/skills` (Codex, Cursor); `.claude/skills` links
+there (Claude Code). Edit them there, never in a personal copy.
+A skill states the outcome and the rules it must meet, not a procedure; the
+agent chooses how, subagents included. Helper scripts and known hazards are
+optional tools. `pr-prep` is the exception: a numbered checklist, worked in
+order, each step ticked only on evidence. `no-comments` keeps the steps it
+came with.
+
+- `pr-prep` before opening or proposing a PR, and whenever asked to review,
+  clean up or trim tests on a branch.
+- `release-notes` when asked for release notes, a feature overview or a
+  changes PDF.
+- `condense-commits` when asked to condense, squash or regroup a branch's
+  commits.
+- `no-comments` before writing a comment or docstring, and to review the ones
+  a change added.
+- `unslop` for every piece of prose.
+- `simple` for every chat reply: it is the Replies section above as a skill.
+- `web-design` before building, restyling or reviewing anything a person sees
+  in the dashboard or website.
+- `video-ads` when asked for an ad, a spot, a bumper or a new cut of one.
+- `ad-sound` before placing, changing or reviewing any sound in an ad.
+- `ad-judge` to judge an ad before the owner sees it.
+- `caucus` when asked for a panel of reviewers on code, a design, a document
+  or marketing content.
 
 ## Safety and delivery
 

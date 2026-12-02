@@ -1,0 +1,512 @@
+<!doctype html>
+<html
+  lang="en"
+  data-resolution="landscape"
+  data-composition-variables='[
+    {"id":"color-ground","type":"color","label":"Dark ground","default":"#101010"},
+    {"id":"color-paper","type":"color","label":"Light ground","default":"#f2f2f2"},
+    {"id":"color-accent","type":"color","label":"Accent","default":"#76d6f5"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face {
+        font-family: "Instrument Sans";
+        font-style: normal;
+        font-weight: 400 700;
+        src: url("assets/fonts/InstrumentSans.woff2") format("woff2");
+      }
+      :root {
+        --ground: var(--color-ground, #101010);
+        --paper: var(--color-paper, #f2f2f2);
+        --accent: var(--color-accent, #76d6f5);
+        --font-display: "Instrument Sans", sans-serif;
+        --font-mono: "JetBrains Mono", monospace;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        font-family: var(--font-display);
+      }
+      .world {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+      canvas[data-shader] {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        display: block;
+      }
+      .ch,
+      .w {
+        display: inline-block;
+      }
+
+      #name {
+        position: absolute;
+        left: 168px;
+        top: 92px;
+        z-index: 50;
+      }
+      #name-in {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        color: var(--ground);
+        font-weight: 600;
+        font-size: 84px;
+        line-height: 1;
+        letter-spacing: -0.03em;
+        white-space: nowrap;
+      }
+      #name-mark {
+        width: 96px;
+        height: 96px;
+        background: var(--ground);
+        -webkit-mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+        mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+      }
+
+      #wa {
+        z-index: 3;
+      }
+      #wa-ground {
+        position: absolute;
+        inset: 0;
+        background: var(--paper);
+      }
+      #wa-copy {
+        position: absolute;
+        left: 160px;
+        top: 318px;
+        color: var(--ground);
+        font-weight: 600;
+        font-size: 216px;
+        line-height: 1.22;
+        letter-spacing: -0.045em;
+        white-space: nowrap;
+      }
+      #wa-block {
+        display: inline-block;
+        position: relative;
+        z-index: 5;
+        margin-left: -0.04em;
+        padding: 0 0.16em 0.04em;
+        border-radius: 28px;
+        background: var(--ground);
+      }
+      #wa-block-text {
+        display: inline-block;
+        color: var(--accent);
+      }
+
+      #wb {
+        z-index: 2;
+        background: var(--ground);
+      }
+      #cam {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1920px;
+        height: 1080px;
+        transform-origin: 0 0;
+        font-family: var(--font-mono);
+      }
+      #cmd-row {
+        position: absolute;
+        left: 168px;
+        top: 292px;
+        height: 170px;
+        font-size: 116px;
+        font-weight: 500;
+        line-height: 170px;
+        color: var(--paper);
+        white-space: nowrap;
+      }
+      .ps {
+        color: var(--accent);
+        margin-right: 0.5ch;
+      }
+      .lc {
+        color: var(--accent);
+      }
+      .arg {
+        color: #b9c4c9;
+      }
+      .caret {
+        display: inline-block;
+        width: 0.56ch;
+        height: 128px;
+        margin-left: 6px;
+        background: var(--accent);
+        vertical-align: -24px;
+      }
+      #pill-row {
+        position: absolute;
+        left: 168px;
+        top: 486px;
+        height: 140px;
+        z-index: 9;
+      }
+      #pill {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        height: 140px;
+        padding: 0 54px 0 40px;
+        border-radius: 70px;
+        background: var(--accent);
+        color: var(--ground);
+        font-size: 92px;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      #pill-in {
+        display: inline-flex;
+        align-items: center;
+        gap: 30px;
+      }
+      #pill svg {
+        width: 78px;
+        height: 78px;
+        display: block;
+      }
+      #ring {
+        position: absolute;
+        inset: 0;
+        border-radius: 70px;
+        border: 8px solid var(--accent);
+        pointer-events: none;
+      }
+      #now {
+        position: absolute;
+        left: 164px;
+        top: 694px;
+        font-family: var(--font-display);
+        font-weight: 600;
+        font-size: 156px;
+        line-height: 1.1;
+        letter-spacing: -0.04em;
+        color: var(--paper);
+        white-space: nowrap;
+      }
+      #now .hi {
+        color: var(--accent);
+      }
+
+      #wc {
+        z-index: 4;
+        background: var(--accent);
+        color: var(--ground);
+      }
+      #end {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 348px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      #end-lockup {
+        display: flex;
+        align-items: center;
+        gap: 34px;
+        font-weight: 600;
+        font-size: 176px;
+        line-height: 1;
+        letter-spacing: -0.035em;
+        white-space: nowrap;
+      }
+      #end-mark {
+        width: 128px;
+        height: 128px;
+        background: var(--ground);
+        -webkit-mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+        mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+      }
+      #end-url {
+        margin-top: 76px;
+        height: 132px;
+        padding: 0 64px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 66px;
+        background: var(--ground);
+        color: var(--accent);
+        font-family: var(--font-mono);
+        font-weight: 500;
+        font-size: 66px;
+      }
+
+      /* Film grain over everything (registry: grain-overlay) */
+      @keyframes hf-grain-noise {
+        0%,
+        100% {
+          transform: translate(0, 0);
+        }
+        10% {
+          transform: translate(-5%, -5%);
+        }
+        20% {
+          transform: translate(-10%, 5%);
+        }
+        30% {
+          transform: translate(5%, -10%);
+        }
+        40% {
+          transform: translate(-5%, 15%);
+        }
+        50% {
+          transform: translate(-10%, 5%);
+        }
+        60% {
+          transform: translate(15%, 0);
+        }
+        70% {
+          transform: translate(0, 10%);
+        }
+        80% {
+          transform: translate(-15%, 0);
+        }
+        90% {
+          transform: translate(10%, 5%);
+        }
+      }
+      #grain {
+        position: absolute;
+        inset: 0;
+        z-index: 100;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      #grain-texture {
+        position: absolute;
+        top: -50%;
+        left: -50%;
+        width: 200%;
+        height: 200%;
+        background: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
+        opacity: 0.1;
+        animation: hf-grain-noise 0.5s steps(1) 12 both;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="6"
+      data-width="1920"
+      data-height="1080"
+      data-motion-blur="on"
+    >
+      <div id="wb" class="world clip" data-start="0.8" data-duration="3.75" data-track-index="0">
+        <canvas
+          id="wb-sky"
+          data-shader="FractalNoise"
+          data-shader-props='{"colorA":"#0b0c0d","colorB":"#1d4350","speed":0.35,"contrast":0.55,"detail":2.1,"seed":7}'
+          width="1920"
+          height="1080"
+          data-layout-ignore
+        ></canvas>
+        <div id="cam" data-layout-allow-overflow>
+          <div id="cmd-row">
+            <span class="ps">$</span
+            ><span id="cmd"><span class="lc">lazycloud</span> deploy <span class="arg">api</span></span>
+          </div>
+          <div id="pill-row">
+            <span id="pill"
+              ><span id="pill-in"
+                ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.2 5.2L20 6.8" /></svg
+                >live</span
+              ><span id="ring" data-layout-ignore></span></span
+            >
+          </div>
+          <div id="now">
+            <span class="w n1">Now</span> <span class="w n1">it</span> <span class="w n1">can</span>
+            <span class="w n1 hi">deploy</span> <span class="w n1 hi">it.</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="wa" class="world clip" data-start="0" data-duration="1.2" data-track-index="0">
+        <div id="wa-ground"></div>
+        <div id="wa-copy" data-layout-allow-overflow>
+          <div><span class="w">Your</span> <span class="w">agent</span></div>
+          <div>
+            <span id="wa-block"><span id="wa-block-text">wrote it.</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="wc" class="world clip" data-start="4.5" data-duration="1.5" data-track-index="0">
+        <canvas
+          id="wc-sky"
+          data-shader="FractalNoise"
+          data-shader-props='{"colorA":"#76d6f5","colorB":"#c6f0fc","speed":0.3,"contrast":0.5,"detail":2,"seed":21}'
+          width="1920"
+          height="1080"
+          data-layout-ignore
+        ></canvas>
+        <div id="end">
+          <div id="end-lockup">
+            <div id="end-mark"></div>
+            <span id="end-word"
+              ><span class="ch">L</span><span class="ch">a</span><span class="ch">z</span
+              ><span class="ch">y</span><span class="ch">C</span><span class="ch">l</span
+              ><span class="ch">o</span><span class="ch">u</span><span class="ch">d</span></span
+            >
+          </div>
+          <div id="end-url"><span id="end-url-text">lazycloud.dev</span></div>
+        </div>
+      </div>
+
+      <div id="name" class="clip" data-start="0" data-duration="4.4" data-track-index="1" data-layout-allow-overlap>
+        <div id="name-in">
+          <div id="name-mark"></div>
+          <span>LazyCloud</span>
+        </div>
+      </div>
+
+
+      <audio id="fx-type" class="clip" src="assets/sfx/typing.mp3" data-start="0.8" data-duration="1.5" data-track-index="3" data-volume="2.2"></audio>
+      <audio id="fx-riser" class="clip" src="assets/sfx/riser.mp3" data-start="0.7" data-duration="2.2" data-media-start="1.37" data-track-index="4" data-volume="0.24" data-fade-in="0.5" data-fade-out="0.15"></audio>
+      <audio id="fx-hit" class="clip" src="assets/sfx/hit.mp3" data-start="2.74" data-duration="2.45" data-track-index="5" data-volume="0.8" data-playback-rate="0.85"></audio>
+      <audio id="fx-flood" class="clip" src="assets/sfx/whoosh-short.mp3" data-start="4.2" data-duration="0.57" data-track-index="3" data-volume="0.5"></audio>
+      <audio id="fx-land" class="clip" src="assets/sfx/hit.mp3" data-start="4.44" data-duration="1.56" data-track-index="6" data-volume="0.45" data-playback-rate="0.75" data-fade-out="0.25"></audio>
+    </div>
+
+    <script src="compositions/lib/shaders.iife.js"></script>
+    <script>
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const $ = (s) => document.querySelector(s);
+
+        tl.fromTo("#wa-copy", { scale: 1 }, { scale: 1.035, duration: 0.78, ease: "none", transformOrigin: "0% 50%" }, 0);
+        tl.fromTo(
+          "#wa-block",
+          { clipPath: "inset(0% 100% 0% 0% round 28px)" },
+          { clipPath: "inset(0% 0% 0% 0% round 28px)", duration: 0.26, ease: "expo.out" },
+          0.04,
+        );
+        tl.fromTo(
+          "#wa-block-text",
+          { opacity: 0, x: -24 },
+          { opacity: 1, x: 0, duration: 0.22, ease: "expo.out" },
+          0.08,
+        );
+        tl.to("#wa-copy .w", { opacity: 0, duration: 0.2, ease: "power2.in" }, 0.76);
+        tl.fromTo(
+          "#wa-block",
+          { scale: 1 },
+          { scale: 20, duration: 0.42, ease: "power3.in", transformOrigin: "50% 55%" },
+          0.76,
+        );
+        tl.to("#wa-block-text", { opacity: 0, duration: 0.16, ease: "power1.in" }, 0.94);
+        tl.to("#name-in", { color: "#f2f2f2", duration: 0.05, ease: "none" }, 1.0);
+        tl.to("#name-mark", { backgroundColor: "#f2f2f2", duration: 0.05, ease: "none" }, 1.0);
+
+        const CAM = (cx, cy, s) => ({ x: 960 - cx * s, y: 540 - cy * s, scale: s });
+        tl.fromTo("#wb-sky", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.out" }, 1.1);
+        tl.fromTo("#cam", CAM(960, 540, 1), { ...CAM(960, 548, 1.05), duration: 3.0, ease: "none" }, 1.18);
+        tl.fromTo("#cmd-row", { opacity: 0 }, { opacity: 1, duration: 0.1, ease: "none" }, 1.14);
+
+        const cmd = $("#cmd");
+        const nodes = [];
+        const walker = document.createTreeWalker(cmd, NodeFilter.SHOW_TEXT, null);
+        while (walker.nextNode()) nodes.push({ node: walker.currentNode, full: walker.currentNode.data });
+        const caret = document.createElement("span");
+        caret.className = "caret";
+        cmd.parentNode.appendChild(caret);
+        const show = (count) => {
+          let left = count;
+          for (const e of nodes) {
+            e.node.data = e.full.slice(0, Math.max(0, Math.min(e.full.length, left)));
+            left -= e.full.length;
+          }
+        };
+        show(0);
+        const drive = { n: 0 };
+        tl.to(drive, { n: 20, duration: 1.05, ease: "none", onUpdate: () => show(Math.round(drive.n)) }, 1.25);
+        tl.set(caret, { opacity: 0 }, 2.44);
+        tl.set(caret, { opacity: 1 }, 2.6);
+        tl.set(caret, { opacity: 0 }, 2.8);
+
+        tl.fromTo(
+          "#pill",
+          { opacity: 0, scale: 0.55 },
+          { opacity: 1, scale: 1, duration: 0.36, ease: "back.out(1.8)", transformOrigin: "50% 50%" },
+          2.8,
+        );
+        tl.fromTo(
+          "#ring",
+          { opacity: 0.9, scaleX: 1, scaleY: 1 },
+          { opacity: 0, scaleX: 1.35, scaleY: 1.9, duration: 0.5, ease: "power2.out" },
+          2.86,
+        );
+
+        tl.fromTo(
+          ".n1",
+          { opacity: 0, y: 60 },
+          { opacity: 1, y: 0, duration: 0.2, stagger: 0.035, ease: "back.out(1.6)" },
+          2.95,
+        );
+
+        tl.to("#name", { opacity: 0, duration: 0.12, ease: "power1.in" }, 4.2);
+        tl.to("#cam", { ...CAM(381, 556, 1.5), duration: 0.36, ease: "power3.in" }, 4.18);
+        tl.to("#pill-in", { opacity: 0, duration: 0.14, ease: "power1.in" }, 4.26);
+        tl.to("#pill", { scale: 44, duration: 0.34, ease: "power3.in" }, 4.2);
+
+        tl.fromTo("#wc-sky", { opacity: 0 }, { opacity: 1, duration: 0.4, ease: "power1.out" }, 4.5);
+        tl.fromTo(
+          "#end-mark",
+          { opacity: 0, scale: 0.5, rotation: -14 },
+          { opacity: 1, scale: 1, rotation: 0, duration: 0.26, ease: "back.out(1.7)" },
+          4.52,
+        );
+        tl.fromTo(
+          "#end-word .ch",
+          { opacity: 0, y: 46 },
+          { opacity: 1, y: 0, duration: 0.2, stagger: 0.01, ease: "expo.out" },
+          4.52,
+        );
+        tl.fromTo(
+          "#end-url",
+          { clipPath: "inset(0% 50% 0% 50% round 66px)" },
+          { clipPath: "inset(0% 0% 0% 0% round 66px)", duration: 0.22, ease: "expo.out" },
+          4.56,
+        );
+        tl.fromTo("#end-url-text", { opacity: 0 }, { opacity: 1, duration: 0.12, ease: "power1.out" }, 4.64);
+        tl.fromTo("#end", { scale: 1 }, { scale: 1.03, duration: 1.5, ease: "none", transformOrigin: "50% 50%" }, 4.5);
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines["main"] = tl;
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>

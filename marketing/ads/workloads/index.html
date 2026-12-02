@@ -1,0 +1,987 @@
+<!doctype html>
+<html
+  lang="en"
+  data-resolution="landscape"
+  data-composition-variables='[
+    {"id":"color-ground","type":"color","label":"Dark ground","default":"#101010"},
+    {"id":"color-paper","type":"color","label":"Light ground","default":"#f2f2f2"},
+    {"id":"color-accent","type":"color","label":"Accent","default":"#76d6f5"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face {
+        font-family: "Instrument Sans";
+        font-style: normal;
+        font-weight: 400 700;
+        src: url("assets/fonts/InstrumentSans.woff2") format("woff2");
+      }
+      :root {
+        --ground: var(--color-ground, #101010);
+        --paper: var(--color-paper, #f2f2f2);
+        --accent: var(--color-accent, #76d6f5);
+        --panel: #17191b;
+        --font-display: "Instrument Sans", sans-serif;
+        --font-mono: "JetBrains Mono", monospace;
+      }
+      #root {
+        font-variant-ligatures: none;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        font-family: var(--font-display);
+      }
+      .world,
+      .world-in {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+      canvas[data-shader] {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        display: block;
+      }
+      .w,
+      .ch {
+        display: inline-block;
+      }
+      .mark {
+        background: currentColor;
+        -webkit-mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+        mask: url("assets/img/lazycloud.png") center / contain no-repeat;
+      }
+      .lockup {
+        position: absolute;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        font-weight: 600;
+        font-size: 50px;
+        letter-spacing: -0.03em;
+        white-space: nowrap;
+      }
+      .lockup .mark {
+        width: 58px;
+        height: 58px;
+      }
+
+      #wa {
+        z-index: 2;
+        background: var(--paper);
+        color: var(--ground);
+      }
+      #wa-lockup {
+        left: 170px;
+        top: 150px;
+      }
+      #wa-chip {
+        position: absolute;
+        left: 170px;
+        top: 300px;
+        width: 344px;
+        height: 92px;
+        border-radius: 20px;
+        background: var(--ground);
+      }
+      #wa-copy {
+        position: absolute;
+        left: 164px;
+        top: 424px;
+        font-weight: 600;
+        font-size: 176px;
+        line-height: 1.1;
+        letter-spacing: -0.045em;
+        white-space: nowrap;
+      }
+      #fly {
+        position: absolute;
+        left: 204px;
+        top: 300px;
+        z-index: 50;
+        height: 92px;
+        line-height: 92px;
+        font-family: var(--font-mono);
+        font-weight: 500;
+        font-size: 46px;
+        color: var(--accent);
+        white-space: nowrap;
+      }
+      #fly-text {
+        display: inline-block;
+      }
+
+      #wb {
+        z-index: 3;
+      }
+      #wb-in {
+        background: var(--ground);
+      }
+      #cam {
+        position: absolute;
+        inset: 0;
+      }
+      #editor {
+        position: absolute;
+        left: 80px;
+        top: 60px;
+        width: 1060px;
+        height: 960px;
+        border-radius: 26px;
+        background: var(--panel);
+        border: 2px solid rgba(242, 242, 242, 0.12);
+        box-shadow: 0 60px 140px rgba(0, 0, 0, 0.6);
+        font-family: var(--font-mono);
+        overflow: hidden;
+      }
+      .bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        height: 64px;
+        border-bottom: 2px solid rgba(242, 242, 242, 0.08);
+      }
+      .bar i {
+        position: absolute;
+        top: 24px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: rgba(242, 242, 242, 0.2);
+      }
+      #tab {
+        position: absolute;
+        left: 130px;
+        top: 0;
+        line-height: 64px;
+        font-size: 28px;
+        font-weight: 500;
+        color: var(--accent);
+      }
+      #band {
+        position: absolute;
+        left: 0;
+        top: 260px;
+        width: 1056px;
+        height: 148px;
+        background: rgba(118, 214, 245, 0.08);
+        border-left: 5px solid var(--accent);
+      }
+      #code {
+        position: absolute;
+        left: 44px;
+        top: 92px;
+        font-size: 32px;
+        font-weight: 500;
+        color: var(--paper);
+      }
+      .ln {
+        height: 44px;
+        line-height: 44px;
+        white-space: pre;
+      }
+      .k {
+        color: #7f97a3;
+      }
+      .s {
+        color: #c3ecf9;
+      }
+      .d {
+        color: var(--accent);
+      }
+      .caret {
+        display: inline-block;
+        width: 0.58ch;
+        height: 1.1em;
+        margin-left: 2px;
+        background: var(--accent);
+        vertical-align: -0.2em;
+      }
+      #wires {
+        position: absolute;
+        left: 0;
+        top: 0;
+      }
+      #wires path {
+        fill: none;
+        stroke: var(--accent);
+        stroke-width: 3;
+        stroke-linecap: round;
+      }
+      #wires circle {
+        fill: var(--accent);
+      }
+      #wb-lockup {
+        left: 1230px;
+        top: 76px;
+        color: var(--paper);
+      }
+      #wb-lockup .mark {
+        color: var(--accent);
+      }
+      .name {
+        position: absolute;
+        left: 1226px;
+        top: 572px;
+        color: var(--paper);
+        font-weight: 600;
+        font-size: 124px;
+        line-height: 0.98;
+        letter-spacing: -0.04em;
+        white-space: nowrap;
+      }
+
+      .card {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 610px;
+        height: 330px;
+        border-radius: 24px;
+        background: var(--panel);
+        border: 2px solid rgba(242, 242, 242, 0.12);
+        box-shadow: 0 40px 90px rgba(0, 0, 0, 0.5);
+        color: var(--paper);
+        font-family: var(--font-mono);
+      }
+      .card-head {
+        position: absolute;
+        left: 30px;
+        right: 26px;
+        top: 16px;
+        height: 68px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 32px;
+        font-weight: 500;
+        color: rgba(242, 242, 242, 0.6);
+      }
+      .chip {
+        height: 68px;
+        padding: 0 24px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 34px;
+        background: var(--accent);
+        color: var(--ground);
+        font-size: 44px;
+        font-weight: 700;
+      }
+      .chip.hollow {
+        background: transparent;
+        color: var(--accent);
+        border: 2px solid var(--accent);
+      }
+      .pic {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 96px;
+        height: 216px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 26px;
+      }
+      .req {
+        height: 76px;
+        padding: 0 24px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 16px;
+        border: 2px solid rgba(242, 242, 242, 0.28);
+        font-size: 34px;
+        font-weight: 500;
+      }
+      .track {
+        position: relative;
+        width: 128px;
+        height: 4px;
+        border-radius: 2px;
+        background: rgba(242, 242, 242, 0.2);
+      }
+      #dot {
+        position: absolute;
+        left: -8px;
+        top: -7px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      #ok200 {
+        height: 76px;
+        padding: 0 24px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 16px;
+        background: var(--accent);
+        color: var(--ground);
+        font-size: 36px;
+        font-weight: 700;
+      }
+      #gpu-chip {
+        width: 190px;
+        height: 190px;
+        display: block;
+      }
+      #bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 14px;
+        height: 160px;
+        margin-left: 20px;
+      }
+      #bars b {
+        display: block;
+        width: 30px;
+        height: 160px;
+        border-radius: 6px;
+        background: var(--accent);
+      }
+      #clock {
+        width: 190px;
+        height: 190px;
+        display: block;
+      }
+      .when {
+        margin-left: 14px;
+      }
+      .when-time {
+        font-size: 68px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .when-sub {
+        margin-top: 14px;
+        font-size: 28px;
+        color: rgba(242, 242, 242, 0.6);
+      }
+      #box {
+        width: 500px;
+        height: 180px;
+        padding: 0 34px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        border-radius: 18px;
+        border: 3px dashed rgba(118, 214, 245, 0.55);
+        font-size: 34px;
+        font-weight: 500;
+        line-height: 56px;
+      }
+      #box div {
+        white-space: pre;
+      }
+      #box-ok {
+        color: var(--accent);
+      }
+
+      #term {
+        position: absolute;
+        left: 70px;
+        top: 700px;
+        width: 1780px;
+        height: 200px;
+        border-radius: 26px;
+        background: var(--panel);
+        border: 2px solid rgba(242, 242, 242, 0.12);
+        box-shadow: 0 40px 90px rgba(0, 0, 0, 0.5);
+        font-family: var(--font-mono);
+        font-size: 54px;
+        font-weight: 500;
+        color: var(--paper);
+        white-space: nowrap;
+      }
+      #term-cmd {
+        position: absolute;
+        left: 64px;
+        top: 0;
+        line-height: 196px;
+      }
+      .ps {
+        color: var(--accent);
+        margin-right: 0.5ch;
+      }
+      #pill {
+        position: absolute;
+        left: 1480px;
+        top: 58px;
+        width: 240px;
+        height: 84px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        border-radius: 42px;
+        background: var(--accent);
+        color: var(--ground);
+        font-size: 46px;
+        font-weight: 700;
+      }
+      #box-ok svg {
+        width: 34px;
+        height: 34px;
+        display: inline-block;
+        vertical-align: -5px;
+      }
+      #pill svg {
+        width: 42px;
+        height: 42px;
+        display: block;
+      }
+
+      #wc {
+        z-index: 4;
+      }
+      #wc-in {
+        background: var(--accent);
+        color: var(--ground);
+      }
+      #end-lockup {
+        position: absolute;
+        left: 170px;
+        top: 286px;
+        display: flex;
+        align-items: center;
+        gap: 26px;
+        font-weight: 600;
+        font-size: 104px;
+        line-height: 1;
+        letter-spacing: -0.035em;
+        white-space: nowrap;
+      }
+      #end-mark {
+        width: 116px;
+        height: 116px;
+      }
+      #end-line {
+        position: absolute;
+        left: 164px;
+        top: 440px;
+        height: 176px;
+        overflow: hidden;
+        font-weight: 600;
+        font-size: 142px;
+        line-height: 176px;
+        letter-spacing: -0.045em;
+        white-space: nowrap;
+      }
+      #end-url {
+        position: absolute;
+        left: 170px;
+        top: 668px;
+        height: 124px;
+        padding: 0 58px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 62px;
+        background: var(--ground);
+        color: var(--accent);
+        font-family: var(--font-mono);
+        font-weight: 500;
+        font-size: 60px;
+      }
+
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="16.5"
+      data-width="1920"
+      data-height="1080"
+      data-motion-blur="on"
+    >
+      <div id="wa" class="world clip" data-start="0" data-duration="2.5" data-track-index="0">
+        <div id="wa-lockup" class="lockup">
+          <div class="mark"></div>
+          <span>LazyCloud</span>
+        </div>
+        <div id="wa-chip"></div>
+        <div id="wa-copy" data-layout-allow-overflow>
+          <div><span class="w a1">One</span> <span class="w a1">app.</span></div>
+          <div><span class="w a2">Every</span> <span class="w a2">workload.</span></div>
+        </div>
+      </div>
+
+      <div id="fly" class="clip" data-start="0" data-duration="2.6" data-track-index="1" data-layout-allow-overlap>
+        <span id="fly-text">product.py</span>
+      </div>
+
+      <div id="wb" class="world clip" data-start="1.94" data-duration="12.02" data-track-index="2">
+        <div id="wb-in" class="world-in">
+          <canvas
+            id="wb-sky"
+            data-shader="FractalNoise"
+            data-shader-props='{"colorA":"#0b0c0d","colorB":"#1b4756","speed":0.4,"contrast":0.55,"detail":2.3,"seed":13}'
+            width="1920"
+            height="1080"
+            data-layout-ignore
+          ></canvas>
+          <div id="cam" data-layout-allow-overflow>
+            <div id="editor">
+              <div class="bar">
+                <i style="left: 28px"></i><i style="left: 56px"></i><i style="left: 84px"></i>
+                <span id="tab">product.py</span>
+              </div>
+              <div id="band"></div>
+              <div id="code">
+                <div class="ln hd"><span class="k">from</span> lazycloud <span class="k">import</span> App, GpuType, Image</div>
+                <div class="ln hd"> </div>
+                <div class="ln hd">app = App(<span class="s">"product"</span>)</div>
+                <div class="ln"> </div>
+                <div id="blk-1" class="blk">
+                  <div class="ln"><span id="dec-1"><span class="d">@app.endpoint</span>(route=<span class="s">"/count"</span>)</span></div>
+                  <div class="ln"><span class="k">def</span> count(text: str) -> int:</div>
+                  <div class="ln">    <span class="k">return</span> len(text.split())</div>
+                </div>
+                <div class="ln"> </div>
+                <div id="blk-2" class="blk">
+                  <div class="ln"><span id="dec-2"><span class="d">@app.function</span>(gpu=GpuType.L4)</span></div>
+                  <div class="ln"><span class="k">def</span> embed(texts: list[str]) -> list[list[float]]:</div>
+                  <div class="ln">    ...</div>
+                </div>
+                <div class="ln"> </div>
+                <div id="blk-3" class="blk">
+                  <div class="ln"><span id="dec-3"><span class="d">@app.function</span>(cron=<span class="s">"0 3 * * *"</span>)</span></div>
+                  <div class="ln"><span class="k">def</span> count_files() -> dict[str, int]:</div>
+                  <div class="ln">    ...</div>
+                </div>
+                <div class="ln"> </div>
+                <div id="blk-4" class="blk">
+                  <div id="dec-4">
+                    <div class="ln">sandbox = <span class="d">app.sandbox</span>(</div>
+                    <div class="ln">    image=Image(python_version=<span class="s">"3.12"</span>),</div>
+                    <div class="ln">)</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <svg id="wires" width="1920" height="1080" viewBox="0 0 1920 1080" data-layout-ignore>
+              <g id="wire-1"><path pathLength="1" d="M704 352 L1218 352" /><circle cx="1224" cy="352" r="8" /></g>
+              <g id="wire-2"><path pathLength="1" d="M704 528 L1165 528 Q1185 528 1185 508 L1185 372 Q1185 352 1205 352 L1218 352" /><circle cx="1224" cy="352" r="8" /></g>
+              <g id="wire-3"><path pathLength="1" d="M742 704 L1165 704 Q1185 704 1185 684 L1185 372 Q1185 352 1205 352 L1218 352" /><circle cx="1224" cy="352" r="8" /></g>
+              <g id="wire-4"><path pathLength="1" d="M570 880 L1165 880 Q1185 880 1185 860 L1185 372 Q1185 352 1205 352 L1218 352" /><circle cx="1224" cy="352" r="8" /></g>
+            </svg>
+
+            <div id="wb-lockup" class="lockup">
+              <div class="mark"></div>
+              <span id="wb-word"
+                ><span class="ch">L</span><span class="ch">a</span><span class="ch">z</span
+                ><span class="ch">y</span><span class="ch">C</span><span class="ch">l</span
+                ><span class="ch">o</span><span class="ch">u</span><span class="ch">d</span></span
+              >
+            </div>
+
+            <div id="name-1" class="name">API</div>
+            <div id="name-2" class="name">GPU job</div>
+            <div id="name-3" class="name">Cron</div>
+            <div id="name-4" class="name">Agent<br />sandbox</div>
+
+            <div id="card-1" class="card" data-layout-allow-overlap>
+              <div class="card-head"><span class="lab">count</span><span id="st-1" class="chip">live</span></div>
+              <div id="pic-1" class="pic">
+                <span class="req">POST /count</span>
+                <span class="track"><span id="dot"></span></span>
+                <span id="ok200">200</span>
+              </div>
+            </div>
+
+            <div id="card-2" class="card" data-layout-allow-overlap>
+              <div class="card-head"><span class="lab">embed</span><span id="st-2" class="chip">live</span></div>
+              <div id="pic-2" class="pic">
+                <svg id="gpu-chip" viewBox="0 0 190 190" fill="none" stroke="#f2f2f2" stroke-width="5" stroke-linecap="round">
+                  <path d="M62 8v22M95 8v22M128 8v22M62 160v22M95 160v22M128 160v22M8 62h22M8 95h22M8 128h22M160 62h22M160 95h22M160 128h22" opacity="0.5" />
+                  <rect x="30" y="30" width="130" height="130" rx="18" />
+                  <text x="95" y="113" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="52" font-weight="700" fill="#76d6f5" stroke="none">L4</text>
+                </svg>
+                <div id="bars"><b></b><b></b><b></b><b></b><b></b></div>
+              </div>
+            </div>
+
+            <div id="card-3" class="card" data-layout-allow-overlap>
+              <div class="card-head"><span class="lab">count_files</span><span id="st-3" class="chip">scheduled</span></div>
+              <div id="pic-3" class="pic">
+                <svg id="clock" viewBox="0 0 190 190" fill="none" stroke="#f2f2f2" stroke-width="5" stroke-linecap="round">
+                  <circle id="clock-ring" cx="95" cy="95" r="84" stroke="#76d6f5" />
+                  <circle cx="95" cy="95" r="84" />
+                  <path d="M95 22v12M168 95h-12M95 168v-12M22 95h12" opacity="0.5" />
+                  <path id="hand-h" d="M95 95H138" stroke="#76d6f5" stroke-width="7" />
+                  <path id="hand-m" d="M95 95V38" />
+                </svg>
+                <div class="when">
+                  <div class="when-time">03:00</div>
+                  <div class="when-sub">UTC, every day</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="card-4" class="card" data-layout-allow-overlap>
+              <div class="card-head"><span class="lab">sandbox</span><span id="st-4" class="chip hollow">on demand</span></div>
+              <div id="pic-4" class="pic">
+                <div id="box">
+                  <div><span class="d">$ </span><span id="box-cmd">pytest -q</span></div>
+                  <div id="box-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.2 5.2L20 6.8" /></svg> exit 0</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="term">
+              <div id="term-cmd">
+                <span class="ps">$</span><span id="cmd"><span class="d">lazycloud</span> deploy product</span>
+              </div>
+              <div id="pill">
+                <svg id="pill-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.2 5.2L20 6.8" /></svg>
+                <span id="pill-text">live</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="wc" class="world clip" data-start="13.52" data-duration="2.98" data-track-index="0">
+        <div id="wc-in" class="world-in">
+          <canvas
+            id="wc-sky"
+            data-shader="FractalNoise"
+            data-shader-props='{"colorA":"#76d6f5","colorB":"#c6f0fc","speed":0.3,"contrast":0.5,"detail":2,"seed":4}'
+            width="1920"
+            height="1080"
+            data-layout-ignore
+          ></canvas>
+          <div id="end-lockup">
+            <div id="end-mark" class="mark"></div>
+            <span id="end-word"
+              ><span class="ch">L</span><span class="ch">a</span><span class="ch">z</span
+              ><span class="ch">y</span><span class="ch">C</span><span class="ch">l</span
+              ><span class="ch">o</span><span class="ch">u</span><span class="ch">d</span></span
+            >
+          </div>
+          <div id="end-line">
+            <span class="w e1">Ship</span> <span class="w e1">the</span>
+            <span class="w e1">whole</span> <span class="w e1">product.</span>
+          </div>
+          <div id="end-url"><span id="end-url-text">lazycloud.dev</span></div>
+        </div>
+      </div>
+
+      <audio id="bed-a" class="clip" src="assets/sfx/drone.mp3" data-start="0" data-duration="4.2" data-track-index="4" data-volume="0.35" data-fade-in="0.2" data-fade-out="1.8" data-media-start="1.5"></audio>
+      <audio id="fx-open" class="clip" src="assets/sfx/whoosh-short.mp3" data-start="1.88" data-duration="0.57" data-track-index="6" data-volume="0.25"></audio>
+      <audio id="fx-type-1" class="clip" src="assets/sfx/typing.mp3" data-start="2.55" data-duration="0.55" data-track-index="7" data-volume="1.0" data-media-start="0.44"></audio>
+      <audio id="fx-type-2" class="clip" src="assets/sfx/typing.mp3" data-start="4.85" data-duration="0.55" data-track-index="7" data-volume="1.0" data-media-start="0.5"></audio>
+      <audio id="fx-type-3" class="clip" src="assets/sfx/typing.mp3" data-start="7.15" data-duration="0.55" data-track-index="7" data-volume="1.0" data-media-start="0.68"></audio>
+      <audio id="fx-type-4" class="clip" src="assets/sfx/typing.mp3" data-start="9.45" data-duration="0.55" data-track-index="7" data-volume="1.0" data-media-start="0.9"></audio>
+      <audio id="fx-type-5" class="clip" src="assets/sfx/typing.mp3" data-start="11.85" data-duration="0.5" data-track-index="7" data-volume="1.0" data-media-start="0.44"></audio>
+      <audio id="fx-on-1" class="clip" src="assets/sfx/pop.mp3" data-start="3.35" data-duration="0.7" data-track-index="8" data-volume="0.43" data-playback-rate="0.9"></audio>
+      <audio id="fx-on-2" class="clip" src="assets/sfx/pop.mp3" data-start="5.65" data-duration="0.7" data-track-index="8" data-volume="0.49" data-playback-rate="1.0"></audio>
+      <audio id="fx-on-3" class="clip" src="assets/sfx/pop.mp3" data-start="7.95" data-duration="0.64" data-track-index="8" data-volume="0.55" data-playback-rate="1.12"></audio>
+      <audio id="fx-on-4" class="clip" src="assets/sfx/pop.mp3" data-start="10.26" data-duration="0.57" data-track-index="8" data-volume="0.61" data-playback-rate="1.26"></audio>
+      <audio id="music" class="clip" src="assets/music/passage.wav" data-timeline-role="music" data-start="2.4" data-duration="14.1" data-track-index="9" data-volume="0.85"></audio>
+    </div>
+
+    <script src="compositions/lib/shaders.iife.js"></script>
+    <script>
+      (function () {
+        const tl = gsap.timeline({ paused: true });
+        const $ = (s) => document.querySelector(s);
+
+        const W = [2.4, 4.7, 7.0, 9.3];
+        const DEPLOY = 11.6;
+        const LIVE = 12.6;
+        const FLOOD = 13.5;
+
+        function typer(sel, withCaret) {
+          const el = $(sel);
+          const nodes = [];
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (!(node.data.includes("\n") && node.data.trim() === "")) nodes.push({ node, full: node.data });
+          }
+          let caret = null;
+          if (withCaret) {
+            caret = document.createElement("span");
+            caret.className = "caret";
+            el.parentNode.appendChild(caret);
+          }
+          function show(count) {
+            let left = count;
+            for (const e of nodes) {
+              e.node.data = e.full.slice(0, Math.max(0, Math.min(e.full.length, left)));
+              left -= e.full.length;
+            }
+          }
+          show(0);
+          return { show, caret };
+        }
+        function bursts(sel, at, counts, withCaret) {
+          const t = typer(sel, withCaret);
+          const drive = { n: 0 };
+          counts.forEach((n, i) => {
+            tl.to(
+              drive,
+              { n, duration: 0.12, ease: "none", onUpdate: () => t.show(Math.round(drive.n)) },
+              at + i * 0.2,
+            );
+          });
+          const end = at + (counts.length - 1) * 0.2 + 0.12;
+          if (t.caret) {
+            tl.set(t.caret, { opacity: 0 }, 0);
+            tl.set(t.caret, { opacity: 1 }, at - 0.1);
+            tl.set(t.caret, { opacity: 0 }, end + 0.3);
+          }
+          return end;
+        }
+
+        tl.fromTo(".a1, .a2", { opacity: 0.4 }, { opacity: 1, duration: 0.14, stagger: 0.07, ease: "power1.out" }, 0.05);
+        tl.fromTo(
+          "#wa-chip",
+          { clipPath: "inset(0% 100% 0% 0% round 20px)" },
+          { clipPath: "inset(0% 0% 0% 0% round 20px)", duration: 0.34, ease: "expo.out" },
+          0.25,
+        );
+        tl.fromTo("#fly-text", { opacity: 0, x: -24 }, { opacity: 1, x: 0, duration: 0.3, ease: "expo.out" }, 0.31);
+        tl.fromTo("#wa-copy", { scale: 1 }, { scale: 1.035, duration: 2.2, ease: "none", transformOrigin: "0% 60%" }, 0);
+        tl.to("#wa-copy, #wa-lockup", { opacity: 0, duration: 0.2, ease: "power2.in" }, 2.0);
+
+        const open = { t: 300, r: 1406, b: 688, l: 170, rad: 20 };
+        const setOpen = () =>
+          gsap.set("#wb-in", {
+            clipPath: `inset(${open.t}px ${open.r}px ${open.b}px ${open.l}px round ${open.rad}px)`,
+          });
+        setOpen();
+        tl.to(open, { t: 0, r: 0, b: 0, l: 0, rad: 0, duration: 0.36, ease: "power3.in", onUpdate: setOpen }, 1.98);
+        tl.fromTo("#cam", { opacity: 0 }, { opacity: 1, duration: 0.3, ease: "power1.out" }, 2.2);
+        tl.fromTo("#wb-sky", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power1.out" }, 2.28);
+        tl.to("#fly-text", { x: 6, y: -254, scale: 28 / 46, duration: 0.5, ease: "power3.inOut", transformOrigin: "0% 50%" }, 1.98);
+        tl.fromTo("#tab", { opacity: 0 }, { opacity: 1, duration: 0.01 }, 2.5);
+        tl.set("#fly-text", { opacity: 0 }, 2.51);
+
+        tl.fromTo("#editor", { y: 90 }, { y: 0, duration: 0.7, ease: "expo.out" }, 2.23);
+        tl.fromTo(
+          "#wb-lockup .mark",
+          { opacity: 0, scale: 0.6 },
+          { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(1.6)" },
+          2.38,
+        );
+        tl.fromTo(
+          "#wb-word .ch",
+          { opacity: 0, y: 18 },
+          { opacity: 1, y: 0, duration: 0.3, stagger: 0.025, ease: "expo.out" },
+          2.42,
+        );
+        tl.fromTo("#cam", { scale: 1 }, { scale: 1.035, duration: 9.2, ease: "none", transformOrigin: "50% 50%" }, 2.4);
+
+        gsap.set(".hd", { opacity: 0.5 });
+        gsap.set(".blk", { opacity: 0.4 });
+        gsap.set(".card", { x: 1230, y: 187, opacity: 0, transformOrigin: "0% 0%" });
+        gsap.set(".pic", { opacity: 0.3 });
+        gsap.set(".chip, .lab, #wires g, .name, #term, #pill", { opacity: 0 });
+        gsap.set("#bars b", { scaleY: 0.08, transformOrigin: "50% 100%" });
+        gsap.set("#hand-h", { rotation: -30, svgOrigin: "95 95" });
+        gsap.set("#hand-m", { rotation: 0, svgOrigin: "95 95" });
+        gsap.set("#clock-ring", { opacity: 0, svgOrigin: "95 95" });
+        gsap.set("#box-ok", { opacity: 0 });
+        gsap.set("#ok200", { opacity: 0.25 });
+
+        const BARS = [
+          [0.5, 0.9, 0.65, 1, 0.75],
+          [0.85, 0.55, 1, 0.7, 0.95],
+          [0.6, 1, 0.8, 0.9, 0.55],
+        ];
+        const lazy = { immediateRender: false };
+        const on = [
+          (t) => {
+            [0, 0.62].forEach((d) => {
+              tl.fromTo("#dot", { x: 0 }, { x: 126, duration: 0.34, ease: "power2.inOut", ...lazy }, t + d);
+              tl.fromTo(
+                "#ok200",
+                { opacity: 0.25, scale: 0.86 },
+                { opacity: 1, scale: 1, duration: 0.3, ease: "back.out(2)", ...lazy },
+                t + d + 0.3,
+              );
+            });
+          },
+          (t) => {
+            BARS.forEach((set, i) => {
+              tl.to("#bars b", { scaleY: (j) => set[j], duration: 0.34, ease: "power2.inOut" }, t + i * 0.36);
+            });
+          },
+          (t) => {
+            tl.fromTo("#hand-m", { rotation: -360 }, { rotation: 0, duration: 0.6, ease: "power3.inOut", ...lazy }, t);
+            tl.fromTo("#hand-h", { rotation: -30 }, { rotation: 0, duration: 0.6, ease: "power3.inOut", ...lazy }, t);
+            tl.fromTo(
+              "#clock-ring",
+              { opacity: 0.9, scale: 1 },
+              { opacity: 0, scale: 1.22, duration: 0.5, ease: "power2.out", ...lazy },
+              t + 0.58,
+            );
+          },
+          (t) => {
+            tl.fromTo("#box-ok", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.24, ease: "expo.out", ...lazy }, t + 0.35);
+          },
+        ];
+
+        const blocks = [
+          { top: 0, counts: [13, 20, 99] },
+          { top: 176, counts: [13, 18, 99] },
+          { top: 352, counts: [13, 19, 99] },
+          { top: 528, counts: [10, 22, 99] },
+        ];
+        blocks.forEach((b, i) => {
+          const n = i + 1;
+          const t0 = W[i];
+          const next = i < 3 ? W[i + 1] : DEPLOY;
+
+          if (i === 0) {
+            tl.fromTo("#band", { opacity: 0, y: 0 }, { opacity: 1, duration: 0.3, ease: "power1.out" }, t0 + 0.05);
+          } else {
+            tl.to("#band", { y: b.top, duration: 0.44, ease: "power3.inOut" }, t0 - 0.24);
+            tl.to("#blk-" + i, { opacity: 0.62, duration: 0.3, ease: "power1.out" }, t0 - 0.2);
+          }
+          tl.to("#blk-" + n, { opacity: n < 4 ? 0.75 : 1, duration: 0.2, ease: "power1.out" }, t0);
+
+          const lit = bursts("#dec-" + n, t0 + 0.15, b.counts, n < 4) + 0.03;
+          tl.to("#blk-" + n, { opacity: 1, duration: 0.2, ease: "power2.out" }, lit);
+
+          const path = $("#wire-" + n + " path");
+          gsap.set(path, { strokeDasharray: 1, strokeDashoffset: 1 });
+          gsap.set("#wire-" + n + " circle", { scale: 0, svgOrigin: "1224 352" });
+          const come = lit + 0.1;
+          tl.set("#wire-" + n, { opacity: 1 }, come);
+          tl.to(path, { strokeDashoffset: 0, duration: 0.3, ease: "power2.inOut" }, come);
+          tl.to("#wire-" + n + " circle", { scale: 1, duration: 0.2, ease: "back.out(2.4)" }, come + 0.26);
+          tl.fromTo(
+            "#card-" + n,
+            { opacity: 0, y: 187 - 60 },
+            { opacity: 1, y: 187, duration: 0.5, ease: "expo.out" },
+            come,
+          );
+          tl.fromTo("#name-" + n, { opacity: 0, y: 70 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, come + 0.06);
+          tl.to("#pic-" + n, { opacity: 1, duration: 0.2, ease: "power2.out" }, come + 0.26);
+          if (n === 4) bursts("#box-cmd", come + 0.35, [9], false);
+          on[i](come + 0.3);
+
+          tl.to("#name-" + n, { opacity: 0, y: -40, duration: 0.2, ease: "power2.in" }, next - 0.02);
+          tl.to("#wire-" + n, { opacity: 0, duration: 0.16, ease: "power1.in" }, next - 0.02);
+          if (i < 3) tl.to("#card-" + n, { opacity: 0, y: 187 - 50, duration: 0.2, ease: "power2.in" }, next - 0.02);
+        });
+
+        const SLOT = [70, 521, 972, 1423];
+        const ROW = 360;
+        tl.to("#band", { opacity: 0, duration: 0.2, ease: "power1.in" }, DEPLOY - 0.05);
+        tl.to("#cam", { scale: 1, duration: 0.5, ease: "power2.inOut" }, DEPLOY);
+        tl.to("#editor", { x: -1240, duration: 0.5, ease: "power3.in" }, DEPLOY);
+        tl.to("#wb-lockup", { x: -1150, y: 70, duration: 0.6, ease: "power2.inOut" }, DEPLOY);
+        tl.to("#card-4", { x: SLOT[3], y: ROW, scale: 0.7, duration: 0.6, ease: "power2.inOut" }, DEPLOY);
+        tl.to(".pic", { opacity: 0.3, duration: 0.2, ease: "power1.out" }, DEPLOY + 0.05);
+        tl.set("#box-ok", { opacity: 0 }, DEPLOY + 0.26);
+        tl.set("#bars b", { scaleY: 0.08 }, DEPLOY + 0.26);
+        [2, 1, 0].forEach((i, k) => {
+          tl.fromTo(
+            "#card-" + (i + 1),
+            { x: SLOT[i], y: ROW + 50, scale: 0.7, opacity: 0 },
+            { x: SLOT[i], y: ROW, scale: 0.7, opacity: 1, duration: 0.5, ease: "expo.out", ...lazy },
+            DEPLOY + 0.22 + k * 0.07,
+          );
+        });
+        tl.fromTo("#term", { opacity: 0, y: 50 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, DEPLOY + 0.1);
+        bursts("#cmd", DEPLOY + 0.25, [9, 16, 99], true);
+
+        tl.fromTo(
+          "#pill",
+          { opacity: 0, scale: 0.55 },
+          { opacity: 1, scale: 1, duration: 0.42, ease: "back.out(1.8)", transformOrigin: "50% 50%" },
+          LIVE,
+        );
+        tl.to(".lab", { opacity: 1, duration: 0.3, ease: "power1.out" }, LIVE);
+        tl.fromTo(
+          ".chip",
+          { opacity: 0, scale: 0.6 },
+          { opacity: 1, scale: 1, duration: 0.36, stagger: 0.03, ease: "back.out(2)", transformOrigin: "100% 50%" },
+          LIVE + 0.02,
+        );
+        tl.to(".pic", { opacity: 1, duration: 0.2, ease: "power2.out" }, LIVE);
+        tl.fromTo("#dot", { x: 0 }, { x: 126, duration: 0.34, ease: "power2.inOut", ...lazy }, LIVE);
+        tl.fromTo(
+          "#ok200",
+          { opacity: 0.25, scale: 0.86 },
+          { opacity: 1, scale: 1, duration: 0.3, ease: "back.out(2)", ...lazy },
+          LIVE + 0.3,
+        );
+        on[1](LIVE);
+        tl.fromTo("#hand-m", { rotation: -360 }, { rotation: 0, duration: 0.45, ease: "power3.inOut", ...lazy }, LIVE);
+        tl.fromTo(
+          "#clock-ring",
+          { opacity: 0.9, scale: 1 },
+          { opacity: 0, scale: 1.22, duration: 0.5, ease: "power2.out", ...lazy },
+          LIVE + 0.4,
+        );
+        tl.fromTo("#box-ok", { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.24, ease: "expo.out", ...lazy }, LIVE + 0.1);
+
+        const flood = { t: 760, r: 128, b: 236, l: 1552, rad: 42 };
+        const setFlood = () =>
+          gsap.set("#wc-in", {
+            clipPath: `inset(${flood.t}px ${flood.r}px ${flood.b}px ${flood.l}px round ${flood.rad}px)`,
+          });
+        setFlood();
+        tl.to("#pill-tick, #pill-text", { opacity: 0, duration: 0.12, ease: "power1.in" }, FLOOD - 0.1);
+        tl.to(flood, { l: 0, r: 0, duration: 0.28, ease: "power3.in", onUpdate: setFlood }, FLOOD + 0.02);
+        tl.to(flood, { t: 0, b: 0, rad: 0, duration: 0.24, ease: "power3.in", onUpdate: setFlood }, FLOOD + 0.14);
+
+        const C = FLOOD + 0.32;
+        tl.fromTo("#wc-sky", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.out" }, C);
+        tl.fromTo(
+          "#end-mark",
+          { opacity: 0, scale: 0.5, rotation: -14 },
+          { opacity: 1, scale: 1, rotation: 0, duration: 0.5, ease: "back.out(1.7)" },
+          C,
+        );
+        tl.fromTo(
+          "#end-word .ch",
+          { opacity: 0, x: -30 },
+          { opacity: 1, x: 0, duration: 0.4, stagger: 0.025, ease: "expo.out" },
+          C + 0.04,
+        );
+        tl.fromTo(".e1", { y: 180 }, { y: 0, duration: 0.5, stagger: 0.06, ease: "expo.out" }, C + 0.06);
+        tl.fromTo(
+          "#end-url",
+          { clipPath: "inset(0% 100% 0% 0% round 62px)" },
+          { clipPath: "inset(0% 0% 0% 0% round 62px)", duration: 0.4, ease: "expo.out" },
+          C + 0.56,
+        );
+        tl.fromTo("#end-url-text", { opacity: 0, x: -20 }, { opacity: 1, x: 0, duration: 0.3, ease: "expo.out" }, C + 0.62);
+
+        window.__timelines = window.__timelines || {};
+        window.__timelines["main"] = tl;
+        tl.seek(0);
+      })();
+    </script>
+  </body>
+</html>
