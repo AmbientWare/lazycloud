@@ -1,0 +1,4 @@
+{
+  "name": "invoice-reader",
+  "description": "Turn invoice PDFs into checked rows with an LLM, one upload or a whole folder at a time, and download them as CSV."
+}

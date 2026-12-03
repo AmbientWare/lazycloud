@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Fernhill: invoices with automatic reminders</title>
+    <meta name="description" content="Fernhill sends your invoices and follows up on the late ones.">
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Fernhill</a>
+      <nav>
+        <a href="/pricing/">Pricing</a>
+        <a href="/about/">About</a>
+        <a class="button small" href="/#waitlist">Join the waitlist</a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <p class="eyebrow">Invoicing for freelancers and small studios</p>
+        <h1>Send the invoice once. Fernhill follows up.</h1>
+        <p class="lead">
+          Write an invoice, pick a due date and send it. When a payment is late,
+          Fernhill sends the reminder, so you do not have to write that email.
+        </p>
+        <form id="waitlist" class="waitlist">
+          <label for="email">Join the waitlist</label>
+          <div class="row">
+            <input id="email" name="email" type="email" placeholder="you@example.com" maxlength="254" required>
+            <button class="button" type="submit">Join</button>
+          </div>
+          <p id="waitlist-note" class="note" role="status">We send one confirmation email and then your invite.</p>
+        </form>
+      </section>
+      <section class="cards">
+        <article>
+          <h2>Invoices from a template</h2>
+          <p>Save your rates and clients once. A new invoice starts filled in.</p>
+        </article>
+        <article>
+          <h2>Reminders on a schedule</h2>
+          <p>Choose when a late invoice gets a reminder and what the reminder says.</p>
+        </article>
+        <article>
+          <h2>One list of what is owed</h2>
+          <p>See every open invoice, its due date and the last reminder sent.</p>
+        </article>
+      </section>
+    </main>
+    <script>
+      const form = document.querySelector("#waitlist");
+      const note = document.querySelector("#waitlist-note");
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        note.textContent = "Adding you to the list.";
+        const response = await fetch("/waitlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: form.email.value }),
+        }).catch(() => null);
+        if (response?.ok) {
+          form.reset();
+          note.textContent = "You are on the list. Look for a confirmation email.";
+        } else if (response?.status === 422) {
+          note.textContent = "That email address does not look right.";
+        } else {
+          note.textContent = "That did not go through. Try again in a minute.";
+        }
+      });
+    </script>
+    <footer>
+      <span>Fernhill</span>
+      <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+    </footer>
+  </body>
+</html>

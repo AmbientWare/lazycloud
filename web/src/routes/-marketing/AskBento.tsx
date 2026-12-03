@@ -250,7 +250,7 @@ export function AskBento() {
                 size="small"
                 title="Pipelines and model training"
                 body="Nightly data jobs and GPU runs for the technical team."
-                example={{ app: "support-model", workload: "GPU job" }}
+                example={{ app: "lora-fine-tune", workload: "GPU job" }}
               >
                 <TrainingVisual />
               </BentoCell>

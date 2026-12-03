@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { EXAMPLES_URL } from "@/lib/env";
 import { cn } from "@/lib/utils";
 
 import { StatusDot } from "./MarketingPrimitives";
@@ -82,11 +83,14 @@ export function BentoCell({
         {children}
       </div>
       {example ? (
-        <p className="flex items-center gap-2 border-t border-input px-6 py-2.5 font-mono text-2xs text-muted-foreground sm:px-8">
+        <a
+          className="flex items-center gap-2 border-t border-input px-6 py-2.5 font-mono text-2xs text-muted-foreground transition-colors hover:bg-muted sm:px-8"
+          href={`${EXAMPLES_URL}/${example.app}`}
+        >
           <StatusDot />
           <span className="truncate text-foreground">{example.app}</span>
           <span className="ml-auto shrink-0">{example.workload} on LazyCloud</span>
-        </p>
+        </a>
       ) : null}
     </article>
   );

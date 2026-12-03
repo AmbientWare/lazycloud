@@ -1,0 +1,19 @@
+[project]
+name = "weekly-reports"
+version = "0.1.0"
+description = "Query Postgres every Monday, have an LLM write the commentary and send the report by email and Slack."
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.11,<3",
+]
+
+[dependency-groups]
+report = [
+    "httpx>=0.28,<1",
+    "openai>=3.28,<4",
+    "psycopg[binary]>=3.2,<4",
+]
+dev = ["lazycloud-client"]
+
+[tool.uv]
+package = false

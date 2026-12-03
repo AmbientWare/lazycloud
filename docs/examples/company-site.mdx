@@ -1,0 +1,256 @@
+---
+title: "Company website with a waitlist"
+description: "A public website with a home, pricing and about page, and a waitlist form that saves each signup and emails a confirmation."
+---
+
+import ExampleSetup from '/snippets/example-setup.mdx';
+
+This is a website for a made-up company called Fernhill. It has a home page,
+a pricing page and an about page, and anyone with the link can open them.
+The home page has a waitlist form. When a visitor types an email address,
+the site saves it and sends that person a confirmation email through
+[Resend](https://resend.com), an email delivery service.
+
+## The ask
+
+> Build me a website for my company with a home page, a pricing page and an
+> about page. Put a form on the home page where people can leave their email
+> to join a waitlist, and send each person an email that says they are on
+> the list. I want to be able to see everyone who signed up.
+
+The rest of this page is what the agent wrote.
+
+## How it fits together
+
+A workload is one piece of the app that LazyCloud runs for you. This app has
+three.
+
+| Workload | Kind | What it does | Why it runs there |
+| --- | --- | --- | --- |
+| `site` | ASGI app, a Python web server | Serves the pages and takes the form's `POST /waitlist` | Pages and form share one address, so the form needs no extra setup; a quarter CPU is enough for small files |
+| `send-confirmation` | CPU function | Sends one confirmation email through Resend | Email runs in the background, so the visitor gets an answer without waiting for Resend, and a failed send retries alone |
+| `list-signups` | CPU function | Returns every signup, oldest first | You run it from your terminal with your own sign-in, so the list never appears on the public site |
+
+A map named `company-site-signups` holds one record per email address. A map
+is a small key and value store, which fits because each signup is a few
+fields. Two secrets, `RESEND_API_KEY` and `WAITLIST_SENDER`, hold the Resend
+key and the address the emails come from. Only `send-confirmation` receives
+them, so the public web server never holds the key. When nobody visits,
+`site` stops after five minutes, and the next visitor waits while it starts
+again.
+
+## Run it
+
+<Steps>
+  <Step title="Download">
+    <ExampleSetup />
+
+    ```bash
+    lazycloud example download company-site
+    cd company-site
+    uv sync
+    uv run lazycloud stack init
+    uv run lazycloud login
+    ```
+  </Step>
+  <Step title="Configure">
+    Create a [Resend](https://resend.com) account and an API key. The
+    script asks for the key and for the address the emails come from, and
+    stores both as secrets.
+
+    ```bash
+    uv run python -m company_site.configure
+    ```
+
+    Press Enter at the second question to use Resend's test sender. It
+    delivers only to the email address that owns your Resend account, which
+    is enough to try the form. To email other people, verify your own domain
+    in Resend and run the script again with an address on that domain.
+  </Step>
+  <Step title="Deploy">
+    ```bash
+    uv run lazycloud deploy company_site.app:app
+    ```
+
+    The deploy builds two images and prints the `site` URL.
+  </Step>
+  <Step title="Use">
+    Open the URL in a browser, type your email address into the form and
+    press Join. The confirmation email arrives in your inbox. To see
+    everyone on the waitlist:
+
+    ```bash
+    uv run lazycloud run company_site.app:list_signups
+    ```
+
+    Each signup shows `confirmation_sent_at`, the time its email went out,
+    or `null` while the email waits. `uv run lazycloud task list --app company_site`
+    shows each email's attempts and errors.
+  </Step>
+</Steps>
+
+## A public web app
+
+An [ASGI app](/concepts/endpoints#serve-an-existing-fastapi-app) normally
+asks every request for a LazyCloud token. A visitor's browser has none, so
+`authorized=False` [makes the URL public](/concepts/endpoints#require-a-token).
+From then on your own code decides who may do what. Here the pages and the
+form are open to everyone and the list of signups stays out of the web app.
+
+```python company_site/app.py
+api = create_site(SIGNUPS, queue_confirmation)
+site = app.asgi(
+    name="site",
+    image=image,
+    cpu=0.25,
+    memory="256Mi",
+    concurrent_requests=16,
+    keep_warm_seconds=300,
+    # Visitors have no LazyCloud token, so the pages and the form are public.
+    authorized=False,
+)(api)
+```
+
+## Pages from a folder
+
+The pages are plain HTML and CSS files in `company_site/site`. LazyCloud
+[uploads the project folder](/concepts#what-gets-uploaded) on every deploy,
+so the files reach the container with the code. The last line of
+`create_site` hands that folder to FastAPI, which serves `index.html` for
+`/` and `pricing/index.html` for `/pricing/`. To change the site, edit the
+files and deploy again.
+
+```python company_site/web.py
+    # Mounted last so /waitlist matches first.
+    site.mount("/", StaticFiles(directory=SITE_DIR, html=True), name="pages")
+    return site
+```
+
+The form sends the address to `/waitlist` with a few lines of JavaScript in
+the page and shows the answer under the input.
+
+```html company_site/site/index.html
+        const response = await fetch("/waitlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: form.email.value }),
+        }).catch(() => null);
+```
+
+## The waitlist route
+
+The route checks the address, saves the signup and queues the email. A
+[map](/concepts/queues-maps#map) key expires after seven days unless it is
+set with `ttl=0`, so every signup is written with `ttl=0`. The key comes
+from the address, so someone who joins twice still has one record. The
+answer is the same for a new address and a known one, so the form does not
+reveal who is already on the list.
+
+```python company_site/web.py
+    @site.post("/waitlist", status_code=status.HTTP_202_ACCEPTED)
+    def join_waitlist(request: JoinRequest) -> Joined:
+        stored = signups.get(signup_id(request.email))
+        if stored is not None:
+            signup = Signup.model_validate(stored)
+        elif len(signups) >= MAX_SIGNUPS:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the waitlist is full")
+        else:
+            signup = Signup.new(request.email, now=datetime.now(UTC))
+            signups.set(signup.id, signup.model_dump(mode="json"), ttl=0)
+        if signup.confirmation_sent_at is None:
+            try:
+                queue_confirmation(signup.id)
+            except SdkError as error:
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, "could not queue the confirmation email"
+                ) from error
+        return Joined(email=signup.email)
+```
+
+`queue_confirmation` calls `send_confirmation.spawn(signup_id)`.
+[`.spawn()`](/concepts/functions#submit-work-in-the-background) hands the
+work to LazyCloud and returns at once.
+
+## A background email with retries
+
+When a send fails, LazyCloud [runs the function again](/concepts/timeouts-and-retries),
+up to four more times, thirty seconds apart. A retry starts from the top, so
+the function first checks whether the email already went out.
+`max_pending_tasks` caps how many emails can wait in line. Past that the
+form answers with an error and queues nothing more.
+
+```python company_site/app.py
+@app.function(
+    name="send-confirmation",
+    image=email_image,
+    cpu=0.25,
+    memory="256Mi",
+    timeout_seconds=60,
+    retries=4,
+    retry_delay_seconds=30,
+    max_pending_tasks=200,
+    secrets=[RESEND_API_KEY.name, WAITLIST_SENDER.name],
+)
+def send_confirmation(signup_id: str) -> Signup | None:
+    from company_site.resend import send_confirmation_email
+
+    stored = SIGNUPS.get(signup_id)
+    if stored is None:
+        return None
+    signup = Signup.model_validate(stored)
+    if signup.confirmation_sent_at is not None:
+        return signup
+    send_confirmation_email(
+        os.environ[RESEND_API_KEY.name], os.environ[WAITLIST_SENDER.name], signup
+    )
+    signup = signup.model_copy(update={"confirmation_sent_at": datetime.now(UTC)})
+    SIGNUPS.set(signup.id, signup.model_dump(mode="json"), ttl=0)
+    return signup
+```
+
+A [secret](/concepts/secrets) reaches the function as an environment
+variable with the same name. The request to Resend carries an idempotency
+key, a label that tells Resend to send one email for that label however
+many times the request arrives. It covers the case where the email went out
+but the function stopped before it saved the time.
+
+```python company_site/resend.py
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                # Resend sends one email per key for 24 hours, so a retry cannot send a second.
+                "Idempotency-Key": f"waitlist-confirmation/{signup.id}",
+            },
+```
+
+## Listing the signups
+
+`list_signups` is a function with no web address. `lazycloud run` calls it
+with your sign-in and prints what it returns.
+
+```python company_site/app.py
+def list_signups() -> list[Signup]:
+    return load_signups(SIGNUPS)
+```
+
+## Adapt it
+
+- The pages and the stylesheet are in `company_site/site`. `COMPANY` in
+  `resend.py` sets the name in the email, and `confirmation_email` holds its
+  words.
+- A public form attracts bots. Before you share the link widely, add a
+  CAPTCHA check to `join_waitlist`. `MAX_SIGNUPS` in `waitlist.py` caps the
+  list.
+- On Team and Business plans, `domain="www.example.com"` on `app.asgi`
+  serves the site from [your own domain](/platform/domains).
+
+## Clean up
+
+```bash
+uv run lazycloud app delete company_site
+uv run lazycloud secret delete RESEND_API_KEY
+uv run lazycloud secret delete WAITLIST_SENDER
+uv run python -c "from company_site.app import SIGNUPS; SIGNUPS.delete()"
+```
+
+The last command deletes the waitlist, so save the output of `list_signups`
+first if you need the addresses.

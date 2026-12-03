@@ -1,0 +1,16 @@
+[project]
+name = "revenue-dashboard"
+version = "0.1.0"
+description = "A private sales dashboard that pulls Stripe payments every 15 minutes and charts this week against last week."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "pydantic>=2.11,<3",
+]
+
+[dependency-groups]
+sync = ["httpx>=0.28,<1"]
+dev = ["lazycloud-client"]
+
+[tool.uv]
+package = false
