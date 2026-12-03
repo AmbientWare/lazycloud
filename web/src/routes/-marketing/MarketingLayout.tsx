@@ -11,8 +11,9 @@ import { cn } from "@/lib/utils";
 import { GetStartedButton, shell, type MarketingRoute } from "./MarketingPrimitives";
 
 const navigation: readonly { label: string; to?: MarketingRoute; href?: string }[] = [
-  { label: "Examples", href: `${EXAMPLES_URL}/index` },
+  { label: "Platform", to: "/platform" },
   { label: "Pricing", to: "/pricing" },
+  { label: "Examples", href: `${EXAMPLES_URL}/index` },
   { label: "Docs", href: DOCS_URL },
 ];
 
@@ -99,6 +100,9 @@ export function MarketingLayout({ children }: { children: ReactNode }) {
             className="flex flex-wrap items-center gap-x-5 gap-y-1 md:justify-end"
             aria-label="Footer navigation"
           >
+            <Link className={footerLink} to="/platform">
+              Platform
+            </Link>
             <Link className={footerLink} to="/pricing">
               Pricing
             </Link>

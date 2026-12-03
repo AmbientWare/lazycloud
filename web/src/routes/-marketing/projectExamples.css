@@ -1,0 +1,46 @@
+.project-example-card {
+  transition: border-color 180ms ease;
+}
+.project-example-card:hover {
+  border-color: color-mix(in oklab, var(--brand) 45%, var(--border));
+}
+.project-example-art {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.project-example-art img {
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+  margin-inline: auto;
+  object-position: center 66%;
+  transform: translateY(-24px);
+  filter: grayscale(0.25) brightness(1.15);
+  mask-image:
+    linear-gradient(black 75%, transparent 100%),
+    linear-gradient(90deg, transparent, black 12%, black 88%, transparent);
+  mask-composite: intersect;
+}
+.project-example-card::before,
+.project-example-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.project-example-card::before {
+  background: linear-gradient(
+    180deg,
+    transparent 20%,
+    color-mix(in oklab, var(--background) 15%, transparent) 40%,
+    color-mix(in oklab, var(--background) 88%, transparent) 70%,
+    var(--background) 100%
+  );
+}
+.project-example-card::after {
+  background-image: var(--surface-grain);
+  background-size: 180px 180px;
+  opacity: 0.3;
+}

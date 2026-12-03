@@ -6,6 +6,10 @@ import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
 import { watchOnScreen } from "@/lib/on-screen";
 
 const IDLE_AFTER = 2500;
+const WAVE_FIRST = 2.5;
+const WAVE_EVERY = 18;
+const WAVE_FOR = 1.5;
+const WAVE_EASE = 0.16;
 
 export function createCloudMascotScene(
   canvas: HTMLCanvasElement,
@@ -115,6 +119,45 @@ export function createCloudMascotScene(
   face.add(surprised);
   face.position.z = 0.64;
 
+  const glove = new THREE.MeshStandardMaterial({ color: scenePalette.glint, roughness: 0.7 });
+  const hand = new THREE.Group();
+  const palmGeometry = new THREE.SphereGeometry(0.21, 24, 18);
+  geometries.push(palmGeometry);
+  const digits = [
+    { x: -0.2, y: 0.14, length: 0.08, lean: 1.15 },
+    { x: -0.12, y: 0.3, length: 0.12, lean: 0.28 },
+    { x: 0, y: 0.34, length: 0.15, lean: 0 },
+    { x: 0.12, y: 0.3, length: 0.11, lean: -0.28 },
+  ].map((digit) => {
+    const geometry = new THREE.CapsuleGeometry(0.07, digit.length, 6, 14);
+    geometry.translate(0, digit.length / 2, 0);
+    geometries.push(geometry);
+    return { ...digit, geometry };
+  });
+  for (const [fill, grow, depth] of [
+    [ink, 1.3, -0.08],
+    [glove, 1, 0],
+  ] as const) {
+    const layer = new THREE.Group();
+    const palm = new THREE.Mesh(palmGeometry, fill);
+    palm.position.y = 0.2;
+    palm.scale.set(1, 1.05, 0.5);
+    layer.add(palm);
+    for (const digit of digits) {
+      const mesh = new THREE.Mesh(digit.geometry, fill);
+      mesh.position.set(digit.x, digit.y, 0);
+      mesh.rotation.z = digit.lean;
+      mesh.scale.z = 0.6;
+      layer.add(mesh);
+    }
+    layer.scale.set(grow, grow, grow === 1 ? 1 : 0.3);
+    layer.position.set(0, (1 - grow) * 0.22, depth);
+    hand.add(layer);
+  }
+  hand.position.set(1.3, -1.2, 0.85);
+  hand.visible = false;
+  cloud.add(hand);
+
   const motion = window.matchMedia(REDUCED_MOTION_QUERY);
   const pointer = new THREE.Vector2();
   const glance = new THREE.Vector2();
@@ -176,6 +219,21 @@ export function createCloudMascotScene(
       cloud.scale.set(1 - chuckle * 0.025, 1 + chuckle * 0.035, 1);
       laugh.scale.y = 1 + chuckle * 0.2;
     } else laugh.scale.y = 1;
+    const waveAge = (elapsed - WAVE_FIRST) % WAVE_EVERY;
+    hand.visible = !motion.matches && !celebrating && elapsed >= WAVE_FIRST && waveAge < WAVE_FOR;
+    if (hand.visible) {
+      const reach = Math.sin(
+        (Math.min(1, waveAge / WAVE_EASE, (WAVE_FOR - waveAge) / WAVE_EASE) * Math.PI) / 2,
+      );
+      hand.scale.setScalar(1.35 * reach * (1 + 0.18 * Math.sin(reach * Math.PI)) + 0.01);
+      hand.position.y = -1.2 + reach * 0.4;
+      hand.rotation.z = -0.15 + Math.sin(waveAge * 22) * 0.3 * reach;
+      cloud.rotation.z += reach * 0.045;
+      for (const [index, eye] of eyes.entries()) {
+        eye.visible = false;
+        happyEyes[index].visible = true;
+      }
+    }
     renderer.render(scene, camera);
   }
   function tick(now: number) {
@@ -268,6 +326,7 @@ export function createCloudMascotScene(
       motion.removeEventListener("change", syncMotion);
       for (const geometry of geometries) geometry.dispose();
       material.dispose();
+      glove.dispose();
       ink.dispose();
       highlight.dispose();
       renderer.dispose();

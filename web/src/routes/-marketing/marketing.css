@@ -59,10 +59,19 @@
   padding-block: clamp(2rem, 4svh, 4rem);
 }
 
-.marketing-hero h1 em {
-  display: inline;
+.marketing-site :is(h1, h2):is(.text-display, .text-title) em {
   font-style: normal;
   color: var(--brand);
+  font-weight: var(--font-weight-bold);
+  font-size: 0.8em;
+  letter-spacing: var(--tracking-tight);
+  text-transform: uppercase;
+}
+
+@media (min-width: 1024px) and (max-width: 1099px) {
+  .marketing-site h1.text-display em {
+    font-size: 0.7em;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

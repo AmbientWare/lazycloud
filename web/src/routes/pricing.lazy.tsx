@@ -25,7 +25,7 @@ import {
   MarketingHero,
   shell,
 } from "./-marketing/MarketingPrimitives";
-import { computeGroups, RateList, type Meter, type RateGroup } from "./-marketing/UsageRates";
+import { platformFleetGroups, RateList, type Meter, type RateGroup } from "./-marketing/UsageRates";
 import "./pricing.css";
 
 export const Route = createLazyFileRoute("/pricing")({
@@ -133,7 +133,7 @@ function MarketingPricing() {
               {catalog && placement ? (
                 <RateList
                   groups={[
-                    ...computeGroups(placement, catalog.gpu_rates, meter),
+                    ...platformFleetGroups(placement, catalog.gpu_rates, meter),
                     ...platformGroups(catalog),
                   ]}
                 />
