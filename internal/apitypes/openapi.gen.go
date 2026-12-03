@@ -5156,6 +5156,12 @@ type ShapeRate struct {
 	NanosPerMemoryGibHour int64        `json:"nanos_per_memory_gib_hour"`
 }
 
+// SignedOut defines model for SignedOut.
+type SignedOut struct {
+	// ContinueUrl Where the browser goes to end the sign-in provider's session.
+	ContinueUrl *string `json:"continue_url,omitempty"`
+}
+
 // SnapshotRequest defines model for SnapshotRequest.
 type SnapshotRequest struct {
 	// SnapshotId The id the snapshot takes; a new one by default.

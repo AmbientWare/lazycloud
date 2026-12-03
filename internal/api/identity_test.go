@@ -166,8 +166,10 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	if status := e.do("DELETE", "/v1/sessions/current", *poll.Token, nil, &apiErr); status != 401 {
 		t.Fatalf("token sign-out: %d %+v", status, apiErr)
 	}
-	if resp := b.do("DELETE", "/v1/sessions/current", nil, nil); resp.StatusCode != 204 || b.cookies[api.SessionCookie] != "" {
-		t.Fatalf("sign out: %d %v", resp.StatusCode, b.cookies)
+	var signedOut apitypes.SignedOut
+	if resp := b.do("DELETE", "/v1/sessions/current", nil, &signedOut); resp.StatusCode != 200 || b.cookies[api.SessionCookie] != "" ||
+		signedOut.ContinueUrl == nil || e.workos.CheckedSignOutSession(*signedOut.ContinueUrl) != identitytest.SessionBegunBy("code-user_42") {
+		t.Fatalf("sign out: %d %v %+v", resp.StatusCode, b.cookies, signedOut)
 	}
 	if resp := b.do("GET", "/v1/me", nil, &apiErr); resp.StatusCode != 401 || apiErr.Code != apitypes.Unauthenticated {
 		t.Fatalf("after sign-out: %d %+v", resp.StatusCode, apiErr)
