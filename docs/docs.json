@@ -107,7 +107,8 @@
           "cli/compute",
           "cli/webhooks",
           "cli/auth",
-          "cli/scaffolding"
+          "cli/scaffolding",
+          "cli/stack"
         ]
       },
       {

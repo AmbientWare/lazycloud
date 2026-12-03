@@ -9,6 +9,7 @@ Run these commands from this downloaded project directory:
 
 ```bash
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run python -m site_monitor.configure
 uv run lazycloud deploy site_monitor.app:app
@@ -36,6 +37,9 @@ two secrets when you no longer need them.
 [Full guide](https://docs.lazycloud.dev/examples/site-monitor)
 
 ## Keep your project reproducible
+
+`stack init` writes agent skills to `.agents/skills` and a rules section to
+`AGENTS.md`. Commit them with your code.
 
 `pyproject.toml` pins the SDK version that supplied this example. `uv sync`
 creates the local environment and `uv.lock`. Commit the lockfile with your

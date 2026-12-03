@@ -4,6 +4,7 @@ Run these commands from this downloaded project directory:
 
 ```bash
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run python quickstart.py
 uv run lazycloud run quickstart:hello LazyCloud
@@ -19,6 +20,9 @@ settings live in `quickstart.py`.
 [Full guide](https://docs.lazycloud.dev/getting-started/quickstart)
 
 ## Keep your project reproducible
+
+`stack init` writes agent skills to `.agents/skills` and a rules section to
+`AGENTS.md`. Commit them with your code.
 
 `pyproject.toml` pins the SDK version that supplied this example. `uv sync`
 creates the local environment and `uv.lock`. Commit the lockfile with your code;

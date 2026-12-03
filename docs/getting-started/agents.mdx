@@ -37,6 +37,37 @@ and headless agents use an access token; see
 The agent's loop is the [quickstart](/getting-started/quickstart) loop: edit,
 `uv run pytest`, `uv run lazycloud run`, `uv run lazycloud deploy`.
 
+## Give the agent skills and rules
+
+```bash
+cd my-project
+uv run lazycloud stack init
+```
+
+`stack init` writes three things into the project, and needs no sign-in:
+
+- A `lazycloud` skill with the practices for building on LazyCloud.
+- Development skills that keep the code maintainable, such as a review
+  before each pull request.
+- A rules section in `AGENTS.md` that sets the tools, the structure rules, and
+  when the agent opens each skill.
+
+Skills land in `.agents/skills`, which Codex and Cursor read, with links in
+`.claude/skills` for Claude Code. The rules sit between two marker comments
+in `AGENTS.md`; anything you write outside them stays as it is. Committing
+all of it gives everyone on the project the same agent behavior.
+
+The skills ship inside the client, so a newer client carries newer skills:
+
+```bash
+uv run lazycloud update
+uv run lazycloud stack update
+```
+
+`stack update` replaces the installed skills and the marked rules, so your
+own rules belong outside the markers or in a skill of your own. The
+[`stack` reference](/cli/stack) covers both commands.
+
 ## Run the agent in the cloud
 
 A devbox installs Codex, Claude Code, OpenCode and Pi when its image builds,

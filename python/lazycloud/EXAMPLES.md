@@ -8,6 +8,7 @@ lazycloud example list
 lazycloud example download image-studio
 cd image-studio
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login --token <token>
 uv run lazycloud deploy image_studio.app:app
 ```
