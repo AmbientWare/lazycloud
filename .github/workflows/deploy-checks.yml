@@ -46,6 +46,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Terraform's providers from the run that last downloaded them.
+      - uses: actions/cache@v6
+        with:
+          path: deploy/terraform/*/.terraform
+          key: terraform-${{ hashFiles('deploy/terraform/*/.terraform.lock.hcl', 'deploy/check.sh') }}
       - name: Chart, manifests, Terraform, workflows and scripts
         run: deploy/check.sh
       - name: Image files changed

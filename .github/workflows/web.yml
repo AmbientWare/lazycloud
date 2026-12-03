@@ -53,6 +53,14 @@ jobs:
         with:
           bun-version: "1.3.12"
 
+      # Packages come from the run that last downloaded this lockfile's, so
+      # an install reaches the registry only when the lockfile changes.
+      - name: Packages from the run that last downloaded them
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ hashFiles('web/bun.lock') }}
+
       - name: Install dependencies
         working-directory: web
         run: bun install --frozen-lockfile
