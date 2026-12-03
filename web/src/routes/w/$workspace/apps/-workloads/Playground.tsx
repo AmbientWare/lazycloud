@@ -1,14 +1,24 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Loader2, Play } from "lucide-react";
+import { ArrowUpRight, Play } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { PanelError } from "@/components/shared/PanelError";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { ResultBody } from "@/components/shared/TaskDrawer/ResultBody";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
 import {
   invokeFunction,
@@ -30,14 +40,8 @@ import {
   type PlaygroundField,
 } from "./playground-form";
 
-/**
- * In-UI invoke for a deployed function or endpoint. The form is built from
- * the release's recorded callable contract; flat primitive parameters get
- * typed inputs, anything richer gets a raw JSON editor. A function runs
- * through its invoke operation, or as a task when it returns a Python object
- * so the task stores the result. An endpoint is called at its path on this
- * origin, which the session authenticates.
- */
+const OMITTED = "omitted";
+
 export function Playground({
   workspace,
   detail,
@@ -76,7 +80,6 @@ function PlaygroundForm({
     mutationFn: (body: JsonValue) => {
       if (http) {
         const { route = "", methods = [] } = release.spec.http ?? {};
-        // POST carries the payload; an endpoint that takes no POST gets its first method.
         const method = methods.length === 0 || methods.includes("POST") ? "POST" : methods[0];
         return invokeHttp(http.invoke_path + route, method, body);
       }
@@ -130,25 +133,20 @@ function PlaygroundForm({
         ) : (
           <div>
             <div className="micro-label mb-1">JSON payload</div>
-            <textarea
+            <Textarea
               value={rawText}
               onChange={(event) => setRawText(event.target.value)}
               spellCheck={false}
               aria-label="JSON payload"
-              className="mono h-24 w-full resize-none rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs outline-none focus:border-ring"
+              className="font-mono h-24 resize-none px-2.5 text-xs"
             />
           </div>
         )}
         <div className="flex items-center gap-3">
-          <Button size="sm" onClick={submit} disabled={invoke.isPending}>
-            {invoke.isPending ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <Play className="size-3.5" />
-            )}
+          <Button size="sm" onClick={submit} pending={invoke.isPending} icon={<Play />}>
             Invoke
           </Button>
-          {inputError ? <span className="text-xs text-destructive">{inputError}</span> : null}
+          <ActionError error={inputError} />
         </div>
         <InvokeOutcome
           result={invoke.data}
@@ -173,34 +171,39 @@ function FieldInput({
   const inputId = `playground-${field.name}`;
   return (
     <div className="flex items-center gap-3">
-      <label htmlFor={inputId} className="mono w-32 shrink-0 truncate text-xs" title={field.name}>
+      <label
+        htmlFor={inputId}
+        className="font-mono w-32 shrink-0 truncate text-xs"
+        title={field.name}
+      >
         {field.name}
         {field.required ? null : <span className="text-muted-foreground">?</span>}
       </label>
       {field.type === "boolean" ? (
-        <select
-          id={inputId}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="h-8 rounded-md border border-border bg-muted/40 px-2 text-xs outline-none focus:border-ring"
+        <Select
+          value={value === "" ? OMITTED : value}
+          onValueChange={(next) => onChange(next === OMITTED ? "" : next)}
         >
-          <option value="">{field.required ? "select…" : "omit"}</option>
-          <option value="true">true</option>
-          <option value="false">false</option>
-        </select>
+          <SelectTrigger id={inputId} size="sm" className="text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={OMITTED}>{field.required ? "Select…" : "Omit"}</SelectItem>
+            <SelectItem value="true">true</SelectItem>
+            <SelectItem value="false">false</SelectItem>
+          </SelectContent>
+        </Select>
       ) : (
-        <input
+        <Input
           id={inputId}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={field.defaultText || field.type}
           inputMode={field.type === "string" ? "text" : "decimal"}
-          className="mono h-8 min-w-0 flex-1 rounded-md border border-border bg-muted/40 px-2.5 text-xs outline-none placeholder:text-muted-foreground/60 focus:border-ring"
+          className="font-mono h-8 flex-1 px-2.5 text-xs"
         />
       )}
-      <span className="w-14 shrink-0 text-right text-[11px] text-muted-foreground">
-        {field.type}
-      </span>
+      <span className="w-14 shrink-0 text-right text-2xs text-muted-foreground">{field.type}</span>
     </div>
   );
 }
@@ -217,12 +220,12 @@ function InvokeOutcome({
   workload: Schemas["Workload"];
 }) {
   if (error) {
-    return <div className="text-xs text-destructive">{error.message}</div>;
+    return <ActionError error={error} />;
   }
   if (!result) return null;
 
   const meta = (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="text-2xs text-muted-foreground">
       HTTP {result.status} · {Math.round(result.durationMs)}ms
     </span>
   );

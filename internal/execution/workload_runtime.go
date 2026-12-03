@@ -23,7 +23,7 @@ var ErrTaskNotRunningHere = errors.New("the task is not running on this containe
 // task's current attempt must run on the container; the principal then
 // carries the attempt and the root of the task's call graph.
 func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID, container ContainerID, task *TaskID) (identity.ContainerPrincipal, error) {
-	row, err := e.queries.ContainerAuthority(ctx, ContainerAuthorityParams{ID: uuid.UUID(container), HostID: hostUUID(host)})
+	row, err := e.queries.ContainerAuthority(ctx, ContainerAuthorityParams{ID: uuid.UUID(container), HostID: host.Ref()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.ContainerPrincipal{}, ErrNotAssigned
 	}
@@ -64,7 +64,7 @@ func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID,
 func (e *Execution) StartFailed(ctx context.Context, host compute.HostID, container ContainerID, message string) error {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		state, err := e.queries.WithTx(tx).LockStartingContainer(ctx, LockStartingContainerParams{
-			ID: uuid.UUID(container), HostID: hostUUID(host),
+			ID: uuid.UUID(container), HostID: host.Ref(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotAssigned
@@ -93,9 +93,6 @@ const (
 	CallbackCancelled CallbackEvent = "cancelled"
 )
 
-// recordCallbacks records in tx a callback for each task whose release has
-// a callback_url and, for a terminal event, the task's webhook events.
-// failures, nil or one per task, are the attempt failures behind retries.
 func recordCallbacks(ctx context.Context, tx pgx.Tx, event CallbackEvent, tasks []uuid.UUID, failures []Failure) error {
 	if len(tasks) == 0 {
 		return nil

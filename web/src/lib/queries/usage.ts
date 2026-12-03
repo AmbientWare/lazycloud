@@ -2,6 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
 
+import { nextListCursor } from "./infinite-list";
 import { accountQueryKeys } from "./workspace-keys";
 
 export type UsageCostWindow = {
@@ -18,13 +19,6 @@ export type UsageCostScope = {
   limit?: number;
 };
 
-/**
- * Every workspace this account is invoiced for, over one window.
- *
- * Not workspace-scoped and not keyed by one: the provider invoices an account,
- * so the figure someone opens this page to see spans the workspaces they hold
- * rather than the one the sidebar happens to have selected.
- */
 export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCostScope) {
   const { groupBy, appId, workspaceId, workloadId, category, limit = 50 } = scope;
   return infiniteQueryOptions({
@@ -37,9 +31,9 @@ export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCo
       workloadId: workloadId ?? null,
       category: category ?? null,
     }),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      ok(
+    initialPageParam: "",
+    queryFn: async ({ pageParam }) => {
+      const page = await ok(
         api.GET("/v1/billing/costs", {
           params: {
             query: {
@@ -51,20 +45,18 @@ export function accountCostsQueryOptions(window: UsageCostWindow, scope: UsageCo
               workspace_id: workspaceId,
               workload_id: workloadId,
               category,
-              cursor: pageParam,
+              cursor: pageParam || undefined,
             },
           },
         }),
-      ),
-    getNextPageParam: (page) => page.next_cursor,
+      );
+      return { data: page.rows, next: page.next_cursor ?? "", currency: page.currency };
+    },
+    getNextPageParam: nextListCursor,
     staleTime: 30_000,
   });
 }
 
-/**
- * The same account's spend, cut into the intervals a chart is drawn from. One
- * request answers the whole window, including the intervals nothing ran in.
- */
 export function accountCostSeriesQueryOptions(
   window: UsageCostWindow,
   bucket: Schemas["UsageCostBucket"],
@@ -81,7 +73,6 @@ export function accountCostSeriesQueryOptions(
   });
 }
 
-/** The UTC calendar month an instant falls in, as the window the API takes. */
 export function calendarMonthWindow(at: Date): UsageCostWindow {
   const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
   const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1));

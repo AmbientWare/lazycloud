@@ -1,39 +1,25 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { activeWorkspace, signIn, workspaceRoute, type Schemas } from "./fixtures/workspaces";
+import {
+  app as appFixture,
+  statusCounts,
+  workload as workloadFixture,
+  workspace,
+} from "../../src/test/fixtures";
+import { signIn, workspaceRoute, type Schemas } from "./fixtures/workspaces";
 
-const app: Schemas["App"] = {
-  id: "app-1",
-  name: "square_app",
-  state: "active",
-  workloads: 1,
-  running_containers: 0,
-  created_at: "2026-01-01T09:00:00Z",
-};
+const app = appFixture({ name: "square_app" });
 
-const workload: Schemas["Workload"] = {
-  id: "stub-1",
+const workload = workloadFixture({
   app: "square_app",
-  app_state: "active",
   name: "square",
-  kind: "function",
-  state: "active",
-  running_containers: 0,
   release_id: "release-1",
   version: 7,
-  created_at: "2026-01-01T09:00:00Z",
   deployed_at: "2026-01-01T10:00:00Z",
-};
-
-function statusCounts(counts: Partial<Schemas["TaskStatusCounts"]>): Schemas["TaskStatusCounts"] {
-  return { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, ...counts };
-}
+});
 
 async function mockControlPlane(page: Page) {
-  await signIn(page, [
-    activeWorkspace("workspace-test", "acme"),
-    activeWorkspace("workspace-second", "beta"),
-  ]);
+  await signIn(page, [workspace("workspace-test", "acme"), workspace("workspace-second", "beta")]);
   await page.route(workspaceRoute("metrics/tasks"), async (route) => {
     const end = new Date();
     await route.fulfill({

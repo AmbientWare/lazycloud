@@ -8,10 +8,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// Credential names, the environment variables the SDK reads them from.
-//
 //nolint:gosec // Names of credentials, not credentials.
 const (
 	awsAccessKeyID         = "AWS_ACCESS_KEY_ID"
@@ -41,7 +41,6 @@ const (
 	githubTokenOnlyAccount = "x-access-token"
 )
 
-// basicPairs are username and password names in the order they are tried.
 func basicPairs() [][2]string {
 	return [][2]string{
 		{lowercaseUsername, lowercasePassword},
@@ -53,7 +52,6 @@ func basicPairs() [][2]string {
 	}
 }
 
-// knownCredential reports whether name is a documented credential name.
 func knownCredential(name string) bool {
 	switch name {
 	case awsAccessKeyID, awsSecretAccessKey, awsSessionToken, awsRegion, gcpAccessToken, googleCredentials,
@@ -70,12 +68,8 @@ func knownCredential(name string) bool {
 
 var ecrHost = regexp.MustCompile(`^\d{12}\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$`)
 
-// ecrToken exchanges AWS keys for an ECR registry login.
 type ecrToken func(ctx context.Context, region, accessKey, secretKey, sessionToken string) (*Auth, error)
 
-// registryAuth turns the credentials a definition carries into the login for
-// host. Names other than the documented ones are ignored; nil means the
-// registry is read anonymously.
 func registryAuth(ctx context.Context, host string, given map[string]string, exchange ecrToken) (*Auth, error) {
 	creds := map[string]string{}
 	for k, v := range given {
@@ -84,7 +78,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 		}
 	}
 	if len(creds) == 0 {
-		return nil, nil //nolint:nilnil // No credentials means anonymous access.
+		return nil, nil // No credentials means anonymous access.
 	}
 	switch {
 	case ecrHost.MatchString(host):
@@ -94,7 +88,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 		region := ecrHost.FindStringSubmatch(host)[1]
 		auth, err := exchange(ctx, region, creds[awsAccessKeyID], creds[awsSecretAccessKey], creds[awsSessionToken])
 		if err != nil {
-			return nil, invalid("ECR refused the AWS credentials for %s: %v", host, err)
+			return nil, apitypes.Invalid("ECR refused the AWS credentials for %s: %v", host, err)
 		}
 		return auth, nil
 	case hostIn(host, "gcr.io", "pkg.dev"):
@@ -107,7 +101,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 			}
 			return &Auth{Username: "_json_key", Password: account}, nil
 		}
-		return nil, invalid("%s or %s is required for %s", gcpAccessToken, googleCredentials, host)
+		return nil, apitypes.Invalid("%s or %s is required for %s", gcpAccessToken, googleCredentials, host)
 	case hostIn(host, "azurecr.io"):
 		if err := require(creds, azureClientID, azureClientSecret); err != nil {
 			return nil, err
@@ -126,7 +120,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 		if token := creds[githubToken]; token != "" {
 			return &Auth{Username: githubTokenOnlyAccount, Password: token}, nil
 		}
-		return nil, nil //nolint:nilnil // Anonymous.
+		return nil, nil // Anonymous.
 	}
 	for _, name := range []string{ngcAPIKey, githubToken, dockerhubToken} {
 		if token := creds[name]; token != "" && (name != githubToken || creds[githubUsername] == "") {
@@ -138,7 +132,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 			return auth, err
 		}
 	}
-	return nil, nil //nolint:nilnil // Anonymous.
+	return nil, nil // Anonymous.
 }
 
 func hostIn(host string, suffixes ...string) bool {
@@ -154,24 +148,22 @@ func hostIn(host string, suffixes ...string) bool {
 func require(creds map[string]string, names ...string) error {
 	for _, n := range names {
 		if creds[n] == "" {
-			return invalid("registry credential %s is missing or empty", n)
+			return apitypes.Invalid("registry credential %s is missing or empty", n)
 		}
 	}
 	return nil
 }
 
-// basicPair returns the pair when both names are set, nil when neither is,
-// and an error when only one is.
 func basicPair(creds map[string]string, user, password string) (*Auth, error) {
 	u, p := creds[user], creds[password]
 	switch {
 	case u == "" && p == "":
-		return nil, nil //nolint:nilnil // Neither is set.
+		return nil, nil // Neither is set.
 	case u == "" || p == "":
 		if user == githubUsername && u == "" {
-			return nil, nil //nolint:nilnil // A token alone is handled by the caller.
+			return nil, nil // A token alone is handled by the caller.
 		}
-		return nil, invalid("set both %s and %s", user, password)
+		return nil, apitypes.Invalid("set both %s and %s", user, password)
 	}
 	return &Auth{Username: u, Password: p}, nil
 }
@@ -183,16 +175,14 @@ func validServiceAccount(value string) error {
 		PrivateKey  string `json:"private_key"`
 	}
 	if err := json.Unmarshal([]byte(value), &account); err != nil {
-		return invalid("%s must hold service-account JSON", googleCredentials)
+		return apitypes.Invalid("%s must hold service-account JSON", googleCredentials)
 	}
 	if account.Type != "service_account" || account.ClientEmail == "" || account.PrivateKey == "" {
-		return invalid("%s is not service-account JSON", googleCredentials)
+		return apitypes.Invalid("%s is not service-account JSON", googleCredentials)
 	}
 	return nil
 }
 
-// exchangeECR is the production ECR login: GetAuthorizationToken with the
-// caller's keys in the registry's region.
 func exchangeECR(ctx context.Context, region, accessKey, secretKey, sessionToken string) (*Auth, error) {
 	client := ecr.New(ecr.Options{
 		Region:      region,

@@ -83,8 +83,7 @@ function accountTerm(catalog: PricingCatalog): string {
   return `New accounts get ${formatCostNanos(catalog.trial.amount_nanos)} in one-time trial credit, valid for ${catalog.trial.duration_days} days. Without a saved card, the limit is ${countLabel(terms.max_concurrent_cpu_containers, "CPU container")} and ${countLabel(terms.max_concurrent_gpus, "GPU card")} at once, using ${terms.gpu_types.join(", ")}. Add a card and credit to use all offered GPU models on any plan, subject to availability. Monthly plan credit expires at the end of the billing period. Purchased credit never expires.`;
 }
 
-const sectionTitle =
-  "font-sans text-[clamp(1.75rem,4.2vw,2.5rem)] leading-[1.08] font-[550] tracking-[-0.045em] text-balance [&_em]:text-brand [&_em]:not-italic";
+const sectionTitle = "text-heading text-balance [&_em]:text-brand [&_em]:not-italic";
 
 function MarketingPricing() {
   const [meter, setMeter] = useState<Meter>("hour");
@@ -102,10 +101,10 @@ function MarketingPricing() {
       <main className="marketing-hero-page" id="marketing-main">
         <MarketingHero className="pricing-hero">
           <div className="flex min-w-0 flex-col">
-            <h1 className="max-w-[620px] text-balance">
+            <h1 className="max-w-2xl text-display text-balance">
               Compute pricing <em>by the second.</em>
             </h1>
-            <p className="mt-5 max-w-[540px] text-base leading-[1.58] text-muted-foreground sm:mt-6 sm:text-lg">
+            <p className="mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
               Pay for compute while your container is running.
             </p>
             <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
@@ -122,9 +121,7 @@ function MarketingPricing() {
 
           <MarketingCard surface="frame" className="flex min-w-0 flex-col p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-              <h2 className="font-sans text-[clamp(1.625rem,3vw,2.125rem)] leading-[1.08] font-[550] tracking-[-0.045em]">
-                Usage rates
-              </h2>
+              <h2 className="text-heading">Usage rates</h2>
               <MeterToggle
                 controls={fleetRatesId}
                 disabled={!catalog}
@@ -154,7 +151,7 @@ function MarketingPricing() {
               )}
             </div>
             <a
-              className="interactive-link mt-5 text-[12.5px] text-muted-foreground underline underline-offset-4"
+              className="interactive-link mt-5 text-xs text-muted-foreground underline underline-offset-4"
               href={new URL("/platform/plans#compute-pricing", DOCS_URL).href}
             >
               Pricing details
@@ -167,7 +164,7 @@ function MarketingPricing() {
           id="plans"
         >
           <div className={shell}>
-            <MarketingReveal className="mb-5 max-w-[44rem]">
+            <MarketingReveal className="mb-5 max-w-2xl">
               <h2 className={sectionTitle}>Pricing plans</h2>
             </MarketingReveal>
             {catalog ? (
@@ -177,18 +174,16 @@ function MarketingPricing() {
                     <MarketingCard surface="frame" asChild key={plan.terms_version}>
                       <article className="flex min-w-0 flex-col p-4 sm:p-5">
                         <div className="flex flex-wrap items-center justify-between gap-3">
-                          <h3 className="font-sans text-[24px] leading-[1.08] font-[550] tracking-[-0.045em]">
-                            {plan.name}
-                          </h3>
+                          <h3 className="text-xl font-medium tracking-tight">{plan.name}</h3>
                           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                            <span className="font-sans text-[36px] leading-none font-medium tracking-[-0.055em] tabular-nums">
+                            <span className="text-4xl font-medium tracking-tight tabular-nums">
                               {formatCostNanos(plan.monthly_nanos)}
                             </span>
-                            <span className="text-[12px] text-muted-foreground">per month</span>
+                            <span className="text-xs text-muted-foreground">per month</span>
                           </p>
                         </div>
                         <MarketingCard surface="raised" className="my-4 px-3 py-2.5" asChild>
-                          <dl className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[13px]">
+                          <dl className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
                             <dt className="text-muted-foreground">Monthly usage credit</dt>
                             <dd className="font-mono font-medium text-brand">
                               {formatCostNanos(plan.included_nanos)}
@@ -197,7 +192,7 @@ function MarketingPricing() {
                         </MarketingCard>
                         <MarketingCard
                           surface="inset"
-                          className="px-3 py-1 text-[13px] [--surface-grain-blend:soft-light]"
+                          className="px-3 py-1 text-sm [--surface-grain-blend:soft-light]"
                           asChild
                         >
                           <dl>
@@ -245,7 +240,7 @@ function MarketingPricing() {
                             />
                           </dl>
                         </MarketingCard>
-                        <details className="my-3 text-[12px] text-muted-foreground">
+                        <details className="my-3 text-xs text-muted-foreground">
                           <summary className="cursor-pointer py-1.5 underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
                             {plan.name} plan terms
                           </summary>
@@ -324,7 +319,7 @@ function MeterToggle({
               type="radio"
               value={option.value}
             />
-            <span className="inline-flex min-h-8 items-center rounded-md px-3.5 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground peer-checked:bg-brand peer-checked:font-semibold peer-checked:text-brand-foreground peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand [@media(pointer:coarse)]:min-h-11">
+            <span className="inline-flex min-h-8 items-center rounded-md px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground peer-checked:bg-brand peer-checked:font-semibold peer-checked:text-brand-foreground peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand [@media(pointer:coarse)]:min-h-11">
               {option.label}
             </span>
           </label>

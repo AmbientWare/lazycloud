@@ -34,9 +34,6 @@ def read() -> int:
 func TestCloudBucketsMountOverHTTPS(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
-	if p.geesefs == "" {
-		t.Skip("volume mounts need GeeseFS; run deploy/local/fetch-geesefs.sh")
-	}
 	ctx := t.Context()
 	prefix := "cloud/" + uuid.NewString() + "/"
 	if _, err := tlsStore.Client(true).PutObject(ctx, &s3.PutObjectInput{

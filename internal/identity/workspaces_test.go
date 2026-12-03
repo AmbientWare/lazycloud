@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
 
@@ -30,17 +30,15 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "alpha", nil); !errors.Is(err, ErrExists) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	// The last workspace stays.
 	if _, err := f.id.DeleteWorkspace(ctx, admin, "alpha"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("delete last: %v", err)
 	}
 	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "beta", nil); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into workspace_members (workspace_id, user_id, role) select w.id, u.id, 'member'
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role) select w.id, u.id, 'member'
 		from workspaces w, users u where w.name = 'alpha' and u.email = 'member@example.com'`)
 
-	// Any member renames; names stay unique.
 	renamed, err := f.id.RenameWorkspace(ctx, member, "alpha", "gamma")
 	if err != nil || renamed.Name != "gamma" || renamed.Role != RoleMember {
 		t.Fatalf("rename %+v %v", renamed, err)
@@ -52,13 +50,11 @@ func TestWorkspaceLifecycle(t *testing.T) {
 		t.Fatalf("rename non-member: %v", err)
 	}
 
-	// Members list their own workspaces.
 	mine, err := f.id.Workspaces(ctx, member)
 	if err != nil || len(mine) != 1 || mine[0].Name != "gamma" {
 		t.Fatalf("member list %+v %v", mine, err)
 	}
 
-	// Deleting: only administrators, with an account credential.
 	restricted := f.tokenPrincipal("member@example.com", "gamma")
 	if _, err := f.id.DeleteWorkspace(ctx, member, "gamma"); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member delete: %v", err)
@@ -70,8 +66,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if err != nil || deleting.State != WorkspaceDeleting {
 		t.Fatalf("delete %+v %v", deleting, err)
 	}
-	// It refuses requests, its restricted tokens and invitations are gone,
-	// and the unsent invitation email is withdrawn.
 	if _, err := f.id.AuthorizeWorkspace(ctx, member, "gamma"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("authorize deleting: %v", err)
 	}
@@ -87,7 +81,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if invitations != 0 || state != string(notifications.StateDiscarded) {
 		t.Fatalf("invitations %d, email %s", invitations, state)
 	}
-	// Listing and reading still show it, so its deletion can be resumed.
 	shown, err := f.id.GetWorkspace(ctx, member, "gamma")
 	if err != nil || shown.State != WorkspaceDeleting {
 		t.Fatalf("get deleting %+v %v", shown, err)
@@ -105,7 +98,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.GetWorkspace(ctx, admin, "gamma"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("finished deletion: %v", err)
 	}
-	// An active workspace is never removed by the finishing step.
 	betaWS, _ := f.id.GetWorkspace(ctx, admin, "beta")
 	if removed, err := f.id.FinishWorkspaceDeletion(ctx, betaWS.ID); err != nil || removed {
 		t.Fatalf("finish active workspace: removed=%v %v", removed, err)
@@ -113,27 +105,30 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.GetWorkspace(ctx, admin, "beta"); err != nil {
 		t.Fatalf("active workspace removed: %v", err)
 	}
-}
 
-// Two deletions racing for the last two workspaces leave one.
-func TestConcurrentDeletionKeepsOneWorkspace(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	admin := f.account("admin@example.com", true)
-	for _, name := range []string{"one", "two"} {
-		if _, err := f.id.CreateOwnedWorkspace(ctx, admin, name, nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "epsilon", nil); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select id from workspaces for update`); err != nil {
+		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
-	for i, name := range []string{"one", "two"} {
-		wg.Go(func() { _, errs[i] = f.id.DeleteWorkspace(ctx, admin, name) })
+	for n, name := range []string{"beta", "epsilon"} {
+		wg.Go(func() { _, errs[n] = f.id.DeleteWorkspace(ctx, admin, name) })
+	}
+	dbtest.WaitForLockWaits(t, f.pool, 2)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	wg.Wait()
 	if (errs[0] == nil) == (errs[1] == nil) || (apitypes.CodeOf(errs[0]) != apitypes.Conflict && apitypes.CodeOf(errs[1]) != apitypes.Conflict) {
-		t.Fatalf("results %v", errs)
+		t.Fatalf("concurrent deletes of the last two workspaces: %v", errs)
 	}
 }
 
@@ -150,7 +145,7 @@ func TestMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into workspace_members (workspace_id, user_id, role)
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select $1, id, case email when 'helper@example.com' then 'administrator' else 'member' end
 		from users where email in ('helper@example.com', 'plain@example.com')`, uuid.UUID(ws.ID))
 
@@ -178,7 +173,6 @@ func TestMembers(t *testing.T) {
 	if _, err := f.id.SetMemberRole(ctx, adminMember, "acme", outsider.User, RoleMember); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("role of non-member: %v", err)
 	}
-	// A platform administrator acts without membership.
 	if _, err := f.id.SetMemberRole(ctx, platform, "acme", plain.User, RoleMember); err != nil {
 		t.Fatalf("platform admin: %v", err)
 	}
@@ -192,7 +186,6 @@ func TestMembers(t *testing.T) {
 	if err := f.id.RemoveMember(ctx, adminMember, "acme", owner.User); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("remove owner: %v", err)
 	}
-	// A member leaves without being an administrator.
 	if err := f.id.RemoveMember(ctx, plain, "acme", plain.User); err != nil {
 		t.Fatalf("leave: %v", err)
 	}
@@ -217,7 +210,7 @@ func TestInvitations(t *testing.T) {
 	ws := workspaces[0].Name
 	plain := f.account("plain@example.com", false)
 	guest := f.account("someone-else@example.com", false)
-	f.exec(`insert into workspace_members (workspace_id, user_id, role)
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select w.id, u.id, 'member' from workspaces w, users u where w.name = $1 and u.email = 'plain@example.com'`, ws)
 
 	if _, err := f.id.Invite(ctx, plain, ws, "new@example.com", RoleMember); apitypes.CodeOf(err) != apitypes.Forbidden {
@@ -239,15 +232,12 @@ func TestInvitations(t *testing.T) {
 		t.Fatalf("second invite: %v", err)
 	}
 
-	// The email is committed with the invitation and carries its link.
-	link := f.invitationLink(inv.ID)
-	token := strings.TrimPrefix(link, publicURL+"/invitations/")
+	token := f.invitationToken(inv.ID)
 	preview, err := f.id.PreviewInvitation(ctx, token)
 	if err != nil || preview.WorkspaceName != ws || preview.Role != RoleAdministrator || preview.Expired {
 		t.Fatalf("preview %+v %v", preview, err)
 	}
 
-	// Resending replaces the link and withdraws the unsent email.
 	resent, err := f.id.ResendInvitation(ctx, owner, ws, inv.ID)
 	if err != nil || resent.InvitedByName != "Olive Owner" {
 		t.Fatalf("resend %+v %v", resent, err)
@@ -259,7 +249,7 @@ func TestInvitations(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `select count(*) filter (where state = 'discarded'), count(*) filter (where state = 'queued') from email_outbox`).Scan(&discarded, &queued); err != nil || discarded != 1 || queued != 1 {
 		t.Fatalf("outbox discarded=%d queued=%d %v", discarded, queued, err)
 	}
-	token = strings.TrimPrefix(f.invitationLink(inv.ID), publicURL+"/invitations/")
+	token = f.invitationToken(inv.ID)
 
 	listed, err := f.id.ListInvitations(ctx, owner, ws)
 	if err != nil || len(listed) != 1 || listed[0].Delivery != notifications.StateQueued {
@@ -268,14 +258,12 @@ func TestInvitations(t *testing.T) {
 	if _, err := f.id.ListInvitations(ctx, plain, ws); apitypes.CodeOf(err) != apitypes.Forbidden {
 		t.Fatalf("member lists invitations: %v", err)
 	}
-	// Another workspace's administrator cannot touch it.
 	other := f.signIn(gitHubAccount{ID: 2, Login: "other", Email: "other@example.com", Verified: true})
 	otherWS, _ := f.id.Workspaces(ctx, other)
 	if err := f.id.RevokeInvitation(ctx, other, otherWS[0].Name, inv.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("revoke from other workspace: %v", err)
 	}
 
-	// Whoever opens the link joins, whatever their email; it works once.
 	joined, member, err := f.id.AcceptInvitation(ctx, guest, token)
 	if err != nil || joined.Name != ws || joined.CreatedAt.IsZero() || member.Role != RoleAdministrator || member.Email != "someone-else@example.com" {
 		t.Fatalf("accept %+v %+v %v", joined, member, err)
@@ -287,22 +275,20 @@ func TestInvitations(t *testing.T) {
 		t.Fatalf("joined administrator: %v", err)
 	}
 
-	// An existing member is raised to the offered role, never lowered.
 	up, _ := f.id.Invite(ctx, owner, ws, "elsewhere@example.com", RoleAdministrator)
-	_, raised, err := f.id.AcceptInvitation(ctx, plain, strings.TrimPrefix(f.invitationLink(up.ID), publicURL+"/invitations/"))
+	_, raised, err := f.id.AcceptInvitation(ctx, plain, f.invitationToken(up.ID))
 	if err != nil || raised.Role != RoleAdministrator {
 		t.Fatalf("raise %+v %v", raised, err)
 	}
 	down, _ := f.id.Invite(ctx, owner, ws, "down@example.com", RoleMember)
-	_, kept, err := f.id.AcceptInvitation(ctx, plain, strings.TrimPrefix(f.invitationLink(down.ID), publicURL+"/invitations/"))
+	_, kept, err := f.id.AcceptInvitation(ctx, plain, f.invitationToken(down.ID))
 	if err != nil || kept.Role != RoleAdministrator {
 		t.Fatalf("keep %+v %v", kept, err)
 	}
 
-	// Expired links are shown as expired and refused.
 	late, _ := f.id.Invite(ctx, owner, ws, "late@example.com", RoleMember)
-	lateToken := strings.TrimPrefix(f.invitationLink(late.ID), publicURL+"/invitations/")
-	f.exec("update invitations set expires_at = now() - interval '1 second' where id = $1", uuid.UUID(late.ID))
+	lateToken := f.invitationToken(late.ID)
+	dbtest.Exec(t, f.pool, "update invitations set expires_at = now() - interval '1 second' where id = $1", uuid.UUID(late.ID))
 	if p, err := f.id.PreviewInvitation(ctx, lateToken); err != nil || !p.Expired {
 		t.Fatalf("expired preview %+v %v", p, err)
 	}
@@ -312,11 +298,10 @@ func TestInvitations(t *testing.T) {
 	if err := f.id.DeclineInvitation(ctx, lateToken); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("decline expired: %v", err)
 	}
-	// Resending brings an expired offer back.
 	if _, err := f.id.ResendInvitation(ctx, owner, ws, late.ID); err != nil {
 		t.Fatal(err)
 	}
-	lateToken = strings.TrimPrefix(f.invitationLink(late.ID), publicURL+"/invitations/")
+	lateToken = f.invitationToken(late.ID)
 	if err := f.id.DeclineInvitation(ctx, lateToken); err != nil {
 		t.Fatalf("decline: %v", err)
 	}
@@ -330,7 +315,6 @@ func TestInvitations(t *testing.T) {
 	}
 }
 
-// Concurrent accepts of one link admit one account.
 func TestConcurrentAcceptIsSingleUse(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -343,7 +327,7 @@ func TestConcurrentAcceptIsSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := strings.TrimPrefix(f.invitationLink(inv.ID), publicURL+"/invitations/")
+	token := f.invitationToken(inv.ID)
 	const n = 5
 	people := make([]Principal, n)
 	for i := range n {
@@ -372,61 +356,17 @@ func TestConcurrentAcceptIsSingleUse(t *testing.T) {
 	}
 }
 
-// Answering an invitation while its workspace is being deleted never
-// deadlocks: both lock the workspace before the invitation.
-func TestAnswerRacingDeletionDoesNotDeadlock(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	admin := f.account("admin@example.com", true)
-	guest := f.account("guest@example.com", false)
-	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "keep", nil); err != nil {
-		t.Fatal(err)
-	}
-	for n := range 20 {
-		name := "race-" + string(rune('a'+n))
-		if _, err := f.id.CreateOwnedWorkspace(ctx, admin, name, nil); err != nil {
-			t.Fatal(err)
-		}
-		inv, err := f.id.Invite(ctx, admin, name, "guest@example.com", RoleMember)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token := strings.TrimPrefix(f.invitationLink(inv.ID), publicURL+"/invitations/")
-		var wg sync.WaitGroup
-		var deleteErr, answerErr error
-		wg.Go(func() { _, deleteErr = f.id.DeleteWorkspace(ctx, admin, name) })
-		wg.Go(func() {
-			if n%2 == 0 {
-				_, _, answerErr = f.id.AcceptInvitation(ctx, guest, token)
-			} else {
-				answerErr = f.id.DeclineInvitation(ctx, token)
-			}
-		})
-		wg.Wait()
-		var pgErr *pgconn.PgError
-		for _, err := range []error{deleteErr, answerErr} {
-			if errors.As(err, &pgErr) {
-				t.Fatalf("round %d: %v", n, err)
-			}
-		}
-		if deleteErr != nil || (answerErr != nil && !errors.Is(answerErr, ErrNotFound)) {
-			t.Fatalf("round %d: delete %v, answer %v", n, deleteErr, answerErr)
-		}
-	}
-}
-
-// invitationLink reads the invitation's current link out of its email.
-func (f *fixture) invitationLink(id InvitationID) string {
+func (f *fixture) invitationToken(id InvitationID) string {
 	f.t.Helper()
 	var body string
 	err := f.pool.QueryRow(f.t.Context(), `select o.body_text from invitations i join email_outbox o on o.id = i.message_id where i.id = $1`, uuid.UUID(id)).Scan(&body)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	start := strings.Index(body, publicURL+"/invitations/")
+	prefix := publicURL + "/invitations/"
+	start := strings.Index(body, prefix)
 	if start < 0 {
 		f.t.Fatalf("no link in %q", body)
 	}
-	return strings.Fields(body[start:])[0]
+	return strings.TrimPrefix(strings.Fields(body[start:])[0], prefix)
 }

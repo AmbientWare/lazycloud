@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestUnfundedWorkspaceDataIsDeletedExceptWhatIsInUse(t *testing.T) {
@@ -11,14 +13,14 @@ func TestUnfundedWorkspaceDataIsDeletedExceptWhatIsInUse(t *testing.T) {
 	f := newFixture(t, `{}`)
 	container := f.container()
 	var idle, mounted, disk, held uuid.UUID
-	f.exec(`insert into volumes (workspace_id, name) values ($1, 'idle') returning id`, &idle, uuid.UUID(f.ws))
-	f.exec(`insert into volumes (workspace_id, name) values ($1, 'mounted') returning id`, &mounted, uuid.UUID(f.ws))
+	idle = dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name) values ($1, 'idle') returning id`, uuid.UUID(f.ws))
+	mounted = dbtest.One[uuid.UUID](t, f.pool, `insert into volumes (workspace_id, name) values ($1, 'mounted') returning id`, uuid.UUID(f.ws))
 	if _, err := f.pool.Exec(t.Context(), `insert into volume_mounts (volume_id, container_id) values ($1, $2)`, mounted, container); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into disks (workspace_id, name, size_bytes) values ($1, 'free', 1073741824) returning id`, &disk, uuid.UUID(f.ws))
-	f.exec(`insert into disks (workspace_id, name, size_bytes, holder_container_id, lease_token)
-		values ($1, 'held', 1073741824, $2, 'lease') returning id`, &held, uuid.UUID(f.ws), container)
+	disk = dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes) values ($1, 'free', 1073741824) returning id`, uuid.UUID(f.ws))
+	held = dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, holder_container_id, lease_token)
+		values ($1, 'held', 1073741824, $2, 'lease') returning id`, uuid.UUID(f.ws), container)
 
 	deleted, err := f.storage.DeleteUnfunded(t.Context(), f.ws)
 	if err != nil || deleted != 2 {
@@ -41,7 +43,6 @@ func TestUnfundedWorkspaceDataIsDeletedExceptWhatIsInUse(t *testing.T) {
 	if states[idle] != "deleting" || states[disk] != "deleting" || states[mounted] != "active" || states[held] != "active" {
 		t.Fatalf("states %v", states)
 	}
-	// Once the container stops, what it used goes too.
 	f.stop(container, "stopped")
 	if _, err := f.pool.Exec(t.Context(), `update disks set holder_container_id = null where id = $1`, held); err != nil {
 		t.Fatal(err)

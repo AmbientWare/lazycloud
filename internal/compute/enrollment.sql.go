@@ -37,9 +37,6 @@ type CloudHostIdentityRow struct {
 	AwsAccountID string
 }
 
-// What an instance's identity proof must match: the account it runs in,
-// the connection's or @platform_account, and the node role it launched
-// with.
 func (q *Queries) CloudHostIdentity(ctx context.Context, arg CloudHostIdentityParams) (CloudHostIdentityRow, error) {
 	row := q.db.QueryRow(ctx, cloudHostIdentity, arg.PlatformAccount, arg.ID)
 	var i CloudHostIdentityRow
@@ -87,8 +84,6 @@ type EnrollCloudHostParams struct {
 	InstanceID   *string
 }
 
-// Issues the host token to a launched instance that proved its identity.
-// The instance id must be the one the launcher recorded.
 func (q *Queries) EnrollCloudHost(ctx context.Context, arg EnrollCloudHostParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, enrollCloudHost,
 		arg.TokenHash,
@@ -139,8 +134,6 @@ type EnrollMachineParams struct {
 	ID           uuid.UUID
 }
 
-// Binds the host token to the machine the join token was minted for. A
-// machine that already joined, or was removed, takes no second host.
 func (q *Queries) EnrollMachine(ctx context.Context, arg EnrollMachineParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, enrollMachine,
 		arg.TokenHash,
@@ -263,8 +256,6 @@ type OpenHostSessionParams struct {
 	ID                   uuid.UUID
 }
 
-// A new epoch supersedes every earlier session of the host. The first
-// session of a joining host makes it ready.
 func (q *Queries) OpenHostSession(ctx context.Context, arg OpenHostSessionParams) (int64, error) {
 	row := q.db.QueryRow(ctx, openHostSession,
 		arg.CpuMillis,
@@ -294,7 +285,6 @@ type TouchHostParams struct {
 	SessionEpoch int64
 }
 
-// Touches no row once a newer session or host loss replaced this one.
 func (q *Queries) TouchHost(ctx context.Context, arg TouchHostParams) (int64, error) {
 	result, err := q.db.Exec(ctx, touchHost, arg.ID, arg.SessionEpoch)
 	if err != nil {

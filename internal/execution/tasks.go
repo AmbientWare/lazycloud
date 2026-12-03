@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -24,8 +25,6 @@ var (
 	// ErrNoResult means the task finished without a result: it failed or
 	// was cancelled.
 	ErrNoResult error = &apitypes.Error{Code: apitypes.NotFound, Message: "the task finished without a result"}
-	// ErrInvalidCursor means a page cursor did not come from this listing.
-	ErrInvalidCursor error = &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from this listing"}
 	// ErrInvalidFilter means a listing filter combination is unsupported.
 	ErrInvalidFilter = errors.New("invalid filter")
 )
@@ -64,28 +63,65 @@ type Task struct {
 // GetTask reads a task in workspace. With wait above zero it holds until the
 // task is terminal, wait passes or ctx ends, and returns the latest state.
 func (e *Execution) GetTask(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, id TaskID, wait time.Duration) (Task, error) {
-	if wait <= 0 {
-		return e.readTask(ctx, workspace, id)
+	task, _, err := rereadOnWake(ctx, listener, database.ChannelTask, []string{id.String()}, deadlineIn(wait),
+		func() (reading[Task], error) {
+			task, err := e.readTask(ctx, workspace, id)
+			return reading[Task]{result: task, done: task.Status.Terminal()}, err
+		})
+	return task, err
+}
+
+const minRecheckDelay = 10 * time.Millisecond
+
+type reading[T any] struct {
+	result    T
+	done      bool
+	recheckAt *time.Time
+}
+
+func rereadOnWake[T any](ctx context.Context, listener *database.Listener, channel database.Channel, keys []string, deadline *time.Time,
+	read func() (reading[T], error),
+) (result T, done bool, err error) {
+	if passed(deadline) {
+		r, err := read()
+		return r.result, r.done, err
 	}
-	// Subscribe before reading so a completion between the read and the wait
-	// still wakes this call.
-	wake, cancel := listener.Subscribe(database.ChannelTask, id.String())
+	wake, cancel := listener.Subscribe(channel, keys...)
 	defer cancel()
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	for {
-		task, err := e.readTask(ctx, workspace, id)
-		if err != nil || task.Status.Terminal() {
-			return task, err
+		r, err := read()
+		if err != nil || r.done || passed(deadline) {
+			return r.result, r.done, err
 		}
 		select {
 		case <-wake:
-		case <-timer.C:
-			return task, nil
+		case <-nextRead(deadline, r.recheckAt):
 		case <-ctx.Done():
-			return task, nil
+			return r.result, false, nil
 		}
 	}
+}
+
+func deadlineIn(d time.Duration) *time.Time {
+	return new(time.Now().Add(d))
+}
+
+func passed(deadline *time.Time) bool {
+	return deadline != nil && !deadline.After(time.Now())
+}
+
+func nextRead(deadline, recheckAt *time.Time) <-chan time.Time {
+	if deadline == nil && recheckAt == nil {
+		return nil
+	}
+	delay := time.Duration(math.MaxInt64)
+	if deadline != nil {
+		delay = time.Until(*deadline)
+	}
+	if recheckAt != nil {
+		delay = min(delay, max(time.Until(*recheckAt), minRecheckDelay))
+	}
+	return time.After(delay)
 }
 
 // FinishedTask is a finished task with its result when the result comes
@@ -106,10 +142,7 @@ type TaskWait struct {
 }
 
 const (
-	// maxInlineResult bounds one result inlined by WaitTasks, as the API
-	// encodes it.
-	maxInlineResult = 256 << 10
-	// maxInlineResults bounds all results inlined by one WaitTasks call.
+	maxInlineResult  = 256 << 10
 	maxInlineResults = 4 << 20
 )
 
@@ -117,41 +150,25 @@ const (
 // has no task for, each in the order of ids. With wait above zero it holds
 // until it finds either, wait passes or ctx ends.
 func (e *Execution) WaitTasks(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, ids []TaskID, wait time.Duration) (TaskWait, error) {
-	keys := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		keys[n] = uuid.UUID(id)
-	}
-	var wake <-chan struct{}
-	if wait > 0 {
-		// Subscribe before the first read so a finish between a read and
-		// the wait still wakes this call.
-		var cancel func()
-		wake, cancel = listener.Subscribe(database.ChannelTaskFinished, uuidStrings(keys)...)
-		defer cancel()
-	}
-	missing, err := e.queries.MissingTasks(ctx, MissingTasksParams{Ids: keys, WorkspaceID: uuid.UUID(workspace)})
-	if err != nil {
-		return TaskWait{}, fmt.Errorf("find missing tasks: %w", err)
-	}
-	result := TaskWait{Missing: make([]TaskID, len(missing))}
-	for n, id := range missing {
-		result.Missing[n] = TaskID(id)
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	for {
-		result.Finished, err = e.finishedTasks(ctx, workspace, keys)
-		if err != nil || len(result.Finished) > 0 || len(result.Missing) > 0 || wait <= 0 {
-			return result, err
-		}
-		select {
-		case <-wake:
-		case <-timer.C:
-			return result, nil
-		case <-ctx.Done():
-			return result, nil
-		}
-	}
+	keys := database.IDs[uuid.UUID](ids)
+	var missing []TaskID
+	found, _, err := rereadOnWake(ctx, listener, database.ChannelTaskFinished, uuidStrings(keys), deadlineIn(wait),
+		func() (reading[TaskWait], error) {
+			if missing == nil {
+				rows, err := e.queries.MissingTasks(ctx, MissingTasksParams{Ids: keys, WorkspaceID: uuid.UUID(workspace)})
+				if err != nil {
+					return reading[TaskWait]{}, fmt.Errorf("find missing tasks: %w", err)
+				}
+				missing = make([]TaskID, len(rows))
+				for n, id := range rows {
+					missing[n] = TaskID(id)
+				}
+			}
+			finished, err := e.finishedTasks(ctx, workspace, keys)
+			result := TaskWait{Finished: finished, Missing: missing}
+			return reading[TaskWait]{result: result, done: len(finished) > 0 || len(missing) > 0}, err
+		})
+	return found, err
 }
 
 func (e *Execution) finishedTasks(ctx context.Context, workspace identity.WorkspaceID, ids []uuid.UUID) ([]FinishedTask, error) {
@@ -196,8 +213,6 @@ func (e *Execution) readTask(ctx context.Context, workspace identity.WorkspaceID
 	return tasks[0], nil
 }
 
-// taskViews reads the workspace's tasks of ids, newest first, queued ones
-// with their pending progress.
 func (e *Execution) taskViews(ctx context.Context, workspace identity.WorkspaceID, ids []uuid.UUID) ([]Task, error) {
 	rows, err := e.queries.TaskViews(ctx, TaskViewsParams{Ids: ids, WorkspaceID: uuid.UUID(workspace)})
 	if err != nil {
@@ -218,9 +233,9 @@ func (e *Execution) taskViews(ctx context.Context, workspace identity.WorkspaceI
 func taskFrom(row TaskViewsRow) (Task, error) {
 	task := Task{
 		ID: TaskID(row.ID), App: row.AppName, Function: row.FunctionName, Release: row.ReleaseID,
-		Version: versionOf(row.Version), Status: TaskStatus(row.Status),
+		Version: row.Version, Status: TaskStatus(row.Status),
 		Attempts: int(row.AttemptCount), MaxAttempts: int(row.MaxAttempts), Preemptions: int(row.Preemptions),
-		Parent: taskIDPtr(row.ParentTaskID), Root: TaskID(row.ID), ScheduledFor: row.ScheduledFor,
+		Parent: (*TaskID)(row.ParentTaskID), Root: TaskID(row.ID), ScheduledFor: row.ScheduledFor,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, FinishedAt: row.FinishedAt,
 	}
 	if row.RootTaskID != nil {
@@ -267,12 +282,8 @@ type TaskPage struct {
 // Queued tasks carry their pending progress.
 func (e *Execution) ListTasks(ctx context.Context, workspace identity.WorkspaceID, filter TaskFilter, limit int, cursor string) (TaskPage, error) {
 	before := uuid.Max
-	if cursor != "" {
-		id, err := uuid.Parse(cursor)
-		if err != nil {
-			return TaskPage{}, ErrInvalidCursor
-		}
-		before = id
+	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
+		return TaskPage{}, err
 	}
 	if filter.Function != nil && filter.App == nil {
 		return TaskPage{}, fmt.Errorf("%w: function needs app", ErrInvalidFilter)
@@ -280,15 +291,15 @@ func (e *Execution) ListTasks(ctx context.Context, workspace identity.WorkspaceI
 	if filter.Version != nil && filter.Function == nil {
 		return TaskPage{}, fmt.Errorf("%w: version needs function", ErrInvalidFilter)
 	}
-	size := pageSize(limit)
-	ids, err := e.taskIDs(ctx, workspace, filter, before, size+1)
+	size := database.PageSize[int32](limit)
+	ids, err := e.searchTaskIDs(ctx, workspace, filter, before, size+1)
 	if err != nil {
 		return TaskPage{}, fmt.Errorf("list tasks: %w", err)
 	}
 	page := TaskPage{Tasks: []Task{}}
-	if len(ids) > int(size) {
-		ids = ids[:size]
-		page.Next = ids[len(ids)-1].String()
+	ids, more := database.Page(ids, size)
+	if more {
+		page.Next = apitypes.EncodeCursor(ids[len(ids)-1])
 	}
 	if len(ids) == 0 {
 		return page, nil
@@ -299,11 +310,7 @@ func (e *Execution) ListTasks(ctx context.Context, workspace identity.WorkspaceI
 	return page, nil
 }
 
-// taskIDs reads the ids of a page of the filter's tasks below before,
-// newest first, from one index range per workspace, workload or release,
-// and per status and spawned flag when the filter names a status or roots
-// only.
-func (e *Execution) taskIDs(ctx context.Context, workspace identity.WorkspaceID, filter TaskFilter, before uuid.UUID, rows int32) ([]uuid.UUID, error) {
+func (e *Execution) searchTaskIDs(ctx context.Context, workspace identity.WorkspaceID, filter TaskFilter, before uuid.UUID, rows int32) ([]uuid.UUID, error) {
 	byStatus := filter.Status != nil || filter.RootOnly
 	var statuses []string
 	for _, status := range taskStatuses() {
@@ -328,13 +335,11 @@ func (e *Execution) taskIDs(ctx context.Context, workspace identity.WorkspaceID,
 		return e.queries.WorkspaceTaskIDs(ctx, WorkspaceTaskIDsParams{WorkspaceID: uuid.UUID(workspace), Before: before, MaxRows: rows})
 	}
 	workloads, err := e.queries.ListingWorkloads(ctx, ListingWorkloadsParams{
-		Version: int32Of(filter.Version), WorkspaceID: uuid.UUID(workspace), App: filter.App, Function: filter.Function,
+		Version: filter.Version, WorkspaceID: uuid.UUID(workspace), App: filter.App, Function: filter.Function,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("find workloads: %w", err)
 	}
-	// A search reads all of a workload whose name contains it, and the ids
-	// whose text starts with it of the others.
 	var named, others, releases []uuid.UUID
 	for _, w := range workloads {
 		key := w.ID
@@ -382,15 +387,12 @@ func (e *Execution) taskIDs(ctx context.Context, workspace identity.WorkspaceID,
 	return newest(append(ids, prefixed...), int(rows)), nil
 }
 
-// newest is the at most n distinct ids of ids, newest first.
 func newest(ids []uuid.UUID, n int) []uuid.UUID {
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(b[:], a[:]) })
 	ids = slices.Compact(ids)
 	return ids[:min(len(ids), n)]
 }
 
-// idPrefixRange is the range of task ids whose text form starts with
-// prefix, and false when no id's can.
 func idPrefixRange(prefix string) (uuid.UUID, uuid.UUID, bool) {
 	const zeros = "00000000-0000-0000-0000-000000000000"
 	if len(prefix) > len(zeros) {
@@ -408,16 +410,6 @@ func idPrefixRange(prefix string) (uuid.UUID, uuid.UUID, bool) {
 		return uuid.UUID{}, uuid.UUID{}, false
 	}
 	return low, high, true
-}
-
-// maxPage bounds every page of a listing.
-const maxPage = 1000
-
-func pageSize(limit int) int32 {
-	if limit <= 0 {
-		return 100
-	}
-	return int32(min(limit, maxPage)) //nolint:gosec // Bounded by maxPage.
 }
 
 // TaskResult returns the value a succeeded task returned.

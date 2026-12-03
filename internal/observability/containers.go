@@ -9,12 +9,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -64,21 +65,27 @@ func (o *Observability) ContainerMetrics(ctx context.Context, ws identity.Worksp
 	step := pickStep(start, end, q.Step, scope.ObservedAt)
 
 	var points []pointRow
-	if step < minuteStep {
+	samples := func(start, end time.Time) error {
 		rows, err := o.queries.SamplePoints(ctx, SamplePointsParams{
 			Step: interval(step), ContainerID: uuid.UUID(id), StartAt: start, EndAt: end,
 		})
 		if err != nil {
-			return apitypes.ContainerMetrics{}, fmt.Errorf("read samples: %w", err)
+			return fmt.Errorf("read samples: %w", err)
 		}
 		for _, r := range rows {
 			points = append(points, pointRow(r))
+		}
+		return nil
+	}
+	if step < minuteStep {
+		if err := samples(start, end); err != nil {
+			return apitypes.ContainerMetrics{}, err
 		}
 	} else {
 		folded := scope.RolledThrough
 		if folded.After(start) {
 			rows, err := o.queries.MinutePoints(ctx, MinutePointsParams{
-				Step: interval(step), ContainerID: uuid.UUID(id), StartAt: start, EndAt: minTime(end, folded),
+				Step: interval(step), ContainerID: uuid.UUID(id), StartAt: start, EndAt: pick.Earlier(end, folded),
 			})
 			if err != nil {
 				return apitypes.ContainerMetrics{}, fmt.Errorf("read minute points: %w", err)
@@ -88,17 +95,11 @@ func (o *Observability) ContainerMetrics(ctx context.Context, ws identity.Worksp
 			}
 		}
 		if end.After(folded) {
-			rows, err := o.queries.SamplePoints(ctx, SamplePointsParams{
-				Step: interval(step), ContainerID: uuid.UUID(id), StartAt: maxTime(start, folded), EndAt: end,
-			})
-			if err != nil {
-				return apitypes.ContainerMetrics{}, fmt.Errorf("read samples: %w", err)
-			}
-			for _, r := range rows {
-				points = append(points, pointRow(r))
+			if err := samples(pick.Later(start, folded), end); err != nil {
+				return apitypes.ContainerMetrics{}, err
 			}
 		}
-		points = mergePoints(points)
+		points = mergeSplitBuckets(points)
 	}
 	out := apitypes.ContainerMetrics{
 		ContainerId: uuid.UUID(id), CpuTotalMillicores: int64(scope.CpuMillis), MemoryTotalBytes: scope.MemoryBytes,
@@ -110,9 +111,6 @@ func (o *Observability) ContainerMetrics(ctx context.Context, ws identity.Worksp
 	return out, nil
 }
 
-// pickStep is the requested step, coarsened to fit maxPoints, to a whole
-// minute when samples no longer cover the range, and to a multiple of the
-// sampling or minute step.
 func pickStep(start, end time.Time, requested *time.Duration, now time.Time) time.Duration {
 	step := sampleStep
 	if requested != nil {
@@ -134,25 +132,6 @@ func pickStep(start, end time.Time, requested *time.Duration, now time.Time) tim
 	return step
 }
 
-func interval(d time.Duration) pgtype.Interval {
-	return pgtype.Interval{Microseconds: d.Microseconds(), Valid: true}
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
-}
-
-func maxTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}
-
-// pointRow is one bucket of samples or minute points.
 type pointRow struct {
 	Bucket              time.Time
 	IntervalMs          int64
@@ -170,9 +149,7 @@ type pointRow struct {
 	GpuType             string
 }
 
-// mergePoints combines the minute-point and sample halves of a bucket that
-// the rollup watermark split.
-func mergePoints(points []pointRow) []pointRow {
+func mergeSplitBuckets(points []pointRow) []pointRow {
 	sort.SliceStable(points, func(i, j int) bool { return points[i].Bucket.Before(points[j].Bucket) })
 	var out []pointRow
 	for _, p := range points {
@@ -210,7 +187,6 @@ func (p pointRow) out() apitypes.ContainerMetricPoint {
 		DiskReadBytes: p.DiskReadBytes, DiskWriteBytes: p.DiskWriteBytes,
 	}
 	if p.IntervalMs > 0 {
-		// Microseconds of CPU per millisecond is millicores.
 		out.CpuMillicores = float64(p.CpuUsageUsec) / float64(p.IntervalMs)
 	}
 	if p.GpuSamples > 0 {
@@ -277,7 +253,6 @@ func (o *Observability) ExtendConversion(ctx context.Context, host compute.HostI
 	return nil
 }
 
-// maxLifecycles bounds one lifecycle batch.
 const maxLifecycles = 200
 
 // ContainerLifecycles returns the lifecycles of the listed function
@@ -286,11 +261,7 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 	if len(ids) > maxLifecycles {
 		return nil, fmt.Errorf("%w: at most %d containers", ErrInvalidRange, maxLifecycles)
 	}
-	raw := make([]uuid.UUID, len(ids))
-	for i, id := range ids {
-		raw[i] = uuid.UUID(id)
-	}
-	rows, err := o.queries.ContainerLifecycles(ctx, ContainerLifecyclesParams{WorkspaceID: uuid.UUID(ws), Ids: raw})
+	rows, err := o.queries.ContainerLifecycles(ctx, ContainerLifecyclesParams{WorkspaceID: uuid.UUID(ws), Ids: database.IDs[uuid.UUID](ids)})
 	if err != nil {
 		return nil, fmt.Errorf("read containers: %w", err)
 	}
@@ -316,8 +287,6 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 	return out, nil
 }
 
-// lifecycleOut builds the stages from the durable transitions (placement
-// and draining) and the stored start stages.
 func lifecycleOut(r ContainerLifecyclesRow, reported []ContainerStartupStage) apitypes.ContainerLifecycle {
 	out := apitypes.ContainerLifecycle{
 		ContainerId: r.ID, App: &r.AppName, Function: &r.FunctionName,
@@ -337,8 +306,6 @@ func lifecycleOut(r ContainerLifecyclesRow, reported []ContainerStartupStage) ap
 		ms := until.Sub(started).Milliseconds()
 		return apitypes.LifecycleStage{Stage: kind, StartedAt: started, FinishedAt: finished, DurationMs: &ms}
 	}
-	// Placement ends at assignment, or at the stop of a container that
-	// never got a host.
 	placed := r.AssignedAt
 	if placed == nil {
 		placed = r.StoppedAt

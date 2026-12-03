@@ -7,8 +7,6 @@ export function WorkloadConfiguration({ spec }: { spec: Schemas["WorkloadSpec"] 
   const { resources, placement } = spec;
   const gpu = resources.gpu ?? [];
   const gpuCount = resources.gpu_count ?? 0;
-  // A Pod holds connections rather than executing tasks, so per-task
-  // concurrency and timeout describe nothing it does.
   const executesTasks = spec.kind !== "pod";
 
   return (
@@ -49,13 +47,11 @@ export function WorkloadConfiguration({ spec }: { spec: Schemas["WorkloadSpec"] 
   );
 }
 
-/** CPUs requested, with the ceiling when one is set. */
 export function cpuAllocation(resources: Schemas["Resources"]): string {
   const limit = resources.cpu_limit_millis;
   return resourceAllocation(resources.cpu_millis / 1000, limit ? limit / 1000 : null, "CPU");
 }
 
-/** MiB requested, with the ceiling when one is set. */
 export function memoryAllocation(resources: Schemas["Resources"], unit = ""): string {
   return resourceAllocation(resources.memory_mib, resources.memory_limit_mib, unit);
 }
@@ -78,7 +74,6 @@ function ConfigurationFact({ label, value }: { label: string; value: ReactNode }
   );
 }
 
-/** `-1` is the container that never retires itself; the autoscaler removes it. */
 function retentionLabel(seconds: number | null | undefined): string {
   if (seconds == null) return "Default";
   if (seconds < 0) return "Always warm";

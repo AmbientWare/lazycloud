@@ -1,5 +1,3 @@
-"""Supported coding agents and their image installation recipes."""
-
 from __future__ import annotations
 
 import shlex
@@ -30,7 +28,6 @@ class AgentInstallation:
     name: str
     package: str
     login_command: tuple[str, ...]
-    # The file the agent writes when it saves a login.
     credentials: str
     # Exits 0 when signed in and 1 when not. Agents that have one stay open
     # after saving a login, so the devbox login ends them.
@@ -82,17 +79,12 @@ _NODE_RELEASES = {
 
 
 class AgentVersionError(RuntimeError):
-    """The npm registry did not name a coding agent's latest release."""
+    pass
 
 
 @cache
 def latest_version(package: str) -> str:
-    """The release npm tags latest for package, read once per process.
-
-    A build installs the release current when it is deployed. Pinning it in
-    the step keeps that build's cache, and a later release changes the step,
-    so the next build installs that one."""
-    import httpx  # containers import this module at startup; only deploys look up releases
+    import httpx
 
     url = f"https://registry.npmjs.org/{quote(package, safe='@')}/latest"
     try:

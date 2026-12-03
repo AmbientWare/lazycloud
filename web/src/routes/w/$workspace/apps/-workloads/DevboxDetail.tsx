@@ -2,9 +2,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Play, Square, TriangleAlert } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { ContainerFileBrowser } from "@/components/shared/ContainerFileBrowser";
 import { ContainerMetricsCharts } from "@/components/shared/ContainerMetricsCharts";
-import { CopyButton } from "@/components/shared/CopyButton";
+import { CliHint } from "@/components/shared/CliHint";
 import { DiskFailure } from "@/components/shared/DiskFailure";
 import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { Fact } from "@/components/shared/Fact";
@@ -49,15 +50,11 @@ const PHASE_LABELS: Record<Schemas["DevboxPhase"], string> = {
   failed: "Start failed",
 };
 
-/** The phase's name, with a spinner while the devbox is on its way to a settled phase. */
 function PhaseLabel({ phase }: { phase: Schemas["DevboxPhase"] }) {
   return (
     <span className="flex min-w-0 items-center gap-2">
       {SETTLED_DEVBOX_PHASES.has(phase) ? null : (
-        <Loader2
-          className="size-3.5 shrink-0 animate-spin text-warning motion-reduce:animate-none"
-          aria-hidden="true"
-        />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" aria-hidden="true" />
       )}
       <span className="truncate">{PHASE_LABELS[phase]}</span>
     </span>
@@ -68,13 +65,6 @@ type DevboxAction =
   | { kind: "busy"; label: string; reason: string }
   | { kind: "power"; start: boolean; stop: "Stop" | "Cancel" | null };
 
-/**
- * The power actions the header offers, from the server's state and what the
- * person asked for. A starting devbox can be cancelled, and a failed one
- * stopped, since it retries its start, or started again. A stop is not visible
- * in the server's state until the container is gone, so the request is held
- * locally until the server reports the devbox stopped.
- */
 function devboxAction(
   devbox: Devbox,
   request: { starting: boolean; stopping: boolean },
@@ -97,21 +87,14 @@ function devboxAction(
   return { kind: "power", start: true, stop: devbox.phase === "failed" ? "Stop" : null };
 }
 
-/** How long a stop may go unconfirmed before the header shows the server's state again. */
 const STOP_CONFIRM_TIMEOUT_MS = 2 * 60_000;
 
-/**
- * Whether the server has answered a stop: it reports the devbox stopped, or woken
- * since. A woken devbox has a container other than the one being stopped, or a
- * start queued with no container, which a parked devbox only has once woken.
- */
 function stopSettled(devbox: Devbox, stoppingContainerId: string | undefined): boolean {
   if (devbox.state === "stopped") return true;
   if (devbox.container_id === undefined) return devbox.state === "starting";
   return devbox.container_id !== stoppingContainerId;
 }
 
-/** Shell, Start and Stop for the devbox header. */
 export function DevboxActions({
   workspace,
   workload,
@@ -120,7 +103,6 @@ export function DevboxActions({
   workload: Schemas["Workload"];
 }) {
   const queryClient = useQueryClient();
-  // The container a stop was asked of, held until the server answers the stop.
   const [stopRequest, setStopRequest] = useState<{ containerId: string | undefined } | null>(null);
   const stopRequested = stopRequest !== null;
   const status = useQuery(
@@ -128,14 +110,12 @@ export function DevboxActions({
   );
   const devbox = status.data;
   const key = workspaceQueryKeys.workloads.devbox(workspace, workload);
-  // A poll that left before the request could land after its answer and undo it.
   const cancelPolls = () => queryClient.cancelQueries({ queryKey: key });
   const start = useMutation({
     ...startDevboxMutationOptions(workspace, workload),
     onMutate: cancelPolls,
     onSuccess: async (next) => {
       queryClient.setQueryData(key, next);
-      // A start switches a stopped workload back on.
       await queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.workloads.root(workspace),
       });
@@ -178,11 +158,7 @@ export function DevboxActions({
 
   return (
     <>
-      {error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error.message}
-        </p>
-      ) : null}
+      <ActionError error={error} />
       <ShellButton
         containerId={devbox.container_id ?? null}
         running={devbox.state === "running"}
@@ -195,8 +171,7 @@ export function DevboxActions({
       {action.kind === "busy" ? (
         // A disabled button takes no pointer events, so the wrapper carries its reason.
         <span className="inline-flex" title={action.reason}>
-          <Button type="button" variant="outline" size="sm" className="min-w-26" disabled>
-            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          <Button type="button" variant="outline" size="sm" className="min-w-26" pending>
             {action.label}
             <span className="sr-only">{action.reason}</span>
           </Button>
@@ -209,12 +184,12 @@ export function DevboxActions({
               variant="outline"
               size="sm"
               className="min-w-26"
+              icon={<Play />}
               onClick={() => {
                 stop.reset();
                 start.mutate();
               }}
             >
-              <Play />
               Start
             </Button>
           ) : null}
@@ -229,13 +204,13 @@ export function DevboxActions({
                   ? `Cancel the start: ${PHASE_LABELS[devbox.phase]}`
                   : undefined
               }
+              icon={<Square className="fill-current" />}
               onClick={() => {
                 start.reset();
                 setStopRequest({ containerId: devbox.container_id });
                 stop.mutate();
               }}
             >
-              <Square className="fill-current" />
               {action.stop}
             </Button>
           ) : null}
@@ -245,7 +220,6 @@ export function DevboxActions({
   );
 }
 
-/** How to reach a devbox and what it is doing, from the server's devbox status. */
 export function DevboxConnect({
   workspace,
   workload,
@@ -255,7 +229,6 @@ export function DevboxConnect({
 }) {
   const status = useQuery({
     ...devboxQueryOptions(workspace, workload),
-    // DevboxActions polls the status this view reads.
     refetchInterval: false,
   });
   const devbox = status.data;
@@ -280,7 +253,6 @@ export function DevboxConnect({
         <ConnectRow label="SSH config host" value={devbox.ssh_host} copyLabel="SSH host" />
       </div>
       <div className="min-w-0 space-y-3">
-        {/* Status gets the widest column: "Waiting for a machine" is the longest reading. */}
         <FactGrid columns={4} className="sm:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(0,1fr))]">
           <Fact
             label="Status"
@@ -309,10 +281,6 @@ export function DevboxConnect({
   );
 }
 
-/**
- * The failed status. Hovering it gives the reason, and it opens what the failed
- * start's container wrote when there is one.
- */
 function FailedStart({ workspace, devbox }: { workspace: string; devbox: Devbox }) {
   const [open, setOpen] = useState(false);
   const containerId = devbox.failed_container_id;
@@ -380,13 +348,7 @@ function ConnectRow({
   return (
     <div className="grid min-w-0 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-3">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted/50 py-1 pr-1 pl-3">
-        <code className="mono truncate text-xs" title={value}>
-          {prompt ? "$ " : ""}
-          {value}
-        </code>
-        <CopyButton value={value} label={copyLabel} className="size-7 shrink-0" />
-      </div>
+      <CliHint command={value} copyLabel={copyLabel} prompt={prompt} />
     </div>
   );
 }
@@ -397,7 +359,6 @@ function idleStop(devbox: Devbox): ReactNode {
   return "None";
 }
 
-/** Files, versions and configuration beside the devbox's metrics. */
 export function DevboxWorkspace({
   workspace,
   workload,
@@ -409,7 +370,6 @@ export function DevboxWorkspace({
 }) {
   const status = useQuery({
     ...devboxQueryOptions(workspace, workload),
-    // DevboxActions polls the status this view reads.
     refetchInterval: false,
   });
   const devbox = status.data;
@@ -437,7 +397,6 @@ export function DevboxWorkspace({
                 containerId={devbox.container_id}
                 rootPath="/"
                 writable={false}
-                className="h-full"
               />
             </PanelErrorBoundary>
           ) : (
@@ -454,7 +413,7 @@ export function DevboxWorkspace({
               detail={
                 workloadRunning(workload) && devbox.phase === "stopped" ? (
                   <>
-                    <code className="mono">{devbox.ssh_command}</code> starts it.
+                    <code className="font-mono">{devbox.ssh_command}</code> starts it.
                   </>
                 ) : undefined
               }
@@ -490,7 +449,6 @@ export function DevboxWorkspace({
   );
 }
 
-/** The devbox container's samples. The charts keep their size while it has none. */
 function DevboxMetrics({
   workspace,
   devbox,
@@ -521,12 +479,11 @@ function DevboxMetrics({
 }
 
 function MetricsUpdated({ workspace, containerId }: { workspace: string; containerId: string }) {
-  // DevboxMetrics polls the samples this label reads.
   const metrics = useQuery(containerMetricsQueryOptions(workspace, containerId, false));
   const latest = metrics.data?.points.at(-1)?.timestamp;
   if (!latest) return null;
   return (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="text-2xs text-muted-foreground">
       Updated <LiveRelativeTime value={latest} />
     </span>
   );

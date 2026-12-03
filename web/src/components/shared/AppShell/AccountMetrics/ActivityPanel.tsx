@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { format, parseISO } from "date-fns";
 import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
 import type { BarShapeProps } from "recharts";
 
@@ -12,6 +11,7 @@ import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
+  axisStyle,
   type ChartConfig,
 } from "@/components/ui/chart";
 import {
@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { exactTime, shareLabel } from "@/lib/format";
+import { exactTime, formatTimestamp, shareLabel } from "@/lib/format";
 import {
   accountActivityQueryOptions,
   accountActivityRanges,
@@ -55,29 +55,12 @@ type AccountActivityMeasure = Schemas["ActivityMeasure"];
 type AccountActivitySeries = Schemas["AccountActivitySeries"];
 type AccountActivityUnit = Schemas["ActivityUnit"];
 
-const RANGES: AccountActivityRange[] = ["6h", "24h", "7d"];
+const RANGES = Object.keys(accountActivityRanges) as AccountActivityRange[];
 
-/** Wide and short, the way a clock is read; shorter still where the drawer is the whole screen. */
 const PLOT_HEIGHT = "h-44 sm:h-56";
 
-/**
- * The account's activity over a window: its shape over time, and its rank.
- *
- * The plot and the list read one response, so neither can quote a figure the
- * other contradicts. The list sits under the plot rather than behind a tab
- * because it is the plot's key as well as its table — a band is only identified
- * once something names it, and a reading is only checkable once something
- * prints it — and because a name a tool generated needs a whole line to be told
- * from its neighbour, which a row of swatches under a chart does not have.
- */
 export function ActivityPanel() {
   const [measure, setMeasure] = useState<AccountActivityMeasure>("containers");
-  /* Six hours cut into quarter-hours, not a day cut into hours. The drawer is
-     opened to ask whether the account is healthy now, and accounts on this
-     platform work in bursts: a burst that fills two thirds of a six-hour window
-     occupies four hours of a day, so a day-wide default would spend most of the
-     plot proving that nothing had happened. The day and the week are one control
-     away, and the strip above already reads the day. */
   const [range, setRange] = useState<AccountActivityRange>("6h");
   const activity = useQuery(
     accountActivityQueryOptions({ measure, range, limit: ACTIVITY_SERIES_LIMIT }),
@@ -140,13 +123,12 @@ export function ActivityPanel() {
   );
 }
 
-/** What the window came to, with the figure in the data face and nothing else. */
 function WindowSummary({ activity }: { activity: AccountActivity | undefined }) {
   if (!activity) return <p className="ml-auto" />;
   const { reading, caption } = windowSummary(activity.total, activity.unit);
   return (
-    <p className="ml-auto text-[11px] text-muted-foreground">
-      <span className="mono tabular-nums text-foreground">{reading}</span> {caption}
+    <p className="ml-auto text-2xs text-muted-foreground">
+      <span className="font-mono tabular-nums text-foreground">{reading}</span> {caption}
     </p>
   );
 }
@@ -162,10 +144,6 @@ function ActivityReading({
 }) {
   const labels = useMemo(() => activitySeriesLabels(activity.series), [activity.series]);
 
-  /* Emptiness is about whether anything was measured, never about whether the
-     figures are zero: an account that holds no GPU has an answer to "how many
-     GPUs", and the plot draws it against a real scale rather than blanking and
-     telling somebody to go and deploy something. */
   if (activity.series.length === 0) {
     return (
       <PanelEmpty
@@ -235,13 +213,7 @@ function ActivityChart({
 
   return (
     <div className="px-3 pb-2 pt-3">
-      {/* What the scale counts, stated once where a rotated axis title would go.
-          Written flat rather than turned on its side: the drawer gives the plot
-          a couple of hundred pixels of height, and a rotated caption spends more
-          of its width than the label is worth. Not in the strip's uppercase
-          label either — `GiB` is a unit symbol, and upper-casing it prints a
-          unit nobody publishes. */}
-      <p className="pl-1 text-[11px] font-medium text-muted-foreground">
+      <p className="pl-1 text-2xs font-medium text-muted-foreground">
         {unitAxisLabels[activity.unit]}
       </p>
       <div className="relative">
@@ -252,25 +224,14 @@ function ActivityChart({
             barCategoryGap="18%"
           >
             <CartesianGrid stroke="var(--border)" vertical={false} />
-            <XAxis
-              dataKey="label"
-              stroke="var(--muted-foreground)"
-              tickLine={false}
-              axisLine={false}
-              minTickGap={28}
-              tickMargin={6}
-              tick={{ fontSize: 10 }}
-            />
+            <XAxis {...axisStyle} dataKey="label" minTickGap={28} tickMargin={6} />
             <YAxis
-              stroke="var(--muted-foreground)"
-              tickLine={false}
-              axisLine={false}
+              {...axisStyle}
               width={46}
               allowDecimals={activity.unit !== "starts"}
               tickFormatter={(value: number | string) =>
                 formatTick(Number(value) || 0, activity.unit)
               }
-              tick={{ fontSize: 10 }}
             />
             <ChartTooltip
               cursor={{ fill: "var(--accent)", opacity: 0.5 }}
@@ -290,30 +251,11 @@ function ActivityChart({
               }
             />
             {peak > 0 ? null : (
-              /* A window whose readings are all zero spans no range, so the
-                 scale has nothing to derive ticks from and comes back blank —
-                 an axis with no numbers on it reads as a chart that failed
-                 rather than as a resource nothing used. This asks for one unit
-                 of headroom, which is the only way to set the scale of a
-                 stacked series: the axis's own `domain` is computed from the
-                 stack and ignores what the element is given. Invisible, because
-                 the fact it states is the empty plot and not a line of its
-                 own. */
               <ReferenceLine y={1} ifOverflow="extendDomain" stroke="transparent" />
             )}
             {series.map((_entry, index) => (
               <Bar
                 key={keys[index]}
-                /* A column, because a reading belongs to a whole interval and
-                   says nothing about an instant inside it: a count is what
-                   happened between two boundaries and a level is the mean
-                   across them. The column's width is that interval, stated by
-                   the mark itself. A curve or a step would have to draw the
-                   space between two intervals as though something were measured
-                   there, and on the windows this account actually produces —
-                   where four buckets in twenty carry everything — a stepped
-                   fill degenerates into isolated slabs that read as a broken
-                   chart rather than as a quiet one. */
                 stackId="activity"
                 dataKey={keys[index]}
                 name={labels[index]}
@@ -326,7 +268,7 @@ function ActivityChart({
           </BarChart>
         </ChartContainer>
         {peak > 0 ? null : (
-          <p className="pointer-events-none absolute inset-0 flex items-center justify-center pl-10 text-[11px] text-muted-foreground">
+          <p className="pointer-events-none absolute inset-0 flex items-center justify-center pl-10 text-2xs text-muted-foreground">
             {flatWindowNote(measure)}
           </p>
         )}
@@ -335,10 +277,7 @@ function ActivityChart({
   );
 }
 
-/** The surface showing between two bands of one column; `barCategoryGap` does the same between columns. */
 const STACK_GAP = 2;
-/* Gaps separate stacked bands without changing the column's total height.
-   Short bands keep their full height so they remain visible. */
 function activitySegment(seriesKey: string, keys: readonly string[]) {
   return ({ x, y, width, height, fill, payload }: BarShapeProps) => {
     if (!(height > 0) || !(width > 0)) return null;
@@ -351,7 +290,6 @@ function activitySegment(seriesKey: string, keys: readonly string[]) {
   };
 }
 
-/** One band's share of the interval under the cursor, in the unit it is read in. */
 function TooltipReading({
   name,
   color,
@@ -372,7 +310,7 @@ function TooltipReading({
       />
       <div className="flex flex-1 items-center justify-between gap-6 leading-none">
         <SeriesLabel label={name} className="min-w-0 truncate text-muted-foreground" />
-        <span className="mono shrink-0 font-medium tabular-nums text-foreground">
+        <span className="font-mono shrink-0 font-medium tabular-nums text-foreground">
           {formatReading(value, unit)}
         </span>
       </div>
@@ -380,38 +318,16 @@ function TooltipReading({
   );
 }
 
-/**
- * An app's name, with the part a tool generated set in the data face.
- *
- * `function_scaling_09d30198bef5` and `function_scaling_87767f6d27a3` are the
- * same word to anyone skimming, and the half that separates them is the half
- * that looks like noise. Setting it in the monospace face gives the run of hex
- * even spacing and its own texture, so the eye stops there and reads it instead
- * of sliding off; nothing is shortened, elided or invented, and a name no tool
- * generated is left exactly as it was.
- */
 function SeriesLabel({ label, className }: { label: string; className?: string }) {
   const { name, identifier } = splitGeneratedName(label);
   return (
     <span className={className} title={label}>
       {name}
-      {identifier ? <span className="mono">{identifier}</span> : null}
+      {identifier ? <span className="font-mono">{identifier}</span> : null}
     </span>
   );
 }
 
-/**
- * The key, and the totals it keys.
- *
- * In the order the bands are stacked rather than by size, and written here
- * rather than taken from the chart library, whose legend sorts its entries by
- * value: a key listed in a different order from the stack it describes makes
- * the reader match colours by eye, which is the one job a key exists to remove.
- *
- * Every figure the plot encodes as a length is printed here as a number, which
- * is what keeps the reading available to somebody who cannot separate two of
- * the bands by colour, or reach a tooltip at all.
- */
 function ActivityBreakdown({ activity, labels }: { activity: AccountActivity; labels: string[] }) {
   return (
     <div className="border-t border-border/80">
@@ -429,7 +345,7 @@ function ActivityBreakdown({ activity, labels }: { activity: AccountActivity; la
         ))}
       </div>
       {activity.series.some((series) => series.kind === "other") ? (
-        <p className="px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">
+        <p className="px-3 py-2.5 text-2xs leading-5 text-muted-foreground">
           Other apps combines apps with less activity.
         </p>
       ) : null}
@@ -459,18 +375,12 @@ function BreakdownRow({
         style={{ background: color }}
         aria-hidden="true"
       />
-      <SeriesLabel label={label} className="min-w-0 flex-1 truncate text-[13px] text-foreground" />
-      {/* Fixed width, not fluid: a two-percent bar stretched across the drawer
-          puts its stub and its figure too far apart to be read as one row. Gone
-          entirely where the drawer is the whole screen — it draws the share the
-          figure beside it already states, and the width it costs is the width
-          that decides whether two apps named by the same tool can be told
-          apart. */}
+      <SeriesLabel label={label} className="min-w-0 flex-1 truncate text-sm text-foreground" />
       <ShareBar share={share} color={color} className="hidden w-32 shrink-0 sm:block" />
-      <span className="mono w-24 shrink-0 text-right text-[13px] tabular-nums text-foreground">
+      <span className="font-mono w-24 shrink-0 text-right text-sm tabular-nums text-foreground">
         {formatReading(series.total, unit)}
       </span>
-      <span className="mono w-10 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
+      <span className="font-mono w-10 shrink-0 text-right text-2xs tabular-nums text-muted-foreground">
         {shareLabel(share)}
       </span>
     </div>
@@ -501,16 +411,8 @@ function ActivitySkeleton() {
   );
 }
 
-/**
- * Intervals wider than an hour span days, so their ticks carry the day too;
- * anything narrower is read within one, where the clock time is enough.
- */
 function formatBucket(timestamp: string, windowSeconds: number): string {
-  try {
-    return format(parseISO(timestamp), windowSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
-  } catch {
-    return timestamp;
-  }
+  return formatTimestamp(timestamp, windowSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
 }
 
 function bucketTooltipLabel(payload: readonly { payload?: unknown }[] | undefined): string {

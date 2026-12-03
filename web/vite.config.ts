@@ -53,7 +53,6 @@ function stripColorMixFallbacks(): Plugin {
   };
 }
 
-/** Replace every `condition { ... }` block with its own inner rules. */
 function unwrapAlwaysTrueSupports(css: string, condition: string): string {
   let output = css;
   for (let start = output.indexOf(condition); start !== -1; start = output.indexOf(condition)) {
@@ -71,13 +70,6 @@ function unwrapAlwaysTrueSupports(css: string, condition: string): string {
   return output;
 }
 
-/**
- * Keep the stable React/TanStack shell and the tree-shaken icon vocabulary in
- * one request. Route-level icon fragments are too small to compress well on
- * their own; grouping only the icon modules the app imports stays below the
- * initial and largest-chunk budgets while reducing request and wrapper cost.
- * Zod stays independent because validation has no framework dependency.
- */
 function isDashboardFoundationModule(id: string): boolean {
   const normalized = id.replaceAll("\\", "/");
   const foundationPackages = [
@@ -91,10 +83,6 @@ function isDashboardFoundationModule(id: string): boolean {
   return normalized.includes(lucideRoot);
 }
 
-/** Public routes share the shell without making lighter pages download the
- * homepage's live proof simulations. Only React components enter the homepage
- * group, so dynamically imported rendering code retains its loading boundary.
- */
 function isMarketingSharedModule(id: string): boolean {
   const normalized = id.replaceAll("\\", "/");
   return [
@@ -114,10 +102,6 @@ function isMarketingProofModule(id: string): boolean {
   );
 }
 
-/**
- * Host names the dev server answers to, beyond the loopback names Vite always
- * allows: this machine's own name, plus anything the operator adds.
- */
 const devAllowedHosts = [
   os.hostname(),
   os.hostname().split(".")[0],
@@ -189,7 +173,7 @@ export default defineConfig({
         crawlLinks: false,
       },
       router: {
-        quoteStyle: "double",
+        routeTreeFileFooter: [],
       },
       server: {
         build: {

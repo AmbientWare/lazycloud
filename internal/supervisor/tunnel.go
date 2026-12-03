@@ -1,9 +1,9 @@
 package supervisor
 
 import (
-	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,31 +12,15 @@ import (
 	"sync"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 // TunnelProtocol is the Upgrade token of SSH and port tunnels.
 const TunnelProtocol = "lazycloud-tunnel"
 
-// stream is a byte stream that can end its writing half alone.
 type stream interface {
 	io.ReadWriteCloser
 	CloseWrite() error
-}
-
-// hijackedConn is a hijacked connection that first returns what the HTTP
-// server had already buffered.
-type hijackedConn struct {
-	net.Conn
-	reader *bufio.Reader
-}
-
-func (c *hijackedConn) Read(p []byte) (int, error) { return c.reader.Read(p) } //nolint:wrapcheck // io.Reader semantics
-
-func (c *hijackedConn) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite() //nolint:wrapcheck // passes the connection's own error
-	}
-	return nil
 }
 
 func hasToken(header http.Header, name, token string) bool {
@@ -50,9 +34,7 @@ func hasToken(header http.Header, name, token string) bool {
 	return false
 }
 
-// errHijacked ends a handler whose connection was taken over; nothing more
-// can be answered on it.
-var errHijacked = errors.New("the connection was hijacked") //nolint:gochecknoglobals // sentinel
+var errAlreadyAnswered = errors.New("the request was already answered")
 
 func checkUpgrade(r *http.Request) error {
 	if !hasToken(r.Header, "Connection", "upgrade") || !hasToken(r.Header, "Upgrade", TunnelProtocol) {
@@ -61,8 +43,7 @@ func checkUpgrade(r *http.Request) error {
 	return nil
 }
 
-// upgrade answers 101 to a tunnel request and returns its connection.
-func upgrade(w http.ResponseWriter, r *http.Request) (*hijackedConn, error) {
+func upgrade(w http.ResponseWriter, r *http.Request) (*hostproto.BufferedConn, error) {
 	if err := checkUpgrade(r); err != nil {
 		return nil, err
 	}
@@ -72,12 +53,11 @@ func upgrade(w http.ResponseWriter, r *http.Request) (*hijackedConn, error) {
 	}
 	if _, err := conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + TunnelProtocol + "\r\n\r\n")); err != nil {
 		_ = conn.Close()
-		return nil, errHijacked
+		return nil, errAlreadyAnswered
 	}
-	return &hijackedConn{Conn: conn, reader: rw.Reader}, nil
+	return &hostproto.BufferedConn{Conn: conn, Reader: rw.Reader}, nil
 }
 
-// openPort tunnels to a TCP port of the container.
 func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 	port, err := strconv.Atoi(r.PathValue("port"))
 	if err != nil || port < 1 || port > 65535 {
@@ -86,9 +66,7 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 	if err := checkUpgrade(r); err != nil {
 		return err
 	}
-	dialCtx, cancel := context.WithTimeout(r.Context(), forwardDialTimeout)
-	target, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	cancel()
+	target, err := dialTCP(r.Context(), "127.0.0.1", port)
 	if err != nil {
 		return apiErr(http.StatusBadGateway, apitypes.Unavailable, "nothing accepts connections on port %d: %v", port, err)
 	}
@@ -97,13 +75,26 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 		_ = target.Close()
 		return err
 	}
-	//nolint:contextcheck,forcetypeassert // a tunnel lives until the control server closes; a tcp dial returns a TCPConn
-	splice(c.ctx, conn, target.(*net.TCPConn))
+	//nolint:contextcheck // a tunnel lives until the control server closes
+	splice(c.ctx, conn, target)
 	return nil
 }
 
-// splice copies both ways, passing each half-close on, until both
-// directions end or ctx does, then closes both.
+func dialTCP(ctx context.Context, host string, port int) (*net.TCPConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("connect to %s:%d made a %T, not a TCP connection", host, port, conn)
+	}
+	return tcp, nil
+}
+
 func splice(ctx context.Context, a, b stream) {
 	stop := context.AfterFunc(ctx, func() {
 		_ = a.Close()

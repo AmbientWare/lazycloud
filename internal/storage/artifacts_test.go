@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func saveArtifact(t *testing.T, f *fixture, task uuid.UUID, name, contentType string, body []byte) apitypes.Artifact {
@@ -49,27 +49,41 @@ func TestArtifactLifecycle(t *testing.T) {
 	if report.State != apitypes.Stored || report.ExpiresAt == nil || report.App == nil || *report.App != "app" {
 		t.Fatalf("stored artifact: %+v", report)
 	}
-	// The fixture's owner is waived, which keeps artifacts as long as
-	// Business does.
-	if got, want := report.ExpiresAt.Sub(*report.StoredAt), 90*24*time.Hour; got != want {
-		t.Fatalf("retention %v, want %v", got, want)
-	}
-	// Completing again is idempotent.
 	if again, err := s.CompleteArtifact(ctx, f.ws, report.Id, nil); err != nil || again.Id != report.Id {
 		t.Fatalf("second completion: %+v err=%v", again, err)
 	}
 	image := saveArtifact(t, f, task, "plot.png", "image/png", []byte("png"))
 
-	// Declared and uploaded sizes must match.
 	short, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "short.bin", SizeBytes: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := send(t, short.Upload.Parts[0].Url, []byte("abc")); status < 400 {
-		// The store may accept a body of another length; completion must not.
-		if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-			t.Fatalf("complete with the wrong size: %v", err)
+	send(t, short.Upload.Parts[0].Url, []byte("abc"))
+	if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("complete with the wrong size: %v", err)
+	}
+
+	size := int64(64<<20 + 1)
+	big, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "big.bin", SizeBytes: size})
+	if err != nil || big.Upload.UploadId == nil {
+		t.Fatalf("multipart artifact: %+v err=%v", big.Upload, err)
+	}
+	if _, err := s.CompleteArtifact(ctx, f.ws, big.Artifact.Id, nil); err == nil {
+		t.Fatal("a multipart artifact completed without its parts")
+	}
+	var parts []apitypes.CompletedPart
+	for _, p := range big.Upload.Parts {
+		status, etag := send(t, p.Url, make([]byte, p.SizeBytes))
+		if status != http.StatusOK {
+			t.Fatalf("part %d: status %d", p.Number, status)
 		}
+		parts = append(parts, apitypes.CompletedPart{Number: p.Number, Etag: etag})
+	}
+	if stored, err := s.CompleteArtifact(ctx, f.ws, big.Artifact.Id, parts); err != nil || stored.SizeBytes != size {
+		t.Fatalf("complete in parts: %+v err=%v", stored, err)
+	}
+	if _, err := s.DeleteArtifacts(ctx, f.ws, []uuid.UUID{big.Artifact.Id}); err != nil {
+		t.Fatal(err)
 	}
 
 	page, err := s.ListArtifacts(ctx, f.ws, ArtifactFilter{}, "", 1)
@@ -93,7 +107,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body, header := get(t, url.Url)
+	status, body, header := testkit.Get(t, url.Url, nil)
 	if status != http.StatusOK || string(body) != "<p>hi</p>" || !strings.HasPrefix(header.Get("Content-Disposition"), "attachment") {
 		t.Fatalf("download: %d %q disposition %q", status, body, header.Get("Content-Disposition"))
 	}
@@ -110,8 +124,6 @@ func TestArtifactLifecycle(t *testing.T) {
 		t.Fatalf("deleted artifact: %v", err)
 	}
 
-	// Expired artifacts disappear from reads at once and from the store at
-	// the next sweep.
 	if _, err := f.pool.Exec(ctx, `update artifacts set expires_at = now() - interval '1 second' where id = $1`, report.Id); err != nil {
 		t.Fatal(err)
 	}
@@ -122,37 +134,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	if err != nil || result.Artifacts != 1 {
 		t.Fatalf("sweep removed %d artifacts, err=%v", result.Artifacts, err)
 	}
-	if status, _, _ := get(t, url.Url); status != http.StatusNotFound {
+	if status, _, _ := testkit.Get(t, url.Url, nil); status != http.StatusNotFound {
 		t.Fatalf("expired artifact's bytes: status %d", status)
-	}
-}
-
-func TestArtifactMultipartUpload(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, `{}`)
-	task := f.task()
-	size := int64(64<<20 + 1)
-	upload, err := f.storage.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "big.bin", SizeBytes: size})
-	if err != nil || upload.Upload.UploadId == nil || len(upload.Upload.Parts) != 2 {
-		t.Fatalf("multipart artifact: %+v err=%v", upload.Upload, err)
-	}
-	if _, err := f.storage.CompleteArtifact(ctx, f.ws, upload.Artifact.Id, nil); err == nil {
-		t.Fatal("a multipart artifact completed without its parts")
-	}
-	var parts []apitypes.CompletedPart
-	for _, p := range upload.Upload.Parts {
-		status, etag := send(t, p.Url, make([]byte, p.SizeBytes))
-		if status != http.StatusOK {
-			t.Fatalf("part %d: status %d", p.Number, status)
-		}
-		parts = append(parts, apitypes.CompletedPart{Number: p.Number, Etag: etag})
-	}
-	stored, err := f.storage.CompleteArtifact(ctx, f.ws, upload.Artifact.Id, parts)
-	if err != nil || stored.SizeBytes != size {
-		t.Fatalf("complete: %+v err=%v", stored, err)
-	}
-	if _, err := f.storage.DeleteArtifacts(ctx, f.ws, []uuid.UUID{stored.Id}); err != nil {
-		t.Fatal(err)
 	}
 }

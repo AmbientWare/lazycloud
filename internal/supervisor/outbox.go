@@ -8,21 +8,14 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// outputLimit bounds queued output. Pipe readers stop reading above it, so a
-// slow agent pushes back on the runner's writes instead of losing output.
 const outputLimit = 4 << 20
 
-// outbox is the ordered queue of messages to the agent. It outlives link
-// connections: a message stays at the front until a Send succeeds. Pushes
-// never block, so callers may push while holding a slot's output lock.
 type outbox struct {
 	mu     sync.Mutex
 	items  []*hostproto.SupervisorMessage
 	output int
-	// wake holds a token when items were pushed.
-	wake chan struct{}
-	// space is closed and replaced when queued output falls below the limit.
-	space chan struct{}
+	wake   chan struct{}
+	space  chan struct{}
 }
 
 func newOutbox() *outbox {
@@ -49,7 +42,6 @@ func (o *outbox) front() *hostproto.SupervisorMessage {
 	return o.items[0]
 }
 
-// pop removes the front message after it was sent.
 func (o *outbox) pop() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -62,7 +54,6 @@ func (o *outbox) pop() {
 	}
 }
 
-// unreportedAttempts lists attempts whose outcome is still queued.
 func (o *outbox) unreportedAttempts() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -81,7 +72,6 @@ func (o *outbox) empty() bool {
 	return len(o.items) == 0
 }
 
-// waitOutputSpace blocks while queued output is over the limit.
 func (o *outbox) waitOutputSpace(ctx context.Context) error {
 	for {
 		o.mu.Lock()

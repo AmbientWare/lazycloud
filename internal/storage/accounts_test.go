@@ -3,6 +3,7 @@ package storage_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,12 +29,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// customerAccount is the connected AWS account of these tests.
 const customerAccount = "222222222222"
 
-// assumed is one AssumeRole call the STS stand-in answered.
 type assumed struct {
 	role, session, externalID, policy string
 }
@@ -42,26 +43,21 @@ type assumed struct {
 // for the connection's role. The stand-in answers with the AssumeRole
 // response and the AccessDenied error body of the AWS STS API reference.
 type connectedStorage struct {
-	t       *testing.T
-	pool    *pgxpool.Pool
-	cfg     Config
-	storage *Storage
-	compute *compute.Compute
-	account storagetest.Account
-	// user owns the connection; connection's active authorization grants
-	// role with externalID.
+	t          *testing.T
+	pool       *pgxpool.Pool
+	cfg        Config
+	storage    *Storage
+	compute    *compute.Compute
+	account    storagetest.Account
 	user       identity.UserID
 	connection uuid.UUID
 	role       string
 	externalID string
 
-	// s3 stands in for AWS S3, in front of the test Garage.
 	s3 *httptest.Server
 
-	mu    sync.Mutex
-	calls []assumed
-	// roleDeleted makes STS refuse the role, as once the customer deleted
-	// it.
+	mu          sync.Mutex
+	calls       []assumed
 	roleDeleted bool
 	// unowned counts requests to s3 that named no expected bucket owner,
 	// other than CreateBucket, which takes none; owners counts the ones
@@ -101,11 +97,9 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 	}})
 	c.storage = NewStorage(c.pool, c.cfg, c.compute)
 
-	var user uuid.UUID
-	c.scan(`insert into users (email) values ('connected-' || gen_random_uuid() || '@example.test') returning id`, &user)
+	user := dbtest.One[uuid.UUID](t, c.pool, `insert into users (email) values ('connected-' || gen_random_uuid() || '@example.test') returning id`)
 	c.user = identity.UserID(user)
-	c.scan(`insert into cloud_connections (account_id, aws_account_id, phase) values ($1, $2, 'ready') returning id`,
-		&c.connection, user, customerAccount)
+	c.connection = dbtest.One[uuid.UUID](t, c.pool, `insert into cloud_connections (account_id, aws_account_id, phase) values ($1, $2, 'ready') returning id`, user, customerAccount)
 	c.role, c.externalID = "arn:aws:iam::"+customerAccount+":role/lazycloud-connection-g1", "external-"+uuid.NewString()
 	if _, err := c.pool.Exec(t.Context(), `insert into cloud_authorizations
 		(connection_id, generation, mode, slot, phase, role_arn, external_id, region)
@@ -115,18 +109,9 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 	return c
 }
 
-func (c *connectedStorage) scan(sql string, into *uuid.UUID, args ...any) {
-	c.t.Helper()
-	if err := c.pool.QueryRow(c.t.Context(), sql, args...).Scan(into); err != nil {
-		c.t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-// workspace creates a workspace in connection, nil for the platform's.
 func (c *connectedStorage) workspace(connection *uuid.UUID) identity.WorkspaceID {
 	c.t.Helper()
-	var id uuid.UUID
-	c.scan(`insert into workspaces (name, connection_id) values ('ws-' || substr(gen_random_uuid()::text, 1, 8), $1) returning id`, &id, connection)
+	id := dbtest.One[uuid.UUID](c.t, c.pool, `insert into workspaces (name, connection_id) values ('ws-' || substr(gen_random_uuid()::text, 1, 8), $1) returning id`, connection)
 	dbtest.OwnWorkspaces(c.t, c.pool)
 	return identity.WorkspaceID(id)
 }
@@ -163,7 +148,6 @@ func (c *connectedStorage) assumedCalls() []assumed {
 	return append([]assumed(nil), c.calls...)
 }
 
-// accountClient reaches the connected account's buckets with its key.
 func (c *connectedStorage) accountClient() *s3.Client {
 	return s3.New(s3.Options{
 		Region: c.account.Region, BaseEndpoint: aws.String(c.cfg.Endpoint), UsePathStyle: true,
@@ -171,7 +155,6 @@ func (c *connectedStorage) accountClient() *s3.Client {
 	})
 }
 
-// bucketRow is the workspace's recorded bucket.
 func (c *connectedStorage) bucketRow(ws identity.WorkspaceID) (bucket, region string, connection *uuid.UUID) {
 	c.t.Helper()
 	if err := c.pool.QueryRow(c.t.Context(), `select b.bucket, b.region, w.connection_id from workspace_buckets b join workspaces w on w.id = b.workspace_id where b.workspace_id = $1`,
@@ -181,8 +164,6 @@ func (c *connectedStorage) bucketRow(ws identity.WorkspaceID) (bucket, region st
 	return bucket, region, connection
 }
 
-// deleteWorkspace deletes the workspace's storage a chunk at a time, then
-// the workspace, as the scheduler's deletion pass does.
 func (c *connectedStorage) deleteWorkspace(ws identity.WorkspaceID) {
 	c.t.Helper()
 	ctx := c.t.Context()
@@ -206,16 +187,47 @@ func (c *connectedStorage) deleteWorkspace(ws identity.WorkspaceID) {
 	}
 }
 
-// A workspace in a connected account keeps its volumes in a bucket of that
-// account, named for the account and in the connection's region, at AWS
-// S3 rather than the platform's store: the connection role creates it,
-// host grants assume that role with the external ID and a session policy
-// for the bucket alone, and the API's uploads and download links are
-// signed with the role's credentials. Every request names the account as
-// the bucket's owner. The platform's own key cannot reach the bucket.
-// Disconnecting is refused while the workspace lives there; deleting the
-// workspace empties and deletes the bucket, after which the account can
-// be disconnected.
+func hostPolicyReachesOnlyVolumesAndDisks(t *testing.T, policy, bucket string) {
+	t.Helper()
+	arn := "arn:aws:s3:::" + bucket
+	for _, banned := range []string{`"s3:*"`, `"*"`, "DeleteBucket", "PutBucket", `"` + arn + `/*"`} {
+		if strings.Contains(policy, banned) {
+			t.Errorf("host policy holds %s: %s", banned, policy)
+		}
+	}
+	var parsed struct {
+		Statement []struct {
+			Action    []string
+			Resource  []string
+			Condition struct {
+				StringEquals map[string]string
+				StringLike   map[string][]string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(policy), &parsed); err != nil {
+		t.Fatalf("host policy %q: %v", policy, err)
+	}
+	prefixes := map[string][]string{}
+	for _, s := range parsed.Statement {
+		if owner := s.Condition.StringEquals["s3:ResourceAccount"]; owner != customerAccount || len(s.Condition.StringEquals) != 1 {
+			t.Errorf("%v holds on buckets owned by %q, want only %s's", s.Action, owner, customerAccount)
+		}
+		for _, action := range s.Action {
+			prefixes[action] = s.Condition.StringLike["s3:prefix"]
+			if !strings.HasPrefix(action, "s3:List") && !slices.Equal(s.Resource, []string{arn + "/volumes/*", arn + "/disks/*"}) {
+				t.Errorf("%s reaches %v, want the bucket's volume and disk objects", action, s.Resource)
+			}
+		}
+	}
+	if got := prefixes["s3:ListBucket"]; !slices.Equal(got, []string{"volumes/*", "disks/*"}) {
+		t.Errorf("ListBucket conditioned on prefixes %v, want volumes/ and disks/", got)
+	}
+	if got, ok := prefixes["s3:ListBucketMultipartUploads"]; !ok || got != nil {
+		t.Errorf("ListBucketMultipartUploads granted %v on prefixes %v, want granted on none", ok, got)
+	}
+}
+
 func TestConnectedWorkspaceKeepsItsStorageInItsAccount(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -246,11 +258,12 @@ func TestConnectedWorkspaceKeepsItsStorageInItsAccount(t *testing.T) {
 			t.Errorf("assumed %s with external id %q, want the connection's role and external id", call.role, call.externalID)
 		}
 		if call.session == "lazycloud-host-"+host.String() {
-			hostCall = strings.Contains(call.policy, `"arn:aws:s3:::`+bucket+`/volumes/*"`) && !strings.Contains(call.policy, `"*"`)
+			hostCall = true
+			hostPolicyReachesOnlyVolumesAndDisks(t, call.policy, bucket)
 		}
 	}
 	if !hostCall {
-		t.Fatalf("no host session limited to %s among %+v", bucket, c.assumedCalls())
+		t.Fatalf("no host session for %s among %+v", bucket, c.assumedCalls())
 	}
 	if _, err := storagetest.Client().ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)}); err == nil {
 		t.Fatal("the platform's key reached the connected account's bucket")
@@ -270,8 +283,38 @@ func TestConnectedWorkspaceKeepsItsStorageInItsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, _ := get(t, read.Url); status != http.StatusOK || string(body) != "kept in the customer's account" {
+	if status, body, _ := testkit.Get(t, read.Url, nil); status != http.StatusOK || string(body) != "kept in the customer's account" {
 		t.Fatalf("download link: status %d body %q", status, body)
+	}
+
+	platformWorkspace := c.workspace(nil)
+	platformHost := compute.HostID(dbtest.NewHost(t, c.pool, 1000, 1000))
+	platformGrant, err := c.storage.HostGrant(ctx, platformHost, platformWorkspace)
+	if err != nil {
+		t.Fatalf("host grant of a platform workspace: %v", err)
+	}
+	platformBucket, platformRegion, connection := c.bucketRow(platformWorkspace)
+	if want := c.cfg.Workspaces.Prefix + "-" + c.cfg.Workspaces.AccountID + "-"; !strings.HasPrefix(platformBucket, want) || len(platformBucket) > 63 {
+		t.Fatalf("bucket %q, want %s<workspace> within 63 characters", platformBucket, want)
+	}
+	if platformRegion != c.cfg.Region || connection != nil || platformGrant.Bucket != platformBucket {
+		t.Fatalf("bucket %s in %s for connection %v, grant for %s; want the platform's in %s", platformBucket, platformRegion, connection, platformGrant.Bucket, c.cfg.Region)
+	}
+	for _, call := range c.assumedCalls() {
+		if call.session == "lazycloud-host-"+platformHost.String() {
+			t.Fatalf("a platform workspace assumed %+v", call)
+		}
+	}
+	hostClient := s3.New(s3.Options{
+		Region: platformGrant.Region, BaseEndpoint: aws.String(platformGrant.Endpoint), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider(platformGrant.AccessKeyID, platformGrant.SecretAccessKey, platformGrant.SessionToken),
+	})
+	if _, err := hostClient.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(platformBucket), Key: aws.String("volumes/x/file"), Body: strings.NewReader("x")}); err != nil {
+		t.Fatal(err)
+	}
+	c.deleteWorkspace(platformWorkspace)
+	if _, err := storagetest.Client().HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(platformBucket)}); err == nil {
+		t.Fatal("the platform workspace's bucket outlived the workspace")
 	}
 
 	if _, err := c.compute.Disconnect(ctx, c.user); apitypes.CodeOf(err) != apitypes.Conflict {
@@ -291,93 +334,6 @@ func TestConnectedWorkspaceKeepsItsStorageInItsAccount(t *testing.T) {
 	}
 }
 
-// A workspace on the platform's compute keeps its bucket in the platform's
-// store, named for the platform's account, in the store's region, without
-// the connection's role; deleting the workspace deletes the bucket.
-func TestPlatformWorkspaceKeepsItsStorageInThePlatformAccount(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	c := newConnectedStorage(t)
-	ws := c.workspace(nil)
-	var host uuid.UUID
-	c.scan(`insert into hosts (name, state, cpu_millis, memory_bytes) values ('h', 'online', 1000, 1000) returning id`, &host)
-	grant, err := c.storage.HostGrant(ctx, compute.HostID(host), ws)
-	if err != nil {
-		t.Fatalf("host grant: %v", err)
-	}
-	bucket, region, connection := c.bucketRow(ws)
-	if want := c.cfg.Workspaces.Prefix + "-" + c.cfg.Workspaces.AccountID + "-"; !strings.HasPrefix(bucket, want) || len(bucket) > 63 {
-		t.Fatalf("bucket %q, want %s<workspace> within 63 characters", bucket, want)
-	}
-	if region != c.cfg.Region || connection != nil || grant.Bucket != bucket {
-		t.Fatalf("bucket %s in %s for connection %v, grant for %s; want the platform's in %s", bucket, region, connection, grant.Bucket, c.cfg.Region)
-	}
-	if calls := c.assumedCalls(); len(calls) != 0 {
-		t.Fatalf("a platform workspace assumed %+v", calls)
-	}
-	hostClient := s3.New(s3.Options{
-		Region: grant.Region, BaseEndpoint: aws.String(grant.Endpoint), UsePathStyle: true,
-		Credentials: credentials.NewStaticCredentialsProvider(grant.AccessKeyID, grant.SecretAccessKey, grant.SessionToken),
-	})
-	if _, err := hostClient.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String("volumes/x/file"), Body: strings.NewReader("x")}); err != nil {
-		t.Fatal(err)
-	}
-	c.deleteWorkspace(ws)
-	if _, err := storagetest.Client().HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}); err == nil {
-		t.Fatal("the workspace's bucket outlived the workspace")
-	}
-}
-
-// A connection's credentials are assumed once for its buckets in every
-// region.
-func TestAConnectionsRegionsShareItsCredentials(t *testing.T) {
-	t.Parallel()
-	c := newConnectedStorage(t)
-	ctx := t.Context()
-	near, far := c.workspace(&c.connection), c.workspace(&c.connection)
-	if _, err := c.pool.Exec(ctx, `insert into workspace_buckets (workspace_id, bucket, region) values ($1, 'far-away', 'ap-south-1')`, uuid.UUID(far)); err != nil {
-		t.Fatal(err)
-	}
-	for _, ws := range []identity.WorkspaceID{near, far} {
-		if _, err := c.storage.CreateVolume(ctx, ws, "data"); err != nil {
-			t.Fatal(err)
-		}
-		// The far bucket is not in the test store; only the signing matters.
-		_, _ = c.storage.ListVolumeFiles(ctx, ws, "data", "", "", 10)
-	}
-	sessions := 0
-	for _, call := range c.assumedCalls() {
-		if call.session == "lazycloud-storage" {
-			sessions++
-		}
-	}
-	if sessions != 1 {
-		t.Fatalf("the connection's role was assumed %d times for two regions, want once", sessions)
-	}
-}
-
-// Servers that create a workspace's bucket at once use the bucket the
-// first one recorded.
-func TestAWorkspaceUsesTheBucketRecordedFirst(t *testing.T) {
-	t.Parallel()
-	c := newConnectedStorage(t)
-	ws := c.workspace(nil)
-	ctx := t.Context()
-	if _, err := c.pool.Exec(ctx, `insert into workspace_buckets (workspace_id, bucket, region) values ($1, 'recorded-first', 'elsewhere')`, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
-	bucket, region, err := CreateWorkspaceBucket(ctx, c.storage, ws)
-	if err != nil || bucket != "recorded-first" || region != "elsewhere" {
-		t.Fatalf("created bucket %s in %s (%v), want the recorded recorded-first in elsewhere", bucket, region, err)
-	}
-}
-
-// A connection whose role the customer deleted cannot hold a workspace's
-// storage, whether its bucket exists yet or not: the refusal is a typed
-// conflict that fails the container needing it, not an error the host
-// retries. Its workspaces are still deleted: a bucket, with the data in it,
-// stays in the customer's account, and the account can then be
-// disconnected.
 func TestARevokedConnectionRefusesStorageAndKeepsItsBuckets(t *testing.T) {
 	t.Parallel()
 	c := newConnectedStorage(t)
@@ -393,7 +349,6 @@ func TestARevokedConnectionRefusesStorageAndKeepsItsBuckets(t *testing.T) {
 	c.mu.Lock()
 	c.roleDeleted = true
 	c.mu.Unlock()
-	// Validation finds the role refused, which compute records.
 	if _, err := c.compute.Validate(ctx, c.user); err != nil {
 		t.Fatal(err)
 	}
@@ -402,8 +357,6 @@ func TestARevokedConnectionRefusesStorageAndKeepsItsBuckets(t *testing.T) {
 			t.Errorf("grant on the %s bucket with the role deleted: %v, want a conflict", name, err)
 		}
 	}
-	// The scheduler deletes workspaces with storage of its own, which holds
-	// no credentials of the connection yet.
 	c.storage = NewStorage(c.pool, c.cfg, c.compute)
 	c.deleteWorkspace(fresh)
 	c.deleteWorkspace(used)

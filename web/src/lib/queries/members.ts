@@ -75,7 +75,6 @@ export function setWorkspaceMemberRole(
   );
 }
 
-/** Remove a member, or leave when the id is your own. */
 export async function removeWorkspaceMember(workspaceName: string, userId: string): Promise<null> {
   await ok(
     api.DELETE("/v1/workspaces/{workspace}/members/{user}", {
@@ -85,7 +84,6 @@ export async function removeWorkspaceMember(workspaceName: string, userId: strin
   return null;
 }
 
-/** What the invitation link opens onto. Reading it never redeems the offer. */
 export function invitationPreviewQueryOptions(token: string) {
   return queryOptions({
     queryKey: accountQueryKeys.invitation(token),

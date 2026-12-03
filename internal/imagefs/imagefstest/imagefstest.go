@@ -19,12 +19,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CacheDir is the image cache, relative to the main checkout, which the
-// test VM mounts at the same path and CI caches between runs.
+// CacheDir is the image cache, relative to the main checkout.
 const CacheDir = ".lazycloud/test-images"
 
-// refName is the annotation the cache keys an image by: its pinned
-// reference and platform.
 const refName = "org.opencontainers.image.ref.name"
 
 // Image returns reference, which names its digest, for platform: from the
@@ -89,13 +86,11 @@ func Image(ctx context.Context, reference string, platform v1.Platform) (v1.Imag
 	return cached, nil
 }
 
-// lock holds the cache for one process's lookup and append, which
-// parallel tests and packages make at once.
 func lock(dir string) (func(), error) {
-	if err := os.MkdirAll(dir, 0o777); err != nil { //nolint:gosec // root in the test VM and the host's user both write it.
+	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return nil, fmt.Errorf("create the image cache: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o666) //nolint:gosec // as above
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
 		return nil, fmt.Errorf("lock the image cache: %w", err)
 	}
@@ -106,8 +101,7 @@ func lock(dir string) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// cacheDir is CacheDir in the main checkout of the working directory's
-// tree: a worktree's .git file names the main checkout's .git directory.
+// A worktree's .git file names the main checkout's .git directory.
 func cacheDir() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -120,7 +114,7 @@ func cacheDir() (string, error) {
 			return filepath.Join(dir, CacheDir), nil
 		}
 		if err == nil {
-			data, err := os.ReadFile(dotGit) //nolint:gosec // the checkout's own file
+			data, err := os.ReadFile(dotGit)
 			if err != nil {
 				return "", fmt.Errorf("find the checkout: %w", err)
 			}

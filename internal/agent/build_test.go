@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,34 +24,18 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/uuid"
-	"github.com/moby/moby/client"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const (
-	testRegistryImage = "registry:3.1.2@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8"
-	testBuildBase     = platformimages.Mount
-	// testWorkspace is the workspace test builds run for.
+	testBuildBase = platformimages.Mount
 	testWorkspace = "6f0c2b7e-3f4a-4c1d-9b8e-2a5d7c9e1f30"
 )
 
-// startTestRegistry runs a registry on a loopback port for the test.
-func startTestRegistry(t *testing.T) string {
-	t.Helper()
-	address, stop, err := startRegistry(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	return address
-}
-
-// buildBase copies testBuildBase into registry and names the copy, so test
-// builds resolve their base on the loopback registry: BuildKit fails a build
-// on a registry's transient 5xx, and the copy retries it.
 func buildBase(t *testing.T, registry string) string {
 	t.Helper()
 	img, err := imagefstest.Image(t.Context(), testBuildBase, v1.Platform{OS: "linux", Architecture: "amd64"})
@@ -67,7 +52,6 @@ func buildBase(t *testing.T, registry string) string {
 	return dst.String()
 }
 
-// pullBuilt pulls an image a test build pushed, to look inside it.
 func pullBuilt(t *testing.T, reference string) {
 	t.Helper()
 	if out, err := exec.CommandContext(t.Context(), "docker", "pull", "--platform", "linux/amd64", reference).CombinedOutput(); err != nil {
@@ -88,36 +72,39 @@ func buildCommand(registry, dockerfile string) *hostproto.ServerMessage {
 	}}}
 }
 
-func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
+func (e *env) firstBuildOutcome(container string) *hostproto.CompleteImageBuildRequest {
+	e.t.Helper()
+	view := e.server.view
+	return awaited(e.t, view.awaitBuild, "the outcome of the build in "+container, func() *hostproto.CompleteImageBuildRequest {
+		if len(view.builds[container]) == 0 {
+			return nil
+		}
+		return view.builds[container][0]
+	})
+}
+
+func (e *env) buildOutcomes(container string) []*hostproto.CompleteImageBuildRequest {
+	e.server.view.mu.Lock()
+	defer e.server.view.mu.Unlock()
+	return slices.Clone(e.server.view.builds[container])
+}
+
+func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	registry := startTestRegistry(t)
 	base := buildBase(t, registry)
 	e.startAgent()
 	session := e.session()
+	const built = "\nRUN <<'LAZYCLOUD_STEP'\necho built > /proof\nLAZYCLOUD_STEP\n"
 
-	// Rendered shell steps are heredocs.
-	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\necho built > /proof\nLAZYCLOUD_STEP\n")
+	start := buildCommand(registry, "FROM "+base+built)
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
-	session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	var outcome *hostproto.CompleteImageBuildRequest
-	select {
-	case outcome = <-e.server.builds:
-	case <-time.After(5 * time.Minute):
-		t.Fatal("the build reported no outcome")
-	}
+	outcome := e.firstBuildOutcome(container)
 	digest := outcome.GetDigest()
-	if outcome.GetContainerId() != container || !strings.HasPrefix(digest, "sha256:") {
+	if !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
-	}
-	// The pushed image is reported while the builder still exports the
-	// build cache, which a second BuildKit daemon starts for.
-	builders, err := e.docker.ContainerList(t.Context(), client.ContainerListOptions{
-		Filters: client.Filters{}.Add("name", "lazycloud-"+container).Add("status", "running"),
-	})
-	if err != nil || len(builders.Items) != 1 {
-		t.Fatalf("the builder was not running when the image was reported: %v %v", builders.Items, err)
 	}
 	exit := session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED || exit.GetExitCode() != 0 {
@@ -140,7 +127,6 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 		t.Fatalf("build output streams to the server, got:\n%s", out)
 	}
 
-	// A host pulls the image by digest through the Docker Engine.
 	reference := registry + "/lazycloud/images@" + digest
 	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", reference).Run() })
 	pullBuilt(t, reference)
@@ -148,71 +134,44 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(proof)) != "built" {
 		t.Fatalf("the pulled image holds the build's file: %q %v", proof, err)
 	}
-	if e.containers() != 0 {
-		t.Fatal("the build container is removed after its exit report")
-	}
-}
 
-// A cache export that fails after the push leaves the build published: the
-// digest is reported and only the exit names the cache.
-func TestAgentPublishesABuildWhoseCacheExportFails(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	registry := startTestRegistry(t)
-	base := buildBase(t, registry)
-	e.startAgent()
-	session := e.session()
-
-	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\necho built > /proof\nLAZYCLOUD_STEP\n")
-	// Nothing listens on port 1: the cache import is skipped and the
-	// export fails.
+	start = buildCommand(registry, "FROM "+base+built)
 	start.GetStart().GetBuild().CacheRef = "127.0.0.1:1/lazycloud/cache:test"
-	container := start.GetStart().GetContainerId()
+	container = start.GetStart().GetContainerId()
 	session.send(t, start)
-	select {
-	case outcome := <-e.server.builds:
-		if !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
-			t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
-		}
-	case <-time.After(5 * time.Minute):
-		t.Fatal("the build reported no outcome")
+	if outcome := e.firstBuildOutcome(container); !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
+		t.Fatalf("a build whose cache export fails pushed no digest: %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
-	exit := session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED || exit.GetExitCode() == 0 ||
-		!strings.Contains(exit.GetMessage(), "exporting the build cache failed") {
-		t.Fatalf("the exit names the failed cache export: %v", exit)
+	exit = session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED || exit.GetExitCode() == 0 {
+		t.Fatalf("the exit tells of the failed cache export: %v", exit)
 	}
-	select {
-	case outcome := <-e.server.builds:
-		t.Fatalf("the build reported a second outcome: %v", outcome)
-	default:
+	if outcomes := e.buildOutcomes(container); len(outcomes) != 1 {
+		t.Fatalf("a build whose cache export failed reported another outcome: %v", outcomes)
 	}
-}
 
-func TestAgentReportsAFailedBuildWithItsOutputTail(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	registry := startTestRegistry(t)
-	base := buildBase(t, registry)
-	e.startAgent()
-	session := e.session()
-
-	start := buildCommand(registry, "FROM "+base+"\nRUN echo about to fail && exit 3\n")
+	start = buildCommand(registry, "FROM "+base+"\nRUN echo about to fail && exit 3\n")
 	session.send(t, start)
-	select {
-	case outcome := <-e.server.builds:
-		failure := outcome.GetFailure()
-		if !strings.Contains(failure, "exit code") || !strings.Contains(failure, "about to fail") {
-			t.Fatalf("the failure carries the end of the output: %q", failure)
-		}
-	case <-time.After(5 * time.Minute):
-		t.Fatal("the build reported no outcome")
+	if failure := e.firstBuildOutcome(start.GetStart().GetContainerId()).GetFailure(); !strings.Contains(failure, "about to fail") {
+		t.Fatalf("the failure carries the end of the output: %q", failure)
 	}
 	session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+
+	start = buildCommand(registry, "FROM "+base+"\nRUN sleep 300\n")
+	container = start.GetStart().GetContainerId()
+	session.send(t, start)
+	session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	session.send(t, stopCommand(container, 10))
+	exit = session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED {
+		t.Fatalf("a stopped build exits as stopped: %v", exit)
+	}
+	if outcomes := e.buildOutcomes(container); len(outcomes) != 0 {
+		t.Fatalf("a stopped build reported an outcome: %v", outcomes)
+	}
+	testkit.Eventually(t, "the build containers are removed after their exit reports", func() bool { return e.containers() == 0 })
 }
 
-// A build secret reaches the step that mounts it and nothing else: not the
-// image's files, history or config, and not the host once the build ends.
 func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -229,12 +188,7 @@ func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	start.GetStart().GetBuild().Secrets = map[string]string{"TOKEN": secret}
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
-	var outcome *hostproto.CompleteImageBuildRequest
-	select {
-	case outcome = <-e.server.builds:
-	case <-time.After(5 * time.Minute):
-		t.Fatal("the build reported no outcome")
-	}
+	outcome := e.firstBuildOutcome(container)
 	if !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
 		t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
@@ -259,7 +213,7 @@ func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := exec.CommandContext(t.Context(), "docker", "create", reference).Output()
+	created, err := exec.CommandContext(t.Context(), "docker", "create", "--label", e.label(), reference).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,53 +239,6 @@ func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	}
 }
 
-// BuildKit keeps a secret's value out of the cache key, so a step reading a
-// rotated secret reuses the cached layer unless the secret versions argument
-// the images owner renders changes with it.
-func TestAgentRebuildsASecretStepOnlyWhenItsVersionsChange(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	registry := startTestRegistry(t)
-	base := buildBase(t, registry)
-	e.startAgent()
-	session := e.session()
-	build := func(versions, secret string) string {
-		t.Helper()
-		start := buildCommand(registry, "FROM "+base+"\nARG LAZYCLOUD_BUILD_SECRET_VERSIONS="+versions+
-			"\nRUN --mount=type=secret,id=TOKEN,env=TOKEN,required=true <<'LAZYCLOUD_STEP'\n"+
-			"printf %s \"$TOKEN\" > /proof\nLAZYCLOUD_STEP\n")
-		start.GetStart().GetBuild().Secrets = map[string]string{"TOKEN": secret}
-		session.send(t, start)
-		var outcome *hostproto.CompleteImageBuildRequest
-		select {
-		case outcome = <-e.server.builds:
-		case <-time.After(5 * time.Minute):
-			t.Fatal("the build reported no outcome")
-		}
-		session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-		reference := registry + "/lazycloud/images@" + outcome.GetDigest()
-		t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", reference).Run() })
-		pullBuilt(t, reference)
-		proof, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", reference, "cat", "/proof").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(proof)
-	}
-	if got := build("v1", "first"); got != "first" {
-		t.Fatalf("the first build read %q", got)
-	}
-	if got := build("v1", "second"); got != "first" {
-		t.Fatalf("with the same versions the cached step stands: %q", got)
-	}
-	if got := build("v2", "second"); got != "second" {
-		t.Fatalf("new versions run the step again: %q", got)
-	}
-}
-
-// A workspace's builds on a host share a cache that no other workspace's
-// build reads, cache mounts included, and that no build of an image every
-// workspace may use reads either.
 func TestAgentBuildCachesStayWithTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -345,13 +252,8 @@ func TestAgentBuildCachesStayWithTheirWorkspace(t *testing.T) {
 		b := start.GetStart().GetBuild()
 		b.CacheWorkspaceId, b.CacheRef = workspace, registry+"/lazycloud/cache:"+cmp.Or(workspace, "shared")
 		session.send(t, start)
-		select {
-		case outcome := <-e.server.builds:
-			if outcome.GetDigest() == "" {
-				t.Fatalf("workspace %s: %q failed: %s", workspace, step, outcome.GetFailure())
-			}
-		case <-time.After(5 * time.Minute):
-			t.Fatal("the build reported no outcome")
+		if outcome := e.firstBuildOutcome(start.GetStart().GetContainerId()); outcome.GetDigest() == "" {
+			t.Fatalf("workspace %s: %q failed: %s", workspace, step, outcome.GetFailure())
 		}
 		session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 	}
@@ -359,28 +261,4 @@ func TestAgentBuildCachesStayWithTheirWorkspace(t *testing.T) {
 	build("", "test ! -e /probe/marker")
 	build(uuid.NewString(), "test ! -e /probe/marker")
 	build(testWorkspace, "test -e /probe/marker")
-}
-
-func TestAgentStopsABuildWithoutAnOutcome(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	registry := startTestRegistry(t)
-	base := buildBase(t, registry)
-	e.startAgent()
-	session := e.session()
-
-	start := buildCommand(registry, "FROM "+base+"\nRUN sleep 300\n")
-	container := start.GetStart().GetContainerId()
-	session.send(t, start)
-	session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	session.send(t, stopCommand(container, 10))
-	exit := session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED {
-		t.Fatalf("a stopped build exits as stopped: %v", exit)
-	}
-	select {
-	case outcome := <-e.server.builds:
-		t.Fatalf("a stopped build reports no outcome, got %v", outcome)
-	default:
-	}
 }

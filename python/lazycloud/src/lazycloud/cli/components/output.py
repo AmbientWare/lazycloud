@@ -1,12 +1,3 @@
-"""Single output owner for the ``lazycloud`` command.
-
-Decorative output uses the shared terminal consoles.
-Machine-readable payloads go through ``print_payload``,
-which in ``--json`` mode writes plain ``json.dumps`` to stdout. While JSON
-output is active every decorative console write is routed to stderr, so stdout
-stays a pure payload stream without per-command discipline.
-"""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +6,6 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 import typer
-from pydantic import JsonValue
 from rich.console import RenderableType
 
 from lazycloud._shared.serialization import to_json_value
@@ -31,10 +21,6 @@ class CliContextState:
     debug: bool = False
 
 
-def json_default(value: object) -> JsonValue:
-    return to_json_value(value)
-
-
 def parse_json_argument(raw: str) -> object:
     try:
         return parse_json_value(raw)
@@ -47,8 +33,7 @@ def json_output_enabled(ctx: typer.Context) -> bool:
 
 
 def print_json_line(payload: Any, *, file: IO[str]) -> None:
-    """Write one plain JSON document: sorted keys, trailing newline, no Rich."""
-    file.write(json.dumps(json_default(payload), sort_keys=True) + "\n")
+    file.write(json.dumps(to_json_value(payload), sort_keys=True) + "\n")
     file.flush()
 
 
@@ -63,7 +48,7 @@ def print_payload(
     ctx: typer.Context,
     payload: Any,
 ) -> None:
-    normalized = json_default(payload)
+    normalized = to_json_value(payload)
     emit(
         ctx,
         payload=normalized,
@@ -72,7 +57,6 @@ def print_payload(
 
 
 def write_stream(value: str, *, error: bool = False) -> None:
-    """Write stream content exactly, without Rich markup or highlighting."""
     target = error_console if error else console
     target.file.write(value)
     target.file.flush()
@@ -96,7 +80,6 @@ def table(
 
 __all__ = [
     "emit",
-    "json_default",
     "json_output_enabled",
     "parse_json_argument",
     "print_json_line",

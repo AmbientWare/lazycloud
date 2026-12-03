@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,13 +13,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// server implements the public operations. Each invokes one owner for the
-// workspace authorizeWorkspace authorized and maps its result.
 type server struct {
 	owners Owners
 	cfg    Config
@@ -27,8 +28,6 @@ type server struct {
 
 var _ StrictServerInterface = (*server)(nil)
 
-// refusedToContainers reports the operations a container may not call: a
-// function may drive the instances it started, nothing more.
 func refusedToContainers(operationID string) bool {
 	switch operationID {
 	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
@@ -39,8 +38,6 @@ func refusedToContainers(operationID string) bool {
 	return false
 }
 
-// identityScoped reports the operations on a workspace whose roles identity
-// checks itself, in any workspace state.
 func identityScoped(operationID string) bool {
 	switch operationID {
 	case "GetWorkspace", "RenameWorkspace", "DeleteWorkspace", "ListMembers", "SetMemberRole", "RemoveMember",
@@ -52,9 +49,6 @@ func identityScoped(operationID string) bool {
 
 type workspaceKey struct{}
 
-// authorizeWorkspace refuses a container the operations refusedToContainers
-// names, then authorizes the workspace the operation's path names for its
-// handler, which reads it with workspaceFrom.
 func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		if _, ok := containerFrom(ctx); ok && refusedToContainers(operationID) {
@@ -88,7 +82,6 @@ func (s *server) workspace(ctx context.Context, name string) (identity.Workspace
 	return s.owners.Identity.AuthorizeWorkspace(ctx, p, name)
 }
 
-// CreateSourceUpload registers a source archive or returns where to upload it.
 func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadRequestObject) (CreateSourceUploadResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	digest, err := storage.ParseDigest(req.Body.Sha256)
@@ -109,7 +102,6 @@ func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadR
 	return out, nil
 }
 
-// DeployApp makes the app's workloads match the request.
 func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (DeployAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.checkImages(ctx, ws.ID, req.Body); err != nil {
@@ -130,7 +122,6 @@ func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (Dep
 	return DeployApp200JSONResponse(deployment), nil
 }
 
-// SubmitTasks admits one task per input.
 func (s *server) SubmitTasks(ctx context.Context, req SubmitTasksRequestObject) (SubmitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	submit, err := submitRequest(ctx, ws, req.App, req.Name, req.Body.Inputs, req.Body.ReleaseId, req.Body.ParentTaskId)
@@ -167,8 +158,6 @@ func submitRequest(ctx context.Context, ws identity.Workspace, app, function str
 	submit := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Inputs: inputs, Release: release}
 	switch c, ok := containerFrom(ctx); {
 	case ok && c.Task != nil:
-		// A task spawned from inside a running task records it as parent,
-		// whatever the body names.
 		submit.Parent = (*execution.TaskID)(c.Task)
 	case parent != nil:
 		submit.Parent = (*execution.TaskID)(parent)
@@ -176,10 +165,9 @@ func submitRequest(ctx context.Context, ws identity.Workspace, app, function str
 	return submit, nil
 }
 
-// GetTask reads a task, waiting for it to finish when asked.
 func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(valueOr(req.Params.WaitSeconds, 0)) * time.Second
+	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
 	task, err := s.owners.Execution.GetTask(ctx, s.owners.Listener, ws.ID, execution.TaskID(req.Task), wait)
 	if err != nil {
 		return nil, err
@@ -187,46 +175,40 @@ func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 	return GetTask200JSONResponse(execution.APITask(task)), nil
 }
 
-// GetTaskResult returns a succeeded task's value.
 func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObject) (GetTaskResultResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	result, err := s.owners.Execution.TaskResult(ctx, ws.ID, execution.TaskID(req.Task))
 	if err != nil {
 		return nil, err
 	}
-	return GetTaskResult200JSONResponse(payloadOut(result)), nil
+	return GetTaskResult200JSONResponse(s.payloadOut(ctx, execution.TaskID(req.Task), result)), nil
 }
 
-// WaitTasks returns the listed tasks that have finished and those the
-// workspace does not have, waiting for either when asked. The schema bounds
-// the ids and the wait.
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, len(req.Body.TaskIds))
 	for n, id := range req.Body.TaskIds {
 		ids[n] = execution.TaskID(id)
 	}
-	wait := time.Duration(valueOr(req.Body.WaitSeconds, 0)) * time.Second
+	wait := time.Duration(pick.Value(req.Body.WaitSeconds)) * time.Second
 	found, err := s.owners.Execution.WaitTasks(ctx, s.owners.Listener, ws.ID, ids, wait)
 	if err != nil {
 		return nil, err
 	}
 	out := waitTasksResponse{
-		Tasks: make([]apitypes.FinishedTask, len(found.Finished)), MissingTaskIds: taskUUIDs(found.Missing),
+		Tasks: make([]apitypes.FinishedTask, len(found.Finished)), MissingTaskIds: database.IDs[uuid.UUID](found.Missing),
 	}
 	for n, f := range found.Finished {
 		out.Tasks[n] = apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
 		if f.Result != nil {
-			result := payloadOut(*f.Result)
-			out.Tasks[n].Result = &result
+			out.Tasks[n].Result = new(s.payloadOut(ctx, f.Task.ID, *f.Result))
 		}
 	}
 	return out, nil
 }
 
-// waitTasksResponse writes its JSON without HTML escaping, which would grow
-// a <, > or & to six bytes, so the inline budget execution counts in raw
-// bytes bounds the response.
+// encoding/json escapes each <, > and & to six bytes by default, and
+// execution's inline result budget counts raw bytes.
 type waitTasksResponse apitypes.WaitTasksResponse
 
 func (r waitTasksResponse) VisitWaitTasksResponse(w http.ResponseWriter) error {
@@ -242,7 +224,6 @@ func (r waitTasksResponse) VisitWaitTasksResponse(w http.ResponseWriter) error {
 	return err //nolint:wrapcheck // The client went away.
 }
 
-// CancelTask cancels a queued or running task.
 func (s *server) CancelTask(ctx context.Context, req CancelTaskRequestObject) (CancelTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	task, err := s.owners.Execution.CancelTask(ctx, ws.ID, execution.TaskID(req.Task))
@@ -252,33 +233,26 @@ func (s *server) CancelTask(ctx context.Context, req CancelTaskRequestObject) (C
 	return CancelTask200JSONResponse(execution.APITask(task)), nil
 }
 
-// logHeartbeat is the longest a followed log stream stays silent: it writes a
-// blank line then, so clients can apply a read timeout.
 const logHeartbeat = 15 * time.Second
 
-// StreamTaskLogs writes the task's log entries as NDJSON.
 func (s *server) StreamTaskLogs(ctx context.Context, req StreamTaskLogsRequestObject) (StreamTaskLogsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	return s.logStream(ctx, ws, execution.LogSource{Kind: execution.LogsOfTask, ID: req.Task},
 		req.Params.After, req.Params.Tail, req.Params.Follow)
 }
 
-// logStream checks the source before the response starts, so an unknown one
-// is an error response rather than an empty stream.
 func (s *server) logStream(ctx context.Context, ws identity.Workspace, source execution.LogSource, after *int64, tail *int, follow *bool) (written, error) {
 	if err := s.owners.Execution.CheckLogSource(ctx, ws.ID, source); err != nil {
 		return nil, err
 	}
 	query := execution.LogQuery{
-		After: valueOr(after, 0), Tail: valueOr(tail, 0), Follow: valueOr(follow, false), Heartbeat: logHeartbeat,
+		After: pick.Value(after), Tail: pick.Value(tail), Follow: pick.Value(follow), Heartbeat: logHeartbeat,
 	}
 	return ndjson(s, ctx, logEntryOut, func(emit func([]execution.LogEntry) error) error {
 		return s.owners.Execution.StreamLogs(ctx, s.owners.Listener, ws.ID, source, query, emit)
 	}, "log stream", "source", source.Kind, "id", source.ID), nil
 }
 
-// written is a response its operation writes itself: a stream, a socket or
-// a forwarded answer, once the operation's checks passed.
 type written func(http.ResponseWriter) error
 
 func (f written) VisitStreamTaskLogsResponse(w http.ResponseWriter) error       { return f(w) }
@@ -313,35 +287,64 @@ func (f written) VisitDeleteContainerDirectoryResponse(w http.ResponseWriter) er
 	return f(w)
 }
 
-// ndjson writes stream's batches as NDJSON: line maps each entry to its
-// line, an empty batch is a blank heartbeat line, and each batch is flushed.
-// The status is sent first, so a failure only ends the stream early, which
-// is logged as what with attrs.
+const streamWriteTimeout = 30 * time.Second
+
+// ndjsonLines writes newline-delimited JSON to one response. Each write
+// extends the write deadline, so a client that stops reading ends the stream.
+type ndjsonLines struct {
+	w   http.ResponseWriter
+	rc  *http.ResponseController
+	enc *json.Encoder
+}
+
+func startNDJSON(w http.ResponseWriter) ndjsonLines {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	return ndjsonLines{w: w, rc: http.NewResponseController(w), enc: json.NewEncoder(w)}
+}
+
+// write sends lines and flushes them; with no lines it sends a blank
+// heartbeat line.
+func (n ndjsonLines) write(lines ...any) error {
+	if err := extendWriteDeadline(n.rc, streamWriteTimeout); err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		if _, err := n.w.Write([]byte("\n")); err != nil {
+			return fmt.Errorf("write heartbeat: %w", err)
+		}
+	}
+	for _, line := range lines {
+		if err := n.enc.Encode(line); err != nil {
+			return fmt.Errorf("write line: %w", err)
+		}
+	}
+	if err := n.rc.Flush(); err != nil {
+		return fmt.Errorf("flush lines: %w", err)
+	}
+	return nil
+}
+
+func extendWriteDeadline(rc *http.ResponseController, timeout time.Duration) error {
+	err := rc.SetWriteDeadline(time.Now().Add(timeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("extend the write deadline: %w", err)
+	}
+	return nil
+}
+
 func ndjson[E, L any](s *server, ctx context.Context, line func(E) L, stream func(emit func([]E) error) error, what string, attrs ...any) written {
 	return func(w http.ResponseWriter) error {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		w.WriteHeader(http.StatusOK)
-		flush := http.NewResponseController(w)
-		// Send the status now; a follower may wait long for the first entry.
-		if err := flush.Flush(); err != nil {
+		out := startNDJSON(w)
+		if err := out.rc.Flush(); err != nil {
 			return nil //nolint:nilerr // The client is gone.
 		}
-		enc := json.NewEncoder(w)
 		err := stream(func(batch []E) error {
-			if len(batch) == 0 {
-				if _, err := w.Write([]byte("\n")); err != nil {
-					return fmt.Errorf("write heartbeat: %w", err)
-				}
+			lines := make([]any, len(batch))
+			for n, entry := range batch {
+				lines[n] = line(entry)
 			}
-			for _, entry := range batch {
-				if err := enc.Encode(line(entry)); err != nil {
-					return fmt.Errorf("write entry: %w", err)
-				}
-			}
-			if err := flush.Flush(); err != nil {
-				return fmt.Errorf("flush entries: %w", err)
-			}
-			return nil
+			return out.write(lines...)
 		})
 		if err != nil && ctx.Err() == nil {
 			s.logger.WarnContext(ctx, what+" ended early", append(attrs, "error", err)...)
@@ -373,7 +376,7 @@ func payloadFrom(p apitypes.Payload) (execution.Payload, error) {
 	return execution.Payload{}, fmt.Errorf("%w: unknown encoding %q", errInvalidRequest, p.Encoding)
 }
 
-func payloadOut(p execution.Payload) apitypes.Payload {
+func (s *server) payloadOut(ctx context.Context, task execution.TaskID, p execution.Payload) apitypes.Payload {
 	switch p.Encoding {
 	case execution.EncodingJSON:
 		value := json.RawMessage(p.Data)
@@ -381,10 +384,13 @@ func payloadOut(p execution.Payload) apitypes.Payload {
 	case execution.EncodingCloudpickle:
 		data := p.Data
 		out := apitypes.Payload{Encoding: apitypes.PayloadEncodingCloudpickle, Data: &data}
-		var display apitypes.ResultDisplay
-		// The host session checked the display before execution kept it.
-		if len(p.Display) > 0 && json.Unmarshal(p.Display, &display) == nil {
-			out.Display = &display
+		if len(p.Display) > 0 {
+			var display apitypes.ResultDisplay
+			if err := json.Unmarshal(p.Display, &display); err != nil {
+				s.logger.WarnContext(ctx, "drop an unreadable result display", "task", uuid.UUID(task), "error", err)
+			} else {
+				out.Display = &display
+			}
 		}
 		return out
 	}

@@ -24,8 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-// Config selects what a binary exports; ConfigFromEnv describes each
-// setting. Service names the binary in traces as lazycloud-<Service>.
+// Config selects what a binary exports; StartFromEnv describes each setting. Service names the binary in traces as lazycloud-<Service>.
 type Config struct {
 	Service, Version             string
 	OTLPEndpoint                 string
@@ -38,7 +37,6 @@ type Config struct {
 type Telemetry struct {
 	cfg      Config
 	provider trace.TracerProvider
-	// Registry holds the binary's Prometheus collectors.
 	Registry *prometheus.Registry
 }
 

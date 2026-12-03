@@ -16,12 +16,9 @@ from lazycloud._shared.deployment_records import (
     MemoryRequest,
 )
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH, DiskMount
-from lazycloud._shared.gpu import GpuInput
+from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH
 from lazycloud.abstractions.disk import disk_mounts
-from lazycloud.abstractions.image import Image
-from lazycloud.abstractions.metadata import MachineInput, check_workload_options
-from lazycloud.abstractions.volume import VolumeMount, volume_mounts
+from lazycloud.abstractions.metadata import WorkloadOptions
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import (
     AllowListItem,
@@ -49,7 +46,6 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.shell import ShellSession
     from lazycloud.contracts.api import Deployment
 
-# Idle seconds before a devbox stops when its keep_warm is unset.
 DEVBOX_KEEP_WARM_SECONDS = 1800
 
 
@@ -135,11 +131,6 @@ def attach_container(
     write: Callable[[str], None] | None,
     sync_dir: str | None = None,
 ) -> ContainerAttachment:
-    """Follow a container's output until it stops and return how it ended.
-
-    A pod or sandbox container's output is its command's; any other
-    container's is the output of the tasks it ran.
-    """
     from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
 
     container = client.api.get_container(client.workspace, container_id)
@@ -192,23 +183,16 @@ def _container_lines(client: WorkloadsClient, container: ApiContainer) -> Iterat
 
 
 @dataclass(slots=True)
-class Pod:
+class Pod(WorkloadOptions):
     kind: ClassVar[DeploymentKind] = DeploymentKind.Pod
     _app_slug: str = field(repr=False)
     name: str = "pod"
-    image: Image = field(default_factory=Image)
     command: list[str] = field(default_factory=list)
     ports: dict[str, int] = field(default_factory=dict)
-    env: dict[str, str] = field(default_factory=dict)
     cpu: CpuRequest | None = DEFAULT_POD_CPU
     memory: MemoryRequest | None = "128Mi"
-    disk: str | None = None
-    gpu: GpuInput = None
-    gpu_count: int = 0
     keep_warm: int | None = 600
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
-    disks: list[DiskMount] = field(default_factory=list)
+    disks: list[DiskMountSpec] = field(default_factory=list)
     authorized: bool = False
     checkpoint_enabled: bool = False
     checkpoint_readiness_path: str | None = None
@@ -221,29 +205,19 @@ class Pod:
     ssh: bool | None = False
     block_network: bool = False
     allow_list: list[str] | None = None
-    docker_enabled: bool = False
     preemptible: bool | None = DEFAULT_WORKLOAD_PREEMPTIBLE
     devbox: bool = False
     root_disk_bytes: int | None = None
-    region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
-    metadata: dict[str, Any] = field(default_factory=dict)
     stub_id: str = field(default="", init=False)
     client: WorkloadsClient | None = field(default=None, init=False, repr=False)
     workspace: str | None = field(default=None, init=False)
     terminal: Terminal | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.image = self.image or Image()
         self.command = [str(item) for item in self.command or ()]
         self.ports = dict(self.ports or {})
-        self.env = dict(self.env or {})
-        self.secrets = [str(secret) for secret in self.secrets or ()]
-        self.volumes = volume_mounts(self.volumes or ())
         self.disks = disk_mounts(self.disks or ())
-        self.metadata = dict(self.metadata or {})
-        check_workload_options(self)
+        WorkloadOptions.__post_init__(self)
         self.image.ignore_python = True
         if self.checkpoint_enabled and (
             not (self.checkpoint_readiness_path or "").startswith("/")
@@ -263,15 +237,12 @@ class Pod:
         return self.name
 
     def handler_reference(self) -> None:
-        """A pod runs its command, not a handler."""
         return None
 
     def workload_spec(
         self, *, handler: object = None, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
-        """The API definition of this pod for an uploaded source and a ready image."""
         del handler
-        # Only the options set are sent, so the server's defaults apply.
         pod = PodSpec(kind=PodKind.devbox if self.devbox else PodKind.pod)
         if self.command:
             pod.command = [CommandItem(item) for item in self.command]
@@ -285,10 +256,7 @@ class Pod:
             pod.health_check = HealthCheck(path=self.health_check_path)
             if self.health_check_port:
                 pod.health_check.port = self.health_check_port
-        disks = [
-            DiskMountSpec(name=disk.name, size_bytes=disk.size_bytes, mount_path=disk.mount_path)
-            for disk in self.disks
-        ]
+        disks = list(self.disks)
         if self.devbox and self.root_disk_bytes is not None:
             disks.insert(
                 0,
@@ -481,7 +449,6 @@ def container_workload_spec(
     disks: list[DiskMountSpec] | None = None,
     checkpoint: CheckpointSpec | None = None,
 ) -> WorkloadSpec:
-    """The API definition of a pod, devbox or sandbox: a command, not a handler."""
     from lazycloud.abstractions.function import base_workload_spec, validated_workload_spec
 
     if block_network:

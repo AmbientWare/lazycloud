@@ -49,13 +49,13 @@ from releases r
 join workloads w on w.id = r.workload_id
 where r.workload_id = $1 and r.version is not null and r.version < $2
 order by r.version desc
-limit $3
+limit $3::bigint
 `
 
 type ListVersionsParams struct {
 	WorkloadID uuid.UUID
 	Before     *int32
-	MaxRows    int32
+	MaxRows    int64
 }
 
 type ListVersionsRow struct {
@@ -65,7 +65,6 @@ type ListVersionsRow struct {
 	Active    bool
 }
 
-// Deployed versions, newest first, below the cursor version.
 func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]ListVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listVersions, arg.WorkloadID, arg.Before, arg.MaxRows)
 	if err != nil {
@@ -111,7 +110,7 @@ where a.workspace_id = $1
        or strpos(a.name, $6::text) > 0 or strpos(lower(w.name), $6::text) > 0)
   and (a.name, w.name, w.kind) > ($7::text, $8::text, $9::text)
 order by a.name, w.name, w.kind
-limit $10
+limit $10::bigint
 `
 
 type ListWorkloadsParams struct {
@@ -124,7 +123,7 @@ type ListWorkloadsParams struct {
 	AfterApp    string
 	AfterName   string
 	AfterKind   string
-	MaxRows     int32
+	MaxRows     int64
 }
 
 type ListWorkloadsRow struct {
@@ -207,8 +206,6 @@ type LockWorkloadRow struct {
 	AppState        string
 }
 
-// A paused or deleted app still owns its workloads; deletion is checked by
-// the caller.
 func (q *Queries) LockWorkload(ctx context.Context, arg LockWorkloadParams) (LockWorkloadRow, error) {
 	row := q.db.QueryRow(ctx, lockWorkload, arg.WorkspaceID, arg.ID)
 	var i LockWorkloadRow
@@ -235,7 +232,6 @@ type PlanWorkloadsRow struct {
 	Versions int32
 }
 
-// The app's live functions that are deployed, with how many versions each has.
 func (q *Queries) PlanWorkloads(ctx context.Context, appID uuid.UUID) ([]PlanWorkloadsRow, error) {
 	rows, err := q.db.Query(ctx, planWorkloads, appID)
 	if err != nil {
@@ -327,7 +323,6 @@ type WorkloadReleaseRow struct {
 	Spec      apitypes.WorkloadSpec
 }
 
-// The release of the workload's active version, or of the given version.
 func (q *Queries) WorkloadRelease(ctx context.Context, arg WorkloadReleaseParams) (WorkloadReleaseRow, error) {
 	row := q.db.QueryRow(ctx, workloadRelease, arg.Version, arg.WorkspaceID, arg.ID)
 	var i WorkloadReleaseRow

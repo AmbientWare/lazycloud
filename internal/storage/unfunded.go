@@ -9,8 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// unfundedArtifactBatch bounds the artifacts one DeleteUnfunded call
-// removes; billing repeats while the period stays expired.
 const unfundedArtifactBatch = 1000
 
 // DeleteUnfunded deletes the workspace's stored data after its owner's

@@ -6,15 +6,11 @@ from lazycloud._shared.http.base import HttpModel
 
 
 class ErrorResponse(HttpModel):
-    """Standard error body returned by all non-2xx JSON responses."""
-
     detail: str
     code: str = ""
 
 
 class HttpApiError(RuntimeError):
-    """HTTP API request failed with a non-success status."""
-
     def __init__(
         self,
         message: str,

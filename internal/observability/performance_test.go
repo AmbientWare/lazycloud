@@ -9,12 +9,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
 
-// task inserts a task of release submitted at created whose ids carry the
-// same time, as uuidv7() ids do. A started task ran for run.
 func (f *fixture) task(workspace identity.WorkspaceID, workload, release uuid.UUID, status string, created time.Time, startup, run time.Duration) {
 	f.t.Helper()
 	var started, finished *time.Time
@@ -26,15 +25,14 @@ func (f *fixture) task(workspace identity.WorkspaceID, workload, release uuid.UU
 			finished = &e
 		}
 	}
-	f.exec1(`insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
+	dbtest.Exec(f.t, f.pool, `insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
 values (uuidv7($5::timestamptz - now()), $1, $2, $3, $4, 1, $5, $6, $7)`,
 		uuid.UUID(workspace), workload, release, status, created, started, finished)
 }
 
 func (f *fixture) container(release uuid.UUID, state string, created time.Time, assigned *time.Time, stopped *time.Time, cpuMillis int64) {
 	f.t.Helper()
-	// A placed container that has not stopped needs a host.
-	f.exec1(`with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
+	dbtest.Exec(f.t, f.pool, `with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
                      values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 64000, 1 << 40) returning id)
 insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, created_at, assigned_at, stopped_at, stop_reason)
 select uuidv7($3::timestamptz - now()), a.workspace_id, $1, r.workload_id, $2,
@@ -46,9 +44,6 @@ from host, releases r join workloads w on w.id = r.workload_id join apps a on a.
 
 const none = time.Duration(-1)
 
-// Durations are percentiles over finished tasks per submission bucket;
-// cold starts are the deployment's containers created in the bucket. Tasks
-// of other deployments or outside the range do not count.
 func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -92,38 +87,26 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 		observability.RangeQuery{Start: &start, End: &end, Width: time.Minute}); err == nil {
 		t.Fatal("2,880 one-minute buckets were accepted")
 	}
-}
 
-// An endpoint's calls are its request records: a 5xx answer failed and a
-// caller that left first (499) cancelled.
-func TestWorkloadPerformanceCountsEndpointRequests(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{}`)
-	hour := time.Now().Truncate(time.Hour)
-	early := hour.Add(-2 * time.Hour).Add(10 * time.Minute)
+	_, _, endpoint, endpointRel := f.addFunction("acme", "web", "api", `{}`)
 	for _, r := range []struct{ status, ms int }{{200, 100}, {200, 300}, {503, 50}, {499, 20}} {
-		f.exec1(`insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
 values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0, 0)`,
-			uuid.UUID(f.workspace), f.workload, f.release, r.status, early, r.ms)
+			uuid.UUID(f.workspace), endpoint, endpointRel, r.status, early, r.ms)
 	}
-
-	perf, err := f.obs.WorkloadPerformance(t.Context(), f.workspace, f.workload, observability.RangeQuery{})
+	perf, err = f.obs.WorkloadPerformance(t.Context(), f.workspace, endpoint, observability.RangeQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(perf.Buckets) != 1 {
-		t.Fatalf("buckets %+v", perf)
+		t.Fatalf("request buckets %+v", perf)
 	}
-	a := perf.Buckets[0]
-	if a.Count != 4 || a.P50Ms == nil || math.Abs(*a.P50Ms-75) > 0.01 ||
-		a.StatusCounts.Succeeded != 2 || a.StatusCounts.Failed != 1 || a.StatusCounts.Cancelled != 1 {
-		t.Fatalf("request bucket %+v", a)
+	if r := perf.Buckets[0]; r.Count != 4 || r.P50Ms == nil || math.Abs(*r.P50Ms-75) > 0.01 ||
+		r.StatusCounts.Succeeded != 2 || r.StatusCounts.Failed != 1 || r.StatusCounts.Cancelled != 1 {
+		t.Fatalf("request bucket %+v", r)
 	}
 }
 
-// Workspace task metrics and activity cover the tasks submitted in the
-// range; activity buckets are dense and split per app, or per function of
-// one app.
 func TestTaskMetricsAndActivity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -138,7 +121,10 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	f.task(f.workspace, chargeWL, chargeRel, "cancelled", hour.Add(-30*time.Minute), none, none)
 	f.task(f.workspace, f.workload, f.release, "succeeded", hour.Add(-72*time.Hour), 0, time.Hour)
 
-	m, err := f.obs.TaskMetrics(t.Context(), f.workspace, nil, nil, observability.TaskFilter{})
+	end := hour.Add(time.Hour)
+	day := observability.RangeQuery{End: &end}
+
+	m, err := f.obs.TaskMetrics(t.Context(), f.workspace, nil, &end, observability.TaskFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +133,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 		t.Fatalf("metrics %+v", m)
 	}
 	app, fn := "billing", "charge"
-	m, err = f.obs.TaskMetrics(t.Context(), f.workspace, nil, nil, observability.TaskFilter{App: &app, Function: &fn})
+	m, err = f.obs.TaskMetrics(t.Context(), f.workspace, nil, &end, observability.TaskFilter{App: &app, Function: &fn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +141,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 		t.Fatalf("billing metrics %+v", m)
 	}
 
-	activity, err := f.obs.TaskActivity(t.Context(), f.workspace, observability.RangeQuery{}, nil)
+	activity, err := f.obs.TaskActivity(t.Context(), f.workspace, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +156,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	if c := reports[21].StatusCounts; c.Succeeded != 3 || c.Failed != 1 {
 		t.Fatalf("bucket two hours back %+v", c)
 	}
-	byFunction, err := f.obs.TaskActivity(t.Context(), f.workspace, observability.RangeQuery{}, &app)
+	byFunction, err := f.obs.TaskActivity(t.Context(), f.workspace, day, &app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,9 +165,6 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	}
 }
 
-// Account metrics count containers in every member workspace and
-// concurrency in the owned ones; activity measures starts per app and the
-// average CPU live containers reserved per bucket.
 func TestAccountMetricsAndActivity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -225,7 +208,6 @@ func TestAccountMetricsAndActivity(t *testing.T) {
 		t.Fatalf("reports cpu buckets %+v", b)
 	}
 
-	// Only the release that names GPUs reserves them, two per container.
 	gpus, err := f.obs.AccountActivity(t.Context(), member, observability.ActivityQuery{
 		RangeQuery: observability.RangeQuery{Start: &start}, Measure: apitypes.ActivityMeasureGpu, Limit: 5,
 	})

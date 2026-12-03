@@ -11,6 +11,15 @@ import (
 	"github.com/google/uuid"
 )
 
+type ContainerLog struct {
+	ID          int64
+	ContainerID uuid.UUID
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	RequestID   *uuid.UUID
+}
+
 type ReleaseShape struct {
 	ID            uuid.UUID
 	CpuMillis     cpu.Millis

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,13 +35,6 @@ type Cloudflare struct {
 func NewCloudflare(base, zone, token string) *Cloudflare {
 	return &Cloudflare{base: strings.TrimSuffix(base, "/"), zone: zone, token: token, client: &http.Client{Timeout: 30 * time.Second}}
 }
-
-// Certificate states Cloudflare reports while it is still working; anything
-// else short of active is for the customer to fix.
-var (
-	cfValidating = map[string]bool{"initializing": true, "pending_issuance": true, "pending_deployment": true, "pending_cleanup": true} //nolint:gochecknoglobals // constant sets
-	cfAwaiting   = map[string]bool{"pending_validation": true}                                                                          //nolint:gochecknoglobals // constant sets
-)
 
 type cfHostname struct {
 	ID     string `json:"id"`
@@ -86,7 +80,6 @@ func (c *Cloudflare) CreateHostname(ctx context.Context, hostname string) (Provi
 	return out.state()
 }
 
-// GetHostname re-reads one hostname.
 func (c *Cloudflare) GetHostname(ctx context.Context, id string) (ProviderHostname, bool, error) {
 	var out cfHostname
 	err := c.do(ctx, http.MethodGet, "/zones/"+url.PathEscape(c.zone)+"/custom_hostnames/"+url.PathEscape(id), nil, &out)
@@ -150,8 +143,6 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, body any, resu
 		if message == "" {
 			message = fmt.Sprintf("Cloudflare rejected the request (%d)", resp.StatusCode)
 		}
-		// A rejected hostname is the caller's input; anything else is the
-		// edge's problem and worth retrying.
 		code := apitypes.Unavailable
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			code = apitypes.InvalidRequest
@@ -172,20 +163,20 @@ func (h cfHostname) state() (ProviderHostname, error) {
 		return ProviderHostname{}, &apitypes.Error{Code: apitypes.Unavailable, Message: "Cloudflare reported success without a custom hostname"}
 	}
 	out := ProviderHostname{ID: h.ID}
+	// Cloudflare is still working in the pending states; anything else short
+	// of active is for the customer to fix.
 	switch {
 	case h.SSL.Status == "active" && h.Status == "active":
 		out.Phase = apitypes.DomainPhaseReady
-	case cfAwaiting[h.SSL.Status]:
+	case h.SSL.Status == "pending_validation":
 		out.Phase = apitypes.DomainPhaseAwaitingVerification
-	case cfValidating[h.SSL.Status] || h.Status == "pending":
+	case h.Status == "pending" || slices.Contains([]string{"initializing", "pending_issuance", "pending_deployment", "pending_cleanup"}, h.SSL.Status):
 		out.Phase = apitypes.DomainPhaseValidating
 	default:
 		out.Phase = apitypes.DomainPhaseActionRequired
 		code := apitypes.DomainErrorCodeCertificateFailed
 		out.ErrorCode = &code
 	}
-	// Only records still outstanding: a satisfied one listed as missing
-	// sends a customer looking for a problem that is not there.
 	for _, r := range h.SSL.ValidationRecords {
 		if r.TxtName != "" && r.TxtValue != "" && r.Status != "active" {
 			out.Records = append(out.Records, apitypes.DnsRecord{Type: "TXT", Name: r.TxtName, Value: r.TxtValue})

@@ -10,7 +10,6 @@ import { requestsQueryOptions, servesRequests, tasksQueryOptions } from "@/lib/q
 
 import { LatencyPanel } from "./LatencyPanel";
 
-/** Latency over the last day above the newest tasks or requests. */
 export function WorkloadActivity({
   workspace,
   workload,
@@ -70,7 +69,6 @@ function WorkloadRuns({
       })}
       emptyMessage={requests ? "No requests yet" : "No tasks yet"}
       compact
-      className="min-h-0 flex-1"
     />
   );
 }

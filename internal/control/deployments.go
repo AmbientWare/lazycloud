@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,9 +14,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// WorkloadID identifies a workload.
 type WorkloadID uuid.UUID
 
 // WorkloadRef addresses a live workload by app, kind and name.
@@ -42,7 +39,6 @@ const (
 // number.
 var ErrVersionNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "the deployment has no such version"}
 
-// WorkloadFilter narrows ListWorkloads.
 type WorkloadFilter struct {
 	App  *string
 	Kind *apitypes.WorkloadKind
@@ -61,23 +57,23 @@ type WorkloadPage struct {
 // ListWorkloads returns deployed workloads of live apps by app, name and
 // kind.
 func (c *Control) ListWorkloads(ctx context.Context, workspace identity.WorkspaceID, filter WorkloadFilter, limit int, cursor string) (WorkloadPage, error) {
-	after, err := parseWorkloadCursor(cursor)
-	if err != nil {
+	var after workloadCursor
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return WorkloadPage{}, err
 	}
-	size := pageSize(limit)
+	size := database.PageSize[int](limit)
 	rows, err := c.queries.ListWorkloads(ctx, ListWorkloadsParams{
 		WorkspaceID: uuid.UUID(workspace), App: filter.App, Kind: (*string)(filter.Kind), Name: filter.Name, ID: filter.ID,
-		Search: lowered(filter.Search), AfterApp: after[0], AfterName: after[1], AfterKind: after[2], MaxRows: size + 1,
+		Search: lowered(filter.Search), AfterApp: after.App, AfterName: after.Name, AfterKind: after.Kind, MaxRows: int64(size) + 1,
 	})
 	if err != nil {
 		return WorkloadPage{}, fmt.Errorf("list workloads: %w", err)
 	}
 	var page WorkloadPage
-	if len(rows) > int(size) {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		last := rows[len(rows)-1]
-		page.Next = last.AppName + "/" + last.Name + "/" + last.Kind
+		page.Next = apitypes.EncodeCursor(workloadCursor{App: last.AppName, Name: last.Name, Kind: last.Kind})
 	}
 	page.Workloads = make([]apitypes.Workload, len(rows))
 	for n, row := range rows {
@@ -92,18 +88,10 @@ func (c *Control) ListWorkloads(ctx context.Context, workspace identity.Workspac
 	return page, nil
 }
 
-// The cursor is "<app>/<name>/<kind>" of the last row; no part contains "/".
-func parseWorkloadCursor(cursor string) ([3]string, error) {
-	var after [3]string
-	if cursor == "" {
-		return after, nil
-	}
-	parts := strings.Split(cursor, "/")
-	if len(parts) != len(after) || slices.Contains(parts, "") {
-		return after, ErrInvalidCursor
-	}
-	copy(after[:], parts)
-	return after, nil
+type workloadCursor struct {
+	App  string `json:"a"`
+	Name string `json:"n"`
+	Kind string `json:"k"`
 }
 
 // FindWorkload resolves a live workload of a live app.
@@ -142,7 +130,7 @@ func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, i
 	if err != nil {
 		return apitypes.Release{}, fmt.Errorf("read release: %w", err)
 	}
-	return apitypes.Release{Id: row.ID, Name: row.Name, Version: versionOf(row.Version), CreatedAt: row.CreatedAt, Spec: row.Spec}, nil
+	return apitypes.Release{Id: row.ID, Name: row.Name, Version: database.IntOf(row.Version), CreatedAt: row.CreatedAt, Spec: row.Spec}, nil
 }
 
 // StopWorkload stops admission to the workload. Planning drains its
@@ -153,6 +141,19 @@ func (c *Control) StopWorkload(ctx context.Context, workspace identity.Workspace
 	})
 }
 
+// ReleaseOfVersion is the release that deployed version of workload, or
+// ErrVersionNotFound.
+func ReleaseOfVersion(ctx context.Context, db DBTX, workload uuid.UUID, version int32) (uuid.UUID, error) {
+	release, err := New(db).ReleaseByVersion(ctx, ReleaseByVersionParams{WorkloadID: workload, Version: &version})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrVersionNotFound
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("find version %d: %w", version, err)
+	}
+	return release, nil
+}
+
 // StartWorkload lets the workload admit tasks again. With a version, that
 // deployed version becomes active first, which rolls back or forward.
 func (c *Control) StartWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Workload, error) {
@@ -161,12 +162,9 @@ func (c *Control) StartWorkload(ctx context.Context, workspace identity.Workspac
 			if *version < 1 || *version > math.MaxInt32 {
 				return ErrVersionNotFound
 			}
-			release, err := q.ReleaseByVersion(ctx, ReleaseByVersionParams{WorkloadID: row.ID, Version: new(int32(*version))})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrVersionNotFound
-			}
+			release, err := ReleaseOfVersion(ctx, tx, row.ID, int32(*version))
 			if err != nil {
-				return fmt.Errorf("find version %d: %w", *version, err)
+				return err
 			}
 			if row.ActiveReleaseID == nil || *row.ActiveReleaseID != release {
 				if err := q.SetActiveRelease(ctx, SetActiveReleaseParams{ID: row.ID, ReleaseID: release}); err != nil {
@@ -180,7 +178,6 @@ func (c *Control) StartWorkload(ctx context.Context, workspace identity.Workspac
 		} else if row.ActiveReleaseID == nil {
 			return ErrNotFound
 		}
-		// A start retries the release if it stopped starting.
 		if _, err := execution.RetryStarts(ctx, tx, []uuid.UUID{*row.ActiveReleaseID}); err != nil {
 			return err
 		}
@@ -197,8 +194,6 @@ func (c *Control) DeleteWorkload(ctx context.Context, workspace identity.Workspa
 	})
 }
 
-// changeWorkload applies change to a live workload under its row lock and
-// wakes planning in the same transaction.
 func (c *Control) changeWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID,
 	change func(context.Context, pgx.Tx, *Queries, LockWorkloadRow) error,
 ) (apitypes.Workload, error) {
@@ -256,7 +251,7 @@ func workloadOut(row WorkloadViewRow) apitypes.Workload {
 	return apitypes.Workload{
 		Id: row.ID, App: row.AppName, Name: row.Name, Kind: apitypes.WorkloadKind(row.Kind),
 		State: apitypes.WorkloadState(row.DesiredState), AppState: &appState,
-		Version: versionOf(row.Version), ReleaseId: row.ReleaseID,
+		Version: database.IntOf(row.Version), ReleaseId: row.ReleaseID,
 		RunningContainers: int(row.RunningContainers), CreatedAt: row.CreatedAt, DeployedAt: row.DeployedAt,
 	}
 }
@@ -273,24 +268,20 @@ func (c *Control) ListVersions(ctx context.Context, workspace identity.Workspace
 		return VersionPage{}, err
 	}
 	before := int32(math.MaxInt32)
-	if cursor != "" {
-		n, err := strconv.ParseInt(cursor, 10, 32)
-		if err != nil || n < 1 {
-			return VersionPage{}, ErrInvalidCursor
-		}
-		before = int32(n)
+	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
+		return VersionPage{}, err
 	}
-	size := pageSize(limit)
+	size := database.PageSize[int](limit)
 	rows, err := c.queries.ListVersions(ctx, ListVersionsParams{
-		WorkloadID: uuid.UUID(id), Before: &before, MaxRows: size + 1,
+		WorkloadID: uuid.UUID(id), Before: &before, MaxRows: int64(size) + 1,
 	})
 	if err != nil {
 		return VersionPage{}, fmt.Errorf("list versions: %w", err)
 	}
 	var page VersionPage
-	if len(rows) > int(size) {
-		rows = rows[:size]
-		page.Next = strconv.Itoa(int(rows[len(rows)-1].Version))
+	rows, more := database.Page(rows, size)
+	if more {
+		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].Version)
 	}
 	page.Versions = make([]apitypes.Version, len(rows))
 	for n, row := range rows {
@@ -345,7 +336,7 @@ func (c *Control) PlanDeployment(ctx context.Context, workspace identity.Workspa
 		item := apitypes.DeploymentPlanItem{Kind: w.Kind, Name: w.Name, Action: action, Versions: versions}
 		for _, r := range refused {
 			if r.Kind == w.Kind && r.Name == w.Name {
-				item.Refusals = new(append(database.Value(item.Refusals), r))
+				item.Refusals = new(append(pick.Value(item.Refusals), r))
 			}
 		}
 		items = append(items, item)

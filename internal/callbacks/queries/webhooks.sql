@@ -15,13 +15,12 @@ returning *;
 select * from webhooks
 where workspace_id = @workspace_id and id > @after::uuid
 order by id
-limit @max_rows;
+limit sqlc.arg(max_rows)::bigint;
 
 -- name: GetWebhook :one
 select * from webhooks where workspace_id = @workspace_id and id = @id;
 
 -- name: UpdateWebhook :one
--- Sets the named fields; an empty apps takes the webhook to every app.
 update webhooks
 set url = coalesce(sqlc.narg(url), url),
     apps = coalesce(sqlc.narg(apps)::text[], apps),
@@ -35,7 +34,6 @@ returning *;
 delete from webhooks where workspace_id = @workspace_id and id = @id;
 
 -- name: InsertTestDelivery :one
--- A webhook.test event for one webhook.
 insert into webhook_deliveries (webhook_id, workspace_id, event_id, event, data)
 select h.id, h.workspace_id, uuidv7(), 'webhook.test', jsonb_build_object('webhook_id', h.id)
 from webhooks h
@@ -43,12 +41,11 @@ where h.workspace_id = @workspace_id and h.id = @id
 returning *;
 
 -- name: ListWebhookDeliveries :many
--- The webhook's deliveries below the cursor id, newest first.
 select d.* from webhook_deliveries d
 join webhooks h on h.id = d.webhook_id
 where h.workspace_id = @workspace_id and d.webhook_id = @webhook_id and d.id < @before::bigint
 order by d.id desc
-limit @max_rows;
+limit sqlc.arg(max_rows)::bigint;
 
 -- name: ClaimDueWebhookDeliveries :many
 -- Leases due deliveries as ClaimDueCallbacks leases callbacks: in
@@ -74,12 +71,12 @@ with recursive spaces as (
         from webhook_deliveries d
         where d.workspace_id = s.workspace_id and d.state = 'pending' and d.next_attempt_at <= now()
         order by d.next_attempt_at, d.id
-        limit @batch_size
+        limit sqlc.arg(batch_size)::bigint
     ) q
     where s.workspace_id is not null
 ), picked as (
     select p.id from webhook_deliveries p
-    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit @batch_size)
+    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit sqlc.arg(batch_size)::bigint)
       and p.state = 'pending' and p.next_attempt_at <= now()
     for update skip locked
 )
@@ -92,13 +89,13 @@ returning d.id, d.deliveries, d.workspace_id, w.name as workspace_name, h.url, d
 
 -- name: FinishWebhookDelivery :exec
 update webhook_deliveries
-set state = @state, response_status = sqlc.narg(response_status), last_error = sqlc.narg(last_error), finished_at = now()
+set state = @state, response_status = sqlc.narg(response_status)::bigint, last_error = sqlc.narg(last_error), finished_at = now()
 where id = @id and deliveries = @deliveries and state = 'pending';
 
 -- name: RetryWebhookDelivery :exec
 update webhook_deliveries
 set next_attempt_at = now() + make_interval(secs => @delay_seconds::float8),
-    response_status = sqlc.narg(response_status), last_error = @last_error
+    response_status = sqlc.narg(response_status)::bigint, last_error = @last_error
 where id = @id and deliveries = @deliveries and state = 'pending';
 
 -- name: PurgeFinishedWebhookDeliveries :execrows
@@ -106,9 +103,8 @@ delete from webhook_deliveries
 where id in (
     select f.id from webhook_deliveries f
     where f.state <> 'pending' and f.finished_at < now() - make_interval(secs => @retain_seconds::float8)
-    limit @batch_size
+    limit sqlc.arg(batch_size)::bigint
 );
 
 -- name: NextWebhookDeliveryAt :many
--- When the earliest pending delivery is due; no row without one.
 select next_attempt_at from webhook_deliveries where state = 'pending' order by next_attempt_at limit 1;

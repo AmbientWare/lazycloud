@@ -63,7 +63,6 @@ where s.id in (
 returning s.id
 `
 
-// Pending snapshots whose container stopped or that ran past the deadline.
 func (q *Queries) FailStaleSnapshots(ctx context.Context, deadlineSeconds float64) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, failStaleSnapshots, deadlineSeconds)
 	if err != nil {
@@ -156,7 +155,6 @@ type FinishSnapshotParams struct {
 	HostID      *uuid.UUID
 }
 
-// The host holding the snapshot's container reports its outcome once.
 func (q *Queries) FinishSnapshot(ctx context.Context, arg FinishSnapshotParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, finishSnapshot,
 		arg.State,
@@ -247,7 +245,6 @@ type LockSnapshotSourceRow struct {
 	Spec      apitypes.WorkloadSpec
 }
 
-// A container that can be snapshotted: ready, on a host, in the workspace.
 func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSourceParams) (LockSnapshotSourceRow, error) {
 	row := q.db.QueryRow(ctx, lockSnapshotSource, arg.ID, arg.WorkspaceID)
 	var i LockSnapshotSourceRow
@@ -322,8 +319,6 @@ type PendingSnapshotsOnHostRow struct {
 	Traceparent *string
 }
 
-// Snapshots the host's live containers still owe, with how a pod's
-// automatic one waits for readiness.
 func (q *Queries) PendingSnapshotsOnHost(ctx context.Context, hostID *uuid.UUID) ([]PendingSnapshotsOnHostRow, error) {
 	rows, err := q.db.Query(ctx, pendingSnapshotsOnHost, hostID)
 	if err != nil {
@@ -362,7 +357,6 @@ type RecordRestoreFailedParams struct {
 	ID     uuid.UUID
 }
 
-// An automatic snapshot that cannot restore is not offered again.
 func (q *Queries) RecordRestoreFailed(ctx context.Context, arg RecordRestoreFailedParams) error {
 	_, err := q.db.Exec(ctx, recordRestoreFailed, arg.Reason, arg.ID)
 	return err
@@ -385,8 +379,6 @@ type RestoreSnapshotRow struct {
 	WorkspaceID uuid.UUID
 }
 
-// What a starting container restores: its own snapshot, or the available
-// automatic snapshot of its release.
 func (q *Queries) RestoreSnapshot(ctx context.Context, containerID uuid.UUID) (RestoreSnapshotRow, error) {
 	row := q.db.QueryRow(ctx, restoreSnapshot, containerID)
 	var i RestoreSnapshotRow
@@ -474,10 +466,6 @@ on conflict (release_id) where automatic and state <> 'failed' do nothing
 returning (select h.host_id from containers h where h.id = container_id) as host_id
 `
 
-// Requests a snapshot of the oldest ready serve container of each
-// checkpoint-enabled release with no automatic snapshot pending or
-// available, and returns the hosts to wake. One automatic snapshot per
-// release at a time; a concurrent request loses.
 func (q *Queries) TakeAutomaticSnapshots(ctx context.Context, traceparent *string) ([]*uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, takeAutomaticSnapshots, traceparent)
 	if err != nil {

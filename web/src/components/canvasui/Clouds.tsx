@@ -10,9 +10,12 @@ import {
   type Ref,
 } from "react";
 
+import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
+import { watchOnScreen } from "@/lib/on-screen";
+
 import { createRectCache } from "./rect-cache";
 
-export interface CloudsOptions {
+interface CloudsOptions {
   paused?: boolean;
   scale?: number;
   speed?: number;
@@ -21,19 +24,19 @@ export interface CloudsOptions {
   density?: number;
   blur?: number;
   shading?: number;
-  color: [number, number, number];
+  color: readonly [number, number, number];
   opacity?: number;
   wind?: number;
   windRadius?: number;
   quality?: number;
 }
 
-export interface CloudsElements {
+interface CloudsElements {
   content: HTMLElement;
   output: HTMLCanvasElement;
 }
 
-export interface CloudsInstance {
+interface CloudsInstance {
   setOptions: (options: CloudsOptions) => void;
   destroy: () => void;
 }
@@ -428,7 +431,7 @@ function createClouds(elements: CloudsElements, options: CloudsOptions): CloudsI
   let running = false;
   let visible = true;
 
-  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const motionQuery = window.matchMedia(REDUCED_MOTION_QUERY);
   let reducedMotion = motionQuery.matches;
 
   function frame(now: number) {
@@ -472,11 +475,10 @@ function createClouds(elements: CloudsElements, options: CloudsOptions): CloudsI
   observer.observe(output);
   observer.observe(content);
 
-  const intersection = new IntersectionObserver((entries) => {
-    visible = entries[entries.length - 1]?.isIntersecting ?? true;
+  const stopWatching = watchOnScreen(output, (onScreen) => {
+    visible = onScreen;
     if (visible) start();
   });
-  intersection.observe(output);
 
   const rectCache = createRectCache(output);
 
@@ -523,7 +525,7 @@ function createClouds(elements: CloudsElements, options: CloudsOptions): CloudsI
       rectCache.destroy();
       cancelAnimationFrame(raf);
       observer.disconnect();
-      intersection.disconnect();
+      stopWatching();
       motionQuery.removeEventListener("change", onMotionChange);
       content.removeEventListener("pointermove", onPointerMove);
       content.removeEventListener("pointerleave", onPointerLeave);

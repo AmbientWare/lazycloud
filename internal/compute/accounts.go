@@ -12,39 +12,22 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// account is an AWS account the fleet runs hosts in: the platform's own,
-// or a connected account's through its role. The fleet plans, launches,
-// stops, resumes and reconciles every account alike; accounts differ only
-// in what they hold here.
 type account struct {
-	// connection is the connected account's connection; nil for the
-	// platform.
-	connection *uuid.UUID
-	// authorization is the connection authorization whose role the calls
-	// assume.
-	authorization *uuid.UUID
-	// awsAccount is the AWS account id.
-	awsAccount string
-	scope      awsScope
-	networks   map[string]Network
-	// nodeRole and instanceProfile are what the account's hosts run as.
+	connection                *uuid.UUID
+	authorization             *uuid.UUID
+	awsAccount                string
+	scope                     awsScope
+	networks                  map[string]Network
 	nodeRole, instanceProfile string
-	// pays reports an account that pays AWS for its hosts itself: its
-	// purchases keep no margin.
-	pays bool
-	// hosting reports an account that takes new hosts; managed one whose
-	// existing instances the fleet still runs; inUse one an active
-	// workspace runs in, which keeps reserves.
-	hosting, managed, inUse bool
+	pays                      bool
+	hosting, managed, inUse   bool
 }
 
-// key names the account in cooldowns, quotas, networks, published plans
-// and logs.
 func (a account) key() string { return hostOwner(a.connection) }
 
-// kind is what the account's hosts bill as.
 func (a account) kind() HostKind {
 	if a.connection == nil {
 		return KindPlatform
@@ -52,13 +35,10 @@ func (a account) kind() HostKind {
 	return KindConnection
 }
 
-// owns reports a host of the account's, by the connection it records.
 func (a account) owns(connection *uuid.UUID) bool {
 	return sameOwner(a.connection, connection)
 }
 
-// platformAccount is the platform's own account, whose calls use the
-// platform's credentials.
 func (c *Compute) platformAccount(inUse bool) account {
 	return account{
 		awsAccount: c.fleet.AccountID, scope: awsScope{key: ownerPlatform}, nodeRole: c.fleet.NodeRoleARN,
@@ -66,18 +46,18 @@ func (c *Compute) platformAccount(inUse bool) account {
 	}
 }
 
-// connectionAccount is a connected account as ConnectionAccounts reads it.
 func (c *Compute) connectionAccount(row ConnectionAccountsRow) account {
 	return account{
 		connection: &row.ID, authorization: &row.AuthorizationID, awsAccount: accountOfRole(row.RoleArn),
 		scope:    c.aws().assume(row.RoleArn, row.ExternalID, "lazycloud-fleet-"+row.ID.String()[:8], row.ID.String()),
-		nodeRole: database.Value(row.NodeRoleArn), instanceProfile: database.Value(row.NodeInstanceProfile),
-		pays: true, hosting: row.Hosting, managed: row.Managed, inUse: row.InUse,
+		nodeRole: pick.Value(row.NodeRoleArn), instanceProfile: pick.Value(row.NodeInstanceProfile),
+		pays:    true,
+		hosting: hostsWorkloads(ConnectionPhase(row.Phase), AuthorizationPhase(row.AuthorizationPhase)),
+		managed: managesCapacity(ConnectionPhase(row.Phase), AuthorizationPhase(row.AuthorizationPhase), row.Retiring),
+		inUse:   row.InUse,
 	}
 }
 
-// accounts are the platform's account and every connected account with an
-// active authorization, with their networks, read through q.
 func (c *Compute) accounts(ctx context.Context, q *Queries) ([]account, error) {
 	inUse, err := q.PlatformInUse(ctx)
 	if err != nil {
@@ -94,8 +74,6 @@ func (c *Compute) accounts(ctx context.Context, q *Queries) ([]account, error) {
 	return c.withNetworks(ctx, q, out, nil)
 }
 
-// accountOf is the account of a host that records connection, for its
-// calls; inUse is read only by accounts.
 func (c *Compute) accountOf(ctx context.Context, q *Queries, connection *uuid.UUID) (account, error) {
 	a := c.platformAccount(false)
 	if connection != nil {
@@ -115,8 +93,6 @@ func (c *Compute) accountOf(ctx context.Context, q *Queries, connection *uuid.UU
 	return accounts[0], nil
 }
 
-// withNetworks fills in each account's networks in the fleet's regions,
-// reading only owner's when one is given.
 func (c *Compute) withNetworks(ctx context.Context, q *Queries, accounts []account, owner *string) ([]account, error) {
 	rows, err := q.FleetNetworks(ctx, owner)
 	if err != nil {
@@ -143,14 +119,8 @@ func (c *Compute) withNetworks(ctx context.Context, q *Queries, accounts []accou
 }
 
 const (
-	// networkRecheck is how often an account's networks are found or made
-	// again, which adds a subnet in a zone AWS opened since.
-	networkRecheck = 30 * time.Minute
-	// networkRetry is how long a region whose network failed waits before
-	// the next try.
-	networkRetry = 5 * time.Minute
-	// networkDeadline bounds one account's network in one region, so a
-	// slow account holds up no other.
+	networkRecheck  = 30 * time.Minute
+	networkRetry    = 5 * time.Minute
 	networkDeadline = 2 * time.Minute
 )
 
@@ -159,12 +129,12 @@ const (
 // or failed within networkRetry, and records the network or why it failed.
 // It holds the networks lock, so no removal deletes an account's network
 // while it runs, and rereads each account under it.
-func (c *Compute) EnsureNetworks(ctx context.Context, logger *slog.Logger) error {
+func (c *Compute) EnsureNetworks(ctx context.Context, logger *slog.Logger) (err error) {
 	release, locked, err := c.networksLock(ctx)
 	if err != nil || !locked {
 		return err
 	}
-	defer release()
+	defer func() { err = errors.Join(err, release()) }()
 	accounts, err := c.accounts(ctx, c.queries)
 	if err != nil {
 		return err
@@ -198,8 +168,6 @@ func (c *Compute) EnsureNetworks(ctx context.Context, logger *slog.Logger) error
 	return failed
 }
 
-// ensureAccountNetwork finds or makes a's network in region, if a still
-// takes hosts, and records it or the failure.
 func (c *Compute) ensureAccountNetwork(ctx context.Context, a account, region string) error {
 	now, err := c.accountOf(ctx, c.queries, a.connection)
 	if err != nil || !now.hosting {
@@ -226,9 +194,7 @@ func (c *Compute) ensureAccountNetwork(ctx context.Context, a account, region st
 	return nil
 }
 
-// networksLock takes the networks lock on a connection of its own, if no
-// other session holds it; release gives it back.
-func (c *Compute) networksLock(ctx context.Context) (release func(), locked bool, err error) {
+func (c *Compute) networksLock(ctx context.Context) (release func() error, locked bool, err error) {
 	conn, err := c.pool.Acquire(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("acquire a connection: %w", err)
@@ -241,17 +207,21 @@ func (c *Compute) networksLock(ctx context.Context) (release func(), locked bool
 		}
 		return nil, false, err
 	}
-	return func() {
-		// A failed unlock leaves the lock to the session's end, which
-		// destroying the connection brings.
-		if err := q.ReleaseNetworksLock(context.WithoutCancel(ctx)); err != nil {
-			_ = conn.Conn().Close(context.WithoutCancel(ctx)) //nolint:errcheck // The connection is discarded either way.
+	return func() error {
+		defer conn.Release()
+		ctx := context.WithoutCancel(ctx)
+		unlockErr := q.ReleaseNetworksLock(ctx)
+		if unlockErr == nil {
+			return nil
 		}
-		conn.Release()
+		unlockErr = fmt.Errorf("release the networks lock: %w", unlockErr)
+		if err := conn.Conn().Close(ctx); err != nil {
+			return errors.Join(unlockErr, fmt.Errorf("close the session holding the networks lock: %w", err))
+		}
+		return unlockErr
 	}, true, nil
 }
 
-// hostOwner is the key of the account of a host that records connection.
 func hostOwner(connection *uuid.UUID) string {
 	if connection == nil {
 		return ownerPlatform
@@ -259,9 +229,6 @@ func hostOwner(connection *uuid.UUID) string {
 	return connection.String()
 }
 
-// fleetZones are, by region, the zone ids of every managed account's
-// subnets. Spot prices and zone offerings are market data by zone id, read
-// once for all accounts with the platform's credentials.
 func (c *Compute) fleetZones(ctx context.Context) (map[string]map[string]bool, error) {
 	accounts, err := c.accounts(ctx, c.queries)
 	if err != nil {

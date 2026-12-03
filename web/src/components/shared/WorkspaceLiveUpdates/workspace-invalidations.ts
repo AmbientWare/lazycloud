@@ -8,11 +8,6 @@ export type WorkspaceInvalidationTarget = {
   expensive?: boolean;
 };
 
-/**
- * The cached reads one committed change can have moved. A grouped change
- * (`count` without `resource_id`) names no resource, so it refreshes every
- * detail of its topic.
- */
 export function workspaceInvalidationTargets(
   workspace: string,
   change: Schemas["ResourceChange"],
@@ -32,8 +27,6 @@ export function workspaceInvalidationTargets(
   };
 
   switch (change.topic) {
-    // A change names its app by id and app reads are keyed by name, so an app
-    // or deployment change, which is rare, refreshes every app read.
     case "apps":
       return [{ queryKey: keys.apps.root(workspace) }];
     case "deployments":
@@ -67,19 +60,15 @@ export function workspaceInvalidationTargets(
           : containerId && { queryKey: keys.containers.detail(workspace, containerId) },
         containerId && { queryKey: keys.containers.lifecycle(workspace, containerId) },
         taskId && { queryKey: keys.tasks.detail(workspace, taskId) },
-        // A container's start and stop move its tasks' timelines, the running
-        // counts of its workload and app, and a devbox's status.
         { queryKey: keys.tasks.callGraphs(workspace) },
         { queryKey: keys.workloads.lists(workspace) },
         { queryKey: keys.workloads.details(workspace) },
         { queryKey: keys.apps.details(workspace) },
         appSummaries,
-        // A created container is a cold start.
         change.change === "created" && workloadActivity,
       ]);
     case "storage.secrets":
       return [{ queryKey: keys.storage.secrets(workspace) }];
-    // A deleted volume stops accruing storage cost.
     case "storage.volumes":
       return compact([
         { queryKey: keys.storage.volumes(workspace) },
@@ -87,7 +76,6 @@ export function workspaceInvalidationTargets(
       ]);
     case "usage":
       return [{ queryKey: accountQueryKeys.usage.root(), expensive: true }];
-    // A server newer than this page publishes topics it caches nothing for.
     default:
       return [];
   }

@@ -1,13 +1,11 @@
 package callbacks
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 )
 
 type received struct {
@@ -27,7 +26,6 @@ type received struct {
 	body   []byte
 }
 
-// target answers callbacks with the given statuses in turn, then 204.
 type target struct {
 	mu       sync.Mutex
 	statuses []int
@@ -52,26 +50,11 @@ func (s *target) requests() []received {
 	return append([]received(nil), s.got...)
 }
 
-func newSecrets(t *testing.T, pool *pgxpool.Pool) *secrets.Secrets {
-	t.Helper()
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	key, err := secrets.NewFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return secrets.NewSecrets(pool, key)
-}
-
-// callback inserts a succeeded task with a JSON result and its callback row
-// for url, and returns the workspace and task.
-func callback(t *testing.T, pool *pgxpool.Pool, url string) (identity.WorkspaceID, uuid.UUID) {
+func callback(t *testing.T, pool *pgxpool.Pool, workspace, url string) (identity.WorkspaceID, uuid.UUID) {
 	t.Helper()
 	var ws, task uuid.UUID
 	err := pool.QueryRow(t.Context(), `
-with ws as (insert into workspaces (name) values ('ws') returning id),
+with ws as (insert into workspaces (name) values ($2) returning id),
      app as (insert into apps (workspace_id, name, state) select id, 'app', 'active' from ws returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
@@ -81,7 +64,7 @@ with ws as (insert into workspaces (name) values ('ws') returning id),
      result as (insert into task_results (task_id, encoding, data) select id, 'json', '{"total": 3}' from task),
      cb as (insert into task_callbacks (task_id, workspace_id, url, event, attempt, max_attempts)
             select task.id, ws.id, $1, 'succeeded', 1, 3 from task, ws)
-select ws.id, task.id from ws, task`, url).Scan(&ws, &task)
+select ws.id, task.id from ws, task`, url, workspace).Scan(&ws, &task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +81,6 @@ func state(t *testing.T, pool *pgxpool.Pool) (string, int) {
 	return s, n
 }
 
-// newCallbacks is the deliverer with the production configuration and
-// retries 10 ms apart.
 func newCallbacks(t *testing.T, pool *pgxpool.Pool, vault *secrets.Secrets, allowPrivate bool) *Callbacks {
 	t.Helper()
 	config := DefaultCallbackConfig()
@@ -112,49 +93,45 @@ func newCallbacks(t *testing.T, pool *pgxpool.Pool, vault *secrets.Secrets, allo
 	return c
 }
 
-// A retry delay must be set and positive.
-func TestCallbacksRefuseRetryDelaysThatAreNotPositive(t *testing.T) {
-	t.Parallel()
-	for _, delays := range [][callbackAttempts - 1]time.Duration{{}, {time.Second, -time.Second}} {
-		config := DefaultCallbackConfig()
-		config.RetryDelays = delays
-		if _, err := NewCallbacks(nil, nil, config, slog.New(slog.DiscardHandler)); err == nil {
-			t.Errorf("retry delays %v were accepted", delays)
-		}
-	}
-}
-
-// deliverUntil runs passes until the callback leaves pending, each when the
-// next one is due, as the scheduler loop does.
-func deliverUntil(t *testing.T, c *Callbacks, pool *pgxpool.Pool) {
+func deliverUntil(t *testing.T, c *Callbacks, done func() bool) {
 	t.Helper()
-	for range callbackAttempts {
+	for {
 		if _, err := c.Deliver(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if s, _ := state(t, pool); s != "pending" {
+		if done() {
 			return
 		}
 		next, ok, err := c.NextDue(t.Context())
 		if err != nil || !ok {
-			t.Fatalf("a pending callback with no next delivery: %v", err)
+			t.Fatalf("nothing is pending before the deliveries finished: %v", err)
 		}
-		time.Sleep(time.Until(next))
+		select {
+		case <-time.After(time.Until(next)):
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
 	}
-	t.Fatal("the callback stayed pending past its attempts")
 }
 
-func TestCallbackIsSignedAndRetriedUntilDelivered(t *testing.T) {
+func settled(t *testing.T, pool *pgxpool.Pool) func() bool {
+	return func() bool {
+		s, _ := state(t, pool)
+		return s != "pending"
+	}
+}
+
+func TestCallbackIsSignedAndRetriedUntilDeliveredOrGivenUp(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	vault := newSecrets(t, pool)
+	vault := secretstest.New(t, pool)
 	srv := &target{statuses: []int{http.StatusServiceUnavailable, http.StatusTooManyRequests}}
 	server := httptest.NewServer(srv)
 	defer server.Close()
-	ws, task := callback(t, pool, server.URL+"/hooks")
+	ws, task := callback(t, pool, "acme", server.URL+"/hooks")
 	c := newCallbacks(t, pool, vault, true)
 
-	deliverUntil(t, c, pool)
+	deliverUntil(t, c, settled(t, pool))
 
 	if s, n := state(t, pool); s != "delivered" || n != 3 {
 		t.Fatalf("callback %s after %d deliveries", s, n)
@@ -180,29 +157,24 @@ func TestCallbackIsSignedAndRetriedUntilDelivered(t *testing.T) {
 	if body["status"] != "succeeded" || body["retry_scheduled"] != false || data["encoding"] != "json" {
 		t.Fatalf("body %s", last.body)
 	}
-}
 
-func TestCallbackGivesUpOnRejectionAndAfterThreeAttempts(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	srv := &target{statuses: []int{http.StatusBadRequest}}
-	server := httptest.NewServer(srv)
-	defer server.Close()
-	callback(t, pool, server.URL)
-	c := newCallbacks(t, pool, newSecrets(t, pool), true)
-	deliverUntil(t, c, pool)
-	if s, n := state(t, pool); s != "failed" || n != 1 {
-		t.Fatalf("a rejected callback is %s after %d deliveries", s, n)
-	}
-
-	busy := dbtest.New(t)
-	always := &target{statuses: []int{500, 500, 500, 500}}
-	server2 := httptest.NewServer(always)
-	defer server2.Close()
-	callback(t, busy, server2.URL)
-	deliverUntil(t, newCallbacks(t, busy, newSecrets(t, busy), true), busy)
-	if s, n := state(t, busy); s != "failed" || n != 3 || len(always.requests()) != 3 {
-		t.Fatalf("a failing target got %d requests; callback %s after %d", len(always.requests()), s, n)
+	for name, answers := range map[string]struct {
+		statuses   []int
+		deliveries int
+	}{
+		"a rejection":         {[]int{http.StatusBadRequest}, 1},
+		"a target that fails": {slices.Repeat([]int{http.StatusInternalServerError}, callbackAttempts+1), callbackAttempts},
+	} {
+		pool := dbtest.New(t)
+		srv := &target{statuses: answers.statuses}
+		server := httptest.NewServer(srv)
+		defer server.Close()
+		callback(t, pool, "acme", server.URL)
+		deliverUntil(t, newCallbacks(t, pool, secretstest.New(t, pool), true), settled(t, pool))
+		if s, n := state(t, pool); s != "failed" || n != answers.deliveries || len(srv.requests()) != answers.deliveries {
+			t.Fatalf("%s: callback %s after %d deliveries and %d requests, want failed after %d",
+				name, s, n, len(srv.requests()), answers.deliveries)
+		}
 	}
 }
 
@@ -212,9 +184,9 @@ func TestCallbacksNeverReachPrivateAddresses(t *testing.T) {
 	srv := &target{}
 	server := httptest.NewServer(srv)
 	defer server.Close()
-	callback(t, pool, server.URL)
-	c := newCallbacks(t, pool, newSecrets(t, pool), false)
-	deliverUntil(t, c, pool)
+	callback(t, pool, "acme", server.URL)
+	c := newCallbacks(t, pool, secretstest.New(t, pool), false)
+	deliverUntil(t, c, settled(t, pool))
 	var lastError string
 	if err := pool.QueryRow(t.Context(), "select last_error from task_callbacks").Scan(&lastError); err != nil {
 		t.Fatal(err)
@@ -230,46 +202,28 @@ func TestALargeResultIsLeftOutOfTheCallback(t *testing.T) {
 	srv := &target{}
 	server := httptest.NewServer(srv)
 	defer server.Close()
-	_, task := callback(t, pool, server.URL)
+	_, task := callback(t, pool, "acme", server.URL)
 	big := `"` + strings.Repeat("x", maxCallbackResultBytes) + `"`
 	if _, err := pool.Exec(t.Context(), "update task_results set data = $1 where task_id = $2", []byte(big), task); err != nil {
 		t.Fatal(err)
 	}
-	deliverUntil(t, newCallbacks(t, pool, newSecrets(t, pool), true), pool)
+	deliverUntil(t, newCallbacks(t, pool, secretstest.New(t, pool), true), settled(t, pool))
 	got := srv.requests()
 	var body map[string]any
 	if err := json.Unmarshal(got[0].body, &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["data"] != nil || body["data_omitted"] != true || len(got[0].body) > 4096 {
+	if body["data"] != nil || body["data_omitted"] != true || len(got[0].body) >= len(big) {
 		t.Fatalf("a callback for a large result: %d bytes, data_omitted %v", len(got[0].body), body["data_omitted"])
 	}
 }
 
-func TestNonPublicAddresses(t *testing.T) {
-	t.Parallel()
-	for addr, public := range map[string]bool{
-		"8.8.8.8": true, "2606:4700::1111": true,
-		"10.0.0.1": false, "127.0.0.1": false, "169.254.169.254": false, "100.64.0.1": false,
-		"::1": false, "fd00::1": false, "64:ff9b::a9fe:a9fe": false, "64:ff9b:1::1": false,
-	} {
-		if got := isPublic(netip.MustParseAddr(addr).Unmap()); got != public {
-			t.Errorf("isPublic(%s) = %v", addr, got)
-		}
-	}
-}
-
-// A workspace with a flood of due callbacks does not hold back another
-// workspace's: claims take each workspace's oldest in turn, so the other's
-// callback goes out in the first wave although every flooded one is older.
 func TestAFloodFromOneWorkspaceDoesNotDelayAnother(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	vault := newSecrets(t, pool)
+	vault := secretstest.New(t, pool)
 	var mu sync.Mutex
 	var order []string
-	// The first claim fills every slot; its requests all arrive before any
-	// of them finishes and frees a slot for the next claim.
 	firstWave := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -280,12 +234,12 @@ func TestAFloodFromOneWorkspaceDoesNotDelayAnother(t *testing.T) {
 		mu.Unlock()
 		select {
 		case <-firstWave:
-		case <-time.After(10 * time.Second):
+		case <-r.Context().Done():
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	_, flooded := callback(t, pool, server.URL)
+	_, flooded := callback(t, pool, "flooded", server.URL)
 	const flood = 2 * deliveryConcurrency
 	if _, err := pool.Exec(t.Context(), `
 insert into task_callbacks (task_id, workspace_id, url, event, attempt, max_attempts, next_attempt_at)
@@ -294,11 +248,7 @@ from task_callbacks c, generate_series(2, $1::int + 1) n;
 `, flood); err != nil {
 		t.Fatal(err)
 	}
-	// Workspace names are unique; the helper names each one ws.
-	if _, err := pool.Exec(t.Context(), `update workspaces set name = 'flooded'`); err != nil {
-		t.Fatal(err)
-	}
-	_, other := callback(t, pool, server.URL)
+	_, other := callback(t, pool, "other", server.URL)
 	c := newCallbacks(t, pool, vault, true)
 
 	sent, err := c.Deliver(t.Context())

@@ -1,5 +1,3 @@
-"""What a container start imports before the first task."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ def ping(n: int = 0) -> int:
     return n
 """
 
-# Loaded on the first call that needs them, never to declare an app.
 CALL_ONLY = (
     "asyncio",
     "httpx",

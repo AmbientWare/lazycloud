@@ -21,48 +21,33 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
 
-// killGrace is how long a runner's process group has between SIGTERM and
-// SIGKILL.
 const killGrace = 2 * time.Second
 
-// runnerFD is the descriptor number of the runner's socket in the child, and
-// httpFD that of an HTTP worker's listening socket.
 const (
 	runnerFD = 3
 	httpFD   = 4
 )
 
-// slot runs one runner process at a time and restarts it after a crash or a
-// cancelled attempt.
 type slot struct {
 	sup *Supervisor
 
-	// outMu orders output against attempt changes; see outputPipe.
 	outMu     sync.Mutex
 	buf       []byte
 	proc      *runnerProcess
 	attempt   string
 	cancelled bool
 
-	// reload asks the slot to restart its runner once its work finishes.
-	reload chan struct{}
-	// http is set when the slot is an HTTP worker.
-	http *httpWorker
-	// shared is set for a slot that runs attempts on a thread of a runner
-	// process the slots share; its output arrives as frames.
-	shared bool
-	// soleAttempt, set for a shared runner's process slot, names the
-	// attempt its pipe output belongs to.
-	soleAttempt func() string
+	reload      chan struct{}
+	http        *httpWorker
+	shared      bool
+	soleAttempt func() (string, bool)
 }
 
-// runnerProcess is one runner process and the resources it owns.
 type runnerProcess struct {
-	cmd    *exec.Cmd
-	conn   net.Conn
-	reader *bufio.Reader
-	pipes  []*outputPipe
-	// done is closed once the process has been reaped.
+	cmd     *exec.Cmd
+	conn    net.Conn
+	reader  *bufio.Reader
+	pipes   []*outputPipe
 	done    chan struct{}
 	waitErr error
 
@@ -73,7 +58,6 @@ type runnerProcess struct {
 	stopReaders context.CancelFunc
 	readers     sync.WaitGroup
 
-	// httpAddr is where an HTTP worker listens.
 	httpAddr string
 }
 
@@ -98,8 +82,6 @@ func (sl *slot) run(ctx context.Context, cfg *hostproto.Configure, runs <-chan *
 	}
 }
 
-// serve loads the handler and runs attempts until the runner must restart
-// (restart), the slot drained (nil) or the supervisor stops.
 func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure, runs <-chan *hostproto.RunAttempt) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
@@ -117,14 +99,11 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 		case <-ctx.Done():
 			return false, fmt.Errorf("serve attempts: %w", ctx.Err())
 		case <-p.done:
-			// A runner that dies on its own right after loading restarts at
-			// most once a second.
 			if !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
 				return false, fmt.Errorf("restart runner: %w", ctx.Err())
 			}
 			return true, nil
 		case <-sl.reload:
-			// Between attempts, so nothing is interrupted.
 			return true, nil
 		case run, ok := <-runs:
 			if !ok {
@@ -140,7 +119,6 @@ func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Conf
 	}
 }
 
-// invoke runs one attempt and reports whether the runner can take another.
 func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
 	invoke, err := invokeFrame(run)
 	if err != nil {
@@ -170,32 +148,17 @@ func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
 	return false
 }
 
-// finish reports an attempt's outcome after its remaining output. A cancelled
-// attempt reports nothing, since the server already recorded its outcome, and
-// its runner is being killed.
 func (sl *slot) finish(finished *hostproto.AttemptFinished) bool {
 	sl.outMu.Lock()
 	defer sl.outMu.Unlock()
-	sl.drainLocked(true)
-	cancelled := sl.cancelled
-	sl.attempt, sl.cancelled = "", false
-	if !cancelled {
-		if f := finished.GetFailure(); f != nil {
-			if e := f.GetError(); e != nil {
-				e.Message, e.Traceback = sl.sup.redact.all(e.GetMessage()), sl.sup.redact.all(e.GetTraceback())
-			}
-			// A pickled exception holding a secret cannot be redacted
-			// safely; the caller gets the redacted message without it.
-			if sl.sup.redact.containedIn(f.GetException()) {
-				f.Exception = nil
-			}
-		}
-		sl.sup.out.push(finishedMessage(finished))
+	if outcomeRecordedByCancel := sl.switchAttemptLocked(""); outcomeRecordedByCancel {
+		return false
 	}
-	return !cancelled
+	sl.sup.redact.redactFailure(finished.GetFailure())
+	sl.sup.out.push(finishedMessage(finished))
+	return true
 }
 
-// invokeFrame is the runner's invoke header for run.
 func invokeFrame(run *hostproto.RunAttempt) (runnerproto.Invoke, error) {
 	encoding, err := runnerEncoding(run.GetInputEncoding())
 	if err != nil {
@@ -218,7 +181,6 @@ func invokeFrame(run *hostproto.RunAttempt) (runnerproto.Invoke, error) {
 	return invoke, nil
 }
 
-// start launches a runner in its own process group with a socket as fd 3.
 func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerProcess, err error) {
 	command := cfg.GetRunnerCommand()
 	if len(command) == 0 {
@@ -236,8 +198,8 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 	if err != nil {
 		return nil, fmt.Errorf("create runner socket: %w", err)
 	}
-	parent := os.NewFile(uintptr(fds[0]), "runner-link") //nolint:gosec // descriptors are non-negative
-	child := os.NewFile(uintptr(fds[1]), "runner-link")  //nolint:gosec // descriptors are non-negative
+	parent := os.NewFile(uintptr(fds[0]), "runner-link")
+	child := os.NewFile(uintptr(fds[1]), "runner-link")
 	defer func() { _ = child.Close() }()
 	conn, err := net.FileConn(parent)
 	_ = parent.Close()
@@ -258,8 +220,6 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 		if err != nil {
 			return nil, fmt.Errorf("pass the worker socket: %w", err)
 		}
-		// The runner holds the socket; the supervisor's copy closes once it
-		// has started.
 		defer func() { _ = file.Close() }()
 		extra = append(extra, file)
 		p.httpAddr = addr
@@ -281,7 +241,7 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 
 	// The slot terminates the whole process group itself, so no context kills
 	// only the leader.
-	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec,noctx // the agent chooses the runner command
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = cfg.GetWorkingDirectory()
 	cmd.Env = runnerEnvironment(cfg.GetHttp() != nil)
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
@@ -307,8 +267,6 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 	return p, nil
 }
 
-// stop closes the runner's socket, which asks it to exit, then escalates to
-// signals. Remaining output is emitted before the pipes close.
 func (sl *slot) stop(p *runnerProcess) {
 	_ = p.conn.Close()
 	select {
@@ -323,7 +281,7 @@ func (sl *slot) stop(p *runnerProcess) {
 	}
 	p.mu.Unlock()
 	sl.outMu.Lock()
-	sl.drainLocked(true)
+	sl.flushPipesLocked()
 	sl.proc = nil
 	sl.outMu.Unlock()
 	p.stopReaders()
@@ -337,7 +295,7 @@ func (sl *slot) stop(p *runnerProcess) {
 // cannot be reused, so its remaining members are killed then.
 func (p *runnerProcess) wait(children *children) {
 	pid := p.cmd.Process.Pid
-	awaitExit(pid)
+	waitExitedUnreaped(pid)
 	p.mu.Lock()
 	p.exited = true
 	_ = unix.Kill(-pid, unix.SIGKILL)
@@ -357,7 +315,6 @@ func (p *runnerProcess) signal(sig unix.Signal) {
 	}
 }
 
-// terminate sends SIGTERM to the process group and SIGKILL after killGrace.
 func (p *runnerProcess) terminate() {
 	p.signal(unix.SIGTERM)
 	p.mu.Lock()
@@ -373,8 +330,6 @@ func (p *runnerProcess) send(header any, payload []byte) error {
 	return closedAsRunnerClosed(runnerproto.WriteFrame(p.conn, header, payload))
 }
 
-// sendDependencies sends one dependency frame per upstream result ahead of
-// the invoke that refers to them.
 func (p *runnerProcess) sendDependencies(deps []*hostproto.DependencyResult) error {
 	for _, dep := range deps {
 		encoding, err := runnerEncoding(dep.GetEncoding())
@@ -402,9 +357,6 @@ func closedAsRunnerClosed(err error) error {
 	return err
 }
 
-// load sends the handler and waits for the runner to import it and run its
-// on_start hooks, and for an HTTP worker to accept connections. concurrency
-// above 1 makes it run attempts on threads.
 func (p *runnerProcess) load(cfg *hostproto.Configure, concurrency int) *hostproto.RunnerError {
 	load := runnerproto.Load{
 		Type: runnerproto.LoadTypeLoad, ProtocolVersion: runnerproto.N1, Handler: cfg.GetHandler(),
@@ -536,8 +488,6 @@ func hostEncoding(e runnerproto.Encoding) (hostproto.PayloadEncoding, error) {
 	return hostproto.PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED, fmt.Errorf("unsupported result encoding %q", e)
 }
 
-// runnerEnvironment is the supervisor's environment without its link socket,
-// plus the runner's descriptors.
 func runnerEnvironment(http bool) []string {
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {

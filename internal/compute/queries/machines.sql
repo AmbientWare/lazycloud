@@ -5,8 +5,6 @@ where account_id = @account_id and kind = 'machine' and name = @name and phase <
 for update;
 
 -- name: MachineNameConflict :one
--- Another account's machine of this name already serves one of the
--- workspaces, so a pin would be ambiguous.
 select w.name
 from hosts h
 join host_workspaces hw on hw.host_id = h.id
@@ -24,7 +22,6 @@ values (@name, 'offline', 'machine', 'agent', @account_id, 'requested', 'Waiting
 returning id;
 
 -- name: ResetMachine :exec
--- A machine that never joined, or failed its checks, takes a new join.
 update hosts
 set state = 'offline', token_hash = null, phase = 'requested', failure = null,
     phase_message = 'Waiting for the join command to run on the host', phase_at = now(),
@@ -43,7 +40,6 @@ on conflict do nothing;
 update host_join_tokens set used_at = now() where host_id = @host_id and used_at is null;
 
 -- name: LockAccountMachine :one
--- A machine of the account by id or name.
 select id, name, phase, (token_hash is not null)::bool as enrolled
 from hosts
 where account_id = @account_id and kind = 'machine'
@@ -53,7 +49,6 @@ limit 1
 for update;
 
 -- name: PinnedDeployments :many
--- Active workloads in these workspaces whose release pins the machine name.
 select distinct ws.name
 from workloads wl
 join apps a on a.id = wl.app_id
@@ -74,7 +69,6 @@ where id = @id;
 select workspace_id from host_workspaces where host_id = @host_id;
 
 -- name: AccountMachines :many
--- The account's machines that still exist, by name after the cursor.
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
        h.preflight, h.agent_version, h.created_at, h.updated_at,
@@ -87,7 +81,6 @@ order by h.name
 limit @max_rows;
 
 -- name: WorkspaceMachines :many
--- Machines that serve the workspace, by name after the cursor.
 select h.id, h.name, h.phase, h.phase_message, h.phase_at, h.failure, h.state, h.last_seen_at,
        h.cpu_millis, h.memory_bytes, h.gpu_type, h.gpu_count, h.capacity_state, h.capacity_reason,
        h.preflight, h.agent_version, h.created_at, h.updated_at,
@@ -110,8 +103,6 @@ from hosts h
 where h.id = @id;
 
 -- name: PinnedMachine :one
--- The machine of this name that serves the workspace, with whether it takes
--- work now.
 select h.id, h.phase, h.state, h.capacity_state, h.last_seen_at
 from hosts h
 join host_workspaces hw on hw.host_id = h.id and hw.workspace_id = @workspace_id

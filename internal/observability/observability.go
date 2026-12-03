@@ -30,14 +30,11 @@ var (
 	ErrInvalidRange = errors.New("invalid time range")
 )
 
-// maxBuckets bounds a bucketed range, and maxRange any aggregate's range,
-// so one read scans at most a month of rows.
 const (
 	maxBuckets = 500
 	maxRange   = 31 * 24 * time.Hour
 )
 
-// Observability is the observability owner.
 type Observability struct {
 	pool    *pgxpool.Pool
 	queries *Queries
@@ -55,10 +52,10 @@ func NewObservability(pool *pgxpool.Pool, registerer prometheus.Registerer, logg
 	}
 }
 
-// idFloor is a uuidv7 that sorts before every id generated at or after t.
-// Ids and created_at come from the same clock a moment apart, so time
-// ranges read the recent-first id indexes between idFloor(start - slack) and
-// idFloor(end + slack) and then filter on created_at exactly.
+// idFloor is a uuidv7 that sorts before every id PostgreSQL's uuidv7()
+// generates at or after t. Ids and created_at come from the same clock a
+// moment apart, so ranges read id indexes within idSlack of the range and
+// then filter on created_at.
 func idFloor(t time.Time) uuid.UUID {
 	var id uuid.UUID
 	ms := t.UnixMilli()
@@ -73,7 +70,6 @@ func idFloor(t time.Time) uuid.UUID {
 
 const idSlack = time.Minute
 
-// span is a resolved query range.
 type span struct {
 	start, end time.Time
 	width      time.Duration
@@ -82,11 +78,12 @@ type span struct {
 func (s span) fromID() uuid.UUID { return idFloor(s.start.Add(-idSlack)) }
 func (s span) toID() uuid.UUID   { return idFloor(s.end.Add(idSlack)) }
 
-func (s span) interval() pgtype.Interval {
-	return pgtype.Interval{Microseconds: s.width.Microseconds(), Valid: true}
+func (s span) interval() pgtype.Interval { return interval(s.width) }
+
+func interval(d time.Duration) pgtype.Interval {
+	return pgtype.Interval{Microseconds: d.Microseconds(), Valid: true}
 }
 
-// buckets lists the bucket starts of an aligned span.
 func (s span) buckets() []time.Time {
 	var out []time.Time
 	for t := s.start; t.Before(s.end); t = t.Add(s.width) {
@@ -95,9 +92,6 @@ func (s span) buckets() []time.Time {
 	return out
 }
 
-// alignedSpan resolves an optional range into whole buckets of width
-// aligned to the epoch: end defaults to now and is rounded up to include its
-// bucket, start defaults to defaultBuckets before end and is rounded down.
 func alignedSpan(start, end *time.Time, width time.Duration, defaultBuckets int, now time.Time) (span, error) {
 	if width <= 0 {
 		return span{}, fmt.Errorf("%w: the bucket width must be positive", ErrInvalidRange)
@@ -109,7 +103,6 @@ func alignedSpan(start, end *time.Time, width time.Duration, defaultBuckets int,
 	if aligned := floorEpoch(e, width); !aligned.Equal(e) {
 		e = aligned.Add(width)
 	}
-	// The default range shrinks to whole buckets within maxRange.
 	s := e.Add(-time.Duration(min(defaultBuckets, int(maxRange/width))) * width)
 	if start != nil {
 		s = floorEpoch(*start, width)
@@ -126,8 +119,7 @@ func alignedSpan(start, end *time.Time, width time.Duration, defaultBuckets int,
 	return span{start: s.UTC(), end: e.UTC(), width: width}, nil
 }
 
-// floorEpoch rounds t down to a multiple of width since the Unix epoch, as
-// date_bin does with origin to_timestamp(0).
+// floorEpoch matches PostgreSQL's date_bin with origin to_timestamp(0).
 func floorEpoch(t time.Time, width time.Duration) time.Time {
 	epoch := time.Unix(0, 0).UTC()
 	d := t.Sub(epoch)
@@ -138,7 +130,6 @@ func floorEpoch(t time.Time, width time.Duration) time.Time {
 	return epoch.Add(floored)
 }
 
-// exactSpan resolves an optional range without alignment.
 func exactSpan(start, end *time.Time, def time.Duration, now time.Time) (span, error) {
 	e := now
 	if end != nil {

@@ -50,8 +50,6 @@ _REMOTE_RAIL = "│ "
 
 @dataclass
 class TerminalStep:
-    """A workflow phase with a log preview and a retained failure tail."""
-
     name: str
     terminal: Terminal
     summary: str = ""
@@ -125,7 +123,6 @@ class TerminalStep:
             self._print_final("✓", theme.SUCCESS)
 
     def dismiss(self) -> None:
-        """Finish without leaving a line, for a wait whose end the next output shows."""
         with _display.lock:
             self.finished = True
             _display.stop(self)
@@ -164,8 +161,6 @@ class TerminalStep:
 
 @dataclass
 class _ProgressDisplay:
-    """One live display across concurrent SDK calls and CLI resources."""
-
     steps: list[TerminalStep] = field(default_factory=list)
     live: Live | None = None
     lock: RLock = field(default_factory=RLock)

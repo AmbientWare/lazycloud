@@ -6,8 +6,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// An account with no credit takes on no new stored bytes, but its data can
-// still be read and taken out.
 func TestUnfundedWorkspacesStoreNothingNewButReadWhatTheyHave(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

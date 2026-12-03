@@ -14,13 +14,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// Pods, devboxes, sandboxes, instances and SSH. Container operations that
-// reach the supervisor are in container_proxy.go.
-
-// podWorkload adds a pod's role, count and URL to its workload.
 func (s *server) podWorkload(ctx context.Context, d *apitypes.Workload) error {
 	if d.Kind != apitypes.WorkloadKindPod || d.ReleaseId == nil {
 		return nil
@@ -56,7 +53,6 @@ func (s *server) podWorkload(ctx context.Context, d *apitypes.Workload) error {
 	return nil
 }
 
-// ScaleWorkload holds a pod at a number of containers.
 func (s *server) ScaleWorkload(ctx context.Context, req ScaleWorkloadRequestObject) (ScaleWorkloadResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -72,7 +68,6 @@ func (s *server) ScaleWorkload(ctx context.Context, req ScaleWorkloadRequestObje
 	return ScaleWorkload200JSONResponse(w), nil
 }
 
-// findDevbox resolves the pod a devbox route names and reads the devbox.
 func (s *server) findDevbox(ctx context.Context, app, name string) (identity.Workspace, control.WorkloadID, apitypes.Devbox, error) {
 	ws, id, err := s.findWorkload(ctx, app, apitypes.WorkloadKindPod, name)
 	if err != nil {
@@ -131,10 +126,9 @@ func (s *server) devbox(ctx context.Context, ws identity.Workspace, deployment u
 	return out, nil
 }
 
-// rootDisk is a devbox's root disk, nil before its first start.
 func (s *server) rootDisk(ctx context.Context, ws identity.WorkspaceID, spec apitypes.WorkloadSpec) (*apitypes.Disk, error) {
 	if spec.Disks == nil {
-		return nil, nil //nolint:nilnil // A pod without disks has no root disk.
+		return nil, nil // A pod without disks has no root disk.
 	}
 	for _, d := range *spec.Disks {
 		if d.MountPath != "/" {
@@ -142,17 +136,16 @@ func (s *server) rootDisk(ctx context.Context, ws identity.WorkspaceID, spec api
 		}
 		disk, err := s.owners.Storage.GetDisk(ctx, ws, d.Name)
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil //nolint:nilnil // The disk is created on first start.
+			return nil, nil // The disk is created on first start.
 		}
 		if err != nil {
 			return nil, err
 		}
 		return &disk, nil
 	}
-	return nil, nil //nolint:nilnil // A pod without a root disk.
+	return nil, nil // A pod without a root disk.
 }
 
-// GetDevbox reads a devbox.
 func (s *server) GetDevbox(ctx context.Context, req GetDevboxRequestObject) (GetDevboxResponseObject, error) {
 	_, _, box, err := s.findDevbox(ctx, req.App, req.Name)
 	if err != nil {
@@ -161,17 +154,14 @@ func (s *server) GetDevbox(ctx context.Context, req GetDevboxRequestObject) (Get
 	return GetDevbox200JSONResponse(box), nil
 }
 
-// StartDevbox starts a devbox now, activating a stopped workload first.
 func (s *server) StartDevbox(ctx context.Context, req StartDevboxRequestObject) (StartDevboxResponseObject, error) {
 	ws, id, _, err := s.findDevbox(ctx, req.App, req.Name)
 	if err != nil {
 		return nil, err
 	}
-	// Starting an active workload changes nothing.
 	if _, err := s.owners.Control.StartWorkload(ctx, ws.ID, id, nil); err != nil {
 		return nil, err
 	}
-	// The view shows a start execution held with its failure.
 	if _, err := s.owners.Execution.WakePod(ctx, ws.ID, uuid.UUID(id)); err != nil {
 		return nil, err
 	}
@@ -182,7 +172,6 @@ func (s *server) StartDevbox(ctx context.Context, req StartDevboxRequestObject) 
 	return StartDevbox200JSONResponse(out), nil
 }
 
-// StopDevbox stops a devbox until its next connection or start.
 func (s *server) StopDevbox(ctx context.Context, req StopDevboxRequestObject) (StopDevboxResponseObject, error) {
 	ws, id, _, err := s.findDevbox(ctx, req.App, req.Name)
 	if err != nil {
@@ -221,11 +210,10 @@ func (s *server) instanceOut(i execution.Instance) apitypes.Instance {
 	return out
 }
 
-// CreateInstance starts an instance, shell container or restored sandbox.
 func (s *server) CreateInstance(ctx context.Context, req CreateInstanceRequestObject) (CreateInstanceResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	b := req.Body
-	in := execution.InstanceRequest{Release: b.ReleaseId, Snapshot: b.SnapshotId, Timeout: b.TimeoutSeconds, Shell: valueOr(b.Shell, false)}
+	in := execution.InstanceRequest{Release: b.ReleaseId, Snapshot: b.SnapshotId, Timeout: b.TimeoutSeconds, Shell: pick.Value(b.Shell)}
 	if p, ok := containerFrom(ctx); ok {
 		if in.Shell || in.Snapshot != nil {
 			return nil, errFromContainer
@@ -242,13 +230,11 @@ func (s *server) CreateInstance(ctx context.Context, req CreateInstanceRequestOb
 	return CreateInstance201JSONResponse(s.instanceOut(i)), nil
 }
 
-// errStillStarting answers a connect whose container is not ready yet.
 var errStillStarting error = &apitypes.Error{Code: apitypes.Unavailable, Message: "the container is still starting"}
 
-// ConnectContainer waits until the container is ready.
 func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerRequestObject) (ConnectContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	deadline := time.Now().Add(time.Duration(valueOr(req.Params.WaitSeconds, 0)) * time.Second)
+	deadline := time.Now().Add(time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second)
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelContainerOp, req.Container.String())
 	defer cancel()
 	for {
@@ -281,18 +267,16 @@ func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerReque
 	}
 }
 
-// ListSandboxes lists sandbox containers.
 func (s *server) ListSandboxes(ctx context.Context, req ListSandboxesRequestObject) (ListSandboxesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	page, err := s.owners.Execution.ListSandboxes(ctx, ws.ID, execution.SandboxFilter{App: req.Params.App, Search: req.Params.Search},
-		valueOr(req.Params.Limit, 0), valueOr(req.Params.Cursor, ""))
+		pick.Or(req.Params.Limit, defaultLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
-	return ListSandboxes200JSONResponse{Sandboxes: page.Sandboxes, NextCursor: optional(page.Next)}, nil
+	return ListSandboxes200JSONResponse{Sandboxes: page.Sandboxes, NextCursor: pick.NilIfZero(page.Next)}, nil
 }
 
-// GetSandboxStats counts sandboxes.
 func (s *server) GetSandboxStats(ctx context.Context, req GetSandboxStatsRequestObject) (GetSandboxStatsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	stats, err := s.owners.Execution.SandboxStats(ctx, ws.ID, req.Params.App)
@@ -302,7 +286,6 @@ func (s *server) GetSandboxStats(ctx context.Context, req GetSandboxStatsRequest
 	return GetSandboxStats200JSONResponse(stats), nil
 }
 
-// CreateSshCertificate signs a public key for the workspace's pods.
 func (s *server) CreateSshCertificate(ctx context.Context, req CreateSshCertificateRequestObject) (CreateSshCertificateResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p, _ := principalFrom(ctx)
@@ -317,22 +300,20 @@ func (s *server) CreateSshCertificate(ctx context.Context, req CreateSshCertific
 	return CreateSshCertificate201JSONResponse{Certificate: cert.Line, Principal: execution.SSHPrincipal, ExpiresAt: cert.ExpiresAt}, nil
 }
 
-// ListSshHosts lists pods that serve SSH.
 func (s *server) ListSshHosts(ctx context.Context, req ListSshHostsRequestObject) (ListSshHostsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	hosts, next, err := s.owners.SSH.Hosts(ctx, ws, execution.SSHHostFilter{App: req.Params.App, Pod: req.Params.Pod, Role: req.Params.Role},
-		valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 0))
+		pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
-	out := ListSshHosts200JSONResponse{Hosts: make([]apitypes.SshHost, len(hosts)), NextCursor: optional(next)}
+	out := ListSshHosts200JSONResponse{Hosts: make([]apitypes.SshHost, len(hosts)), NextCursor: pick.NilIfZero(next)}
 	for n, h := range hosts {
 		out.Hosts[n] = apitypes.SshHost{App: h.App, Pod: h.Pod, Role: h.Role, DeploymentId: h.Workload, Alias: h.Alias, HostPublicKey: h.PublicKey}
 	}
 	return out, nil
 }
 
-// SetContainerTtl changes an instance's idle lifetime.
 func (s *server) SetContainerTtl(ctx context.Context, req SetContainerTtlRequestObject) (SetContainerTtlResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ttl, err := s.owners.Execution.SetTTL(ctx, ws.ID, execution.ContainerID(req.Container), req.Body.Ttl)
@@ -342,7 +323,6 @@ func (s *server) SetContainerTtl(ctx context.Context, req SetContainerTtlRequest
 	return SetContainerTtl200JSONResponse{Ttl: ttl.Seconds, ExpiresAt: ttl.ExpiresAt}, nil
 }
 
-// GetContainerNetwork reads a container's outbound policy.
 func (s *server) GetContainerNetwork(ctx context.Context, req GetContainerNetworkRequestObject) (GetContainerNetworkResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p, err := s.owners.Execution.Network(ctx, ws.ID, execution.ContainerID(req.Container))
@@ -352,7 +332,6 @@ func (s *server) GetContainerNetwork(ctx context.Context, req GetContainerNetwor
 	return GetContainerNetwork200JSONResponse{BlockNetwork: p.Block, AllowList: p.Allow}, nil
 }
 
-// SetContainerNetwork replaces a container's outbound policy.
 func (s *server) SetContainerNetwork(ctx context.Context, req SetContainerNetworkRequestObject) (SetContainerNetworkResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	policy, err := execution.ParseNetworkPolicy(req.Body.BlockNetwork, req.Body.AllowList)
@@ -366,7 +345,6 @@ func (s *server) SetContainerNetwork(ctx context.Context, req SetContainerNetwor
 	return SetContainerNetwork200JSONResponse{BlockNetwork: p.Block, AllowList: p.Allow}, nil
 }
 
-// ListContainerPorts lists a container's exposed ports.
 func (s *server) ListContainerPorts(ctx context.Context, req ListContainerPortsRequestObject) (ListContainerPortsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	i, err := s.owners.Execution.Instance(ctx, ws.ID, execution.ContainerID(req.Container))
@@ -383,7 +361,6 @@ func (s *server) ListContainerPorts(ctx context.Context, req ListContainerPortsR
 	return out, nil
 }
 
-// ExposeContainerPort makes a port answer through the edge.
 func (s *server) ExposeContainerPort(ctx context.Context, req ExposeContainerPortRequestObject) (ExposeContainerPortResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	container := execution.ContainerID(req.Container)
@@ -399,8 +376,6 @@ func (s *server) ExposeContainerPort(ctx context.Context, req ExposeContainerPor
 	return ExposeContainerPort200JSONResponse{Port: req.Body.Port, Url: s.owners.Edge.ContainerPortURL(req.Container, req.Body.Port)}, nil
 }
 
-// SnapshotContainer checkpoints a running container and waits for the
-// snapshot.
 func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerRequestObject) (SnapshotContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	var id *uuid.UUID
@@ -425,8 +400,6 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 	}, nil
 }
 
-// CreateFilesystemImage publishes a container's filesystem and waits for
-// the image.
 func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystemImageRequestObject) (CreateFilesystemImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	id, err := s.owners.Execution.CreateFilesystemImage(ctx, ws.ID, execution.ContainerID(req.Container))
@@ -449,11 +422,8 @@ func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystem
 	return CreateFilesystemImage201JSONResponse{ImageId: *image.ImageID}, nil
 }
 
-// errFromContainer refuses workload control from inside a container.
 var errFromContainer error = &apitypes.Error{Code: apitypes.Forbidden, Message: "this operation is not available from inside a container"}
 
-// ownsInstance lets a container principal reach only the instances it
-// started; other callers reach every container of the workspace.
 func ownsInstance(ctx context.Context, created *execution.ContainerID) error {
 	p, ok := containerFrom(ctx)
 	if !ok {
@@ -465,7 +435,6 @@ func ownsInstance(ctx context.Context, created *execution.ContainerID) error {
 	return nil
 }
 
-// ownsContainer applies ownsInstance to a container by id.
 func (s *server) ownsContainer(ctx context.Context, container execution.ContainerID) error {
 	if _, ok := containerFrom(ctx); !ok {
 		return nil

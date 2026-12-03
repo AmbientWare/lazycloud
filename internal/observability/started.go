@@ -12,17 +12,12 @@ import (
 )
 
 const (
-	// startedWindow is how long started tasks gather before one
-	// notification publishes them.
 	startedWindow = 100 * time.Millisecond
-	// maxStarted bounds the tasks waiting to be published.
-	maxStarted = 100000
+	maxStarted    = 100000
 )
 
-// startedQueue holds tasks claims started, published together off the
-// claim path. A claim that notified in its own transaction would take
-// PostgreSQL's global notification lock through its commit and serialize
-// every claim; one notification per window takes it once.
+// A claim that notified in its own transaction would hold PostgreSQL's
+// global notification lock through its commit and serialize every claim.
 type startedQueue struct {
 	mu      sync.Mutex
 	ids     map[uuid.UUID]struct{}

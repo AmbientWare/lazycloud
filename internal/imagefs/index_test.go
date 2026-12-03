@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io/fs"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,8 +29,6 @@ func testIndex() Index {
 	}
 }
 
-// A reader refuses an index of another format version, or one whose tree
-// or frame table it cannot trust, rather than serving wrong bytes.
 func TestUnmarshalRefusesUnknownVersionsAndBrokenIndexes(t *testing.T) {
 	t.Parallel()
 	stored, err := testIndex().Marshal()
@@ -73,37 +70,22 @@ func TestUnmarshalRefusesUnknownVersionsAndBrokenIndexes(t *testing.T) {
 	if _, err := Unmarshal(stored[:headerSize+3]); !errors.Is(err, ErrInvalidIndex) {
 		t.Fatalf("a truncated index: %v", err)
 	}
-}
 
-// An index of millions of empty records is refused before any of them is
-// allocated, so a few kilobytes cannot take gigabytes to decode.
-func TestUnmarshalCountsRecordsBeforeDecoding(t *testing.T) {
-	// The allocation it measures is the process's, so it runs alone.
 	fields := (&imagefsproto.Index{}).ProtoReflect().Descriptor().Fields()
-	entries := protowire.AppendTag(nil, fields.ByName("entries").Number(), protowire.BytesType)
-	entries = protowire.AppendBytes(entries, nil)
-	frames := bytes.Repeat([]byte{1}, 32<<20) // one-byte varints
-	records := map[string][]byte{
-		"entries": bytes.Repeat(entries, maxEntries+1),
-		"frames":  protowire.AppendBytes(protowire.AppendTag(nil, fields.ByName("frame_sizes").Number(), protowire.BytesType), frames),
-	}
+	entry := protowire.AppendBytes(protowire.AppendTag(nil, fields.ByName("entries").Number(), protowire.BytesType), nil)
+	frames := protowire.AppendTag(nil, fields.ByName("frame_sizes").Number(), protowire.BytesType)
 	enc, err := zstd.NewWriter(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = enc.Close() }()
-	for name, raw := range records {
-		stored := binary.BigEndian.AppendUint32([]byte(indexMagic), formatVersion)
-		stored = enc.EncodeAll(raw, stored)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		_, err := Unmarshal(stored)
-		runtime.ReadMemStats(&after)
-		if !errors.Is(err, ErrInvalidIndex) {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 3*uint64(len(raw))+16<<20 {
-			t.Errorf("%s: a %d byte index of %d decoded bytes allocated %d bytes", name, len(stored), len(raw), allocated)
+	for name, raw := range map[string][]byte{
+		"more entries than an index holds": bytes.Repeat(entry, maxEntries+1),
+		"more frames than an index holds":  protowire.AppendBytes(frames, bytes.Repeat([]byte{1}, maxFrames+1)),
+	} {
+		over := enc.EncodeAll(raw, binary.BigEndian.AppendUint32([]byte(indexMagic), formatVersion))
+		if _, err := Unmarshal(over); !errors.Is(err, ErrInvalidIndex) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

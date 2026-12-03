@@ -1,8 +1,8 @@
 package identity
 
 import (
+	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Sign-in timing. A browser session expires SessionIdle after its last
@@ -78,12 +78,8 @@ type gitHub struct {
 }
 
 func newGitHub(cfg GitHubConfig, redirectURI string) *gitHub {
-	if cfg.OAuthURL == "" {
-		cfg.OAuthURL = "https://github.com"
-	}
-	if cfg.APIURL == "" {
-		cfg.APIURL = "https://api.github.com"
-	}
+	cfg.OAuthURL = strings.TrimRight(cmp.Or(cfg.OAuthURL, "https://github.com"), "/")
+	cfg.APIURL = strings.TrimRight(cmp.Or(cfg.APIURL, "https://api.github.com"), "/")
 	return &gitHub{cfg: cfg, redirectURI: redirectURI, client: &http.Client{Timeout: 10 * time.Second}}
 }
 
@@ -108,11 +104,11 @@ func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
 	if err := CheckReturnPath(returnTo); err != nil {
 		return SignInStart{}, err
 	}
-	state, err := randomString()
+	state, err := RandomSecret(secretBytes)
 	if err != nil {
 		return SignInStart{}, err
 	}
-	verifier, err := randomString()
+	verifier, err := RandomSecret(secretBytes)
 	if err != nil {
 		return SignInStart{}, err
 	}
@@ -125,7 +121,7 @@ func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
 		"code_challenge_method": {"S256"},
 	}
 	return SignInStart{
-		AuthorizeURL: strings.TrimRight(i.github.cfg.OAuthURL, "/") + "/login/oauth/authorize?" + query.Encode(),
+		AuthorizeURL: i.github.cfg.OAuthURL + "/login/oauth/authorize?" + query.Encode(),
 		Cookie:       state + "." + verifier + "." + base64.RawURLEncoding.EncodeToString([]byte(returnTo)),
 	}, nil
 }
@@ -160,8 +156,8 @@ func CheckReturnPath(path string) error {
 // Session is a new browser session. Token goes into the session cookie and
 // is never readable again.
 type Session struct {
-	Token     string
-	ExpiresAt time.Time
+	Token           string
+	CookieExpiresAt time.Time
 	// ReturnTo is where the browser asked to land, or empty.
 	ReturnTo string
 }
@@ -219,9 +215,6 @@ func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code strin
 	return session, nil
 }
 
-// resolveAccount finds the account a GitHub identity reaches, linking an
-// unlinked account with the same verified email, or creates one and
-// reports it created.
 func resolveAccount(ctx context.Context, q *Queries, profile gitHubProfile) (UserID, bool, error) {
 	if err := q.LockGitHubSubject(ctx, profile.ID); err != nil {
 		return UserID{}, false, fmt.Errorf("lock github identity: %w", err)
@@ -231,7 +224,7 @@ func resolveAccount(ctx context.Context, q *Queries, profile gitHubProfile) (Use
 		email = &profile.Email
 	}
 	update := func(id uuid.UUID, status string) (UserID, error) {
-		if status != "active" {
+		if UserStatus(status) != UserActive {
 			return UserID{}, ErrAccountDisabled
 		}
 		if err := q.UpdateGitHubProfile(ctx, UpdateGitHubProfileParams{
@@ -285,8 +278,6 @@ func signUpAlert(p gitHubProfile) notifications.Alert {
 	}
 }
 
-// availableWorkspaceName derives a workspace name from a GitHub login,
-// adding -2 to -9 when taken.
 func availableWorkspaceName(ctx context.Context, q *Queries, login string, user UserID) (string, error) {
 	base := workspaceNameFrom(login)
 	var candidates []string
@@ -312,7 +303,6 @@ func availableWorkspaceName(ctx context.Context, q *Queries, login string, user 
 	return "workspace-" + user.String(), nil
 }
 
-// workspaceNameFrom normalizes a login to the workspace name pattern.
 func workspaceNameFrom(login string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(login) {
@@ -341,8 +331,7 @@ func openSession(ctx context.Context, q *Queries, user UserID) (Session, error) 
 	if _, err := q.InsertSession(ctx, InsertSessionParams{UserID: uuid.UUID(user), TokenHash: digest, ExpiresAt: now.Add(SessionIdle)}); err != nil {
 		return Session{}, fmt.Errorf("insert session: %w", err)
 	}
-	// The cookie lasts as long as the session can; the row's expiry rolls.
-	return Session{Token: token, ExpiresAt: now.Add(SessionMaxAge)}, nil
+	return Session{Token: token, CookieExpiresAt: now.Add(SessionMaxAge)}, nil
 }
 
 // AuthenticateSession resolves a session cookie to its principal and
@@ -359,7 +348,7 @@ func (i *Identity) AuthenticateSession(ctx context.Context, token string) (Princ
 		return Principal{}, fmt.Errorf("authenticate session: %w", err)
 	}
 	id := SessionID(row.ID)
-	return Principal{User: UserID(row.UserID), Email: database.Value(row.Email), IsAdmin: row.IsAdmin, Session: &id}, nil
+	return Principal{User: UserID(row.UserID), Email: pick.Value(row.Email), IsAdmin: row.IsAdmin, Session: &id}, nil
 }
 
 // SignOut ends the browser session that made the request and no other.
@@ -406,8 +395,6 @@ type gitHubProfile struct {
 	Email string
 }
 
-// identify trades the authorization code for a user access token, reads
-// the account and its verified primary email, and drops the token.
 func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubProfile, error) {
 	form := url.Values{
 		"client_id": {g.cfg.ClientID}, "client_secret": {g.cfg.ClientSecret}, "code": {code},
@@ -418,7 +405,7 @@ func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubPro
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(g.cfg.OAuthURL, "/")+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.cfg.OAuthURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return gitHubProfile{}, fmt.Errorf("build github token request: %w", err)
 	}
@@ -473,7 +460,7 @@ func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubPro
 }
 
 func (g *gitHub) get(ctx context.Context, path, accessToken string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.cfg.APIURL, "/")+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.cfg.APIURL+path, nil)
 	if err != nil {
 		return fmt.Errorf("build github request: %w", err)
 	}
@@ -483,8 +470,6 @@ func (g *gitHub) get(ctx context.Context, path, accessToken string, out any) err
 	return g.do(req, out)
 }
 
-// do sends req and decodes a JSON answer. A 4xx is a refusal of this
-// request; a 5xx or transport failure is GitHub's.
 func (g *gitHub) do(req *http.Request, out any) error {
 	resp, err := g.client.Do(req)
 	if err != nil {
@@ -505,12 +490,4 @@ func (g *gitHub) do(req *http.Request, out any) error {
 		return &GitHubError{Message: req.URL.Path + " answered unreadable JSON"}
 	}
 	return nil
-}
-
-func randomString() (string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("generate secret: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }

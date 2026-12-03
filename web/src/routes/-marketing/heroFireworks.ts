@@ -1,3 +1,7 @@
+import { scenePalette } from "@/components/canvasui/scenePalette";
+import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
+import { watchOnScreen } from "@/lib/on-screen";
+
 type Spark = {
   angle: number;
   speed: number;
@@ -22,7 +26,7 @@ export function createHeroFireworks(
   const context = canvas.getContext("2d");
   if (!context) throw new Error("A 2D canvas is required for the hero fireworks.");
   const ctx = context;
-  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const motion = window.matchMedia(REDUCED_MOTION_QUERY);
   const theme = getComputedStyle(hero);
   const colors = ["--brand", "--chart-1", "--positive", "--warning"].map((name) =>
     theme.getPropertyValue(name).trim(),
@@ -85,7 +89,7 @@ export function createHeroFireworks(
   }
 
   function burst(target: EventTarget | null, clientX: number, clientY: number) {
-    if (!(target instanceof Element) || target.closest(INTERACTIVE) || document.hidden) return;
+    if (!(target instanceof Element) || target.closest(INTERACTIVE)) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && hero.contains(selection.anchorNode)) return;
     const now = performance.now();
@@ -113,7 +117,7 @@ export function createHeroFireworks(
       angle: (index / 56) * Math.PI * 2 + Math.random() * 0.1,
       speed: (180 + Math.random() * 180) * Math.max(0.65, scale) * (index % 3 ? 1 : 0.55),
       life: 0.85 + Math.random() * 0.6,
-      color: index % 7 === 0 ? "#e8faff" : color,
+      color: index % 7 === 0 ? scenePalette.glint : color,
       star: index % 5 === 0,
     }));
     bursts = [...bursts.slice(-4), { x, y, born: now, sparks }];
@@ -169,15 +173,13 @@ export function createHeroFireworks(
 
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
-  const intersection = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) clear();
+  const stopWatching = watchOnScreen(hero, (onScreen) => {
+    if (!onScreen) clear();
   });
-  intersection.observe(hero);
   hero.addEventListener("click", click);
   hero.addEventListener("pointerdown", pointerDown);
   hero.addEventListener("pointerup", pointerUp);
   hero.addEventListener("pointercancel", pointerCancel);
-  document.addEventListener("visibilitychange", clear);
   motion.addEventListener("change", clear);
   resize();
 
@@ -185,12 +187,11 @@ export function createHeroFireworks(
     dispose() {
       clear();
       resizeObserver.disconnect();
-      intersection.disconnect();
+      stopWatching();
       hero.removeEventListener("click", click);
       hero.removeEventListener("pointerdown", pointerDown);
       hero.removeEventListener("pointerup", pointerUp);
       hero.removeEventListener("pointercancel", pointerCancel);
-      document.removeEventListener("visibilitychange", clear);
       motion.removeEventListener("change", clear);
     },
   };

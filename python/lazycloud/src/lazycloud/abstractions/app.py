@@ -4,7 +4,17 @@ import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, ParamSpec, Protocol, TypeVar, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Concatenate,
+    ParamSpec,
+    Protocol,
+    TypeVar,
+    cast,
+    overload,
+)
 
 from lazycloud._shared.app_slug import validate_app_slug
 from lazycloud._shared.autoscaling import Autoscaler
@@ -20,7 +30,7 @@ from lazycloud._shared.deployment_records import (
     MemoryRequest,
 )
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.disks import DiskMount, parse_devbox_disk_size_bytes
+from lazycloud._shared.disks import parse_devbox_disk_size_bytes
 from lazycloud._shared.gpu import GpuInput
 from lazycloud._shared.tasks import TaskPolicy
 from lazycloud.abstractions.disk import Disk, disk_mounts
@@ -45,7 +55,12 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.image import Image
     from lazycloud.abstractions.pod import Pod
     from lazycloud.abstractions.sandbox import Sandbox
-    from lazycloud.contracts.api import Deployment, DeploymentPlan, DeploymentPlanRequest
+    from lazycloud.contracts.api import (
+        Deployment,
+        DeploymentPlan,
+        DeploymentPlanRequest,
+        DiskMountSpec,
+    )
     from lazycloud.session.deployment import AppFunctions
 
 
@@ -63,6 +78,22 @@ class AppResource(Protocol):
 ResourceT = TypeVar("ResourceT", bound=AppResource)
 P = ParamSpec("P")
 R = TypeVar("R")
+
+if TYPE_CHECKING:
+    OptionsP = ParamSpec("OptionsP")
+    SelfT = TypeVar("SelfT")
+    FuncT = TypeVar("FuncT")
+    T = TypeVar("T")
+
+    def _decorating(
+        options: Callable[Concatenate[SelfT, Any, OptionsP], object],
+    ) -> Callable[
+        [Callable[[SelfT, FuncT], T]], Callable[Concatenate[SelfT, FuncT, OptionsP], T]
+    ]: ...
+
+    def _configuring(
+        options: Callable[Concatenate[SelfT, Any, OptionsP], object],
+    ) -> Callable[[Callable[[SelfT], T]], Callable[Concatenate[SelfT, OptionsP], T]]: ...
 
 
 class App:
@@ -91,97 +122,7 @@ class App:
                 target._register(item)
         return tuple(combined.values())
 
-    @overload
-    def function(
-        self,
-        func: Callable[P, R],
-        *,
-        image: Image | None = None,
-        name: str | None = None,
-        cpu: CpuRequest | None = DEFAULT_CPU,
-        memory: MemoryRequest | None = DEFAULT_FUNCTION_MEMORY,
-        disk: str | None = None,
-        gpu: GpuInput = None,
-        gpu_count: int = 0,
-        timeout_seconds: int | None = DEFAULT_FUNCTION_TIMEOUT_SECONDS,
-        concurrency: int = 1,
-        in_process: bool = False,
-        cron: str | None = None,
-        keep_warm: int | None = None,
-        max_pending_tasks: int | None = None,
-        autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        retries: int | None = None,
-        retry_policy: RetryPolicyInput = None,
-        retry_delay_seconds: float | None = None,
-        callback_url: str | None = None,
-        authorized: bool | None = DEFAULT_FUNCTION_AUTHORIZED,
-        env: dict[str, str] | None = None,
-        secrets: list[str] | None = None,
-        volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        on_start: LifecycleHookInput = None,
-        on_running: LifecycleHookInput = None,
-        on_success: LifecycleHookInput = None,
-        on_error: LifecycleHookInput = None,
-        on_retry: LifecycleHookInput = None,
-        on_failure: LifecycleHookInput = None,
-        on_finish: LifecycleHookInput = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
-        inputs: SchemaInput = None,
-        outputs: SchemaInput = None,
-        docker_enabled: bool = False,
-        preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
-        region: str | None = None,
-        availability_zone: str = "",
-        machine: MachineInput = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Function[P, R]: ...
-
-    @overload
-    def function(
-        self,
-        func: None = None,
-        *,
-        image: Image | None = None,
-        name: str | None = None,
-        cpu: CpuRequest | None = DEFAULT_CPU,
-        memory: MemoryRequest | None = DEFAULT_FUNCTION_MEMORY,
-        disk: str | None = None,
-        gpu: GpuInput = None,
-        gpu_count: int = 0,
-        timeout_seconds: int | None = DEFAULT_FUNCTION_TIMEOUT_SECONDS,
-        concurrency: int = 1,
-        in_process: bool = False,
-        cron: str | None = None,
-        keep_warm: int | None = None,
-        max_pending_tasks: int | None = None,
-        autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        retries: int | None = None,
-        retry_policy: RetryPolicyInput = None,
-        retry_delay_seconds: float | None = None,
-        callback_url: str | None = None,
-        authorized: bool | None = DEFAULT_FUNCTION_AUTHORIZED,
-        env: dict[str, str] | None = None,
-        secrets: list[str] | None = None,
-        volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        on_start: LifecycleHookInput = None,
-        on_running: LifecycleHookInput = None,
-        on_success: LifecycleHookInput = None,
-        on_error: LifecycleHookInput = None,
-        on_retry: LifecycleHookInput = None,
-        on_failure: LifecycleHookInput = None,
-        on_finish: LifecycleHookInput = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
-        inputs: SchemaInput = None,
-        outputs: SchemaInput = None,
-        docker_enabled: bool = False,
-        preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
-        region: str | None = None,
-        availability_zone: str = "",
-        machine: MachineInput = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Callable[[Callable[P, R]], Function[P, R]]: ...
-
-    def function(
+    def function(  # pyright: ignore[reportRedeclaration]
         self,
         func: Callable[P, R] | None = None,
         *,
@@ -266,91 +207,7 @@ class App:
 
         return decorate if func is None else decorate(func)
 
-    @overload
-    def endpoint(
-        self,
-        func: Callable[P, R],
-        *,
-        image: Image | None = None,
-        name: str | None = None,
-        route: str = "/",
-        domain: str | None = None,
-        methods: list[str] | None = None,
-        cpu: CpuRequest | None = DEFAULT_CPU,
-        memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
-        disk: str | None = None,
-        gpu: GpuInput = None,
-        gpu_count: int = 0,
-        timeout_seconds: int | None = 180,
-        retries: int | None = None,
-        retry_policy: RetryPolicyInput = None,
-        retry_delay_seconds: float | None = None,
-        workers: int = 1,
-        concurrency: int = 1,
-        keep_warm: int = 180,
-        max_pending_tasks: int | None = 100,
-        callback_url: str | None = None,
-        authorized: bool | None = True,
-        env: dict[str, str] | None = None,
-        secrets: list[str] | None = None,
-        volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        on_start: LifecycleHookInput = None,
-        autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
-        checkpoint_enabled: bool = False,
-        inputs: SchemaInput = None,
-        outputs: SchemaInput = None,
-        docker_enabled: bool = False,
-        preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
-        region: str | None = None,
-        availability_zone: str = "",
-        machine: MachineInput = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Endpoint[P, R]: ...
-
-    @overload
-    def endpoint(
-        self,
-        func: None = None,
-        *,
-        image: Image | None = None,
-        name: str | None = None,
-        route: str = "/",
-        domain: str | None = None,
-        methods: list[str] | None = None,
-        cpu: CpuRequest | None = DEFAULT_CPU,
-        memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY,
-        disk: str | None = None,
-        gpu: GpuInput = None,
-        gpu_count: int = 0,
-        timeout_seconds: int | None = 180,
-        retries: int | None = None,
-        retry_policy: RetryPolicyInput = None,
-        retry_delay_seconds: float | None = None,
-        workers: int = 1,
-        concurrency: int = 1,
-        keep_warm: int = 180,
-        max_pending_tasks: int | None = 100,
-        callback_url: str | None = None,
-        authorized: bool | None = True,
-        env: dict[str, str] | None = None,
-        secrets: list[str] | None = None,
-        volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        on_start: LifecycleHookInput = None,
-        autoscaler: Autoscaler | Mapping[str, Any] | None = None,
-        task_policy: TaskPolicy | Mapping[str, Any] | None = None,
-        checkpoint_enabled: bool = False,
-        inputs: SchemaInput = None,
-        outputs: SchemaInput = None,
-        docker_enabled: bool = False,
-        preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE,
-        region: str | None = None,
-        availability_zone: str = "",
-        machine: MachineInput = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Callable[[Callable[P, R]], Endpoint[P, R]]: ...
-
-    def endpoint(
+    def endpoint(  # pyright: ignore[reportRedeclaration]
         self,
         func: Callable[P, R] | None = None,
         *,
@@ -426,6 +283,26 @@ class App:
             return self._register(Endpoint(target, _app_slug=self.slug, **options))
 
         return decorate if func is None else decorate(func)
+
+    if TYPE_CHECKING:
+        _function = function
+        _endpoint = endpoint
+
+        @overload
+        @_decorating(_function)
+        def function(self, func: Callable[P, R], /) -> Function[P, R]: ...
+        @overload
+        @_configuring(_function)
+        def function(self) -> Callable[[Callable[P, R]], Function[P, R]]: ...
+        def function(self, *args: Any, **kwargs: Any) -> Any: ...
+
+        @overload
+        @_decorating(_endpoint)
+        def endpoint(self, func: Callable[P, R], /) -> Endpoint[P, R]: ...
+        @overload
+        @_configuring(_endpoint)
+        def endpoint(self) -> Callable[[Callable[P, R]], Endpoint[P, R]]: ...
+        def endpoint(self, *args: Any, **kwargs: Any) -> Any: ...
 
     def asgi(
         self,
@@ -570,7 +447,7 @@ class App:
         keep_warm: int = 600,
         secrets: Iterable[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        disks: Iterable[Disk | DiskMount] | None = None,
+        disks: Iterable[Disk | DiskMountSpec] | None = None,
         authorized: bool = False,
         checkpoint_enabled: bool = False,
         checkpoint_readiness_path: str | None = None,
@@ -644,7 +521,7 @@ class App:
         env: Mapping[str, str] | None = None,
         secrets: Iterable[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        disks: Iterable[Disk | DiskMount] | None = None,
+        disks: Iterable[Disk | DiskMountSpec] | None = None,
         docker_enabled: bool = False,
         region: str | None = None,
         availability_zone: str = "",
@@ -952,7 +829,6 @@ def _is_serveable(resource: AppResource) -> bool:
 
 
 def _options(values: Mapping[str, Any]) -> dict[str, Any]:
-    """A decorator's keyword arguments, read from its locals, for the resource it builds."""
     return {key: value for key, value in values.items() if key not in {"self", "func"}}
 
 

@@ -90,14 +90,12 @@ func (q *Queries) ConnectedCloudCount(ctx context.Context, userID uuid.UUID) (in
 	return column_1, err
 }
 
-const lockAccountContainers = `-- name: LockAccountContainers :exec
+const lockAccountPlanLimitedAdditions = `-- name: LockAccountPlanLimitedAdditions :exec
 select pg_advisory_xact_lock(hashtextextended('billing-account:' || cast($1::uuid as text), 0))
 `
 
-// Serializes the account's plan-limited additions, so containers counted
-// across planning and image builds, and workspaces and members, are exact.
-func (q *Queries) LockAccountContainers(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockAccountContainers, userID)
+func (q *Queries) LockAccountPlanLimitedAdditions(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockAccountPlanLimitedAdditions, userID)
 	return err
 }
 

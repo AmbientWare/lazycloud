@@ -3,8 +3,6 @@ package snapshotter
 import (
 	"container/list"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,142 +22,90 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/sys/unix"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 )
 
 const (
-	// fetchAttempts bounds the reads of one frame or index from the store.
 	fetchAttempts = 3
-	// fetchTimeout bounds all attempts at one frame together.
-	fetchTimeout = 2 * time.Minute
-	// trimEvery is how often the cache checks the free space its volume
-	// keeps for disks' unpublished writes.
-	trimEvery = 5 * time.Second
-	// frameDecoders bounds the layer and disk frames decoded at once.
+	fetchTimeout  = 2 * time.Minute
+	trimEvery     = 5 * time.Second
 	frameDecoders = 16
-	// writeQueue bounds the volume frames waiting for the writer, which
-	// stores them one at a time: a disk slower than the store holds back
-	// fills and warms, never a read.
-	writeQueue = 16
-	// keptFrames bounds the volume frames held in memory, not queued for
-	// the writer, for the reads that come back to them: a loader reads
-	// tensors in name order, not file order, and GeeseFS reads a range
-	// again once its own buffers drop it.
+	writeQueue    = 16
+	// keptFrames bounds the volume frames held in memory for reads that come
+	// back: GeeseFS reads a range again once its own buffers drop it.
 	keptFrames = 32
 )
 
-// errNoGrant marks a read of a layer or disk the agent has not granted, or
-// whose grant expired.
 var errNoGrant = errors.New("no live grant")
 
-// frameKey names one stored frame: frame of an image layer's data object,
-// or frame 0 of a stored disk frame, whose object names its content.
 type frameKey struct {
 	object string
 	frame  int
 }
 
-// frameSource is a stored object whose frames the cache keeps: an image
-// layer's data, or a generation of a disk.
 type frameSource interface {
 	key(frame int) frameKey
 	frameLen(frame int) int
-	// fetch reads frame from the store, trying again while that may help.
 	fetch(ctx context.Context, frame int) ([]byte, error)
 }
 
-// cachedFrame is one stored frame. Every store writes a new file, so an
-// eviction deletes only the file it chose.
 type cachedFrame struct {
 	key  frameKey
 	path string
 	size int64
-	// held says the frame is on the list of held frames.
 	held bool
-	// used is when the frame was last read or stored, which orders
-	// eviction against objects.
 	used time.Time
 }
 
-// unstored is a volume frame the cache holds in memory, readable, until
-// the writer stores it or a newer kept frame drops it. Guarded by
-// frameCache.mu.
-type unstored struct {
-	src    objectSource
-	data   []byte
-	queued bool
+type liveLayer struct {
+	layer    *layer
+	mounts   int
+	stopFill context.CancelFunc
 }
 
-// frameCache keeps uncompressed frames on local disk under a byte bound,
-// and below it while the volume's free space is under reserve, which the
-// disk engine's unpublished writes need. It evicts the least recently used
-// first, and frames of mounted layers and served disks only once no other
-// frames are left. A frame counts as used when it becomes held and when it
-// stops being held. The store is the cache's durable source: it starts
-// empty and refills on reads.
+type unstored struct {
+	src         objectSource
+	data        []byte
+	cacheLocked struct {
+		queued bool
+	}
+}
+
+// The store is frameCache's durable source: the cache starts empty and
+// refills on reads.
 type frameCache struct {
-	dir       string
-	limit     int64
-	reserve   int64
-	fillBytes int64
-	http      *http.Client
-	log       *slog.Logger
-	grants    grants[imagefs.Digest, layerURLs]
-	// traces records the frames read through mounts for the agent, and
-	// starts sums them into the traces of the starts that read them.
-	traces *tracer
-	starts *startTraces
-	// fetches makes concurrent reads of one frame share one fetch, slots
-	// bounds the fetches in flight and so the memory they hold, and reader
-	// decodes as many frames at once.
-	fetches singleflight.Group
-	slots   chan struct{}
-	reader  *imagefs.FrameReader
-	// taken numbers the frames take moved in, naming their files.
-	taken atomic.Uint64
-	// filling bounds the background fetches in flight: fills, prefetches
-	// and warms. They hold at most half of slots, so containers' reads
-	// always find a slot free.
-	filling chan struct{}
-	// prefetches holds the stops of the running prefetches by name, at most
-	// maxPrefetches. background waits for prefetches, fills and the start
-	// traces' flushes.
+	dir        string
+	limit      int64
+	reserve    int64
+	fillBytes  int64
+	http       *http.Client
+	log        *slog.Logger
+	grants     grants[imagefs.Digest, layerURLs]
+	traces     *tracer
+	starts     *startTraces
+	fetches    singleflight.Group
+	slots      chan struct{}
+	reader     *imagefs.FrameReader
+	taken      atomic.Uint64
+	filling    chan struct{}
 	pmu        sync.Mutex
 	prefetches map[string]*context.CancelFunc
 	background sync.WaitGroup
-	// life bounds every fetch: a fetch is shared, so no one reader's or
-	// fill's context may end it.
-	life context.Context
-	// writes queues the unstored frames the writer stores next; writer
-	// waits for the writer, which ends with life.
-	writes chan frameKey
-	writer sync.WaitGroup
+	life       context.Context
+	writes     chan frameKey
+	writer     sync.WaitGroup
 
-	mu   sync.Mutex
-	used int64
-	// free is the volume's free space as trim last read it, less what the
-	// cache stored since and plus what it removed.
-	free int64
-	// idle and held list the stored frames, most recently used first. A
-	// frame whose file an eviction failed to delete stays listed, and
-	// counted, without a key in frames.
+	mu         sync.Mutex
+	used       int64
+	free       int64
 	idle, held list.List
 	frames     map[frameKey]*list.Element
-	// holds counts, per frame, the mounted layers and served disk
-	// generations that hold it.
-	holds map[frameKey]int
-	// live is the cache's view of the mounts: the layer the mounts of each
-	// mounted digest share. mountWake closes when a digest mounts.
-	live      map[imagefs.Digest]*layer
-	mountWake chan struct{}
-	// unstored holds the volume frames not on disk: queued for the writer,
-	// or kept, oldest first in kept, at most keptFrames.
-	unstored map[frameKey]*unstored
-	kept     []frameKey
-	// objects are the volume object versions stored as one file each, most
-	// recently used first in objectList, and links the version that holds
-	// each path of the link tree under linkDir. linkMu orders the tree's
-	// renames and removals; it is taken before mu, never under it.
+	holds      map[frameKey]int
+	live       map[imagefs.Digest]*liveLayer
+	mountWake  chan struct{}
+	unstored   map[frameKey]*unstored
+	kept       []frameKey
 	objects    map[string]*storedObject
 	objectList list.List
 	links      map[string]*storedObject
@@ -176,7 +122,7 @@ func newFrameCache(life context.Context, dir string, cfg Config) (*frameCache, e
 	}
 	reader, err := imagefs.NewFrameReader(frameDecoders)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the decoder names itself
+		return nil, err
 	}
 	c := &frameCache{
 		dir: dir, limit: cfg.CacheBytes, reserve: cfg.ReserveBytes, fillBytes: cfg.FillBytes, http: cfg.HTTP, log: cfg.Logger, reader: reader,
@@ -188,7 +134,7 @@ func newFrameCache(life context.Context, dir string, cfg Config) (*frameCache, e
 		life:       life,
 		frames:     make(map[frameKey]*list.Element),
 		holds:      make(map[frameKey]int),
-		live:       make(map[imagefs.Digest]*layer),
+		live:       make(map[imagefs.Digest]*liveLayer),
 		mountWake:  make(chan struct{}),
 		writes:     make(chan frameKey, writeQueue),
 		unstored:   make(map[frameKey]*unstored),
@@ -206,7 +152,6 @@ func newFrameCache(life context.Context, dir string, cfg Config) (*frameCache, e
 	return c, nil
 }
 
-// newLayer returns a layer ix describes, read through its current grant.
 func (c *frameCache) newLayer(ix imagefs.Index) *layer {
 	return &layer{
 		digest: ix.Layer,
@@ -220,20 +165,16 @@ func (c *frameCache) newLayer(ix imagefs.Index) *layer {
 	}
 }
 
-// mount counts a mount of the layer ix describes and returns the layer the
-// mounts of its digest share. The first mount of a digest starts its fill.
 func (c *frameCache) mount(ix imagefs.Index) *layer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if l := c.live[ix.Layer]; l != nil {
-		l.mounts++
-		return l
+	if live := c.live[ix.Layer]; live != nil {
+		live.mounts++
+		return live.layer
 	}
 	l := c.newLayer(ix)
-	l.mounts = 1
-	var fill context.Context
-	fill, l.stopFill = context.WithCancel(c.life)
-	c.live[l.digest] = l
+	fill, stopFill := context.WithCancel(c.life)
+	c.live[l.digest] = &liveLayer{layer: l, mounts: 1, stopFill: stopFill}
 	c.holdLocked(l.keys(), 1)
 	close(c.mountWake)
 	c.mountWake = make(chan struct{})
@@ -241,23 +182,20 @@ func (c *frameCache) mount(ix imagefs.Index) *layer {
 	return l
 }
 
-// unmount counts an unmount of l, which mount returned.
 func (c *frameCache) unmount(l *layer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if l.mounts--; l.mounts > 0 {
+	live := c.live[l.digest]
+	if live.mounts--; live.mounts > 0 {
 		return
 	}
 	delete(c.live, l.digest)
 	c.holdLocked(l.keys(), -1)
-	l.stopFill()
+	live.stopFill()
 }
 
-// holdBatch bounds the keys hold counts under one lock, so reads wait
-// little behind a large disk's hold.
 const holdBatch = 1024
 
-// hold counts a hold on each of keys, or with -1 drops one.
 func (c *frameCache) hold(keys iter.Seq[frameKey], delta int) {
 	batch := make([]frameKey, 0, holdBatch)
 	flush := func() {
@@ -274,8 +212,6 @@ func (c *frameCache) hold(keys iter.Seq[frameKey], delta int) {
 	flush()
 }
 
-// holdLocked counts delta holds on each of keys, moving a stored frame that
-// becomes held, or stops being held, to the front of its new list.
 func (c *frameCache) holdLocked(keys iter.Seq[frameKey], delta int) {
 	for k := range keys {
 		was := c.holds[k] > 0
@@ -284,7 +220,7 @@ func (c *frameCache) holdLocked(keys iter.Seq[frameKey], delta int) {
 		}
 		held := c.holds[k] > 0
 		if e, ok := c.frames[k]; ok && held != was {
-			f := c.list(was).Remove(e).(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+			f := c.list(was).Remove(e).(*cachedFrame) // the lists hold *cachedFrame
 			f.held = held
 			c.frames[k] = c.list(held).PushFront(f)
 		}
@@ -298,35 +234,29 @@ func (c *frameCache) list(held bool) *list.List {
 	return &c.idle
 }
 
-// recentlyHeld returns the values of keys whose frames are held and stored,
-// most recently used first, at most limit.
 func (c *frameCache) recentlyHeld(keys map[frameKey]uint32, limit int) []uint32 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var out []uint32
 	for e := c.held.Front(); e != nil && len(out) < limit; e = e.Next() {
-		if v, ok := keys[e.Value.(*cachedFrame).key]; ok { //nolint:forcetypeassert // the lists hold *cachedFrame
+		if v, ok := keys[e.Value.(*cachedFrame).key]; ok { // the lists hold *cachedFrame
 			out = append(out, v)
 		}
 	}
 	return out
 }
 
-// cached reports whether k is stored or queued for the writer.
 func (c *frameCache) cached(k frameKey) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_, stored := c.frames[k]
-	if o := c.objects[k.object]; o != nil && k.frame < len(o.frames) && o.frames[k.frame] {
+	if o := c.objects[k.object]; o != nil && k.frame < len(o.cacheLocked.frames) && o.cacheLocked.frames[k.frame] {
 		stored = true
 	}
-	return stored || c.unstored[k] != nil && c.unstored[k].queued
+	return stored || c.unstored[k] != nil && c.unstored[k].cacheLocked.queued
 }
 
-// read fills p with frame's bytes from off and reports whether the cache
-// held it, or how long its fetch was waited for.
 func (c *frameCache) read(src frameSource, frame int, p []byte, off int64) (bool, time.Duration, error) {
-	// A frame evicted since the lookup, or unreadable, is fetched again.
 	k := src.key(frame)
 	if f := c.touch(k); f != nil && readAt(f.path, p, off) == nil {
 		return true, 0, nil
@@ -338,7 +268,7 @@ func (c *frameCache) read(src frameSource, frame int, p []byte, off int64) (bool
 	data, hit := c.fromMemory(k)
 	if !hit {
 		var err error
-		if data, err = c.load(src, frame); err != nil { //nolint:contextcheck // a shared fetch runs under the cache's life
+		if data, err = c.load(src, frame); err != nil {
 			return false, 0, err
 		}
 	}
@@ -352,8 +282,6 @@ func (c *frameCache) read(src frameSource, frame int, p []byte, off int64) (bool
 	return false, time.Since(began), nil
 }
 
-// fillLayer fetches a mounted layer within fillBytes whole, so a cold read
-// waits for no store round trip per frame it touches.
 func (c *frameCache) fillLayer(ctx context.Context, l *layer) {
 	fills := l.index.StreamSize <= c.fillBytes
 	span, traced := c.starts.start(l.digest, "snapshotter.fill", attribute.Int("lazycloud.frames", len(l.index.Frames)), attribute.Bool("lazycloud.fills", fills))
@@ -373,10 +301,6 @@ func (c *frameCache) fillLayer(ctx context.Context, l *layer) {
 	}
 }
 
-// loadEach loads the frames frames yields that the cache lacks, a few at a
-// time and sharing fetches with reads, and returns how many it loaded. Once
-// ctx ends it starts no more; the loads under way finish, since reads may
-// be waiting on them.
 func (c *frameCache) loadEach(ctx context.Context, frames iter.Seq2[frameSource, int]) int64 {
 	var loaded atomic.Int64
 	var wg sync.WaitGroup
@@ -390,7 +314,7 @@ next:
 		case <-ctx.Done():
 			break next
 		}
-		wg.Go(func() { //nolint:contextcheck // a shared fetch runs under the cache's life
+		wg.Go(func() {
 			defer func() { <-c.filling }()
 			if _, err := c.load(src, i); err != nil { //nolint:contextcheck // a shared fetch runs under the cache's life
 				c.log.Debug("background fetch failed", "object", src.key(i).object, "frame", i, "error", err)
@@ -404,13 +328,9 @@ next:
 	return loaded.Load()
 }
 
-// load returns frame's bytes, fetching it once however many reads wait,
-// and keeps them as src stores. The fetch runs under the cache's life and
-// fetchTimeout alone.
 func (c *frameCache) load(src frameSource, frame int) ([]byte, error) {
 	k := src.key(frame)
 	v, err, _ := c.fetches.Do(k.object+"/"+strconv.Itoa(k.frame), func() (any, error) {
-		// A fetch that just finished may have stored it.
 		if f := c.touch(k); f != nil {
 			if data, err := os.ReadFile(f.path); err == nil && len(data) == src.frameLen(frame) {
 				return data, nil
@@ -444,14 +364,11 @@ func (c *frameCache) load(src frameSource, frame int) ([]byte, error) {
 		return data, nil
 	})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the source names the frame
+		return nil, err
 	}
-	return v.([]byte), nil //nolint:forcetypeassert // the function returns []byte
+	return v.([]byte), nil // the function returns []byte
 }
 
-// retry runs attempt until it succeeds, fails for good or has run
-// fetchAttempts times, backing off between attempts. Each attempt takes the
-// current grant anew, so a refreshed one applies at once.
 func retry(ctx context.Context, attempt func() error) error {
 	var err error
 	for n := range fetchAttempts {
@@ -469,9 +386,6 @@ func retry(ctx context.Context, attempt func() error) error {
 	return err
 }
 
-// retryable reports whether another attempt may succeed: a transport
-// error, a store error, or a refused credential the agent may have
-// refreshed.
 func retryable(err error) bool {
 	if errors.Is(err, errNoGrant) || errors.Is(err, imagefs.ErrInvalidIndex) || errors.Is(err, fs.ErrNotExist) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -484,10 +398,6 @@ func retryable(err error) bool {
 	return true
 }
 
-// holdFrame keeps a volume frame in memory, queued for the writer when the
-// queue has room, and otherwise kept for the reads that come back to it,
-// dropping the oldest kept frame past keptFrames. A fill queues the kept
-// frames of its object later, at the disk's pace.
 func (c *frameCache) holdFrame(src objectSource, k frameKey, data []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -495,25 +405,22 @@ func (c *frameCache) holdFrame(src objectSource, k frameKey, data []byte) {
 	c.unstored[k] = u
 	select {
 	case c.writes <- k:
-		u.queued = true
+		u.cacheLocked.queued = true
 	default:
 		c.keepLocked(k)
 	}
 }
 
-// keepLocked lists k last among the kept frames and drops the oldest past
-// keptFrames.
 func (c *frameCache) keepLocked(k frameKey) {
 	c.kept = append(slices.DeleteFunc(c.kept, func(old frameKey) bool { return old == k }), k)
 	for len(c.kept) > keptFrames {
-		if old := c.kept[0]; c.unstored[old] != nil && !c.unstored[old].queued {
+		if old := c.kept[0]; c.unstored[old] != nil && !c.unstored[old].cacheLocked.queued {
 			delete(c.unstored, old)
 		}
 		c.kept = c.kept[1:]
 	}
 }
 
-// fromMemory returns a volume frame held in memory.
 func (c *frameCache) fromMemory(k frameKey) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -523,14 +430,12 @@ func (c *frameCache) fromMemory(k frameKey) ([]byte, bool) {
 	return nil, false
 }
 
-// queue hands a kept frame a fill or warm loaded to the writer once it has
-// room, so they go no faster than the disk stores, unless ctx ends first.
-// A frame the cache holds no copy of in memory needs nothing.
 func (c *frameCache) queue(ctx context.Context, k frameKey) {
 	c.mu.Lock()
 	u := c.unstored[k]
+	queued := u != nil && u.cacheLocked.queued
 	c.mu.Unlock()
-	if u == nil || u.queued {
+	if u == nil || queued {
 		return
 	}
 	select {
@@ -540,11 +445,10 @@ func (c *frameCache) queue(ctx context.Context, k frameKey) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	u.queued = true
+	u.cacheLocked.queued = true
 	c.kept = slices.DeleteFunc(c.kept, func(old frameKey) bool { return old == k })
 }
 
-// write stores the queued frames until the cache's life ends.
 func (c *frameCache) write() {
 	for {
 		var k frameKey
@@ -570,8 +474,6 @@ func (c *frameCache) write() {
 	}
 }
 
-// store writes a fetched frame to a new file, after evicting what the
-// cache must to stay within its bounds with it, and keeps it.
 func (c *frameCache) store(k frameKey, data []byte) error {
 	c.mu.Lock()
 	evicted := c.evictLocked(victims{}, int64(len(data)), nil)
@@ -593,9 +495,6 @@ func (c *frameCache) store(k frameKey, data []byte) error {
 	return nil
 }
 
-// take moves into the cache each frame in dir, a directory on the cache's
-// volume whose files are named by the hex sha256 of their bytes, keyed by
-// prefix and its name. What it cannot move is left.
 func (c *frameCache) take(dir, prefix string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -605,7 +504,7 @@ func (c *frameCache) take(dir, prefix string) {
 	for _, entry := range entries {
 		name := entry.Name()
 		info, err := entry.Info()
-		if digest, hexErr := hex.DecodeString(name); err != nil || hexErr != nil || len(digest) != sha256.Size || !info.Mode().IsRegular() {
+		if _, nameErr := hostproto.ParseSHA256(name); err != nil || nameErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		path := filepath.Join(c.dir, "frame-"+name+"-"+strconv.FormatUint(c.taken.Add(1), 10))
@@ -617,8 +516,6 @@ func (c *frameCache) take(dir, prefix string) {
 	}
 }
 
-// keep lists the frame of size bytes at path in place of any copy, counts
-// written bytes of the volume as used, and evicts down to the bounds.
 func (c *frameCache) keep(k frameKey, path string, size, written int64) {
 	c.mu.Lock()
 	var evicted victims
@@ -632,11 +529,6 @@ func (c *frameCache) keep(k frameKey, path string, size, written int64) {
 	c.remove(evicted)
 }
 
-// evictLocked unlists frames and objects, least recently used first and
-// held frames last, until the cache with incoming more bytes is within its
-// bound and the volume has its reserve free, and returns them with evicted
-// for remove. An object goes whole: a workload may hold its file open.
-// keep, the object incoming is stored into, stays.
 func (c *frameCache) evictLocked(evicted victims, incoming int64, keep *storedObject) victims {
 	short := c.reserve - c.free + incoming
 	for c.used+incoming > c.limit || short > 0 {
@@ -649,10 +541,10 @@ func (c *frameCache) evictLocked(evicted victims, incoming int64, keep *storedOb
 			object = nil
 		}
 		switch {
-		case object != nil && (frame == nil || object.Value.(*storedObject).used.Before(frame.Value.(*cachedFrame).used)): //nolint:forcetypeassert // the lists hold their own types
-			o := object.Value.(*storedObject) //nolint:forcetypeassert // objectList holds *storedObject
+		case object != nil && (frame == nil || object.Value.(*storedObject).cacheLocked.used.Before(frame.Value.(*cachedFrame).used)): // the lists hold their own types
+			o := object.Value.(*storedObject) // objectList holds *storedObject
 			c.unlistObjectLocked(o)
-			short -= o.stored
+			short -= o.cacheLocked.stored
 			evicted.objects = append(evicted.objects, o)
 			continue
 		case frame == nil && c.held.Len() > 0:
@@ -667,8 +559,6 @@ func (c *frameCache) evictLocked(evicted victims, incoming int64, keep *storedOb
 	return evicted
 }
 
-// freeBytes is the space the cache's volume has free, or the reserve when
-// it cannot be read, so a failed read evicts nothing.
 func (c *frameCache) freeBytes() int64 {
 	var st unix.Statfs_t
 	if err := unix.Statfs(c.dir, &st); err != nil {
@@ -678,8 +568,6 @@ func (c *frameCache) freeBytes() int64 {
 	return int64(st.Bavail) * st.Bsize //nolint:gosec // block counts fit an int64
 }
 
-// trim evicts every trimEvery while the volume is short of its reserve,
-// which disks' writes use up between fetches, until ctx ends.
 func (c *frameCache) trim(ctx context.Context) {
 	tick := time.NewTicker(trimEvery)
 	defer tick.Stop()
@@ -698,9 +586,6 @@ func (c *frameCache) trim(ctx context.Context) {
 	}
 }
 
-// remove deletes the files of unlisted frames and objects. A frame file it
-// cannot delete is listed and counted again, oldest, so the next eviction
-// tries it first.
 func (c *frameCache) remove(evicted victims) {
 	var freed int64
 	var kept []*cachedFrame
@@ -726,8 +611,6 @@ func (c *frameCache) remove(evicted victims) {
 	}
 }
 
-// linkLocked counts f and lists it as the most recently used frame, or the
-// least. It is found by key unless another copy is.
 func (c *frameCache) linkLocked(f *cachedFrame, recent bool) {
 	f.held = c.holds[f.key] > 0
 	if recent {
@@ -739,7 +622,7 @@ func (c *frameCache) linkLocked(f *cachedFrame, recent bool) {
 }
 
 func (c *frameCache) unlinkLocked(e *list.Element) *cachedFrame {
-	f := e.Value.(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+	f := e.Value.(*cachedFrame) // the lists hold *cachedFrame
 	c.list(f.held).Remove(e)
 	if c.frames[f.key] == e {
 		delete(c.frames, f.key)
@@ -748,7 +631,6 @@ func (c *frameCache) unlinkLocked(e *list.Element) *cachedFrame {
 	return f
 }
 
-// touch marks k used and returns it if it is stored.
 func (c *frameCache) touch(k frameKey) *cachedFrame {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -756,14 +638,14 @@ func (c *frameCache) touch(k frameKey) *cachedFrame {
 	if !ok {
 		return nil
 	}
-	f := e.Value.(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+	f := e.Value.(*cachedFrame) // the lists hold *cachedFrame
 	f.used = time.Now()
 	c.list(f.held).MoveToFront(e)
 	return f
 }
 
 func readAt(path string, p []byte, off int64) error {
-	f, err := os.Open(path) //nolint:gosec // a file of the cache
+	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open cached frame: %w", err)
 	}

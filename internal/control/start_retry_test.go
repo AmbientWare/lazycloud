@@ -11,9 +11,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
-// A function release that stopped at the start failure limit stays down
-// until a user acts: a resume and a redeploy of the same code each give it a
-// fresh start, which its warm minimum then asks for.
 func TestResumeAndUnchangedRedeployRestartAStoppedRelease(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
@@ -57,8 +54,6 @@ func TestResumeAndUnchangedRedeployRestartAStoppedRelease(t *testing.T) {
 	}
 }
 
-// stopStarting puts release at the start failure limit, its last start
-// failing an hour ago.
 func stopStarting(t *testing.T, pool *pgxpool.Pool, release uuid.UUID) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `
@@ -67,7 +62,7 @@ with live as (
            stopped_at = now() - interval '1 hour'
     where release_id = $1 and state <> 'stopped'
 )
-update releases set start_failures = 3 where id = $1`, release); err != nil {
+update releases set start_failures = 100 where id = $1`, release); err != nil {
 		t.Fatal(err)
 	}
 }

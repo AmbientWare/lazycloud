@@ -1,12 +1,3 @@
-"""`lazycloud serve`: a preview container that follows the working tree.
-
-A preview is a release that runs one container until it is stopped. The
-session uploads the source as a deploy does, starts the preview, prints how to
-call it, syncs each saved file into the container and prints the container's
-output until Ctrl+C. A record under the state directory lets later `.remote()`,
-`run` and `.request()` calls from this machine use the running preview.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,10 +13,14 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
-from watchdog.observers import Observer
 
 from lazycloud._shared.paths import state_home
+from lazycloud.abstractions.workspace_sync import (
+    DEFAULT_SYNC_DEBOUNCE_SECONDS,
+    snapshot_files,
+    sync_changes,
+    watch_files,
+)
 from lazycloud.clients.api import ApiClient, ApiConnectionError, ApiError
 from lazycloud.clients.endpoints import (
     PREVIEW_WAIT_SECONDS,
@@ -40,7 +35,6 @@ from lazycloud.control import api_client, require_workspace, resolve_control_cli
 from lazycloud.exceptions import SdkError
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE_WRITTEN_NOTICE,
-    collect_source_files,
     ensure_source_ignore_file,
 )
 from lazycloud.terminal import Terminal
@@ -49,8 +43,6 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.function import Function
 
 DEFAULT_PREVIEW_RECORD_TTL_SECONDS = 24 * 60 * 60
-DEFAULT_SYNC_DEBOUNCE_SECONDS = 0.1
-# One sync request stays under the API's 64 MiB request limit.
 MAX_SYNC_BATCH_BYTES = 32 << 20
 REMOVED_RECORD = "LAZYCLOUD.removed"
 
@@ -61,8 +53,6 @@ class ServeError(SdkError):
 
 @dataclass(frozen=True, slots=True)
 class ServePreviewRecord:
-    """A running preview this machine started, for later calls to use."""
-
     kind: str
     name: str
     app: str
@@ -162,12 +152,6 @@ def read_serve_preview(
     endpoint: str,
     client: ApiClient | None = None,
 ) -> ServePreviewRecord | None:
-    """The running preview of this workload started from this machine, if any.
-
-    With a client the preview is checked to still run; a check that cannot
-    reach the API keeps the record, so an outage never ends a live preview.
-    """
-
     path = _preview_record_path(
         kind=kind, name=name, app=app, workspace=workspace, endpoint=endpoint
     )
@@ -219,32 +203,9 @@ def print_invocation_details(
     terminal.header("Container output")
 
 
-@dataclass(frozen=True, slots=True)
-class FileState:
-    size: int
-    mtime_ns: int
-    mode: int
-
-
-def _snapshot(root: Path) -> dict[str, FileState]:
-    files: dict[str, FileState] = {}
-    for path in collect_source_files(root):
-        try:
-            stat = path.stat()
-        except FileNotFoundError:
-            continue
-        if path.is_file():
-            files[path.relative_to(root).as_posix()] = FileState(
-                stat.st_size, stat.st_mtime_ns, stat.st_mode & 0o777
-            )
-    return files
-
-
 def _sync_archives(
     root: Path, prefix: tuple[str, ...], changed: list[str], removed: list[str]
 ) -> list[bytes]:
-    """Tars of the changes, each under MAX_SYNC_BATCH_BYTES of file content."""
-
     def name(relative: str) -> str:
         return "/".join((*prefix, relative))
 
@@ -280,19 +241,8 @@ def _sync_archives(
     return archives
 
 
-class _Changes(FileSystemEventHandler):
-    def __init__(self) -> None:
-        self.ready = threading.Event()
-
-    def on_any_event(self, event: FileSystemEvent) -> None:
-        if event.event_type in {"created", "modified", "deleted", "moved"}:
-            self.ready.set()
-
-
 @dataclass
 class WorkspaceSyncer:
-    """Sends each saved change of a directory to the preview's container."""
-
     client: ApiClient
     workspace: str
     preview: UUID
@@ -320,40 +270,30 @@ class WorkspaceSyncer:
             raise ServeError(f"directory sync failed: {self._failure}") from self._failure
 
     def _run(self) -> None:
-        changes = _Changes()
-        observer = Observer()
         try:
-            snapshot = _snapshot(self.root)
+            snapshot = snapshot_files(self.root)
             self.terminal.detail(f"Watching {len(snapshot)} files")
-            observer.schedule(changes, str(self.root), recursive=True)
-            observer.start()
-            while not self._stop.is_set():
-                if not changes.ready.wait(0.5):
-                    continue
-                if self._stop.wait(self.debounce_seconds):
-                    return
-                changes.ready.clear()
-                current = _snapshot(self.root)
-                removed = sorted(set(snapshot) - set(current))
-                changed = sorted(p for p, state in current.items() if snapshot.get(p) != state)
-                if not removed and not changed:
-                    continue
-                for archive in _sync_archives(self.root, self.prefix, changed, removed):
-                    sync_preview_files(self.client, self.workspace, self.preview, archive)
-                snapshot = current
-                self.terminal.detail(f"Synced {len(changed)} changed, {len(removed)} removed")
+            wake = threading.Event()
+            sync_changes(
+                watch_files(self.root, wake),
+                self.root,
+                snapshot,
+                wake=wake,
+                stop=self._stop,
+                debounce_seconds=self.debounce_seconds,
+                apply=self._apply,
+                detail=self.terminal.detail,
+            )
         except Exception as exc:
             self._failure = exc
-        finally:
-            observer.stop()
-            if observer.ident is not None:
-                observer.join()
+
+    def _apply(self, changed: list[str], removed: list[str]) -> None:
+        for archive in _sync_archives(self.root, self.prefix, changed, removed):
+            sync_preview_files(self.client, self.workspace, self.preview, archive)
 
 
 @dataclass
 class ServePreviewSession:
-    """Follows a running preview until Ctrl+C or its timeout."""
-
     client: ApiClient
     workspace: str
     preview: Preview
@@ -417,8 +357,6 @@ class ServePreviewSession:
                     reported = True
                 time.sleep(self.reconnect_seconds)
                 continue
-            # The stream ends when the preview stops: Ctrl+C elsewhere, its
-            # timeout, or a lapsed lease.
             state = get_preview(self.client, self.workspace, self.preview.id)
             if state.state is PreviewState.stopped:
                 if state.error:
@@ -438,8 +376,6 @@ def serve_workload(
     sync_dir: str | None = None,
     workspace: str | None = None,
 ) -> Preview:
-    """Start a preview of the workload and follow it until Ctrl+C."""
-
     from lazycloud.session.deployment import prepare_spec
 
     terminal = workload.terminal or Terminal()

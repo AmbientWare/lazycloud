@@ -102,7 +102,7 @@ select id from workspaces where id = $1 and state = 'deleting' for update
 `
 
 // Waits for transactions inserting rows that reference the workspace, and
-// holds off new ones, so the check below sees every container.
+// holds off new ones, so DeleteDeletingWorkspace sees every container.
 func (q *Queries) LockDeletingWorkspace(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockDeletingWorkspace, id)
 	var id_2 uuid.UUID

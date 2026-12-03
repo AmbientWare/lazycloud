@@ -40,8 +40,6 @@ type ComputeWorkloadsRow struct {
 	Spec apitypes.WorkloadSpec
 }
 
-// Deployed workloads with their active release's size and machine pin, by
-// app and name after the cursor.
 func (q *Queries) ComputeWorkloads(ctx context.Context, arg ComputeWorkloadsParams) ([]ComputeWorkloadsRow, error) {
 	rows, err := q.db.Query(ctx, computeWorkloads,
 		arg.WorkspaceID,
@@ -120,9 +118,6 @@ type ConnectionInstancesRow struct {
 	CreatedAt        time.Time
 }
 
-// The cloud hosts of the account's connection, newest first after the
-// cursor; failed and deleted ones for a day, except launches EC2 had no
-// capacity for, which never became instances.
 func (q *Queries) ConnectionInstances(ctx context.Context, arg ConnectionInstancesParams) ([]ConnectionInstancesRow, error) {
 	rows, err := q.db.Query(ctx, connectionInstances, arg.AccountID, arg.BeforeID, arg.MaxRows)
 	if err != nil {
@@ -221,9 +216,6 @@ type WorkspaceComputeSummaryRow struct {
 	WorkloadCount   int32
 }
 
-// The workspace's location and its capacity: a connected account's cloud
-// hosts, or the hosts running the workspace's containers on platform
-// compute.
 func (q *Queries) WorkspaceComputeSummary(ctx context.Context, arg WorkspaceComputeSummaryParams) (WorkspaceComputeSummaryRow, error) {
 	row := q.db.QueryRow(ctx, workspaceComputeSummary, arg.TimeoutSeconds, arg.WorkspaceID)
 	var i WorkspaceComputeSummaryRow

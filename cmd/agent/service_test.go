@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// serviceRoot lays out an install root with releases 1 and 2, current on 2
-// and previous on 1, and release 2 on trial. Each release's agent records
-// that it ran; release 2 runs body.
 func serviceRoot(t *testing.T, body string) (root, state string) {
 	t.Helper()
 	root = t.TempDir()
@@ -42,7 +39,6 @@ func serviceRoot(t *testing.T, body string) (root, state string) {
 	return root, state
 }
 
-// start runs the wrapper once, as systemd does on each (re)start.
 func start(t *testing.T, root, state string) {
 	t.Helper()
 	cmd := exec.CommandContext(context.Background(), "sh", "agent-service.sh", "join", "--server=x")
@@ -61,40 +57,31 @@ func readTrimmed(t *testing.T, path string) string {
 }
 
 func TestServiceWrapperRollsBackAReleaseThatNeverConnects(t *testing.T) {
-	root, state := serviceRoot(t, "exit 1\n")
-	for range 5 {
-		start(t, root, state)
-	}
-	if got := readTrimmed(t, filepath.Join(state, "ran")); got != "2\n2\n2\n1\n1" {
-		t.Fatalf("releases started:\n%s\nwant release 2 three times, then release 1", got)
-	}
-	if target, _ := os.Readlink(filepath.Join(root, "current")); target != "releases/1" {
-		t.Fatalf("current links to %q after rollback", target)
-	}
-	if got := readTrimmed(t, filepath.Join(state, "update-rejected")); got != "2" {
-		t.Fatalf("update-rejected is %q", got)
-	}
-	if _, err := os.Stat(filepath.Join(state, "update-trial")); !os.IsNotExist(err) {
-		t.Fatalf("the trial marker survived the rollback: %v", err)
-	}
-}
-
-func TestServiceWrapperKeepsAReleaseThatCommits(t *testing.T) {
-	// Release 2 crashes once, then connects and commits on its second start.
-	root, state := serviceRoot(t, `
+	for name, c := range map[string]struct {
+		release  string
+		current  string
+		rejected string
+	}{
+		"never connects": {release: "exit 1\n", current: "releases/1", rejected: "2"},
+		"commits on its second start": {release: `
 if [ "$(wc -l <"$LAZYCLOUD_AGENT_STATE_DIR/ran")" -ge 2 ]; then rm -f "$LAZYCLOUD_AGENT_STATE_DIR/update-trial"; exit 0; fi
 exit 1
-`)
-	for range 5 {
-		start(t, root, state)
-	}
-	if got := readTrimmed(t, filepath.Join(state, "ran")); got != "2\n2\n2\n2\n2" {
-		t.Fatalf("releases started:\n%s\nwant release 2 every time", got)
-	}
-	if target, _ := os.Readlink(filepath.Join(root, "current")); target != "releases/2" {
-		t.Fatalf("current links to %q", target)
-	}
-	if _, err := os.Stat(filepath.Join(state, "update-rejected")); !os.IsNotExist(err) {
-		t.Fatalf("a committed release was rejected: %v", err)
+`, current: "releases/2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, state := serviceRoot(t, c.release)
+			for range 5 {
+				start(t, root, state)
+			}
+			if target, _ := os.Readlink(filepath.Join(root, "current")); target != c.current {
+				t.Fatalf("current links to %q, want %q", target, c.current)
+			}
+			if got := readTrimmed(t, filepath.Join(state, "update-rejected")); got != c.rejected {
+				t.Fatalf("update-rejected is %q, want %q", got, c.rejected)
+			}
+			if _, err := os.Stat(filepath.Join(state, "update-trial")); !os.IsNotExist(err) {
+				t.Fatalf("the trial marker outlived the trial: %v", err)
+			}
+		})
 	}
 }

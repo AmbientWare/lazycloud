@@ -1,28 +1,35 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, File, Folder, Loader2, Trash2, Upload } from "lucide-react";
+import { Trash2 } from "lucide-react";
 
-import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { ActionError } from "@/components/shared/ActionError";
+import {
+  FileBreadcrumbs,
+  FileTable,
+  FileUploadButton,
+  type FileEntry,
+} from "@/components/shared/FileList";
 import { PanelError } from "@/components/shared/PanelError";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Input } from "@/components/ui/input";
+import { TitledRowsSkeleton } from "@/components/shared/RowsSkeleton";
 import type { Schemas } from "@/lib/api/client";
+import { downloadUrl } from "@/lib/files";
 import { formatBytes } from "@/lib/format";
 import {
   createVolume,
   deleteVolume,
   deleteVolumePath,
-  saveUrl,
+  refreshVolumes,
   uploadVolumeFile,
   volumeDownloadUrl,
   volumeFilesQueryOptions,
   volumesQueryOptions,
 } from "@/lib/queries/storage";
-import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-import { cn } from "@/lib/utils";
+import { asError } from "@/lib/utils";
 import { ResourceWorkloadLinks } from "./ResourceWorkloadLinks";
 
 export function VolumesTab({
@@ -57,11 +64,15 @@ export function VolumesTab({
             />
           ) : null}
           {query.isPending ? (
-            <VolumesSkeleton />
+            <TitledRowsSkeleton />
           ) : query.isError ? (
             <PanelError message={query.error.message} />
           ) : query.data.length === 0 && !creating ? (
-            <PanelEmpty message="No volumes. Create one to mount in a workload." className="p-6" />
+            <PanelEmpty
+              message="No volumes"
+              detail="Create one to mount in a workload."
+              className="p-6"
+            />
           ) : (
             <div className="divide-y divide-border/60">
               {query.data.map((volume) => (
@@ -88,19 +99,6 @@ export function VolumesTab({
   );
 }
 
-function VolumesSkeleton() {
-  return (
-    <div aria-hidden="true" className="divide-y divide-border/60">
-      {Array.from({ length: 3 }, (_, index) => (
-        <div key={index} className="space-y-2 px-3 py-3">
-          <Skeleton className="h-4 w-32" />
-          <Skeleton className="h-3 w-20" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function VolumeRow({
   workspace,
   volume,
@@ -115,18 +113,17 @@ function VolumeRow({
   const queryClient = useQueryClient();
   const remove = useMutation({
     mutationFn: () => deleteVolume(workspace, volume.name),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.storage.volumes(workspace) }),
+    onSuccess: () => refreshVolumes(queryClient, workspace),
   });
 
   return (
     <div className="interactive-row group px-3 py-2.5" data-selected={selected}>
       <div className="flex min-w-0 items-center gap-2">
         <button type="button" className="min-w-0 flex-1 text-left" onClick={onSelect}>
-          <span className="mono block truncate text-[13px] font-medium text-foreground">
+          <span className="font-mono block truncate text-sm font-medium text-foreground">
             {volume.name}
           </span>
-          <span className="mt-0.5 block text-[11px] text-muted-foreground">
+          <span className="mt-0.5 block text-2xs text-muted-foreground">
             {formatBytes(volume.size_bytes)}
           </span>
         </button>
@@ -141,176 +138,73 @@ function VolumeRow({
       <div className="mt-1">
         <ResourceWorkloadLinks workspace={workspace} workloads={volume.used_by} limit={1} />
       </div>
-      {remove.isError ? (
-        <p className="mt-2 text-xs text-destructive">{remove.error.message}</p>
-      ) : null}
+      <ActionError error={remove.error} className="mt-2" />
     </div>
   );
 }
 
 function VolumeBrowser({ workspace, volume }: { workspace: string; volume: Schemas["Volume"] }) {
   const queryClient = useQueryClient();
-  const inputRef = useRef<HTMLInputElement>(null);
   const [path, setPath] = useState("");
-  const [transferError, setTransferError] = useState("");
+  const [transferError, setTransferError] = useState<Error | null>(null);
   const query = useQuery(volumeFilesQueryOptions(workspace, volume.name, path));
   const upload = useMutation({
     mutationFn: (file: File) => uploadVolumeFile(workspace, volume.name, path, file),
-    onSuccess: () => refreshVolumeQueries(queryClient, workspace, volume.name),
-    onError: (error) => setTransferError(error.message),
+    onSuccess: () => refreshVolumes(queryClient, workspace, volume.name),
+    onError: (error) => setTransferError(error),
   });
   const remove = useMutation({
     mutationFn: (targetPath: string) => deleteVolumePath(workspace, volume.name, targetPath),
-    onSuccess: () => refreshVolumeQueries(queryClient, workspace, volume.name),
+    onSuccess: () => refreshVolumes(queryClient, workspace, volume.name),
   });
 
-  const download = async (item: Schemas["VolumeFile"]) => {
-    setTransferError("");
+  const download = async (entry: FileEntry) => {
+    setTransferError(null);
     try {
-      saveUrl(await volumeDownloadUrl(workspace, volume.name, item.path), fileName(item.path));
+      downloadUrl(entry.name, await volumeDownloadUrl(workspace, volume.name, entry.path));
     } catch (error) {
-      setTransferError(error instanceof Error ? error.message : "Download failed");
+      setTransferError(asError(error, "Download failed"));
     }
   };
 
-  const items = [...(query.data ?? [])].sort(byDirectoryThenName);
+  const entries = (query.data ?? []).map((item) => ({
+    path: item.path,
+    name: fileName(item.path),
+    is_dir: item.is_dir,
+    size: item.size_bytes,
+    modified: item.modified_at,
+  }));
 
   return (
     <section className="flex min-h-0 flex-col overflow-visible lg:overflow-hidden">
       <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-xs">
-          {volumeBreadcrumbs(volume.name, path).map((crumb, index) => (
-            <span key={crumb.path} className="flex shrink-0 items-center gap-1">
-              {index > 0 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
-              <button
-                type="button"
-                className={cn(
-                  "interactive-link mono hover:text-foreground",
-                  crumb.path === path ? "text-foreground" : "text-muted-foreground",
-                )}
-                onClick={() => setPath(crumb.path)}
-              >
-                {crumb.label}
-              </button>
-            </span>
-          ))}
-        </div>
-        <input
-          ref={inputRef}
-          type="file"
-          className="sr-only"
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            if (file) {
-              setTransferError("");
-              upload.mutate(file);
-            }
-            event.currentTarget.value = "";
+        <FileBreadcrumbs path={path} root={{ label: volume.name, path: "" }} onNavigate={setPath} />
+        <FileUploadButton
+          pending={upload.isPending}
+          label="Upload"
+          onFile={(file) => {
+            setTransferError(null);
+            upload.mutate(file);
           }}
         />
-        <Button
-          pending={upload.isPending}
-          icon={<Upload />}
-          size="sm"
-          variant="outline"
-          onClick={() => inputRef.current?.click()}
-        >
-          Upload
-        </Button>
       </div>
 
-      {transferError ? (
-        <p className="border-b border-border px-3 py-2 text-xs text-destructive">{transferError}</p>
-      ) : null}
-      <ContentTransition
+      <ActionError error={transferError} className="border-b border-border px-3 py-2" />
+      <FileTable
         pending={query.isPending}
-        className="min-h-0 flex-1 overflow-visible lg:overflow-y-auto"
-      >
-        {query.isPending ? (
-          <FileSkeleton />
-        ) : query.isError ? (
-          <PanelError message={query.error.message} />
-        ) : items.length === 0 ? (
-          <PanelEmpty message="Empty directory" className="p-8" />
-        ) : (
-          <div className="divide-y divide-border/60">
-            {items.map((item) => {
-              const itemName = fileName(item.path);
-              return (
-                <div
-                  key={item.path}
-                  className="interactive-row group flex min-w-0 items-center gap-2 px-3 py-2"
-                >
-                  {item.is_dir ? (
-                    <Folder className="size-4 shrink-0 text-brand" />
-                  ) : (
-                    <File className="size-4 shrink-0 text-muted-foreground" />
-                  )}
-                  {item.is_dir ? (
-                    <button
-                      type="button"
-                      className="interactive-link mono min-w-0 flex-1 truncate text-left text-[13px]"
-                      onClick={() => setPath(item.path)}
-                    >
-                      {itemName}
-                    </button>
-                  ) : (
-                    <span className="mono min-w-0 flex-1 truncate text-[13px]">{itemName}</span>
-                  )}
-                  <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:inline">
-                    {item.modified_at ? <LiveRelativeTime value={item.modified_at} /> : null}
-                  </span>
-                  {!item.is_dir ? (
-                    <span className="mono w-16 shrink-0 text-right text-[11px] text-muted-foreground">
-                      {formatBytes(item.size_bytes)}
-                    </span>
-                  ) : null}
-                  <span className="flex items-center">
-                    {!item.is_dir ? (
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-7"
-                        aria-label={`Download ${itemName}`}
-                        title="Download file"
-                        onClick={() => void download(item)}
-                      >
-                        <Download />
-                      </Button>
-                    ) : null}
-                    <ConfirmButton
-                      label={`Delete ${itemName}`}
-                      icon={Trash2}
-                      pending={remove.isPending && remove.variables === item.path}
-                      onConfirm={() => remove.mutate(item.path)}
-                    />
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </ContentTransition>
-      {remove.isError ? (
-        <p className="border-t border-border px-3 py-2 text-xs text-destructive">
-          {remove.error.message}
-        </p>
-      ) : null}
+        error={query.error}
+        entries={entries}
+        onNavigate={setPath}
+        onDownload={(entry) => void download(entry)}
+        onDelete={(entry) => remove.mutate(entry.path)}
+        deleteDirectories
+        interactiveRows
+        emptyClassName="p-8"
+        deletingPath={remove.isPending ? remove.variables : null}
+        className="overflow-visible lg:overflow-y-auto"
+      />
+      <ActionError error={remove.error} className="border-t border-border px-3 py-2" />
     </section>
-  );
-}
-
-function FileSkeleton() {
-  return (
-    <div aria-hidden="true" className="divide-y divide-border/60">
-      {Array.from({ length: 5 }, (_, index) => (
-        <div key={index} className="flex items-center gap-2 px-3 py-2">
-          <Skeleton className="size-4" />
-          <Skeleton className="h-3.5 w-48" />
-          <Skeleton className="ml-auto h-3 w-16" />
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -328,9 +222,7 @@ function VolumeForm({
   const create = useMutation({
     mutationFn: () => createVolume(workspace, name.trim()),
     onSuccess: (volume) => {
-      void queryClient.invalidateQueries({
-        queryKey: workspaceQueryKeys.storage.volumes(workspace),
-      });
+      void refreshVolumes(queryClient, workspace);
       onCreated(volume.name);
     },
   });
@@ -343,57 +235,26 @@ function VolumeForm({
         create.mutate();
       }}
     >
-      <input
+      <Input
         autoFocus
         value={name}
         onChange={(event) => setName(event.target.value)}
         placeholder="volume-name"
-        className="mono h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:border-ring"
+        className="font-mono h-8 px-2.5"
       />
       <div className="flex items-center gap-1.5">
-        <Button type="submit" size="sm" disabled={create.isPending || !name.trim()}>
-          {create.isPending ? <Loader2 className="animate-spin" /> : "Create"}
+        <Button type="submit" size="sm" pending={create.isPending} disabled={!name.trim()}>
+          Create volume
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
       </div>
-      {create.isError ? <p className="text-xs text-destructive">{create.error.message}</p> : null}
+      <ActionError error={create.error} />
     </form>
   );
 }
 
-function refreshVolumeQueries(
-  queryClient: ReturnType<typeof useQueryClient>,
-  workspace: string,
-  volume: string,
-) {
-  return Promise.all([
-    queryClient.invalidateQueries({
-      queryKey: workspaceQueryKeys.storage.volumePath(workspace, volume),
-    }),
-    queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.storage.volumes(workspace) }),
-  ]);
-}
-
 function fileName(path: string): string {
   return path.split("/").filter(Boolean).at(-1) ?? path;
-}
-
-function byDirectoryThenName(left: Schemas["VolumeFile"], right: Schemas["VolumeFile"]): number {
-  if (left.is_dir !== right.is_dir) return left.is_dir ? -1 : 1;
-  return left.path.localeCompare(right.path);
-}
-
-function volumeBreadcrumbs(
-  volumeName: string,
-  path: string,
-): Array<{ label: string; path: string }> {
-  const crumbs = [{ label: volumeName, path: "" }];
-  let current = "";
-  for (const part of path.split("/").filter(Boolean)) {
-    current = current ? `${current}/${part}` : part;
-    crumbs.push({ label: part, path: current });
-  }
-  return crumbs;
 }

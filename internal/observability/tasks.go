@@ -13,7 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// maxCallGraph bounds the tasks one call graph returns.
 const maxCallGraph = 2000
 
 // TaskCallGraph returns every task of id's call graph: its root and the

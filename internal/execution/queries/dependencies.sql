@@ -15,9 +15,6 @@ select l.id from (
 where l.status = 'queued';
 
 -- name: SatisfyDependencies :many
--- Each upstream succeeds once, so each dependency row counts once. The
--- dependents are queued tasks the caller locked, read by key alone as
--- FailQueuedTasksOfRelease reads them.
 update tasks t
 set unmet_dependencies = t.unmet_dependencies - c.n
 from (
@@ -35,8 +32,6 @@ returning t.id, t.release_id, t.unmet_dependencies,
                       where d.task_id = t.id), 0)::bigint as input_bytes;
 
 -- name: LockDependentClosure :many
--- Queued tasks that depend on any upstream directly or through other tasks,
--- locked in id order and read by key, as LockQueuedDependents.
 with recursive closure (id) as (
     select d.task_id from task_dependencies d where d.depends_on = any(@upstream::uuid[])
     union
@@ -60,7 +55,6 @@ set status = 'failed', failure = @failure, finished_at = now()
 where id = any(@ids::uuid[]);
 
 -- name: DependencyResults :many
--- The upstream results of claimed tasks, for the runner to resolve.
 select d.task_id, d.depends_on, r.encoding, r.data
 from task_dependencies d
 join task_results r on r.task_id = d.depends_on
@@ -93,10 +87,7 @@ select l.id, l.in_release from (
 ) l
 where l.status = 'queued';
 
--- name: LockOutcomeDependents :many
--- The queued direct dependents of succeeded and queued transitive
--- dependents of failed, locked together in id order and read by key, as
--- LockQueuedDependents. after_failure marks a dependent of failed.
+-- name: LockOutcomeDependentsInIDOrder :many
 with recursive closure (id) as (
     select d.task_id from task_dependencies d where d.depends_on = any(@failed::uuid[])
     union

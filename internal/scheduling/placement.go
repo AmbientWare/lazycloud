@@ -24,12 +24,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// placementBatch bounds the pending containers one placement transaction
-// considers.
 const placementBatch = 500
 
-// diskWarm is how long after a disk's release its last host's frame cache
-// is taken to still hold the disk.
 const diskWarm = time.Hour
 
 // Scheduling is the placement owner.
@@ -73,7 +69,6 @@ func (s *Scheduling) Place(ctx context.Context) (PlacementResult, error) {
 			s.logger.InfoContext(ctx, "container assigned", "container_id", a.ID, "release_id", a.ReleaseID, "host_id", a.HostID)
 			traceAssignment(ctx, a)
 		}
-		// Another batch helps only if this one was full and made progress.
 		if batch.considered < placementBatch || len(batch.assigned) == 0 {
 			return result, nil
 		}
@@ -151,9 +146,6 @@ func (s *Scheduling) placeBatch(ctx context.Context) (placeBatchResult, error) {
 	return out, nil
 }
 
-// targets are the placement targets the hosts serve, in the form
-// PendingContainers matches: platform, connection:<id> and
-// machine:<workspace>:<name>.
 func targets(hosts []compute.HostCapacity) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -180,18 +172,15 @@ func targets(hosts []compute.HostCapacity) []string {
 	return out
 }
 
-// requirement is what a pending container needs from its host.
 func requirement(c PendingContainersRow) compute.Requirement {
 	return compute.Requirement{
 		Workspace: c.WorkspaceID, Connection: c.ConnectionID, Machine: c.Machine, Region: c.Region, Zone: c.Zone,
 		Preemptible: c.Preemptible, GPUs: c.Gpus, GPUCount: int(c.GpuCount),
-		CPUMillis: c.CpuMillis, MemoryBytes: c.MemoryBytes, Disks: int(c.Disks), Prefer: (*compute.HostID)(c.DiskHost),
+		CPUMillis: c.CpuMillis, MemoryBytes: c.MemoryBytes, Disks: int(c.Disks), Prefer: (*compute.HostID)(c.WarmDiskHost),
 		Read: compute.VolumeReadOf(c.ReadRegion, c.ReadBytes), Packs: c.Packs,
 	}
 }
 
-// packedOn reads, by host, the CPU containers GPU work may evict on the
-// hosts that hold any, when the batch has GPU work.
 func packedOn(ctx context.Context, q *Queries, hosts []compute.HostCapacity, pending []PendingContainersRow) (map[compute.HostID][]PackedContainersRow, error) {
 	var ids []uuid.UUID
 	if slices.ContainsFunc(pending, func(c PendingContainersRow) bool { return requirement(c).GPUsNeeded() > 0 }) {
@@ -215,16 +204,6 @@ func packedOn(ctx context.Context, q *Queries, hosts []compute.HostCapacity, pen
 	return out, nil
 }
 
-// pack assigns containers: first those whose bought host serves with room
-// for them, each to that host, so other work never takes the room bought
-// for them; then those that cannot run on Spot, so they take on-demand room
-// before Spot-tolerant work borrows it; each otherwise to
-// the host compute.ChooseHost picks, keeping the platform's on-demand warm
-// floor free for them and preferring the host whose cache still holds a
-// container's disk, then one in the region its volumes are read from. GPU
-// work that lacks room on its host evicts the host's packed CPU containers
-// in their order until it fits. It returns parallel container and host id
-// slices, and the containers each assignment evicts.
 func pack(hosts []compute.HostCapacity, pending []PendingContainersRow, packed map[compute.HostID][]PackedContainersRow) (ids, hostIDs []uuid.UUID, victims map[uuid.UUID][]uuid.UUID) {
 	victims = map[uuid.UUID][]uuid.UUID{}
 	free := slices.Clone(hosts)
@@ -234,6 +213,33 @@ func pack(hosts []compute.HostCapacity, pending []PendingContainersRow, packed m
 		}
 		return slices.IndexFunc(free, func(h compute.HostCapacity) bool { return h.Host == compute.HostID(*c.Bought) })
 	}
+	floor := compute.DefaultPolicy().OnDemand.Warm.Floor
+	for _, c := range boughtHostsFirstThenOnDemand(free, pending, bought) {
+		need := requirement(c)
+		best := bought(c)
+		if best < 0 || !free[best].Fits(need) {
+			best = compute.ChooseHost(free, need, floor)
+		}
+		if best < 0 {
+			continue
+		}
+		h, left, evicts, fits := evictPackedUntilFits(free[best], need, packed[free[best].Host])
+		if !fits {
+			continue
+		}
+		h.Reserve(need)
+		free[best] = h
+		if len(evicts) > 0 {
+			packed[h.Host] = left
+			victims[c.ID] = evicts
+		}
+		ids = append(ids, c.ID)
+		hostIDs = append(hostIDs, uuid.UUID(h.Host))
+	}
+	return ids, hostIDs, victims
+}
+
+func boughtHostsFirstThenOnDemand(free []compute.HostCapacity, pending []PendingContainersRow, bought func(PendingContainersRow) int) []PendingContainersRow {
 	var rest []PendingContainersRow
 	order := make([]PendingContainersRow, 0, len(pending))
 	for _, c := range pending {
@@ -246,40 +252,18 @@ func pack(hosts []compute.HostCapacity, pending []PendingContainersRow, packed m
 	slices.SortStableFunc(rest, func(a, b PendingContainersRow) int {
 		return cmp.Compare(boolRank(a.Preemptible), boolRank(b.Preemptible))
 	})
-	order = append(order, rest...)
-	floor := compute.DefaultPolicy().OnDemand.Warm.Floor
-	for _, c := range order {
-		need := requirement(c)
-		best := bought(c)
-		if best < 0 || !free[best].Fits(need) {
-			best = compute.ChooseHost(free, need, floor)
-		}
-		if best < 0 {
-			continue
-		}
-		h, rest := free[best], packed[free[best].Host]
-		var evicts []uuid.UUID
-		for ; h.Evicts(need) && len(rest) > 0; rest = rest[1:] {
-			h.Evict(compute.FleetCapacity{CPUMillis: rest[0].CpuMillis, MemoryBytes: rest[0].MemoryBytes})
-			evicts = append(evicts, rest[0].ID)
-		}
-		if h.Evicts(need) {
-			continue
-		}
-		h.Reserve(need)
-		free[best] = h
-		if len(evicts) > 0 {
-			packed[h.Host] = rest
-			victims[c.ID] = evicts
-		}
-		ids = append(ids, c.ID)
-		hostIDs = append(hostIDs, uuid.UUID(h.Host))
-	}
-	return ids, hostIDs, victims
+	return append(order, rest...)
 }
 
-// traceAssignment records the container's wait for placement, from its
-// creation to its assignment, in the container's trace.
+func evictPackedUntilFits(h compute.HostCapacity, need compute.Requirement, packed []PackedContainersRow) (compute.HostCapacity, []PackedContainersRow, []uuid.UUID, bool) {
+	var evicts []uuid.UUID
+	for ; h.Evicts(need) && len(packed) > 0; packed = packed[1:] {
+		h.Evict(compute.FleetCapacity{CPUMillis: packed[0].CpuMillis, MemoryBytes: packed[0].MemoryBytes})
+		evicts = append(evicts, packed[0].ID)
+	}
+	return h, packed, evicts, !h.Evicts(need)
+}
+
 func traceAssignment(ctx context.Context, a AssignContainersRow) {
 	if a.Traceparent == nil {
 		return
@@ -293,7 +277,6 @@ func traceAssignment(ctx context.Context, a AssignContainersRow) {
 	span.End()
 }
 
-// boolRank orders false before true.
 func boolRank(b bool) int {
 	if b {
 		return 1

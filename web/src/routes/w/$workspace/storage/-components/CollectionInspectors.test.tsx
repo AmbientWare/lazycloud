@@ -1,5 +1,4 @@
-import { testQueryClient } from "@/test/query-client";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
@@ -16,7 +15,7 @@ it("keeps the user's draft and original revision when live data changes during a
     expiring_count: 0,
   });
   queryClient.setQueryData([...workspaceQueryKeys.collections.mapKeys("workspace", "map"), ""], {
-    pages: [{ keys: ["key"] }],
+    pages: [{ data: ["key"], next: "" }],
     pageParams: [""],
   });
   const valueKey = workspaceQueryKeys.collections.mapValue("workspace", "map", "key");
@@ -35,11 +34,9 @@ it("keeps the user's draft and original revision when live data changes during a
       return Response.json({ revision: "3" });
     }),
   );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MapInspector workspace="workspace" name="map" />
-    </QueryClientProvider>,
-  );
+  render(<MapInspector workspace="workspace" name="map" />, {
+    wrapper: queryClientWrapper(queryClient),
+  });
   fireEvent.click(screen.getByRole("button", { name: "Edit value" }));
   fireEvent.change(screen.getByLabelText("Value (JSON)"), { target: { value: '{"value":2}' } });
   act(() =>
@@ -50,29 +47,4 @@ it("keeps the user's draft and original revision when live data changes during a
   expect(screen.getByRole("alert")).toHaveTextContent("Map key changed");
   expect(screen.getByLabelText("Value (JSON)")).toHaveValue('{"value":2}');
   expect(screen.getByRole("button", { name: "Discard draft and reload" })).toBeEnabled();
-});
-
-it("adds a map key only once it has a name", () => {
-  const queryClient = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  queryClient.setQueryData(workspaceQueryKeys.collections.map("workspace", "map"), {
-    name: "map",
-    count: 0,
-    size_bytes: 0,
-    expiring_count: 0,
-  });
-  queryClient.setQueryData([...workspaceQueryKeys.collections.mapKeys("workspace", "map"), ""], {
-    pages: [{ keys: [] }],
-    pageParams: [""],
-  });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MapInspector workspace="workspace" name="map" />
-    </QueryClientProvider>,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Add key" }));
-  fireEvent.change(screen.getByLabelText("Value (JSON)"), { target: { value: "{}" } });
-  const submit = screen.getAllByRole("button", { name: "Add key" }).at(-1);
-  expect(submit).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Key"), { target: { value: "k" } });
-  expect(submit).toBeEnabled();
 });

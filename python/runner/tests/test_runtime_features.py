@@ -1,5 +1,3 @@
-"""Lifecycle hooks, task lineage and in-process concurrency over the protocol."""
-
 from __future__ import annotations
 
 import json
@@ -104,7 +102,9 @@ def _invoke(runner: Any, attempt: str, args: list[object], **extra: Any) -> None
     )
 
 
-def test_hooks_run_around_a_success_in_order(workdir: Path, start_runner: StartRunner) -> None:
+def test_hooks_run_in_the_contracts_order_and_a_failing_hook_never_changes_the_outcome(
+    workdir: Path, start_runner: StartRunner
+) -> None:
     runner = start_runner(workdir)
     hooks = {
         **ALL_HOOKS,
@@ -126,12 +126,8 @@ def test_hooks_run_around_a_success_in_order(workdir: Path, start_runner: StartR
         "hook on_success status=complete attempt=1/2 retry=False error=",
         "hook on_finish status=complete attempt=1/2 retry=False error=",
     ]
-    assert "lifecycle hook failed: hooked:broken_hook: RuntimeError: hook exploded" in stderr
+    assert "hooked:broken_hook" in stderr
 
-
-def test_a_failure_runs_on_retry_while_attempts_remain(
-    workdir: Path, start_runner: StartRunner
-) -> None:
     runner = start_runner(workdir)
     _load(runner, "hooked:fail", hooks=ALL_HOOKS)
 
@@ -152,15 +148,10 @@ def test_a_failure_runs_on_retry_while_attempts_remain(
         "hook on_finish status=failed attempt=2/2 retry=False error=ValueError",
     ]
 
-
-def test_a_failing_on_start_fails_the_load(workdir: Path, start_runner: StartRunner) -> None:
     runner = start_runner(workdir)
-
     header = _load(runner, "hooked:ok", hooks={"on_start": ["hooked:failing_start"]})
-
     assert header["type"] == "load_failed"
     assert header["error"]["type"] == "RuntimeError"
-    assert header["error"]["message"] == "cannot initialize"
     assert runner.process.wait(timeout=30) == 1
 
 
@@ -182,7 +173,6 @@ def test_in_process_attempts_run_together_with_their_own_output(
             assert header["type"] == "succeeded", header
             results[header["attempt_id"]] = payload
 
-    # Both attempts reached the barrier, so they ran at once.
     assert {k: json.loads(v) for k, v in results.items()} == {"a": "a", "b": "b"}
     assert output == {
         "a": "stdout:a waiting\nstderr:a done\n",

@@ -30,8 +30,6 @@ type AcceptReserveStopParams struct {
 	PhaseAt              time.Time
 }
 
-// The agent proved the host may stop; the actuator stops it. A newer
-// request, or any other phase, takes no row.
 func (q *Queries) AcceptReserveStop(ctx context.Context, arg AcceptReserveStopParams) (int64, error) {
 	result, err := q.db.Exec(ctx, acceptReserveStop,
 		arg.Message,
@@ -54,8 +52,6 @@ set stop_requested_at = null, force_stop_at = null, hibernate_refused_at = null,
 where id = $1
 `
 
-// A resume joined: the last stop's facts end, even when the actuator never
-// recorded the start, so the next stop starts clean.
 func (q *Queries) EndLastStop(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, endLastStop, id)
 	return err
@@ -89,10 +85,6 @@ type RecordResumeOutcomeParams struct {
 	ID      uuid.UUID
 }
 
-// Settles the attempt, so a repeated Hello records nothing more. The
-// agent's report is the hibernation's proof: restored memory means the
-// image was saved, and a cold boot after a saved hibernation means it was
-// not.
 func (q *Queries) RecordResumeOutcome(ctx context.Context, arg RecordResumeOutcomeParams) error {
 	_, err := q.db.Exec(ctx, recordResumeOutcome, arg.Outcome, arg.ID)
 	return err
@@ -118,8 +110,6 @@ type ReserveProofHostRow struct {
 	Current   bool
 }
 
-// A preparing host and whether the release its agent runs is what it
-// should.
 func (q *Queries) ReserveProofHost(ctx context.Context, arg ReserveProofHostParams) (ReserveProofHostRow, error) {
 	row := q.db.QueryRow(ctx, reserveProofHost, arg.AgentVersion, arg.ID)
 	var i ReserveProofHostRow
@@ -148,8 +138,6 @@ type ReserveSessionHostRow struct {
 	Updating    bool
 }
 
-// What an open session does for a reserve. A preparing host's phase_at
-// names the request: a later return starts a new one.
 func (q *Queries) ReserveSessionHost(ctx context.Context, id uuid.UUID) (ReserveSessionHostRow, error) {
 	row := q.db.QueryRow(ctx, reserveSessionHost, id)
 	var i ReserveSessionHostRow
@@ -175,7 +163,6 @@ type ResumeHostRow struct {
 	SleepBootID    *string
 }
 
-// What a Hello settles about a host coming back from the reserve.
 func (q *Queries) ResumeHost(ctx context.Context, id uuid.UUID) (ResumeHostRow, error) {
 	row := q.db.QueryRow(ctx, resumeHost, id)
 	var i ResumeHostRow

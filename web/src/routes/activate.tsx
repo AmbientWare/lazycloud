@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { Loader2 } from "lucide-react";
 
 import { AuthGate } from "@/components/shared/AuthGate";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { Notice } from "@/components/shared/Notice";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { accountName, useSession } from "@/components/shared/AuthGate/session";
 import { ApiError, type Schemas } from "@/lib/api/client";
 
@@ -28,7 +29,6 @@ export const Route = createFileRoute("/activate")({
   ),
 });
 
-/** Normalize a typed user code to the canonical XXXX-XXXX form for lookup. */
 function normalizeUserCode(value: string): string {
   const compact = value.toUpperCase().replace(/[^A-Z0-9]/g, "");
   return compact.length === 8 ? `${compact.slice(0, 4)}-${compact.slice(4)}` : compact;
@@ -41,11 +41,7 @@ function ActivatePage() {
   return (
     <PreShellScreen>
       <div className="mb-5">
-        <div className="flex items-center gap-2">
-          <img src="/lazycloud.png" alt="" className="size-8" />
-          <span className="text-xl font-bold text-brand">LazyCloud</span>
-        </div>
-        <h1 className="mt-3 text-xl font-semibold">Approve CLI sign-in</h1>
+        <h1 className="text-xl font-semibold">Approve CLI sign-in</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Match the code in your terminal to sign the CLI in.
         </p>
@@ -70,11 +66,7 @@ function CodeEntryForm({ error }: { error?: string }) {
         }
       }}
     >
-      {error ? (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive">
-          {error}
-        </div>
-      ) : null}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
       <label className="block text-xs font-medium text-muted-foreground">
         Code
         <Input
@@ -82,7 +74,7 @@ function CodeEntryForm({ error }: { error?: string }) {
           onChange={(event) => setValue(event.target.value.toUpperCase())}
           placeholder="XXXX-XXXX"
           autoFocus
-          className="mono mt-1"
+          className="font-mono mt-1"
         />
       </label>
       <Button type="submit" className="w-full" disabled={normalizeUserCode(value).length !== 9}>
@@ -97,8 +89,10 @@ function DeviceCodePanel({ userCode }: { userCode: string }) {
 
   if (deviceCode.isPending) {
     return (
-      <div className="flex h-24 items-center justify-center">
-        <Loader2 className="size-5 animate-spin text-brand" />
+      <div className="space-y-3" aria-hidden="true">
+        <Skeleton className="h-6 w-2/3" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-8 w-full" />
       </div>
     );
   }
@@ -125,7 +119,7 @@ function DeviceCodeDecision({
 }) {
   const { user } = useSession();
   const queryClient = useQueryClient();
-  const mutationKey = ["auth", "device-code", userCode, "decision"];
+  const mutationKey = [...deviceCodeQueryOptions(userCode).queryKey, "decision"];
   const approve = useMutation({ ...approveDeviceCodeMutationOptions(), mutationKey });
   const deny = useMutation({ ...denyDeviceCodeMutationOptions(), mutationKey });
   const decide = (action: "approve" | "deny") => {
@@ -165,22 +159,20 @@ function DeviceCodeDecision({
     <div className="space-y-4">
       <div className="rounded-md border border-border bg-muted/40 p-3">
         <div className="micro-label">Code</div>
-        <div className="mono mt-1 text-lg">{deviceCode.user_code}</div>
+        <div className="readout mt-1 text-figure">{deviceCode.user_code}</div>
         <div className="mt-2 text-sm text-muted-foreground">
-          Requested by <span className="mono text-foreground/90">{deviceCode.client_name}</span>{" "}
+          Requested by{" "}
+          <span className="font-mono text-foreground/90">{deviceCode.client_name}</span>{" "}
           <LiveRelativeTime value={deviceCode.created_at} />
         </div>
       </div>
 
       {failure ? (
-        <div
-          role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-sm text-destructive"
-        >
+        <Notice tone="danger">
           {failure instanceof ApiError && failure.status === 403
             ? "Sign in with an account to approve the CLI. Workspace tokens cannot approve it."
             : failure.message}
-        </div>
+        </Notice>
       ) : null}
 
       <p className="text-sm text-muted-foreground">

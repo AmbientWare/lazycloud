@@ -3,8 +3,6 @@ import type { ReactNode } from "react";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { cn } from "@/lib/utils";
 
-const PAGE_WIDTH = "max-w-[1600px]";
-
 export function WorkspacePage({
   title,
   description,
@@ -27,7 +25,7 @@ export function WorkspacePage({
       data-workspace-page=""
       className="view-enter flex h-full min-h-0 w-full flex-col overflow-hidden p-3 md:p-4"
     >
-      <div className={cn("mx-auto flex min-h-0 w-full flex-1 flex-col gap-3", PAGE_WIDTH)}>
+      <div className={"mx-auto flex min-h-0 w-full max-w-workspace flex-1 flex-col gap-3"}>
         <header className="panel shrink-0 rounded-md bg-card px-3 py-2.5">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">

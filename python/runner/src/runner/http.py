@@ -1,12 +1,3 @@
-"""Serve an HTTP workload on the listening socket the supervisor passes in.
-
-Endpoints turn a JSON body and the query into arguments and the return value
-into a response. ASGI and realtime workloads
-serve the loaded application as it is. uvicorn speaks HTTP/1.1 and WebSockets
-on the socket; the supervisor in front of it admits requests and forwards
-them.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +17,7 @@ from urllib.parse import parse_qs
 import uvicorn
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.function_payloads import FunctionPayloadEncoding
-from lazycloud._shared.serialization import to_json_value
+from lazycloud._shared.serialization import is_tuple, to_json_value
 from pydantic import JsonValue, TypeAdapter
 
 from runner import routed_output
@@ -42,7 +33,6 @@ from runner.protocol_models import (
 )
 
 HTTP_FD_ENV = "LAZYCLOUD_HTTP_FD"
-# An endpoint reads its whole body before the call, like a task input.
 MAX_ENDPOINT_BODY_BYTES = 16 << 20
 
 Scope = dict[str, Any]
@@ -61,8 +51,6 @@ class _FrameConnection(Protocol):
 
 
 def serve_http(connection: _FrameConnection, handler: Any, serving: HttpServing) -> int:
-    """Serve until the supervisor closes the frame socket."""
-
     raw_fd = os.environ.pop(HTTP_FD_ENV, "")
     try:
         listener = socket.socket(fileno=int(raw_fd))
@@ -89,7 +77,6 @@ def serve_http(connection: _FrameConnection, handler: Any, serving: HttpServing)
         lifespan="auto",
         log_level="warning",
         access_log=False,
-        # The supervisor is the only client and keeps its connections.
         timeout_keep_alive=600,
         proxy_headers=True,
         forwarded_allow_ips="*",
@@ -133,14 +120,6 @@ REQUEST_ID_HEADER = b"x-request-id"
 
 
 def request_output(app: ASGIApp, connection: _FrameConnection) -> ASGIApp:
-    """Send what each request writes as output frames under its X-Request-Id.
-
-    The edge sets the header on every request, so the platform keeps a
-    request's output with its record. Writes outside a request, such as from
-    threads the handler starts without its context, go to the container's
-    own output.
-    """
-
     def send_output(request_id: str, stream: Stream, data: str) -> None:
         for chunk in routed_output.utf8_chunks(data):
             connection.send(
@@ -164,8 +143,6 @@ def request_output(app: ASGIApp, connection: _FrameConnection) -> ASGIApp:
 
 
 def asgi_application(handler: Any) -> ASGIApp:
-    """The loaded ASGI app. The SDK's wrappers run the user's app through `local`."""
-
     local = getattr(handler, "local", None)
     target: Callable[..., Any] = local if callable(local) else handler
 
@@ -178,8 +155,6 @@ def asgi_application(handler: Any) -> ASGIApp:
 
 
 class EndpointApp:
-    """An ASGI app calling a function per request, in a pool of `concurrency` threads."""
-
     def __init__(self, handler: Any, concurrency: int) -> None:
         self.handler = handler
         self.pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="endpoint")
@@ -204,8 +179,6 @@ class EndpointApp:
         except ValueError as exc:
             return error_response(400, str(exc))
         loop = asyncio.get_running_loop()
-        # The pool thread runs in the request's context, so its output is
-        # the request's.
         context = contextvars.copy_context()
         handler = self.handler
 
@@ -260,13 +233,6 @@ async def _read_body(receive: Receive, limit: int) -> bytes:
 def http_arguments(
     body: bytes, query: Mapping[str, list[str]]
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    """Arguments from a JSON object body and the query string.
-
-    `args` and `kwargs` keys are used when present; otherwise the whole object
-    is the keyword arguments. Query values are added as keyword arguments,
-    as floats when they parse as one, and as lists when a key repeats.
-    """
-
     payload = _json_object(body)
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
@@ -309,16 +275,9 @@ Headers = list[tuple[bytes, bytes]]
 
 
 def endpoint_response(result: Any) -> tuple[int, Headers, bytes]:
-    """Map a return value to a response.
-
-    Response objects pass through; `(body, status)` and `(body, status,
-    headers)` set the status and headers; bytes are octet-stream; strings are
-    plain text; anything else, including other tuples, is JSON.
-    """
-
     if _is_response_like(result):
         return _from_response_like(result)
-    if _is_tuple(result):
+    if is_tuple(result):
         status = result[1] if len(result) in {2, 3} else None
         if isinstance(status, int) and not isinstance(status, bool):
             _, headers, body = endpoint_response(result[0])
@@ -396,10 +355,6 @@ def _has_items(value: object) -> TypeGuard[_HasItems]:
 
 def _has_multi_items(value: object) -> TypeGuard[_HasMultiItems]:
     return callable(getattr(value, "multi_items", None))
-
-
-def _is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
-    return isinstance(value, tuple)
 
 
 __all__ = [

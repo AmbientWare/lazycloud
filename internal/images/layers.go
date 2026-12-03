@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
@@ -26,31 +27,22 @@ import (
 )
 
 const (
-	// uploadURLLifetime is how long a host has to convert and upload the
-	// layers one completion names; it asks again for fresh URLs after.
 	uploadURLLifetime = time.Hour
-	// uploadGrace keeps an upload's objects past its build's deadline, until
-	// no late write to them can follow.
-	uploadGrace = time.Hour
-	// layerGrace is how long a pair stays after the last live image stopped
-	// using it, longer than any build that found it converted takes to
-	// publish.
-	layerGrace      = 24 * time.Hour
-	layerSweepBatch = 100
+	uploadGrace       = time.Hour
+	layerGrace        = 24 * time.Hour
+	layerSweepBatch   = 100
 )
 
 // ErrNotConverted means a reference has no layer rows: no build converted
 // it, or a layer it used was retired.
 var ErrNotConverted = errors.New("the image has no converted layers")
 
-// LayerURLs reads one converted layer: its index and data objects.
 type LayerURLs struct {
 	DiffID      imagefs.Digest
 	Index, Data string
 	ExpiresAt   time.Time
 }
 
-// LayerReads is how a host reads the layers of one reference.
 type LayerReads struct {
 	Layers []LayerURLs
 	// Unconfirmed is the host's region when its copy of the layer bucket is
@@ -67,13 +59,8 @@ func ReplicasConfirmed(region string) string { return "layer-replicas:" + region
 // LayerReadURLs presigns GET URLs, valid for up to ttl, for every layer of
 // each of references, images by digest, in layer order, for host: from its
 // region's copy of the layer bucket where that copy is confirmed to hold
-// the layer, and from the layer bucket otherwise. A reference is converted
-// as a whole or not at all, so a reference with an unconverted layer is
-// left out. It reads every reference's layers in one query.
-//
-// Layers belong to the reference rather than the image id: a workspace's
-// rebuild gives an image a new reference while releases that pinned the old
-// one keep running it.
+// the layer, and from the layer bucket otherwise. A reference with an
+// unconverted layer is left out.
 func (i *Images) LayerReadURLs(ctx context.Context, references []string, host compute.HostID, ttl time.Duration) (out map[string]LayerReads, err error) {
 	ctx, span := telemetry.Start(ctx, "images.grant_layers", trace.WithAttributes(attribute.String(telemetry.AttrImage, strings.Join(references, " "))))
 	layers := 0
@@ -115,9 +102,7 @@ func (i *Images) LayerReadURLs(ctx context.Context, references []string, host co
 	return out, nil
 }
 
-// ReplicaCheck is what one ConfirmReplicas call did.
 type ReplicaCheck struct {
-	// Checked counts the layers this call checked.
 	Checked int
 	// Pending means some layer of the reference is still not confirmed in
 	// the region's copy.
@@ -159,7 +144,7 @@ func (i *Images) ConfirmReplicas(ctx context.Context, reference, region string, 
 		err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 			n, err := i.queries.WithTx(tx).ConfirmReplicas(ctx, ConfirmReplicasParams{Region: region, LayerIds: held})
 			if err != nil || n == 0 {
-				return err //nolint:wrapcheck // Wrapped below.
+				return err
 			}
 			return database.Notify(ctx, tx, database.ChannelImageBuild, ReplicasConfirmed(region))
 		})
@@ -197,7 +182,6 @@ type LayerUpload struct {
 	PartBytes    int64
 }
 
-// ConvertedLayer is a layer a host converted, with the sizes of its pair.
 type ConvertedLayer struct {
 	Blob                  string
 	DataBytes, IndexBytes int64
@@ -210,33 +194,20 @@ type UploadedLayer struct {
 	ETags []string
 }
 
-// publication is a pushed image whose layers a build container, or the
-// server conversion leased as owner, converts.
 type publication struct {
 	reference string
-	// scope is the workspace a scoped build's pairs serve alone: its content
-	// is the workspace's, and a customer's host could upload anything. Pairs
-	// a platform host or the server converted serve everyone, since the
-	// blob they were read from is the registry's.
-	scope    *uuid.UUID
-	owner    uuid.UUID
-	deadline time.Time
-	layers   []registryLayer
+	scope     *uuid.UUID
+	owner     uuid.UUID
+	deadline  time.Time
+	layers    []registryLayer
 }
 
-// offer is an upload a completion hands its host. start holds the sizes
-// the host reported when they differ from those of the data upload started
-// so far, which a new upload replaces.
 type offer struct {
 	OfferUploadRow
 	blob, diffID string
 	start        *ConvertedLayer
 }
 
-// checkConversions completes the data uploads of the pairs the host
-// reported uploaded for pushed and reads what the store holds. A pair not
-// stored yet is left out and offered again. A pair that does not hold its
-// layer is a failure of the build, returned as its reason.
 func (i *Images) checkConversions(ctx context.Context, pushed publication, reported []UploadedLayer) ([]RecordLayerParams, string, error) {
 	if len(reported) == 0 {
 		return nil, "", nil
@@ -271,7 +242,6 @@ func (i *Images) checkConversions(ctx context.Context, pushed publication, repor
 		case err != nil && !errors.Is(err, storage.ErrNotFound):
 			return nil, "", err
 		}
-		// A completed upload is gone, so a repeated report finds the object.
 		size, err := i.storage.LayerSize(ctx, u.ID, storage.LayerData)
 		var raw []byte
 		if err == nil {
@@ -294,25 +264,15 @@ func (i *Images) checkConversions(ctx context.Context, pushed publication, repor
 		}
 		out = append(out, RecordLayerParams{
 			ID: u.ID, BlobDigest: u.BlobDigest, DiffID: want, WorkspaceID: pushed.scope,
-			Frames: int32(len(ix.Frames)), //nolint:gosec // imagefs bounds it below 2^31.
+			Frames: arith.ClampInt32(len(ix.Frames)),
 		})
 	}
 	return out, "", nil
 }
 
-// maxDataBytes bounds the data object a layer whose blob has blobBytes may
-// convert to: compressed again, with the zero padding that keeps small files
-// in one frame.
 func maxDataBytes(blobBytes int64) int64 { return 2*blobBytes + 64<<20 }
 
-// recordLayers records the checked conversions and, when every layer of
-// pushed has a pair it may use, the reference's layers. Otherwise it returns
-// the uploads its host makes next, sized by what the host reported. A pair
-// whose diff_id differs from the config's, or a size no layer of its blob
-// converts to, fails the build with the returned reason.
 func (i *Images) recordLayers(ctx context.Context, q *Queries, pushed publication, converted []RecordLayerParams, sizes []ConvertedLayer) ([]offer, string, error) {
-	// Inserts first and in blob order, so concurrent completions wait on
-	// each other's pairs in one order.
 	slices.SortFunc(converted, func(a, b RecordLayerParams) int { return cmp.Compare(a.BlobDigest, b.BlobDigest) })
 	for _, c := range converted {
 		n, err := q.RecordLayer(ctx, c)
@@ -379,10 +339,6 @@ func (i *Images) recordLayers(ctx context.Context, q *Queries, pushed publicatio
 	return nil, "", nil
 }
 
-// presignUploads starts the data uploads of offers whose host reported new
-// sizes, replacing the one started before, and signs the URLs of every
-// offer with a started upload. The others go out without URLs, to be
-// converted and sized first.
 func (i *Images) presignUploads(ctx context.Context, offers []offer) ([]LayerUpload, error) {
 	out := make([]LayerUpload, len(offers))
 	for n, o := range offers {
@@ -421,9 +377,6 @@ func (i *Images) presignUploads(ctx context.Context, offers []offer) ([]LayerUpl
 	return out, nil
 }
 
-// endUploads ends the uploads of a build container whose build finished and
-// aborts their data uploads. The sweep deletes what they stored, and aborts
-// again any upload whose abort failed here.
 func (i *Images) endUploads(ctx context.Context, container uuid.UUID) error {
 	rows, err := i.queries.EndContainerUploads(ctx, EndContainerUploadsParams{ContainerID: &container, UrlSeconds: uploadURLLifetime.Seconds()})
 	if err != nil {
@@ -438,11 +391,6 @@ func (i *Images) endUploads(ctx context.Context, container uuid.UUID) error {
 	return errors.Join(errs...)
 }
 
-// SweepLayers runs one bounded pass over converted layers. It starts the
-// grace period of pairs no live reference uses, retires those unused
-// through it, and deletes the objects of retired pairs and expired uploads.
-// Each pair commits on its own, so one failure keeps the others' progress;
-// replicas may sweep at once, since every step is conditional on the row.
 func (i *Images) SweepLayers(ctx context.Context, logger *slog.Logger) error {
 	grace := layerGrace.Seconds()
 	if err := i.queries.PurgeUses(ctx, grace); err != nil {
@@ -490,8 +438,6 @@ func (i *Images) SweepLayers(ctx context.Context, logger *slog.Logger) error {
 	return nil
 }
 
-// traceBuild records a finished build as a span from its creation in the
-// trace that asked for it.
 func traceBuild(ctx context.Context, build LockBuildRow, failure string) {
 	if build.Traceparent == nil {
 		return

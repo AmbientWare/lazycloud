@@ -1,15 +1,8 @@
-import { Check, CreditCard, LoaderCircle } from "lucide-react";
+import { Check, CreditCard } from "lucide-react";
 
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Notice } from "@/components/shared/Notice";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Schemas } from "@/lib/api/client";
@@ -25,7 +18,6 @@ import { cn } from "@/lib/utils";
 
 import type { BillingSettingsController, PlanOffer } from "./controller";
 
-// Keep confirmation out of the URL so a checkout return cannot authorize a change.
 export function PlanDialog({ controller }: { controller: BillingSettingsController }) {
   return (
     <Dialog
@@ -83,12 +75,9 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
             ))}
           </div>
           {controller.changeError ? (
-            <p
-              className="mt-4 rounded-sm border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
-              role="alert"
-            >
+            <Notice tone="danger" className="mt-4">
               {controller.changeError.message}
-            </p>
+            </Notice>
           ) : null}
         </div>
       </DialogContent>
@@ -99,7 +88,7 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
           summary={summary}
           pending={controller.changingTo !== null}
           onConfirm={controller.confirmChange}
-          onOpenChange={(next) => (next ? undefined : controller.dismissChange())}
+          onCancel={controller.dismissChange}
         />
       ) : null}
     </>
@@ -127,7 +116,7 @@ function PlanCard({
         <h3 className="text-base font-semibold">{offer.name}</h3>
         {current ? <span className="text-xs font-medium text-brand">Current</span> : null}
       </div>
-      <p className="mt-3 font-mono text-2xl font-semibold tracking-tight">
+      <p className="readout mt-3 text-figure">
         {formatCostNanos(offer.monthly_nanos)}
         <span className="ml-1 font-sans text-xs font-normal text-muted-foreground">/ month</span>
       </p>
@@ -171,13 +160,10 @@ function PlanCard({
             variant={offer.action === "downgrade" ? "outline" : "default"}
             className="w-full"
             disabled={controller.busy || controller.settling || controller.complimentary}
+            pending={pending || (offer.action === "card" && controller.leaving === "card")}
+            icon={offer.action === "card" ? <CreditCard /> : undefined}
             onClick={() => controller.choose(offer)}
           >
-            {pending || (offer.action === "card" && controller.leaving === "card") ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : offer.action === "card" ? (
-              <CreditCard className="size-4" />
-            ) : null}
             {offer.action === "card"
               ? `Add payment method for ${offer.name}`
               : offer.action === "downgrade"
@@ -204,66 +190,59 @@ function ChangeConfirmation({
   summary,
   pending,
   onConfirm,
-  onOpenChange,
+  onCancel,
 }: {
   offer: PlanOffer;
   summary: Schemas["BillingAccount"] | undefined;
   pending: boolean;
   onConfirm: () => void;
-  onOpenChange: (open: boolean) => void;
+  onCancel: () => void;
 }) {
   const movingDown = offer.action === "downgrade";
 
   return (
-    <AlertDialog open onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Move to the {offer.name} plan?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {movingDown
-              ? "The change takes effect at your next renewal. Your current benefits stay active until then."
-              : offer.monthly_nanos > 0
-                ? "Your payment method will be charged the prorated difference for the rest of this billing period."
-                : "Your subscription will switch to these terms without a monthly charge."}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <ul className="space-y-2 text-xs leading-5 text-muted-foreground">
-          {movingDown ? (
-            <>
-              <li>
-                Your next monthly price will be {formatCostNanos(offer.monthly_nanos)}. This period
-                isn&apos;t refunded.
-              </li>
-              <li>You can cancel the scheduled change before renewal.</li>
-              <li>Existing credits keep their original expiry dates.</li>
-            </>
-          ) : (
+    <ConfirmDialog
+      open
+      onCancel={onCancel}
+      title={`Move to the ${offer.name} plan?`}
+      description={
+        movingDown
+          ? "The change takes effect at your next renewal. Your current benefits stay active until then."
+          : offer.monthly_nanos > 0
+            ? "Your payment method will be charged the prorated difference for the rest of this billing period."
+            : "Your subscription will switch to these terms without a monthly charge."
+      }
+      cancelLabel="Keep my plan"
+      confirmLabel={`Move to ${offer.name}`}
+      destructive={movingDown}
+      pending={pending}
+      onConfirm={onConfirm}
+    >
+      <ul className="space-y-2 text-xs leading-5 text-muted-foreground">
+        {movingDown ? (
+          <>
             <li>
-              Future months cost {formatCostNanos(offer.monthly_nanos)} and include{" "}
-              {formatCostNanos(offer.included_nanos)} of usage credit.
+              Your next monthly price will be {formatCostNanos(offer.monthly_nanos)}. This period
+              isn&apos;t refunded.
             </li>
-          )}
-          {summary ? (
-            <li>
-              Your limits change {movingDown ? "at renewal" : "after payment succeeds"} to{" "}
-              {countLabel(offer.entitlements.max_concurrent_cpu_containers, "CPU container")} and{" "}
-              {countLabel(offer.entitlements.max_concurrent_gpus, "GPU card")} at once.
-            </li>
-          ) : null}
-          <li>Your workloads keep running and usage remains billable.</li>
-        </ul>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>Keep my plan</AlertDialogCancel>
-          <Button
-            variant={movingDown ? "destructive" : "default"}
-            disabled={pending}
-            onClick={onConfirm}
-          >
-            {pending ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            Move to {offer.name}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+            <li>You can cancel the scheduled change before renewal.</li>
+            <li>Existing credits keep their original expiry dates.</li>
+          </>
+        ) : (
+          <li>
+            Future months cost {formatCostNanos(offer.monthly_nanos)} and include{" "}
+            {formatCostNanos(offer.included_nanos)} of usage credit.
+          </li>
+        )}
+        {summary ? (
+          <li>
+            Your limits change {movingDown ? "at renewal" : "after payment succeeds"} to{" "}
+            {countLabel(offer.entitlements.max_concurrent_cpu_containers, "CPU container")} and{" "}
+            {countLabel(offer.entitlements.max_concurrent_gpus, "GPU card")} at once.
+          </li>
+        ) : null}
+        <li>Your workloads keep running and usage remains billable.</li>
+      </ul>
+    </ConfirmDialog>
   );
 }

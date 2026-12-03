@@ -13,6 +13,7 @@ import (
 	"github.com/stripe/stripe-go/v87/webhook"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
@@ -42,7 +43,7 @@ func (b *Billing) ReceiveWebhook(ctx context.Context, payload []byte, signature 
 		return fmt.Errorf("%w: %w", ErrBadSignature, err)
 	}
 	if event.Data == nil {
-		return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the delivery names no object"}
+		return apitypes.Invalid("the delivery names no object")
 	}
 	object := event.GetObjectValue("id")
 	customer := event.GetObjectValue("customer")
@@ -88,7 +89,7 @@ func (b *Billing) ProcessEvents(ctx context.Context) (int, error) {
 			err = b.queries.FinishEvent(ctx, FinishEventParams{ID: e.ID, LastError: database.Truncate(err.Error(), maxError)})
 		default:
 			b.logger.WarnContext(ctx, "stripe event deferred", "event", e.ID, "type", e.Type, "attempt", e.Attempts, "error", err)
-			next := time.Now().Add(min(10*time.Second<<min(e.Attempts, 13), 2*time.Hour))
+			next := time.Now().Add(arith.Doubled(10*time.Second, 2*time.Hour, int(e.Attempts)))
 			err = b.queries.RetryEvent(ctx, RetryEventParams{ID: e.ID, NextAttemptAt: next, LastError: database.Truncate(err.Error(), maxError)})
 		}
 		if err != nil {
@@ -218,20 +219,16 @@ func (b *Billing) makeDefault(ctx context.Context, customer, method string) erro
 	if customer == "" {
 		return nil
 	}
-	if _, err := b.queries.AccountByCustomer(ctx, customer); errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("find account of %s: %w", customer, err)
+	if _, ok, err := b.accountOf(ctx, customer); err != nil || !ok {
+		return err
 	}
 	pm, err := b.stripe.client.V1PaymentMethods.Retrieve(ctx, method, nil)
 	if err != nil {
 		return fmt.Errorf("read payment method %s: %w", method, err)
 	}
 	if pm.Customer != nil && pm.Customer.ID == customer {
-		if _, err := b.stripe.client.V1Customers.Update(ctx, customer, &stripe.CustomerUpdateParams{
-			InvoiceSettings: &stripe.CustomerUpdateInvoiceSettingsParams{DefaultPaymentMethod: stripe.String(method)},
-		}); err != nil {
-			return fmt.Errorf("set default card of %s: %w", customer, err)
+		if err := b.stripe.setDefaultCard(ctx, customer, method); err != nil {
+			return err
 		}
 	}
 	return b.refreshCard(ctx, customer)
@@ -243,19 +240,27 @@ func (b *Billing) refreshCard(ctx context.Context, customer string) error {
 	if customer == "" {
 		return nil
 	}
-	user, err := b.queries.AccountByCustomer(ctx, customer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	user, ok, err := b.accountOf(ctx, customer)
+	if err != nil || !ok {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("find account of %s: %w", customer, err)
-	}
-	c, err := b.stripe.syncCard(ctx, customer)
+	present, err := b.stripe.syncCard(ctx, customer)
 	if err != nil {
 		return err
 	}
-	if err := b.queries.SetCard(ctx, SetCardParams{UserID: user, Present: c.present}); err != nil {
+	if err := b.queries.SetCard(ctx, SetCardParams{UserID: user, Present: present}); err != nil {
 		return fmt.Errorf("record card: %w", err)
 	}
 	return nil
+}
+
+func (b *Billing) accountOf(ctx context.Context, customer string) (uuid.UUID, bool, error) {
+	user, err := b.queries.AccountByCustomer(ctx, customer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.UUID{}, false, nil
+	}
+	if err != nil {
+		return uuid.UUID{}, false, fmt.Errorf("find account of %s: %w", customer, err)
+	}
+	return user, true, nil
 }

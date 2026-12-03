@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -47,13 +48,11 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)
 		}
 		create.BlockNetwork, create.AllowList = row.BlockNetwork, row.AllowList
-		return e.start(ctx, tx, plan, shape, create, nil, desired-active, active+int(row.Draining) == 0)
+		return e.start(ctx, tx, plan, shape, create, nil, desired-active, scaleUpFor(active+int(row.Draining) == 0))
 	}
 	return e.trim(ctx, tx, plan, active-desired, row.Pending, e.drainExcess(ctx, tx, plan))
 }
 
-// podDesired is how many active serve containers the pod release should
-// have, given active now.
 func podDesired(row PodReleasesRow, active int) int {
 	if row.Stopping || row.Failed {
 		return 0
@@ -62,13 +61,11 @@ func podDesired(row PodReleasesRow, active int) int {
 	if row.HasDisks {
 		limit = 1
 	}
-	if !row.Active {
-		if !row.ActiveReady {
-			// Connections still reach this release until the new one is
-			// ready.
-			return active
+	if replaced := !row.Active; replaced {
+		if replacementReady := row.ActiveReady; replacementReady {
+			return 0
 		}
-		return 0
+		return active
 	}
 	if row.Replicas != nil {
 		return int(*row.Replicas)
@@ -114,17 +111,17 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 		}
 		switch {
 		case row.Kind != string(apitypes.WorkloadKindPod):
-			return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "only pods scale; functions and endpoints follow their autoscaler"}
+			return apitypes.Invalid("only pods scale; functions and endpoints follow their autoscaler")
 		case row.AppState != "active":
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "the app is paused"}
 		case row.DesiredState != "active":
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "cannot scale an inactive deployment"}
 		case row.HasDisks && containers > 1:
-			return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a pod with a disk runs one container; scale it to 0 or 1"}
+			return apitypes.Invalid("a pod with a disk runs one container; scale it to 0 or 1")
 		case containers == 0 && row.AlwaysOn:
-			return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "always-on pod deployments cannot be scaled to zero"}
+			return apitypes.Invalid("always-on pod deployments cannot be scaled to zero")
 		}
-		if err := q.SetPodReplicas(ctx, SetPodReplicasParams{WorkloadID: workload, Replicas: new(int32(containers))}); err != nil { //nolint:gosec // The schema bounds containers.
+		if err := q.SetPodReplicas(ctx, SetPodReplicasParams{WorkloadID: workload, Replicas: new(arith.ClampInt32(containers))}); err != nil {
 			return fmt.Errorf("set replicas: %w", err)
 		}
 		if row.ActiveReleaseID == nil {
@@ -213,5 +210,5 @@ func (e *Execution) PodReplicas(ctx context.Context, workload uuid.UUID) (*int, 
 	if err != nil {
 		return nil, fmt.Errorf("read pod state: %w", err)
 	}
-	return intOf(row.Replicas), nil
+	return database.IntOf(row.Replicas), nil
 }

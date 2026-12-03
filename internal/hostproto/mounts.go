@@ -11,9 +11,15 @@ import (
 // runs; the agent caps each mounter at it.
 const MounterMemoryBytes = 768 << 20
 
-// MaxVolumeReads bounds the objects one volume trace records: a loader
-// reads a model's weights from a few dozen files. The server stores traces
-// under the same bound.
+// KindLabel is the Docker label an agent puts on each container it runs
+// beside a workload, and MountKind its value on a volume mounter.
+const (
+	KindLabel = "lazycloud.kind"
+	MountKind = "volume-mount"
+)
+
+// MaxVolumeReads bounds the objects one volume trace records. The server
+// stores traces under the same bound.
 const MaxVolumeReads = 256
 
 // Mount is one line of /proc/self/mountinfo.
@@ -25,10 +31,6 @@ type Mount struct {
 	Options []string
 }
 
-// mountPath undoes the octal escapes the kernel writes in a mount point's
-// path.
-var mountPath = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`) //nolint:gochecknoglobals // A constant table.
-
 // ReadMounts lists this mount namespace's mounts in mount order. It reads
 // /proc rather than asking a filesystem: a stat of a FUSE root waits for
 // its server, for good once the server stopped serving.
@@ -37,13 +39,15 @@ func ReadMounts() ([]Mount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read mounts: %w", err)
 	}
+	// The kernel writes octal escapes in a mount point's path.
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var mounts []Mount
 	for line := range strings.Lines(string(data)) {
 		fields := strings.Fields(line)
 		if len(fields) < 6 {
 			return nil, fmt.Errorf("invalid mountinfo record %q", line)
 		}
-		mounts = append(mounts, Mount{Device: fields[2], Path: mountPath.Replace(fields[4]), Options: strings.Split(fields[5], ",")})
+		mounts = append(mounts, Mount{Device: fields[2], Path: unescape.Replace(fields[4]), Options: strings.Split(fields[5], ",")})
 	}
 	return mounts, nil
 }

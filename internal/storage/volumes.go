@@ -19,12 +19,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // DefaultVolumeRoot is where a volume mounts when its spec names no path.
 const DefaultVolumeRoot = "/volumes"
 
-// volumePrefix is the key prefix of a volume's files in its workspace bucket.
 func volumePrefix(volume uuid.UUID) string { return "volumes/" + volume.String() + "/" }
 
 func volumeOut(id uuid.UUID, name string, size int64, measured *time.Time, created time.Time) apitypes.Volume {
@@ -41,7 +41,7 @@ func (s *Storage) CreateVolume(ctx context.Context, workspace identity.Workspace
 		return existing, err
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.Volume{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.Volume{}, err
 	}
 	if err := s.queries.InsertVolumes(ctx, InsertVolumesParams{WorkspaceID: uuid.UUID(workspace), Names: []string{name}}); err != nil {
 		return apitypes.Volume{}, fmt.Errorf("insert volume: %w", err)
@@ -67,10 +67,16 @@ func (s *Storage) GetVolume(ctx context.Context, workspace identity.WorkspaceID,
 
 // ListVolumes returns a page of active volumes by name.
 func (s *Storage) ListVolumes(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) (apitypes.VolumePage, error) {
-	rows, err := s.queries.ListVolumes(ctx, ListVolumesParams{WorkspaceID: uuid.UUID(workspace), After: cursor, MaxRows: int32(limit)}) //nolint:gosec // The schema caps limit.
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.VolumePage{}, err
+	}
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListVolumes(ctx, ListVolumesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.VolumePage{}, fmt.Errorf("list volumes: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.VolumePage{Volumes: make([]apitypes.Volume, len(rows))}
 	for n, row := range rows {
 		page.Volumes[n] = volumeOut(row.ID, row.Name, row.SizeBytes, row.SizeMeasuredAt, row.CreatedAt)
@@ -78,8 +84,8 @@ func (s *Storage) ListVolumes(ctx context.Context, workspace identity.WorkspaceI
 	if err := s.addVolumeUsers(ctx, workspace, page.Volumes); err != nil {
 		return apitypes.VolumePage{}, err
 	}
-	if len(rows) == limit {
-		page.NextCursor = &rows[len(rows)-1].Name
+	if more {
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
 }
@@ -210,7 +216,6 @@ func (s *Storage) MountVolumes(ctx context.Context, workspace identity.Workspace
 	return mounts, nil
 }
 
-// volumeFiles resolves an active volume to its bucket and key prefix.
 func (s *Storage) volumeFiles(ctx context.Context, workspace identity.WorkspaceID, name string) (bucketClient, string, error) {
 	row, err := s.queries.ActiveVolume(ctx, ActiveVolumeParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -226,28 +231,26 @@ func (s *Storage) volumeFiles(ctx context.Context, workspace identity.WorkspaceI
 	return store, volumePrefix(row.ID), nil
 }
 
-// cleanPath normalizes a path relative to the volume root. The root is "".
 func cleanPath(p string) (string, error) {
 	if strings.HasPrefix(p, "/") {
-		return "", invalid("volume path %q must be relative to the volume root", p)
+		return "", apitypes.Invalid("volume path %q must be relative to the volume root", p)
 	}
 	for _, segment := range strings.Split(p, "/") {
 		if segment == ".." {
-			return "", invalid("volume path %q leaves the volume", p)
+			return "", apitypes.Invalid("volume path %q leaves the volume", p)
 		}
 	}
 	cleaned := path.Clean("/" + p)[1:]
 	return cleaned, nil
 }
 
-// filePath is a path below the root.
 func filePath(p string) (string, error) {
 	cleaned, err := cleanPath(p)
 	if err != nil {
 		return "", err
 	}
 	if cleaned == "" {
-		return "", invalid("a path below the volume root is required")
+		return "", apitypes.Invalid("a path below the volume root is required")
 	}
 	return cleaned, nil
 }
@@ -278,10 +281,14 @@ func (s *Storage) ListVolumeFiles(ctx context.Context, workspace identity.Worksp
 	}
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket.name), Prefix: aws.String(listed), Delimiter: aws.String("/"),
-		MaxKeys: aws.Int32(int32(limit)), //nolint:gosec // The schema caps limit.
+		MaxKeys: aws.Int32(database.PageSize[int32](limit)),
 	}
-	if cursor != "" {
-		input.ContinuationToken = aws.String(cursor)
+	var token string
+	if err := apitypes.DecodeCursor(cursor, &token); err != nil {
+		return apitypes.VolumeFilePage{}, err
+	}
+	if token != "" {
+		input.ContinuationToken = aws.String(token)
 	}
 	out, err := bucket.client.ListObjectsV2(ctx, input)
 	if err != nil {
@@ -300,7 +307,7 @@ func (s *Storage) ListVolumeFiles(ctx context.Context, workspace identity.Worksp
 		page.Files = append(page.Files, fileOut(prefix, objectInfo{Key: key, Size: aws.ToInt64(o.Size), Modified: aws.ToTime(o.LastModified)}))
 	}
 	if aws.ToBool(out.IsTruncated) {
-		page.NextCursor = out.NextContinuationToken
+		page.NextCursor = new(apitypes.EncodeCursor(aws.ToString(out.NextContinuationToken)))
 	}
 	return page, nil
 }
@@ -339,7 +346,6 @@ func (s *Storage) statKey(ctx context.Context, bucket bucketClient, prefix, rel 
 	return dirOut(rel), nil
 }
 
-// objectsAt lists the object at rel and every object below it.
 func (s *Storage) objectsAt(ctx context.Context, bucket bucketClient, prefix, rel string) ([]objectInfo, error) {
 	var found []objectInfo
 	if o, err := head(ctx, bucket, prefix+rel); err == nil {
@@ -399,7 +405,7 @@ func (s *Storage) MoveVolumeFile(ctx context.Context, workspace identity.Workspa
 		return apitypes.VolumeFile{}, err
 	}
 	if dst == src || strings.HasPrefix(dst, src+"/") {
-		return apitypes.VolumeFile{}, invalid("cannot move %s into itself", src)
+		return apitypes.VolumeFile{}, apitypes.Invalid("cannot move %s into itself", src)
 	}
 	if _, err := s.statKey(ctx, bucket, prefix, dst); err == nil {
 		return apitypes.VolumeFile{}, conflict("%s already exists", dst)
@@ -439,9 +445,8 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 	lifetime := presignLifetime(req.ExpiresSeconds)
 	if req.Method == apitypes.PresignVolumeFileRequestMethodPut || req.Method == apitypes.PresignVolumeFileRequestMethodUploadPart {
 		if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-			return apitypes.PresignedUrl{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+			return apitypes.PresignedUrl{}, err
 		}
-		// A write URL outliving a delete would recreate files.
 		if lifetime, err = s.signedLifetime(ctx, bucket.client, min(lifetime, uploadLifetime)); err != nil {
 			return apitypes.PresignedUrl{}, err
 		}
@@ -451,7 +456,6 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 	var url string
 	switch req.Method {
 	case apitypes.PresignVolumeFileRequestMethodGet, apitypes.PresignVolumeFileRequestMethodHead:
-		// Reads are links, which the API presigns as they are used.
 		l := link{Key: prefix + rel, Expires: time.Now().Add(lifetime).Unix()}
 		if req.Download != nil && *req.Download {
 			l.Disposition = mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)})
@@ -467,20 +471,18 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 		url = r.URL
 	case apitypes.PresignVolumeFileRequestMethodUploadPart:
 		if req.UploadId == nil || req.PartNumber == nil {
-			return apitypes.PresignedUrl{}, invalid("upload_part needs upload_id and part_number")
+			return apitypes.PresignedUrl{}, apitypes.Invalid("upload_part needs upload_id and part_number")
 		}
-		url, err = s.presignPart(ctx, bucket, prefix+rel, *req.UploadId, int32(*req.PartNumber), nil, lifetime) //nolint:gosec // The schema caps part numbers.
+		url, err = s.presignPart(ctx, bucket, prefix+rel, *req.UploadId, *req.PartNumber, nil, lifetime)
 		if err != nil {
 			return apitypes.PresignedUrl{}, err
 		}
 	default:
-		return apitypes.PresignedUrl{}, invalid("unknown method %q", req.Method)
+		return apitypes.PresignedUrl{}, apitypes.Invalid("unknown method %q", req.Method)
 	}
 	return apitypes.PresignedUrl{Url: url, ExpiresAt: time.Now().Add(lifetime)}, nil
 }
 
-// uploadLifetime bounds how long an upload URL stays valid, and with it
-// how long a deleted owner can still receive bytes.
 const uploadLifetime = time.Hour
 
 // CreateVolumeUpload starts a multipart upload of one file.
@@ -494,7 +496,7 @@ func (s *Storage) CreateVolumeUpload(ctx context.Context, workspace identity.Wor
 		return apitypes.MultipartUpload{}, err
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.MultipartUpload{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.MultipartUpload{}, err
 	}
 	partSize := int64(5 << 20)
 	if req.PartSizeBytes != nil {
@@ -542,9 +544,6 @@ func (s *Storage) AbortVolumeUpload(ctx context.Context, workspace identity.Work
 	return s.abortMultipart(ctx, bucket, prefix+rel, req.UploadId)
 }
 
-// reservedMountRoots are container paths the host runtime owns.
-var reservedMountRoots = [...]string{"/opt/lazycloud", "/run/lazycloud", "/workspace", "/proc", "/sys", "/dev"} //nolint:gochecknoglobals // A constant table.
-
 // ValidateVolumes checks a workload's volume specs: unique names and mount
 // paths, none on a path the runtime owns, no ':' in a platform volume's
 // path, which the preload library's colon-separated path list cannot
@@ -553,37 +552,36 @@ var reservedMountRoots = [...]string{"/opt/lazycloud", "/run/lazycloud", "/works
 func ValidateVolumes(specs []apitypes.VolumeMountSpec) error {
 	names := map[string]bool{}
 	paths := map[string]bool{}
+	reserved := [...]string{"/opt/lazycloud", "/run/lazycloud", "/workspace", "/proc", "/sys", "/dev"}
 	for _, spec := range specs {
 		if b := spec.CloudBucket; b != nil {
-			if p := database.Value(b.Prefix); p != "" && (!strings.HasSuffix(p, "/") || slices.ContainsFunc(strings.Split(strings.TrimSuffix(p, "/"), "/"),
+			if p := pick.Value(b.Prefix); p != "" && (!strings.HasSuffix(p, "/") || slices.ContainsFunc(strings.Split(strings.TrimSuffix(p, "/"), "/"),
 				func(segment string) bool { return segment == "" || segment == "." || segment == ".." })) {
-				return invalid("cloud bucket %s: prefix %q must be key segments each ending in /, none empty, . or ..", spec.Name, p)
+				return apitypes.Invalid("cloud bucket %s: prefix %q must be key segments each ending in /, none empty, . or ..", spec.Name, p)
 			}
 			if _, err := CloudBucketLocation(*b); err != nil {
-				return invalid("cloud bucket %s: name its region, or the endpoint of an S3-compatible store", spec.Name)
+				return apitypes.Invalid("cloud bucket %s: name its region, or the endpoint of an S3-compatible store", spec.Name)
 			}
 		}
 		target := MountPath(spec)
 		if names[spec.Name] || paths[target] {
-			return invalid("volume %s at %s: each volume and mount path may appear once", spec.Name, target)
+			return apitypes.Invalid("volume %s at %s: each volume and mount path may appear once", spec.Name, target)
 		}
 		names[spec.Name], paths[target] = true, true
 		if target == "/" {
-			return invalid("volume %s cannot mount at /", spec.Name)
+			return apitypes.Invalid("volume %s cannot mount at /", spec.Name)
 		}
 		if spec.CloudBucket == nil && strings.Contains(target, ":") {
-			return invalid("volume %s cannot mount at %s: no ':' in a volume's mount path", spec.Name, target)
+			return apitypes.Invalid("volume %s cannot mount at %s: no ':' in a volume's mount path", spec.Name, target)
 		}
-		// The cache tree mirrors each volume's path as a read-only bind,
-		// which a volume below it could not be mounted into.
 		for _, other := range specs {
 			if other.CloudBucket == nil && spec.CloudBucket == nil && strings.HasPrefix(target, MountPath(other)+"/") {
-				return invalid("volume %s cannot mount at %s, below volume %s", spec.Name, target, other.Name)
+				return apitypes.Invalid("volume %s cannot mount at %s, below volume %s", spec.Name, target, other.Name)
 			}
 		}
-		for _, root := range reservedMountRoots {
+		for _, root := range reserved {
 			if target == root || strings.HasPrefix(target, root+"/") {
-				return invalid("volume %s cannot mount under %s", spec.Name, root)
+				return apitypes.Invalid("volume %s cannot mount under %s", spec.Name, root)
 			}
 		}
 	}

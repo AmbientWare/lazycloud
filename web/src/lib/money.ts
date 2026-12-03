@@ -1,4 +1,11 @@
-const NANOS_PER_DOLLAR = 1_000_000_000;
+export const NANOS_PER_DOLLAR = 1_000_000_000;
+export const MICROS_PER_DOLLAR = 1_000_000;
+export const CENTS_PER_DOLLAR = 100;
+
+export function dollarsToCents(value: string): number {
+  const cents = Math.round(Number(value) * CENTS_PER_DOLLAR);
+  return /^\d+(\.\d{1,2})?$/.test(value) && Number.isSafeInteger(cents) ? cents : NaN;
+}
 
 export function formatCostNanos(
   nanos: number,

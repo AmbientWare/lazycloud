@@ -1,7 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { api, ok } from "@/lib/api/client";
-import { nextListCursor } from "@/lib/queries/infinite-list";
+import { nextListCursor, LIST_PAGE_SIZE } from "@/lib/queries/infinite-list";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
 export function fleetSummaryQueryOptions() {
@@ -18,7 +18,7 @@ export function fleetNodesQueryOptions() {
     queryFn: async ({ pageParam }) => {
       const page = await ok(
         api.GET("/v1/fleet/nodes", {
-          params: { query: { limit: 50, cursor: pageParam || undefined } },
+          params: { query: { limit: LIST_PAGE_SIZE, cursor: pageParam || undefined } },
         }),
       );
       return { data: page.nodes, next: page.next_cursor ?? "" };

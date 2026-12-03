@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/diskengine"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // A devbox's root disk outlives its agent and its host: written on a host
@@ -36,8 +37,6 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	ctx := t.Context()
 	p.startHostAgent(p.installRelease(old))
 	p.awaitHost()
-	// Disks come with paid plans; the account is waived, as the local
-	// stack's is.
 	var owner uuid.UUID
 	if err := p.pool.QueryRow(ctx, "select id from users limit 1").Scan(&owner); err != nil {
 		t.Fatal(err)
@@ -56,14 +55,12 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 			t.Fatalf("start the devbox: %d", status)
 		}
 	}
-	// stop stops the devbox and waits until its host saved and released
-	// the disk.
 	stop := func() {
 		t.Helper()
 		if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/dev/workloads/pod/box/devbox/stop", nil, nil); status != http.StatusOK {
 			t.Fatalf("stop the devbox: %d", status)
 		}
-		waitFor(t, "the stopped devbox to save and release its disk", func() bool {
+		testkit.Eventually(t, "the stopped devbox to save and release its disk", func() bool {
 			var released bool
 			if err := p.pool.QueryRow(t.Context(), "select released_at is not null from disks where name = 'box'").Scan(&released); err != nil {
 				t.Fatal(err)
@@ -76,7 +73,7 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	first, firstHost := p.readyDevbox(uuid.Nil)
 	written := p.shell(first, "head -c 33554432 /dev/urandom > /root/moved && sha256sum /root/moved")
 	p.publish(head)
-	waitFor(t, "the host to run "+head.version, func() bool { return p.agentVersion() == head.version })
+	testkit.Eventually(t, "the host to run "+head.version, func() bool { return p.agentVersion() == head.version })
 	if running, _ := p.readyDevbox(uuid.Nil); running != first {
 		t.Fatalf("the update replaced the devbox's container %s with %s", first, running)
 	}
@@ -85,13 +82,12 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	}
 	stop()
 
-	// The second host joins once the disk is released.
 	var err error
 	if p.join, _, err = p.compute.CreateJoinToken(ctx, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	p.startHostAgent(p.installRelease(head))
-	waitFor(t, "the second host to join", func() bool {
+	testkit.Eventually(t, "the second host to join", func() bool {
 		var online int
 		if err := p.pool.QueryRow(ctx, "select count(*) from hosts where state = 'online'").Scan(&online); err != nil {
 			t.Fatal(err)
@@ -109,33 +105,32 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 	stop()
 }
 
-// readyDevbox waits for the devbox's container to be ready on a host other
-// than not and returns it and its host.
 func (p *platform) readyDevbox(not uuid.UUID) (uuid.UUID, uuid.UUID) {
 	p.t.Helper()
-	for deadline := time.Now().Add(settle); ; time.Sleep(50 * time.Millisecond) {
-		var container, host uuid.UUID
-		err := p.pool.QueryRow(p.t.Context(), `
-select c.id, c.host_id from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id
-where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&container, &host)
-		if err == nil {
-			return container, host
+	defer func() {
+		if !p.t.Failed() {
+			return
 		}
-		if time.Now().After(deadline) {
-			var state string
-			_ = p.pool.QueryRow(p.t.Context(), `
+		var state string
+		_ = p.pool.QueryRow(p.t.Context(), `
 select coalesce(json_agg(json_build_object('state', c.state, 'stop', c.stop_reason, 'error', c.exit_message, 'wait', c.capacity_wait, 'host', c.host_id))::text, '[]')
        || (select json_agg(json_build_object('host', h.id, 'slots', h.disk_slots))::text from hosts h)
 from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id where w.name = 'box'`).Scan(&state)
-			p.t.Fatalf("the devbox was not ready after %s: %v; its containers and the hosts: %s", settle, err, state)
-		}
-	}
+		p.t.Logf("the devbox's containers and the hosts: %s", state)
+	}()
+	type placed struct{ container, host uuid.UUID }
+	box := testkit.Await(p.t, "the devbox to be ready", func() (placed, bool) {
+		var box placed
+		err := p.pool.QueryRow(p.t.Context(), `
+select c.id, c.host_id from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id
+where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&box.container, &box.host)
+		return box, err == nil
+	})
+	return box.container, box.host
 }
 
 var sha256Line = regexp.MustCompile(`\b([0-9a-f]{64})\s+/root/moved`)
 
-// shell runs command in a login shell of container and returns the
-// sha256sum it prints.
 func (p *platform) shell(container uuid.UUID, command string) string {
 	p.t.Helper()
 	ctx := p.t.Context()

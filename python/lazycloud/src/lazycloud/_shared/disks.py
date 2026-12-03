@@ -1,24 +1,8 @@
-"""Durable disks: named block devices a workload keeps across container restarts.
-
-A disk belongs to a workspace by name, the way a volume does, and outlives every
-container that mounts it. While a container runs, the disk is a local ext4
-filesystem on the node that holds it. Between containers it is a chain of sealed
-layers in the workspace bucket, so any node in the workspace's placement can
-restore it, and the node that last held it restarts it without a download.
-
-One container writes a disk at a time. Acquiring the disk enforces that with a
-fencing token every publish must carry, because two writers of one block device
-corrupt it rather than conflict.
-"""
-
 from __future__ import annotations
 
 import re
 
-from pydantic import Field, field_validator
-
 from lazycloud._shared.resources import parse_memory_mib
-from lazycloud.contracts import ContractModel
 
 DISK_ROOT_MOUNT_PATH = "/"
 """A disk mounted here holds the container's writable root layer.
@@ -33,8 +17,6 @@ DISK_BLOCK_BYTES = 4096
 
 
 MAX_DISK_SIZE_BYTES = 1024**4
-# A devbox's root disk holds its image's unpacked root. Disks bill for what
-# they store, so the floor costs nothing.
 MIN_DEVBOX_DISK_SIZE_BYTES = 10 * 1024**3
 
 
@@ -50,11 +32,6 @@ def validate_disk_name(value: str) -> str:
 
 
 def parse_disk_size_bytes(value: str | int) -> int:
-    """Disk size in bytes from a size such as ``"100Gi"`` or a byte count.
-
-    Sizes are whole mebibytes, the same units memory takes. A byte count must
-    be whole 4096-byte filesystem blocks.
-    """
     if isinstance(value, int):
         size = value
     else:
@@ -76,7 +53,6 @@ def parse_disk_size_bytes(value: str | int) -> int:
 
 
 def parse_devbox_disk_size_bytes(value: str | int) -> int:
-    """A devbox root disk size in bytes: a disk size of at least 10Gi."""
     size = parse_disk_size_bytes(value)
     if size < MIN_DEVBOX_DISK_SIZE_BYTES:
         msg = f"a devbox's disk must be at least 10Gi, not {value!r}"
@@ -97,29 +73,6 @@ def validate_disk_mount_path(value: str) -> str:
     return value
 
 
-class DiskMount(ContractModel):
-    """A disk as a workload declares it."""
-
-    name: str
-    size_bytes: int = Field(gt=0)
-    mount_path: str = DISK_ROOT_MOUNT_PATH
-
-    @field_validator("name")
-    @classmethod
-    def name_is_valid(cls, value: str) -> str:
-        return validate_disk_name(value)
-
-    @field_validator("size_bytes")
-    @classmethod
-    def size_is_bounded(cls, value: int) -> int:
-        return parse_disk_size_bytes(value)
-
-    @field_validator("mount_path")
-    @classmethod
-    def mount_path_is_valid(cls, value: str) -> str:
-        return validate_disk_mount_path(value)
-
-
 __all__ = [
     "DISK_BLOCK_BYTES",
     "DISK_NAME_PATTERN",
@@ -127,7 +80,6 @@ __all__ = [
     "MAX_DISK_SIZE_BYTES",
     "MIN_DEVBOX_DISK_SIZE_BYTES",
     "MIN_DISK_SIZE_BYTES",
-    "DiskMount",
     "parse_devbox_disk_size_bytes",
     "parse_disk_size_bytes",
     "validate_disk_mount_path",

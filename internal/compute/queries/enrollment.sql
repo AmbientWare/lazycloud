@@ -16,8 +16,6 @@ values (@name, @token_hash, 'offline', 'platform', 'agent', 'joining', 'Agent jo
 returning id;
 
 -- name: EnrollMachine :one
--- Binds the host token to the machine the join token was minted for. A
--- machine that already joined, or was removed, takes no second host.
 update hosts
 set token_hash = @token_hash,
     state = 'offline',
@@ -36,8 +34,6 @@ where id = @id and kind = 'machine' and phase in ('requested', 'failed') and sta
 returning id;
 
 -- name: EnrollCloudHost :one
--- Issues the host token to a launched instance that proved its identity.
--- The instance id must be the one the launcher recorded.
 update hosts
 set token_hash = @token_hash,
     state = 'offline',
@@ -56,9 +52,6 @@ where id = @id and provider = 'aws' and instance_id = @instance_id
 returning id;
 
 -- name: CloudHostIdentity :one
--- What an instance's identity proof must match: the account it runs in,
--- the connection's or @platform_account, and the node role it launched
--- with.
 select h.id, h.kind, h.instance_id, h.phase, h.connection_id, h.region, h.node_role_arn,
        coalesce(cc.aws_account_id, @platform_account::text)::text as aws_account_id
 from hosts h
@@ -69,8 +62,6 @@ where h.id = @id;
 select id from hosts where token_hash = @token_hash and state <> 'retired';
 
 -- name: OpenHostSession :one
--- A new epoch supersedes every earlier session of the host. The first
--- session of a joining host makes it ready.
 update hosts
 set session_epoch = session_epoch + 1,
     state = 'online',
@@ -94,6 +85,5 @@ where id = @id and state <> 'retired'
 returning session_epoch;
 
 -- name: TouchHost :execrows
--- Touches no row once a newer session or host loss replaced this one.
 update hosts set last_seen_at = now()
 where id = @id and session_epoch = @session_epoch and state = 'online';

@@ -13,13 +13,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// conversionRetry is how long after a mirror build failed for its image's
-// content the starts that need it fail too, before the next one builds it
-// again.
 const conversionRetry = time.Minute
 
 // BuildWaitError means a start or deploy needs an image whose mirror build
@@ -102,10 +100,8 @@ func (i *Images) ConvertedPull(ctx context.Context, workspace identity.Workspace
 	return i.pull(ctx, reference, image.Architecture, pullWindow)
 }
 
-// convertReference gives reference, which has no layer rows, those of its
-// mirror: a mirror build converts exactly that image for architecture.
 func (i *Images) convertReference(ctx context.Context, workspace identity.WorkspaceID, python, architecture, reference string) error {
-	if !manifestDigest.MatchString(digestOf(reference)) {
+	if imagefs.Digest(digestOf(reference)).Check() != nil {
 		return &ConversionError{Reason: reference + " is not pinned by digest"}
 	}
 	dockerfile := "FROM " + reference + "\n"
@@ -123,8 +119,6 @@ func (i *Images) convertReference(ctx context.Context, workspace identity.Worksp
 
 func imageID(digest []byte) string { return "img_" + hex.EncodeToString(digest)[:24] }
 
-// stepless is an image of digest whose build only copies the image its
-// Dockerfile names, to convert it.
 func stepless(digest []byte, dockerfile, python, architecture string) prepared {
 	return prepared{
 		spec: spec{python: python, architecture: architecture}, dockerfile: dockerfile, digest: digest,
@@ -132,16 +126,11 @@ func stepless(digest []byte, dockerfile, python, architecture string) prepared {
 	}
 }
 
-// digestOf is the digest a reference by digest names.
 func digestOf(reference string) string {
 	_, digest, _ := strings.Cut(reference, "@")
 	return digest
 }
 
-// adoptLayers records the converted layers of mirror, the platform's copy
-// of reference, as reference's, once the registry shows both name the
-// same blobs. A mirror whose layers were retired meanwhile is
-// ErrNotConverted.
 func (i *Images) adoptLayers(ctx context.Context, workspace identity.WorkspaceID, kind buildKind, reference, architecture, mirror string) error {
 	layers, err := i.layersOf(ctx, reference, architecture)
 	var rejected *apitypes.Error
@@ -165,8 +154,6 @@ func (i *Images) adoptLayers(ctx context.Context, workspace identity.WorkspaceID
 		}
 		ids := make([]uuid.UUID, len(layers))
 		for n, l := range converted {
-			// A shared reference uses shared pairs only; the workspace's own
-			// may use its own too.
 			if l.WorkspaceID != nil && (kind != buildOwnMirror || *l.WorkspaceID != uuid.UUID(workspace)) {
 				return &ConversionError{Reason: "the mirror of " + reference + " holds layers of one workspace alone"}
 			}
@@ -175,7 +162,7 @@ func (i *Images) adoptLayers(ctx context.Context, workspace identity.WorkspaceID
 			}
 			ids[n] = l.ID
 		}
-		return q.RecordReference(ctx, RecordReferenceParams{Reference: reference, LayerIds: ids}) //nolint:wrapcheck // Wrapped below.
+		return q.RecordReference(ctx, RecordReferenceParams{Reference: reference, LayerIds: ids})
 	})
 	if err != nil {
 		return fmt.Errorf("adopt the layers of %s: %w", mirror, err)
@@ -264,7 +251,6 @@ func (i *Images) recordManagedSource(ctx context.Context, python string) (string
 	}
 	source, err = i.queries.RecordManagedSource(ctx, RecordManagedSourceParams{PythonVersion: python, Template: i.config.ManagedBase, Source: untagged(pinned)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Another server recorded its pin first.
 		source, err = i.queries.ManagedSource(ctx, key)
 	}
 	if err != nil {
@@ -273,11 +259,6 @@ func (i *Images) recordManagedSource(ctx context.Context, python string) (string
 	return source, nil
 }
 
-// buildOrWait returns p's image once its mirror build published it for
-// workspace. A build under way is a BuildWaitError, found without writing,
-// so a request repeated while it waits changes nothing. A build that failed
-// for the image's content within conversionRetry is a ConversionError.
-// Otherwise it starts the mirror build and waits for it.
 func (i *Images) buildOrWait(ctx context.Context, workspace identity.WorkspaceID, p prepared, kind buildKind) (Image, error) {
 	latest, err := i.queries.LatestBuild(ctx, p.digest)
 	switch {
@@ -285,7 +266,7 @@ func (i *Images) buildOrWait(ctx context.Context, workspace identity.WorkspaceID
 	case err != nil:
 		return Image{}, fmt.Errorf("read latest build: %w", err)
 	case BuildStatus(latest.State) == BuildBuilding:
-		return Image{}, &BuildWaitError{Build: latest.ID, Traceparent: database.Value(latest.Traceparent)}
+		return Image{}, &BuildWaitError{Build: latest.ID, Traceparent: pick.Value(latest.Traceparent)}
 	case BuildStatus(latest.State) == BuildFailed && !latest.FailureTransient &&
 		latest.FinishedAt != nil && time.Since(*latest.FinishedAt) < conversionRetry:
 		reason := "its build failed"

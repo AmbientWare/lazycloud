@@ -1,12 +1,13 @@
 package execution
 
 import (
-	"context"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -16,23 +17,16 @@ func TestAutomaticSnapshotTakesTheOldestReadyContainerOnce(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"checkpoint": {}}`)
+	f := deployedFunction(t, pool, `{"checkpoint": {}}`)
 	host := newHost(t, pool)
 	oldest := readyContainer(t, pool, f, host, time.Minute)
 	readyContainer(t, pool, f, host, time.Second)
-	plain := newRelease(t, pool, `{}`)
+	plain := deployedFunction(t, pool, `{}`)
 	readyContainer(t, pool, plain, host, time.Minute)
 
-	listen, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listen.Release()
-	if _, err := listen.Exec(t.Context(), "listen lc_host"); err != nil {
-		t.Fatal(err)
-	}
+	next := dbtest.Listen(t, pool, database.ChannelHost)
 	for range 2 {
-		if err := e.TakeAutomaticSnapshots(t.Context(), discardLogger()); err != nil {
+		if err := e.TakeAutomaticSnapshots(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -45,10 +39,7 @@ select count(*), min(container_id::text)::uuid from memory_snapshots where autom
 	if snapshots != 1 || container != oldest {
 		t.Fatalf("%d pending snapshots of %s, want one of the oldest container %s", snapshots, container, oldest)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	notification, err := listen.Conn().WaitForNotification(ctx)
-	if err != nil || notification.Payload != host.String() {
-		t.Fatalf("host wake: %v %v; want lc_host for the container's host", notification, err)
+	if n := next(); n.Payload != host.String() {
+		t.Fatalf("host wake: %v; want lc_host for the container's host", n)
 	}
 }

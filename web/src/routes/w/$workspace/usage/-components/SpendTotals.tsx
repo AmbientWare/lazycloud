@@ -19,7 +19,7 @@ export function SpendTotals({
             {error ? (
               <span aria-label="Usage cost unavailable">—</span>
             ) : series ? (
-              <span className="content-transition readout text-3xl">
+              <span className="content-transition readout text-figure">
                 {formatCostNanos(series.cost_nanos, series.currency)}
               </span>
             ) : (
@@ -33,7 +33,7 @@ export function SpendTotals({
             {error ? (
               <span aria-label="Credit coverage unavailable">—</span>
             ) : series ? (
-              <span className="content-transition mono text-sm tabular-nums text-positive">
+              <span className="content-transition font-mono text-sm tabular-nums text-positive">
                 {formatCostNanos(series.subscription_credit_nanos, series.currency)}
               </span>
             ) : (
@@ -57,7 +57,7 @@ export function SpendTotals({
                 />
                 {COST_DIMENSIONS[dimension].label}
               </dt>
-              <dd className="mono tabular-nums">
+              <dd className="font-mono tabular-nums">
                 {error ? (
                   "—"
                 ) : !series ? (

@@ -1,20 +1,36 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from datetime import datetime
 
-from lazycloud._shared.secrets import SecretRecord
+from pydantic import Field
+
+from lazycloud._shared.timestamps import utc_now
 from lazycloud.clients.api import ApiClient
+from lazycloud.contracts import ContractModel
 from lazycloud.control import (
+    ControlClientConfig,
     ResourceControlBinding,
     api_client,
     require_workspace,
-    resolve_control_client_config,
 )
 from lazycloud.exceptions import SdkError
 
 
 class SecretOperationError(RuntimeError):
     pass
+
+
+class SecretRecord(ContractModel):
+    name: str
+    value: str = Field(repr=False)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+    def masked(self) -> str:
+        if not self.value:
+            return ""
+        return "*" * 8
 
 
 @dataclass(slots=True)
@@ -24,21 +40,12 @@ class Secret(ResourceControlBinding[ApiClient]):
 
     name: str
     workspace: str | None = None
-    client: ApiClient | None = field(default=None, init=False, repr=False)
-    endpoint: str | None = field(default=None, init=False, repr=False)
-    token: str | None = field(default=None, init=False, repr=False)
-    timeout_seconds: float = field(default=10.0, init=False, repr=False)
+
+    def _connect(self, config: ControlClientConfig) -> ApiClient:
+        return api_client(config)
 
     def _session(self) -> tuple[ApiClient, str]:
-        config = resolve_control_client_config(
-            workspace=self.workspace,
-            endpoint=self.endpoint,
-            token=self.token,
-            timeout_seconds=self.timeout_seconds,
-        )
-        if self.client is None:
-            self.client = api_client(config)
-        return self.client, require_workspace(config)
+        return self.control_client, require_workspace(self._config())
 
     def create(self, value: str) -> SecretRecord:
         """Create the secret; an existing one is an error."""
@@ -80,12 +87,7 @@ class Secret(ResourceControlBinding[ApiClient]):
             secret = client.get_secret_value(workspace, self.name)
         except SdkError as exc:
             raise SecretOperationError(_message(exc, f"secret not found: {self.name}")) from exc
-        return SecretRecord(
-            name=secret.name,
-            value=secret.value,
-            created_at=secret.created_at,
-            updated_at=secret.updated_at,
-        )
+        return SecretRecord.model_validate(secret.model_dump())
 
     def delete(self) -> bool:
         client, workspace = self._session()
@@ -106,4 +108,5 @@ def _message(exc: SdkError, fallback: str) -> str:
 __all__ = [
     "Secret",
     "SecretOperationError",
+    "SecretRecord",
 ]

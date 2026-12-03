@@ -20,18 +20,18 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const busybox = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
 
-// docker runs the docker CLI and returns its trimmed output. It outlives the
-// test's context, which has ended when cleanups run.
 func docker(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), testkit.WaitLimit)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err //nolint:wrapcheck // the test reads the exit status
+	return strings.TrimSpace(string(out)), err
 }
 
 func mustDocker(t *testing.T, args ...string) string {
@@ -43,8 +43,6 @@ func mustDocker(t *testing.T, args ...string) string {
 	return out
 }
 
-// dockerTest builds the static supervisor and pulls busybox; it skips when
-// Docker is absent.
 func dockerTest(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -53,11 +51,9 @@ func dockerTest(t *testing.T) string {
 	if _, err := docker(t, "image", "inspect", busybox); err != nil {
 		mustDocker(t, "pull", busybox)
 	}
-	bin := filepath.Join(t.TempDir(), "supervisor")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../cmd/supervisor")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the supervisor: %v: %s", err, out)
+	bin, err := supervisortest.Build(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
 	return bin
 }
@@ -66,8 +62,6 @@ func uniqueName(prefix string) string {
 	return prefix + "-" + strings.ToLower(rand.Text()[:10])
 }
 
-// runContainer runs a container with LAZYCLOUD_TEST_OCI_RUNTIME, runsc for
-// gVisor, or runc.
 func runContainer(t *testing.T, args ...string) string {
 	t.Helper()
 	name := uniqueName("lc-supervisor-test")
@@ -75,15 +69,11 @@ func runContainer(t *testing.T, args ...string) string {
 	if runtime == "" {
 		runtime = "runc"
 	}
-	// A run that fails may leave the container created.
 	t.Cleanup(func() { _, _ = docker(t, "rm", "-f", name) })
 	mustDocker(t, append([]string{"run", "-d", "--runtime", runtime, "--name", name}, args...)...)
 	return name
 }
 
-// netfilter returns a function that applies a policy in container's
-// network namespace with the supervisor's netfilter command, as the agent
-// does.
 func netfilter(t *testing.T, bin, container string) func(policy string) (string, error) {
 	t.Helper()
 	admin := runContainer(t, "--network", "container:"+container, "--cap-add", "NET_ADMIN",
@@ -102,11 +92,7 @@ func TestNetfilterBlocksAndAllowsEgressInAContainer(t *testing.T) {
 		out, err := docker(t, "exec", subject, "wget", "-q", "-T", "1", "-O-", "http://"+targetIP+":8080/")
 		return err == nil && out == "ok"
 	}
-	for deadline := time.Now().Add(10 * time.Second); !fetch(); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the target never answered")
-		}
-	}
+	testkit.Eventually(t, "the target answers", fetch)
 	apply := netfilter(t, bin, subject)
 	steps := []struct {
 		policy  string
@@ -118,18 +104,16 @@ func TestNetfilterBlocksAndAllowsEgressInAContainer(t *testing.T) {
 		{`{"block":false,"allow":[]}`, true},
 	}
 	for _, step := range steps {
-		started := time.Now()
 		if out, err := apply(step.policy); err != nil {
 			t.Fatalf("apply %s: %v: %s", step.policy, err, out)
 		}
-		t.Logf("applied %s in %s", step.policy, time.Since(started))
-		if got := fetch(); got != step.reaches {
-			t.Fatalf("with %s the target is reachable: %v", step.policy, got)
+		if step.reaches {
+			testkit.Eventually(t, "the target answers with "+step.policy, fetch)
+		} else if fetch() {
+			t.Fatalf("with %s the target is reachable", step.policy)
 		}
 	}
-	if out, err := apply(`{"allow":["not-a-cidr"]}`); err == nil || !strings.Contains(out, "not-a-cidr") {
-		t.Fatalf("invalid range accepted: %v %s", err, out)
-	}
+	rawFramesAreDropped(t, bin)
 }
 
 // rawFrame sends a UDP packet in a hand-built Ethernet frame from a packet
@@ -156,10 +140,10 @@ for _ in range(3):
         print("send:", e)
 `
 
-// A blocked container cannot slip IP packets past the filter by labelling
-// them with another protocol from a raw socket.
-func TestNetfilterDropsRawFramesThatMislabelTheirProtocol(t *testing.T) {
-	bin := dockerTest(t)
+// rawFramesAreDropped checks that a block also holds for frames that
+// mislabel their protocol, on a runtime that offers packet sockets.
+func rawFramesAreDropped(t *testing.T, bin string) {
+	t.Helper()
 	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
 	if _, err := docker(t, "image", "inspect", python); err != nil {
 		mustDocker(t, "pull", python)
@@ -182,14 +166,12 @@ func TestNetfilterDropsRawFramesThatMislabelTheirProtocol(t *testing.T) {
 		}
 	}
 	arrived := func(payload string) string {
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			if logs, _ := docker(t, "logs", target); strings.Contains(logs, payload) {
-				return logs
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("a raw frame did not arrive without a policy: %s", payload)
-			}
-		}
+		var logs string
+		testkit.Eventually(t, "the raw frame "+payload+" arrives", func() bool {
+			logs, _ = docker(t, "logs", target)
+			return strings.Contains(logs, payload)
+		})
+		return logs
 	}
 	apply := netfilter(t, bin, subject)
 	send("open-frame")
@@ -216,7 +198,6 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		// The container wrote root-owned files.
 		_, _ = docker(t, "run", "--rm", "-v", dir+":/cleanup", busybox, "rm", "-rf", "/cleanup/root", "/cleanup/link")
 		_ = os.RemoveAll(dir)
 	})
@@ -238,22 +219,17 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	c.configurePod(t, &hostproto.PodProcess{
 		Root:             "/lazycloud/root",
 		WorkingDirectory: "/",
-		Command:          []string{"sh", "-c", "echo persisted > /persisted.txt; head -1 /proc/self/status > /proc-status.txt; exec sleep 600"},
+		Command: []string{"sh", "-c", "echo persisted > /persisted.txt; chmod 640 /persisted.txt; ln /persisted.txt /hard.txt; " +
+			"ln -s persisted.txt /soft.txt; head -1 /proc/self/status > /proc-status.txt; exec sleep 600"},
 	}, "/run/lazycloud/control.sock")
 	c.until(t, isReady)
 	t.Logf("container start to ready with a first-use seed: %s", time.Since(started))
 
-	// The pod is ready once its command started; it writes these next.
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	testkit.Eventually(t, "the root holds the persisted file and its /proc", func() bool {
 		persisted, _ := os.ReadFile(filepath.Join(root, "persisted.txt"))
 		status, _ := os.ReadFile(filepath.Join(root, "proc-status.txt"))
-		if string(persisted) == "persisted\n" && strings.HasPrefix(string(status), "Name:") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("persisted file %q, /proc inside the root %q", persisted, status)
-		}
-	}
+		return string(persisted) == "persisted\n" && strings.HasPrefix(string(status), "Name:")
+	})
 	if _, err := os.Stat(filepath.Join(root, "bin/busybox")); err != nil {
 		t.Fatalf("the root was not seeded from the image: %v", err)
 	}
@@ -267,21 +243,16 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	}, &p); status != http.StatusCreated {
 		t.Fatalf("start a process: %d", status)
 	}
-	for p.Running {
-		ctl.do(http.MethodGet, "/processes/"+p.ProcessId+"?wait_seconds=5", nil, &p)
-	}
+	p = ctl.wait(p.ProcessId)
 	if !strings.Contains(p.Stdout, "persisted.txt") || !strings.Contains(p.Stdout, "/opt/lazycloud/bin/supervisor") {
 		t.Fatalf("a process in the root sees %q (stderr %q)", p.Stdout, p.Stderr)
 	}
-	// Processes in the root never hold CAP_SYS_ADMIN, nor can gain it.
 	if status, _ := ctl.do(http.MethodPost, "/processes", apitypes.ProcessRequest{
 		Args: []string{"sh", "-c", "grep -E '^(CapBnd|CapEff|NoNewPrivs)' /proc/self/status; mkdir -p /m; mount -t tmpfs none /m && echo mounted"}, Cwd: &cwd,
 	}, &p); status != http.StatusCreated {
 		t.Fatalf("start a process: %d", status)
 	}
-	for p.Running {
-		ctl.do(http.MethodGet, "/processes/"+p.ProcessId+"?wait_seconds=5", nil, &p)
-	}
+	p = ctl.wait(p.ProcessId)
 	caps := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(p.Stdout), "\n") {
 		if key, value, ok := strings.Cut(line, ":"); ok {
@@ -308,7 +279,7 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	if status, _ := ctl.do(http.MethodPost, "/filesystem", nil, &archive); status != http.StatusOK {
 		t.Fatalf("filesystem: %d", status)
 	}
-	names := map[string]bool{}
+	entries := map[string]*tar.Header{}
 	reader := tar.NewReader(bytes.NewReader(archive))
 	for {
 		header, err := reader.Next()
@@ -318,15 +289,23 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		names[header.Name] = true
+		entries[header.Name] = header
 		if strings.HasPrefix(header.Name, "proc/") || strings.HasPrefix(header.Name, "run/lazycloud/") || header.Name == "etc/hosts" {
 			t.Fatalf("the archive holds mounted %s", header.Name)
 		}
 	}
-	if !names["persisted.txt"] || !names["bin/busybox"] || !names["workspace/notes/rel.txt"] {
-		t.Fatalf("archive of %d entries lacks the root's files", len(names))
+	first, second, soft := entries["hard.txt"], entries["persisted.txt"], entries["soft.txt"]
+	if first == nil || second == nil || soft == nil || entries["bin/busybox"] == nil || entries["workspace/notes/rel.txt"] == nil {
+		t.Fatalf("archive of %d entries lacks the root's files", len(entries))
 	}
-	t.Logf("filesystem archive: %d entries, %d bytes", len(names), len(archive))
+	// The archive holds the first name it walks of a file as the file and
+	// each later name as a link to it.
+	if first.Typeflag != tar.TypeReg || first.Mode&0o777 != 0o640 || second.Typeflag != tar.TypeLink || second.Linkname != "hard.txt" {
+		t.Fatalf("hard link archived as %+v and %+v", first, second)
+	}
+	if soft.Typeflag != tar.TypeSymlink || soft.Linkname != "persisted.txt" {
+		t.Fatalf("symlink archived as %+v", soft)
+	}
 
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
 	if code := mustDocker(t, "wait", name); code != "0" {

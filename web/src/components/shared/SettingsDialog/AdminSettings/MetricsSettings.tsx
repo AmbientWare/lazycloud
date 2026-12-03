@@ -2,21 +2,23 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { Fact } from "@/components/shared/Fact";
 import { FactGrid } from "@/components/shared/Fact/FactGrid";
 import { Panel } from "@/components/shared/Panel";
-import { PanelError } from "@/components/shared/PanelError";
 import { RangeControl } from "@/components/shared/RangeControl";
 import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
+  ChartTooltipRow,
+  axisStyle,
   emptyAxis,
   type ChartConfig,
 } from "@/components/ui/chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { formatDuration, shareLabel } from "@/lib/format";
+import { formatDuration, shareLabel, RANGE_LABELS } from "@/lib/format";
 import { adminMetricsQueryOptions } from "@/lib/queries/spend";
 
 type Range = Schemas["AdminMetricsRange"];
@@ -24,13 +26,11 @@ type Bucket = Schemas["AdminMetricsBucket"];
 
 type Metrics = Schemas["AdminMetrics"];
 
-const RANGES: { key: Range; label: string }[] = [
-  { key: "24h", label: "24 hours" },
-  { key: "7d", label: "7 days" },
-  { key: "30d", label: "30 days" },
-];
+const RANGES = (["24h", "7d", "30d"] as const satisfies readonly Range[]).map((key) => ({
+  key,
+  label: RANGE_LABELS[key],
+}));
 
-/** A count as a share of its total, or null where there was nothing to fail. */
 const share = (part: number, whole: number) => (whole > 0 ? part / whole : null);
 
 type Unit = "count" | "duration" | "percent";
@@ -39,7 +39,6 @@ type Series = {
   label: string;
   color: string;
   value: (b: Bucket) => number | null;
-  /** The series over the whole range, where one number says it. */
   total?: (m: Metrics) => number | null;
 };
 type Chart = { title?: string; unit: Unit; stacked?: boolean; series: Series[] };
@@ -47,11 +46,6 @@ type Chart = { title?: string; unit: Unit; stacked?: boolean; series: Series[] }
 const sum = (m: Metrics, value: (b: Bucket) => number) =>
   m.buckets.reduce((total, b) => total + value(b), 0);
 
-/**
- * How much the platform is used on the first row, how well it runs on the
- * second. Counts that add up to one total stack as bars; the rest are lines.
- * A chart has a title only where its series names do not say what is measured.
- */
 const CHARTS: Chart[] = [
   {
     unit: "count",
@@ -192,7 +186,6 @@ function formatValue(unit: Unit, value: unknown): string {
   return count(n);
 }
 
-/** Hours read in local time; days start at UTC midnight, so they are labelled in UTC. */
 function bucketLabel(timestamp: string, hourly: boolean): string {
   const at = new Date(timestamp);
   return hourly
@@ -200,7 +193,6 @@ function bucketLabel(timestamp: string, hourly: boolean): string {
     : at.toLocaleDateString(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
 }
 
-/** What exists now, then one chart per question over the chosen range. */
 export function MetricsSettings() {
   const [range, setRange] = useState<Range>("7d");
   const metrics = useQuery(adminMetricsQueryOptions(range));
@@ -213,7 +205,9 @@ export function MetricsSettings() {
       contentClassName="flex min-h-0 flex-col overflow-y-auto lg:overflow-hidden"
       action={<RangeControl options={RANGES} value={range} onChange={setRange} />}
     >
-      {metrics.error ? <PanelError message={metrics.error.message} /> : null}
+      {metrics.error ? (
+        <ApiErrorNotice error={metrics.error} title="Could not load metrics" />
+      ) : null}
       {metrics.isPending ? <Skeleton className="m-4 h-40" /> : null}
       {m ? (
         <>
@@ -271,7 +265,7 @@ function BucketChart({
               <span className="h-2 w-2 shrink-0" style={{ backgroundColor: s.color }} />
               {s.label}
               {total == null ? null : (
-                <span className="mono tabular-nums text-foreground">
+                <span className="font-mono tabular-nums text-foreground">
                   {formatValue(unit, total)}
                 </span>
               )}
@@ -285,35 +279,19 @@ function BucketChart({
       >
         <Chart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={24}
-            tickMargin={6}
-            tick={{ fontSize: 10 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={24} tickMargin={6} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={46}
             allowDecimals={unit === "percent"}
             {...emptyAxis(!plotted, EMPTY_TICKS[unit])}
-            tick={{ fontSize: 10 }}
             tickFormatter={(value: number) => formatValue(unit, value)}
           />
           <ChartTooltip
             content={
               <ChartTooltipContent
                 formatter={(value, name) => (
-                  <div className="flex flex-1 items-center justify-between gap-2 leading-none">
-                    <span className="text-muted-foreground">{name}</span>
-                    <span className="font-mono font-medium tabular-nums text-foreground">
-                      {formatValue(unit, value)}
-                    </span>
-                  </div>
+                  <ChartTooltipRow name={name} value={formatValue(unit, value)} />
                 )}
               />
             }

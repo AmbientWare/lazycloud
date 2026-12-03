@@ -1,10 +1,17 @@
+export function downloadUrl(filename: string, url: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener noreferrer";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
 export function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   try {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
+    downloadUrl(filename, url);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -22,4 +29,12 @@ export async function fileBase64(file: Blob): Promise<string> {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
   }
   return btoa(binary);
+}
+
+export function sortFileEntries<T extends { is_dir: boolean; name: string }>(
+  entries: readonly T[],
+): T[] {
+  return [...entries].sort((left, right) =>
+    left.is_dir !== right.is_dir ? (left.is_dir ? -1 : 1) : left.name.localeCompare(right.name),
+  );
 }

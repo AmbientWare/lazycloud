@@ -18,19 +18,6 @@ import { ActivityPanel } from "./ActivityPanel";
 
 const TASK_METRICS_HOURS = 24;
 
-/**
- * The account's instruments: what it is holding now, and what has moved through
- * it.
- *
- * A drawer rather than a page because these are readings taken while doing
- * something else — the question is "is this account healthy right now", asked
- * without leaving whatever answered it.
- *
- * Account-scoped rather than workspace-scoped because that is the scope the
- * figures are compared against: the concurrency ceiling is a term of a plan and
- * a plan belongs to a payer, so somebody running dev, staging and prod reads one
- * set of readings rather than adding up their own.
- */
 export function AccountMetricsDrawer({ onClose }: { onClose: () => void }) {
   return (
     <Sheet open onOpenChange={(open) => (open ? undefined : onClose())}>
@@ -55,19 +42,6 @@ export function AccountMetricsDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-/**
- * Four readings on one framed strip.
- *
- * One strip rather than four cards: these are read together, and hairlines
- * between cells carry the separation that four floating surfaces would spend a
- * whole row of chrome on.
- *
- * Unqualified cells read the account. The two task cells name a workspace
- * because that is the scope their reading has — the task summary is the same one
- * the app surfaces read, and a cell that quietly answered for one workspace
- * inside a strip labelled for the account would be the kind of figure somebody
- * makes a decision on and is wrong about.
- */
 function ReadingStrip() {
   const { workspace } = useWorkspace();
   const metrics = useQuery(accountMetricsQueryOptions());
@@ -142,14 +116,6 @@ type ReadingQuery = {
   error: Error | null;
 };
 
-/**
- * The chrome every cell shares: its label, and what it shows while the reading
- * cannot be taken.
- *
- * A reading that failed says so in the cell rather than showing a dash: a dash
- * is what an instrument reads when the answer is genuinely zero or absent, and
- * the two must not look the same.
- */
 function ReadingCell({
   label,
   query,
@@ -172,9 +138,9 @@ function ReadingCell({
           </div>
         ) : query.isError ? (
           <>
-            <div className="readout mt-1 truncate text-[15px] text-destructive">Unavailable</div>
+            <div className="readout mt-1 truncate text-base text-destructive">Unavailable</div>
             <p
-              className="mt-1 truncate text-[11px] text-muted-foreground"
+              className="mt-1 truncate text-2xs text-muted-foreground"
               title={query.error?.message}
             >
               {query.error?.message ?? "Could not load this metric"}
@@ -188,7 +154,6 @@ function ReadingCell({
   );
 }
 
-/** One cell of the strip, holding one figure. */
 function Reading({
   label,
   value,
@@ -208,25 +173,17 @@ function Reading({
     <ReadingCell label={label} query={query} className={className}>
       <div
         className={cn(
-          "readout mt-1 truncate text-[15px]",
+          "readout mt-1 truncate text-base",
           tone === "danger" ? "text-destructive" : "text-foreground",
         )}
       >
         {value?.toLocaleString() ?? "—"}
       </div>
-      {detail ? <p className="mt-1 truncate text-[11px] text-muted-foreground">{detail}</p> : null}
+      {detail ? <p className="mt-1 truncate text-2xs text-muted-foreground">{detail}</p> : null}
     </ReadingCell>
   );
 }
 
-/**
- * The two concurrency pools, one line each.
- *
- * They are bounded separately. A container counts against the CPU ceiling, or
- * against the GPU one by the number of cards it holds, so a single combined
- * figure would leave an account refused a GPU reading a number with room in it.
- * One cell rather than two, because they are one question asked twice.
- */
 function ConcurrencyReading({
   pools,
   query,
@@ -242,7 +199,7 @@ function ConcurrencyReading({
         <div className="mt-1.5 first:mt-1" key={pool.label}>
           <div className="flex items-baseline justify-between gap-2">
             <span className="micro-label shrink-0">{pool.label}</span>
-            <span className="readout min-w-0 truncate text-[15px]">
+            <span className="readout min-w-0 truncate text-base">
               {pool.used.toLocaleString()} / {pool.limit.toLocaleString()}
             </span>
           </div>
@@ -251,7 +208,7 @@ function ConcurrencyReading({
           ) : null}
         </div>
       ))}
-      <p className="mt-1 truncate text-[11px] text-muted-foreground">Plan limits</p>
+      <p className="mt-1 truncate text-2xs text-muted-foreground">Plan limits</p>
     </ReadingCell>
   );
 }

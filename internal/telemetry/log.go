@@ -30,7 +30,7 @@ func With(ctx context.Context, fields ...slog.Attr) context.Context {
 	if len(fields) == 0 {
 		return ctx
 	}
-	merged := slices.DeleteFunc(slices.Clone(Fields(ctx)), func(p slog.Attr) bool {
+	merged := slices.DeleteFunc(slices.Clone(fieldsOf(ctx)), func(p slog.Attr) bool {
 		return slices.ContainsFunc(fields, func(f slog.Attr) bool { return f.Key == p.Key })
 	})
 	merged = append(merged, fields...)
@@ -44,8 +44,7 @@ func With(ctx context.Context, fields ...slog.Attr) context.Context {
 	return context.WithValue(ctx, fieldsKey{}, merged)
 }
 
-// Fields returns the correlation fields ctx carries.
-func Fields(ctx context.Context) []slog.Attr {
+func fieldsOf(ctx context.Context) []slog.Attr {
 	fields, _ := ctx.Value(fieldsKey{}).([]slog.Attr)
 	return fields
 }
@@ -68,7 +67,6 @@ func NewLogger(w io.Writer, format LogFormat, service string) *slog.Logger {
 	return slog.New(correlated{next: base}).With("service", service)
 }
 
-// correlated adds the context's correlation fields to each record.
 type correlated struct{ next slog.Handler }
 
 func (h correlated) Enabled(ctx context.Context, level slog.Level) bool {
@@ -77,7 +75,7 @@ func (h correlated) Enabled(ctx context.Context, level slog.Level) bool {
 
 func (h correlated) Handle(ctx context.Context, record slog.Record) error {
 	if ctx != nil {
-		record.AddAttrs(Fields(ctx)...)
+		record.AddAttrs(fieldsOf(ctx)...)
 		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 			record.AddAttrs(slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()))
 		}

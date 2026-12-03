@@ -18,8 +18,8 @@
   transform: translateY(-24px);
   filter: grayscale(0.25) brightness(1.15);
   mask-image:
-    linear-gradient(#000 75%, transparent 100%),
-    linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+    linear-gradient(black 75%, transparent 100%),
+    linear-gradient(90deg, transparent, black 12%, black 88%, transparent);
   mask-composite: intersect;
 }
 .project-example-card::before,
@@ -34,9 +34,9 @@
   background: linear-gradient(
     180deg,
     transparent 20%,
-    rgb(12 15 17 / 15%) 40%,
-    rgb(12 15 17 / 88%) 70%,
-    #101315 100%
+    color-mix(in oklab, var(--background) 15%, transparent) 40%,
+    color-mix(in oklab, var(--background) 88%, transparent) 70%,
+    var(--background) 100%
   );
 }
 .project-example-card::after {
@@ -63,11 +63,11 @@
   color: var(--brand);
 }
 #typed-export .typed-code-line {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.9;
 }
 #typed-export .typed-symbol-name {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .platform-example-card {
@@ -82,174 +82,563 @@
   color: var(--muted-foreground);
 }
 
-.platform-example-card
-  :is(
-    .marketing-stat-grid,
-    .endpoint-route-summary,
-    .pipeline-run-metrics,
-    .timeline-head,
-    .queue-metrics
-  ) {
-  border: 0;
-  background: transparent;
-}
-
-.platform-example-card :is(.marketing-stat-grid, .pipeline-run-metrics, .queue-metrics) {
-  gap: 10px;
-  overflow: visible;
-}
-
-.platform-example-card
-  :is(
-    .marketing-product-stat,
-    .pipeline-run-metric,
-    .queue-metric,
-    .marketing-sandbox-preview > :last-child > div
-  ) {
-  padding: 12px 14px;
-}
-
-.platform-example-card :is(.marketing-endpoint-chart, .marketing-queue-preview) {
-  gap: 12px;
-  padding-bottom: 0;
-}
-
-.platform-example-card
-  :is(.marketing-product-stat span, .pipeline-run-metric > span, .queue-metric-label) {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.platform-example-card
-  :is(.marketing-product-stat strong, .pipeline-run-metric > strong, .queue-metric > strong) {
-  font-family: var(--font-sans);
-  font-size: 24px;
-  font-weight: 500;
-  letter-spacing: -0.04em;
-}
-
-.platform-example-card :is(.endpoint-plot, .queue-chart) {
-  margin: 0;
-  padding: 12px;
-  min-height: 0;
-}
-
-.platform-example-card .endpoint-plot-visual {
-  background-image: none;
-}
-
-.platform-example-card .endpoint-grid-line,
-.platform-example-card .queue-grid-line {
-  stroke: color-mix(in oklab, var(--border) 38%, transparent);
-  stroke-dasharray: 2 6;
-}
-
-.platform-example-card :is(.endpoint-plot-caption, .queue-chart-heading, .timeline-head) {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.platform-example-card .endpoint-line {
-  stroke-width: 1.5;
-}
-
-.platform-example-card .is-review {
+.is-brand {
   --series-color: var(--brand);
 }
 
-.platform-example-card .is-generate {
-  --series-color: var(--warning);
-}
-
-.platform-example-card .is-status {
+.is-positive {
   --series-color: var(--positive);
 }
 
-.platform-example-card :is(.is-review, .is-generate, .is-status) .endpoint-line {
-  stroke: var(--series-color);
+.is-warning {
+  --series-color: var(--warning);
 }
 
-.platform-example-card :is(.is-review, .is-generate, .is-status) .endpoint-area {
-  fill: color-mix(in oklab, var(--series-color) 7%, transparent);
+.marketing-stat-grid,
+.pipeline-run-metrics,
+.queue-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.platform-example-card :is(.is-review, .is-generate, .is-status) .endpoint-series-label {
-  color: var(--series-color);
-  font-size: 13px;
+.marketing-product-stat,
+.pipeline-run-metric,
+.queue-metric,
+.marketing-sandbox-preview > :last-child > div {
+  min-width: 0;
+  padding: 12px 14px;
+}
+
+.marketing-product-stat span,
+.marketing-product-stat strong,
+.pipeline-run-metric > span,
+.pipeline-run-metric > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marketing-product-stat span,
+.pipeline-run-metric > span,
+.queue-metric-label {
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+}
+
+.marketing-product-stat span,
+.pipeline-run-metric > span {
+  color: var(--muted-foreground);
+}
+
+.marketing-product-stat strong,
+.pipeline-run-metric > strong,
+.queue-metric > strong {
+  margin-top: 5px;
+  font-family: var(--font-sans);
+  font-size: var(--text-2xl);
   font-weight: 500;
+  letter-spacing: var(--tracking-tight);
 }
 
-.platform-example-card .endpoint-series-metrics strong {
-  font-size: 12px;
-  font-weight: 400;
+.marketing-product-stat strong,
+.pipeline-run-metric > strong {
+  color: var(--foreground);
 }
 
-.platform-example-card .endpoint-route-summary {
-  padding: 8px 0 0;
+.pipeline-run-metric > strong,
+.queue-metric > strong {
+  line-height: 1;
 }
 
-.platform-example-card .marketing-timeline {
-  padding: 0;
+.endpoint-overview-stats .marketing-product-stat span {
+  font-size: var(--text-3xs);
+  font-weight: 600;
+}
+
+.endpoint-overview-stats .marketing-product-stat strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.marketing-endpoint-chart {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 12px;
 }
 
-.platform-example-card .pipeline-run-summary {
-  font-size: 9px;
-}
-
-.platform-example-card .pipeline-run-metric > small {
-  display: none;
-}
-
-.platform-example-card .pipeline-run-metric > span {
-  display: block;
-}
-
-.platform-example-card .timeline-head {
+.endpoint-plot,
+.queue-chart {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
   padding: 12px;
 }
 
-.platform-example-card .timeline-name {
-  font-size: 11px;
+.endpoint-plot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
 }
 
-.platform-example-card .timeline-name small {
-  display: none;
+.endpoint-plot-caption,
+.queue-chart-heading,
+.timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
 }
 
-.platform-example-card .timeline-track {
+.endpoint-plot-caption {
+  gap: 12px;
+  padding-bottom: 7px;
+}
+
+.endpoint-plot-caption strong,
+.queue-chart-heading strong {
+  color: var(--foreground);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+
+.endpoint-plot-caption span,
+.endpoint-y-axis {
+  color: var(--muted-foreground);
+  font-size: var(--text-3xs);
+}
+
+.endpoint-chart-canvas {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 7px;
+}
+
+.endpoint-y-axis {
+  display: flex;
+  width: 18px;
+  flex: none;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-block: 1px;
+  font-family: var(--font-mono);
+  text-align: right;
+}
+
+.endpoint-plot-visual {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.endpoint-plot-visual svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.endpoint-grid-line,
+.queue-grid-line {
+  stroke: color-mix(in oklab, var(--border) 38%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 6;
+  vector-effect: non-scaling-stroke;
+}
+
+.endpoint-shift {
+  animation: marketing-endpoint-shift 650ms linear;
+}
+
+.endpoint-line {
+  fill: none;
+  stroke: var(--series-color);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.endpoint-area {
+  stroke: none;
+  fill: color-mix(in oklab, var(--series-color) 7%, transparent);
+}
+
+.endpoint-time-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 25px;
+  padding-top: 4px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+}
+
+.endpoint-route-summaries {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.endpoint-route-summary {
+  min-width: 0;
+  padding: 8px 0 0;
+}
+
+.endpoint-series-label {
+  display: block;
+  min-width: 0;
+  color: var(--series-color);
+  font-size: var(--text-sm);
+  line-height: 1.05;
+  font-weight: 500;
+}
+
+.endpoint-series-metrics {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.endpoint-series-metrics strong {
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  line-height: 1.1;
+  font-weight: 400;
+}
+
+.endpoint-series-metrics small {
+  color: var(--muted-foreground);
+  font-size: var(--text-3xs);
+  line-height: 1.15;
+  font-weight: 500;
+}
+
+@keyframes marketing-endpoint-shift {
+  from {
+    transform: translateX(16px);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.marketing-timeline {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  font-family: var(--font-mono);
+}
+
+.pipeline-run-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: var(--text-3xs);
+}
+
+.pipeline-run-summary code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pipeline-run-summary strong {
+  flex: none;
+  color: var(--positive);
+  font-weight: 600;
+}
+
+.timeline-panel {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.timeline-head {
+  padding: 12px;
+  color: var(--muted-foreground);
+}
+
+.timeline-axis {
+  position: relative;
+  height: 16px;
+  margin-left: 264px;
+  margin-right: 10px;
+  font-size: var(--text-3xs);
+  color: var(--muted-foreground);
+}
+
+.timeline-axis span {
+  position: absolute;
+  top: 4px;
+  translate: -50% 0;
+}
+
+.timeline-axis span:last-child {
+  translate: -100% 0;
+}
+
+.timeline-rows {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 2px 0 6px;
+  overflow: hidden;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: 156px 88px 1fr 24px;
+  align-items: center;
+  flex: 1;
+  min-height: 30px;
+  padding: 0 10px;
+}
+
+.timeline-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  color: var(--foreground);
+}
+
+.timeline-branch {
+  font-style: normal;
+  color: var(--brand);
+}
+
+.timeline-resource {
+  display: inline-flex;
+  white-space: nowrap;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-3xs);
+  color: var(--muted-foreground);
+}
+
+.timeline-resource b {
+  color: var(--brand);
+  font-weight: 400;
+}
+
+.timeline-track {
+  position: relative;
+  height: 9px;
   background: repeating-linear-gradient(90deg, var(--border) 0 1px, transparent 1px 8px) center /
     100% 1px no-repeat;
 }
 
-.platform-example-card .timeline-bar {
+.timeline-bar {
+  position: absolute;
+  top: 0;
+  height: 8px;
+  min-width: 0;
   background: color-mix(in oklab, var(--positive) 36%, transparent);
   border-left: 2px solid var(--positive);
+  transition: width 55ms linear;
 }
 
-.platform-example-card .timeline-bar.is-running {
-  background: var(--brand);
-  border-left-color: var(--brand);
+.timeline-bar.is-running {
+  background: var(--positive);
 }
 
-.platform-example-card .timeline-bar.is-queued {
+.timeline-bar.is-queued {
   border: 0;
   background: transparent;
 }
 
-.platform-example-card .marketing-sandbox-preview {
-  padding: 0;
+.timeline-duration {
+  justify-self: end;
+  font-size: var(--text-3xs);
+  color: var(--muted-foreground);
 }
 
-.platform-example-card .marketing-sandbox-preview [data-marketing-terminal-surface] {
-  border-radius: var(--radius);
-  font-size: 12px;
+.queue-metric-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--foreground);
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-metric-label i {
+  width: 8px;
+  height: 2px;
+  flex: none;
+  background: var(--series-color);
+}
+
+.queue-metric > strong,
+.queue-metric > small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-metric > strong {
+  margin-top: 7px;
+  color: var(--series-color);
+}
+
+.queue-metric > small {
+  margin-top: 5px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  line-height: 1.15;
+}
+
+.queue-chart {
+  display: grid;
+  grid-template-rows: auto minmax(150px, 1fr) auto;
+}
+
+.queue-chart-heading {
+  gap: 12px;
+  padding: 0 29px 8px;
+}
+
+.queue-chart-heading > span {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-3xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-chart-canvas {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  gap: 7px;
+}
+
+.queue-chart-canvas svg {
+  width: 0;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.queue-y-axis {
+  display: flex;
+  width: 22px;
+  flex: none;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-block: 1px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+  text-align: right;
+}
+
+.queue-y-axis.is-workers {
+  text-align: left;
+}
+
+.queue-queued-line,
+.queue-processing-line,
+.queue-workers-line {
+  fill: none;
+  stroke-width: 1.75px;
+  vector-effect: non-scaling-stroke;
+}
+
+.queue-queued-line {
+  stroke: var(--warning);
+  stroke-width: 2px;
+}
+
+.queue-processing-line {
+  stroke: var(--positive);
+}
+
+.queue-workers-line {
+  stroke: var(--brand);
+}
+
+.queue-sample-shift {
+  animation: queue-sample-shift 450ms linear;
+}
+
+@keyframes queue-sample-shift {
+  from {
+    transform: translateX(14px);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.queue-time-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-inline: 29px;
+  padding-top: 4px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-3xs);
+}
+
+.marketing-sandbox-preview [data-marketing-terminal-surface] {
+  font-size: var(--text-xs);
   line-height: 1.8;
+}
+
+@media (max-width: 480px) {
+  .timeline-axis {
+    margin-left: 204px;
+  }
+
+  .timeline-row {
+    grid-template-columns: 120px 64px 1fr 22px;
+  }
+
+  .endpoint-route-summaries {
+    gap: 4px;
+  }
+
+  .endpoint-series-metrics small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .queue-chart-heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .queue-chart-heading > span {
+    max-width: 100%;
+  }
 }
 
 @container product-preview (max-width: 420px) {
@@ -258,43 +647,137 @@
     padding: 12px;
   }
 
-  .platform-example-card :is(.marketing-stat-grid, .pipeline-run-metrics, .queue-metrics) {
+  .marketing-stat-grid,
+  .pipeline-run-metrics,
+  .queue-metrics {
     gap: 6px;
   }
 
-  .platform-example-card
-    :is(
-      .marketing-product-stat,
-      .pipeline-run-metric,
-      .queue-metric,
-      .marketing-sandbox-preview > :last-child > div
-    ) {
+  .marketing-product-stat,
+  .pipeline-run-metric,
+  .queue-metric,
+  .marketing-sandbox-preview > :last-child > div {
     padding: 10px 8px;
   }
 
-  .platform-example-card
-    :is(.marketing-product-stat span, .pipeline-run-metric > span, .queue-metric-label) {
-    font-size: 9px;
+  .marketing-product-stat span,
+  .pipeline-run-metric > span,
+  .queue-metric-label {
+    font-size: var(--text-3xs);
   }
 
-  .platform-example-card :is(.endpoint-plot, .queue-chart) {
+  .endpoint-overview-stats .marketing-product-stat {
+    padding: 9px 8px;
+  }
+
+  .endpoint-overview-stats .marketing-product-stat strong {
+    font-size: var(--text-sm);
+  }
+
+  .endpoint-plot,
+  .queue-chart {
     padding: 10px 8px;
   }
 
-  .platform-example-card .timeline-axis {
+  .pipeline-run-summary {
+    gap: 8px;
+  }
+
+  .pipeline-run-summary code {
+    max-width: 68%;
+  }
+
+  .timeline-resource,
+  .endpoint-series-metrics small,
+  .queue-metric > small,
+  .queue-chart-heading > span,
+  .marketing-sandbox-preview > :first-child > span,
+  .marketing-sandbox-preview > :last-child > div > :last-child {
+    display: none;
+  }
+
+  .timeline-axis {
+    margin-right: 8px;
     margin-left: 130px;
   }
 
-  .platform-example-card .timeline-row {
+  .timeline-row {
     grid-template-columns: 120px minmax(0, 1fr) 26px;
+    min-height: 32px;
     padding-inline: 0;
   }
 
-  .platform-example-card .timeline-name {
-    font-size: 10px;
+  .timeline-track {
+    grid-column: 2;
   }
 
-  .platform-example-card .marketing-sandbox-preview [data-marketing-terminal-surface] {
-    font-size: 10px;
+  .timeline-duration {
+    grid-column: 3;
+  }
+
+  .endpoint-route-summaries {
+    gap: 4px;
+  }
+
+  .queue-metric > strong {
+    margin-top: 6px;
+  }
+
+  .queue-chart {
+    grid-template-rows: auto minmax(128px, 1fr) auto;
+  }
+
+  .queue-chart-heading {
+    padding-inline: 25px;
+  }
+
+  .queue-y-axis {
+    width: 18px;
+  }
+
+  .queue-time-axis {
+    margin-inline: 25px;
+  }
+
+  .marketing-sandbox-preview > :nth-child(2) {
+    padding: 8px;
+  }
+
+  .marketing-sandbox-preview > :last-child {
+    gap: 5px;
+  }
+
+  .marketing-sandbox-preview [data-marketing-terminal-surface] {
+    font-size: var(--text-2xs);
+  }
+}
+
+@container product-preview (max-width: 330px) {
+  .pipeline-run-summary code,
+  .timeline-head code,
+  .endpoint-y-axis,
+  .queue-y-axis,
+  .marketing-sandbox-preview > :first-child > div > span:not(:first-child) {
+    display: none;
+  }
+
+  .pipeline-run-summary {
+    justify-content: flex-end;
+  }
+
+  .timeline-name {
+    gap: 3px;
+  }
+
+  .endpoint-time-axis {
+    margin-left: 0;
+  }
+
+  .queue-chart-heading {
+    padding-inline: 0;
+  }
+
+  .queue-time-axis {
+    margin-inline: 0;
   }
 }

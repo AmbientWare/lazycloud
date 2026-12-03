@@ -15,7 +15,7 @@ you. The finished work must meet the rules below.
 
 1. `web/AGENTS.md`. Binding.
 2. `web/src/styles.css`: the Tailwind theme every value comes from (colors,
-   radius, Instrument Sans and JetBrains Mono, light and dark).
+   radius, Instrument Sans and JetBrains Mono, one dark theme).
 3. The screens already built: `web/src/components/shared` for the dashboard's
    pieces, `web/src/routes/-marketing` for the website's sections.
 4. The general design rules in this file. Where one disagrees with a source
@@ -93,7 +93,7 @@ something similar and match it.
   dashboard, with no horizontal page scroll; panels scroll on their own.
 - Visible keyboard focus, real buttons and links, Radix accessibility kept,
   pointer cursor on anything clickable.
-- Readable contrast in the dark theme and the light theme.
+- Readable contrast in the theme.
 - Loading shows skeletons shaped like the content, scoped to the panel, never
   blanking the shell.
 

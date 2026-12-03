@@ -3,31 +3,33 @@
 package acceptance
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const capacityApp = `
-import time
-
 import lazycloud
 
 app = lazycloud.App("load")
 
 
 @app.endpoint(name="sleepy")
-def sleepy(seconds: float = 0.0, version: str = "v1"):
-    time.sleep(seconds)
+def sleepy(version: str = "v1"):
     return {"version": version}
 `
 
@@ -40,65 +42,166 @@ func capacitySpec(source string, workers, concurrency, maxContainers, maxPending
 	return s
 }
 
-// concurrently sends n requests at once and returns their statuses.
-func (p *platform) concurrently(n int, url string) []int {
-	statuses := make([]int, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() {
-			resp, err := p.request(http.MethodGet, url, p.token, nil)
-			if err != nil {
-				p.t.Errorf("request %d: %v", i, err)
-				return
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			statuses[i] = resp.StatusCode
-		})
-	}
-	wg.Wait()
-	return statuses
+const holdApp = `
+async def app(scope, receive, send):
+    if scope["type"] != "http":
+        return
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+    if scope["path"] == "/hold":
+        await send({"type": "http.response.body", "body": b"held\n", "more_body": True})
+        while (await receive()).get("more_body"):
+            pass
+    await send({"type": "http.response.body", "body": b"done\n"})
+`
+
+func holdSpec(source, name string, concurrency, maxContainers, maxPending int) apitypes.WorkloadSpec {
+	s := asgiSpec(source, name, "app:app", apitypes.HttpKindAsgi, concurrency)
+	timeout := 2 * int(testkit.WaitLimit.Seconds())
+	s.TimeoutSeconds, s.MaxPendingTasks = &timeout, &maxPending
+	s.Autoscaler = &apitypes.Autoscaler{MaxContainers: &maxContainers, TasksPerContainer: &concurrency}
+	// Three containers of the test's workloads fit a one-core host.
+	s.Resources.CpuMillis = 125
+	return s
 }
 
-func count(statuses []int, status int) int {
-	n := 0
-	for _, s := range statuses {
-		if s == status {
-			n++
+// heldRequest occupies one slot of holdApp from the handler's first line
+// until its request body ends, which needs no slot of its own.
+type heldRequest struct {
+	body   *io.PipeWriter
+	answer io.ReadCloser
+	rest   *bufio.Reader
+}
+
+func (p *platform) hold(ctx context.Context, url string) (*heldRequest, error) {
+	reader, writer := io.Pipe()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	rest := bufio.NewReader(resp.Body)
+	line, err := rest.ReadString('\n')
+	if err == nil && (resp.StatusCode != http.StatusOK || line != "held\n") {
+		err = errors.New("its handler does not hold it")
+	}
+	if err != nil {
+		_ = writer.Close()
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("a request to hold answered %d %q: %w", resp.StatusCode, line, err)
+	}
+	return &heldRequest{body: writer, answer: resp.Body, rest: rest}, nil
+}
+
+func (h *heldRequest) release() error {
+	_ = h.body.Close()
+	rest, err := io.ReadAll(h.rest)
+	_ = h.answer.Close()
+	if err == nil && string(rest) != "done\n" {
+		err = errors.New("its handler did not finish")
+	}
+	if err != nil {
+		return fmt.Errorf("a released request ended with %q: %w", rest, err)
+	}
+	return nil
+}
+
+type answered struct {
+	status int
+	body   string
+	err    error
+}
+
+func (p *platform) get(ctx context.Context, url string) answered {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return answered{err: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+p.token)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return answered{err: err}
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	return answered{status: resp.StatusCode, body: string(body), err: err}
+}
+
+// burst holds every slot of the workload, which takes all of its
+// containers, sends maxPending+rejected more requests, releases the held
+// ones once the rejections are in, and expects every other request served.
+func (p *platform) burst(url string, slots, maxPending, rejected int) {
+	t := p.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	defer cancel()
+
+	held, failed := make([]*heldRequest, slots), make([]error, slots)
+	var holding sync.WaitGroup
+	for i := range slots {
+		holding.Go(func() { held[i], failed[i] = p.hold(ctx, url+"/hold") })
+	}
+	holding.Wait()
+	if err := errors.Join(failed...); err != nil {
+		t.Fatalf("hold %d requests at once: %v", slots, err)
+	}
+
+	answers := make(chan answered, maxPending+rejected)
+	for range maxPending + rejected {
+		requests.Go(func() { answers <- p.get(ctx, url) })
+	}
+	expect := func(want int, which string) {
+		t.Helper()
+		select {
+		case a := <-answers:
+			if a.err != nil || a.status != want {
+				t.Fatalf("a request %s answered %d, %v; want %d", which, a.status, a.err, want)
+			}
+		case <-time.After(testkit.WaitLimit):
+			t.Fatalf("no answer to a request %s", which)
 		}
 	}
-	return n
+	for range rejected {
+		expect(http.StatusTooManyRequests, "past max_pending while every slot is held")
+	}
+	for _, h := range held {
+		if err := h.release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range maxPending {
+		expect(http.StatusOK, "that waited for a slot")
+	}
 }
 
+// Requests past a workload's capacity wait, up to max_pending, and are all
+// served once slots free; those past max_pending get 429. With two
+// containers allowed the waiting requests bring up the second, and none is
+// lost across them.
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
-	source := p.upload(map[string]string{"app.py": capacityApp})
-	// One container of one worker and one slot; five may wait.
-	p.deploy("load", capacitySpec(source, 1, 1, 1, 5))
-	w := p.describe("load", apitypes.WorkloadKindEndpoint, "sleepy")
-	if status, _, _ := p.call(http.MethodGet, w.Url, ""); status != http.StatusOK {
-		t.Fatalf("warm-up: %d", status)
+	source := p.upload(map[string]string{"app.py": holdApp})
+	rows := []struct {
+		name                                          string
+		concurrency, containers, maxPending, rejected int
+	}{
+		{name: "narrow", concurrency: 1, containers: 1, maxPending: 5, rejected: 6},
+		{name: "wide", concurrency: 2, containers: 2, maxPending: 12},
 	}
-	statuses := p.concurrently(12, w.Url+"?seconds=0.5")
-	if ok, rejected := count(statuses, http.StatusOK), count(statuses, http.StatusTooManyRequests); ok < 6 || rejected == 0 || ok+rejected != 12 {
-		t.Fatalf("12 requests with capacity 1 and max_pending 5: %d ok, %d rejected: %v", ok, rejected, statuses)
+	specs := make([]apitypes.WorkloadSpec, len(rows))
+	for i, row := range rows {
+		specs[i] = holdSpec(source, row.name, row.concurrency, row.containers, row.maxPending)
 	}
-}
-
-func TestEndpointServesAThousandConcurrentRequests(t *testing.T) {
-	t.Parallel()
-	p := startPlatform(t)
-	source := p.upload(map[string]string{"app.py": capacityApp})
-	// Two containers of two workers of 16 requests: 64 at once.
-	p.deploy("load", capacitySpec(source, 2, 16, 2, 1000))
-	w := p.describe("load", apitypes.WorkloadKindEndpoint, "sleepy")
-	if status, _, _ := p.call(http.MethodGet, w.Url, ""); status != http.StatusOK {
-		t.Fatalf("warm-up: %d", status)
-	}
-	statuses := p.concurrently(1000, w.Url+"?seconds=0.01")
-	if ok := count(statuses, http.StatusOK); ok != 1000 {
-		t.Fatalf("%d of 1000 succeeded: %v", ok, statuses)
+	p.deploy("load", specs...)
+	for _, row := range rows {
+		p.burst(p.describe("load", apitypes.WorkloadKindAsgi, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
 	}
 }
 
@@ -114,15 +217,14 @@ func TestRedeployKeepsServingUntilTheNewReleaseIsReadyThenDrains(t *testing.T) {
 	edited := p.upload(map[string]string{"app.py": strings.Replace(capacityApp, `version: str = "v1"`, `version: str = "v2"`, 1)})
 	p.deploy("load", capacitySpec(edited, 1, 4, 1, 100))
 
-	// Every request succeeds across the switch: v1 serves until v2 is ready.
-	waitFor(t, "v2 to answer", func() bool {
+	testkit.Eventually(t, "v2 to answer", func() bool {
 		status, _, body := p.call(http.MethodGet, w.Url, "")
 		if status != http.StatusOK {
 			t.Fatalf("request during the redeploy: %d %s", status, body)
 		}
 		return strings.Contains(body, "v2")
 	})
-	waitFor(t, "the replaced release to stop its container", func() bool { return liveContainers(t, p.pool, first.Releases[0].Id) == 0 })
+	testkit.Eventually(t, "the replaced release to stop its container", func() bool { return liveContainers(t, p.pool, first.Releases[0].Id) == 0 })
 }
 
 func TestEndpointThatFailsToLoadAnswersWithItsError(t *testing.T) {

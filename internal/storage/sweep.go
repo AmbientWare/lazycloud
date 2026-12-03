@@ -13,17 +13,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 const (
-	// sweepBatch bounds the items one sweep step takes.
-	sweepBatch = 100
-	// measureEvery is how often a volume's stored bytes are recounted.
+	sweepBatch   = 100
 	measureEvery = 10 * time.Minute
 )
 
-// SweepResult counts what one sweep removed or measured.
 type SweepResult struct {
 	Artifacts, Volumes, Disks, MapEntries, Grants, Measured, Orphans int
 }
@@ -60,8 +58,6 @@ func (s *Storage) Sweep(ctx context.Context, logger *slog.Logger) (SweepResult, 
 	return out, errors.Join(errs...)
 }
 
-// sweepArtifacts deletes expired artifacts and uploads abandoned for a day.
-// A row is deleted only once its bytes are gone.
 func (s *Storage) sweepArtifacts(ctx context.Context, logger *slog.Logger) (int, error) {
 	rows, err := s.queries.ExpiredArtifacts(ctx, sweepBatch)
 	if err != nil {
@@ -98,8 +94,6 @@ func (s *Storage) sweepArtifacts(ctx context.Context, logger *slog.Logger) (int,
 	return len(gone), nil
 }
 
-// sweepVolumes removes deleted volumes' files a chunk at a time and each
-// row once its prefix is empty.
 func (s *Storage) sweepVolumes(ctx context.Context, logger *slog.Logger) (int, error) {
 	rows, err := s.queries.DeletingVolumes(ctx, sweepBatch)
 	if err != nil {
@@ -116,12 +110,8 @@ func (s *Storage) sweepDisks(ctx context.Context, logger *slog.Logger) (int, err
 	return sweepDeleted(ctx, s, logger, "disk", rows, diskPrefix, s.queries.DeleteDiskRow), nil
 }
 
-func diskPrefix(disk uuid.UUID) string { return "disks/" + disk.String() + "/" }
+func diskPrefix(disk uuid.UUID) string { return hostproto.DiskPrefix(disk.String()) }
 
-// sweepDeleted deletes a chunk of the files of each deleted volume or disk
-// in rows, under prefix in its workspace bucket, and its row once they are
-// gone; a nil bucket means the workspace never had one. It returns how many
-// rows went. An item's failure is logged and left for the next pass.
 func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, s *Storage, logger *slog.Logger, kind string, rows []R,
 	prefix func(uuid.UUID) string, deleteRow func(context.Context, uuid.UUID) error,
 ) int {
@@ -147,7 +137,6 @@ func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, 
 	return removed
 }
 
-// sweepGrants deletes expired provider keys.
 func (s *Storage) sweepGrants(ctx context.Context, logger *slog.Logger) (int, error) {
 	if s.buckets == nil {
 		return 0, nil
@@ -170,8 +159,6 @@ func (s *Storage) sweepGrants(ctx context.Context, logger *slog.Logger) (int, er
 	return n, nil
 }
 
-// measureVolumes recounts the stored bytes of volumes not measured within
-// measureEvery.
 func (s *Storage) measureVolumes(ctx context.Context, logger *slog.Logger) (int, error) {
 	rows, err := s.queries.VolumesToMeasure(ctx, VolumesToMeasureParams{EverySeconds: measureEvery.Seconds(), MaxRows: sweepBatch / 10})
 	if err != nil {
@@ -192,8 +179,6 @@ func (s *Storage) measureVolumes(ctx context.Context, logger *slog.Logger) (int,
 	return n, nil
 }
 
-// storedBytes is the size of the objects under prefix in a workspace
-// bucket.
 func (s *Storage) storedBytes(ctx context.Context, bucket, region string, connection *uuid.UUID, prefix string) (int64, error) {
 	store, err := s.storeOf(ctx, bucket, region, connection)
 	if err != nil {
@@ -209,15 +194,8 @@ func (s *Storage) storedBytes(ctx context.Context, bucket, region string, connec
 	return size, err
 }
 
-// orphanAge is how old an object without a row must be before it goes: an
-// upload URL or a host key issued before its owner's delete stays valid
-// that long.
 const orphanAge = uploadLifetime + grantLifetime
 
-// sweepOrphans checks one workspace an hour for objects no row owns: files
-// under volumes/<id>/ or disks/<id>/ of its bucket and artifacts of the
-// platform bucket whose rows are gone. Rows are written before any upload
-// and ids are never reused, so a missing row means the owner was deleted.
 func (s *Storage) sweepOrphans(ctx context.Context, logger *slog.Logger) (int, error) {
 	claim, err := s.queries.ClaimOrphanCheck(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -249,8 +227,6 @@ func (s *Storage) sweepOrphans(ctx context.Context, logger *slog.Logger) (int, e
 	return removed, nil
 }
 
-// removeOrphanPrefixes deletes, a chunk each, the <prefix><id>/ prefixes
-// whose ids have no row.
 func (s *Storage) removeOrphanPrefixes(ctx context.Context, bucket bucketClient, prefix string, known func(context.Context, []uuid.UUID) ([]uuid.UUID, error)) (int, error) {
 	pages := s3.NewListObjectsV2Paginator(bucket.client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket.name), Prefix: aws.String(prefix), Delimiter: aws.String("/")})
 	removed := 0
@@ -289,8 +265,6 @@ func (s *Storage) removeOrphanPrefixes(ctx context.Context, bucket bucketClient,
 	return removed, nil
 }
 
-// hasRecentObject reports whether prefix holds an object newer than
-// orphanAge.
 func (s *Storage) hasRecentObject(ctx context.Context, bucket bucketClient, prefix string) (bool, error) {
 	recent := false
 	err := s.eachObject(ctx, bucket, prefix, func(batch []objectInfo) error {
@@ -304,8 +278,6 @@ func (s *Storage) hasRecentObject(ctx context.Context, bucket bucketClient, pref
 	return recent, err
 }
 
-// removeOrphanArtifacts deletes the workspace's artifact objects whose rows
-// are gone.
 func (s *Storage) removeOrphanArtifacts(ctx context.Context, workspace identity.WorkspaceID) (int, error) {
 	prefix := fmt.Sprintf("workspaces/%s/artifacts/", workspace)
 	removed := 0

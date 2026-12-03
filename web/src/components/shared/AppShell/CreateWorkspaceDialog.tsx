@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,8 +31,6 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
         location === "aws" && readyConnection ? readyConnection.id : null,
       ),
     onSuccess: async (created) => {
-      // The shell resolves a workspace out of the session, so the session has to
-      // know about the new one before the route changes to it.
       await queryClient.invalidateQueries({ queryKey: currentSessionQueryOptions().queryKey });
       onClose();
       router.history.push(`/w/${encodeURIComponent(created.name)}/apps`);
@@ -64,7 +63,7 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="workspace-name"
-              className="mono mt-1"
+              className="font-mono mt-1"
             />
           </label>
           {readyConnection ? (
@@ -98,11 +97,7 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
               Cancel
             </Button>
           </div>
-          {create.isError ? (
-            <p role="alert" className="text-xs text-destructive">
-              {create.error.message}
-            </p>
-          ) : null}
+          <ActionError error={create.error} />
         </form>
       </DialogContent>
     </Dialog>

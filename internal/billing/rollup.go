@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // rollupBatch bounds the accounts one rollup pass settles; each settles in
@@ -15,7 +17,6 @@ import (
 const rollupBatch = 200
 
 const (
-	kindTrial        = "trial"
 	kindSubscription = "subscription"
 	kindPurchased    = "purchased"
 )
@@ -104,9 +105,9 @@ func (l *lot) live(now time.Time) bool {
 }
 
 type hour struct {
-	at                                   time.Time
-	uncovered                            int64
-	coveredCredit, coveredSub, coveredWv int64
+	at                                       time.Time
+	uncovered                                int64
+	coveredCredit, coveredSub, coveredWaived int64
 }
 
 // settle runs under the account's balance lock. It reads uncovered hours and
@@ -130,7 +131,6 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 		hours[n] = &hour{at: r.Hour, uncovered: r.CostNanos - r.CreditedNanos - r.WaivedNanos}
 	}
 
-	// A lot a refund or dispute overdrew is debt; other live credit pays it.
 	for _, debtor := range lots {
 		for _, payer := range lots {
 			if debtor.remaining >= 0 {
@@ -146,8 +146,7 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	}
 	for _, h := range hours {
 		if complimentarySince != nil && !h.at.Add(time.Hour).Before(*complimentarySince) {
-			// Usage while complimentary keeps its price and costs nothing.
-			h.coveredWv, h.uncovered = h.uncovered, 0
+			h.coveredWaived, h.uncovered = h.uncovered, 0
 			continue
 		}
 		for _, l := range lots {
@@ -182,13 +181,13 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	var debt int64
 	for _, h := range hours {
 		debt += h.uncovered
-		if h.coveredCredit == 0 && h.coveredWv == 0 {
+		if h.coveredCredit == 0 && h.coveredWaived == 0 {
 			continue
 		}
 		cover.Hours = append(cover.Hours, h.at)
 		cover.Credited = append(cover.Credited, h.coveredCredit)
 		cover.Subscription = append(cover.Subscription, h.coveredSub)
-		cover.Waived = append(cover.Waived, h.coveredWv)
+		cover.Waived = append(cover.Waived, h.coveredWaived)
 	}
 	if len(cover.Hours) > 0 {
 		if err := q.CoverHours(ctx, cover); err != nil {
@@ -205,8 +204,8 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 			balance += l.remaining
 		case l.remaining > 0 && l.live(now):
 			balance += l.remaining
-			if l.expires != nil && l.expires.Before(recheck) {
-				recheck = *l.expires
+			if l.expires != nil {
+				recheck = pick.Earlier(*l.expires, recheck)
 			}
 		case l.remaining > 0 && l.effective.After(now) && l.effective.Before(recheck):
 			recheck = l.effective
@@ -224,7 +223,6 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	return nil
 }
 
-// monthStart is the first instant of t's UTC month.
 func monthStart(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)

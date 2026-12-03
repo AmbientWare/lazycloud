@@ -221,18 +221,8 @@ def limit(sig, ceiling, lookahead=0.005, release=0.06):
     return np.minimum(1.0, k * step + np.minimum.accumulate(smooth - k * step))[: len(sig)]
 
 
-def master(sig, probe, lufs=-15.0, ceiling_db=-4.0):
-    """Band-limits at 16 kHz so the AAC encode cannot overshoot, then finds the gain that puts
-    the limited mix at `lufs` with true peak under -1 dBTP. `probe` is a scratch WAV path."""
+def master(sig, ceiling_db=-4.0):
+    """Band-limits at 16 kHz so the AAC encode cannot overshoot, then holds peaks under
+    `ceiling_db`. render.sh sets the ad's loudness."""
     sig = sosfilt(butter(4, 16000, "low", fs=SR, output="sos"), sig, axis=0)
-    gain = 1.0
-    for _ in range(8):
-        x = sig * gain
-        x = x * limit(x, db(ceiling_db))[:, None]
-        write(probe, x)
-        got, tp = loudness(probe)
-        if abs(got - lufs) < 0.1 and tp < -1.0:
-            break
-        gain *= db(lufs - got)
-    Path(probe).unlink()
-    return x, got, tp
+    return sig * limit(sig, db(ceiling_db))[:, None]

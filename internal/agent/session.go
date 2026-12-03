@@ -17,23 +17,17 @@ import (
 )
 
 const (
-	// sessionQueue bounds messages waiting for the session stream. A full
-	// queue means the server stopped reading; the agent reconnects and the
-	// next Hello restates everything.
 	sessionQueue      = 1024
 	minSessionBackoff = 250 * time.Millisecond
 	maxSessionBackoff = 10 * time.Second
+	stableConnection  = time.Minute
 )
 
-// sessionOut is the outbound queue of one open session.
 type sessionOut struct {
 	ch     chan *hostproto.HostMessage
 	cancel context.CancelFunc
 }
 
-// sessions keeps a session open until ctx ends or the server refuses the
-// host's credential. A resume reconnects at once: the server has been
-// away, not refusing.
 func (a *Agent) sessions(ctx context.Context) error {
 	return a.reconnect(ctx, "session", a.reconnectNow, func(ctx context.Context) error {
 		err := a.runSession(ctx)
@@ -45,47 +39,40 @@ func (a *Agent) sessions(ctx context.Context) error {
 	})
 }
 
-// reconnect runs connect again after each end until ctx ends or connect
-// returns ErrCredentialRevoked, waiting a jittered delay that doubles up to
-// maxSessionBackoff. A connection that lasted a minute, or a signal on now,
-// resets the delay.
 func (a *Agent) reconnect(ctx context.Context, what string, now <-chan struct{}, connect func(context.Context) error) error {
-	delay := minSessionBackoff
+	retry := hostproto.NewBackoff(minSessionBackoff, maxSessionBackoff)
 	for ctx.Err() == nil {
 		began := time.Now()
 		err := connect(ctx)
 		if errors.Is(err, ErrCredentialRevoked) {
 			return err
 		}
-		if ctx.Err() != nil {
-			return nil //nolint:nilerr // It ended because the agent is stopping.
+		if ctx.Err() == nil {
+			a.waitToReconnect(ctx, what, err, time.Since(began), now, &retry)
 		}
-		if time.Since(began) > time.Minute {
-			delay = minSessionBackoff
-		}
-		a.log.Warn(what+" ended", "error", err, "retry_in", delay)
-		backoff := time.NewTimer(delay/2 + rand.N(delay/2+1)) //nolint:gosec // jitter needs no cryptographic randomness
-		select {
-		case <-ctx.Done():
-			backoff.Stop()
-		case <-now:
-			backoff.Stop()
-			delay = minSessionBackoff
-			continue
-		case <-backoff.C:
-		}
-		delay = min(2*delay, maxSessionBackoff)
 	}
 	return nil
 }
 
-// runSession opens the stream with a Hello describing every container, then
-// handles commands and sends reports until the stream fails.
+func (a *Agent) waitToReconnect(ctx context.Context, what string, ended error, lasted time.Duration, now <-chan struct{}, retry *hostproto.Backoff) {
+	if lasted > stableConnection {
+		retry.Reset()
+	}
+	delay := retry.Next()
+	a.log.Warn(what+" ended", "error", ended, "retry_in", delay)
+	wait := time.NewTimer(delay/2 + rand.N(delay/2+1)) //nolint:gosec // jitter needs no cryptographic randomness
+	defer wait.Stop()
+	select {
+	case <-ctx.Done():
+	case <-now:
+		retry.Reset()
+	case <-wait.C:
+	}
+}
+
 func (a *Agent) runSession(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// A Hello that cannot list them names none: the session matters more
-	// than renewing grants a running container's copy has for an hour.
 	running, err := a.runningPlatformImages(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -110,8 +97,6 @@ func (a *Agent) runSession(ctx context.Context) error {
 	}()
 
 	a.metrics.sessions.Inc()
-	// A failure the last session sent may be stale; waiters take this
-	// session's answer.
 	a.platform.forgetFailures()
 	hello, exited := a.hello(running)
 	if err := stream.Send(hello); err != nil {
@@ -185,9 +170,6 @@ func (a *Agent) runSession(ctx context.Context) error {
 	return err
 }
 
-// hello describes every container, including exited ones within their
-// retention, and the platform image copies running ones run, and returns
-// the exited ones.
 func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -207,16 +189,14 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		AgentVersion:          a.cfg.Version,
 		Updatable:             a.updatable,
 		RejectedVersion:       readMarker(a.cfg.StateDir, RejectedFile),
-		SleptSeconds:          sleptSince(a.sleep, a.bootID, a.clock.gap()).Seconds(),
-		SleepAttemptId:        a.sleep.ID,
+		SleptSeconds:          sleptSince(a.readyReserve, a.bootID, a.clock.gap()).Seconds(),
+		SleepAttemptId:        a.readyReserve.ID,
 		PeerAddress:           a.peerAddress,
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
 	}}}, exited
 }
 
-// report queues a message on the open session. Without one it is dropped;
-// the next Hello carries the current state.
 func (a *Agent) report(m *hostproto.HostMessage) {
 	a.mu.Lock()
 	out := a.session
@@ -232,8 +212,6 @@ func (a *Agent) report(m *hostproto.HostMessage) {
 	}
 }
 
-// reportIfRoom queues a metrics or traces message only while the session
-// queue is at most half full, so they never crowd out reports and acks.
 func (a *Agent) reportIfRoom(m *hostproto.HostMessage) {
 	a.mu.Lock()
 	out := a.session
@@ -247,10 +225,6 @@ func (a *Agent) reportIfRoom(m *hostproto.HostMessage) {
 	}
 }
 
-// handle dispatches a command without waiting on containers, so commands
-// are never delayed by container work. It reports whether to acknowledge
-// the command: one the host failed to take is left for the server to send
-// again.
 func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 	switch body := command.GetBody().(type) {
 	case *hostproto.ServerMessage_Start:
@@ -276,7 +250,6 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 	case *hostproto.ServerMessage_LayerGrants:
 		a.layers.refresh(body.LayerGrants.GetLayers())
 	case *hostproto.ServerMessage_PlatformImages:
-		// Mount and builder containers keep reading their images' layers.
 		for _, image := range body.PlatformImages.GetImages() {
 			a.layers.refresh(image.GetLayers())
 		}
@@ -287,8 +260,6 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 			a.log.Error("storing a storage grant failed", "workspace_id", workspace, "error", err)
 			return false
 		}
-		// The snapshotter takes the grant off the receive loop, which
-		// acknowledges it once it holds it.
 		a.goOwned(func(ctx context.Context) {
 			if err := a.volumes.refreshGrant(ctx, workspace); err != nil {
 				a.log.Error("handing a storage grant to the snapshotter failed", "workspace_id", workspace, "error", err)
@@ -303,7 +274,6 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 	return true
 }
 
-// start is idempotent by container id: a known container restates its state.
 func (a *Agent) start(spec *hostproto.StartContainer) {
 	id := spec.GetContainerId()
 	if _, err := uuid.Parse(id); err != nil {
@@ -329,12 +299,9 @@ func (a *Agent) start(spec *hostproto.StartContainer) {
 		a.goOwned(func(ctx context.Context) { c.launch(ctx, spec) })
 		return
 	}
-	// A start sent again, as after a reconnect, carries fresh grants.
 	a.layers.refresh(spec.GetLayers())
 }
 
-// stop drains a known container. An unknown one is reported stopped, since
-// nothing of it runs here.
 func (a *Agent) stop(stop *hostproto.StopContainer) {
 	id := stop.GetContainerId()
 	if _, err := uuid.Parse(id); err != nil {

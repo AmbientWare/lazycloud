@@ -1,11 +1,6 @@
 import { api, type Schemas } from "@/lib/api/client";
 import type { JsonValue } from "@/lib/json";
 
-/**
- * Honest result of a playground call: the real HTTP status and body, plus the
- * created task id when the call ran as a task. Non-2xx answers resolve so
- * callers show the server's error.
- */
 export type InvokeResult = {
   status: number;
   ok: boolean;
@@ -29,10 +24,6 @@ function invokeResult(startedAt: number, { response, data, error }: Answer): Inv
   };
 }
 
-/**
- * Run a function's active release with JSON arguments. The server runs it as
- * a task and answers once it finishes or its wait runs out.
- */
 export async function invokeFunction(
   workspace: string,
   app: string,
@@ -49,10 +40,6 @@ export async function invokeFunction(
   );
 }
 
-/**
- * Submit a function call as a task, for a call whose return is a Python
- * object: the task stores the result and the playground shows it from there.
- */
 export async function invokeFunctionTask(
   workspace: string,
   app: string,
@@ -71,12 +58,6 @@ export async function invokeFunctionTask(
   return invokeResult(startedAt, { response, data: task ? { task } : undefined, error });
 }
 
-/**
- * Call an endpoint at its path on this origin, which the session cookie
- * authenticates. `path` is the endpoint's invoke path from its describe read
- * with the request's route appended. A GET or HEAD carries no body, so an
- * object payload becomes its query string, as the endpoint reads it.
- */
 export async function invokeHttp(
   path: string,
   method: string,
@@ -117,7 +98,6 @@ function withQuery(path: string, body: JsonValue): string {
   return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
 }
 
-/** The body's `args` and `kwargs` when it names them; otherwise the body is the keyword arguments. */
 function invocationArguments(body: JsonValue): {
   args: JsonValue[];
   kwargs: Record<string, JsonValue>;

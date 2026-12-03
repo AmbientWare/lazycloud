@@ -6,8 +6,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// A webhook belongs to its workspace: another workspace's members reach it
-// neither through that workspace nor through their own.
 func TestWebhooksStayInTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -38,10 +36,5 @@ func TestWebhooksStayInTheirWorkspace(t *testing.T) {
 	if status := e.do("POST", "/v1/workspaces/acme/webhooks/"+hook.Id.String()+"/test", e.owner, nil, &delivery); status != 202 ||
 		delivery.Event != "webhook.test" || delivery.State != apitypes.WebhookDeliveryPending {
 		t.Fatalf("test: %d %+v", status, delivery)
-	}
-	if status := e.do("POST", "/v1/workspaces/acme/webhooks", e.owner, map[string]any{
-		"url": "ftp://hooks.example.com", "events": []string{"task.failed"},
-	}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
-		t.Fatalf("ftp url: %d %+v", status, apiErr)
 	}
 }

@@ -1,14 +1,6 @@
-import { useEffect, useState } from "react";
-
-import { useReducedMotion } from "./useReducedMotion";
-import { usePreviewActivity } from "./usePreviewActivity";
+import { noise } from "./previewNoise";
+import { usePreviewActivity, usePreviewClock } from "./usePreviewActivity";
 import { MarketingCard } from "./MarketingPrimitives";
-
-/* Queue telemetry models one operational story from a deterministic sample
-   stream: ingress surges, the autoscaler observes sustained depth, workers
-   come online after a short delay, processing overtakes ingress, and the queue
-   drains before idle workers scale down. Logical samples represent two seconds
-   even though the accelerated preview advances faster on the landing page. */
 
 const CYCLE = 64;
 const WINDOW = 31;
@@ -37,12 +29,6 @@ const EMPTY_SAMPLE: Sample = {
   targetWorkers: 0,
   processing: 0,
 };
-
-/* Stable pseudo-noise keeps the trace organic without changing SSR output. */
-function noise(index: number, salt: number) {
-  const value = Math.sin(index * 12.9898 + salt * 78.233) * 43758.5453;
-  return value - Math.floor(value);
-}
 
 function burstAt(index: number, start: number, end: number, peak: number) {
   if (index < start || index > end) return 0;
@@ -75,9 +61,6 @@ const SAMPLES: Sample[] = (() => {
     depth = queuedBeforeProcessing - completed;
     idleSamples = depth === 0 ? idleSamples + 1 : 0;
 
-    /* The control loop evaluates periodically. Scale-out adds one ready worker
-       per interval; scale-down waits through an idle grace period. Processing
-       for this sample used the previous worker count, preserving startup lag. */
     if (index % SCALE_EVALUATION_SAMPLES === 0) {
       targetWorkers = Math.min(MAX_WORKERS, Math.ceil(depth / TARGET_TASKS_PER_WORKER));
     }
@@ -120,28 +103,16 @@ function tracePath(
 }
 
 export function LiveQueuePreview() {
-  const reducedMotion = useReducedMotion();
-  const { active, previewRef } = usePreviewActivity();
-  const [tick, setTick] = useState(START_TICK);
-
-  useEffect(() => {
-    if (reducedMotion || !active) return;
-
-    /* Selection owns the clock. Leaving this story unmounts the preview and
-       clears the timer, so every reactivation begins from the same loaded
-       operating frame and advances on the first interval. */
-    const timer = window.setInterval(() => {
-      setTick((current) => current + 1);
-    }, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, reducedMotion]);
-
-  const visibleTick = reducedMotion ? REDUCED_MOTION_TICK : tick;
+  const { active, previewRef, animationState } = usePreviewActivity();
+  const visibleTick = usePreviewClock({
+    active,
+    tickMs: TICK_MS,
+    initial: START_TICK,
+    settled: REDUCED_MOTION_TICK,
+  });
   const cycleTick = ((visibleTick % CYCLE) + CYCLE) % CYCLE;
   const current = SAMPLES[cycleTick] ?? EMPTY_SAMPLE;
 
-  /* Do not wrap the previous cycle into a fresh chart. Missing history is
-     represented by empty samples until this activation has produced it. */
   const windowSamples = Array.from({ length: WINDOW }, (_, index) => {
     const sampleIndex = cycleTick - WINDOW + 1 + index;
     return sampleIndex < 0 ? EMPTY_SAMPLE : (SAMPLES[sampleIndex] ?? EMPTY_SAMPLE);
@@ -163,28 +134,28 @@ export function LiveQueuePreview() {
 
   return (
     <div
-      className="marketing-queue-preview flex min-h-0 flex-1 flex-col"
-      data-animation-state={reducedMotion ? "settled" : active ? "running" : "paused"}
+      className="flex min-h-0 flex-1 flex-col gap-3"
+      data-animation-state={animationState}
       ref={previewRef}
     >
-      <div className="queue-metrics grid grid-cols-3 border-b border-border">
+      <div className="queue-metrics">
         <QueueMetric
           label="Queued tasks"
           value={`${current.depth}`}
           detail="waiting"
-          tone="brand"
+          tone="warning"
         />
         <QueueMetric
           label="Processing"
           value={`${current.processing}`}
           detail="tasks running"
-          tone="warning"
+          tone="positive"
         />
         <QueueMetric
           label="Workers online"
           value={`${current.workers}`}
           detail={`target ${current.targetWorkers} · max ${MAX_WORKERS}`}
-          tone="positive"
+          tone="brand"
         />
       </div>
 

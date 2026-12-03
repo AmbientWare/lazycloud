@@ -4,12 +4,6 @@ import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 
-/**
- * Contains a render-time throw to one panel: the surrounding page, shell, and
- * sibling panels stay interactive while the failed region shows a retry
- * affordance. Give the boundary a `key` tied to the inspected resource so a
- * selection change discards a previous failure automatically.
- */
 export class PanelErrorBoundary extends Component<
   { title: string; children: ReactNode; compact?: boolean; className?: string },
   { error: unknown; failed: boolean }
@@ -36,11 +30,6 @@ export class PanelErrorBoundary extends Component<
   }
 }
 
-/**
- * Route-level `errorComponent`: replaces one route's content inside the shell
- * so navigation, breadcrumbs, and sibling surfaces stay alive. Retry resets
- * cached query state and router matches before re-rendering the route.
- */
 export function RouteErrorFallback({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const queryClient = useQueryClient();

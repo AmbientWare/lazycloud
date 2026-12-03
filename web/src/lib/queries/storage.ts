@@ -1,12 +1,11 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
 
-import { allPages } from "./infinite-list";
+import { allPages, LIST_PAGE_SIZE, nextListCursor } from "./infinite-list";
 import { criticalLiveQueryMeta, workspaceQueryKeys } from "./workspace-keys";
 
-/** Every page of a collection; the storage tabs list all of it. */
-// --- Secrets (collection reads carry no value; cleartext is fetched only on demand) ---
+export const READ_URL_TTL_SECONDS = 300;
 
 export function secretsQueryOptions(workspace: string) {
   return queryOptions({
@@ -28,7 +27,6 @@ const secretPath = (workspace: string, secret: string) => ({
   params: { path: { workspace, secret } },
 });
 
-/** Store a secret's value; `exists` false only creates it, true only replaces it. */
 export function setSecret(workspace: string, name: string, value: string, exists: boolean) {
   const header = exists ? { "If-Match": "*" as const } : { "If-None-Match": "*" as const };
   return ok(
@@ -50,24 +48,22 @@ export function deleteSecret(workspace: string, name: string) {
   return ok(api.DELETE("/v1/workspaces/{workspace}/secrets/{secret}", secretPath(workspace, name)));
 }
 
-// --- Disks (created by the workloads that declare them) ---
-
-const DISK_PAGE_SIZE = 50;
-
 export function disksQueryOptions(workspace: string) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.storage.disks(workspace),
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      ok(
+    queryFn: async ({ pageParam }) => {
+      const page = await ok(
         api.GET("/v1/workspaces/{workspace}/disks", {
           params: {
             path: { workspace },
-            query: { limit: DISK_PAGE_SIZE, cursor: pageParam || undefined },
+            query: { limit: LIST_PAGE_SIZE, cursor: pageParam || undefined },
           },
         }),
-      ),
-    getNextPageParam: (page) => page.next_cursor,
+      );
+      return { data: page.disks, next: page.next_cursor ?? "" };
+    },
+    getNextPageParam: nextListCursor,
     meta: criticalLiveQueryMeta,
   });
 }
@@ -79,8 +75,6 @@ export function deleteDisk(workspace: string, disk: string) {
     }),
   );
 }
-
-// --- Volumes ---
 
 const volumePath = (workspace: string, volume: string) => ({
   params: { path: { workspace, volume } },
@@ -102,7 +96,6 @@ export function volumesQueryOptions(workspace: string) {
   });
 }
 
-/** Creates the volume, or returns the existing one of that name. */
 export function createVolume(workspace: string, name: string) {
   return ok(
     api.POST("/v1/workspaces/{workspace}/volumes", {
@@ -112,7 +105,6 @@ export function createVolume(workspace: string, name: string) {
   );
 }
 
-/** Refused with a conflict while a container that mounts the volume has not stopped. */
 export function deleteVolume(workspace: string, name: string) {
   return ok(api.DELETE("/v1/workspaces/{workspace}/volumes/{volume}", volumePath(workspace, name)));
 }
@@ -137,13 +129,11 @@ export function volumeFilesQueryOptions(workspace: string, volume: string, path:
   });
 }
 
-/** Files up to this size go up in one presigned PUT, larger ones as a multipart upload. */
 const SINGLE_PUT_BYTES = 64 * 1024 * 1024;
 const MIN_PART_BYTES = 16 * 1024 * 1024;
 const MAX_PARTS = 10_000;
 const PART_CONCURRENCY = 4;
 
-/** Upload a file into `path`, straight to the object store through presigned URLs. */
 export async function uploadVolumeFile(
   workspace: string,
   volume: string,
@@ -193,7 +183,6 @@ export async function uploadVolumeFile(
       }),
     );
   } catch (error) {
-    // Aborting makes the store drop the parts already sent.
     await ok(
       api.POST("/v1/workspaces/{workspace}/volumes/{volume}/uploads/abort", {
         ...target,
@@ -210,7 +199,6 @@ async function putBytes(url: string, body: Blob): Promise<string | null> {
   return response.headers.get("ETag");
 }
 
-/** Removes a file, or a directory and everything under it. */
 export function deleteVolumePath(workspace: string, volume: string, path: string) {
   return ok(
     api.DELETE("/v1/workspaces/{workspace}/volumes/{volume}/files", {
@@ -219,7 +207,6 @@ export function deleteVolumePath(workspace: string, volume: string, path: string
   );
 }
 
-/** A short-lived download link that browsers save as a file; it carries no session. */
 export async function volumeDownloadUrl(
   workspace: string,
   volume: string,
@@ -228,21 +215,15 @@ export async function volumeDownloadUrl(
   const presigned = await ok(
     api.POST("/v1/workspaces/{workspace}/volumes/{volume}/files/url", {
       ...volumePath(workspace, volume),
-      body: { path: relativePath(path), method: "get", expires_seconds: 300, download: true },
+      body: {
+        path: relativePath(path),
+        method: "get",
+        expires_seconds: READ_URL_TTL_SECONDS,
+        download: true,
+      },
     }),
   );
   return presigned.url;
-}
-
-/** Have the browser save a download link; the store's response names the file. */
-export function saveUrl(url: string, filename: string): void {
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = "noopener noreferrer";
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
 }
 
 function relativePath(path: string): string {
@@ -252,4 +233,15 @@ function relativePath(path: string): string {
 function joinRelativePath(path: string, name: string): string {
   const relative = relativePath(path);
   return relative ? `${relative}/${name}` : name;
+}
+
+export function refreshVolumes(queryClient: QueryClient, workspace: string, volume?: string) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.storage.volumes(workspace) }),
+    volume === undefined
+      ? undefined
+      : queryClient.invalidateQueries({
+          queryKey: workspaceQueryKeys.storage.volumePath(workspace, volume),
+        }),
+  ]);
 }

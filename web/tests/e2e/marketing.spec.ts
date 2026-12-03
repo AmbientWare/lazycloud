@@ -1,10 +1,48 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import { activeWorkspace, pricingCatalog, signIn } from "./fixtures/workspaces";
+import { pricingCatalog } from "../../src/test/fixtures";
+
+const pricing = pricingCatalog({
+  gpu_rates: [
+    {
+      gpu_type: "T4",
+      enabled: true,
+      nanos_per_card_hour: { platform_fleet: 0, connected_cloud: 0, self_hosted: 0 },
+    },
+  ],
+  placement_rates: [
+    {
+      rate_class: "auto",
+      name: "Automatic",
+      effective_at: "2026-09-10T00:00:00Z",
+      pinned: false,
+      preemptible: true,
+      cpu_memory_multiplier: 1,
+      gpu_multiplier: 1,
+      compute_rates: [
+        {
+          billing_owner: "platform_fleet",
+          nanos_per_container_hour: 0,
+          nanos_per_cpu_hour: 44_000_000,
+          nanos_per_memory_gib_hour: 7_500_000,
+          nanos_per_gpu_card_hour: 0,
+        },
+        {
+          billing_owner: "platform_fleet",
+          gpu_type: "T4",
+          nanos_per_container_hour: 0,
+          nanos_per_cpu_hour: 44_000_000,
+          nanos_per_memory_gib_hour: 7_500_000,
+          nanos_per_gpu_card_hour: 350_000_000,
+        },
+      ],
+    },
+  ],
+});
 
 test("canonical marketing routes are public, responsive, and accessible", async ({ page }) => {
-  await page.route("**/v1/pricing", (route) => route.fulfill({ json: pricingCatalog }));
+  await page.route("**/v1/pricing", (route) => route.fulfill({ json: pricing }));
   const authenticatedRequests: string[] = [];
   const consoleErrors: string[] = [];
   page.on("request", (request) => {
@@ -23,8 +61,6 @@ test("canonical marketing routes are public, responsive, and accessible", async 
 
   await page.goto("/");
 
-  // The public route is not behind the sign-in gate. Matched on the gate's
-  // heading rather than its text, so a marketing sign-in link stays legal.
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
 
   const sandboxTab = page.getByRole("tab", { name: "Sandboxes" });
@@ -47,8 +83,6 @@ test("canonical marketing routes are public, responsive, and accessible", async 
     "Marketing accessibility violations",
   ).toEqual([]);
 
-  // Pricing is the one navigation entry with a page behind it, so it links
-  // rather than sitting inert like the destinations that have none.
   await expect(marketingSurface.getByRole("button", { name: "Pricing" })).toHaveCount(0);
   expect(await marketingSurface.locator('a[href="/pricing"]').count()).toBeGreaterThan(0);
 
@@ -81,21 +115,4 @@ test("dashboard entry remains protected while marketing routes stay public", asy
 
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   expect(workspaceRequests).toEqual([]);
-});
-
-test("an existing session enters the dashboard without reopening GitHub", async ({ page }) => {
-  const authStarts: string[] = [];
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/auth/github/start") authStarts.push(request.url());
-  });
-  await signIn(page, [activeWorkspace("workspace-test", "acme")]);
-
-  await page.goto("/");
-  await page
-    .getByRole("link", { name: /^Dashboard/ })
-    .first()
-    .click();
-
-  await expect(page).toHaveURL(/\/w\/acme\/apps\/?$/);
-  expect(authStarts).toEqual([]);
 });

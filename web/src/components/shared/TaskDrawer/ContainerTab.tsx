@@ -28,9 +28,7 @@ export function ContainerTab({
   live,
 }: {
   workspace: string;
-  /** The container of the latest attempt, or the one that served the request. */
   containerId: string | undefined;
-  /** Whether the task may still be given a container. */
   waiting: boolean;
   live: boolean;
 }) {
@@ -66,7 +64,6 @@ function ContainerDetails({
   const metrics = useQuery(containerMetricsQueryOptions(workspace, container.id, live));
   const lifecycle = useQuery(containerLifecycleQueryOptions(workspace, container.id));
 
-  // Capture the last recorded sample after a live task terminates.
   const wasLive = useRef(live);
   useEffect(() => {
     if (wasLive.current && !live) {
@@ -106,7 +103,10 @@ function ContainerDetails({
     <div className="space-y-5 p-4">
       <section aria-labelledby="container-identity-heading">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h3 id="container-identity-heading" className="mono min-w-0 truncate text-sm font-medium">
+          <h3
+            id="container-identity-heading"
+            className="font-mono min-w-0 truncate text-sm font-medium"
+          >
             {`${container.function}-${shortId(container.id)}`}
           </h3>
           <StatusChip status={container.state} live={container.state === "ready"} />

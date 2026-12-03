@@ -1,12 +1,7 @@
-"""Keep a running container's /workspace in step with a local directory.
-
-Files go through the container file operations: each changed file is written
-whole, each removed one deleted. Relative paths land under /workspace.
-"""
-
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +22,6 @@ from lazycloud.source_sync import (
 from lazycloud.terminal import Terminal
 
 DEFAULT_SYNC_DEBOUNCE_SECONDS = 0.1
-# Uploads in flight at once; each is one request to the container.
 SYNC_CONCURRENCY = 8
 
 
@@ -50,7 +44,6 @@ class ContainerWorkspaceSyncer:
     terminal: Terminal | None = None
     debounce_seconds: float = DEFAULT_SYNC_DEBOUNCE_SECONDS
     _stop_event: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
-    # Set by a file change and by stop, so the follow loop never polls.
     _wake: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _snapshot: dict[str, FileState] | None = field(default=None, init=False, repr=False)
@@ -61,28 +54,20 @@ class ContainerWorkspaceSyncer:
         return Path(self.local_dir).expanduser().resolve()
 
     def sync_once(self) -> None:
-        """Write every selected file of the directory into the container."""
         if ensure_source_ignore_file(self.root):
             self._detail(SOURCE_IGNORE_FILE_WRITTEN_NOTICE)
-        snapshot = _snapshot(self.root)
+        snapshot = snapshot_files(self.root)
         self._apply(sorted(snapshot), [])
         self._snapshot = snapshot
         self._detail(f"Synced {len(snapshot)} files")
 
     def start(self) -> None:
-        """Follow later changes in a background thread until `stop`.
-
-        The watch is in place when this returns, so no later change is missed.
-        """
         if self._thread is not None:
             return
-        if self._snapshot is None:
-            self._snapshot = _snapshot(self.root)
-        observer = Observer()
-        observer.schedule(_Changes(self._wake), str(self.root), recursive=True)
-        observer.start()
+        snapshot = self._snapshot if self._snapshot is not None else snapshot_files(self.root)
+        observer = watch_files(self.root, self._wake)
         self._thread = threading.Thread(
-            target=self._run, args=(observer,), name="workspace-sync", daemon=True
+            target=self._run, args=(observer, snapshot), name="workspace-sync", daemon=True
         )
         self._thread.start()
 
@@ -96,27 +81,20 @@ class ContainerWorkspaceSyncer:
         if self._failure is not None:
             raise WorkspaceSyncError(f"directory sync failed: {self._failure}") from self._failure
 
-    def _run(self, observer: BaseObserver) -> None:
+    def _run(self, observer: BaseObserver, snapshot: dict[str, FileState]) -> None:
         try:
-            while True:
-                self._wake.wait()
-                if self._stop_event.wait(self.debounce_seconds):
-                    return
-                self._wake.clear()
-                previous = self._snapshot or {}
-                current = _snapshot(self.root)
-                removed = sorted(set(previous) - set(current))
-                changed = sorted(p for p, state in current.items() if previous.get(p) != state)
-                if not removed and not changed:
-                    continue
-                self._apply(changed, removed)
-                self._snapshot = current
-                self._detail(f"Synced {len(changed)} changed, {len(removed)} removed")
+            sync_changes(
+                observer,
+                self.root,
+                snapshot,
+                wake=self._wake,
+                stop=self._stop_event,
+                debounce_seconds=self.debounce_seconds,
+                apply=self._apply,
+                detail=self._detail,
+            )
         except Exception as exc:
             self._failure = exc
-        finally:
-            observer.stop()
-            observer.join()
 
     def _apply(self, changed: list[str], removed: list[str]) -> None:
         container = UUID(self.container_id)
@@ -154,7 +132,7 @@ class ContainerWorkspaceSyncer:
             self.terminal.detail(message)
 
 
-class _Changes(FileSystemEventHandler):
+class FileChanges(FileSystemEventHandler):
     def __init__(self, wake: threading.Event) -> None:
         self.wake = wake
 
@@ -163,19 +141,45 @@ class _Changes(FileSystemEventHandler):
             self.wake.set()
 
 
-def sync_local_workspace(
+def watch_files(root: Path, wake: threading.Event) -> BaseObserver:
+    observer = Observer()
+    observer.schedule(FileChanges(wake), str(root), recursive=True)
+    observer.start()
+    return observer
+
+
+def sync_changes(
+    observer: BaseObserver,
+    root: Path,
+    snapshot: dict[str, FileState],
     *,
-    container_id: str,
-    local_dir: str,
-    client: WorkloadsClient,
-    terminal: Terminal | None = None,
+    wake: threading.Event,
+    stop: threading.Event,
+    debounce_seconds: float,
+    apply: Callable[[list[str], list[str]], None],
+    detail: Callable[[str], None],
 ) -> None:
-    ContainerWorkspaceSyncer(
-        container_id=container_id, local_dir=local_dir, client=client, terminal=terminal
-    ).sync_once()
+    try:
+        while not stop.is_set():
+            if not wake.wait(0.5):
+                continue
+            if stop.wait(debounce_seconds):
+                return
+            wake.clear()
+            current = snapshot_files(root)
+            removed = sorted(set(snapshot) - set(current))
+            changed = sorted(p for p, state in current.items() if snapshot.get(p) != state)
+            if not removed and not changed:
+                continue
+            apply(changed, removed)
+            snapshot = current
+            detail(f"Synced {len(changed)} changed, {len(removed)} removed")
+    finally:
+        observer.stop()
+        observer.join()
 
 
-def _snapshot(root: Path) -> dict[str, FileState]:
+def snapshot_files(root: Path) -> dict[str, FileState]:
     files: dict[str, FileState] = {}
     for path in collect_source_files(root):
         try:
@@ -190,4 +194,11 @@ def _snapshot(root: Path) -> dict[str, FileState]:
     return files
 
 
-__all__ = ["ContainerWorkspaceSyncer", "WorkspaceSyncError", "sync_local_workspace"]
+__all__ = [
+    "ContainerWorkspaceSyncer",
+    "FileState",
+    "WorkspaceSyncError",
+    "snapshot_files",
+    "sync_changes",
+    "watch_files",
+]

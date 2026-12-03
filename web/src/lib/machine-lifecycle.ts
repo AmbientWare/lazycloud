@@ -1,8 +1,7 @@
 import type { Schemas } from "@/lib/api/client";
 
-type Tone = "success" | "warning" | "danger" | "muted";
+import type { BadgeTone } from "@/components/ui/badge";
 
-/** What the capacity badge should say beside the lifecycle, or nothing when the host is fine. */
 export function capacityBadge({
   lifecycle,
   connected,
@@ -11,7 +10,7 @@ export function capacityBadge({
   lifecycle: Schemas["MachineLifecycle"];
   connected: boolean;
   capacityState: Schemas["CapacityState"];
-}): { label: string; tone: Tone } | null {
+}): { label: string; tone: BadgeTone } | null {
   if (lifecycle === "ready" && !connected) return { label: "Offline", tone: "danger" };
   switch (capacityState) {
     case "available":
@@ -23,9 +22,4 @@ export function capacityBadge({
     case "cordoned":
       return { label: "Cordoned", tone: "muted" };
   }
-}
-
-export function humanize(value: string): string {
-  const spaced = value.replaceAll("_", " ");
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }

@@ -35,8 +35,6 @@ type DevboxContainerRow struct {
 	LastConnection  time.Time
 }
 
-// The newest live serve container of the workload, with the start stages
-// its host finished and its open connections.
 func (q *Queries) DevboxContainer(ctx context.Context, workloadID uuid.UUID) (DevboxContainerRow, error) {
 	row := q.db.QueryRow(ctx, devboxContainer, workloadID)
 	var i DevboxContainerRow
@@ -86,7 +84,6 @@ type DevboxWorkloadRow struct {
 	SameName        int32
 }
 
-// A pod deployment with its active release and app, in the workspace.
 func (q *Queries) DevboxWorkload(ctx context.Context, arg DevboxWorkloadParams) (DevboxWorkloadRow, error) {
 	row := q.db.QueryRow(ctx, devboxWorkload, arg.ID, arg.WorkspaceID)
 	var i DevboxWorkloadRow
@@ -127,8 +124,6 @@ type PodFailureRow struct {
 	Reason string
 }
 
-// The newest serve container of the workload that failed to start, and
-// why: of those stopped after @since, or of all without one.
 func (q *Queries) PodFailure(ctx context.Context, arg PodFailureParams) (PodFailureRow, error) {
 	row := q.db.QueryRow(ctx, podFailure, arg.WorkloadID, arg.Since)
 	var i PodFailureRow

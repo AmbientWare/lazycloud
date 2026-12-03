@@ -17,7 +17,6 @@ const countLiveReleaseContainers = `-- name: CountLiveReleaseContainers :one
 select count(*)::int from containers where release_id = $1::uuid and state <> 'stopped'
 `
 
-// Work for a release without live containers needs one started.
 func (q *Queries) CountLiveReleaseContainers(ctx context.Context, releaseID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, countLiveReleaseContainers, releaseID)
 	var column_1 int32
@@ -94,7 +93,6 @@ type InsertTasksRow struct {
 	CreatedAt time.Time
 }
 
-// One statement inserts every task and its input; rows return in input order.
 func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]InsertTasksRow, error) {
 	rows, err := q.db.Query(ctx, insertTasks,
 		arg.Encodings,
@@ -154,13 +152,11 @@ type LockFunctionForSubmitRow struct {
 	AppName      string
 	AppState     string
 	ReleaseID    uuid.UUID
-	Version      *int32
+	Version      *int
 	Spec         apitypes.WorkloadSpec
 	PreviewLive  bool
 }
 
-// The workload lock makes the max_pending_tasks count exact for this submit.
-// Without a release id the task runs on the active release.
 func (q *Queries) LockFunctionForSubmit(ctx context.Context, arg LockFunctionForSubmitParams) (LockFunctionForSubmitRow, error) {
 	row := q.db.QueryRow(ctx, lockFunctionForSubmit,
 		arg.ReleaseID,
@@ -206,7 +202,6 @@ type LockUpstreamTasksRow struct {
 // FOR SHARE holds each upstream's status until the submit commits, so an
 // upstream either finished before and is read here, or finishes after and
 // sees the new dependency rows.
-// A succeeded upstream reports the size of the result it hands on.
 func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksParams) ([]LockUpstreamTasksRow, error) {
 	rows, err := q.db.Query(ctx, lockUpstreamTasks, arg.Ids, arg.WorkspaceID)
 	if err != nil {

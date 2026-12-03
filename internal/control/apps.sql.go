@@ -112,7 +112,7 @@ where a.workspace_id = $1
   and exists (select 1 from workloads w
               where w.app_id = a.id and w.desired_state <> 'deleted' and w.active_release_id is not null)
 order by a.name
-limit $5
+limit $5::bigint
 `
 
 type ListAppsParams struct {
@@ -120,7 +120,7 @@ type ListAppsParams struct {
 	State       *string
 	Search      *string
 	After       string
-	MaxRows     int32
+	MaxRows     int64
 }
 
 type ListAppsRow struct {
@@ -187,7 +187,6 @@ type LockAppRow struct {
 	CreatedAt time.Time
 }
 
-// An id names a deleted app too; a name only a live one.
 func (q *Queries) LockApp(ctx context.Context, arg LockAppParams) (LockAppRow, error) {
 	row := q.db.QueryRow(ctx, lockApp, arg.WorkspaceID, arg.ID)
 	var i LockAppRow

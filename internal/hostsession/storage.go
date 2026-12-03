@@ -12,17 +12,15 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 const (
-	// grantRefresh is how long before expiry a host gets a fresh storage
-	// grant.
 	grantRefresh = 30 * time.Minute
 )
 
@@ -30,9 +28,6 @@ const (
 // grant before a later sync sends it again.
 const GrantAckWait = 2 * time.Second
 
-// storageRefusal is storage a start needs that the storage owner refused:
-// a cloud bucket or the workspace's storage grant. The container fails
-// with reason; the host's other containers and its session are unaffected.
 type storageRefusal struct {
 	reason string
 	err    error
@@ -42,11 +37,6 @@ func (e *storageRefusal) Error() string { return e.err.Error() }
 
 func (e *storageRefusal) Unwrap() error { return e.err }
 
-// refusal returns err as a *storageRefusal of what, such as "storage grant"
-// or "cloud bucket at /data", when it is one of the storage owner's typed
-// refusals, with the cause its owner is shown. Any other error, such as the
-// database's or the object store's failure, is returned as it is, so the
-// start is tried again.
 func refusal(what string, err error) error {
 	var (
 		refusedReq *apitypes.Error
@@ -68,8 +58,6 @@ func refusal(what string, err error) error {
 	return &storageRefusal{reason: what + " unavailable: " + cause, err: fmt.Errorf("%s: %w", what, err)}
 }
 
-// bucketKeys names the workspace secrets holding the keys of the spec's
-// cloud buckets.
 func bucketKeys(spec apitypes.WorkloadSpec) []string {
 	var names []string
 	if spec.Volumes != nil {
@@ -82,8 +70,6 @@ func bucketKeys(spec apitypes.WorkloadSpec) []string {
 	return names
 }
 
-// volumeMounts records the container's volume mounts and returns them as the
-// host sees them, each cloud bucket with its keys from secrets.
 func (s *Server) volumeMounts(ctx context.Context, start execution.StartCommand, secrets map[string]string) ([]*hostproto.VolumeMount, error) {
 	if start.Spec.Volumes == nil || len(*start.Spec.Volumes) == 0 {
 		return nil, nil
@@ -106,7 +92,7 @@ func (s *Server) volumeMounts(ctx context.Context, start execution.StartCommand,
 				return nil, refusal("cloud bucket at "+m.MountPath, err)
 			}
 			mount.Source = &hostproto.VolumeMount_CloudBucket{CloudBucket: &hostproto.CloudBucket{
-				Bucket: loc.Bucket, Prefix: database.Value(b.Prefix), Region: loc.Region, Endpoint: loc.Endpoint,
+				Bucket: loc.Bucket, Prefix: pick.Value(b.Prefix), Region: loc.Region, Endpoint: loc.Endpoint,
 				ForcePathStyle: loc.PathStyle, AccessKeyId: secrets[b.AccessKeySecret], SecretAccessKey: secrets[b.SecretKeySecret],
 			}}
 		}
@@ -115,8 +101,6 @@ func (s *Server) volumeMounts(ctx context.Context, start execution.StartCommand,
 	return out, nil
 }
 
-// usesWorkspaceBucket reports whether a start mounts platform volumes or
-// disks, which need the workspace's storage grant.
 func usesWorkspaceBucket(start *hostproto.StartContainer) bool {
 	if len(start.GetDisks()) > 0 {
 		return true
@@ -129,8 +113,6 @@ func usesWorkspaceBucket(start *hostproto.StartContainer) bool {
 	return false
 }
 
-// hostGrant is the storage grant this session sent the host for one
-// workspace, and whether the host confirmed it stored it.
 type hostGrant struct {
 	msg     *hostproto.ServerMessage
 	expires time.Time
@@ -138,17 +120,10 @@ type hostGrant struct {
 	acked   bool
 }
 
-// held reports whether the host holds the grant and may use it now.
 func (g *hostGrant) held() bool {
 	return g != nil && g.acked && time.Now().Before(g.expires)
 }
 
-// ensureGrant keeps a storage grant for workspace on the host. A grant the
-// host has not confirmed within Config.GrantAckWait is sent again, and one close
-// to expiry is replaced. A storage refusal while the host holds no grant
-// is a *storageRefusal. Any other failure to issue one is logged and tried
-// again at the next sync: the host keeps using a grant it holds, and a
-// start waiting for its first grant fails if none arrives in time.
 func (sess *session) ensureGrant(ctx context.Context, workspace identity.WorkspaceID) error {
 	g := sess.grants[workspace]
 	if g != nil && time.Until(g.expires) > grantRefresh {
@@ -184,14 +159,13 @@ func (sess *session) ensureGrant(ctx context.Context, workspace identity.Workspa
 
 func (sess *session) sendGrant(workspace identity.WorkspaceID, g *hostGrant) error {
 	if err := sess.stream.Send(g.msg); err != nil {
-		return err //nolint:wrapcheck // The stream's status ends the session.
+		return err
 	}
 	g.sentAt = time.Now()
 	sess.grants[workspace] = g
 	return nil
 }
 
-// grantAcked records that the host stored the grant command names.
 func (sess *session) grantAcked(command string) {
 	for _, g := range sess.grants {
 		if g.msg.GetCommandId() == command {
@@ -200,9 +174,6 @@ func (sess *session) grantAcked(command string) {
 	}
 }
 
-// refreshGrants keeps a fresh grant on the host for every workspace whose
-// volumes or disks its live containers use, and forgets the others. A grant
-// that cannot be issued is tried again at the next sync.
 func (sess *session) refreshGrants(ctx context.Context) error {
 	workspaces, err := sess.server.storage.HostMountWorkspaces(ctx, sess.host)
 	if err != nil {
@@ -236,8 +207,6 @@ func parseDiskCall(containerID, diskID string) (uuid.UUID, uuid.UUID, error) {
 	return container, disk, nil
 }
 
-// diskError maps disk refusals to status codes. Plan and payment refusals
-// keep their message, which the host reports as the container's start failure.
 func (s *Server) diskError(ctx context.Context, err error) error {
 	if errors.Is(err, storage.ErrStaleLease) {
 		return status.Error(codes.FailedPrecondition, "the container does not hold the disk")
@@ -339,12 +308,6 @@ func (s *Server) ReleaseDisk(ctx context.Context, req *hostproto.ReleaseDiskRequ
 	return &hostproto.ReleaseDiskResponse{}, nil
 }
 
-// diskOperations maps the host's disk operations to the API's.
-var diskOperations = map[hostproto.DiskOperation]apitypes.DiskOperation{ //nolint:gochecknoglobals // constant table
-	hostproto.DiskOperation_DISK_OPERATION_PUBLISH: apitypes.DiskOperationPublish,
-	hostproto.DiskOperation_DISK_OPERATION_RELEASE: apitypes.DiskOperationRelease,
-}
-
 // RecordDiskFailure records or clears the holder's last disk failure.
 func (s *Server) RecordDiskFailure(ctx context.Context, req *hostproto.RecordDiskFailureRequest) (*hostproto.RecordDiskFailureResponse, error) {
 	container, disk, err := parseDiskCall(req.GetContainerId(), req.GetDiskId())
@@ -353,7 +316,10 @@ func (s *Server) RecordDiskFailure(ctx context.Context, req *hostproto.RecordDis
 	}
 	var failure *storage.DiskFailure
 	if f := req.GetFailure(); f != nil {
-		operation, ok := diskOperations[f.GetOperation()]
+		operation, ok := map[hostproto.DiskOperation]apitypes.DiskOperation{
+			hostproto.DiskOperation_DISK_OPERATION_PUBLISH: apitypes.DiskOperationPublish,
+			hostproto.DiskOperation_DISK_OPERATION_RELEASE: apitypes.DiskOperationRelease,
+		}[f.GetOperation()]
 		if !ok {
 			return nil, status.Errorf(codes.InvalidArgument, "unknown disk operation %s", f.GetOperation())
 		}

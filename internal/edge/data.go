@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,48 +13,46 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// streamWait bounds how long a request waits for an agent to open a stream
-// once it asked for one.
 const streamWait = 10 * time.Second
 
-// maxIdleStreams bounds the idle streams one host parks; more are ended at
-// once and the agent opens them again only when asked.
 const maxIdleStreams = 256
 
-// hostStreams holds each connected agent's idle Forward streams.
 type hostStreams struct {
 	mu     sync.Mutex
 	hosts  map[uuid.UUID]*hostPool
 	closed bool
-	// shut is closed by Shutdown, which ends every Listen call.
-	shut chan struct{}
+	shut   chan struct{}
 }
 
 type hostPool struct {
-	idle []*parkedStream
-	// waiting counts requests that found no idle stream.
+	idle    []*parkedStream
 	waiting int
-	// opened is closed and replaced when a stream parks.
-	opened chan struct{}
-	// demand reaches the host's Listen call, if one is open.
-	demand chan int32
+	opened  chan struct{}
+	demand  chan int32
 }
 
-// parkedStream is a stream to an agent for one request: one of its Forward
-// streams parked here, or a relay through the edge that holds them.
 type parkedStream struct {
-	stream forwardStream
-	// done ends a parked RPC with err once the request is over.
-	done chan struct{}
-	err  error
-	once sync.Once
-	// onFinish ends a relayed stream; relayed marks one.
+	stream   forwardStream
+	done     chan struct{}
+	err      error
+	once     sync.Once
 	onFinish func(error)
 	relayed  bool
+}
+
+func (p *parkedStream) sendData(data []byte) (int, error) {
+	for start := 0; start < len(data); start += hostproto.ForwardChunk {
+		chunk := bytes.Clone(data[start:min(start+hostproto.ForwardChunk, len(data))])
+		if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Data{Data: chunk}}); err != nil {
+			return start, fmt.Errorf("send data: %w", err)
+		}
+	}
+	return len(data), nil
 }
 
 func (p *parkedStream) finish(err error) {
@@ -66,7 +65,6 @@ func (p *parkedStream) finish(err error) {
 	})
 }
 
-// listening returns the hosts whose Listen call this edge holds.
 func (h *hostStreams) listening() []uuid.UUID {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -79,8 +77,6 @@ func (h *hostStreams) listening() []uuid.UUID {
 	return hosts
 }
 
-// connected reports whether the host's agent holds its data connection to
-// this edge.
 func (h *hostStreams) connected(host uuid.UUID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -131,7 +127,6 @@ func (s *Server) Listen(_ *hostproto.ListenRequest, stream grpc.ServerStreamingS
 	pool := h.poolLocked(id)
 	pool.demand = demand
 	h.mu.Unlock()
-	// Other edges relay requests for the host here while this call lasts.
 	s.edge.linkHost(stream.Context(), id)
 	defer func() {
 		h.mu.Lock()
@@ -195,7 +190,6 @@ func (s *Server) Forward(stream grpc.BidiStreamingServer[hostproto.ForwardUp, ho
 		}
 	}
 	h.mu.Unlock()
-	// A request took the stream as the agent went away; it ends the RPC.
 	<-p.done
 	return p.err
 }
@@ -220,11 +214,8 @@ func (e *Edge) Shutdown() {
 	}
 }
 
-// errNoStream means the container's agent opened no stream in time.
 var errNoStream = errors.New("the container's host is not connected")
 
-// take returns an idle stream of host, asking the agent for more when none
-// is idle, until ctx ends or streamWait passes.
 func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, error) {
 	timer := time.NewTimer(streamWait)
 	defer timer.Stop()
@@ -233,7 +224,6 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, 
 		h.mu.Lock()
 		pool := h.poolLocked(host)
 		if n := len(pool.idle); n > 0 {
-			// The newest stream is the one most likely still connected.
 			p := pool.idle[n-1]
 			pool.idle = pool.idle[:n-1]
 			if asked {
@@ -253,10 +243,8 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, 
 		}
 		opened := pool.opened
 		if pool.demand != nil {
-			// The agent opens streams until this many are idle, so a
-			// repeated ask never opens more.
 			select {
-			case pool.demand <- int32(min(pool.waiting, maxIdleStreams)): //nolint:gosec // bounded by maxIdleStreams
+			case pool.demand <- arith.ClampInt32(min(pool.waiting, maxIdleStreams)):
 			default:
 			}
 		}

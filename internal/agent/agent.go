@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,42 +40,26 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// Paths inside every workload container.
 const (
-	containerRuntimeDir = "/opt/lazycloud/runtime"
-	containerSupervisor = "/opt/lazycloud/bin/supervisor"
-	containerWorkspace  = "/workspace"
-	containerLinkDir    = "/run/lazycloud"
-	// containerVolumeCache mirrors the volume mount paths with the complete
-	// objects the host caches, and containerVolumeCacheLib is the library
-	// workloads preload to open them in place of the mounts' files.
+	containerRuntimeDir     = "/opt/lazycloud/runtime"
+	containerSupervisor     = "/opt/lazycloud/bin/supervisor"
+	containerWorkspace      = "/workspace"
+	containerLinkDir        = "/run/lazycloud"
 	containerVolumeCache    = "/opt/lazycloud/volume-cache"
 	containerVolumeCacheLib = "/opt/lazycloud/lib/volume-cache.so"
 	linkSocketName          = "agent.sock"
-	// httpSocketName is where an HTTP workload's supervisor serves requests,
-	// in the same directory as the link socket.
-	httpSocketName = "http.sock"
-	// containerAPIDir is a tmpfs in which the supervisor creates the
-	// container API socket.
-	containerAPIDir    = "/run/lazycloud-api"
-	containerAPISocket = containerAPIDir + "/api.sock"
+	httpSocketName          = "http.sock"
+	containerAPIDir         = "/run/lazycloud-api"
+	containerAPISocket      = containerAPIDir + "/api.sock"
 )
 
-// maxIdleRequestConns bounds kept-alive connections to one container's
-// supervisor.
 const maxIdleRequestConns = 64
 
 // maxSocketPath is the longest Unix socket path Linux accepts.
 const maxSocketPath = 107
 
-// maxMessageBytes bounds host connection messages. A claim can carry several
-// 16 MiB inputs; the server limits how many it returns.
 const maxMessageBytes = 512 << 20
 
-// ContainerdSocket is the containerd Docker runs on.
-const ContainerdSocket = "/run/containerd/containerd.sock"
-
-// dockerWait bounds how long the preflight waits for Docker to answer.
 const dockerWait = 30 * time.Second
 
 // StopTimeout is how long the agent has to exit once told to stop: its
@@ -84,8 +70,6 @@ const (
 	drainTimeout = StopTimeout - 10*time.Second
 )
 
-// exitRetention is how long an exited container's report stays in every
-// Hello, so a server that missed it learns the exit after reconnecting.
 const exitRetention = 10 * time.Minute
 
 // Config configures an agent.
@@ -163,100 +147,64 @@ type Config struct {
 	// trial counts as working and is committed; DefaultCommitAfter in
 	// production.
 	CommitAfter time.Duration
-	// clock reports sleeps; nil uses the kernel's.
-	clock sleepClock
+	clock       sleepClock
 }
 
 // Agent owns one host's connection and containers.
 type Agent struct {
-	cfg      Config
-	log      *slog.Logger
-	docker   *client.Client
-	identity identity
-	capacity *hostproto.Capacity
-	// topology converts the CPUs the platform speaks to this machine's
-	// hardware threads.
-	topology cpu.Topology
-	bootID   string
-	sources  *sourceCache
-	images   *imageCache
-	// peerAddress is where other hosts reach this host's volume cache,
-	// host:port, empty when it mounts no volumes.
-	peerAddress string
-	// platform holds the images the agent runs on its own, as the server
-	// sent them.
-	platform *platformImages
-	volumes  *volumes
-	// layers hands layer grants to the snapshotter.
-	layers *layerSources
-	// buildCaches holds each workspace's BuildKit state on this host.
-	buildCaches *buildCaches
-	// diskQuota is whether Docker enforces writable layer limits here.
-	diskQuota bool
-	// diskEngine attaches durable disks; diskErr says why it cannot here.
-	diskEngine *diskengine.Engine
-	diskErr    error
-	diskLocks  diskLocks
-	// releaseNow wakes the disk release loop.
-	releaseNow chan struct{}
-	// netfilters, snapshots and publishes bound network policy helpers,
-	// checkpoints and filesystem publishes running at once.
-	netfilters chan struct{}
-	snapshots  chan struct{}
-	publishes  chan struct{}
-	// host carries claims, completions and logs on a connection separate from
-	// the session, so large payloads never delay commands.
-	host    hostproto.HostServiceClient
-	control hostproto.HostServiceClient
-	// serverConns are the connections to the server, and conns their
-	// sockets, which a resume closes.
-	serverConns []*grpc.ClientConn
-	conns       *connTracker
-	http        *http.Client
-	// gpus are the offered devices; containers take free ones.
-	gpus []gpuDevice
-	// metadata is the cloud instance metadata service, nil off the cloud.
-	metadata  *imds.Client
-	updatable bool
-	// committed is closed once the release on trial is committed.
-	committed chan struct{}
-	// clock notices sleeps; only watchSleep waits on it.
-	clock sleepClock
-	// reconnectNow ends the session backoff and interruptionNow the Spot
-	// notice poll interval, after a resume.
+	cfg             Config
+	log             *slog.Logger
+	docker          *client.Client
+	identity        identity
+	capacity        *hostproto.Capacity
+	topology        cpu.Topology
+	bootID          string
+	sources         *sourceCache
+	images          *imageCache
+	peerAddress     string
+	platform        *platformImages
+	volumes         *volumes
+	layers          *layerSources
+	buildCaches     *buildCaches
+	diskQuota       bool
+	diskEngine      *diskengine.Engine
+	diskErr         error
+	diskLocks       diskLocks
+	releaseNow      chan struct{}
+	netfilters      chan struct{}
+	snapshots       chan struct{}
+	publishes       chan struct{}
+	payload         hostproto.HostServiceClient
+	control         hostproto.HostServiceClient
+	serverConns     []*grpc.ClientConn
+	conns           *connTracker
+	http            *http.Client
+	gpus            gpuPool
+	metadata        *imds.Client
+	updatable       bool
+	committed       chan struct{}
+	clock           sleepClock
 	reconnectNow    chan struct{}
 	interruptionNow chan struct{}
-	// reclaiming closes, once, at the first Spot notice, and the disks'
-	// publish loops then publish at once.
-	reclaiming chan struct{}
-	reclaimed  sync.Once
-	// reserveSlot runs one reserve preparation at a time.
-	reserveSlot chan struct{}
+	reclaiming      chan struct{}
+	reclaimed       sync.Once
+	reserveSlot     chan struct{}
 
-	// work tracks every goroutine the agent starts; Run waits for them.
-	work sync.WaitGroup
-	ctx  context.Context
-	// drain ends drainTimeout after ctx, and with it the outcome calls in
-	// flight.
-	drain context.Context
-	// restart ends Run with a cause, as after installing an update.
+	work    sync.WaitGroup
+	ctx     context.Context
+	drain   context.Context
 	restart func(error)
 
 	metrics agentMetrics
 
-	mu         sync.Mutex
-	containers map[string]*container
-	session    *sessionOut
-	// operations holds snapshots and filesystem publishes in flight.
-	operations map[string]struct{}
-	// interruption is the provider's standing reclaim notice.
-	interruption *interruption
-	// trial is the version on trial until a session commits it.
-	trial    string
-	updating bool
-	// sleep is the reserve attempt this host last answered ready, and
-	// reserveRequest the newest one asked for.
-	sleep          sleepAttempt
+	mu             sync.Mutex
+	containers     map[string]*container
+	session        *sessionOut
+	operations     map[string]struct{}
+	interruption   *interruption
+	trial          string
+	updating       bool
+	readyReserve   sleepAttempt
 	reserveRequest string
 }
 
@@ -272,7 +220,6 @@ func Run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("create state directory: %w", err)
 		}
 	}
-	// A container id is 36 bytes; the socket path must fit sun_path.
 	if n := len(filepath.Join(cfg.SocketDir, "01234567-89ab-cdef-0123-456789abcdef", linkSocketName)); n > maxSocketPath {
 		return fmt.Errorf("socket directory %q gives %d-byte socket paths; the limit is %d", cfg.SocketDir, n, maxSocketPath)
 	}
@@ -301,8 +248,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("create docker client: %w", err)
 	}
 	defer func() { _ = docker.Close() }()
-	// Docker keeps its images in containerd's moby namespace.
-	ctrd, err := containerd.New(ContainerdSocket, containerd.WithDefaultNamespace("moby"))
+	ctrd, err := containerd.New(layersource.ContainerdSocket, containerd.WithDefaultNamespace(layersource.DockerNamespace))
 	if err != nil {
 		return fmt.Errorf("create containerd client: %w", err)
 	}
@@ -331,8 +277,6 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	// An enrolled host that fails a check may pass after a restart, as when
-	// a driver loads late, so this is not ErrPreflightFailed.
 	if failed := offered.failed(); len(failed) > 0 {
 		return fmt.Errorf("preflight: %s", describeChecks(failed))
 	}
@@ -353,8 +297,6 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer func() { _ = payload.Close() }()
-	// Workload traffic has its own connection, so it shares flow control
-	// with neither commands nor task payloads.
 	traffic, err := dialServer(cfg, id.HostToken, grpc.WithContextDialer(conns.dial))
 	if err != nil {
 		return err
@@ -376,13 +318,13 @@ func Run(ctx context.Context, cfg Config) error {
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,
-		gpus:            offered.gpus,
+		gpus:            gpuPool{offered: offered.gpus},
 		bootID:          bootID(),
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},
 		buildCaches:     newBuildCaches(filepath.Join(cfg.StateDir, "build-cache"), buildCacheBytes, cfg.Logger.With("component", "build-cache")),
 		images:          &imageCache{containerd: ctrd},
 		platform:        newPlatformImages(platformimages.All()...),
-		host:            hostproto.NewHostServiceClient(payload),
+		payload:         hostproto.NewHostServiceClient(payload),
 		control:         hostproto.NewHostServiceClient(control),
 		serverConns:     []*grpc.ClientConn{control, payload, traffic},
 		conns:           conns,
@@ -395,7 +337,7 @@ func Run(ctx context.Context, cfg Config) error {
 		interruptionNow: make(chan struct{}, 1),
 		reclaiming:      make(chan struct{}),
 		reserveSlot:     make(chan struct{}, 1),
-		sleep:           attempt,
+		readyReserve:    attempt,
 		ctx:             ctx,
 		drain:           drain,
 		restart:         cancel,
@@ -410,7 +352,7 @@ func Run(ctx context.Context, cfg Config) error {
 	defer a.volumes.close()
 	snapshotter, err := layersource.Dial(layersource.Socket)
 	if err != nil {
-		return err //nolint:wrapcheck // The client names the call.
+		return err
 	}
 	defer func() { _ = snapshotter.Close() }()
 	a.layers = newLayerSources(snapshotter)
@@ -430,7 +372,6 @@ func Run(ctx context.Context, cfg Config) error {
 		registerer = cfg.Telemetry.Registry
 	}
 	a.metrics = newAgentMetrics(a, registerer)
-	// Owned goroutines stop with ctx, so it ends before shutdown waits for them.
 	defer func() {
 		cancel(nil)
 		a.shutdown()
@@ -467,7 +408,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	err = a.sessions(ctx)
 	if errors.Is(err, ErrCredentialRevoked) {
-		// The machine was removed: nothing it runs belongs to anyone now.
 		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer done()
 		if rmErr := a.removeHostContainers(cleanup); rmErr != nil {
@@ -488,7 +428,6 @@ func describeChecks(checks []*hostproto.PreflightCheck) string {
 	return strings.Join(messages, "; ")
 }
 
-// dockerCheck waits briefly for Docker, which may still be starting at boot.
 func dockerCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	deadline := time.Now().Add(dockerWait)
 	for {
@@ -505,8 +444,6 @@ func dockerCheck(ctx context.Context, docker *client.Client) *hostproto.Prefligh
 	}
 }
 
-// snapshotterCheck fails unless the host's snapshotter serves its socket
-// and Docker stores images on it: every image a host runs is read lazily.
 func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	const socket = layersource.Socket
 	const remediation = "run lazycloud-agent install-service as root, which installs lazycloud-snapshotter and sets Docker's storage driver"
@@ -523,7 +460,6 @@ func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
 }
 
-// tracer is the agent's tracer, recording nothing without telemetry.
 func (a *Agent) tracer() trace.Tracer {
 	if a.cfg.Telemetry == nil {
 		return noop.NewTracerProvider().Tracer("")
@@ -531,24 +467,21 @@ func (a *Agent) tracer() trace.Tracer {
 	return a.cfg.Telemetry.Tracer()
 }
 
-// goOwned runs fn on a goroutine Run waits for.
 func (a *Agent) goOwned(fn func(context.Context)) {
 	a.work.Go(func() { fn(a.ctx) })
 }
 
-// shutdown stops every link server and waits for owned goroutines. The
-// containers themselves keep running.
 func (a *Agent) shutdown() {
-	a.mu.Lock()
-	containers := make([]*container, 0, len(a.containers))
-	for _, c := range a.containers {
-		containers = append(containers, c)
-	}
-	a.mu.Unlock()
-	for _, c := range containers {
+	for _, c := range a.trackedContainers() {
 		c.detach()
 	}
 	a.work.Wait()
+}
+
+func (a *Agent) trackedContainers() []*container {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Collect(maps.Values(a.containers))
 }
 
 func (a *Agent) track(c *container) {
@@ -563,7 +496,6 @@ func (a *Agent) lookup(id string) *container {
 	return a.containers[id]
 }
 
-// pruneExited forgets exited containers after exitRetention.
 func (a *Agent) pruneExited(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -583,7 +515,6 @@ func (a *Agent) pruneExited(ctx context.Context) {
 	}
 }
 
-// hostToken attaches the host token to every call.
 type hostToken string
 
 func (t hostToken) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
@@ -597,15 +528,9 @@ func (hostToken) RequireTransportSecurity() bool { return false }
 // the clear.
 var ErrPlaintextRemote = errors.New("plaintext is only allowed to a loopback server; use TLS")
 
-// serverTransport is TLS verified against the system roots and the
-// configured CA bundle, or plaintext to a loopback server.
 func serverTransport(cfg Config) (credentials.TransportCredentials, error) {
 	if cfg.ServerPlaintext {
-		host, _, err := net.SplitHostPort(cfg.Server)
-		if err != nil {
-			host = cfg.Server
-		}
-		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		if !hostproto.LoopbackAddress(cfg.Server) {
 			return nil, fmt.Errorf("server %s: %w", cfg.Server, ErrPlaintextRemote)
 		}
 		return insecure.NewCredentials(), nil
@@ -626,8 +551,6 @@ func serverTransport(cfg Config) (credentials.TransportCredentials, error) {
 	return credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}), nil
 }
 
-// dialServer connects to the control plane. Every agent connection to the
-// server goes through it, so all of them share one transport policy.
 func dialServer(cfg Config, token string, extra ...grpc.DialOption) (*grpc.ClientConn, error) {
 	transport, err := serverTransport(cfg)
 	if err != nil {
@@ -679,9 +602,6 @@ var (
 	ErrPreflightFailed = errors.New("preflight failed")
 )
 
-// peerAddress is the address other hosts of the region reach this host's
-// volume cache on: the address the host reaches the server from, on the
-// peer port. Empty when the host mounts no volumes.
 func peerAddress(ctx context.Context, cfg Config) string {
 	if cfg.GeeseFSPath == "" {
 		return ""

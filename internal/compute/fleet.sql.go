@@ -27,10 +27,6 @@ where (cd.connection_key, cd.region, cd.availability_zone_id, cd.instance_type, 
     = (w.connection_key, w.region, w.availability_zone_id, w.instance_type, w.market)
 `
 
-// Every pool one launch walk refused, in this pass or an earlier one,
-// cools until the latest of their ends, so the planner buys for them again
-// once. The rows lock in key order; a deadlock with another walk fails
-// this move, and the walk goes on next pass.
 func (q *Queries) AlignWalk(ctx context.Context, walk uuid.UUID) error {
 	_, err := q.db.Exec(ctx, alignWalk, walk)
 	return err
@@ -50,15 +46,12 @@ with changes as (
 select coalesce(sum(hourly_micros * extract(epoch from
            least(until, now()) - greatest(at, date_trunc('day', now() at time zone 'utc') at time zone 'utc')) / 3600), 0)::bigint
 from changes
-where phase in ('provisioning', 'booting', 'joining', 'ready', 'draining', 'preparing', 'stopping', 'resuming')
+where phase = any($1::text[])
   and until > date_trunc('day', now() at time zone 'utc') at time zone 'utc'
 `
 
-// What the platform's hosts bought at a loss cost to run since midnight
-// UTC, in micros: each one's hourly price over the time its instance ran,
-// from its phase history.
-func (q *Queries) AtLossSpentToday(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, atLossSpentToday)
+func (q *Queries) AtLossSpentToday(ctx context.Context, billedPhases []string) (int64, error) {
+	row := q.db.QueryRow(ctx, atLossSpentToday, billedPhases)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -72,7 +65,6 @@ where cc.id = h.connection_id and cc.phase = 'disconnect_draining' and h.phase =
   and (h.launch_lease_until is null or h.launch_lease_until < now())
 `
 
-// A disconnecting account buys nothing more.
 func (q *Queries) CancelConnectionLaunches(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, cancelConnectionLaunches)
 	return err
@@ -93,9 +85,6 @@ type CheckedNetworksRow struct {
 	Region string
 }
 
-// The account regions whose network was found or made within
-// @ensured_seconds, or failed within @failed_seconds, so the pass leaves
-// them be.
 func (q *Queries) CheckedNetworks(ctx context.Context, arg CheckedNetworksParams) ([]CheckedNetworksRow, error) {
 	rows, err := q.db.Query(ctx, checkedNetworks, arg.EnsuredSeconds, arg.FailedSeconds)
 	if err != nil {
@@ -130,7 +119,6 @@ type ClearCooldownParams struct {
 	Market             string
 }
 
-// A launch in a zone ends the refusals of its pool there and in its region.
 func (q *Queries) ClearCooldown(ctx context.Context, arg ClearCooldownParams) error {
 	_, err := q.db.Exec(ctx, clearCooldown,
 		arg.ConnectionKey,
@@ -143,14 +131,10 @@ func (q *Queries) ClearCooldown(ctx context.Context, arg ClearCooldownParams) er
 }
 
 const connectionAccounts = `-- name: ConnectionAccounts :many
-select cc.id, a.id as authorization_id, a.role_arn, a.external_id, a.node_instance_profile, a.node_role_arn,
-       (a.phase = 'ready'
-        and cc.phase not in ('disconnect_draining', 'revoking', 'verifying_revocation', 'action_required'))::boolean as hosting,
-       (a.phase = 'ready'
-        and (cc.phase not in ('revoking', 'verifying_revocation', 'action_required')
-             or cc.phase = 'action_required'
-                and exists (select 1 from cloud_authorizations r where r.connection_id = cc.id and r.slot = 'retiring')))::boolean
-           as managed,
+select cc.id, cc.phase, a.id as authorization_id, a.phase as authorization_phase, a.role_arn, a.external_id,
+       a.node_instance_profile, a.node_role_arn,
+       exists (select 1 from cloud_authorizations r where r.connection_id = cc.id and r.slot = 'retiring')::boolean
+           as retiring,
        exists (select 1 from workspaces w where w.connection_id = cc.id and w.state = 'active')::boolean as in_use
 from cloud_connections cc
 join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
@@ -160,21 +144,17 @@ order by cc.id
 
 type ConnectionAccountsRow struct {
 	ID                  uuid.UUID
+	Phase               string
 	AuthorizationID     uuid.UUID
+	AuthorizationPhase  string
 	RoleArn             string
 	ExternalID          string
 	NodeInstanceProfile *string
 	NodeRoleArn         *string
-	Hosting             bool
-	Managed             bool
+	Retiring            bool
 	InUse               bool
 }
 
-// The connected accounts with an active authorization, or only the one of
-// @connection_id: the role the fleet's calls there use;
-// whether it takes new hosts (acceptsWork), whether the platform still
-// manages its instances (Connection.ManagesCapacity), and whether an
-// active workspace uses it.
 func (q *Queries) ConnectionAccounts(ctx context.Context, connectionID *uuid.UUID) ([]ConnectionAccountsRow, error) {
 	rows, err := q.db.Query(ctx, connectionAccounts, connectionID)
 	if err != nil {
@@ -186,13 +166,14 @@ func (q *Queries) ConnectionAccounts(ctx context.Context, connectionID *uuid.UUI
 		var i ConnectionAccountsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Phase,
 			&i.AuthorizationID,
+			&i.AuthorizationPhase,
 			&i.RoleArn,
 			&i.ExternalID,
 			&i.NodeInstanceProfile,
 			&i.NodeRoleArn,
-			&i.Hosting,
-			&i.Managed,
+			&i.Retiring,
 			&i.InUse,
 		); err != nil {
 			return nil, err
@@ -224,8 +205,6 @@ with ended as (
 select id from ended union all select id from drained
 `
 
-// A disconnecting account's hosts stop taking work; its reserves, which
-// run no work, terminate at once.
 func (q *Queries) DrainConnectionHosts(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, drainConnectionHosts)
 	if err != nil {
@@ -260,9 +239,6 @@ type EndHostParams struct {
 	FromPhase string
 }
 
-// A host still in the phase its caller read whose instance must end
-// terminates with its failure recorded; the actuator terminates the
-// instance, and the host fails once EC2 reports it gone.
 func (q *Queries) EndHost(ctx context.Context, arg EndHostParams) (int64, error) {
 	result, err := q.db.Exec(ctx, endHost,
 		arg.Failure,
@@ -307,7 +283,6 @@ type FailHostParams struct {
 	FromPhase string
 }
 
-// Fails a host still in the phase its caller read whose instance is gone.
 func (q *Queries) FailHost(ctx context.Context, arg FailHostParams) (int64, error) {
 	result, err := q.db.Exec(ctx, failHost,
 		arg.Failure,
@@ -335,7 +310,6 @@ type FailLaunchParams struct {
 	Token   uuid.UUID
 }
 
-// Fails a requested host the claim holds that could not launch.
 func (q *Queries) FailLaunch(ctx context.Context, arg FailLaunchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, failLaunch,
 		arg.Failure,
@@ -379,7 +353,6 @@ type FleetHostsInRegionRow struct {
 	Failure         *string
 }
 
-// Cloud hosts of one owner and region the provider should know about.
 func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegionParams) ([]FleetHostsInRegionRow, error) {
 	rows, err := q.db.Query(ctx, fleetHostsInRegion, arg.Region, arg.ConnectionID)
 	if err != nil {
@@ -425,8 +398,6 @@ type FleetNetworksRow struct {
 	Network []byte
 }
 
-// The networks of every account, or only of @owner, by owner key and
-// region.
 func (q *Queries) FleetNetworks(ctx context.Context, owner *string) ([]FleetNetworksRow, error) {
 	rows, err := q.db.Query(ctx, fleetNetworks, owner)
 	if err != nil {
@@ -457,7 +428,6 @@ type FleetRegionsRow struct {
 	Region       string
 }
 
-// Owner and region pairs with cloud hosts to reconcile.
 func (q *Queries) FleetRegions(ctx context.Context) ([]FleetRegionsRow, error) {
 	rows, err := q.db.Query(ctx, fleetRegions)
 	if err != nil {
@@ -500,10 +470,6 @@ type HostWaitersRow struct {
 	ReadBytes   int64
 }
 
-// The placement each pending container waiting for a host asks for, the
-// disks it attaches, and the bucket region and measured bytes of the
-// platform volumes its start reads. A build has no release and takes any
-// region on Spot.
 func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWaitersRow, error) {
 	rows, err := q.db.Query(ctx, hostWaiters, hostID)
 	if err != nil {
@@ -557,12 +523,6 @@ type InsertCooldownParams struct {
 	MaxSeconds         float64
 }
 
-// Cools an offer in one zone, or in its whole region for the zone ”, for
-// seconds, and records the launch walk that refused it, if any. Every
-// cooldown of an offer is written here. Refused
-// again while it cools, it keeps its end and the walk that refused it
-// first, so no walk moves another walk's end; refused after its cooldown
-// ended, it cools twice as long as that cooldown lasted, up to max_seconds.
 func (q *Queries) InsertCooldown(ctx context.Context, arg InsertCooldownParams) error {
 	_, err := q.db.Exec(ctx, insertCooldown,
 		arg.ConnectionKey,
@@ -588,8 +548,6 @@ type LiveHostsRow struct {
 	SpotRequestID *string
 }
 
-// Which of these hosts are neither failed nor deleted, with the instance and
-// Spot request each records.
 func (q *Queries) LiveHosts(ctx context.Context, ids []uuid.UUID) ([]LiveHostsRow, error) {
 	rows, err := q.db.Query(ctx, liveHosts, ids)
 	if err != nil {
@@ -621,7 +579,6 @@ type MarkHostDeletedParams struct {
 	FromPhase string
 }
 
-// Deletes a host still in the phase its caller read.
 func (q *Queries) MarkHostDeleted(ctx context.Context, arg MarkHostDeletedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markHostDeleted, arg.ID, arg.FromPhase)
 	if err != nil {
@@ -653,10 +610,6 @@ type MoveLaunchPoolParams struct {
 	Token              uuid.UUID
 }
 
-// Moves a requested host whose pool EC2 refused to the next pool at that
-// pool's cost and capacity, with its attempts counted afresh there, and
-// renews the claim's lease for lease_seconds, which 0 releases. Every pool
-// it moves to holds what it was bought to hold.
 func (q *Queries) MoveLaunchPool(ctx context.Context, arg MoveLaunchPoolParams) (int64, error) {
 	result, err := q.db.Exec(ctx, moveLaunchPool,
 		arg.InstanceType,
@@ -680,7 +633,6 @@ const platformInUse = `-- name: PlatformInUse :one
 select exists (select 1 from workspaces where connection_id is null and state = 'active')::boolean
 `
 
-// Whether an active workspace runs on the platform's own account.
 func (q *Queries) PlatformInUse(ctx context.Context) (bool, error) {
 	row := q.db.QueryRow(ctx, platformInUse)
 	var column_1 bool
@@ -695,8 +647,6 @@ where c.at < now() - make_interval(secs => $1::float8)
               where n.host_id = c.host_id and n.at > c.at and n.at < now() - make_interval(secs => $1::float8))
 `
 
-// Host phase history older than the retention, but for each host's last
-// change before it: the phase it was in when the retained history begins.
 func (q *Queries) PurgeHostPhaseChanges(ctx context.Context, seconds float64) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeHostPhaseChanges, seconds)
 	if err != nil {
@@ -729,8 +679,6 @@ type RecordLaunchParams struct {
 	Token                 uuid.UUID
 }
 
-// Records the instance launched in the pool the claim holds; a host the
-// claim no longer holds records nothing, and its instance ends.
 func (q *Queries) RecordLaunch(ctx context.Context, arg RecordLaunchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordLaunch,
 		arg.InstanceID,
@@ -754,7 +702,6 @@ const refuseRightsize = `-- name: RefuseRightsize :exec
 update hosts set rightsize_refused_at = now(), updated_at = now() where id = $1
 `
 
-// Records that EC2 refused the launch bought to replace this host.
 func (q *Queries) RefuseRightsize(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, refuseRightsize, id)
 	return err
@@ -799,8 +746,7 @@ const shareConnections = `-- name: ShareConnections :exec
 select id from cloud_connections for share
 `
 
-// A planning pass share-locks every connection, so none leaves hosting
-// while the pass that read it writes hosts into it.
+// No connection leaves hosting while a planning pass writes hosts into it.
 func (q *Queries) ShareConnections(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, shareConnections)
 	return err
@@ -810,8 +756,7 @@ const tryNetworksLock = `-- name: TryNetworksLock :one
 select pg_try_advisory_lock(hashtextextended('fleet-networks', 0))::bool
 `
 
-// One session makes or deletes fleet networks at a time, so no two touch
-// one account's.
+// One session at a time makes or deletes fleet networks.
 func (q *Queries) TryNetworksLock(ctx context.Context) (bool, error) {
 	row := q.db.QueryRow(ctx, tryNetworksLock)
 	var column_1 bool

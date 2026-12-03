@@ -27,7 +27,6 @@ type DuePreemptionsParams struct {
 	BatchSize   int32
 }
 
-// Interrupted hosts whose reclaim time is near that still run containers.
 func (q *Queries) DuePreemptions(ctx context.Context, arg DuePreemptionsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, duePreemptions, arg.LeadSeconds, arg.BatchSize)
 	if err != nil {
@@ -87,7 +86,6 @@ type MarkInterruptedParams struct {
 	ID        uuid.UUID
 }
 
-// The host takes no new work from now on and is preempted before reclaim_at.
 func (q *Queries) MarkInterrupted(ctx context.Context, arg MarkInterruptedParams) error {
 	_, err := q.db.Exec(ctx, markInterrupted,
 		arg.Message,

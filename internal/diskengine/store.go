@@ -12,7 +12,7 @@ import (
 )
 
 // Store locates a workspace bucket, which holds each disk's objects under
-// imagefs.DiskPrefix.
+// hostproto.DiskPrefix.
 type Store struct {
 	Endpoint       string
 	Region         string
@@ -24,8 +24,6 @@ type Store struct {
 	Credentials aws.CredentialsProvider
 }
 
-// credentialMargin is how long before its credentials expire the engine asks
-// for new ones.
 const credentialMargin = 2 * time.Minute
 
 // deleteBatchSize is the most keys one DeleteObjects request accepts, and so

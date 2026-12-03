@@ -6,14 +6,8 @@ import (
 	"strconv"
 )
 
-// coverWidth bounds the partial covers kept after each added node.
 const coverWidth = 128
 
-// CoverItem is Count requests of one shape, each attaching Disks disks; each
-// goes whole onto one node, of Market when it is set, and takes a disk slot
-// of its node per disk. An item that Rides takes only room left on a node
-// that holds an item that does not, and a cover is complete without it, so
-// it never makes a cover larger or costlier.
 type CoverItem struct {
 	Shape  FleetCapacity
 	Disks  int
@@ -22,11 +16,8 @@ type CoverItem struct {
 	Rides  bool
 }
 
-// takes reports whether a node of offer o may hold the item.
 func (i CoverItem) takes(o FleetOffer) bool { return i.Market == nil || *i.Market == o.Market }
 
-// fits is how many of the item, up to limit, fit in free room and free disk
-// slots.
 func (i CoverItem) fits(free FleetCapacity, disks, limit int) int {
 	if i.Disks > 0 {
 		limit = min(limit, disks/i.Disks)
@@ -34,39 +25,28 @@ func (i CoverItem) fits(free FleetCapacity, disks, limit int) int {
 	return free.fits(i.Shape, limit)
 }
 
-// CoverNeed is what a set of new nodes must supply: items placed whole and
-// aggregate room beyond the items.
 type CoverNeed struct {
 	Items     []CoverItem
 	Aggregate FleetCapacity
 }
 
-// CoverNode is one node to buy and how many of each item it takes, by the
-// need's item index.
 type CoverNode struct {
 	Offer  FleetOffer
 	Placed []int
 }
 
-// CoverLimits bound a cover: at most Nodes nodes, within the vCPUs each
-// known quota in VCPUs has left, each node of an offer Sized admits for
-// what it holds: the items placed on it, the aggregate it supplies and the
-// disks they attach. A nil Sized admits any.
 type CoverLimits struct {
 	Nodes int
 	VCPUs map[QuotaKey]int64
 	Sized func(o FleetOffer, holds FleetCapacity, disks int) bool
 }
 
-// CoverResult is the chosen nodes and what they leave unmet.
 type CoverResult struct {
 	Nodes      []CoverNode
 	UnmetItems []CoverItem
 	Supplied   FleetCapacity
 }
 
-// Complete reports whether the nodes meet the whole need but the items
-// that ride.
 func (r CoverResult) Complete(need CoverNeed) bool {
 	return !slices.ContainsFunc(r.UnmetItems, func(i CoverItem) bool { return !i.Rides }) && r.Supplied.Covers(need.Aggregate)
 }
@@ -78,15 +58,9 @@ type coverState struct {
 	nodes     []int
 	placed    [][]int
 	progress  float64
-	// quota is the vCPUs chosen per limited quota, by quotas index.
-	quota []int64
+	quota     []int64
 }
 
-// Cover picks nodes from offers within limits that meet need at the
-// lowest total cost. It is a bounded beam search: after each added node it
-// keeps the coverWidth partial covers with the lowest cost per unit of
-// progress. A complete cover minimizes cost among those explored; without
-// one, the cover that places the most returns with what is unmet.
 func Cover(offers []FleetOffer, need CoverNeed, cost func(FleetOffer) int64, limits CoverLimits) CoverResult {
 	candidates := coverCandidates(offers, need, cost, limits)
 	var quotas []QuotaKey
@@ -157,9 +131,6 @@ func Cover(offers []FleetOffer, need CoverNeed, cost func(FleetOffer) int64, lim
 	return chosen.result(candidates, need)
 }
 
-// coverCandidates are the offers that can contribute, the cheapest of each
-// usable shape and limited quota, and of each market where an item asks for
-// one, ties to the earlier offer.
 func coverCandidates(offers []FleetOffer, need CoverNeed, cost func(FleetOffer) int64, limits CoverLimits) []FleetOffer {
 	marketed := slices.ContainsFunc(need.Items, func(i CoverItem) bool { return i.Market != nil })
 	var out []FleetOffer
@@ -184,8 +155,6 @@ func coverCandidates(offers []FleetOffer, need CoverNeed, cost func(FleetOffer) 
 	return out
 }
 
-// add places what it can on one more node of offer c; a node sized
-// rejects for what it would hold moves nothing.
 func (s coverState) add(c int, o FleetOffer, price int64, need CoverNeed, order []int, total int,
 	sized func(FleetOffer, FleetCapacity, int) bool) (coverState, bool) {
 	free, disks := o.Usable, o.Type.DiskSlots()
@@ -218,8 +187,6 @@ func (s coverState) add(c int, o FleetOffer, price int64, need CoverNeed, order 
 	return next, moved
 }
 
-// coverage is the items placed and the share of each aggregate dimension
-// supplied.
 func (s coverState) coverage(need CoverNeed, total int) float64 {
 	left := 0
 	for _, n := range s.remaining {
@@ -263,8 +230,6 @@ func (s coverState) key() string {
 	return string(b)
 }
 
-// betterPartial prefers more items placed, then more aggregate supplied,
-// then lower cost.
 func (s coverState) betterPartial(other coverState) bool {
 	sum := func(v []int) int {
 		n := 0
@@ -297,7 +262,6 @@ func (s coverState) result(candidates []FleetOffer, need CoverNeed) CoverResult 
 	return r
 }
 
-// shapeOrder sorts shapes by GPUs, then memory, then CPU.
 func shapeOrder(a, b FleetCapacity) int {
 	return cmp.Or(cmp.Compare(a.GPUs, b.GPUs), cmp.Compare(a.MemoryBytes, b.MemoryBytes), cmp.Compare(a.CPUMillis, b.CPUMillis))
 }

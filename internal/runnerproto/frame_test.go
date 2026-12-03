@@ -9,6 +9,7 @@ import (
 )
 
 func TestFrameRoundTripAndLimits(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	payload := []byte{0, 1, 2, 0xff}
 	invoke := Invoke{Type: InvokeTypeInvoke, TaskId: "t", AttemptId: "a", InputEncoding: Cloudpickle}

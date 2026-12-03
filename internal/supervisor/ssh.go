@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,10 +35,8 @@ const (
 	forwardDialTimeout  = 10 * time.Second
 )
 
-var sshEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) //nolint:gochecknoglobals // constant pattern
+var sshEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// sshServerConfig accepts only certificates the workspace's user authority
-// signed for root.
 func sshServerConfig(identity *hostproto.SshServer) (*ssh.ServerConfig, error) {
 	hostKey, err := ssh.ParsePrivateKey(identity.GetHostKey())
 	if err != nil {
@@ -89,8 +87,6 @@ func (c *control) openSSH(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// serveSSH serves one SSH connection until it ends or the control server
-// closes, and waits for everything it started.
 func (c *control) serveSSH(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(sshHandshakeTimeout))
@@ -147,12 +143,8 @@ type sshPty struct {
 	master     *os.File
 }
 
-// serve handles the session's requests until the client closes it. Closing
-// the terminal hangs up a PTY session; a session without one is not
-// signalled, so work it left running in the background outlives the
-// connection, until the container stops.
 func (s *sshSession) serve(requests <-chan *ssh.Request) {
-	defer s.closeTerminal()
+	defer s.hangUpTerminal()
 	for req := range requests {
 		ok := s.handle(req)
 		if req.WantReply {
@@ -233,7 +225,7 @@ func (s *sshSession) start(command string) bool {
 	}
 	s.started = true
 	l := currentLogin()
-	cmd := exec.Command(l.shell) //nolint:gosec,noctx // the login shell; its group is signalled explicitly
+	cmd := exec.Command(l.shell)
 	if command == "" {
 		cmd.Args = []string{loginArgv0(l.shell)}
 	} else {
@@ -266,7 +258,7 @@ func (s *sshSession) start(command string) bool {
 }
 
 func (s *sshSession) startTerminal(cmd *exec.Cmd) error {
-	t, err := openTerminal(uint16(s.pty.cols), uint16(s.pty.rows)) //nolint:gosec // terminal sizes fit
+	t, err := openTerminal(terminalDimension(s.pty.cols), terminalDimension(s.pty.rows))
 	if err != nil {
 		return err
 	}
@@ -343,8 +335,6 @@ func (s *sshSession) startPipes(cmd *exec.Cmd) error {
 	return nil
 }
 
-// finishing reports cmd's exit once drain returns and closes the channel.
-// The control server closing kills the session's process group.
 func (s *sshSession) finishing(cmd *exec.Cmd, drain func()) {
 	proc := &groupLeader{pid: cmd.Process.Pid}
 	s.proc = proc
@@ -365,11 +355,11 @@ func (s *sshSession) finishing(cmd *exec.Cmd, drain func()) {
 		case err != nil && exitErr == nil:
 			s.sendExitStatus(255)
 		default:
-			s.sendExitStatus(uint32(exitCode(err))) //nolint:gosec // exit codes are small
+			s.sendExitStatus(uint32(exitCode(err)))
 		}
 		_ = s.channel.CloseWrite()
 		_ = s.channel.Close()
-		s.closeTerminal()
+		s.hangUpTerminal()
 	})
 }
 
@@ -423,6 +413,13 @@ func (s *sshSession) sendExitSignal(sig syscall.Signal, core bool) {
 	_, _ = s.channel.SendRequest("exit-signal", false, payload)
 }
 
+func terminalDimension(v uint32) uint16 {
+	if v > math.MaxUint16 {
+		return math.MaxUint16
+	}
+	return uint16(v)
+}
+
 func (s *sshSession) resize(cols, rows uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,11 +428,11 @@ func (s *sshSession) resize(cols, rows uint32) {
 	}
 	s.pty.cols, s.pty.rows = cols, rows
 	if s.pty.master != nil {
-		resizeTerminal(s.pty.master, uint16(cols), uint16(rows)) //nolint:gosec // terminal sizes fit
+		resizeTerminal(s.pty.master, terminalDimension(cols), terminalDimension(rows))
 	}
 }
 
-func (s *sshSession) closeTerminal() {
+func (s *sshSession) hangUpTerminal() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pty != nil && s.pty.master != nil {
@@ -450,8 +447,6 @@ func connectionDescription(conn *ssh.ServerConn) string {
 	return strings.Join([]string{remoteHost, remotePort, localHost, localPort}, " ")
 }
 
-// forwardLocal serves a direct-tcpip channel to an address of this
-// container.
 func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 	var req struct {
 		Host           string
@@ -468,9 +463,7 @@ func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 		_ = nc.Reject(ssh.Prohibited, err.Error())
 		return
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
-	target, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", net.JoinHostPort(address.String(), strconv.Itoa(int(req.Port))))
-	cancel()
+	target, err := dialTCP(ctx, address.String(), int(req.Port))
 	if err != nil {
 		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
 		return
@@ -489,13 +482,10 @@ func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 		ssh.DiscardRequests(requests)
 		_ = target.Close()
 	}()
-	splice(ctx, channel, target.(*net.TCPConn)) //nolint:forcetypeassert // a tcp dial returns a TCPConn
+	splice(ctx, channel, target)
 	<-discarded
 }
 
-// containerLocalAddress resolves a forwarding destination and refuses
-// anything outside this container, so a session cannot reach other hosts on
-// the platform network.
 func containerLocalAddress(ctx context.Context, host string) (net.IP, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {

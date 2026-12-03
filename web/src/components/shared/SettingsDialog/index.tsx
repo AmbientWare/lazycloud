@@ -25,9 +25,6 @@ export function SettingsDialog({
 }) {
   const { user } = useSession();
   const admin = user.is_admin;
-  // A member can arrive at `?settings=admin` by typing it. The tab is not
-  // rendered for them, so the view is shown as billing and the address is
-  // corrected to say so.
   const shownView = view === "admin" && !admin ? "billing" : view;
   useEffect(() => {
     if (shownView !== view) onViewChange(shownView);
@@ -74,8 +71,6 @@ export function SettingsDialog({
             </div>
           </TabsContent>
 
-          {/* The list keeps its own scroll region, and unmounting on a tab change is
-              what drops a freshly issued secret without anything having to clear it. */}
           <TabsContent
             value="tokens"
             className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3"

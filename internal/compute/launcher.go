@@ -23,29 +23,22 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
 const (
-	// maxLaunchAttempts bounds launches that keep failing without an answer.
 	maxLaunchAttempts = 5
-	// passPools bounds the pools one host tries in a launch pass. EC2
-	// answers a refusal in about a second, so a pass ends well within
-	// PreemptLead and the actuator, retirement and preemption after it; a
-	// host with pools left stays requested and its walk goes on next pass.
-	passPools = 8
-	// cooldownGrowth bounds how long consecutive refusals cool a pool: each
-	// doubles its cooldown, up to this many times CapacityCooldown.
-	cooldownGrowth = 4
-	// rootVolumeGiB is each instance's encrypted root disk; a host launched
-	// able to hibernate adds its RAM for the hibernation image.
-	rootVolumeGiB = 100
-	cpuImage      = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
-	gpuImage      = "resolve:ssm:/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id"
+	passPools         = 8
+	cooldownGrowth    = 4
+	rootVolumeGiB     = 100
+	cpuImage          = "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+	gpuImage          = "resolve:ssm:/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id"
 )
 
-// Tags on every instance the fleet launches.
 const (
 	tagFleet = "lazycloud:fleet"
 	tagHost  = "lazycloud:host-id"
@@ -75,13 +68,10 @@ func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	// Each claimed host launches on its own, so one host's walk through
-	// refused pools holds up no other.
 	var launched atomic.Int64
 	var wg sync.WaitGroup
 	for _, h := range claimed {
 		wg.Go(func() {
-			// An EC2 call that never answers ends with the host's lease.
 			bounded, cancel := context.WithTimeout(ctx, actionLease)
 			defer cancel()
 			started, err := c.launch(bounded, logger, h)
@@ -100,30 +90,18 @@ func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (int, error) 
 	return int(launched.Load()), nil
 }
 
-// launch launches h in the trace of the container it was bought for,
-// moving it on through refused pools.
 func (c *Compute) launch(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow) (bool, error) {
 	ctx, span := c.hostSpan(ctx, h.ID, "compute.launch", attribute.String("lazycloud.instance_type", h.InstanceType),
-		attribute.String("lazycloud.market", database.Value(h.Market)), attribute.String("lazycloud.region", h.Region))
+		attribute.String("lazycloud.market", pick.Value(h.Market)), attribute.String("lazycloud.region", h.Region))
 	started, err := c.launchPools(ctx, logger, h)
 	span.SetAttributes(attribute.Bool("lazycloud.started", started))
 	telemetry.Fail(span, err)
 	return started, err
 }
 
-// launchPools launches h in its pool, then in each next pool that holds
-// what h was bought to hold while EC2 refuses the last for capacity, quota
-// or price, up to passPools pools this pass. Each refused pool cools before
-// the next is picked, so the walk ends, and every pool the walk refuses,
-// in this pass or a later one, cools until the end they share. The walk
-// reads its owner's offer inputs at its first refusal and keeps them
-// current with its own refusals and moves. The pool the planner chose is
-// launched as chosen: the planner applies the size rule once, with the
-// cooldowns of its pass, and a step up it took while smaller pools cooled
-// stands.
 func (c *Compute) launchPools(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow) (bool, error) {
 	var in *OfferInputs
-	read := func() error {
+	readInputsOnFirstRefusal := func() error {
 		var err error
 		if in == nil && h.Market != nil {
 			in, err = c.poolInputs(ctx, h)
@@ -137,11 +115,9 @@ func (c *Compute) launchPools(ctx context.Context, logger *slog.Logger, h ClaimH
 		}
 		cool, message := new(refusal.cooldown()), refusal.message()
 		if h.Replaces != nil {
-			// A rightsize is optional: its refusal keeps the host it would
-			// replace.
 			return false, c.failLaunch(ctx, h, refusal.failure(), message, cool)
 		}
-		if err := read(); err != nil {
+		if err := readInputsOnFirstRefusal(); err != nil {
 			return false, err
 		}
 		next, ok, err := c.nextPool(ctx, h, in, cool)
@@ -151,8 +127,9 @@ func (c *Compute) launchPools(ctx context.Context, logger *slog.Logger, h ClaimH
 		if !ok {
 			return false, c.failLaunch(ctx, h, refusal.failure(), message, cool)
 		}
+		passSpent := tried == passPools
 		lease := actionLease
-		if tried == passPools {
+		if passSpent {
 			lease = 0
 		}
 		moved, err := c.movePool(ctx, h, next, message, cool, lease)
@@ -162,7 +139,7 @@ func (c *Compute) launchPools(ctx context.Context, logger *slog.Logger, h ClaimH
 		logger.InfoContext(ctx, "launch moved to the next pool", "host_id", h.ID,
 			"left", h.Region+"/"+h.AvailabilityZone+"/"+h.InstanceType, "left_score", c.poolScore(ctx, logger, h.Market, refusal.zoneID, h.InstanceType),
 			"next", next.Key(), "reason", message)
-		if lease == 0 {
+		if passSpent {
 			return false, nil
 		}
 		if in.QuotaUsed != nil {
@@ -173,8 +150,6 @@ func (c *Compute) launchPools(ctx context.Context, logger *slog.Logger, h ClaimH
 	}
 }
 
-// poolRefusal is EC2 refusing a launch in one pool for capacity, quota or
-// price, and the zone the launch tried.
 type poolRefusal struct {
 	err    error
 	zoneID string
@@ -182,8 +157,6 @@ type poolRefusal struct {
 
 func (r *poolRefusal) message() string { return describeAWSError(r.err) }
 
-// failure is what a host fails as when no pool is left after the refusal:
-// a quota the customer can raise, or EC2 having none of the pool.
 func (r *poolRefusal) failure() Failure {
 	if quotaRefusal(awsCode(r.err)) {
 		return FailureUnknown
@@ -191,8 +164,6 @@ func (r *poolRefusal) failure() Failure {
 	return FailureNoCapacity
 }
 
-// cooldown is how far the refusal cools its pool: the zone for capacity or
-// price, the region and quota class for quota.
 func (r *poolRefusal) cooldown() poolCooldown {
 	if quotaRefusal(awsCode(r.err)) {
 		return poolCooldown{quota: true}
@@ -200,19 +171,13 @@ func (r *poolRefusal) cooldown() poolCooldown {
 	return poolCooldown{zoneID: r.zoneID}
 }
 
-// poolCooldown is how far a refusal cools a host's type and market: in the
-// zone zoneID, or in its whole region when zoneID is empty, and on a quota
-// refusal the account's quota class in the region.
 type poolCooldown struct {
 	zoneID string
 	quota  bool
 }
 
-// poolInputs reads the offer inputs of h's account, as the planner reads
-// them: cooldowns, quotas and the vCPUs live hosts count against them, and
-// the memory each type reported.
 func (c *Compute) poolInputs(ctx context.Context, h ClaimHostActionsRow) (*OfferInputs, error) {
-	r, err := readOffers(ctx, c.queries, c.policy(), time.Now(), c.fleet.CapacityCooldown)
+	r, err := readOffers(ctx, c.queries, DefaultPolicy(), time.Now(), c.fleet.CapacityCooldown)
 	if err != nil {
 		return nil, err
 	}
@@ -231,10 +196,6 @@ func (c *Compute) poolInputs(ctx context.Context, h ClaimHostActionsRow) (*Offer
 	return &in, nil
 }
 
-// nextPool reads the cooldowns now, so concurrent walks skip the pools
-// each other refused, adds the refusal of h's pool as coolPool will record
-// it, frees the vCPUs h counted against the pool's quota, and picks the
-// pool h tries next as fallbackPool picks it.
 func (c *Compute) nextPool(ctx context.Context, h ClaimHostActionsRow, in *OfferInputs, cool *poolCooldown) (FleetOffer, bool, error) {
 	if h.Market == nil {
 		return FleetOffer{}, false, nil
@@ -243,40 +204,32 @@ func (c *Compute) nextPool(ctx context.Context, h ClaimHostActionsRow, in *Offer
 	if err != nil {
 		return FleetOffer{}, false, fmt.Errorf("read the containers waiting for the host: %w", err)
 	}
-	cooldowns, err := c.queries.PlannerCooldowns(ctx)
+	cooledByEveryWalk, err := c.queries.PlannerCooldowns(ctx)
 	if err != nil {
 		return FleetOffer{}, false, fmt.Errorf("read cooldowns: %w", err)
 	}
 	market := Market(*h.Market)
-	in.Cooldowns = offerCooldowns(cooldowns, hostOwner(h.ConnectionID))
+	in.Cooldowns = offerCooldowns(cooledByEveryWalk, hostOwner(h.ConnectionID))
 	if cool != nil {
-		in.Cooldowns = append(in.Cooldowns, OfferCooldown{
+		refusedHere := OfferCooldown{
 			Region: h.Region, ZoneID: cool.zoneID, InstanceType: h.InstanceType, Market: market,
 			Until: in.Now.Add(c.fleet.CapacityCooldown), Quota: cool.quota,
-		})
+		}
+		in.Cooldowns = append(in.Cooldowns, refusedHere)
 	}
 	if t, known := CatalogTypeNamed(h.InstanceType); known && in.QuotaUsed != nil {
 		class, _ := QuotaClassOf(t.Name)
 		in.QuotaUsed[QuotaKey{Region: h.Region, Class: class, Market: market}] -= t.VCPUs()
 	}
-	next, ok := fallbackPool(c.policy(), h, waiters, *in, c.imaged)
+	next, ok := fallbackPool(DefaultPolicy(), h, waiters, *in, c.imaged)
 	return next, ok, nil
 }
 
-// imaged reports whether hosts of a region have a node image.
 func (c *Compute) imaged(region string, gpu bool) bool {
 	_, ok := c.nodeImage(region, gpu)
 	return ok
 }
 
-// fallbackPool is the cheapest pool, of those not refused and with a node
-// image, that still holds what h was bought for and keeps the size rule
-// for it: what the planner bought it to hold, or without that its
-// capacity, its GPU model in its market, its reserve's sleep mode and disk
-// slots, and the placement and disk slots the containers waiting for it
-// ask for. Their volume reads, or a reserve's market's, weigh in its cost.
-// Pools are priced as the planner buys: a reserve by what it costs to keep
-// stopped, any other host by what it costs to serve.
 func fallbackPool(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs, imaged func(region string, gpu bool) bool) (FleetOffer, bool) {
 	offers := walkPools(p, h, waiters, in, imaged)
 	if len(offers) == 0 {
@@ -289,8 +242,6 @@ func fallbackPool(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in 
 	return slices.MinFunc(offers, func(a, b FleetOffer) int { return cmp.Compare(cost(a), cost(b)) }), true
 }
 
-// walkPools are the pools h's walk may move to, as fallbackPool picks
-// from, under the size rule for what h was bought to hold.
 func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in OfferInputs, imaged func(region string, gpu bool) bool) []FleetOffer {
 	market := Market(*h.Market)
 	need := Requirement{CPUMillis: h.CpuMillis, MemoryBytes: h.MemoryBytes, GPUCount: int(h.GpuCount), Preemptible: market == MarketSpot}
@@ -303,8 +254,6 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 	if h.HoldsDisks != nil {
 		need.Disks = int(*h.HoldsDisks)
 	}
-	// A reserve serves its market's next start, which reads what its recent
-	// work read.
 	if h.ReserveMode != nil {
 		need.Read = in.marketRead(reserveMarketOf(market, h.GpuType))
 	}
@@ -315,28 +264,19 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		need.Read = cmp.Or(need.Read, VolumeReadOf(w.ReadRegion, w.ReadBytes))
 	}
 	hibernate, reserve := h.ReserveMode != nil && ReserveMode(*h.ReserveMode) == ReserveHibernate, h.ReserveMode != nil
-	// A reserve waits for no one, so its walk never steps up a size: a
-	// larger pool of a market refusing the smaller ones fails the same way.
-	// Its size is the fewest vCPUs of an offer that could host it, cooling
-	// or not.
-	var size int64
-	all := in
-	all.Cooldowns = nil
-	for _, o := range RankOffers(p, need, reserve, all) {
-		if o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate && (size == 0 || o.Type.VCPUs() < size) {
-			size = o.Type.VCPUs()
-		}
+	samePool := func(o FleetOffer) bool {
+		return o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate
 	}
+	smallestEvenCooling := fewestVCPUsOf(RankOffers(p, need, reserve, withoutCooldowns(in)), samePool)
+	reserveStepsUp := func(o FleetOffer) bool { return reserve && o.Type.VCPUs() > smallestEvenCooling }
 	walkable := func(in OfferInputs) []FleetOffer {
 		return slices.DeleteFunc(RankOffers(p, need, reserve, in), func(o FleetOffer) bool {
-			return o.Market != market || o.Type.GPU != h.GpuType || o.Hibernate != hibernate || !imaged(o.Region, o.Type.GPUCount > 0) ||
-				reserve && o.Type.VCPUs() > size ||
+			return !samePool(o) || !imaged(o.Region, o.Type.GPUCount > 0) || reserveStepsUp(o) ||
 				slices.ContainsFunc(waiters, func(w HostWaitersRow) bool {
 					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || (w.Zone != "" && o.Zone != w.Zone && o.ZoneID != w.Zone)
 				})
 		})
 	}
-	// A purchase made at a loss walks at one.
 	in.WaiveMargin = h.MarginWaived
 	offers, refs := walkable(in), sizeRefs(p, need, reserve, in)
 	soon := offers
@@ -347,9 +287,21 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 	return slices.DeleteFunc(offers, func(o FleetOffer) bool { return !keeps(o) })
 }
 
-// movePool cools h's refused pool and moves h to next in one transaction,
-// leasing it for lease, which 0 releases to the next pass. It reports false
-// when h stopped being requested or its claim passed to another actuator.
+func withoutCooldowns(in OfferInputs) OfferInputs {
+	in.Cooldowns = nil
+	return in
+}
+
+func fewestVCPUsOf(offers []FleetOffer, match func(FleetOffer) bool) int64 {
+	var size int64
+	for _, o := range offers {
+		if match(o) && (size == 0 || o.Type.VCPUs() < size) {
+			size = o.Type.VCPUs()
+		}
+	}
+	return size
+}
+
 func (c *Compute) movePool(ctx context.Context, h ClaimHostActionsRow, next FleetOffer, message string, cool *poolCooldown, lease time.Duration) (bool, error) {
 	moved := false
 	err := inTx(ctx, c, func(tx pgx.Tx) error {
@@ -374,9 +326,6 @@ func (c *Compute) movePool(ctx context.Context, h ClaimHostActionsRow, next Flee
 	return moved, err
 }
 
-// hostSpan starts a span of work on host in the trace of the container
-// waiting longest for it, or in a trace of its own when none waits or the
-// read fails. Without tracing it reads no trace.
 func (c *Compute) hostSpan(ctx context.Context, host uuid.UUID, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
 	var parent string
 	if trace.SpanContextFromContext(ctx).IsValid() {
@@ -385,9 +334,6 @@ func (c *Compute) hostSpan(ctx context.Context, host uuid.UUID, name string, att
 	return telemetry.StartFor(ctx, parent, name, trace.WithAttributes(append(attrs, telemetry.Host(host.String()))...))
 }
 
-// launchHost launches h in its pool. A refusal of the pool for capacity,
-// quota or price is returned for the caller to move on; every other
-// outcome is settled here.
 func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow) (bool, *poolRefusal, error) {
 	target, err := c.launchTarget(ctx, h)
 	if err != nil {
@@ -494,16 +440,13 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 	}
 	n, err := c.queries.RecordLaunch(ctx, RecordLaunchParams{
 		ID: h.ID, Token: h.ActionToken, InstanceID: instance.InstanceId, AvailabilityZone: zone, AvailabilityZoneID: zoneID,
-		AuthorizationID: target.authorization, NodeRoleArn: nilIfEmpty(target.nodeRole),
+		AuthorizationID: target.authorization, NodeRoleArn: pick.NilIfZero(target.nodeRole),
 		SpotRequestID: persistentRequest(opts, instance), NodeImage: instance.ImageId, HibernationConfigured: opts.hibernate,
 	})
 	if err != nil {
 		return false, nil, fmt.Errorf("record launch: %w", err)
 	}
 	if n == 0 {
-		// The host stopped being wanted while it launched, or its claim
-		// passed to another actuator: no row records the instance, and
-		// reconcile ends it as an orphan.
 		logger.WarnContext(ctx, "launch not recorded", "host_id", h.ID, "instance_id", aws.ToString(instance.InstanceId))
 		return false, nil, nil
 	}
@@ -515,14 +458,11 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		}
 	}
 	logger.InfoContext(ctx, "instance launched", "host_id", h.ID, "instance_id", aws.ToString(instance.InstanceId),
-		"instance_type", h.InstanceType, "region", h.Region, "zone", zone, "market", database.Value(h.Market),
+		"instance_type", h.InstanceType, "region", h.Region, "zone", zone, "market", pick.Value(h.Market),
 		"score", c.poolScore(ctx, logger, h.Market, subnet.ZoneID, h.InstanceType))
 	return true, nil, nil
 }
 
-// poolScore is the fresh placement score of a Spot pool, for the launch
-// logs that measure how scores predict launches; 0 for On-Demand or no
-// fresh score.
 func (c *Compute) poolScore(ctx context.Context, logger *slog.Logger, market *string, zoneID, instanceType string) int32 {
 	if market == nil || Market(*market) != MarketSpot || zoneID == "" {
 		return 0
@@ -558,37 +498,25 @@ func (r poolRefusalFinal) IsErrorRetryable(err error) bool {
 	return !capacityRefusal(awsCode(err)) && r.Retryer.IsErrorRetryable(err)
 }
 
-// launchOptions are the parts of a launch its type and a reserve change.
 type launchOptions struct {
 	rootGiB, rootMiBps int32
-	// dataGiB is the EBS data volume holding disk copies; 0 on a type whose
-	// instance store holds them.
-	dataGiB int32
-	// hibernate launches the instance able to hibernate.
-	hibernate bool
-	// persistent buys Spot on a persistent request that stops instead of
-	// terminating.
-	persistent bool
+	dataGiB            int32
+	hibernate          bool
+	persistent         bool
 }
 
-// launchOptionsFor sizes a launch. Its root has the throughput its type is
-// priced with. A host bought for the reserve hibernates when it asks to and
-// its catalog type can, with its root grown for the image. A Spot reserve
-// keeps its request across stops, and so does a Spot GPU host, which
-// returns to the reserve when its market's reserves fall short as it
-// leaves. Serving hosts launch with the plain root.
 func launchOptionsFor(h ClaimHostActionsRow) launchOptions {
 	t, _ := CatalogTypeNamed(h.InstanceType)
 	opts := launchOptions{
-		rootGiB: rootVolumeGiB, rootMiBps: int32(t.RootMiBps()), //nolint:gosec // At most buildMiBps.
-		dataGiB: int32(t.DataVolumeGiB()), //nolint:gosec // At most a few TiB.
+		rootGiB: rootVolumeGiB, rootMiBps: arith.ClampInt32(t.RootMiBps()),
+		dataGiB: arith.ClampInt32(t.DataVolumeGiB()),
 	}
 	opts.persistent = h.Market != nil && Market(*h.Market) == MarketSpot && (h.ReserveMode != nil || h.GpuCount > 0)
 	if h.ReserveMode == nil {
 		return opts
 	}
 	opts.hibernate = ReserveMode(*h.ReserveMode) == ReserveHibernate && t.Hibernates
-	opts.rootGiB = int32(t.RootGiB(opts.hibernate)) //nolint:gosec // At most 250: only types under 150 GiB of RAM hibernate.
+	opts.rootGiB = arith.ClampInt32(t.RootGiB(opts.hibernate))
 	return opts
 }
 
@@ -596,8 +524,6 @@ func launchOptionsFor(h ClaimHostActionsRow) launchOptions {
 // the volume Amazon Linux links there at the disk engine's directory.
 const dataVolumeDevice = "/dev/sdf"
 
-// blockDevices are the encrypted root and, on a type without instance
-// store, the data volume.
 func blockDevices(opts launchOptions) []ec2types.BlockDeviceMapping {
 	devices := []ec2types.BlockDeviceMapping{{
 		DeviceName: aws.String("/dev/xvda"),
@@ -626,13 +552,9 @@ func persistentRequest(opts launchOptions, instance ec2types.Instance) *string {
 	if !opts.persistent {
 		return nil
 	}
-	return nilIfEmpty(aws.ToString(instance.SpotInstanceRequestId))
+	return pick.NilIfZero(aws.ToString(instance.SpotInstanceRequestId))
 }
 
-// nodeImage is the AMI a host launches from: the baked image of its region
-// when the fleet names them, for platform and connection hosts alike; a
-// region the bake did not reach has none. A fleet without images (local
-// development) launches the stock ones, which carry no gVisor.
 func (c *Compute) nodeImage(region string, gpu bool) (string, bool) {
 	images := c.fleet.Images
 	if images == nil {
@@ -649,12 +571,6 @@ func (c *Compute) nodeImage(region string, gpu bool) (string, bool) {
 	return image, ok && image != ""
 }
 
-// shareImage grants an account launch permission on a baked image, with
-// the platform's credentials, before the account launches it; the images
-// live in the platform's account.
-// Adding a permission the account holds already changes nothing, so every
-// launch shares again and no record is kept. The images hold public
-// software only; the agent and its credentials arrive at boot.
 func (c *Compute) shareImage(ctx context.Context, target launchTarget, region, image string) error {
 	if target.awsAccount == c.fleet.AccountID || strings.HasPrefix(image, "resolve:ssm:") {
 		return nil
@@ -671,8 +587,6 @@ func (c *Compute) shareImage(ctx context.Context, target launchTarget, region, i
 	return nil
 }
 
-// failLaunch fails a host that could not launch for failure; a cooldown,
-// when given, also skips its pool until the cooldown ends.
 func (c *Compute) failLaunch(ctx context.Context, h ClaimHostActionsRow, failure Failure, message string, cool *poolCooldown) error {
 	return inTx(ctx, c, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
@@ -695,11 +609,6 @@ func (c *Compute) failLaunch(ctx context.Context, h ClaimHostActionsRow, failure
 	})
 }
 
-// coolPool skips h's type and market in the zone or region cool names
-// until the cooldown ends, and on a quota refusal its class in the
-// account's region. Every pool h's launch walk refused cools until their
-// latest end, in the same transaction, so no pass plans from cooldowns
-// that end apart.
 func (c *Compute) coolPool(ctx context.Context, q *Queries, h ClaimHostActionsRow, message string, cool poolCooldown) error {
 	if h.Market == nil {
 		return nil
@@ -721,17 +630,11 @@ func (c *Compute) coolPool(ctx context.Context, q *Queries, h ClaimHostActionsRo
 	return nil
 }
 
-// launchTarget is where and as whom one host launches: its account and
-// that account's network in the host's region.
 type launchTarget struct {
 	account
 	network Network
 }
 
-// launchTarget resolves h's account and network. A disconnect waits on
-// every host the connection requested, so a launch that read its account
-// hosting ends under the drain; none starts once the account reads
-// otherwise.
 func (c *Compute) launchTarget(ctx context.Context, h ClaimHostActionsRow) (launchTarget, error) {
 	acct, err := c.accountOf(ctx, c.queries, h.ConnectionID)
 	if err != nil {
@@ -744,29 +647,16 @@ func (c *Compute) launchTarget(ctx context.Context, h ClaimHostActionsRow) (laun
 	if !ok {
 		return launchTarget{}, fmt.Errorf("the account has no network in %s", h.Region)
 	}
-	// A host proves its identity as the node role, so one without it
-	// never enrolls.
 	if acct.nodeRole == "" || acct.instanceProfile == "" {
 		return launchTarget{}, errors.New("the account names no node role")
 	}
 	return launchTarget{account: acct, network: network}, nil
 }
 
-// bootstrap is the instance's user data: install Docker if the image lacks
-// it, then install the agent release as a service that enrolls with the
-// instance's identity.
 func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease) string {
-	gateway := strings.TrimRight(c.config.InstallURL, "/")
-	args := []string{
-		"--gateway", shellQuote(gateway), "--server", shellQuote(c.config.ServerAddress),
-		"--cloud-host-id", shellQuote(host.String()), "--background",
-		"--agent-version", shellQuote(release.Version),
-	}
-	if c.config.ServerPlaintext {
-		args = append(args, "--server-plaintext")
-	}
+	args := append(c.installArgs(release.Version), "--cloud-host-id", hostproto.ShellQuote(host.String()), "--background")
 	if digest, ok := release.SHA256["amd64"]; ok {
-		args = append(args, "--agent-sha256", shellQuote(digest))
+		args = append(args, "--agent-sha256", hostproto.ShellQuote(digest))
 	}
 	return strings.Join([]string{
 		"#!/bin/sh",
@@ -774,7 +664,7 @@ func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease) string {
 		"exec >>/var/log/lazycloud-bootstrap.log 2>&1",
 		"command -v docker >/dev/null 2>&1 || dnf install -y docker",
 		"systemctl enable --now docker",
-		"curl -fsSL --retry 10 --retry-connrefused " + shellQuote(gateway+"/install/agent") + " | sh -s -- " + strings.Join(args, " "),
+		"curl -fsSL --retry 10 --retry-connrefused " + hostproto.ShellQuote(c.config.InstallURL+"/install/agent") + " | sh -s -- " + strings.Join(args, " "),
 		"",
 	}, "\n")
 }

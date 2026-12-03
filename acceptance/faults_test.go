@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// faultApp misbehaves on purpose. One worker admits one request, so a
-// request that keeps its capacity after it ended blocks the next.
 const faultApp = `
 import asyncio
 
@@ -58,16 +57,14 @@ async def app(scope, receive, send):
 
 func faultSpec(source string) apitypes.WorkloadSpec {
 	s := spec("faults", "app:app", source, &apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi})
-	one, timeout := 1, 15
+	one, timeout := 1, 2*int(testkit.WaitLimit.Seconds())
 	s.Concurrency, s.TimeoutSeconds = &one, &timeout
 	return s
 }
 
-// expectOK fails unless path answers ok within a few seconds: with one
-// request of capacity, that means no earlier request still holds it.
 func expectOK(t *testing.T, p *platform, url, why string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testkit.WaitLimit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -95,7 +92,9 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	source := p.upload(map[string]string{"app.py": faultApp})
 	p.deploy("faults", faultSpec(source))
 	base := p.describe("faults", apitypes.WorkloadKindAsgi, "faults").Url
-	expectOK(t, p, base+"/ok", "warm-up")
+	if status, _, body := p.call(http.MethodGet, base+"/ok", ""); status != http.StatusOK {
+		t.Fatalf("warm-up: %d %s", status, body)
+	}
 
 	for range 3 {
 		resp, err := p.request(http.MethodGet, base+"/broken", p.token, nil)
@@ -124,8 +123,7 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 	}
 	cancel()
 	_ = resp.Body.Close()
-	// The status request needs the only capacity the stream held.
-	waitFor(t, "the stream to end after its client left", func() bool {
+	testkit.Eventually(t, "the stream to end after its client left", func() bool {
 		status, _, body := p.call(http.MethodGet, base+"/status", "")
 		return status == http.StatusOK && body == "disconnected"
 	})
@@ -136,11 +134,10 @@ func TestRequestsThatEndBadlyReleaseTheirCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	// Declares 1 MiB, larger than the edge buffers, and sends 10 bytes.
 	if _, err := fmt.Fprintf(conn, "POST /ok HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n0123456789", host, p.token, 1<<20); err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(settle))
+	_ = conn.SetReadDeadline(time.Now().Add(testkit.WaitLimit))
 	early, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		t.Fatalf("read the early answer: %v", err)

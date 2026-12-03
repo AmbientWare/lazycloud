@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,16 +23,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// Pods and sandboxes answer on <release id>-<port> and <container id>-<port>
-// under the edge's base: HTTP to the port, through the container's
-// supervisor. A release host picks a ready container of the pod and wakes a
-// cold pod; a container host reaches that container only.
-
 const (
 	// PodConnectTimeout bounds how long a connection waits for a cold pod.
 	PodConnectTimeout = 175 * time.Second
-	// leaseRenewal paces lease renewals for containers with traffic.
-	leaseRenewal = 10 * time.Second
+	leaseRenewal      = 10 * time.Second
 )
 
 var (
@@ -43,7 +36,6 @@ var (
 	errPodStartFailed = errors.New("the pod failed to start")
 )
 
-// portLabel splits <uuid>-<port>.
 func portLabel(label string) (uuid.UUID, int, bool) {
 	stem, digits, ok := cutLast(label, "-")
 	if !ok || digits == "" || digits[0] == '0' {
@@ -86,7 +78,6 @@ func (e *Edge) ContainerPortURL(container uuid.UUID, port int) string {
 	return e.urls.Pod(container, strconv.Itoa(port))
 }
 
-// podTarget is a resolved pod address.
 type podTarget struct {
 	workspace     identity.WorkspaceID
 	workspaceName string
@@ -100,8 +91,6 @@ type podTarget struct {
 
 func (t podTarget) authorized() bool { return t.spec.Authorized != nil && *t.spec.Authorized }
 
-// resolvePod finds what <id>-<port> names: a container of a pod or
-// sandbox, else a pod release.
 func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {
 	route, err := e.execution.Route(ctx, execution.ContainerID(id))
 	switch {
@@ -126,7 +115,6 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	if err != nil {
 		return podTarget{}, err
 	}
-	// A sandbox's instances are reached by container only.
 	if release.Kind != apitypes.WorkloadKindPod {
 		return podTarget{}, errNoRoute
 	}
@@ -139,9 +127,6 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	}, nil
 }
 
-// podContainer picks the container a connection goes to, waking a cold pod
-// and waiting for it until deadline. A connection that woke the pod links
-// to the start of the container it got.
 func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ContainerID, uuid.UUID, error) {
 	ctx, span := telemetry.Start(ctx, "edge.pod_container", trace.WithAttributes(attribute.String("lazycloud.workload_id", t.workload.String())))
 	c, woken, err := e.pickPodContainer(ctx, t, deadline)
@@ -192,8 +177,6 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 			return ready[pick], woken, nil
 		}
 		if woken {
-			// A start that failed since the wake fails the connection at
-			// once instead of at its deadline.
 			reason, err := e.execution.PodStartFailure(ctx, t.workload, wokeAt)
 			if err != nil {
 				return execution.ReadyContainer{}, woken, err
@@ -243,7 +226,6 @@ func (e *Edge) ConnectPod(ctx context.Context, workspace identity.WorkspaceID, w
 	return container, host, e.holds.hold(uuid.UUID(container)), nil
 }
 
-// servePod serves HTTP to a pod or sandbox port.
 func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, port int) {
 	ctx := r.Context()
 	t, err := e.resolvePod(ctx, id, port)
@@ -251,8 +233,8 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		e.failPod(w, r, err)
 		return
 	}
-	authorized := t.authorized()
-	if authorized {
+	platformTokenConsumed := t.authorized()
+	if platformTokenConsumed {
 		if err := e.authorize(ctx, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName}); err != nil {
 			e.failPod(w, r, err)
 			return
@@ -266,7 +248,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	defer e.holds.hold(uuid.UUID(container))()
 	out := r.Clone(ctx)
 	upgrade := r.Header.Get("Upgrade") != ""
-	header := e.requestHead(r, authorized, upgrade, &requestBody{stream: r.Body}, uuid.New())
+	header := e.requestHead(r, platformTokenConsumed, upgrade, &requestBody{stream: r.Body}, uuid.New())
 	out.Header = http.Header{}
 	hostproto.HeadersIn(out.Header, header.GetHeaders())
 	out.Header.Del(RequestIDHeader)
@@ -280,11 +262,16 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		e.splice(w, resp)
+		tunnel, ok := resp.Body.(io.ReadWriteCloser)
+		if !ok {
+			writeError(w, http.StatusBadGateway, "the upgrade did not open a tunnel")
+			return
+		}
+		switchProtocols(w, resp.Header, tunnel)
 		return
 	}
 	for name, values := range resp.Header {
-		if isHop(name) && !strings.EqualFold(name, "Content-Length") {
+		if hostproto.IsHopHeader(name) {
 			continue
 		}
 		for _, v := range values {
@@ -297,7 +284,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil { //nolint:gosec // the workload's own response, passed through
+			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
 			_ = rc.Flush()
@@ -314,36 +301,23 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 }
 
-// splice completes an upgrade with the client and copies bytes both ways.
-func (e *Edge) splice(w http.ResponseWriter, resp *http.Response) {
-	tunnel, ok := resp.Body.(io.ReadWriteCloser)
-	if !ok {
-		writeError(w, http.StatusBadGateway, "the upgrade did not open a tunnel")
-		return
-	}
+func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the connection cannot be upgraded")
 		return
 	}
 	defer func() { _ = conn.Close() }()
-	_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\n")
-	for name, values := range resp.Header {
-		for _, v := range values {
-			_, _ = fmt.Fprintf(rw, "%s: %s\r\n", name, v)
-		}
-	}
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	_ = header.Write(rw)
 	_, _ = rw.WriteString("\r\n")
 	if err := rw.Flush(); err != nil {
 		return
 	}
-	Splice(conn, rw.Reader, tunnel)
+	pipe(conn, rw.Reader, tunnel)
 }
 
-// Splice copies a client connection and a container tunnel both ways until
-// either side ends, then closes both. in reads the client's bytes, which may
-// be buffered ahead of conn.
-func Splice(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
+func pipe(conn net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, _ = io.Copy(tunnel, in)
@@ -370,8 +344,6 @@ func (e *Edge) failPod(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// podWaits wakes connections waiting for a pod's container when a
-// container of the pod changes state.
 type podWaits struct {
 	mu      sync.Mutex
 	waiting map[uuid.UUID]chan struct{}
@@ -400,15 +372,11 @@ func (p *podWaits) wake(workload uuid.UUID) {
 	}
 }
 
-// containerHolds counts this edge's open connections per container and
-// keeps a lease on each container that has any.
 type containerHolds struct {
 	mu     sync.Mutex
 	counts map[uuid.UUID]int
 	ended  map[uuid.UUID]bool
-	// first carries containers whose first connection opened, so the lease
-	// starts at once.
-	first chan struct{}
+	first  chan struct{}
 }
 
 func (h *containerHolds) hold(container uuid.UUID) func() {
@@ -452,8 +420,6 @@ func (h *containerHolds) take() (held, ended []execution.ContainerID) {
 	return held, ended
 }
 
-// renewHolds keeps leases on containers with connections through this edge
-// and ends the leases of those whose last one closed.
 func (e *Edge) renewHolds(ctx context.Context) {
 	ticker := time.NewTicker(leaseRenewal)
 	defer ticker.Stop()
@@ -467,8 +433,6 @@ func (e *Edge) renewHolds(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-			// Connections end with the edge; their containers keep their
-			// keep-warm windows.
 			held, ended := e.holds.take()
 			_ = e.execution.ReleaseContainers(context.WithoutCancel(ctx), e.id, append(held, ended...))
 			return

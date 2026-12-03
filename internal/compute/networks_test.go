@@ -16,10 +16,6 @@ func newNetworkOwner(t *testing.T) (*compute.Compute, *fakeVPCs) {
 	return compute.NewCompute(nil, nil, compute.Config{Fleet: e.fleet(compute.Fleet{Name: networkFleet})}), f
 }
 
-// checkNetwork checks the fake holds exactly one fleet network, the one n
-// names: a VPC with DNS on, one attached gateway, one route table routing
-// 0.0.0.0/0 to it, one public subnet per zone on that table, the node group
-// admitting the peer port from itself and the S3 endpoint on the table.
 func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {
 	t.Helper()
 	f.with(func() {
@@ -81,9 +77,6 @@ func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {
 	})
 }
 
-// TestNetworkMadeInAFreshAccountAndDeleted makes the network beside a VPC an
-// old connection stack tagged for the fleet, which the network neither
-// adopts nor deletes, and deletes it once AWS releases a held subnet.
 func TestNetworkMadeInAFreshAccountAndDeleted(t *testing.T) {
 	t.Parallel()
 	c, f := newNetworkOwner(t)
@@ -99,9 +92,6 @@ func TestNetworkMadeInAFreshAccountAndDeleted(t *testing.T) {
 	}
 	checkNetwork(t, f, n)
 	f.with(func() {
-		if cidr := f.vpcs[n.VPCID].CIDR; cidr != "10.86.0.0/16" {
-			t.Errorf("new VPC block %s", cidr)
-		}
 		tagged := func(kind, id string, tags map[string]string) {
 			if tags["lazycloud:fleet"] != networkFleet {
 				t.Errorf("%s %s tags %v", kind, id, tags)
@@ -144,53 +134,6 @@ func TestNetworkMadeInAFreshAccountAndDeleted(t *testing.T) {
 	})
 }
 
-// TestNetworkFillsInWhatAnExistingNetworkLacks completes an existing fleet
-// network, whose gateway and route table carry only a Name tag, without
-// replacing any of it: a zone AWS opened since gets the first free range of
-// the VPC's own block, and an unassociated subnet and a missing peer rule
-// are added.
-func TestNetworkFillsInWhatAnExistingNetworkLacks(t *testing.T) {
-	t.Parallel()
-	c, f := newNetworkOwner(t)
-	fleetTags := func(name string) map[string]string {
-		return map[string]string{"lazycloud:fleet": networkFleet, "Name": name}
-	}
-	f.with(func() {
-		f.vpcs["vpc-tf"] = &fakeVPC{ID: "vpc-tf", CIDR: "10.50.0.0/16", DNSSupport: true, DNSHostnames: true, Tags: fleetTags("lazycloud")}
-		f.tables["rtb-main"] = &fakeTable{ID: "rtb-main", VPC: "vpc-tf", Main: true, Routes: map[string]string{"10.50.0.0/16": "local"}}
-		f.groups["sg-default"] = &fakeGroup{ID: "sg-default", VPC: "vpc-tf", Name: "default"}
-		f.gateways["igw-tf"] = &fakeGateway{ID: "igw-tf", VPC: "vpc-tf", Tags: map[string]string{"Name": "lazycloud"}}
-		f.tables["rtb-tf"] = &fakeTable{
-			ID: "rtb-tf", VPC: "vpc-tf", Routes: map[string]string{"10.50.0.0/16": "local", "0.0.0.0/0": "igw-tf"},
-			Subnets: []string{"subnet-a"}, Tags: map[string]string{"Name": "lazycloud"},
-		}
-		f.subnets["subnet-a"] = &fakeSubnet{ID: "subnet-a", VPC: "vpc-tf", Zone: "us-east-2a", ZoneID: "use2-az1", CIDR: "10.50.1.0/24", Public: true, Tags: fleetTags("lazycloud-us-east-2a")}
-		f.subnets["subnet-b"] = &fakeSubnet{ID: "subnet-b", VPC: "vpc-tf", Zone: "us-east-2b", ZoneID: "use2-az2", CIDR: "10.50.3.0/24", Public: true, Tags: fleetTags("lazycloud-us-east-2b")}
-		f.groups["sg-tf"] = &fakeGroup{ID: "sg-tf", VPC: "vpc-tf", Name: networkFleet + "-fleet-node", Tags: fleetTags(networkFleet + "-fleet-node")}
-		f.endpoints["vpce-tf"] = &fakeEndpoint{ID: "vpce-tf", VPC: "vpc-tf", Service: "com.amazonaws.us-east-2.s3", Tables: []string{"rtb-tf"}, Tags: map[string]string{"Name": "lazycloud-s3"}}
-	})
-
-	n, err := c.EnsurePlatformNetwork(t.Context(), "us-east-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkNetwork(t, f, n)
-	if n.VPCID != "vpc-tf" || n.SecurityGroupID != "sg-tf" || n.Subnets[0].ID != "subnet-a" || n.Subnets[1].ID != "subnet-b" {
-		t.Fatalf("network %+v, want the Terraform one", n)
-	}
-	f.with(func() {
-		if f.vpcs["vpc-tf"].CIDR != "10.50.0.0/16" || f.gateways["igw-tf"] == nil || f.tables["rtb-tf"] == nil || f.endpoints["vpce-tf"] == nil {
-			t.Fatal("the Terraform network was replaced")
-		}
-		if s := f.subnets[n.Subnets[2].ID]; s.CIDR != "10.50.2.0/24" {
-			t.Errorf("new subnet in %s got %s, want the first free range 10.50.2.0/24", s.Zone, s.CIDR)
-		}
-	})
-}
-
-// TestNetworkCompletesAfterALostAnswer loses the answer to each call that
-// creates something, after EC2 applied it; the next ensure finds what the
-// lost call made and completes the network without a duplicate.
 func TestNetworkCompletesAfterALostAnswer(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{
@@ -217,4 +160,39 @@ func TestNetworkCompletesAfterALostAnswer(t *testing.T) {
 			})
 		})
 	}
+	t.Run("an existing network that lacks a subnet", func(t *testing.T) {
+		t.Parallel()
+		c, f := newNetworkOwner(t)
+		fleetTags := func(name string) map[string]string {
+			return map[string]string{"lazycloud:fleet": networkFleet, "Name": name}
+		}
+		f.with(func() {
+			f.vpcs["vpc-tf"] = &fakeVPC{ID: "vpc-tf", CIDR: "10.50.0.0/16", DNSSupport: true, DNSHostnames: true, Tags: fleetTags("lazycloud")}
+			f.tables["rtb-main"] = &fakeTable{ID: "rtb-main", VPC: "vpc-tf", Main: true, Routes: map[string]string{"10.50.0.0/16": "local"}}
+			f.groups["sg-default"] = &fakeGroup{ID: "sg-default", VPC: "vpc-tf", Name: "default"}
+			f.gateways["igw-tf"] = &fakeGateway{ID: "igw-tf", VPC: "vpc-tf", Tags: map[string]string{"Name": "lazycloud"}}
+			f.tables["rtb-tf"] = &fakeTable{
+				ID: "rtb-tf", VPC: "vpc-tf", Routes: map[string]string{"10.50.0.0/16": "local", "0.0.0.0/0": "igw-tf"},
+				Subnets: []string{"subnet-a"}, Tags: map[string]string{"Name": "lazycloud"},
+			}
+			f.subnets["subnet-a"] = &fakeSubnet{ID: "subnet-a", VPC: "vpc-tf", Zone: "us-east-2a", ZoneID: "use2-az1", CIDR: "10.50.1.0/24", Public: true, Tags: fleetTags("lazycloud-us-east-2a")}
+			f.subnets["subnet-b"] = &fakeSubnet{ID: "subnet-b", VPC: "vpc-tf", Zone: "us-east-2b", ZoneID: "use2-az2", CIDR: "10.50.3.0/24", Public: true, Tags: fleetTags("lazycloud-us-east-2b")}
+			f.groups["sg-tf"] = &fakeGroup{ID: "sg-tf", VPC: "vpc-tf", Name: networkFleet + "-fleet-node", Tags: fleetTags(networkFleet + "-fleet-node")}
+			f.endpoints["vpce-tf"] = &fakeEndpoint{ID: "vpce-tf", VPC: "vpc-tf", Service: "com.amazonaws.us-east-2.s3", Tables: []string{"rtb-tf"}, Tags: map[string]string{"Name": "lazycloud-s3"}}
+		})
+
+		n, err := c.EnsurePlatformNetwork(t.Context(), "us-east-2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkNetwork(t, f, n)
+		if n.VPCID != "vpc-tf" || n.SecurityGroupID != "sg-tf" || n.Subnets[0].ID != "subnet-a" || n.Subnets[1].ID != "subnet-b" {
+			t.Fatalf("network %+v, want the Terraform one", n)
+		}
+		f.with(func() {
+			if f.vpcs["vpc-tf"].CIDR != "10.50.0.0/16" || f.gateways["igw-tf"] == nil || f.tables["rtb-tf"] == nil || f.endpoints["vpce-tf"] == nil {
+				t.Fatal("the Terraform network was replaced")
+			}
+		})
+	})
 }

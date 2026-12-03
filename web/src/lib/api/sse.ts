@@ -1,4 +1,5 @@
-import { ApiError } from "@/lib/api/client";
+import { responseApiError } from "@/lib/api/client";
+import { readLines } from "@/lib/api/lines";
 
 export type ServerSentEvent = {
   id: string;
@@ -6,11 +7,6 @@ export type ServerSentEvent = {
   data: string;
 };
 
-/**
- * Consume a `text/event-stream` response over fetch, authenticated by the
- * session cookie. Resolves when the server closes the stream; rejects on
- * network or HTTP errors.
- */
 export async function streamServerSentEvents(
   url: string,
   {
@@ -31,10 +27,7 @@ export async function streamServerSentEvents(
   const response = await fetch(url, { headers, signal, credentials: "same-origin" });
   if (!response.ok || !response.body) {
     const body = await response.text().catch(() => "");
-    throw new ApiError(response.status, response.statusText, body, {
-      requestId: response.headers.get("X-Request-ID") ?? "",
-      retryAfter: response.headers.get("Retry-After"),
-    });
+    throw responseApiError(response, body);
   }
   const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (mediaType !== "text/event-stream") {
@@ -45,9 +38,6 @@ export async function streamServerSentEvents(
   }
   onOpen?.();
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let current: ServerSentEvent = { id: "", event: "message", data: "" };
 
   const dispatch = () => {
@@ -70,14 +60,6 @@ export async function streamServerSentEvents(
     else if (field === "data") current.data += `${value}\n`;
   };
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r\n|\r|\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) consumeLine(line);
-  }
-  if (buffer) consumeLine(buffer);
+  await readLines(response.body, consumeLine);
   dispatch();
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
@@ -22,8 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// admin runs one bootstrap command against the database. Tokens print to out
-// once; only their digests are stored.
 func admin(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("admin needs a command: create-user, create-workspace, create-token, create-session, set-complimentary, create-join-token or publish-agent-release")
@@ -92,7 +91,12 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 			if *email == "" {
 				return errors.New("-email is required")
 			}
-			return billing.NewBilling(pool, billing.Config{}, slog.New(slog.DiscardHandler)).SetComplimentaryByEmail(ctx, *email, !*off)
+			user, err := identity.NewIdentity(pool, identity.Config{}).UserIDByEmail(ctx, *email)
+			if err != nil {
+				return err
+			}
+			_, err = billing.NewBilling(pool, billing.Config{}, slog.New(slog.DiscardHandler)).SetComplimentary(ctx, uuid.UUID(user), !*off)
+			return err
 		}
 	case "create-join-token":
 		ttl := fs.Duration("ttl", time.Hour, "time the token stays valid")
@@ -152,8 +156,6 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 	return withPool(ctx, *dbURL, run)
 }
 
-// releaseBuild digests the archives in dir of the architectures digests
-// names, as compute.ReleaseBuild does.
 func releaseBuild(dir string, digests map[string]string) (string, error) {
 	archives := map[string]io.Reader{}
 	for arch := range digests {

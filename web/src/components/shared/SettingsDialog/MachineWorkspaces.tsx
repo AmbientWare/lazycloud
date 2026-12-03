@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -15,10 +16,6 @@ import { updateMachineWorkspaces } from "@/lib/queries/compute";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
 
-/**
- * Pick which of the account's workspaces a machine serves. Machines carry
- * workspace names, so the selection is by name rather than id.
- */
 export function WorkspaceChecklist({
   workspaces,
   selected,
@@ -47,7 +44,7 @@ export function WorkspaceChecklist({
                   onChange(next);
                 }}
               />
-              <span className="mono truncate">{workspace.name}</span>
+              <span className="font-mono truncate">{workspace.name}</span>
             </label>
           </li>
         );
@@ -115,17 +112,13 @@ function EditMachineWorkspacesForm({
         {selected.size === 0 ? (
           <p className="text-xs text-muted-foreground">Select at least one workspace.</p>
         ) : null}
-        {update.error ? <p className="text-xs text-destructive">{update.error.message}</p> : null}
+        <ActionError error={update.error} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={onDone} disabled={update.isPending}>
             Cancel
           </Button>
-          <Button
-            pending={update.isPending}
-            type="submit"
-            disabled={selected.size === 0 || update.isPending}
-          >
-            Save
+          <Button pending={update.isPending} type="submit" disabled={selected.size === 0}>
+            Save workspaces
           </Button>
         </div>
       </form>

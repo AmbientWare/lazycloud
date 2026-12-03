@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
@@ -16,14 +15,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func workspace(t *testing.T, pool *pgxpool.Pool) identity.WorkspaceID {
 	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(t.Context(), "insert into workspaces (name) values ('ws') returning id").Scan(&id); err != nil {
-		t.Fatal(err)
-	}
+	id := dbtest.NewWorkspace(t, pool, "ws")
 	dbtest.OwnWorkspaces(t, pool)
 	return identity.WorkspaceID(id)
 }
@@ -66,7 +63,6 @@ func TestSourceRegistration(t *testing.T) {
 		t.Fatalf("new archive: got present=%v upload=%v, want an upload target", first.Present, first.Upload)
 	}
 
-	// Bytes that do not match the digest are refused by the store.
 	forged := bytes.Clone(archive)
 	forged[0] ^= 0xff
 	if status := put(t, first.Upload, forged); status < 400 {
@@ -79,7 +75,6 @@ func TestSourceRegistration(t *testing.T) {
 	if status := put(t, first.Upload, archive); status != http.StatusOK {
 		t.Fatalf("upload: status %d", status)
 	}
-	// The wrong size is not the registered archive.
 	if wrong, err := s.RegisterSource(ctx, ws, digest, int64(len(archive))+1); err != nil || wrong.Present {
 		t.Fatalf("wrong size: present=%v err=%v, want missing", wrong.Present, err)
 	}
@@ -92,17 +87,7 @@ func TestSourceRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	got, err := io.ReadAll(resp.Body)
-	if err != nil || !bytes.Equal(got, archive) {
-		t.Fatalf("download: status %d, %d bytes, err %v", resp.StatusCode, len(got), err)
+	if status, got, _ := testkit.Get(t, url, nil); !bytes.Equal(got, archive) {
+		t.Fatalf("download: status %d, %d bytes", status, len(got))
 	}
 }

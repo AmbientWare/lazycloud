@@ -92,8 +92,6 @@ func (o *Observability) AccountActivity(ctx context.Context, member []identity.W
 	return buildActivity(rows, names, s, measure, unit, starts, max(q.Limit, 1), now), nil
 }
 
-// activityRow is one workspace, app and bucket. AppID is nil for containers
-// of no app; Value is a count, or amount-seconds for allocations.
 type activityRow struct {
 	Workspace uuid.UUID
 	AppID     *uuid.UUID
@@ -150,9 +148,6 @@ func (o *Observability) allocations(ctx context.Context, ids []uuid.UUID, s span
 	return out, nil
 }
 
-// buildActivity makes dense series per workspace and app, sorted by total,
-// and folds those past limit into one other series. Allocations divide
-// amount-seconds by the seconds each bucket, or the range, has elapsed.
 func buildActivity(rows []activityRow, names map[uuid.UUID]string, s span, measure apitypes.ActivityMeasure,
 	unit apitypes.ActivityUnit, starts bool, limit int, now time.Time,
 ) apitypes.AccountActivity {

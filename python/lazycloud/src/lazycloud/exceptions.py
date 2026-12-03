@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-# Public home of the HTTP API error, which exported clients raise and callers catch.
 from lazycloud._shared.http.errors import HttpApiError, http_api_error_from_body
 
 
@@ -15,8 +14,6 @@ class ConfigurationError(SdkError):
 
 
 class UnsupportedFeatureError(SdkError):
-    """A declared option the platform cannot run yet."""
-
     def __init__(self, target: str, features: list[str]) -> None:
         self.target = target
         self.features = features
@@ -37,8 +34,6 @@ class FunctionNotDeployedError(SdkError):
 
 
 class RemoteTaskError(SdkError):
-    """A task finished without a result and its exception could not be restored."""
-
     def __init__(
         self,
         task_id: str,
@@ -61,8 +56,6 @@ class RemoteTaskError(SdkError):
 
 
 class MapSubmissionError(SdkError):
-    """A later submit batch failed; the tasks already admitted keep running."""
-
     def __init__(self, submitted: list[Any], requested: int, cause: Exception) -> None:
         self.submitted = submitted
         self.requested = requested
@@ -90,8 +83,6 @@ class DeploymentNotFoundError(SdkError):
 
 
 class AmbiguousDeploymentError(SdkError):
-    """A deployment name that several apps use."""
-
     def __init__(self, name: str, apps: list[str]) -> None:
         self.name = name
         self.apps = apps

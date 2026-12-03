@@ -1,13 +1,15 @@
 import { format } from "date-fns";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
-import type { TooltipValueType } from "recharts";
 
 import { PanelError } from "@/components/shared/PanelError";
 import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
+  ChartTooltipRow,
+  axisStyle,
   emptyAxis,
+  formatChartValue,
   type ChartConfig,
 } from "@/components/ui/chart";
 import { activityHourIndex, activityHours } from "@/lib/activity-window";
@@ -20,14 +22,8 @@ const config: ChartConfig = {
   p95: { label: "p95", color: "var(--chart-3)" },
 };
 
-/** A plot with no points draws 0 to 1 s. */
 const EMPTY_AXIS_TICKS = [0, 250, 500, 750, 1_000];
 
-/**
- * Run time p50 and p95 per hour over the activity window, with volume,
- * failure and cold-start counts. The plot keeps its size while the read is
- * pending or empty.
- */
 export function LatencyPanel({
   buckets,
   pending,
@@ -57,12 +53,10 @@ export function LatencyPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
-      {/* One line so the plot keeps the height: the readings qualify the chart,
-          they are not a second panel above it. */}
       <div className="flex shrink-0 flex-wrap items-end gap-x-8 gap-y-2">
         <LatencyReadout label="Latest p50" value={duration(latest?.p50_ms)} series="p50" />
         <LatencyReadout label="Latest p95" value={duration(latest?.p95_ms)} series="p95" />
-        <dl className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pb-0.5 text-[11px] text-muted-foreground">
+        <dl className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pb-0.5 text-2xs text-muted-foreground">
           <LatencyFact label={requests ? "Requests (24h)" : "Tasks (24h)"} value={count(tasks)} />
           <LatencyFact
             label={requests ? "Errors (24h)" : "Failed tasks"}
@@ -83,34 +77,18 @@ export function LatencyPanel({
       >
         <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={24}
-            tickMargin={6}
-            tick={{ fontSize: 10 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={24} tickMargin={6} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={46}
             {...emptyAxis(!plotted, EMPTY_AXIS_TICKS)}
-            tick={{ fontSize: 10 }}
-            tickFormatter={(value: number | string) => formatAxisDuration(value)}
+            tickFormatter={(value: number | string) => formatChartValue(value, formatDuration)}
           />
           <ChartTooltip
             content={
               <ChartTooltipContent
                 formatter={(value, name) => (
-                  <div className="flex flex-1 items-center justify-between gap-2 leading-none">
-                    <span className="text-muted-foreground">{name}</span>
-                    <span className="font-mono font-medium tabular-nums text-foreground">
-                      {formatTooltipDuration(value)}
-                    </span>
-                  </div>
+                  <ChartTooltipRow name={name} value={formatChartValue(value, formatDuration)} />
                 )}
               />
             }
@@ -144,7 +122,6 @@ export function LatencyPanel({
 
 type LatencyRow = { label: string; p50: number | null; p95: number | null };
 
-/** One row per drawn hour; an hour the server reported nothing for plots no point. */
 function latencyRows(buckets: Schemas["PerformanceBucket"][]): LatencyRow[] {
   const hours = activityHours();
   const rows: LatencyRow[] = hours.map((hour) => ({
@@ -161,7 +138,6 @@ function latencyRows(buckets: Schemas["PerformanceBucket"][]): LatencyRow[] {
   return rows;
 }
 
-/** A line needs two neighbouring hours, so an hour alone between gaps is drawn as a dot. */
 function isolatedDot(rows: LatencyRow[], series: "p50" | "p95") {
   return function IsolatedDot({ cx, cy, index }: { cx?: number; cy?: number; index?: number }) {
     const alone =
@@ -192,7 +168,7 @@ function LatencyReadout({
         />
         <div className="micro-label">{label}</div>
       </div>
-      <div className="mono text-base tabular-nums text-foreground">{value}</div>
+      <div className="readout text-base text-foreground">{value}</div>
     </div>
   );
 }
@@ -210,23 +186,10 @@ function LatencyFact({
     <div className="flex min-w-0 items-baseline gap-1.5">
       <dt className="truncate">{label}</dt>
       <dd
-        className={`mono shrink-0 font-medium tabular-nums ${danger ? "text-destructive" : "text-foreground"}`}
+        className={`font-mono shrink-0 font-medium tabular-nums ${danger ? "text-destructive" : "text-foreground"}`}
       >
         {value}
       </dd>
     </div>
   );
-}
-
-function formatAxisDuration(value: number | string): string {
-  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
-  if (!Number.isFinite(numberValue)) return String(value);
-  return formatDuration(numberValue);
-}
-
-function formatTooltipDuration(value: TooltipValueType | undefined): string {
-  if (value === undefined || value === null) return "";
-  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
-  if (!Number.isFinite(numberValue)) return String(value);
-  return formatDuration(numberValue);
 }

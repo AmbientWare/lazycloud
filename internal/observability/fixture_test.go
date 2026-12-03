@@ -20,8 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
 
-// fixture is a workspace with one active function, reports/summarize,
-// built from the same rows control's deploy writes.
 type fixture struct {
 	t         *testing.T
 	pool      *pgxpool.Pool
@@ -42,8 +40,6 @@ func newFixture(t *testing.T, spec string) *fixture {
 	return f
 }
 
-// addFunction inserts a workspace (or reuses one of that name), an app, a
-// workload and its active release.
 func (f *fixture) addFunction(workspace, app, name, spec string) (identity.WorkspaceID, uuid.UUID, uuid.UUID, uuid.UUID) {
 	f.t.Helper()
 	var ws, appID, wl, rel uuid.UUID
@@ -65,8 +61,6 @@ select ws.id, app.id, wl.id, rel.id from ws, app, wl, rel`, workspace, app, name
 	return identity.WorkspaceID(ws), appID, wl, rel
 }
 
-// placedContainer inserts an online host and a container of the release on
-// it, ready.
 func (f *fixture) placedContainer(release uuid.UUID) (compute.HostID, execution.ContainerID) {
 	f.t.Helper()
 	var host, container uuid.UUID
@@ -99,15 +93,6 @@ func (f *fixture) submit(n int) []execution.Task {
 	return tasks
 }
 
-func (f *fixture) exec1(sql string, args ...any) {
-	f.t.Helper()
-	if _, err := f.pool.Exec(f.t.Context(), sql, args...); err != nil {
-		f.t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-// runHub runs a change hub for the test and waits until it listens: the
-// returned subscription has taken the reset that LISTEN starts with.
 func runHub(t *testing.T, pool *pgxpool.Pool, cfg observability.ChangesConfig, ws identity.WorkspaceID) (*observability.Changes, *observability.Subscription) {
 	t.Helper()
 	hub, err := observability.NewChanges(pool, cfg, nil, slog.New(slog.DiscardHandler))
@@ -133,7 +118,6 @@ func runHub(t *testing.T, pool *pgxpool.Pool, cfg observability.ChangesConfig, w
 	return hub, sub
 }
 
-// nextEvent waits for the subscription's next event and decodes its data.
 func nextEvent(t *testing.T, sub *observability.Subscription) (observability.ChangeEvent, apitypes.ChangeEvent) {
 	t.Helper()
 	select {

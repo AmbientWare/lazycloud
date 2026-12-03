@@ -21,7 +21,7 @@ where a.workspace_id = @workspace_id
        or strpos(a.name, sqlc.narg(search)::text) > 0 or strpos(lower(w.name), sqlc.narg(search)::text) > 0)
   and (a.name, w.name, w.kind) > (@after_app::text, @after_name::text, @after_kind::text)
 order by a.name, w.name, w.kind
-limit @max_rows;
+limit sqlc.arg(max_rows)::bigint;
 
 -- name: FindWorkload :one
 -- The deployed live workload an app, kind and name address; a workload only
@@ -45,7 +45,6 @@ left join releases r on r.id = w.active_release_id
 where a.workspace_id = @workspace_id and w.id = @id;
 
 -- name: WorkloadRelease :one
--- The release of the workload's active version, or of the given version.
 select r.id, w.name, r.version, r.created_at, r.spec
 from workloads w
 join apps a on a.id = w.app_id
@@ -55,8 +54,6 @@ join releases r on r.id = coalesce(
 where a.workspace_id = @workspace_id and w.id = @id;
 
 -- name: LockWorkload :one
--- A paused or deleted app still owns its workloads; deletion is checked by
--- the caller.
 select w.id, w.desired_state, w.active_release_id, a.state as app_state
 from workloads w
 join apps a on a.id = w.app_id
@@ -76,16 +73,14 @@ select id from releases where workload_id = @workload_id and version = @version;
 update workloads set active_release_id = @release_id::uuid where id = @id;
 
 -- name: ListVersions :many
--- Deployed versions, newest first, below the cursor version.
 select r.id, r.version::int as version, r.created_at, (r.id = w.active_release_id)::bool as active
 from releases r
 join workloads w on w.id = r.workload_id
 where r.workload_id = @workload_id and r.version is not null and r.version < @before
 order by r.version desc
-limit @max_rows;
+limit sqlc.arg(max_rows)::bigint;
 
 -- name: PlanWorkloads :many
--- The app's live functions that are deployed, with how many versions each has.
 select w.kind, w.name,
        (select count(*) from releases r where r.workload_id = w.id and r.version is not null)::int as versions
 from workloads w

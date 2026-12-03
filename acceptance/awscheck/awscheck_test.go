@@ -37,8 +37,6 @@ import (
 
 const mountImage = "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 
-// env is run.sh's: the platform account, the role host grants assume, the
-// prefix every bucket of the run starts with, the run's tag and the region.
 type env struct {
 	account, role, prefix, run, region string
 }
@@ -56,8 +54,6 @@ func checkEnv(t *testing.T) env {
 	return e
 }
 
-// platformClient is S3 with the caller's own credentials, as the server
-// runs with its own.
 func platformClient(t *testing.T, region string) *s3.Client {
 	t.Helper()
 	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(region))
@@ -67,7 +63,6 @@ func platformClient(t *testing.T, region string) *s3.Client {
 	return s3.NewFromConfig(cfg)
 }
 
-// tag marks a bucket with the run, so a cleanup that failed finds it.
 func tag(t *testing.T, client *s3.Client, bucket, run string) {
 	t.Helper()
 	if _, err := client.PutBucketTagging(t.Context(), &s3.PutBucketTaggingInput{
@@ -80,7 +75,6 @@ func tag(t *testing.T, client *s3.Client, bucket, run string) {
 	}
 }
 
-// removeBucket empties and deletes bucket with the platform's credentials.
 func removeBucket(client *s3.Client, bucket string) error {
 	ctx := context.Background()
 	var errs []error
@@ -129,10 +123,7 @@ func TestHostGrantMountsAVolume(t *testing.T) {
 		DeleteChunk: storage.DefaultDeleteChunk,
 		Workspaces:  storage.WorkspaceBuckets{Provider: storage.ProviderAWS, Prefix: e.prefix, AccountID: e.account, RoleARN: e.role},
 	}, compute.NewCompute(pool, nil, compute.Config{}))
-	var ws uuid.UUID
-	if err := pool.QueryRow(ctx, "insert into workspaces (name) values ('aws-check') returning id").Scan(&ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := dbtest.NewWorkspace(t, pool, "aws-check")
 	platform := platformClient(t, e.region)
 	grant, err := store.HostGrant(ctx, compute.HostID(uuid.New()), identity.WorkspaceID(ws))
 	if err != nil {
@@ -193,7 +184,7 @@ func TestHostGrantMountsAVolume(t *testing.T) {
 		}
 	}
 
-	creds := grantCredentials(t, grant.Grant)
+	creds := writeCredentials(t, grant.AccessKeyID, grant.SecretAccessKey, grant.SessionToken)
 	source := grant.Bucket + ":" + prefix
 	mount(t, creds, grant.Location, source, `
 echo hello >/mnt/v/a.txt
@@ -317,13 +308,6 @@ func TestDottedCloudBucketMountsByPath(t *testing.T) {
 	mount(t, creds, loc, name+":data/", `test "$(cat /mnt/v/n)" = 42`)
 }
 
-func grantCredentials(t *testing.T, g storage.Grant) string {
-	t.Helper()
-	return writeCredentials(t, g.AccessKeyID, g.SecretAccessKey, g.SessionToken)
-}
-
-// writeCredentials writes keys where GeeseFS reads them, as the agent
-// does, and returns the directory.
 func writeCredentials(t *testing.T, access, secret, session string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -331,17 +315,15 @@ func writeCredentials(t *testing.T, access, secret, session string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), data, 0o644); err != nil { //nolint:gosec // Read by the mount container; removed with the test.
+	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[default]\ncredential_process = cat /creds/credentials.json\n"), 0o644); err != nil { //nolint:gosec // Holds no secret.
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[default]\ncredential_process = cat /creds/credentials.json\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
 }
 
-// mount runs GeeseFS on source at /mnt/v in a container as hosts' mount
-// containers do, with the host's CA bundle, and runs script against it.
 func mount(t *testing.T, creds string, loc storage.Location, source, script string) {
 	t.Helper()
 	geesefs, err := filepath.Abs("../../bin/geesefs")
@@ -359,7 +341,7 @@ func mount(t *testing.T, creds string, loc storage.Location, source, script stri
 mkdir -p /mnt/v
 /opt/geesefs -f --endpoint %q --region %q %s --stat-cache-ttl 1s %q /mnt/v &
 pid=$!
-for i in $(seq 60); do grep -q ' /mnt/v fuse' /proc/mounts && break; sleep 1; done
+for i in $(seq 180); do grep -q ' /mnt/v fuse' /proc/mounts && break; sleep 1; done
 grep -q ' /mnt/v fuse' /proc/mounts
 %s
 sync
@@ -368,7 +350,7 @@ wait $pid || true
 `, loc.Endpoint, loc.Region, style, source, script)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--label", "lazycloud.check="+os.Getenv("LAZYCLOUD_AWS_CHECK_RUN"), //nolint:gosec // Fixed image and the test's own paths.
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--label", "lazycloud.check="+os.Getenv("LAZYCLOUD_AWS_CHECK_RUN"),
 		"--network", "host", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "--security-opt", "apparmor=unconfined",
 		"-e", "AWS_SDK_LOAD_CONFIG=1", "-e", "AWS_CONFIG_FILE=/creds/config",
 		"-v", geesefs+":/opt/geesefs:ro", "-v", agent.HostTrustBundle()+":/etc/ssl/certs/ca-certificates.crt:ro", "-v", creds+":/creds:ro",

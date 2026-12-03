@@ -1,14 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   deleteCollection,
   refreshCollection,
@@ -49,36 +43,16 @@ export function ConfirmCollectionAction({
       >
         {label}
       </Button>
-      <Dialog
+      <ConfirmDialog
         open={open}
-        onOpenChange={(value) => {
-          if (!mutation.isPending) setOpen(value);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{label}</DialogTitle>
-            <DialogDescription>{description}</DialogDescription>
-          </DialogHeader>
-          {mutation.isError ? (
-            <p role="alert" className="text-sm text-destructive">
-              {mutation.error.message}
-            </p>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" disabled={mutation.isPending} onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={mutation.isPending}
-              onClick={() => mutation.mutate()}
-            >
-              {mutation.isPending ? "Applying…" : label}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+        onCancel={() => setOpen(false)}
+        title={label}
+        description={description}
+        confirmLabel={label}
+        pending={mutation.isPending}
+        error={mutation.error}
+        onConfirm={() => mutation.mutate()}
+      />
     </>
   );
 }

@@ -1,18 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
-import {
-  Activity,
-  ChartNoAxesCombined,
-  Database,
-  Gauge,
-  LayoutGrid,
-  LogOut,
-  Menu,
-  Search,
-  MessageSquare,
-  Settings,
-} from "lucide-react";
+import { Gauge, LogOut, Menu, Search, MessageSquare, Settings } from "lucide-react";
 
+import { primaryNav, type NavItem } from "@/components/shared/AppShell/navigation";
 import { WorkspaceSwitcher } from "@/components/shared/AppShell/WorkspaceSwitcher";
 import { useSession } from "@/components/shared/AuthGate/session";
 import { DrawerHeader } from "@/components/shared/DrawerHeader";
@@ -21,28 +11,12 @@ import { FeedbackDialog } from "@/components/shared/AppShell/FeedbackDialog";
 import { CreditPrompt } from "@/components/shared/AppShell/CreditPrompt";
 import { SettingsDialog } from "@/components/shared/SettingsDialog";
 import { settingsView, type SettingsView } from "@/components/shared/SettingsDialog/view";
+import { LogoMark, Wordmark } from "@/components/shared/Wordmark";
 
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useWorkspace } from "@/lib/workspace-context";
 import { cn } from "@/lib/utils";
-
-type NavTarget =
-  "/w/$workspace/apps" | "/w/$workspace/tasks" | "/w/$workspace/storage" | "/w/$workspace/usage";
-
-type NavItem = {
-  label: string;
-  segment: string;
-  to: NavTarget;
-  icon: typeof LayoutGrid;
-};
-
-const primaryNav: NavItem[] = [
-  { label: "Apps", segment: "apps", to: "/w/$workspace/apps", icon: LayoutGrid },
-  { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
-  { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: Database },
-  { label: "Usage", segment: "usage", to: "/w/$workspace/usage", icon: ChartNoAxesCombined },
-];
 
 const GlobalSearch = lazy(() =>
   import("@/components/shared/AppShell/GlobalSearch").then((module) => ({
@@ -50,8 +24,6 @@ const GlobalSearch = lazy(() =>
   })),
 );
 
-/* Loaded when the drawer is first opened: its charts pull recharts in, which
-   nothing else in the shell needs to render navigation. */
 const AccountMetricsDrawer = lazy(() =>
   import("@/components/shared/AppShell/AccountMetrics").then((module) => ({
     default: module.AccountMetricsDrawer,
@@ -119,7 +91,7 @@ export function AppShell() {
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <a
         href="#workspace-content"
-        className="fixed left-3 top-3 z-[70] -translate-y-20 rounded-md bg-foreground px-3 py-2 text-sm font-semibold text-background transition-transform focus:translate-y-0"
+        className="fixed left-3 top-3 z-70 -translate-y-20 rounded-md bg-foreground px-3 py-2 text-sm font-semibold text-background transition-transform focus:translate-y-0"
       >
         Skip to content
       </a>
@@ -185,15 +157,14 @@ function DesktopRail({
   const { workspace } = useWorkspace();
 
   return (
-    <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-[inset_-1px_0_0_oklch(1_0_0/0.02)] lg:flex">
+    <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex">
       <div className="flex h-14 shrink-0 items-center px-3">
         <Link
           to="/w/$workspace/apps"
           params={{ workspace: workspace.name }}
-          className="flex min-w-0 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          className="min-w-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
-          <img src="/lazycloud.png" alt="" className="size-8 shrink-0" />
-          <span className="truncate text-xl font-bold text-brand">LazyCloud</span>
+          <Wordmark />
         </Link>
       </div>
 
@@ -207,7 +178,7 @@ function DesktopRail({
           title="Search workspace"
         >
           <Search className="size-3.5 shrink-0" aria-hidden="true" />
-          <kbd className="mono shrink-0 rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+          <kbd className="font-mono shrink-0 rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-2xs leading-none text-muted-foreground">
             ⌘ K
           </kbd>
         </Button>
@@ -257,7 +228,7 @@ function RailLink({
       aria-current={active ? "page" : undefined}
       data-selected={active}
       className={cn(
-        "flex h-9 items-center gap-2.5 rounded-none border-l-2 border-transparent bg-transparent px-2.5 text-[13px] outline-none transition-[border-color,color] duration-150 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring",
+        "flex h-9 items-center gap-2.5 rounded-none border-l-2 border-transparent bg-transparent px-2.5 text-sm outline-none transition-[border-color,color] duration-150 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring",
         active
           ? "font-medium text-sidebar-foreground"
           : "text-muted-foreground hover:text-sidebar-foreground",
@@ -288,7 +259,7 @@ function MobileHeader({
         aria-label="Apps"
         className="flex size-8 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <img src="/lazycloud.png" alt="" className="size-8" />
+        <LogoMark />
       </Link>
       <WorkspaceSwitcher className="min-w-0 flex-1" compact />
       <Button
@@ -387,7 +358,7 @@ function MobileNavigation({ path, basePath }: { path: string; basePath: string }
   return (
     <nav
       aria-label="Mobile navigation"
-      className="grid h-14 shrink-0 grid-cols-4 border-t border-sidebar-border bg-sidebar/90 shadow-[0_-6px_24px_oklch(0_0_0/0.14)] lg:hidden"
+      className="grid h-14 shrink-0 grid-cols-4 border-t border-sidebar-border bg-sidebar/90 shadow-lg lg:hidden"
     >
       {primaryNav.map((item) => {
         const Icon = item.icon;
@@ -399,7 +370,7 @@ function MobileNavigation({ path, basePath }: { path: string; basePath: string }
             params={{ workspace: workspace.name }}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex min-w-0 flex-col items-center justify-center gap-1 text-[10px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "flex min-w-0 flex-col items-center justify-center gap-1 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >

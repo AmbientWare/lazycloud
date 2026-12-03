@@ -95,7 +95,6 @@ type InsertReleaseRow struct {
 	CreatedAt time.Time
 }
 
-// A preview's release takes the next negative version.
 func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (InsertReleaseRow, error) {
 	row := q.db.QueryRow(ctx, insertRelease,
 		arg.WorkloadID,
@@ -131,7 +130,6 @@ type PruneFunctionsRow struct {
 	Versions int32
 }
 
-// Deletes the app's deployed functions that the deploy does not list.
 func (q *Queries) PruneFunctions(ctx context.Context, arg PruneFunctionsParams) ([]PruneFunctionsRow, error) {
 	rows, err := q.db.Query(ctx, pruneFunctions, arg.AppID, arg.Keep)
 	if err != nil {

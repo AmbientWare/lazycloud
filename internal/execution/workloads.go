@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
@@ -20,11 +21,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
-
-// Pods, devboxes and sandboxes are workloads whose release runs a command.
-// Their containers are ordinary containers: a pod's serve containers follow
-// its count and connections, and instances and shell containers are started
-// on request and stop once idle.
 
 // ContainerPurpose says who decides a container exists.
 type ContainerPurpose string
@@ -41,13 +37,9 @@ const (
 )
 
 const (
-	// shellKeepWarm is how long a shell container outlives its last shell.
 	shellKeepWarm = 30 * time.Second
-	// podWakeWindow is how long a wake keeps a pod's container wanted
-	// without a connection.
 	podWakeWindow = 15 * time.Minute
-	// idleBatch bounds the idle instances one pass stops.
-	idleBatch = 200
+	idleBatch     = 200
 	// LeaseTTL is how long a connection keeps a container active without a
 	// renewal; holders renew well within it.
 	LeaseTTL = 30 * time.Second
@@ -110,12 +102,12 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 				return &apitypes.Error{Code: apitypes.Conflict, Message: "the memory snapshot is not available"}
 			}
 			if release != nil && *release != snap.ReleaseID {
-				return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the snapshot belongs to another release"}
+				return apitypes.Invalid("the snapshot belongs to another release")
 			}
 			release = &snap.ReleaseID
 		}
 		if release == nil {
-			return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "an instance needs a release_id or a snapshot_id"}
+			return apitypes.Invalid("an instance needs a release_id or a snapshot_id")
 		}
 		row, err := q.InstanceRelease(ctx, InstanceReleaseParams{ReleaseID: *release, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -135,8 +127,6 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 		if req.CreatedBy != nil {
 			params.CreatedByContainer = new(uuid.UUID(*req.CreatedBy))
 		}
-		// An instance has nowhere else to run, so the account's container
-		// limit refuses it rather than queueing it.
 		admit := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler).Request(uuid.UUID(workspace))
 		admit.Start, admit.Cold = 1, true
 		grant, err := billing.Admit(ctx, tx, admit)
@@ -152,7 +142,6 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return fmt.Errorf("insert instance: %w", err)
 		}
 		id = inserted.ID
-		// Placement listens on the execution channel.
 		return database.Notify(ctx, tx, database.ChannelExecution, release.String())
 	})
 	if err != nil {
@@ -165,22 +154,22 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 	kind := apitypes.WorkloadKind(row.Kind)
 	pod := kind == apitypes.WorkloadKindPod || kind == apitypes.WorkloadKindSandbox
 	if !req.Shell && !pod {
-		return InsertInstanceParams{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("a %s runs no instances; start a shell instead", kind)}
+		return InsertInstanceParams{}, apitypes.Invalid("a %s runs no instances; start a shell instead", kind)
 	}
 	if len(req.Command) > 0 && (req.Shell || !pod) {
-		return InsertInstanceParams{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "only a pod or sandbox instance takes a command"}
+		return InsertInstanceParams{}, apitypes.Invalid("only a pod or sandbox instance takes a command")
 	}
 	if req.Shell && req.Snapshot != nil {
-		return InsertInstanceParams{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a shell container does not restore a snapshot"}
+		return InsertInstanceParams{}, apitypes.Invalid("a shell container does not restore a snapshot")
 	}
 	if spec.Pod != nil && spec.Pod.Kind == apitypes.PodKindDevbox {
-		return InsertInstanceParams{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a devbox runs one container; connect to it instead"}
+		return InsertInstanceParams{}, apitypes.Invalid("a devbox runs one container; connect to it instead")
 	}
 	declared := billing.DeclaredBy(&spec.Resources, spec.Placement, spec.Autoscaler)
 	params := InsertInstanceParams{
 		WorkspaceID: uuid.UUID(workspace), ReleaseID: row.ID,
 		CpuMillis: cpu.Millis(spec.Resources.CpuMillis), MemoryBytes: int64(spec.Resources.MemoryMib)<<20 + mountReserve(row.Mounters),
-		GpuCount:  int32(declared.GPUs), //nolint:gosec // The schema caps gpu_count at 8.
+		GpuCount:  arith.ClampInt32(declared.GPUs),
 		RateClass: string(billing.RateClassFor(declared.Pinned, preemptible(spec))),
 		Purpose:   string(PurposeInstance), Command: req.Command, SnapshotID: req.Snapshot,
 		AllowList: []string{}, ExposedPorts: []int32{},
@@ -198,7 +187,7 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 		keepWarm = *req.Timeout
 	}
 	if keepWarm > 0 {
-		params.KeepWarmSeconds = new(int32(keepWarm)) //nolint:gosec // The schema caps timeouts at a week.
+		params.KeepWarmSeconds = new(arith.ClampInt32(keepWarm))
 	}
 	if p := spec.Pod; p != nil {
 		params.BlockNetwork = p.BlockNetwork != nil && *p.BlockNetwork
@@ -221,8 +210,8 @@ func (e *Execution) Instance(ctx context.Context, workspace identity.WorkspaceID
 	out := Instance{
 		ID: ContainerID(row.ID), Release: row.ReleaseID, App: row.AppName, Name: row.WorkloadName,
 		Kind: apitypes.WorkloadKind(row.Kind), State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
-		KeepWarm: intOf(row.KeepWarmSeconds), ActiveUntil: row.ActiveUntil, ExitMessage: row.ExitMessage,
-		ExitCode: intOf(row.ExitCode), CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, Host: row.HostID,
+		KeepWarm: database.IntOf(row.KeepWarmSeconds), ActiveUntil: row.ActiveUntil, ExitMessage: row.ExitMessage,
+		ExitCode: database.IntOf(row.ExitCode), CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, Host: row.HostID,
 	}
 	if row.StopReason != nil {
 		reason := StopReason(*row.StopReason)
@@ -233,8 +222,6 @@ func (e *Execution) Instance(ctx context.Context, workspace identity.WorkspaceID
 	return out, nil
 }
 
-// exposedPorts are the release's ports, then the ones exposed since, once
-// each.
 func exposedPorts(spec apitypes.WorkloadSpec, extra []int32) []int {
 	var ports []int
 	seen := map[int]bool{}
@@ -270,14 +257,6 @@ func PodPorts(spec apitypes.WorkloadSpec) []int {
 	return ports
 }
 
-func intOf(v *int32) *int {
-	if v == nil {
-		return nil
-	}
-	n := int(*v)
-	return &n
-}
-
 func preemptible(spec apitypes.WorkloadSpec) bool {
 	p := spec.Placement
 	return p == nil || p.Preemptible == nil || *p.Preemptible
@@ -290,7 +269,7 @@ func (e *Execution) HoldContainers(ctx context.Context, holder uuid.UUID, contai
 		return nil
 	}
 	if err := e.queries.UpsertContainerLeases(ctx, UpsertContainerLeasesParams{
-		ContainerIds: containerUUIDs(containers), HolderID: holder, TtlSeconds: LeaseTTL.Seconds(),
+		ContainerIds: database.IDs[uuid.UUID](containers), HolderID: holder, TtlSeconds: LeaseTTL.Seconds(),
 	}); err != nil {
 		return fmt.Errorf("hold containers: %w", err)
 	}
@@ -304,7 +283,7 @@ func (e *Execution) ReleaseContainers(ctx context.Context, holder uuid.UUID, con
 		return nil
 	}
 	if err := e.queries.EndContainerLeases(ctx, EndContainerLeasesParams{
-		HolderID: holder, ContainerIds: containerUUIDs(containers),
+		HolderID: holder, ContainerIds: database.IDs[uuid.UUID](containers),
 	}); err != nil {
 		return fmt.Errorf("release containers: %w", err)
 	}
@@ -319,14 +298,6 @@ func (e *Execution) Touch(ctx context.Context, container ContainerID) error {
 	return nil
 }
 
-func containerUUIDs(ids []ContainerID) []uuid.UUID {
-	out := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		out[n] = uuid.UUID(id)
-	}
-	return out
-}
-
 // TTL is an instance's idle lifetime after a change.
 type TTL struct {
 	Seconds   int
@@ -338,7 +309,7 @@ type TTL struct {
 func (e *Execution) SetTTL(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
 	var keepWarm *int32
 	if ttl > 0 {
-		keepWarm = new(int32(ttl)) //nolint:gosec // The schema caps ttl at a week.
+		keepWarm = new(arith.ClampInt32(ttl))
 	}
 	row, err := e.queries.SetContainerTTL(ctx, SetContainerTTLParams{
 		KeepWarmSeconds: keepWarm, ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
@@ -371,7 +342,7 @@ const MaxAllowList = 10
 // ParseNetworkPolicy validates and normalizes an allow list.
 func ParseNetworkPolicy(block bool, allow []string) (NetworkPolicy, error) {
 	if len(allow) > MaxAllowList {
-		return NetworkPolicy{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("allow_list takes at most %d CIDR ranges", MaxAllowList)}
+		return NetworkPolicy{}, apitypes.Invalid("allow_list takes at most %d CIDR ranges", MaxAllowList)
 	}
 	out := NetworkPolicy{Block: block, Allow: make([]string, 0, len(allow))}
 	for _, entry := range allow {
@@ -379,7 +350,7 @@ func ParseNetworkPolicy(block bool, allow []string) (NetworkPolicy, error) {
 		if err != nil {
 			addr, addrErr := netip.ParseAddr(entry)
 			if addrErr != nil {
-				return NetworkPolicy{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("allow_list entry %q is not an IP address or CIDR range", entry)}
+				return NetworkPolicy{}, apitypes.Invalid("allow_list entry %q is not an IP address or CIDR range", entry)
 			}
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
@@ -397,7 +368,7 @@ func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener,
 		return NetworkPolicy{}, err
 	}
 	if (policy.Block || len(policy.Allow) > 0) && route.Spec.DockerEnabled != nil && *route.Spec.DockerEnabled {
-		return NetworkPolicy{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a container with docker_enabled cannot limit its network: nested containers would bypass the policy"}
+		return NetworkPolicy{}, apitypes.Invalid("a container with docker_enabled cannot limit its network: nested containers would bypass the policy")
 	}
 	var placed bool
 	var version int32
@@ -421,8 +392,6 @@ func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener,
 	if err != nil {
 		return NetworkPolicy{}, fmt.Errorf("set network policy: %w", err)
 	}
-	// A pending container starts with the policy in place. A placed one may
-	// run its command, so the change counts only once its host applied it.
 	if placed {
 		if err := e.waitNetwork(ctx, listener, container, version); err != nil {
 			return NetworkPolicy{}, err
@@ -435,33 +404,30 @@ func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener,
 // inside the clients' 30-second request timeout.
 const NetworkApplyTimeout = 25 * time.Second
 
-// waitNetwork waits until the container's host applied version or newer.
 func (e *Execution) waitNetwork(ctx context.Context, listener *database.Listener, container ContainerID, version int32) error {
-	wake, cancel := listener.Subscribe(database.ChannelContainerOp, container.String())
-	defer cancel()
-	ctx, stop := context.WithTimeout(ctx, NetworkApplyTimeout)
-	defer stop()
-	poll := time.NewTicker(2 * time.Second)
-	defer poll.Stop()
-	for {
-		row, err := e.queries.ContainerNetworkApplied(ctx, uuid.UUID(container))
-		switch {
-		case err != nil:
-			return fmt.Errorf("read applied network policy: %w", err)
-		case row.NetworkAppliedVersion == version && row.NetworkError != nil:
-			return &apitypes.Error{Code: apitypes.Unavailable, Message: "the host could not apply the network policy, and the container keeps its previous one: " + *row.NetworkError}
-		case row.NetworkAppliedVersion >= version:
-			return nil
-		case ContainerState(row.State) == ContainerStopped:
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the container stopped"}
-		}
-		select {
-		case <-ctx.Done():
-			return &apitypes.Error{Code: apitypes.Unavailable, Message: fmt.Sprintf("the host did not confirm the network policy within %s; it still applies it", NetworkApplyTimeout)}
-		case <-wake:
-		case <-poll.C:
-		}
+	refused, done, err := rereadOnWake(ctx, listener, database.ChannelContainerOp, []string{container.String()}, deadlineIn(NetworkApplyTimeout),
+		func() (reading[error], error) {
+			recheck := new(time.Now().Add(2 * time.Second))
+			row, err := e.queries.ContainerNetworkApplied(ctx, uuid.UUID(container))
+			switch {
+			case err != nil:
+				return reading[error]{}, fmt.Errorf("read applied network policy: %w", err)
+			case row.NetworkAppliedVersion == version && row.NetworkError != nil:
+				return reading[error]{result: &apitypes.Error{Code: apitypes.Unavailable, Message: "the host could not apply the network policy, and the container keeps its previous one: " + *row.NetworkError}, done: true}, nil
+			case row.NetworkAppliedVersion >= version:
+				return reading[error]{done: true}, nil
+			case ContainerState(row.State) == ContainerStopped:
+				return reading[error]{result: &apitypes.Error{Code: apitypes.Conflict, Message: "the container stopped"}, done: true}, nil
+			}
+			return reading[error]{recheckAt: recheck}, nil
+		})
+	switch {
+	case err != nil:
+		return err
+	case !done:
+		return &apitypes.Error{Code: apitypes.Unavailable, Message: fmt.Sprintf("the host did not confirm the network policy within %s; it still applies it", NetworkApplyTimeout)}
 	}
+	return refused
 }
 
 // NetworkApplied records the newest policy version a host applied to a
@@ -471,9 +437,9 @@ func (e *Execution) NetworkApplied(ctx context.Context, host compute.HostID, con
 	if failure != "" {
 		reason = &failure
 	}
-	return pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error { //nolint:wrapcheck // Wrapped inside.
+	return pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		_, err := e.queries.WithTx(tx).RecordNetworkApplied(ctx, RecordNetworkAppliedParams{
-			Version: version, Error: reason, ID: uuid.UUID(container), HostID: hostUUID(host),
+			Version: version, Error: reason, ID: uuid.UUID(container), HostID: host.Ref(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -499,7 +465,7 @@ func (e *Execution) Network(ctx context.Context, workspace identity.WorkspaceID,
 
 // ExposePort makes a live container answer HTTP on port through the edge.
 func (e *Execution) ExposePort(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, port int) error {
-	_, err := e.queries.ExposePort(ctx, ExposePortParams{Port: int32(port), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)}) //nolint:gosec // The schema bounds ports.
+	_, err := e.queries.ExposePort(ctx, ExposePortParams{Port: arith.ClampInt32(port), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped or does not exist"}
 	}
@@ -596,8 +562,6 @@ func (e *Execution) StopIdle(ctx context.Context, logger *slog.Logger) error {
 		for _, row := range rows {
 			drained = append(drained, drainedContainer{id: row.ID, host: row.HostID})
 		}
-		// Instances end with their workload, app or workspace, so a stop
-		// or a workspace deletion converges.
 		if _, err := q.StopUnservedPendingInstances(ctx); err != nil {
 			return fmt.Errorf("stop pending instances of stopped workloads: %w", err)
 		}

@@ -18,20 +18,17 @@ type AwsConnectionPresentation = {
   live: boolean;
 };
 
-/** Authorizing is the console link; removing and forgetting ask for confirmation first. */
 export type AwsConnectionDialogRecoveryAction = Exclude<
   AwsConnectionAction,
   "authorize" | "remove" | "forget"
 >;
 
 type AwsConnectionDialogActionPlan = {
-  /** In the API's order; the first is the primary action. */
   recovery: AwsConnectionDialogRecoveryAction[];
   remove: boolean;
   forget: boolean;
 };
 
-/** Where the customer's stack stands while the pending authorization has never validated. */
 export function awsSetupStep(connection: AwsConnection): AwsSetupStep | null {
   const step = connection.pending_authorization?.setup_step;
   if (!step) return null;
@@ -46,7 +43,6 @@ export function awsSetupStep(connection: AwsConnection): AwsSetupStep | null {
 }
 
 export function awsConnectionPresentation(connection: AwsConnection): AwsConnectionPresentation {
-  // A reconnect keeps serving, so its row shows the working connection.
   const step = connection.active_authorization ? null : awsSetupStep(connection);
   switch (step) {
     case "waiting_for_stack":
@@ -77,7 +73,6 @@ export function awsConnectionPresentation(connection: AwsConnection): AwsConnect
   }
 }
 
-/** The dialog offers exactly the actions the API allows in the connection's current state. */
 export function awsConnectionDialogActionPlan(
   connection: AwsConnection,
 ): AwsConnectionDialogActionPlan {

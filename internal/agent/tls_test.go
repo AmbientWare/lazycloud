@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type tlsHostService struct {
@@ -31,9 +32,6 @@ func (tlsHostService) Enroll(context.Context, *hostproto.EnrollRequest) (*hostpr
 	return &hostproto.EnrollResponse{HostId: "h", HostToken: "t"}, nil
 }
 
-// writeCertificate writes a CA and a server certificate for 127.0.0.1 it
-// signs, as the server's TLS listener loads them, and returns the CA, cert
-// and key paths.
 func writeCertificate(t *testing.T) (string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -80,8 +78,6 @@ func writeCertificate(t *testing.T) (string, string, string) {
 	return write("ca.pem", "CERTIFICATE", caDER), write("cert.pem", "CERTIFICATE", leafDER), write("key.pem", "EC PRIVATE KEY", keyDER)
 }
 
-// The agent reaches a TLS listener only when it trusts the server's
-// certificate, and refuses plaintext to anything but loopback.
 func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 	t.Parallel()
 	caFile, certFile, keyFile := writeCertificate(t)
@@ -91,10 +87,7 @@ func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 	}
 	server := grpc.NewServer(grpc.Creds(creds))
 	hostproto.RegisterHostServiceServer(server, tlsHostService{})
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := testkit.Listen(t)
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = server.Serve(lis) })
 	t.Cleanup(func() { server.Stop(); wg.Wait() })
@@ -106,7 +99,7 @@ func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 			return err
 		}
 		defer func() { _ = conn.Close() }()
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testkit.WaitLimit)
 		defer cancel()
 		_, err = hostproto.NewHostServiceClient(conn).Enroll(ctx, &hostproto.EnrollRequest{})
 		return err

@@ -93,14 +93,6 @@ type ClaimHostActionsRow struct {
 	MarginWaived          bool
 }
 
-// Cloud hosts in one of @phases that wait on an EC2 call no other actuator
-// holds, oldest phase change first: a requested host to launch; a host
-// stopping or resuming; a host terminating whose last terminate EC2
-// has had @settle_seconds to list; a draining host that runs nothing, which
-// moves to terminating and wakes its session and the planners, though an
-// interrupted one is left for the provider to reclaim until
-// @reclaim_grace_seconds past its reclaim time. Each claim leases its row
-// for @lease_seconds under a new token.
 func (q *Queries) ClaimHostActions(ctx context.Context, arg ClaimHostActionsParams) ([]ClaimHostActionsRow, error) {
 	rows, err := q.db.Query(ctx, claimHostActions,
 		arg.LeaseSeconds,
@@ -172,8 +164,6 @@ type MarkReserveStoppedParams struct {
 	Token               uuid.UUID
 }
 
-// EC2 reports a stopping host's instance stopped and able to start. A
-// hibernation still unproven takes the evidence EC2's stop reason gives.
 func (q *Queries) MarkReserveStopped(ctx context.Context, arg MarkReserveStoppedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markReserveStopped, arg.HibernationEvidence, arg.ID, arg.Token)
 	if err != nil {
@@ -193,8 +183,6 @@ type RecordHibernateRefusedParams struct {
 	Token uuid.UUID
 }
 
-// EC2 refused to hibernate a stopping host; the first refusal starts the
-// window after which it stops plainly.
 func (q *Queries) RecordHibernateRefused(ctx context.Context, arg RecordHibernateRefusedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordHibernateRefused, arg.ID, arg.Token)
 	if err != nil {
@@ -218,8 +206,7 @@ type RecordInstanceStoppedParams struct {
 }
 
 // EC2 reports a stopping Spot host's instance stopped but holds its
-// persistent request active, so the host cannot start yet. A hibernation
-// still unproven takes the evidence EC2's stop reason gives.
+// persistent request active, so the host cannot start yet.
 func (q *Queries) RecordInstanceStopped(ctx context.Context, arg RecordInstanceStoppedParams) error {
 	_, err := q.db.Exec(ctx, recordInstanceStopped, arg.HibernationEvidence, arg.ID, arg.Token)
 	return err
@@ -237,8 +224,6 @@ type RecordStartRequestedParams struct {
 	Token uuid.UUID
 }
 
-// EC2 accepted the start of a resuming host, or reports it starting: the
-// last stop's facts end; its image evidence stays for the resume report.
 func (q *Queries) RecordStartRequested(ctx context.Context, arg RecordStartRequestedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordStartRequested, arg.ID, arg.Token)
 	if err != nil {
@@ -262,8 +247,6 @@ type RecordStopRequestedParams struct {
 	Token         uuid.UUID
 }
 
-// EC2 accepted a stop of a stopping host: a hibernation leaves its image
-// unknown until proven, a plain or forced stop saves none.
 func (q *Queries) RecordStopRequested(ctx context.Context, arg RecordStopRequestedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordStopRequested,
 		arg.Forced,
@@ -287,8 +270,6 @@ type RecordTerminateRequestedParams struct {
 	Token uuid.UUID
 }
 
-// EC2 accepted the terminate of a terminating host, or lists its instance
-// ending or gone; reconcile marks the host gone once EC2 confirms it.
 func (q *Queries) RecordTerminateRequested(ctx context.Context, arg RecordTerminateRequestedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordTerminateRequested, arg.ID, arg.Token)
 	if err != nil {
@@ -310,8 +291,6 @@ type ReleaseHostActionsParams struct {
 	Tokens         []uuid.UUID
 }
 
-// Hosts a pass is done with come up again after @recheck_seconds, unless
-// another claim holds them now.
 func (q *Queries) ReleaseHostActions(ctx context.Context, arg ReleaseHostActionsParams) error {
 	_, err := q.db.Exec(ctx, releaseHostActions, arg.RecheckSeconds, arg.Ids, arg.Tokens)
 	return err
@@ -330,8 +309,6 @@ type RetireReserveParams struct {
 	Token   uuid.UUID
 }
 
-// A stopping host that cannot stop, as when EC2 refused the stop, retires,
-// and a purchase replaces it.
 func (q *Queries) RetireReserve(ctx context.Context, arg RetireReserveParams) (int64, error) {
 	result, err := q.db.Exec(ctx, retireReserve, arg.Message, arg.ID, arg.Token)
 	if err != nil {
@@ -354,9 +331,6 @@ type ReturnStartToReserveParams struct {
 	Token   uuid.UUID
 }
 
-// EC2 refused to start a resuming host for capacity: it stops in the
-// reserve again, hibernated where its image may be saved, and records the
-// refusal.
 func (q *Queries) ReturnStartToReserve(ctx context.Context, arg ReturnStartToReserveParams) (int64, error) {
 	result, err := q.db.Exec(ctx, returnStartToReserve, arg.Message, arg.ID, arg.Token)
 	if err != nil {
@@ -369,7 +343,6 @@ const spotRequestOfInstance = `-- name: SpotRequestOfInstance :one
 select coalesce(spot_request_id, '')::text from hosts where instance_id = $1
 `
 
-// The persistent Spot request that launched an instance, if any.
 func (q *Queries) SpotRequestOfInstance(ctx context.Context, instanceID *string) (string, error) {
 	row := q.db.QueryRow(ctx, spotRequestOfInstance, instanceID)
 	var column_1 string

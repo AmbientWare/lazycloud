@@ -13,8 +13,7 @@ import (
 // ReleaseWorkspace prepares the builds of a workspace that identity marked
 // deleting: running builds fail and their containers stop, and finished
 // builds pass to another workspace that resolved the same image. Repeating
-// it is harmless; the deletion coordinator calls it until the workspace is
-// gone.
+// it is harmless.
 func (i *Images) ReleaseWorkspace(ctx context.Context, workspace identity.WorkspaceID) error {
 	running, err := i.queries.BuildingWorkspaceBuilds(ctx, uuid.UUID(workspace))
 	if err != nil {

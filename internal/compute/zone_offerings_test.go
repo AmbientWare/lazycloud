@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// filterValues are the values of a Query API call's named filter.
 func filterValues(call awsCall, name string) []string {
 	for n := 1; ; n++ {
 		key := fmt.Sprintf("Filter.%d.", n)
@@ -26,19 +26,15 @@ func filterValues(call awsCall, name string) []string {
 	}
 }
 
-// A zone that does not offer a type gets no purchase of it: EC2 would
-// refuse the launch, and the refusal would cool the type in every zone of
-// the region.
 func TestPurchasesSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	run(t, o.pool, `insert into fleet_zone_offerings values ('us-west-1', 'usw1-az3', 'm7i.large', now() - interval '2 hours')`)
+	dbtest.Exec(t, o.pool, `insert into fleet_zone_offerings values ('us-west-1', 'usw1-az3', 'm7i.large', now() - interval '2 hours')`)
 	emulator.on("DescribeInstanceTypeOfferings", func(call awsCall) awsReply {
 		zones := filterValues(call, "location")
 		if call.Form.Get("LocationType") != "availability-zone-id" || len(zones) == 0 || strings.HasPrefix(zones[0], "usw1") {
 			return ec2Error(http.StatusServiceUnavailable, "Unavailable", "The service is unavailable")
 		}
-		// us-east-2a (use2-az1) offers no catalog type.
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <DescribeInstanceTypeOfferingsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><instanceTypeOfferingSet>`)
@@ -52,7 +48,7 @@ func TestPurchasesSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	if stored == 0 || err == nil || !strings.Contains(err.Error(), "us-west-1") {
 		t.Fatalf("refresh stored %d (%v), want us-east-2's offerings and the us-west-1 failure", stored, err)
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from fleet_zone_offerings where region = 'us-west-1'"); n != 1 {
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from fleet_zone_offerings where region = 'us-west-1'"); n != 1 {
 		t.Fatalf("us-west-1 holds %d offerings after its read failed, want its last one", n)
 	}
 

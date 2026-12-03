@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -22,8 +23,6 @@ const (
 	// maxPackedFrame bounds a compressed frame: zstd stores incompressible
 	// input raw with a few bytes per 128 KiB block.
 	maxPackedFrame = FrameSize + 64<<10
-	// maxStoredIndex bounds a stored index that decodes within
-	// MaxIndexSize, by the same overhead.
 	maxStoredIndex = headerSize + MaxIndexSize + 64<<10
 )
 
@@ -45,9 +44,8 @@ func (e *StatusError) Is(target error) bool {
 		e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusTooManyRequests
 }
 
-// statusError reads the S3 error code from resp's body.
 func statusError(resp *http.Response) *StatusError {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)) // a body cut short only loses the code
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	_, code, _ := strings.Cut(string(body), "<Code>")
 	code, _, ok := strings.Cut(code, "</Code>")
 	if !ok || len(code) > 64 || strings.IndexFunc(code, func(r rune) bool {
@@ -71,7 +69,6 @@ func HTTPObject(client *http.Client, url func() string) RangeReader {
 	return RangeReader{client: client, url: url}
 }
 
-// read fills p with the object's bytes from off.
 func (o RangeReader) read(ctx context.Context, off int64, p []byte) error {
 	last := off + int64(len(p)) - 1
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.url(), nil)
@@ -97,8 +94,6 @@ func (o RangeReader) read(ctx context.Context, off int64, p []byte) error {
 	return nil
 }
 
-// Bucket reads and writes the objects of one S3 bucket, such as a
-// workspace's disks.
 type Bucket struct {
 	client *s3.Client
 	name   string
@@ -127,17 +122,16 @@ func (b Bucket) Get(ctx context.Context, key string, limit int64) ([]byte, error
 		return nil, fmt.Errorf("get s3://%s/%s: %w", b.name, key, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(out.Body, limit+1))
+	data, err := limitio.ReadAtMost(out.Body, limit)
+	if errors.Is(err, limitio.ErrTooLarge) {
+		return nil, fmt.Errorf("%w: s3://%s/%s: %w", ErrInvalidIndex, b.name, key, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read s3://%s/%s: %w", b.name, key, err)
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: s3://%s/%s is larger than %d bytes", ErrInvalidIndex, b.name, key, limit)
 	}
 	return data, nil
 }
 
-// Put writes body to key.
 func (b Bucket) Put(ctx context.Context, key string, body []byte) error {
 	_, err := b.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &b.name, Key: &key, Body: bytes.NewReader(body), ContentLength: aws.Int64(int64(len(body))),
@@ -154,8 +148,7 @@ func (b Bucket) Put(ctx context.Context, key string, body []byte) error {
 // only decodes whole buffers, which starts no goroutines, so it is never
 // closed: reads may run until the process ends.
 type FrameReader struct {
-	dec *zstd.Decoder
-	// packed holds a buffer for each read at once, made on first use.
+	dec    *zstd.Decoder
 	packed chan []byte
 }
 
@@ -219,12 +212,12 @@ func FetchIndex(ctx context.Context, client *http.Client, url string) ([]byte, I
 	if resp.StatusCode != http.StatusOK {
 		return nil, Index{}, statusError(resp)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxStoredIndex)+1))
+	raw, err := limitio.ReadAtMost(resp.Body, int64(maxStoredIndex))
+	if errors.Is(err, limitio.ErrTooLarge) {
+		return nil, Index{}, fmt.Errorf("%w: stored index: %w", ErrInvalidIndex, err)
+	}
 	if err != nil {
 		return nil, Index{}, fmt.Errorf("read index: %w", err)
-	}
-	if len(raw) > maxStoredIndex {
-		return nil, Index{}, fmt.Errorf("%w: stored index exceeds %d bytes", ErrInvalidIndex, maxStoredIndex)
 	}
 	ix, err := Unmarshal(raw)
 	if err != nil {

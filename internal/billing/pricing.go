@@ -46,7 +46,6 @@ type Charge struct {
 	EgressNanos int64
 }
 
-// Total is the interval's cost.
 func (c Charge) Total() int64 {
 	return c.ContainerNanos + c.CPUNanos + c.MemoryNanos + c.GPUNanos + c.StorageNanos + c.AttachedNanos + c.EgressNanos
 }
@@ -59,7 +58,6 @@ func (c RateCard) price(shape Shape, d time.Duration) (Charge, error) {
 	case shape.GPUCount == 0:
 		gpu = noGPU
 	case gpu == noGPU:
-		// A card nobody named the model of would price as free.
 		return Charge{}, fmt.Errorf("a container holds %d GPUs of no recorded model", shape.GPUCount)
 	}
 	rate, err := c.computeRate(shape.Owner, shape.Class, gpu)

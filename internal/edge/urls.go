@@ -14,10 +14,8 @@ import (
 // base, such as https://lazycloud.run or http://lazycloud.localhost:8082.
 type URLs struct {
 	scheme string
-	// base is the domain workload labels sit under.
-	base string
-	// port is appended to every host when the base names one.
-	port string
+	base   string
+	port   string
 }
 
 // ParseURLs reads the edge's public base URL.
@@ -73,8 +71,6 @@ func (u URLs) Domain(hostname, route string) string {
 	return u.build(hostname, route)
 }
 
-// hostLabel splits a request host into the label under the base, or reports
-// that the host is not under it.
 func (u URLs) hostLabel(host string) (string, bool) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -87,21 +83,17 @@ func (u URLs) hostLabel(host string) (string, bool) {
 	return label, true
 }
 
-// deploymentLabel is what a deployment host names: "<sub>" and
-// "<sub>-latest" the active release, "<sub>-vN" version N. The subdomain
-// ends in a hex digest, which is neither "latest" nor "vN", so the suffix
-// splits off the right unambiguously.
-func deploymentLabel(label string) (subdomain string, version int) {
-	stem, marker, ok := cutLast(label, "-")
+func deploymentLabel(label string) (subdomain string, version int32) {
+	hexDigestEnded, selector, ok := cutLast(label, "-")
 	if !ok {
 		return label, 0
 	}
-	if marker == "latest" {
-		return stem, 0
+	if selector == "latest" {
+		return hexDigestEnded, 0
 	}
-	if digits, ok := strings.CutPrefix(marker, "v"); ok && digits != "" && digits[0] != '0' {
-		if n, err := strconv.Atoi(digits); err == nil {
-			return stem, n
+	if digits, ok := strings.CutPrefix(selector, "v"); ok && digits != "" && digits[0] != '0' {
+		if n, err := strconv.ParseInt(digits, 10, 32); err == nil {
+			return hexDigestEnded, int32(n)
 		}
 	}
 	return label, 0

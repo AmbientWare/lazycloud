@@ -1,27 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
 
-/*
- * Journeys against a running platform: the dashboard dev server proxying to a
- * real server, scheduler and agent. Nothing here is mocked.
- *
- *   WEB_E2E_STACK=1        run these journeys
- *   WEB_E2E_SESSION        a browser session cookie value, from
- *                          `server admin create-session --email <admin>`
- *   WEB_E2E_TOKEN          an API token of the same platform administrator
- *   WEB_E2E_WORKSPACE      a workspace the administrator owns
- *   WEB_E2E_APP            an app deployed there with the SDK whose function
- *                          `greet(name: str, times: int = 1)` prints
- *                          "greeting <name>" and returns "hello <name>", and
- *                          whose `report(title: str)` saves report.txt as an
- *                          artifact of its task
- *   WEB_E2E_INVITATION     optional: an invitation link to WEB_E2E_WORKSPACE,
- *                          read from the queued email, and
- *   WEB_E2E_GUEST_SESSION  a session of the account it invites
- *
- * GitHub sign-in needs a GitHub App the local platform does not have, so the
- * session comes from the admin command; the sign-in journey checks the path a
- * browser takes up to GitHub.
- */
 const stack = process.env.WEB_E2E_STACK === "1";
 const session = process.env.WEB_E2E_SESSION ?? "";
 const token = process.env.WEB_E2E_TOKEN ?? "";
@@ -31,15 +9,10 @@ const invitation = process.env.WEB_E2E_INVITATION ?? "";
 const guestSession = process.env.WEB_E2E_GUEST_SESSION ?? "";
 
 test.skip(!stack, "WEB_E2E_STACK=1 and a running platform are required");
-// A first call may wait for a cold container and an image pull.
 test.setTimeout(90_000);
 
 const startSignIn = `/auth/github/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`;
 
-/**
- * Open a session in the browser the way a returning visitor does: with the
- * cookie set, starting sign-in skips GitHub and lands on the callback page.
- */
 async function signIn(page: Page, baseURL: string, value = session) {
   const { hostname } = new URL(baseURL);
   await page.context().addCookies([
@@ -82,13 +55,11 @@ test("a signed-out visitor is sent to sign in, and a session opens the dashboard
     `/auth/github/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`,
   );
   await signInLink.click();
-  // No GitHub App is configured on a local platform, which the server reports.
   await expect(page).toHaveURL(/\/signin\?error=provider_unavailable$/);
   await expect(page.getByRole("alert")).toHaveText(
     "Signing in is unavailable right now. Try again shortly.",
   );
 
-  // A live session skips GitHub entirely.
   await signIn(page, baseURL!);
   await expect(page).toHaveURL(new RegExp(`/w/${workspace}/apps$`));
   await expect(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
@@ -132,7 +103,7 @@ test("an administrator creates, renames, invites to and deletes a workspace", as
   await page.getByRole("button", { name: "Workspace", exact: true }).click();
   await page.getByRole("menuitem", { name: `Manage ${renamed} workspace` }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();
-  const confirm = page.getByRole("alertdialog");
+  const confirm = page.getByRole("dialog");
   await expect(confirm.getByRole("button", { name: "Delete permanently" })).toBeDisabled();
   await confirm.getByRole("textbox").fill(renamed);
   await confirm.getByRole("button", { name: "Delete permanently" }).click();
@@ -156,7 +127,6 @@ test("a deployed app is listed, invoked from the playground and its task opened 
   const who = `e2e ${Date.now().toString(36)}`;
   await page.getByLabel("name").fill(who);
   await page.getByRole("button", { name: "Invoke", exact: true }).click();
-  // A cold container starts for the first call.
   await expect(page.getByText(`"hello ${who}"`)).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole("link", { name: "Open task" }).click();
@@ -184,12 +154,9 @@ test("the playground calls an endpoint, and an ASGI app answers the session on t
   await page.goto(`/w/${workspace}/apps/${app}/workloads/endpoint/hello`);
   await page.getByRole("textbox", { name: "JSON payload" }).fill(JSON.stringify({ name: who }));
   await page.getByRole("button", { name: "Invoke", exact: true }).click();
-  // A cold container starts for the first request.
   await expect(page.getByText(/^HTTP 200/)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(`"hello": "${who}"`)).toBeVisible();
 
-  // The workload page offers no playground for an ASGI app; its path
-  // answers the page's own session the same way.
   await page.goto(`/w/${workspace}/apps/${app}/workloads/asgi/service`);
   await expect(page.getByRole("heading", { name: "service" })).toBeVisible();
   const asgi = await page.evaluate(async (path) => {
@@ -212,7 +179,6 @@ test("an access token is created, shown once and deleted", async ({ page, baseUR
   await page.getByRole("button", { name: "Reveal token value" }).click();
   await expect(page.getByText(/^lc_[A-Za-z0-9_-]{43}$/)).toBeVisible();
   await page.getByRole("button", { name: "Done" }).click();
-  // The value is gone from the page once dismissed.
   await expect(page.getByText(/^lc_[A-Za-z0-9_-]{43}$/)).toHaveCount(0);
   await page.getByRole("button", { name: `Delete ${name}` }).click();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -230,7 +196,6 @@ test("a waiting CLI is approved at /activate", async ({ page, baseURL, request }
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText("CLI connected")).toBeVisible();
 
-  // The CLI's next poll picks up its token once the interval has passed.
   await page.waitForTimeout(5_500);
   const poll = await request.post("/v1/device-codes/token", {
     data: { device_code: login.device_code },
@@ -257,7 +222,6 @@ test("a secret is created masked, revealed on request and deleted", async ({ pag
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByRole("button", { name: `Reveal secret ${name}` })).toHaveCount(0);
 
-  // Leave the workspace's API state as it was found.
   const secrets = await page.request.get(`/v1/workspaces/${workspace}/secrets`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -368,7 +332,6 @@ test("an artifact a task saved is previewed from the task and listed in storage"
 
   await page.goto(`/w/${workspace}/storage?view=artifacts`);
   await expect(page.getByRole("button", { name: "Preview report.txt" }).first()).toBeVisible();
-  // The download link redirects to the store, which names the file.
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download report.txt" }).first().click();
   expect((await download).suggestedFilename()).toBe("report.txt");
@@ -380,7 +343,6 @@ test("an invited account previews the invitation and joins the workspace", async
   baseURL,
 }) => {
   test.skip(!invitation || !guestSession, "WEB_E2E_INVITATION and WEB_E2E_GUEST_SESSION");
-  // The link is single-use, so one project spends it.
   test.skip(test.info().project.name !== "chromium", "the invitation is spent by chromium");
   await signIn(page, baseURL!, guestSession);
   await page.goto(new URL(invitation).pathname);
@@ -389,7 +351,6 @@ test("an invited account previews the invitation and joins the workspace", async
   await page.getByRole("button", { name: "Accept" }).click();
   await expect(page).toHaveURL(new RegExp(`/w/${workspace}/apps$`));
 
-  // The link is spent.
   await page.goto(new URL(invitation).pathname);
   await expect(
     page.getByRole("heading", { name: "This invitation is no longer open" }),

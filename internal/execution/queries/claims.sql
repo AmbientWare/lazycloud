@@ -2,8 +2,6 @@
 select release_id::uuid as release_id from containers where id = @id and host_id = @host_id and release_id is not null;
 
 -- name: LockContainerForClaim :one
--- Claims of one container run one at a time, so its slot count holds.
--- Container transitions wait for the claim to commit.
 select c.state, c.host_id, c.slots, c.purpose, c.release_id::uuid as release_id, r.spec, c.traceparent
 from containers c
 join releases r on r.id = c.release_id
@@ -14,10 +12,6 @@ for no key update of c;
 select count(*) from attempts where container_id = @container_id and state = 'running';
 
 -- name: ClaimQueuedTasks :many
--- Due queued tasks of the release become running attempts on the container.
--- Concurrent claimers skip each other's rows. The claim takes the longest
--- prefix whose inputs total at most max_input_bytes, and always the first
--- task, so the response stays within the host message limit.
 with candidate as (
     select t.id, t.attempt_count, t.available_at
     from tasks t
@@ -66,7 +60,6 @@ join tasks t on t.id = attempt.task_id
 order by attempt.id;
 
 -- name: NextQueuedAt :one
--- When the release's next queued task becomes due, if any.
 select available_at from tasks
 where release_id = @release_id and status = 'queued' and unmet_dependencies = 0
 order by available_at

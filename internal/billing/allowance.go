@@ -71,7 +71,6 @@ type Refusal struct {
 	Remedy  string
 }
 
-// sentence is the refusal as one error message.
 func (r Refusal) sentence() string { return r.Message + "; " + r.Remedy }
 
 // Allowance is what a workspace's account may deploy, read once for a

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -26,16 +26,12 @@ const MinDiskBytes = 1 << 30
 // holds the disk, or whose container has stopped.
 var ErrStaleLease = errors.New("the container does not hold the disk")
 
-// holder is the container holding a disk and what became of it.
 type holder struct {
 	container                    *uuid.UUID
 	state, stopReason, hostState *string
 	released                     bool
 }
 
-// held reports whether the holder still keeps the disk: its container has
-// not stopped, or it stopped without releasing and its host can still
-// release it. A host that was lost or retired never will.
 func (h holder) held() bool {
 	if h.container == nil || h.state == nil {
 		return false
@@ -84,7 +80,6 @@ type DiskLease struct {
 	Read   Grant
 }
 
-// DiskGrowth is what declaring disks would do to a workspace's disks.
 type DiskGrowth struct {
 	// TotalBytes is what the workspace's live disks would declare, counted
 	// as AcquireDisk counts them against the plan.
@@ -115,7 +110,7 @@ func DeclaredDiskGrowth(ctx context.Context, db DBTX, workspace uuid.UUID, decla
 // acquiring again gets its lease back. Another holder that still keeps the
 // disk is a conflict; the host retries.
 func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, container uuid.UUID, name string) (DiskLease, error) {
-	declared, err := s.queries.DeclaredDisk(ctx, DeclaredDiskParams{ContainerID: container, HostID: hostRef(host), Name: name})
+	declared, err := s.queries.DeclaredDisk(ctx, DeclaredDiskParams{ContainerID: container, HostID: host.Ref(), Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DiskLease{}, ErrStaleLease
 	}
@@ -123,10 +118,9 @@ func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, containe
 		return DiskLease{}, fmt.Errorf("read declared disk: %w", err)
 	}
 	if declared.SizeBytes < MinDiskBytes || declared.SizeBytes > hostproto.MaxDiskBytes || declared.SizeBytes%hostproto.DiskBlockBytes != 0 {
-		return DiskLease{}, invalid("disk %s size %d is not a multiple of 4096 between 1Gi and 1Ti", name, declared.SizeBytes)
+		return DiskLease{}, apitypes.Invalid("disk %s size %d is not a multiple of 4096 between 1Gi and 1Ti", name, declared.SizeBytes)
 	}
 	workspace := identity.WorkspaceID(declared.WorkspaceID)
-	// The disk's objects go to the workspace's bucket, made on first use.
 	store, err := s.workspaceStore(ctx, workspace)
 	if err != nil {
 		return DiskLease{}, err
@@ -134,7 +128,6 @@ func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, containe
 	lease := DiskLease{Workspace: workspace}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		// Creating or growing a disk is held to the plan's disk allowance.
 		sizes, err := q.WorkspaceDiskBytes(ctx, WorkspaceDiskBytesParams{WorkspaceID: declared.WorkspaceID, Name: name})
 		if err != nil {
 			return fmt.Errorf("read declared disk sizes: %w", err)
@@ -163,7 +156,6 @@ func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, containe
 				return fmt.Errorf("take disk lease: %w", err)
 			}
 		}
-		// Disks grow and never shrink; a smaller declaration keeps the size.
 		size := max(disk.SizeBytes, declared.SizeBytes)
 		if size > disk.SizeBytes {
 			if err := q.GrowDisk(ctx, GrowDiskParams{ID: disk.ID, SizeBytes: size}); err != nil {
@@ -187,8 +179,7 @@ func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, containe
 
 // GrantDiskRead issues the host holding disk under the lease a credential
 // that reads the disk's objects, its generations' indexes and frames, and
-// nothing else. The host's snapshotter serves the disk's generations with
-// it. Garage keys cannot be scoped to a prefix, so there it reads the
+// nothing else. Garage keys cannot be scoped to a prefix, so there it reads the
 // workspace bucket. The object store's refusal is a *StoreRefusedError.
 func (s *Storage) GrantDiskRead(ctx context.Context, host compute.HostID, container, disk uuid.UUID, token []byte) (Grant, error) {
 	var row LockLeasedDiskRow
@@ -200,7 +191,7 @@ func (s *Storage) GrantDiskRead(ctx context.Context, host compute.HostID, contai
 		return Grant{}, fmt.Errorf("grant disk reads: %w", err)
 	}
 	if row.Bucket == nil || row.Region == nil {
-		return Grant{}, invalid("disk %s has no workspace bucket", disk)
+		return Grant{}, apitypes.Invalid("disk %s has no workspace bucket", disk)
 	}
 	store, err := s.storeOf(ctx, *row.Bucket, *row.Region, row.ConnectionID)
 	if err != nil {
@@ -209,11 +200,10 @@ func (s *Storage) GrantDiskRead(ctx context.Context, host compute.HostID, contai
 	return s.grant(ctx, host, store, row.WorkspaceID, diskPrefix(disk))
 }
 
-// diskLease holds a fenced lease for the length of fn.
 func (s *Storage) withDiskLease(ctx context.Context, host compute.HostID, container, disk uuid.UUID, token []byte, fn func(*Queries, LockLeasedDiskRow) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { //nolint:wrapcheck // Callers wrap.
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		row, err := q.LockLeasedDisk(ctx, LockLeasedDiskParams{ID: disk, ContainerID: &container, LeaseToken: token, HostID: hostRef(host)})
+		row, err := q.LockLeasedDisk(ctx, LockLeasedDiskParams{ID: disk, ContainerID: &container, LeaseToken: token, HostID: host.Ref()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrStaleLease
 		}
@@ -232,8 +222,8 @@ func (s *Storage) withDiskLease(ctx context.Context, host compute.HostID, contai
 // upload recorded for the holder to collect, and returned until its index
 // is collected.
 func (s *Storage) RecordDiskGeneration(ctx context.Context, host compute.HostID, container, disk uuid.UUID, token []byte, g DiskGeneration, addedBytes int64) ([]DiskGeneration, error) {
-	if !sha256Hex.MatchString(g.IndexSHA256) {
-		return nil, invalid("index sha256 %q is not 64 lowercase hex digits", g.IndexSHA256)
+	if !hostproto.IsSHA256(g.IndexSHA256) {
+		return nil, apitypes.Invalid("index sha256 %q is not 64 lowercase hex digits", g.IndexSHA256)
 	}
 	var orphans []DiskGeneration
 	err := s.withDiskLease(ctx, host, container, disk, token, func(q *Queries, row LockLeasedDiskRow) error {
@@ -253,7 +243,7 @@ func (s *Storage) RecordDiskGeneration(ctx context.Context, host compute.HostID,
 	})
 	if errors.Is(err, ErrStaleLease) {
 		if recordErr := s.queries.RecordOrphanedIndex(ctx, RecordOrphanedIndexParams{
-			ID: disk, ContainerID: container, HostID: hostRef(host), Name: indexName(g),
+			ID: disk, ContainerID: container, HostID: host.Ref(), Name: hostproto.DiskIndexName(g.Generation, g.IndexSHA256),
 		}); recordErr != nil {
 			err = errors.Join(err, fmt.Errorf("record the orphaned index: %w", recordErr))
 		}
@@ -264,10 +254,6 @@ func (s *Storage) RecordDiskGeneration(ctx context.Context, host compute.HostID,
 	return orphans, nil
 }
 
-// indexName is where g's index is under its disk's prefix's manifests/.
-func indexName(g DiskGeneration) string { return fmt.Sprintf("%012d-%s", g.Generation, g.IndexSHA256) }
-
-// maxCollectKeys bounds the keys one CollectDisk call deletes.
 const maxCollectKeys = 1000
 
 // CollectDisk deletes keys, objects of the disk that generation, a recorded
@@ -278,20 +264,20 @@ const maxCollectKeys = 1000
 // refused. An orphaned index is collected once its key is deleted.
 func (s *Storage) CollectDisk(ctx context.Context, host compute.HostID, container, disk uuid.UUID, token []byte, base int64, keys []string, removedBytes int64) error {
 	if len(keys) > maxCollectKeys {
-		return invalid("collect at most %d keys at once, got %d", maxCollectKeys, len(keys))
+		return apitypes.Invalid("collect at most %d keys at once, got %d", maxCollectKeys, len(keys))
 	}
 	err := s.withDiskLease(ctx, host, container, disk, token, func(q *Queries, row LockLeasedDiskRow) error {
 		if base > row.Generation {
-			return invalid("generation %d is past the recorded generation %d", base, row.Generation)
+			return apitypes.Invalid("generation %d is past the recorded generation %d", base, row.Generation)
 		}
 		for _, key := range keys {
 			if !collectable(disk, row, key) {
-				return invalid("key %q is not a frame or a former index of disk %s", key, disk)
+				return apitypes.Invalid("key %q is not a frame or a former index of disk %s", key, disk)
 			}
 		}
 		if len(keys) > 0 {
 			if row.Bucket == nil || row.Region == nil {
-				return invalid("disk %s has no workspace bucket", disk)
+				return apitypes.Invalid("disk %s has no workspace bucket", disk)
 			}
 			store, err := s.storeOf(ctx, *row.Bucket, *row.Region, row.ConnectionID)
 			if err != nil {
@@ -309,23 +295,12 @@ func (s *Storage) CollectDisk(ctx context.Context, host compute.HostID, containe
 	return nil
 }
 
-var (
-	sha256Hex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	collectIndex = regexp.MustCompile(`^\d{12}-[0-9a-f]{64}$`)
-	collectFrame = regexp.MustCompile(`^frames/[0-9a-f]{64}$`)
-)
-
-// collectable reports whether key names one of the disk's frames or an
-// index other than its recorded one, as the disk engine stores them.
 func collectable(disk uuid.UUID, row LockLeasedDiskRow, key string) bool {
-	rest, ok := strings.CutPrefix(key, diskPrefix(disk))
-	if !ok {
-		return false
+	if name, ok := hostproto.StoredDiskIndex(disk.String(), key); ok {
+		return row.IndexSha256 == nil || name != hostproto.DiskIndexName(row.Generation, *row.IndexSha256)
 	}
-	if name, ok := strings.CutPrefix(rest, "manifests/"); ok && collectIndex.MatchString(name) {
-		return row.IndexSha256 == nil || name != indexName(DiskGeneration{Generation: row.Generation, IndexSHA256: *row.IndexSha256})
-	}
-	return collectFrame.MatchString(rest)
+	_, frame := hostproto.StoredDiskFrame(disk.String(), key)
+	return frame
 }
 
 // ReleaseDisk ends a lease after the holder's final publish, clearing any
@@ -342,7 +317,6 @@ func (s *Storage) ReleaseDisk(ctx context.Context, container, disk uuid.UUID, to
 	return nil
 }
 
-// maxFailureMessage bounds a recorded failure's message, in bytes.
 const maxFailureMessage = 4096
 
 // DiskFailure is why a holder's publish or release failed.
@@ -390,30 +364,36 @@ func diskOut(row ListDisksRow) apitypes.Disk {
 
 // ListDisks returns a page of active disks by name.
 func (s *Storage) ListDisks(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) (apitypes.DiskPage, error) {
-	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), After: cursor, MaxRows: int32(limit)}) //nolint:gosec // The schema caps limit.
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.DiskPage{}, err
+	}
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.DiskPage{}, fmt.Errorf("list disks: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.DiskPage{Disks: make([]apitypes.Disk, len(rows))}
 	for n, row := range rows {
 		page.Disks[n] = diskOut(row)
 	}
-	if len(rows) == limit {
-		page.NextCursor = &rows[len(rows)-1].Name
+	if more {
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
 }
 
 // GetDisk returns the active disk with name.
 func (s *Storage) GetDisk(ctx context.Context, workspace identity.WorkspaceID, name string) (apitypes.Disk, error) {
-	row, err := s.queries.ActiveDisk(ctx, ActiveDiskParams{WorkspaceID: uuid.UUID(workspace), Name: name})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.Disk{}, ErrNotFound
-	}
+	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), Name: &name, MaxRows: 1})
 	if err != nil {
 		return apitypes.Disk{}, fmt.Errorf("read disk: %w", err)
 	}
-	return diskOut(ListDisksRow(row)), nil
+	if len(rows) == 0 {
+		return apitypes.Disk{}, ErrNotFound
+	}
+	return diskOut(rows[0]), nil
 }
 
 // DeleteDisk marks the disk deleting, which frees its name; the sweep

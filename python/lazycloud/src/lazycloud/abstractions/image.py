@@ -20,6 +20,7 @@ from lazycloud._shared.image_building import (
     sanitize_python_packages,
 )
 from lazycloud._shared.image_building.authoring import (
+    DEFAULT_PYTHON_VERSION,
     PROJECT_BUILD_STEP_KINDS,
     ImageBuildStep,
     ImageBuildStepKind,
@@ -36,7 +37,6 @@ from lazycloud._shared.image_building.credentials import (
 from lazycloud._shared.image_building.python import normalize_python_version
 from lazycloud.agent_harness import AgentHarness, agent_install_commands
 
-# Declaring an image loads no API client; image_build makes the API calls.
 if TYPE_CHECKING:
     from lazycloud.abstractions.image_project import ImageProject
     from lazycloud.clients.api import ApiClient
@@ -118,7 +118,7 @@ class ImageBuildContext:
 class Image:
     architecture: LinuxArchitecture = LinuxArchitecture.Amd64
     base: str | None = None
-    python_version: str = "3.12"
+    python_version: str = DEFAULT_PYTHON_VERSION
     packages: tuple[str, ...] = field(default_factory=tuple)
     commands: tuple[str, ...] = field(default_factory=tuple)
     build_steps: tuple[ImageBuildStep, ...] = field(default_factory=tuple)
@@ -134,9 +134,6 @@ class Image:
     explicit_image_id: str | None = None
     ignore_python: bool = False
     include_files_patterns: tuple[str, ...] = field(default_factory=tuple)
-    # Coding agents installed after build_steps, at the releases current when
-    # the definition is built for a deploy or build, never when containers
-    # import the app.
     agent_harnesses: tuple[AgentHarness, ...] = ()
 
     def __init__(
@@ -177,7 +174,7 @@ class Image:
         image_uri: str,
         credentials: ImageCredentialInput = None,
         *,
-        python_version: str = "3.12",
+        python_version: str = DEFAULT_PYTHON_VERSION,
     ) -> Self:
         return cls(
             base_image=image_uri, base_image_creds=credentials, python_version=python_version
@@ -203,16 +200,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.UvProject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.UvProject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -230,16 +223,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.PoetryProject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.PoetryProject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -257,16 +246,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.Pyproject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.Pyproject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -286,6 +271,30 @@ class Image:
 
         return cls._from_project(
             load_conda_environment(path, python_version=python_version),
+            base_image=base_image,
+            base_image_creds=base_image_creds,
+            architecture=architecture,
+        )
+
+    @classmethod
+    def _from_python_project(
+        cls,
+        kind: ImageBuildStepKind,
+        path: str | Path,
+        *,
+        python_version: str | None,
+        extras: Sequence[str],
+        groups: Sequence[str],
+        base_image: str | None,
+        base_image_creds: ImageCredentialInput,
+        architecture: LinuxArchitecture | str,
+    ) -> Self:
+        from lazycloud.abstractions.image_project import load_python_project
+
+        return cls._from_project(
+            load_python_project(
+                path, kind=kind, python_version=python_version, extras=extras, groups=groups
+            ),
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -434,7 +443,9 @@ class Image:
             fields["python_packages"] = list(self.packages)
         steps = [*self.build_steps, *self._agent_steps()]
         if steps:
-            fields["steps"] = [_definition_step(step) for step in steps]
+            fields["steps"] = [
+                step.model_dump(mode="json", exclude_defaults=True) for step in steps
+            ]
         if self.commands:
             fields["commands"] = list(self.commands)
         if self.env_vars:
@@ -453,7 +464,6 @@ class Image:
         try:
             return ImageDefinition.model_validate(fields)
         except ValidationError as exc:
-            # Inputs stay out of the message because they can hold credentials.
             problems = "; ".join(
                 f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
                 for error in exc.errors(include_input=False)
@@ -575,34 +585,11 @@ class Image:
     def _prepared_definition(
         self, client: ApiClient, workspace: str, env: Mapping[str, str] | None
     ) -> ImageDefinition:
-        """The definition, after storing its build context in the workspace."""
         if not self._has_context():
             return self.definition(env)
         context = self._context_archive()
         client.store_source(workspace, context.digest, context.data)
         return self.definition(env, context_sha256=context.digest)
-
-
-def _definition_step(step: ImageBuildStep) -> dict[str, Any]:
-    from lazycloud.contracts.api import ImageStepKind
-
-    kinds = {
-        ImageBuildStepKind.Shell: ImageStepKind.shell,
-        ImageBuildStepKind.Pip: ImageStepKind.pip,
-        ImageBuildStepKind.Micromamba: ImageStepKind.micromamba,
-        ImageBuildStepKind.UvProject: ImageStepKind.uv_project,
-        ImageBuildStepKind.PoetryProject: ImageStepKind.poetry_project,
-        ImageBuildStepKind.Pyproject: ImageStepKind.pyproject,
-        ImageBuildStepKind.MicromambaEnvironment: ImageStepKind.micromamba_environment,
-    }
-    payload: dict[str, Any] = {"kind": kinds[step.kind].value}
-    if step.command is not None:
-        payload["command"] = step.command
-    if step.args:
-        payload["args"] = list(step.args)
-    if step.groups:
-        payload["groups"] = list(step.groups)
-    return payload
 
 
 def _credential_values(

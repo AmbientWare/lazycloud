@@ -1,19 +1,16 @@
-"""Compact human summaries backed by complete machine payloads."""
-
 from __future__ import annotations
 
 from pathlib import Path
 
 import typer
-from pydantic import JsonValue
 from rich.pretty import Pretty
 from rich.text import Text
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal import theme
-from lazycloud._terminal.cards import CardTone, notice_card, result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.cli.components.output import emit, json_default, json_output_enabled
+from lazycloud.cli.components.output import emit, json_output_enabled
 from lazycloud.cli.result_output import ResultExport, rich_display_hint
 
 
@@ -23,7 +20,7 @@ def emit_python_result(ctx: typer.Context, value: object, *, output: Path | None
         export.write(output)
     if json_output_enabled(ctx):
         try:
-            payload = json_default(value)
+            payload = to_json_value(value)
         except (TypeError, ValueError) as exc:
             raise ClientError(
                 "The call completed, but its result cannot be represented as JSON.",
@@ -46,38 +43,4 @@ def emit_python_result(ctx: typer.Context, value: object, *, output: Path | None
         error_console.print(hint)
 
 
-def emit_result(
-    ctx: typer.Context,
-    *,
-    payload: object,
-    title: str | None = None,
-    fields: dict[str, JsonValue],
-    tone: CardTone = "neutral",
-    message: str = "",
-) -> None:
-    """Show a concise human summary while keeping the complete JSON contract."""
-    emit(
-        ctx,
-        payload=payload,
-        view=result_card(fields, title=title, tone=tone, message=message),
-    )
-
-
-def emit_notice(
-    ctx: typer.Context,
-    *,
-    payload: object,
-    title: str | None = None,
-    message: str,
-    hint: str = "",
-    tone: CardTone = "success",
-) -> None:
-    """Show one finite outcome without repeating payload bookkeeping."""
-    emit(
-        ctx,
-        payload=payload,
-        view=notice_card(message, title=title, hint=hint, tone=tone),
-    )
-
-
-__all__ = ["emit_notice", "emit_python_result", "emit_result"]
+__all__ = ["emit_python_result"]

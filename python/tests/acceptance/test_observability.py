@@ -1,37 +1,20 @@
-"""Observability acceptance against a running platform.
-
-Runs only with LAZYCLOUD_TEST_ENDPOINT, LAZYCLOUD_TEST_TOKEN and
-LAZYCLOUD_TEST_WORKSPACE naming a stack from `deploy/local/run.sh start`
-(server, scheduler and an agent on Docker). It reads every operation the
-dashboard uses for metrics, performance, task drawers and live updates.
-"""
-
 from __future__ import annotations
 
-import importlib
 import json
-import os
-import sys
 import threading
 import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import httpx
-import lazycloud.config
 import pytest
 
-ENDPOINT = os.environ.get("LAZYCLOUD_TEST_ENDPOINT", "")
-TOKEN = os.environ.get("LAZYCLOUD_TEST_TOKEN", "")
-WORKSPACE = os.environ.get("LAZYCLOUD_TEST_WORKSPACE", "")
+from tests.live import ENDPOINT, TOKEN, WORKSPACE, eventually
+from tests.project import deploy_project
 
-pytestmark = [
-    pytest.mark.skipif(not (ENDPOINT and TOKEN and WORKSPACE), reason="needs a running platform"),
-    pytest.mark.usefixtures("isolated_imports"),
-]
+pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 
 APP = """\
 import time
@@ -62,8 +45,6 @@ def fan(n: int) -> list[int]:
 
 
 class Stream:
-    """The workspace change stream, read on a thread."""
-
     def __init__(self, last_event_id: str | None = None) -> None:
         self.events: list[tuple[str, str, dict[str, Any], float]] = []
         self._lock = threading.Lock()
@@ -99,14 +80,15 @@ class Stream:
             return
 
     def wait(self, match: Any, timeout: float = 30) -> tuple[str, str, dict[str, Any], float]:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        matched: list[tuple[str, str, dict[str, Any], float]] = []
+
+        def seen() -> bool:
             with self._lock:
-                for event in self.events:
-                    if match(event):
-                        return event
-            time.sleep(0.05)
-        raise AssertionError(f"no matching change among {len(self.events)} events")
+                matched[:] = [event for event in self.events if match(event)]
+            return bool(matched)
+
+        eventually(seen, seconds=timeout)
+        return matched[0]
 
     def close(self) -> None:
         self._response.close()
@@ -124,11 +106,7 @@ def task_change(task_id: str, status: str) -> Any:
 
 
 @pytest.fixture
-def api(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
-    monkeypatch.setenv("LAZYCLOUD_ENDPOINT", ENDPOINT)
-    monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
-    monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
-    lazycloud.config.reset_settings_cache()
+def api() -> Iterator[httpx.Client]:
     with httpx.Client(
         base_url=ENDPOINT, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30
     ) as client:
@@ -142,19 +120,7 @@ def get(api: httpx.Client, path: str, **params: Any) -> Any:
 
 
 def _container_starts(api: httpx.Client) -> int:
-    """Containers started across the caller's account in the activity range."""
     return get(api, "/v1/me/activity", measure="containers", window_seconds=900)["total"]
-
-
-def _deploy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ModuleType]:
-    app = f"ob{uuid.uuid4().hex[:10]}"
-    module = f"{app}_mod"
-    (tmp_path / f"{module}.py").write_text(APP.format(app=app), encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    loaded = importlib.import_module(module)
-    loaded.app.deploy(source_root=tmp_path)
-    return app, loaded
 
 
 def test_observability_end_to_end(
@@ -162,10 +128,10 @@ def test_observability_end_to_end(
 ) -> None:
     ws = f"/v1/workspaces/{WORKSPACE}"
     stream = Stream()
-    app, module = _deploy(tmp_path, monkeypatch)
+    app = f"ob{uuid.uuid4().hex[:10]}"
+    module = deploy_project(tmp_path, monkeypatch, APP.format(app=app))
     starts_before = _container_starts(api)
 
-    # Live updates: the stream reports the task's transitions as they commit.
     call = module.burn.spawn(8)
     task_id = call.task_id
     stream.wait(task_change(task_id, "queued"))
@@ -180,12 +146,10 @@ def test_observability_end_to_end(
     )
     stream.wait(_container_change)
 
-    # Resumption replays what followed the first event.
     resumed = Stream(first_id)
     resumed.wait(task_change(task_id, "succeeded"))
     resumed.close()
 
-    # Task drawer: call graph, container lifecycle and metrics.
     graph = get(api, f"{ws}/tasks/{task_id}/call-graph")
     assert [n["status"] for n in graph["nodes"]] == ["succeeded"]
     container = graph["nodes"][0]["container_id"]
@@ -202,7 +166,6 @@ def test_observability_end_to_end(
     assert all(p["memory_rss_bytes"] > 0 for p in metrics["points"])
     print(f"container metrics: {len(metrics['points'])} points, peak {busiest:.0f} millicores")
 
-    # Trace: the call graph from any of its tasks.
     fan = module.fan.spawn(3)
     assert fan.get(timeout_seconds=180) == [0, 2, 4]
     graph = get(api, f"{ws}/tasks/{fan.task_id}/call-graph")
@@ -215,7 +178,6 @@ def test_observability_end_to_end(
     )
     assert batch.status_code == 200 and len(batch.json()["lifecycles"]) >= 2
 
-    # Workload performance and workspace metrics.
     perf = get(api, f"{ws}/apps/{app}/workloads/function/burn/performance")
     bucket = perf["buckets"][-1]
     assert bucket["count"] == 1 and bucket["cold_starts"] == 1 and bucket["p50_ms"] >= 8000, perf
@@ -225,11 +187,8 @@ def test_observability_end_to_end(
     assert {s["function"] for s in activity["series"]} == {"burn", "fan", "leaf"}
     assert sum(s["total"] for s in activity["series"]) == 5
 
-    # Account metrics across the caller's workspaces.
     account = get(api, "/v1/me/metrics")
     assert account["containers"]["running"] >= 3 and account["concurrency"]["cpu_containers"] >= 3
-    # Series past the limit fold into "other", so in a busy account this app
-    # may have no series of its own; its three starts still count.
     starts = get(api, "/v1/me/activity", measure="containers", window_seconds=900, limit=20)
     assert _container_starts(api) >= starts_before + 3, starts
     mine = [s for s in starts["series"] if s.get("app") == app]

@@ -17,6 +17,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { countLabel } from "@/lib/format";
 import { secretsQueryOptions, volumesQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
+import { pickOption } from "@/lib/utils";
 
 const STORAGE_TABS = [
   { key: "volumes", title: "Volumes" },
@@ -36,9 +37,10 @@ type StorageSearch = {
 export const Route = createFileRoute("/w/$workspace/storage/")({
   validateSearch: (search: Record<string, unknown>): StorageSearch => ({
     view:
-      typeof search.view === "string" && STORAGE_TABS.some((tab) => tab.key === search.view)
-        ? (search.view as StorageTab)
-        : "volumes",
+      pickOption(
+        search.view,
+        STORAGE_TABS.map((tab) => tab.key),
+      ) ?? "volumes",
   }),
   component: StoragePage,
   errorComponent: RouteErrorFallback,
@@ -75,9 +77,6 @@ function StoragePage() {
         ) : null
       }
     >
-      {/* The tab strip is the card's header row, the way the tasks toolbar is:
-          the tabs and the button that acts on the selected one belong to the
-          thing they are steering, not to the space above it. */}
       <section className="panel flex h-full min-h-0 flex-col overflow-hidden rounded-md">
         <Tabs
           value={search.view}

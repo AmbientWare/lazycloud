@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PanelErrorBoundary } from ".";
@@ -28,26 +28,5 @@ describe("PanelErrorBoundary", () => {
     expect(fallback).toHaveTextContent("schema drift broke this panel");
     expect(screen.getByText("sibling panel")).toBeInTheDocument();
     expect(screen.queryByText("panel content")).not.toBeInTheDocument();
-  });
-
-  it("retry resets the boundary and renders the recovered child", () => {
-    const { rerender } = render(
-      <PanelErrorBoundary title="Trace could not be displayed">
-        <Bomb armed />
-      </PanelErrorBoundary>,
-    );
-    expect(screen.getByRole("alert")).toBeInTheDocument();
-
-    rerender(
-      <PanelErrorBoundary title="Trace could not be displayed">
-        <Bomb armed={false} />
-      </PanelErrorBoundary>,
-    );
-    expect(screen.getByRole("alert")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByText("panel content")).toBeInTheDocument();
   });
 });

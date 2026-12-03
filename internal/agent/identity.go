@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"google.golang.org/grpc/codes"
@@ -20,8 +19,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// identity is the host's enrolled identity, persisted 0600 in the state
-// directory. The join token is used once; later starts reuse the host token.
 type identity struct {
 	HostID    string `json:"host_id"`
 	HostToken string `json:"host_token"`
@@ -29,9 +26,6 @@ type identity struct {
 
 func identityPath(stateDir string) string { return filepath.Join(stateDir, "identity.json") }
 
-// loadOrEnroll returns the saved identity or enrolls with the join token or
-// cloud identity. A host that fails an error-severity preflight check still
-// enrolls, so the server records why, but its identity is not kept.
 func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds.Client) (identity, error) {
 	var id identity
 	data, err := os.ReadFile(identityPath(cfg.StateDir))
@@ -74,10 +68,9 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 		Preflight:    offered.checks,
 		Architecture: runtime.GOARCH,
 	}
-	delay := 250 * time.Millisecond
+	retry := hostproto.NewBackoff(minSessionBackoff, maxSessionBackoff)
 	for {
 		if cfg.CloudHostID != "" {
-			// A proof expires within a minute, so each attempt signs anew.
 			if request.CloudIdentity, err = cloudIdentity(ctx, metadata, cfg.CloudHostID); err != nil {
 				return identity{}, err
 			}
@@ -88,17 +81,16 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 			break
 		}
 		code := status.Code(err)
-		if slices.Contains(refusals, code) {
+		if slices.Contains([]codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound}, code) {
 			return identity{}, fmt.Errorf("%w: %w", ErrEnrollmentRefused, err)
 		}
 		if code != codes.Unavailable {
 			return identity{}, fmt.Errorf("enroll: %w", err)
 		}
 		cfg.Logger.Warn("server unavailable for enrollment", "error", err)
-		if !hostproto.Sleep(ctx, delay) {
+		if !hostproto.Sleep(ctx, retry.Next()) {
 			return identity{}, fmt.Errorf("enroll: %w", ctx.Err())
 		}
-		delay = min(2*delay, 10*time.Second)
 	}
 	if failed := offered.failed(); len(failed) > 0 {
 		removeJoinToken(cfg)
@@ -116,10 +108,6 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 	return id, nil
 }
 
-// refusals are Enroll answers that a retry cannot change.
-var refusals = []codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound} //nolint:gochecknoglobals // constant table
-
-// removeJoinToken deletes the used token file.
 func removeJoinToken(cfg Config) {
 	if cfg.JoinTokenFile == "" {
 		return
@@ -129,7 +117,6 @@ func removeJoinToken(cfg Config) {
 	}
 }
 
-// forgetIdentity deletes a revoked identity, so a later join enrolls anew.
 func forgetIdentity(stateDir string) error {
 	if err := os.Remove(identityPath(stateDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove revoked host identity: %w", err)

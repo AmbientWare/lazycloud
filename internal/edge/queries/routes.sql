@@ -49,8 +49,5 @@ left join custom_domains d on d.hostname = r.hostname and exists (
 )
 where r.workload_id = @workload_id;
 
--- name: ReleaseOfVersion :one
-select id from releases where workload_id = @workload_id and version = @version;
-
 -- name: ContainerRelease :one
 select release_id::uuid from containers where id = @id and state <> 'stopped' and release_id is not null;

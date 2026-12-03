@@ -1,5 +1,3 @@
-"""The compute operations of the public API: capacity, the AWS connection and machines."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,7 +5,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
-from lazycloud.clients.api import ApiClient, _path, pages
+from lazycloud.clients.api import ApiClient, _path, _query, pages, workspace_path
 from lazycloud.contracts.api import (
     AwsConnection,
     AwsConnectionAuthorization,
@@ -29,7 +27,6 @@ from lazycloud.contracts.api import (
 
 PageT = TypeVar("PageT", bound=BaseModel)
 
-# The largest page the compute collections serve.
 _PAGE_LIMIT = 100
 
 
@@ -38,12 +35,10 @@ class ComputeApi:
     api: ApiClient
 
     def summary(self, workspace: str) -> ComputeSummary:
-        return self.api._send(
-            ComputeSummary, "GET", _path("v1", "workspaces", workspace, "compute")
-        )
+        return self.api._send(ComputeSummary, "GET", workspace_path(workspace, "compute"))
 
     def workloads(self, workspace: str) -> list[ComputeWorkload]:
-        path = _path("v1", "workspaces", workspace, "compute", "workloads")
+        path = workspace_path(workspace, "compute", "workloads")
         return [
             item
             for page in pages(lambda cursor: self._page(ComputeWorkloadPage, path, cursor))
@@ -51,8 +46,7 @@ class ComputeApi:
         ]
 
     def machines(self, workspace: str) -> list[Machine]:
-        """Joined machines that serve the workspace."""
-        path = _path("v1", "workspaces", workspace, "machines")
+        path = workspace_path(workspace, "machines")
         return [
             item
             for page in pages(lambda cursor: self._page(MachinePage, path, cursor))
@@ -60,7 +54,6 @@ class ComputeApi:
         ]
 
     def instances(self) -> list[ComputeInstance]:
-        """Instances in the account's connected AWS account, newest first."""
         return [
             item
             for page in pages(
@@ -78,7 +71,6 @@ class ComputeApi:
         )
 
     def disconnect_aws(self) -> AwsConnection | None:
-        """The connection while removal runs, or None once it is gone."""
         return self.api._send(AwsConnectionEnvelope, "DELETE", "/v1/aws-connection").connection
 
     def validate_aws(self) -> AwsConnection:
@@ -96,24 +88,19 @@ class ComputeApi:
         return self.api._send(AwsConnection, "POST", "/v1/aws-connection/retry")
 
     def forget_aws(self) -> AwsForgetResult:
-        """Removes a connection in action_required, returning what stays in AWS."""
         return self.api._send(AwsForgetResult, "POST", "/v1/aws-connection/forget")
 
     def join_command(self, request: MachineJoinRequest) -> MachineJoinCommand:
         return self.api._send(MachineJoinCommand, "POST", "/v1/machines/join-command", body=request)
 
     def update_machine(self, machine: str, update: MachineUpdate) -> Machine:
-        """`machine` is a name or an id."""
         return self.api._send(Machine, "PATCH", _path("v1", "machines", machine), body=update)
 
     def remove_machine(self, machine: str) -> None:
         self.api._send(None, "DELETE", _path("v1", "machines", machine))
 
     def _page(self, model: type[PageT], path: str, cursor: str | None) -> PageT:
-        params: dict[str, str | int] = {"limit": _PAGE_LIMIT}
-        if cursor:
-            params["cursor"] = cursor
-        return self.api._send(model, "GET", path, params=params)
+        return self.api._send(model, "GET", path, params=_query(limit=_PAGE_LIMIT, cursor=cursor))
 
 
 __all__ = ["ComputeApi"]

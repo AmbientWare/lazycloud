@@ -7,9 +7,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Summary is a workspace's location and capacity.
@@ -42,7 +43,7 @@ func (c *Compute) WorkspaceSummary(ctx context.Context, workspace identity.Works
 	}
 	if row.AwsAccountID != nil {
 		s.AWSAccountID = *row.AwsAccountID
-		s.ConnectionPhase = ConnectionPhase(database.Value(row.ConnectionPhase))
+		s.ConnectionPhase = ConnectionPhase(pick.Value(row.ConnectionPhase))
 		s.HourlyMicros = new(row.HourlyMicros)
 	}
 	return s, nil
@@ -71,7 +72,7 @@ type WorkloadCursor struct {
 // the cursor.
 func (c *Compute) Workloads(ctx context.Context, workspace identity.WorkspaceID, after WorkloadCursor, limit int) ([]Workload, error) {
 	rows, err := c.queries.ComputeWorkloads(ctx, ComputeWorkloadsParams{
-		WorkspaceID: uuid.UUID(workspace), AfterApp: after.App, AfterName: after.Name, MaxRows: int32(limit), //nolint:gosec // The API caps limit.
+		WorkspaceID: uuid.UUID(workspace), AfterApp: after.App, AfterName: after.Name, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list compute workloads: %w", err)
@@ -134,7 +135,7 @@ func (c *Compute) Instances(ctx context.Context, account identity.UserID, before
 		cursor = *before
 	}
 	rows, err := c.queries.ConnectionInstances(ctx, ConnectionInstancesParams{
-		AccountID: uuid.UUID(account), BeforeID: cursor, MaxRows: int32(limit), //nolint:gosec // The API caps limit.
+		AccountID: uuid.UUID(account), BeforeID: cursor, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)
@@ -142,9 +143,9 @@ func (c *Compute) Instances(ctx context.Context, account identity.UserID, before
 	out := make([]Instance, 0, len(rows))
 	for _, row := range rows {
 		i := Instance{
-			ID: HostID(row.ID), Region: row.Region, Zone: row.AvailabilityZone, InstanceID: database.Value(row.InstanceID),
+			ID: HostID(row.ID), Region: row.Region, Zone: row.AvailabilityZone, InstanceID: pick.Value(row.InstanceID),
 			InstanceType: row.InstanceType, Market: marketOf(row.Market), Phase: Phase(row.Phase),
-			PhaseMessage: row.PhaseMessage, PhaseAt: row.PhaseAt, Connected: connected(row.State, row.LastSeenAt),
+			PhaseMessage: row.PhaseMessage, PhaseAt: row.PhaseAt, Connected: connected(row.State, row.LastSeenAt, time.Now()),
 			CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 			GPUType: row.GpuType, GPUCount: int(row.GpuCount), CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes,
 			LaunchAttempts: max(int(row.LaunchAttempts), 1), AgentVersion: row.AgentVersion,

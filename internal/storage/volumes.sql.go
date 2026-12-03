@@ -85,8 +85,7 @@ type ClaimOrphanCheckRow struct {
 	ConnectionID *uuid.UUID
 }
 
-// A workspace bucket whose orphaned prefixes were not checked for an hour;
-// the claim lasts an hour, so schedulers check different buckets.
+// A workspace bucket whose orphaned prefixes were not checked for an hour.
 func (q *Queries) ClaimOrphanCheck(ctx context.Context) (ClaimOrphanCheckRow, error) {
 	row := q.db.QueryRow(ctx, claimOrphanCheck)
 	var i ClaimOrphanCheckRow

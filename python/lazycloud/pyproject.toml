@@ -43,3 +43,40 @@ lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint]
+extend-select = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"lazycloud._examples".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud._invocation".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud._terminal".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.abstractions".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.agent_harness".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.aio".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.cli".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.client_codegen".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.client_contracts".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.client_handles".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.clients".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.config".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.control".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.env".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.example_catalog".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.exceptions".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.json_contracts".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.progress".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.references".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.schema".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.self_update".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.session".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.source_sync".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.terminal".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.terminal_shell".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.values".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+
+[tool.ruff.lint.extend-per-file-ignores]
+"!src/lazycloud/{_shared,contracts}/**" = ["TID251"]

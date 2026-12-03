@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -13,11 +12,11 @@ import (
 	"github.com/stripe/stripe-go/v87"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
 const (
-	changeOpen    = "open"
 	changeApplied = "applied"
 	changeFailed  = "failed"
 	// planChangeWindow is how long a change whose outcome Stripe never
@@ -47,17 +46,14 @@ func (b *Billing) ChangePlan(ctx context.Context, user uuid.UUID, req apitypes.P
 	}
 	target, err := planOfTerms(TermsVersion(req.TermsVersion))
 	if err != nil || target.ID != PlanID(req.Plan) {
-		return apitypes.BillingAccount{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "these terms are not the published terms of that plan"}
+		return apitypes.BillingAccount{}, apitypes.Invalid("these terms are not the published terms of that plan")
 	}
 	var change *planChange
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		q := b.queries.WithTx(tx)
-		if err := ensureAccount(ctx, q, user); err != nil {
-			return err
-		}
-		account, err := q.LockAccount(ctx, user)
+		account, err := lockedAccount(ctx, q, user)
 		if err != nil {
-			return fmt.Errorf("lock account: %w", err)
+			return err
 		}
 		if account.ComplimentarySince != nil {
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "this account's usage is complimentary; it holds no plan to change"}
@@ -162,7 +158,7 @@ func (b *Billing) settlePlanChange(ctx context.Context, change planChange) error
 			return nil
 		}
 		b.logger.WarnContext(ctx, "plan change undecided", "plan_change_id", change.id, "attempt", change.attempts, "error", err)
-		next := time.Now().Add(min(30*time.Second<<min(change.attempts, 6), 30*time.Minute))
+		next := time.Now().Add(arith.Doubled(30*time.Second, 30*time.Minute, int(change.attempts)))
 		if rerr := b.queries.RetryPlanChange(ctx, RetryPlanChangeParams{ID: change.id, NextAttemptAt: next, Error: database.Truncate(err.Error(), maxError)}); rerr != nil {
 			return fmt.Errorf("defer plan change: %w", rerr)
 		}
@@ -266,11 +262,10 @@ func applySubscription(ctx context.Context, q *Queries, user uuid.UUID, sub subs
 	if held != nil && *held != sub.id {
 		return nil
 	}
-	params := SetSubscriptionParams{UserID: user, TermsVersion: string(TermsFree), Status: statusActive}
+	params := SetSubscriptionParams{UserID: user, Status: statusActive}
 	switch sub.status {
 	case stripe.SubscriptionStatusCanceled, stripe.SubscriptionStatusIncompleteExpired:
-		// Ended: the account is on Free, which has nothing to be past due
-		// on.
+		params.TermsVersion = string(TermsFree)
 	case stripe.SubscriptionStatusActive, stripe.SubscriptionStatusTrialing,
 		stripe.SubscriptionStatusPastDue, stripe.SubscriptionStatusUnpaid,
 		stripe.SubscriptionStatusIncomplete, stripe.SubscriptionStatusPaused:
@@ -303,12 +298,9 @@ func (b *Billing) syncSubscription(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	user, err := b.queries.AccountByCustomer(ctx, sub.customer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("find account of %s: %w", sub.customer, err)
+	user, ok, err := b.accountOf(ctx, sub.customer)
+	if err != nil || !ok {
+		return err
 	}
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		return applySubscription(ctx, b.queries.WithTx(tx), user, sub)
@@ -335,12 +327,9 @@ func (b *Billing) creditInvoice(ctx context.Context, id string) error {
 	if !inv.paid || inv.subscription == "" {
 		return nil
 	}
-	user, err := b.queries.AccountByCustomer(ctx, inv.customer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("find account of %s: %w", inv.customer, err)
+	user, ok, err := b.accountOf(ctx, inv.customer)
+	if err != nil || !ok {
+		return err
 	}
 	sub, err := s.subscription(ctx, inv.subscription)
 	if err != nil {

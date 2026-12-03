@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -23,14 +24,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// maxPublishes bounds filesystem images being imported and pushed at once.
 const maxPublishes = 2
 
-// unlimitedDiskArchiveBytes bounds the archive of a container without a disk
-// limit, beside its attached disks.
 const unlimitedDiskArchiveBytes = 64 << 30
 
-// publishFilesystem starts a PublishFilesystem once per request id.
 func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
 	if !isUUID(request.GetRequestId()) {
 		a.log.Warn("ignoring a filesystem publish with an invalid id", "request_id", request.GetRequestId())
@@ -53,16 +50,12 @@ func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
 			a.log.Warn("filesystem publish failed", "container_id", request.GetContainerId(), "request_id", request.GetRequestId(), "error", err)
 		}
 		a.deliver(ctx, deadline, "filesystem image", func(ctx context.Context) error {
-			_, err := a.host.CompleteFilesystemImage(ctx, result)
-			return err //nolint:wrapcheck // deliver inspects the status
+			_, err := a.payload.CompleteFilesystemImage(ctx, result)
+			return err
 		})
 	})
 }
 
-// pushFilesystem streams the supervisor's tar of the container's root
-// filesystem into a single-layer image with the source image's runtime
-// configuration, pushes it and returns it by digest with its architecture.
-// The local copy is removed afterwards.
 func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFilesystem) (string, string, error) {
 	c := a.lookup(request.GetContainerId())
 	if c == nil || !c.reachable() {
@@ -105,8 +98,6 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 
 	tag := request.GetRepository() + ":fs-" + request.GetRequestId()
 	began := time.Now()
-	// The supervisor's socket answers for the workload, so the archive is
-	// held to what the container can store.
 	var storage map[string]string
 	if inspect.Container.HostConfig != nil {
 		storage = inspect.Container.HostConfig.StorageOpt
@@ -176,9 +167,6 @@ func encodeLogin(auth *hostproto.RegistryAuth) (string, error) {
 	return encoded, nil
 }
 
-// archiveBound is the most a container's filesystem archive may hold: its
-// disk limit, or unlimitedDiskArchiveBytes, and the size of every attached
-// disk.
 func (c *container) archiveBound(storage map[string]string) int64 {
 	bound := int64(unlimitedDiskArchiveBytes)
 	if size, err := strconv.ParseInt(storage["size"], 10, 64); err == nil && size > 0 {
@@ -189,16 +177,14 @@ func (c *container) archiveBound(storage map[string]string) int64 {
 	for _, d := range c.disks.disks {
 		var fs unix.Statfs_t
 		if err := unix.Statfs(c.a.diskMount(c.id, d.Name), &fs); err == nil {
-			bound += int64(fs.Blocks) * fs.Bsize //nolint:gosec // block counts fit
+			bound += statfsBytes(&fs)
 		}
 	}
 	return bound
 }
 
-// errArchiveTooLarge ends an archive longer than its container can store.
 var errArchiveTooLarge = errors.New("the filesystem archive is larger than the container's disks")
 
-// countingReader counts the bytes read through it and fails past max.
 type countingReader struct {
 	r   io.Reader
 	n   int64
@@ -211,12 +197,9 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	if c.n > c.max {
 		return n, errArchiveTooLarge
 	}
-	return n, err //nolint:wrapcheck // readers compare io.EOF
+	return n, err
 }
 
-// imageChanges restates the source image's environment, working directory,
-// entrypoint, command and user for the imported image.
-// A value with a line end cannot be written as a change and is left out.
 func imageChanges(environment []string, workingDir string, entrypoint, cmd []string, user string) ([]string, error) {
 	var changes []string
 	env := map[string]string{}
@@ -251,15 +234,11 @@ func imageChanges(environment []string, workingDir string, entrypoint, cmd []str
 	return changes, nil
 }
 
-// dockerfileQuote quotes an ENV value so the Dockerfile parser reads it back
-// unchanged, with no variable expansion or word splitting.
 func dockerfileQuote(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`)
 	return `"` + replacer.Replace(value) + `"`
 }
 
-// readJSONStream reads a Docker progress stream to its end, returning the
-// first error it reports.
 func readJSONStream(r io.Reader) error {
 	decoder := json.NewDecoder(r)
 	for {
@@ -275,4 +254,15 @@ func readJSONStream(r io.Reader) error {
 			return message.Error
 		}
 	}
+}
+
+func statfsBytes(st *unix.Statfs_t) int64 {
+	if st.Bsize <= 0 || st.Blocks > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	blocks := int64(st.Blocks)
+	if blocks > math.MaxInt64/st.Bsize {
+		return math.MaxInt64
+	}
+	return blocks * st.Bsize
 }

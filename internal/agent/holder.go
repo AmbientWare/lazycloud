@@ -7,6 +7,7 @@ import (
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
@@ -20,9 +21,7 @@ import (
 // restore. The holder also takes the container's network policy before the
 // container starts, so a restored process never runs unfiltered.
 const (
-	kindHolder = "network-holder"
-	// labelCheckpointable marks a container that runs in its holder's
-	// namespace.
+	kindHolder          = "network-holder"
 	labelCheckpointable = "lazycloud.checkpointable"
 	holderPids          = 8
 	holderMemory        = 16 << 20
@@ -30,8 +29,6 @@ const (
 
 func (c *container) holderName() string { return c.dockerName() + "-net" }
 
-// networkTarget is the container whose namespace c's network policy goes
-// to.
 func (c *container) networkTarget() string {
 	if c.checkpointable {
 		return c.holderName()
@@ -39,15 +36,13 @@ func (c *container) networkTarget() string {
 	return c.dockerName()
 }
 
-// startHolder creates and starts c's holder, replacing one an earlier
-// failed start left. It runs nothing but a sleep, without capabilities.
 func (a *Agent) startHolder(ctx context.Context, c *container) error {
 	image, err := a.platformImage(ctx, platformimages.Mount)
 	if err != nil {
 		return fmt.Errorf("network holder: %w", err)
 	}
 	labels := a.hostLabels()
-	labels[labelKind] = kindHolder
+	labels[hostproto.KindLabel] = kindHolder
 	labels[labelContainer] = c.id
 	pids := int64(holderPids)
 	options := client.ContainerCreateOptions{

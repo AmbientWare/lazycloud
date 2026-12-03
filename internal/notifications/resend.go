@@ -19,8 +19,6 @@ import (
 // ResendAPIURL is Resend's API base URL.
 const ResendAPIURL = "https://api.resend.com"
 
-// sendTimeout bounds one send; a slow provider delays a message, never a
-// person's request, because the message is already committed.
 const sendTimeout = 10 * time.Second
 
 // ResendConfig holds the Resend credentials. APIURL is ResendAPIURL in
@@ -38,8 +36,8 @@ type Resend struct {
 	client *http.Client
 }
 
-// NewResend returns a sender for cfg.
 func NewResend(cfg ResendConfig) *Resend {
+	cfg.APIURL = strings.TrimRight(cfg.APIURL, "/")
 	return &Resend{cfg: cfg, client: &http.Client{Timeout: sendTimeout}}
 }
 
@@ -68,7 +66,7 @@ func (r *Resend) Send(ctx context.Context, id MessageID, email Email) (string, e
 	if err != nil {
 		return "", fmt.Errorf("encode email: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.cfg.APIURL, "/")+"/emails", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.APIURL+"/emails", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("build resend request: %w", err)
 	}
@@ -106,7 +104,6 @@ func (r *Resend) Send(ctx context.Context, id MessageID, email Email) (string, e
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(data, &accepted); err != nil || accepted.ID == "" {
-		// Without the id no delivery report can find the message.
 		return "", errors.New("resend accepted the message without an id")
 	}
 	return accepted.ID, nil
@@ -117,9 +114,7 @@ const (
 	WebhookIDHeader        = "svix-id"
 	WebhookTimestampHeader = "svix-timestamp"
 	WebhookSignatureHeader = "svix-signature"
-	// webhookTolerance is how far a delivery's timestamp may be from now;
-	// it stops a captured delivery from being replayed later.
-	webhookTolerance = 5 * time.Minute
+	webhookTolerance       = 5 * time.Minute
 )
 
 // ErrBadSignature means a webhook delivery is not provably from Resend.
@@ -153,14 +148,6 @@ func VerifyWebhook(secret, id, timestamp, signatures string, body []byte, now ti
 	return ErrBadSignature
 }
 
-// webhookStates maps the Resend events delivery records follow.
-var webhookStates = map[string]DeliveryState{ //nolint:gochecknoglobals // Constant lookup table.
-	"email.sent":       StateSent,
-	"email.delivered":  StateDelivered,
-	"email.bounced":    StateBounced,
-	"email.complained": StateComplained,
-}
-
 // ParseWebhook reads a verified delivery. It returns nil for event types
 // delivery records do not follow, which the endpoint acknowledges so Resend
 // does not retry them.
@@ -179,9 +166,14 @@ func ParseWebhook(body []byte) (*DeliveryEvent, error) {
 	if err := json.Unmarshal(body, &delivery); err != nil {
 		return nil, fmt.Errorf("decode resend event: %w", err)
 	}
-	state, ok := webhookStates[delivery.Type]
+	state, ok := map[string]DeliveryState{
+		"email.sent":       StateSent,
+		"email.delivered":  StateDelivered,
+		"email.bounced":    StateBounced,
+		"email.complained": StateComplained,
+	}[delivery.Type]
 	if !ok || delivery.Data.EmailID == "" || delivery.CreatedAt.IsZero() {
-		return nil, nil //nolint:nilnil // An event nobody follows is not an error.
+		return nil, nil // An event nobody follows is not an error.
 	}
 	detail := strings.TrimSpace(delivery.Data.Bounce.SubType + " " + delivery.Data.Bounce.Message)
 	return &DeliveryEvent{

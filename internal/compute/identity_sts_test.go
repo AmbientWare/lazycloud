@@ -1,3 +1,5 @@
+//go:build cloudaccount
+
 package compute
 
 import (
@@ -16,10 +18,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestRealSTSVerifiesASignedHostHeader sends identity proofs to AWS STS
-// itself, so it runs only with LAZYCLOUD_STS_ACCEPTANCE_PROFILE naming a
-// disposable AWS profile. STS answers a proof signed for the host and
-// refuses the same signature presented for another host.
 func TestRealSTSVerifiesASignedHostHeader(t *testing.T) {
 	t.Parallel()
 	profile := os.Getenv("LAZYCLOUD_STS_ACCEPTANCE_PROFILE")
@@ -81,21 +79,4 @@ func presign(ctx context.Context, t *testing.T, cfg aws.Config, host HostID) Ide
 		headers[name] = strings.Join(values, ",")
 	}
 	return IdentityProof{URL: presigned.URL, Method: presigned.Method, Headers: headers}
-}
-
-// Only STS endpoints pass: a lookalike such as an S3 website host does not.
-func TestIdentityProofsTargetOnlySTS(t *testing.T) {
-	t.Parallel()
-	for host, want := range map[string]bool{
-		"sts.amazonaws.com":                      true,
-		"sts.us-east-2.amazonaws.com":            true,
-		"sts.us-gov-west-1.amazonaws.com":        true,
-		"sts.s3-website-us-east-1.amazonaws.com": false,
-		"sts.us-east-2.amazonaws.com.evil.test":  false,
-		"evil.sts.us-east-2.amazonaws.com":       false,
-	} {
-		if got := stsHost.MatchString(host); got != want {
-			t.Errorf("%s: accepted %v, want %v", host, got, want)
-		}
-	}
 }

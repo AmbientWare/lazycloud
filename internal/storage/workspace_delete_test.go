@@ -14,8 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// A workspace with more objects than one call deletes reports more work, so
-// a deletion pass stays bounded, and the next call finishes the prefix.
 func TestDeleteWorkspaceStorageIsBoundedPerCall(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -79,7 +79,6 @@ set state = 'ready', ready_at = now(),
 where id = $1 and state = 'starting'
 `
 
-// A container with a keep-warm window starts it now.
 func (q *Queries) MarkContainerReady(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markContainerReady, id)
 	return err
@@ -89,23 +88,25 @@ const omittedRunningAttempts = `-- name: OmittedRunningAttempts :many
 select id from attempts
 where container_id = $1
   and state = 'running'
-  and started_at < $2::timestamptz - interval '60 seconds'
-  and not (id = any($3::uuid[]))
+  and started_at < $2::timestamptz - make_interval(secs => $3::float8)
+  and not (id = any($4::uuid[]))
 order by id
 `
 
 type OmittedRunningAttemptsParams struct {
-	ContainerID uuid.UUID
-	ObservedAt  time.Time
-	Reported    []uuid.UUID
+	ContainerID  uuid.UUID
+	ObservedAt   time.Time
+	GraceSeconds float64
+	Reported     []uuid.UUID
 }
 
-// Running attempts on the container that the host's report omits: the host
-// never received them or already lost them. A claim committed within a
-// minute of the report may still be on its way to the host (the agent's
-// claim call times out after 30 s), so only older attempts count.
 func (q *Queries) OmittedRunningAttempts(ctx context.Context, arg OmittedRunningAttemptsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, omittedRunningAttempts, arg.ContainerID, arg.ObservedAt, arg.Reported)
+	rows, err := q.db.Query(ctx, omittedRunningAttempts,
+		arg.ContainerID,
+		arg.ObservedAt,
+		arg.GraceSeconds,
+		arg.Reported,
+	)
 	if err != nil {
 		return nil, err
 	}

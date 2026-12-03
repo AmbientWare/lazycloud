@@ -19,12 +19,8 @@ import (
 // at most an hour.
 const hostSession = time.Hour
 
-// pullWindow is how long a pull login must stay valid once handed out.
 const pullWindow = 15 * time.Minute
 
-// hostAccess is what one host command may do in the platform registry:
-// repositories, as paths under the registry, it may pull from and those it
-// may also push to.
 type hostAccess struct {
 	pull []string
 	push []string
@@ -39,12 +35,6 @@ type hostLogin struct {
 	expires time.Time
 }
 
-// host returns the login for one host command, valid until at least until
-// where the session allows. A static login is shared as it is. An ECR login
-// is minted from a session of Config.HostRole whose policy names only
-// access's repositories, so a host holds no grant to another workspace's
-// images, caches or snapshots; a login for the same access is reused while
-// it outlasts until.
 func (l *platformLogin) host(ctx context.Context, access hostAccess, until time.Time) (*Auth, error) {
 	if l.ecr == nil {
 		return l.static, nil
@@ -95,9 +85,6 @@ func (l *platformLogin) host(ctx context.Context, access hostAccess, until time.
 	return auth, nil
 }
 
-// sessionPolicy limits a host role session to access: pulls from its pull
-// and push repositories, pushes (and the first push creating the
-// repository) to its push repositories only.
 func (l *platformLogin) sessionPolicy(access hostAccess) (string, error) {
 	arns := func(paths []string) []string {
 		out := make([]string, 0, len(paths))

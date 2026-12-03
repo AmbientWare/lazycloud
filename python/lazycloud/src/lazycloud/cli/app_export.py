@@ -28,7 +28,6 @@ def app_export(
         typer.Option("--openapi-path", help="ASGI resource=/schema/path for schema discovery."),
     ] = None,
 ) -> None:
-    """Generate a typed Python package for an app."""
     schemas: dict[str, Path] = {}
     for entry in openapi or ():
         name, separator, path = entry.partition("=")

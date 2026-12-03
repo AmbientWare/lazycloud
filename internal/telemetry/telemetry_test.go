@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -22,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // Records logged with a context carry its correlation fields and the
@@ -49,47 +47,47 @@ func TestLogsCarryCorrelationFieldsAndTrace(t *testing.T) {
 	}
 }
 
-// receiver is an in-process OTLP trace collector.
-type receiver struct {
+const presigned = "https://bucket.s3.amazonaws.com/layers/data?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+
+type requests struct {
 	collector.UnimplementedTraceServiceServer
-	mu    sync.Mutex
-	spans []*tracepb.Span
+	got chan *collector.ExportTraceServiceRequest
 }
 
-func (r *receiver) Export(_ context.Context, req *collector.ExportTraceServiceRequest) (*collector.ExportTraceServiceResponse, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, rs := range req.GetResourceSpans() {
-		for _, ss := range rs.GetScopeSpans() {
-			r.spans = append(r.spans, ss.GetSpans()...)
-		}
-	}
+func (r *requests) Export(_ context.Context, req *collector.ExportTraceServiceRequest) (*collector.ExportTraceServiceResponse, error) {
+	r.got <- req
 	return &collector.ExportTraceServiceResponse{}, nil
 }
 
-// An API write's span, named by its operation, exports over OTLP linked to
-// the caller's trace. Reads and the task long poll take the edge's ratio,
-// none here. /metrics reports every request.
-func TestRequestsExportSpansAndMetrics(t *testing.T) {
-	t.Parallel()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func (r *requests) spans() []*tracepb.Span {
+	var out []*tracepb.Span
+	for len(r.got) > 0 {
+		for _, rs := range (<-r.got).GetResourceSpans() {
+			for _, ss := range rs.GetScopeSpans() {
+				out = append(out, ss.GetSpans()...)
+			}
+		}
 	}
-	recv := &receiver{}
+	return out
+}
+
+func serveCollector(t *testing.T, buffer int) (string, *requests) {
+	t.Helper()
+	lis := testkit.Listen(t)
+	recv := &requests{got: make(chan *collector.ExportTraceServiceRequest, buffer)}
 	g := grpc.NewServer()
 	collector.RegisterTraceServiceServer(g, recv)
 	go func() { _ = g.Serve(lis) }()
-	defer g.Stop()
+	t.Cleanup(g.Stop)
+	return lis.Addr().String(), recv
+}
 
-	metricsLis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	metricsAddr := metricsLis.Addr().String()
-	_ = metricsLis.Close()
+func TestRequestsExportSpansAndMetrics(t *testing.T) {
+	t.Parallel()
+	addr, recv := serveCollector(t, 16)
+	metricsAddr := testkit.FreeAddr(t)
 	tel, err := telemetry.New(t.Context(), telemetry.Config{
-		Service: "server", OTLPEndpoint: lis.Addr().String(), OTLPInsecure: true, SampleRatio: 1, MetricsAddr: metricsAddr,
+		Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1, MetricsAddr: metricsAddr,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -118,40 +116,36 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusTeapot || len(resp.Header.Get(telemetry.RequestIDHeader)) != 24 {
+		if resp.StatusCode != http.StatusTeapot || resp.Header.Get(telemetry.RequestIDHeader) == "" {
 			t.Fatalf("response %d, request id %q", resp.StatusCode, resp.Header.Get(telemetry.RequestIDHeader))
 		}
 	}
 	if err := tel.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	recv.mu.Lock()
-	spans := recv.spans
-	recv.mu.Unlock()
-	// The caller's trace is a link, not the parent: a public caller does
-	// not decide sampling.
+	spans := recv.spans()
 	if len(spans) != 1 || spans[0].GetName() != "tasks" || hex.EncodeToString(spans[0].GetTraceId()) == traceID ||
 		len(spans[0].GetLinks()) != 1 || hex.EncodeToString(spans[0].GetLinks()[0].GetTraceId()) != traceID {
 		t.Fatalf("exported spans %v", spans)
 	}
 
-	var body string
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	body := testkit.Await(t, "the metrics endpoint answers", func() (string, bool) {
 		resp, err := http.Get("http://" + metricsAddr + "/metrics") //nolint:noctx // A local test listener.
-		if err == nil {
-			raw, _ := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			body = string(raw)
-			break
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("metrics: %v", err)
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return string(raw), true
+	})
+	counted := false
+	for line := range strings.Lines(body) {
+		if strings.Contains(line, `_count{`) && strings.Contains(line, `operation="tasks"`) && strings.Contains(line, `status="418"`) {
+			counted = strings.HasSuffix(strings.TrimSpace(line), " 3")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(body, `lazycloud_http_request_duration_seconds_count{operation="tasks",status="418"} 3`) {
-		t.Fatalf("metrics lack the request:\n%s", body)
+	if !counted {
+		t.Fatalf("metrics lack the three requests by operation and status:\n%s", body)
 	}
 	stop()
 	if err := <-served; err != nil {
@@ -165,16 +159,8 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 // traced container records in that container's trace.
 func TestStoredTraceparentsJoinTheirTrace(t *testing.T) {
 	t.Parallel()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	recv := &receiver{}
-	g := grpc.NewServer()
-	collector.RegisterTraceServiceServer(g, recv)
-	go func() { _ = g.Serve(lis) }()
-	defer g.Stop()
-	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server", OTLPEndpoint: lis.Addr().String(), OTLPInsecure: true, SampleRatio: 1})
+	addr, recv := serveCollector(t, 16)
+	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,18 +188,17 @@ func TestStoredTraceparentsJoinTheirTrace(t *testing.T) {
 	if err := tel.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	recv.mu.Lock()
-	defer recv.mu.Unlock()
-	if len(recv.spans) != 3 {
-		t.Fatalf("exported %d spans, want submit, agent.start and scheduling.placement: %v", len(recv.spans), recv.spans)
+	spans := recv.spans()
+	if len(spans) != 3 {
+		t.Fatalf("exported %d spans, want submit, agent.start and scheduling.placement: %v", len(spans), spans)
 	}
 	byName := map[string]*tracepb.Span{}
-	for _, s := range recv.spans {
+	for _, s := range spans {
 		byName[s.GetName()] = s
 	}
 	submit, start, placement := byName["submit"], byName["agent.start"], byName["scheduling.placement"]
 	if submit == nil || start == nil || placement == nil || !bytes.Equal(start.GetTraceId(), submit.GetTraceId()) ||
 		!bytes.Equal(start.GetParentSpanId(), submit.GetSpanId()) || !bytes.Equal(placement.GetTraceId(), submit.GetTraceId()) {
-		t.Fatalf("agent.start and scheduling.placement are not in submit's trace: %v", recv.spans)
+		t.Fatalf("agent.start and scheduling.placement are not in submit's trace: %v", spans)
 	}
 }

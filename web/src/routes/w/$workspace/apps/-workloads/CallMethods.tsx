@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
 
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { CopyButton } from "@/components/shared/CopyButton";
 import { highlight, type CodeLanguage } from "@/components/ui/code-syntax";
 import type { Schemas } from "@/lib/api/client";
@@ -83,10 +83,7 @@ function CallSection({ title, children }: { title: string; children: ReactNode }
   return (
     <details className="group min-w-0">
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm py-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <ChevronRight
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none"
-        />
+        <DisclosureChevron className="group-open:rotate-90 group-open:text-brand" />
         {title}
       </summary>
       <div className="min-w-0 space-y-3 pb-3">{children}</div>
@@ -105,7 +102,12 @@ function Code({
 }) {
   return (
     <div className="relative min-w-0 rounded-md border bg-muted/20">
-      <CopyButton value={text} label={label} className="absolute top-1.5 right-1.5 size-7" />
+      <CopyButton
+        value={text}
+        label={label}
+        size="icon-sm"
+        className="absolute top-1.5 right-1.5"
+      />
       <pre
         className="m-0 overflow-x-auto p-3 pr-10 font-mono text-xs leading-5 text-muted-foreground"
         aria-label={label}

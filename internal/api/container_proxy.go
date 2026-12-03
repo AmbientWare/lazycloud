@@ -20,29 +20,19 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// Processes, files and shells are served by the container's supervisor.
-// The server authorizes the workspace, records the call as activity and
-// forwards the operation to the same path of the supervisor's control API
-// over the host's data connection; status and body pass through.
-
-// errContainerNotRunning refuses a call on a container that is not ready.
 var errContainerNotRunning error = &apitypes.Error{Code: apitypes.Unavailable, Message: "the container is not running"}
 
 const (
-	// shellReadyWait bounds how long a shell waits for a new container.
-	shellReadyWait = 5 * time.Minute
-	// maxSocketMessage bounds one WebSocket message.
+	shellReadyWait   = 5 * time.Minute
 	maxSocketMessage = 1<<20 + 64
-	// holdRenewal paces lease renewals for open shells and tunnels.
-	holdRenewal = 10 * time.Second
+	holdRenewal      = 10 * time.Second
 )
 
 type requestKey struct{}
 
-// withRequest keeps the HTTP request for operations that forward it or
-// upgrade its connection.
 func withRequest(f StrictHandlerFunc, _ string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return f(context.WithValue(ctx, requestKey{}, r), w, r, request)
@@ -54,7 +44,6 @@ func requestFrom(ctx context.Context) *http.Request {
 	return r
 }
 
-// liveContainer authorizes a call on a ready container of the workspace.
 func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execution.ContainerRoute, error) {
 	route, err := s.owners.Execution.Route(ctx, execution.ContainerID(container))
 	if err != nil {
@@ -72,18 +61,12 @@ func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execut
 	return route, s.owners.Execution.Touch(ctx, route.ID)
 }
 
-// forward sends the operation's request to the container's control API and
-// answers with the supervisor's status and body. body replaces a request
-// body the strict handler already decoded.
 func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (written, error) {
 	route, err := s.liveContainer(ctx, container)
 	if err != nil {
 		return nil, err
 	}
 	r := requestFrom(ctx)
-	if r == nil {
-		return nil, errors.New("the operation has no request to forward")
-	}
 	_, suffix, ok := strings.Cut(r.URL.Path, "/containers/"+container.String())
 	if !ok {
 		return nil, fmt.Errorf("%w: unexpected path %s", errInvalidRequest, r.URL.Path)
@@ -139,22 +122,18 @@ func (s *server) forward(ctx context.Context, container uuid.UUID, body any) (wr
 	}, nil
 }
 
-// ListProcesses lists the container's API processes.
 func (s *server) ListProcesses(ctx context.Context, req ListProcessesRequestObject) (ListProcessesResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// StartProcess starts a process in the container.
 func (s *server) StartProcess(ctx context.Context, req StartProcessRequestObject) (StartProcessResponseObject, error) {
 	return s.forward(ctx, req.Container, req.Body)
 }
 
-// GetProcess reads a process's result.
 func (s *server) GetProcess(ctx context.Context, req GetProcessRequestObject) (GetProcessResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// KillProcess signals a process's group.
 func (s *server) KillProcess(ctx context.Context, req KillProcessRequestObject) (KillProcessResponseObject, error) {
 	body := req.Body
 	if body == nil {
@@ -163,52 +142,42 @@ func (s *server) KillProcess(ctx context.Context, req KillProcessRequestObject) 
 	return s.forward(ctx, req.Container, body)
 }
 
-// ListContainerFiles lists a directory.
 func (s *server) ListContainerFiles(ctx context.Context, req ListContainerFilesRequestObject) (ListContainerFilesResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// DeleteContainerFile deletes a file.
 func (s *server) DeleteContainerFile(ctx context.Context, req DeleteContainerFileRequestObject) (DeleteContainerFileResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// StatContainerFile reads a file's metadata.
 func (s *server) StatContainerFile(ctx context.Context, req StatContainerFileRequestObject) (StatContainerFileResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// DownloadContainerFile streams a file's bytes.
 func (s *server) DownloadContainerFile(ctx context.Context, req DownloadContainerFileRequestObject) (DownloadContainerFileResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// UploadContainerFile streams a file into the container.
 func (s *server) UploadContainerFile(ctx context.Context, req UploadContainerFileRequestObject) (UploadContainerFileResponseObject, error) {
 	return s.forward(ctx, req.Container, req.Body)
 }
 
-// FindInContainerFiles searches files.
 func (s *server) FindInContainerFiles(ctx context.Context, req FindInContainerFilesRequestObject) (FindInContainerFilesResponseObject, error) {
 	return s.forward(ctx, req.Container, req.Body)
 }
 
-// ReplaceInContainerFiles replaces text in files.
 func (s *server) ReplaceInContainerFiles(ctx context.Context, req ReplaceInContainerFilesRequestObject) (ReplaceInContainerFilesResponseObject, error) {
 	return s.forward(ctx, req.Container, req.Body)
 }
 
-// CreateContainerDirectory creates a directory.
 func (s *server) CreateContainerDirectory(ctx context.Context, req CreateContainerDirectoryRequestObject) (CreateContainerDirectoryResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// DeleteContainerDirectory deletes a directory.
 func (s *server) DeleteContainerDirectory(ctx context.Context, req DeleteContainerDirectoryRequestObject) (DeleteContainerDirectoryResponseObject, error) {
 	return s.forward(ctx, req.Container, nil)
 }
 
-// StreamContainerOutput writes the container's output as NDJSON.
 func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerOutputRequestObject) (StreamContainerOutputResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if _, err := s.owners.Execution.Instance(ctx, ws.ID, execution.ContainerID(req.Container)); err != nil {
@@ -217,7 +186,7 @@ func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerO
 	if err := s.ownsContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
-	after, follow := valueOr(req.Params.After, 0), valueOr(req.Params.Follow, false)
+	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
 		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, ws.ID, execution.ContainerID(req.Container), after, follow, logHeartbeat, emit)
 	}, "container output stream", "container", req.Container.String()), nil
@@ -227,11 +196,10 @@ func containerLogOut(e execution.ContainerLogEntry) apitypes.ContainerLogEntry {
 	return apitypes.ContainerLogEntry{Id: e.ID, Stream: apitypes.ContainerLogEntryStream(e.Stream), Data: e.Data, Time: e.Time}
 }
 
-// acceptSocket accepts a WebSocket after checking a browser session's
-// Origin, since WebSocket upgrades are GETs that the cookie check skips.
+// Browsers send the session cookie on cross-site WebSocket upgrades, which
+// are GETs that authenticate does not origin-check.
 func (s *server) acceptSocket(ctx context.Context, w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
-	if p, ok := principalFrom(ctx); ok && p.Session != nil && (s.cfg.PublicURL == "" || r.Header.Get("Origin") != s.cfg.PublicURL) {
-		writeJSONError(w, http.StatusForbidden, apitypes.Forbidden, "a browser request must come from the dashboard")
+	if p, ok := principalFrom(ctx); ok && p.Session != nil && s.refuseCrossOrigin(w, r) {
 		return nil, errors.New("cross-origin socket refused")
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, CompressionMode: websocket.CompressionDisabled})
@@ -242,7 +210,6 @@ func (s *server) acceptSocket(ctx context.Context, w http.ResponseWriter, r *htt
 	return conn, nil
 }
 
-// holdWhile keeps a lease on container until ctx ends.
 func (s *server) holdWhile(ctx context.Context, container execution.ContainerID) func() {
 	holder := uuid.New()
 	ids := []execution.ContainerID{container}
@@ -269,29 +236,25 @@ func (s *server) holdWhile(ctx context.Context, container execution.ContainerID)
 	}
 }
 
-// OpenContainerShell opens a login shell in the container over a
-// WebSocket.
 func (s *server) OpenContainerShell(ctx context.Context, req OpenContainerShellRequestObject) (OpenContainerShellResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if _, err := s.owners.Execution.Instance(ctx, ws.ID, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
-	return shellSocket{ctx: ctx, server: s, workspace: ws.ID, container: execution.ContainerID(req.Container), params: req.Params}, nil
+	return shellSocket{ctx: ctx, server: s, container: execution.ContainerID(req.Container)}, nil
 }
 
 type shellSocket struct {
-	ctx       context.Context //nolint:containedctx // Lives for one response.
+	ctx       context.Context // Lives for one response.
 	server    *server
-	workspace identity.WorkspaceID
 	container execution.ContainerID
-	params    apitypes.OpenContainerShellParams
 }
 
 func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) error {
 	ctx, s := sh.ctx, sh.server
 	client, err := s.acceptSocket(ctx, w, requestFrom(ctx))
 	if err != nil {
-		return nil //nolint:nilerr // The refusal is written.
+		return nil
 	}
 	defer func() { _ = client.CloseNow() }()
 	route, err := s.waitReady(ctx, sh.container)
@@ -301,10 +264,7 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 		return nil
 	}
 	defer s.holdWhile(ctx, sh.container)()
-	query := ""
-	if r := requestFrom(ctx); r != nil {
-		query = r.URL.RawQuery
-	}
+	query := requestFrom(ctx).URL.RawQuery
 	httpClient := &http.Client{Transport: containerTransport{edge: s.owners.Edge, host: *route.Host, container: uuid.UUID(sh.container)}}
 	upstream, resp, err := websocket.Dial(ctx, "ws://container/shell?"+query, &websocket.DialOptions{HTTPClient: httpClient, CompressionMode: websocket.CompressionDisabled})
 	if resp != nil && resp.Body != nil && err != nil {
@@ -321,12 +281,8 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	return nil
 }
 
-// containerWaitBackstop rechecks a waited-for container when no ready
-// notification arrives, which catches stops and lost notifications.
 const containerWaitBackstop = 2 * time.Second
 
-// waitReady waits for a container to become ready, as a shell to a new
-// container does.
 func (s *server) waitReady(ctx context.Context, container execution.ContainerID) (execution.ContainerRoute, error) {
 	deadline := time.Now().Add(shellReadyWait)
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelContainerOp, container.String())
@@ -357,8 +313,6 @@ func (s *server) waitReady(ctx context.Context, container execution.ContainerID)
 	}
 }
 
-// relaySockets copies messages both ways until either side closes, then
-// passes the close on.
 func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -380,7 +334,7 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 		}
 	}
 	done := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(done)
 		copyMessages(upstream, client)
 	}()
@@ -389,11 +343,10 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 }
 
 func sendSocketError(ctx context.Context, conn *websocket.Conn, message string) {
-	data, _ := json.Marshal(map[string]string{"type": "error", "message": message}) //nolint:errchkjson // A string map encodes.
+	data, _ := json.Marshal(map[string]string{"type": "error", "message": message}) // A string map encodes.
 	_ = conn.Write(ctx, websocket.MessageText, data)
 }
 
-// containerTransport sends requests to a container's control API.
 type containerTransport struct {
 	edge      *edge.Edge
 	host      uuid.UUID
@@ -401,17 +354,16 @@ type containerTransport struct {
 }
 
 func (t containerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r) //nolint:wrapcheck // A transport passes errors through.
+	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r)
 }
 
-// OpenSshTunnel carries an SSH connection to a pod over a WebSocket.
 func (s *server) OpenSshTunnel(ctx context.Context, req OpenSshTunnelRequestObject) (OpenSshTunnelResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	return sshTunnel{ctx: ctx, server: s, workspace: ws.ID, app: req.App, pod: req.Name}, nil
 }
 
 type sshTunnel struct {
-	ctx       context.Context //nolint:containedctx // Lives for one response.
+	ctx       context.Context // Lives for one response.
 	server    *server
 	workspace identity.WorkspaceID
 	app, pod  string
@@ -423,7 +375,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	// server does not time the handshake out while a pod wakes.
 	client, err := s.acceptSocket(ctx, w, requestFrom(ctx))
 	if err != nil {
-		return nil //nolint:nilerr // The refusal is written.
+		return nil
 	}
 	defer func() { _ = client.CloseNow() }()
 	pod, err := s.owners.Execution.PodForSSH(ctx, t.workspace, t.app, t.pod)
@@ -443,7 +395,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	defer release()
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://container/ssh", http.NoBody)
 	if err != nil {
-		return nil //nolint:nilerr // The socket closes.
+		return nil
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", edge.TunnelProtocol)
@@ -462,13 +414,11 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	return nil
 }
 
-// bridgeTunnel carries WebSocket messages into a byte tunnel and the
-// tunnel's bytes back as binary messages.
 func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWriter) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(done)
 		defer cancel()
 		buf := make([]byte, 64<<10)

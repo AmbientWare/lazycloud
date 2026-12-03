@@ -116,7 +116,7 @@ function PodInstanceDrawerBody({
           </div>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          <span className="mono text-foreground">{record.function}</span>
+          <span className="font-mono text-foreground">{record.function}</span>
           <span aria-hidden="true"> · </span>
           <span>v{record.version ?? pod.workload.version}</span>
           {record.ready_at ? (
@@ -179,7 +179,7 @@ function PodInstanceDrawerBody({
               <h3 className="text-sm font-medium">Compute</h3>
             </div>
             {latestTimestamp ? (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 Updated <LiveRelativeTime value={latestTimestamp} />
               </span>
             ) : null}

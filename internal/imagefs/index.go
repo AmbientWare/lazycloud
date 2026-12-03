@@ -11,24 +11,21 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
 
 const (
-	// indexMagic and diskIndexMagic start a stored Index and DiskIndex.
-	indexMagic     = "LCIX"
-	diskIndexMagic = "LCDX"
-	// formatVersion is the only stored format this package reads and writes.
-	formatVersion uint32 = 1
-	headerSize           = len(indexMagic) + 4
-	// MaxIndexSize bounds a decoded index. The index of a 1 GiB torch layer
-	// with 26,516 entries decodes to 3.0 MB.
+	indexMagic            = "LCIX"
+	diskIndexMagic        = "LCDX"
+	formatVersion  uint32 = 1
+	headerSize            = len(indexMagic) + 4
+	// MaxIndexSize bounds a decoded index.
 	MaxIndexSize = 64 << 20
-	// maxEntries and maxFrames bound the records Unmarshal allocates, which
-	// an index of empty records could otherwise multiply far past its size.
-	// maxFrames covers a 256 GiB layer.
-	maxEntries = 2 << 20
-	maxFrames  = 1 << 16
+	maxEntries   = 2 << 20
+	maxFrames    = 1 << 16
 )
 
 // Marshal encodes the index in the stored format: a version header, then
@@ -52,11 +49,11 @@ func (ix Index) Marshal() ([]byte, error) {
 		msg.Entries[i] = &imagefsproto.Entry{
 			Path:           e.Path,
 			Type:           t,
-			Mode:           PosixMode(e.Mode),
+			Mode:           hostproto.PosixMode(e.Mode),
 			Uid:            e.UID,
 			Gid:            e.GID,
 			ModTimeSeconds: e.ModTime.Unix(),
-			ModTimeNanos:   int32(e.ModTime.Nanosecond()), //nolint:gosec // Below 1e9.
+			ModTimeNanos:   arith.ClampInt32(e.ModTime.Nanosecond()),
 			LinkTarget:     e.LinkTarget,
 			DevMajor:       e.DevMajor,
 			DevMinor:       e.DevMinor,
@@ -70,9 +67,6 @@ func (ix Index) Marshal() ([]byte, error) {
 	return marshalStored(indexMagic, msg)
 }
 
-// marshalStored encodes msg in the stored format: magic, the format
-// version, then the protobuf encoding compressed as one zstd frame. Equal
-// messages encode to equal bytes.
 func marshalStored(magic string, msg proto.Message) ([]byte, error) {
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
 	if err != nil {
@@ -89,8 +83,6 @@ func marshalStored(magic string, msg proto.Message) ([]byte, error) {
 	return enc.EncodeAll(raw, out), nil
 }
 
-// unmarshalStored decodes into msg what marshalStored encoded with magic,
-// first refusing more records of a repeated field than limits allows it.
 func unmarshalStored(magic string, b []byte, msg proto.Message, limits map[protoreflect.Name]int) error {
 	if len(b) < headerSize || string(b[:len(magic)]) != magic {
 		return fmt.Errorf("%w: no index header", ErrInvalidIndex)
@@ -163,9 +155,7 @@ func Unmarshal(b []byte) (Index, error) {
 	return ix, nil
 }
 
-// checkRecordCounts counts the records of the repeated fields limits names
-// in raw, an encoded msg, before it is decoded. A packed field's records
-// are its varints.
+// A packed repeated field's records are its varints.
 func checkRecordCounts(raw []byte, msg proto.Message, limits map[protoreflect.Name]int) error {
 	fields := msg.ProtoReflect().Descriptor().Fields()
 	counts := make(map[protowire.Number]int, len(limits))
@@ -202,15 +192,11 @@ func checkRecordCounts(raw []byte, msg proto.Message, limits map[protoreflect.Na
 	return nil
 }
 
-// validate checks what readers rely on: the frame table covers the stream,
-// every file's bytes lie inside it, and the tree has one entry per path
-// with each directory before its children. The caller names the error's
-// kind.
 func (ix Index) validate() error {
 	if err := ix.Layer.Check(); err != nil {
 		return err
 	}
-	if ix.StreamSize < 0 || int64(len(ix.Frames)) != ceilDiv(ix.StreamSize, FrameSize) {
+	if ix.StreamSize < 0 || int64(len(ix.Frames)) != arith.CeilDiv(ix.StreamSize, FrameSize) {
 		return fmt.Errorf("%d frames for a %d byte stream", len(ix.Frames), ix.StreamSize)
 	}
 	var offset int64
@@ -233,8 +219,6 @@ func (ix Index) validate() error {
 	return nil
 }
 
-// validateEntry checks e against the entries before it, which seen maps
-// from path to index.
 func (ix Index) validateEntry(e Entry, seen map[string]int) error {
 	if e.Path == "" || cleanPath(e.Path) != e.Path {
 		return fmt.Errorf("path is not clean")

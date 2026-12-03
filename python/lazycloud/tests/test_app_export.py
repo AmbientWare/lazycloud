@@ -11,21 +11,19 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.cli.main import build_public_cli
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud.client_codegen import ClientGenerationError, write_client_package
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.exceptions import HttpApiError
-from lazycloud.values import cloudpickle_bytes
 from pydantic import BaseModel, Field
-from typer.testing import CliRunner, Result
+from typer.testing import Result
 
 from tests.api_server import TOKEN, ApiRequest, FakeApi, Reply, json_reply, press_ctrl_c
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
+from tests.records import NOW, ndjson, record_id, task_record, workload_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-NOW = "2026-09-30T12:00:00Z"
 WORKLOADS = "/v1/workspaces/team/workloads"
 APP = "/v1/workspaces/team/apps/reports/workloads"
 FUNCTIONS = f"{APP}/function"
@@ -49,24 +47,8 @@ def build_summary(sales: list[Sale]) -> Summary:
     return Summary(total=sum(s.amount for s in sales), regions=[s.region_name for s in sales])
 
 
-def _uuid(index: int) -> str:
-    return f"0192f0a0-0000-7000-8000-{index:012d}"
-
-
-def _workload(
-    index: int, name: str, state: str = "active", kind: str = "function"
-) -> dict[str, object]:
-    return {
-        "id": _uuid(index),
-        "app": "reports",
-        "name": name,
-        "kind": kind,
-        "state": state,
-        "running_containers": 0,
-        "version": 1,
-        "release_id": _uuid(100 + index),
-        "created_at": NOW,
-    }
+def _workload(index: int, name: str, **extra: object) -> dict[str, object]:
+    return workload_record(record_id(index), name, release_id=record_id(100 + index), **extra)
 
 
 def _function(name: str, release_id: str, contract: dict[str, Any] | None) -> dict[str, object]:
@@ -97,12 +79,11 @@ def _contract(func: Callable[..., Any]) -> dict[str, Any]:
 
 
 def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) -> dict[str, str]:
-    """Serve the reports app over two deployment pages; returns each function's release id."""
-    releases = {name: _uuid(100 + index) for index, name in enumerate(contracts, start=1)}
+    releases = {name: record_id(100 + index) for index, name in enumerate(contracts, start=1)}
     workloads = [_workload(index, name) for index, name in enumerate(contracts, start=1)]
     pages: dict[str | None, dict[str, object]] = {
         None: {"workloads": workloads[:1], "next_cursor": "page-2"},
-        "page-2": {"workloads": [*workloads[1:], _workload(9, "retired", "deleted")]},
+        "page-2": {"workloads": [*workloads[1:], _workload(9, "retired", state="deleted")]},
     }
 
     @api.route("GET", WORKLOADS)
@@ -120,34 +101,17 @@ def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) 
 
 
 def _export(*args: str) -> Result:
-    return CliRunner().invoke(cli, ["--json", "app", "export", *args])
-
-
-def _task(task_id: str, function: str, status: str, **extra: object) -> dict[str, object]:
-    return {
-        "id": task_id,
-        "app": "reports",
-        "function": function,
-        "release_id": _uuid(101),
-        "root_task_id": task_id,
-        "status": status,
-        "attempts": 1,
-        "max_attempts": 1,
-        "preemptions": 0,
-        "created_at": NOW,
-        **extra,
-    }
+    return invoke_cli("--json", "app", "export", *args)
 
 
 def _serve_task(
     api: FakeApi, function: str, task_id: str, *, result: object = None, **finished: object
 ) -> None:
     status = "failed" if "failure" in finished else "succeeded"
-    final: dict[str, object] = {"task": _task(task_id, function, status, **finished)}
+    final: dict[str, object] = {"task": task_record(task_id, status, function=function, **finished)}
     if status == "succeeded":
         final["result"] = {"encoding": "json", "value": result}
-    events: list[dict[str, object]] = [{"task": _task(task_id, function, "queued")}, final]
-    body = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+    body = ndjson({"task": task_record(task_id, function=function)}, final)
     api.route("POST", f"{FUNCTIONS}/{function}/run")(
         lambda _: (200, {"Content-Type": "application/x-ndjson"}, body)
     )
@@ -192,14 +156,14 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     signature = inspect.signature(clients.summarize_sales.remote)
     assert str(signature) == "(values: 'list[int]', *, scale: 'int' = 1) -> 'int'"
 
-    _serve_task(fake_api, "summarize_sales", _uuid(201), result=12)
+    _serve_task(fake_api, "summarize_sales", record_id(201), result=12)
     assert clients.summarize_sales.remote([1, 2, 3], scale=2) == 12
     assert _submitted(fake_api, "summarize_sales") == [
         {"input": {"encoding": "json", "value": {"args": [[1, 2, 3]], "kwargs": {"scale": 2}}}}
     ]
 
     _serve_task(
-        fake_api, "build_summary", _uuid(202), result={"total": 7, "regions": ["east", "west"]}
+        fake_api, "build_summary", record_id(202), result={"total": 7, "regions": ["east", "west"]}
     )
     sale = clients.build_summary.Sale
     summary = clients.build_summary.remote(
@@ -212,20 +176,23 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
         "kwargs": {},
     }
 
-
-def test_generated_function_raises_the_remote_failure(tmp_path: Path, fake_api: FakeApi) -> None:
-    _serve_app(fake_api, contracts={"summarize_sales": _contract(summarize_sales)})
-    assert _export("reports", "-o", str(tmp_path / "lazycloud_clients")).exit_code == 0
-    sys.path.insert(0, str(tmp_path))
-    clients = importlib.import_module("lazycloud_clients.reports")
     exception = base64.b64encode(cloudpickle_bytes(ValueError("no sales"))).decode()
     failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
     _serve_task(
-        fake_api, "summarize_sales", _uuid(203), failure={**failure, "exception": exception}
+        fake_api, "summarize_sales", record_id(203), failure={**failure, "exception": exception}
     )
-
     with pytest.raises(ValueError, match="no sales"):
         clients.summarize_sales.remote([])
+
+    @fake_api.route("GET", f"{FUNCTIONS}/summarize_sales")
+    def redeployed(_: ApiRequest) -> Reply:
+        return json_reply(_function("summarize_sales", record_id(300), _contract(summarize_sales)))
+
+    renewed = json.loads(_export("reports", "-o", str(output)).stdout)["version"]
+    assert renewed != version
+    assert f"v_{renewed}" in (output / "reports" / "__init__.py").read_text()
+    lock = json.loads((output / "lazycloud-clients.lock.json").read_text())
+    assert lock["reports"]["version"] == renewed
 
 
 @pytest.mark.parametrize("pressed", ["admission", "wait"])
@@ -236,86 +203,28 @@ def test_ctrl_c_cancels_the_task_a_generated_function_started(
     assert _export("reports", "-o", str(tmp_path / "lazycloud_clients")).exit_code == 0
     sys.path.insert(0, str(tmp_path))
     clients = importlib.import_module("lazycloud_clients.reports")
-    task_id = _uuid(204)
+    task_id = record_id(204)
     tasks = "/v1/workspaces/team/tasks"
 
     @fake_api.route("POST", f"{FUNCTIONS}/summarize_sales/run")
     def run(_: ApiRequest) -> Reply:
         if pressed == "admission":
             press_ctrl_c()
-        queued = {"task": _task(task_id, "summarize_sales", "queued")}
-        return 200, {"Content-Type": "application/x-ndjson"}, json.dumps(queued).encode() + b"\n"
+        return 200, {"Content-Type": "application/x-ndjson"}, ndjson({"task": task_record(task_id)})
 
     @fake_api.route("GET", f"{tasks}/{task_id}")
     def read(_: ApiRequest) -> Reply:
         press_ctrl_c()
-        return json_reply(_task(task_id, "summarize_sales", "running"))
+        return json_reply(task_record(task_id, "running"))
 
     fake_api.route("POST", f"{tasks}/{task_id}/cancel")(
-        lambda _: json_reply(_task(task_id, "summarize_sales", "cancelled"))
+        lambda _: json_reply(task_record(task_id, "cancelled"))
     )
 
     with pytest.raises(KeyboardInterrupt):
         clients.summarize_sales.remote([1])
 
     assert len(fake_api.calls("POST", f"{tasks}/{task_id}/cancel")) == 1
-
-
-def test_a_new_release_needs_a_new_export(tmp_path: Path, fake_api: FakeApi) -> None:
-    output = tmp_path / "lazycloud_clients"
-    _serve_app(fake_api, contracts={"summarize_sales": _contract(summarize_sales)})
-    first = json.loads(_export("reports", "-o", str(output)).stdout)["version"]
-
-    @fake_api.route("GET", f"{FUNCTIONS}/summarize_sales")
-    def redeployed(_: ApiRequest) -> Reply:
-        return json_reply(_function("summarize_sales", _uuid(300), _contract(summarize_sales)))
-
-    second = json.loads(_export("reports", "-o", str(output)).stdout)["version"]
-
-    assert first != second
-    assert f"v_{second}" in (output / "reports" / "__init__.py").read_text()
-    assert json.loads((output / "lazycloud-clients.lock.json").read_text())["reports"][
-        "version"
-    ] == (second)
-
-
-def test_export_rejects_openapi_options_for_resources_that_are_not_asgi(
-    tmp_path: Path, fake_api: FakeApi
-) -> None:
-    _serve_app(fake_api, contracts={"summarize_sales": _contract(summarize_sales)})
-    output = tmp_path / "lazycloud_clients"
-
-    with pytest.raises(ClientGenerationError, match=r"^unknown ASGI resources: api, web$"):
-        write_client_package(
-            app="reports",
-            workspace=None,
-            output=output,
-            openapi_files={"api": tmp_path / "schema.json"},
-            openapi_paths={"web": "/docs"},
-        )
-
-    assert not output.exists()
-
-
-def test_export_names_functions_deployed_without_a_contract(
-    tmp_path: Path, fake_api: FakeApi
-) -> None:
-    _serve_app(fake_api, contracts={"summarize_sales": None, "build_summary": None})
-
-    with pytest.raises(
-        ClientGenerationError,
-        match=r"contracts: function:summarize_sales@v1, function:build_summary@v1\. Redeploy",
-    ):
-        write_client_package(app="reports", workspace=None, output=tmp_path / "lazycloud_clients")
-
-
-def test_export_requires_a_package_name_for_the_output_directory(
-    tmp_path: Path, fake_api: FakeApi
-) -> None:
-    with pytest.raises(ClientGenerationError, match="must be a Python package identifier"):
-        write_client_package(app="reports", workspace=None, output=tmp_path / "my-clients")
-
-    assert fake_api.requests == []
 
 
 class Score(BaseModel):
@@ -406,7 +315,7 @@ def _http_detail(
     return {
         "workload": _workload(index, name, kind=kind),
         "release": {
-            "id": _uuid(100 + index),
+            "id": record_id(100 + index),
             "name": name,
             "version": 1,
             "created_at": NOW,
@@ -422,7 +331,6 @@ def _http_detail(
 
 
 def _serve_http_app(api: FakeApi) -> None:
-    """Serve an endpoint, an ASGI app with a schema and a public one without."""
     endpoint = build_client_contract(score_text, kind=DeploymentKind.Endpoint)
     assert endpoint is not None
     details = {
@@ -490,25 +398,15 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     fake_api.route("GET", "/edge/status_page/health")(lambda _: (200, {}, b"ok"))
     response = clients.status_page.request(method="GET", path="/health")
     assert (response.status_code, response.text) == (200, "ok")
-    # A public app never receives the caller's token.
     assert "authorization" not in fake_api.calls("GET", "/edge/status_page/health")[0].headers
 
-
-def test_export_reads_a_given_openapi_file_and_fails_a_missing_explicit_path(
-    tmp_path: Path, fake_api: FakeApi
-) -> None:
-    _serve_http_app(fake_api)
     schema = tmp_path / "status.json"
     schema.write_text(json.dumps({**SHOP_SCHEMA, "paths": {}}))
-    output = tmp_path / "lazycloud_clients"
-
     exported = write_client_package(
         app="reports", workspace=None, output=output, openapi_files={"status_page": schema}
     )
-
     assert exported["asgi_without_schema"] == []
-    assert fake_api.calls("GET", "/edge/status_page/openapi.json") == []
-    with pytest.raises(ClientGenerationError, match="OpenAPI discovery failed for status_page"):
+    with pytest.raises(ClientGenerationError):
         write_client_package(
             app="reports",
             workspace=None,

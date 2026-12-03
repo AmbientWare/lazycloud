@@ -6,7 +6,7 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-md border text-sm font-medium outline-none transition-[color,background-color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+  "inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-md border text-sm font-medium outline-none transition-[color,background-color,border-color,box-shadow] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -21,11 +21,10 @@ const buttonVariants = cva(
       size: {
         sm: "h-7 px-2 text-xs",
         md: "h-8 px-3",
-        /* Editorial sizes: marketing headers, heroes, and page-level calls to
-           action, where a workspace-dense 32px control reads as a control. */
-        lg: "h-9 gap-2 px-3.5 text-[13px] font-semibold [&_svg]:size-4.5",
+        lg: "h-9 gap-2 px-3.5 text-sm font-semibold [&_svg]:size-4.5",
         xl: "h-12 gap-6 px-4 text-sm font-semibold [&_svg]:size-5",
         icon: "size-8 p-0",
+        "icon-sm": "size-7 p-0 [&_svg]:size-3.5",
       },
     },
     defaultVariants: {
@@ -38,9 +37,7 @@ const buttonVariants = cva(
 export type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
-    /** Leading icon, replaced by a spinner while `pending`. */
     icon?: React.ReactNode;
-    /** Disables the button and shows a spinner while its action runs. */
     pending?: boolean;
   };
 
@@ -73,5 +70,3 @@ export function Button({
     </Component>
   );
 }
-
-export { buttonVariants };

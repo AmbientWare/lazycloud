@@ -1,4 +1,6 @@
+import { HOUR_MS } from "@/lib/activity-window";
 import type { Schemas } from "@/lib/api/client";
+import { RANGE_LABELS } from "@/lib/format";
 import { calendarMonthWindow, type UsageCostWindow } from "@/lib/queries/usage";
 
 type UsageCostBucket = Schemas["UsageCostBucket"];
@@ -8,46 +10,24 @@ export type UsageRangeKey = (typeof usageRangeKeys)[number];
 
 export type UsageRange = {
   key: UsageRangeKey;
-  /** How the page's facts and its empty states name the span in a sentence. */
   caption: string;
   window: UsageCostWindow;
   bucket: UsageCostBucket;
 };
 
-const RANGE_TEXT: Record<UsageRangeKey, { label: string; caption: string }> = {
-  "24h": { label: "24 hours", caption: "the last 24 hours" },
-  "7d": { label: "7 days", caption: "the last 7 days" },
-  "30d": { label: "30 days", caption: "the last 30 days" },
-  month: { label: "This month", caption: "this month" },
-};
-
 export const usageRangeOptions = usageRangeKeys.map((key) => ({
   key,
-  label: RANGE_TEXT[key].label,
+  label: RANGE_LABELS[key],
 }));
 
-const HOUR_MS = 3_600_000;
+function caption(key: UsageRangeKey): string {
+  return key === "month" ? "this month" : `the last ${RANGE_LABELS[key]}`;
+}
+
 const DAY_MS = 24 * HOUR_MS;
 
-/**
- * The window one range covers, and how finely it is read.
- *
- * Both ends sit on a UTC boundary of the range's own interval, so the intervals
- * the server measures are the days and hours a customer reads them as. UTC
- * because that is the calendar the billing period is kept in; a local-midnight
- * window would put the customer's day boundary somewhere inside the platform's.
- *
- * The far end is the boundary closing the interval in progress, never the far
- * end of the calendar period: a month asked for whole answers with the days
- * nobody has lived yet, and somebody reading it on the third would see three
- * bars of spend and twenty-eight of nothing. Ending on a boundary rather than at
- * the instant of the call is also what makes the window cacheable — both ends
- * are part of the query key, and an end taken to the millisecond guarantees a
- * miss on every arrival at the page and leaves the abandoned window in the cache
- * until it is collected.
- */
 export function usageRange(key: UsageRangeKey, at: Date): UsageRange {
-  return { key, caption: RANGE_TEXT[key].caption, ...span(key, at) };
+  return { key, caption: caption(key), ...span(key, at) };
 }
 
 function span(key: UsageRangeKey, at: Date): { window: UsageCostWindow; bucket: UsageCostBucket } {
@@ -77,7 +57,6 @@ function span(key: UsageRangeKey, at: Date): { window: UsageCostWindow; bucket: 
   }
 }
 
-/** The label one interval carries on the axis, read in the calendar it was cut in. */
 export function intervalLabel(startedAt: string, bucket: UsageCostBucket): string {
   const at = new Date(startedAt);
   if (Number.isNaN(at.getTime())) return startedAt;

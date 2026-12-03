@@ -13,20 +13,17 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 type queryKey struct{}
 
-// withQuery keeps the raw query for operations that turn it into
-// arguments.
 func withQuery(f StrictHandlerFunc, _ string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return f(context.WithValue(ctx, queryKey{}, r.URL.Query()), w, r, request)
 	}
 }
 
-// invocationQuery is the query as keyword arguments, without the API's own
-// parameters.
 func invocationQuery(ctx context.Context) url.Values {
 	query, _ := ctx.Value(queryKey{}).(url.Values)
 	out := url.Values{}
@@ -45,7 +42,6 @@ func invokeWait(wait *int) time.Duration {
 	return time.Duration(*wait) * time.Second
 }
 
-// invoke runs the function's release, or its active one without a release.
 func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, function string, release *uuid.UUID, body *apitypes.InvocationBody, wait *int) (apitypes.Invocation, error) {
 	var raw []byte
 	if body != nil {
@@ -59,7 +55,6 @@ func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, functio
 	return edge.Invoke(ctx, s.owners.Execution, s.owners.Listener, req, arguments, invokeWait(wait))
 }
 
-// InvokeFunction runs the function's active release with JSON arguments.
 func (s *server) InvokeFunction(ctx context.Context, req InvokeFunctionRequestObject) (InvokeFunctionResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	out, err := s.invoke(ctx, ws, req.App, req.Name, nil, req.Body, req.Params.WaitSeconds)
@@ -69,13 +64,12 @@ func (s *server) InvokeFunction(ctx context.Context, req InvokeFunctionRequestOb
 	return InvokeFunction200JSONResponse(out), nil
 }
 
-// ListDomains lists the caller's custom domains.
 func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) (ListDomainsResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	domains, next, err := s.owners.Edge.ListDomains(ctx, p.User, valueOr(req.Params.After, ""), valueOr(req.Params.Limit, 100))
+	domains, next, err := s.owners.Edge.ListDomains(ctx, p.User, pick.Value(req.Params.After), pick.Or(req.Params.Limit, 100))
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +80,6 @@ func (s *server) ListDomains(ctx context.Context, req ListDomainsRequestObject) 
 	return out, nil
 }
 
-// RegisterDomain registers a custom domain for the caller.
 func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestObject) (RegisterDomainResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -99,7 +92,6 @@ func (s *server) RegisterDomain(ctx context.Context, req RegisterDomainRequestOb
 	return RegisterDomain201JSONResponse(domain), nil
 }
 
-// GetDomain reads one custom domain.
 func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (GetDomainResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -112,7 +104,6 @@ func (s *server) GetDomain(ctx context.Context, req GetDomainRequestObject) (Get
 	return GetDomain200JSONResponse(domain), nil
 }
 
-// RemoveDomain retires a custom domain.
 func (s *server) RemoveDomain(ctx context.Context, req RemoveDomainRequestObject) (RemoveDomainResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {

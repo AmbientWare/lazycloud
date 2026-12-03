@@ -34,30 +34,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
-// A container's platform volumes share one mount container, which mounts the
-// volumes/ prefix of its workspace bucket through the snapshotter's
-// endpoint. The endpoint holds the workspace's credential; the mount signs
-// with a key that names its container. Each cloud bucket the container
-// names gets one more mount container, which holds the bucket's keys. The
-// workload binds each volume's own directory of the mount, never the keys
-// or other volumes, through a bind the agent makes of it, which needs root.
-// A mount container shares its mount with the host through a
-// shared-propagation bind of the mount directory, so it outlives agent
-// restarts, like its workload.
-// Mounts start before their container, stop after it and run in its slice
-// (slices.go), inside the memory the server reserved for them.
 const (
-	labelKind = "lazycloud.kind"
-	// labelWorkspace names the workspace of a platform-volume mount.
-	labelWorkspace = "lazycloud.workspace"
-	kindMount      = "volume-mount"
-	// grantWait bounds how long a start waits for a workspace's first grant.
-	grantWait = time.Minute
-	// mountWait bounds how long a new mount takes to appear once its
-	// container runs.
-	mountWait = 30 * time.Second
-	// mountPoll is how often a start looks for its new mount, and
-	// mountOutputPoll how often it reads what the mount printed.
+	labelWorkspace  = "lazycloud.workspace"
+	grantWait       = time.Minute
+	mountWait       = 30 * time.Second
 	mountPoll       = 100 * time.Millisecond
 	mountOutputPoll = 500 * time.Millisecond
 	// certificateFailure starts Go's error for a store certificate the
@@ -81,57 +61,35 @@ const (
 	geesefsReadAheadPartKiB   = 8 << 10
 	geesefsLargeReadCutoffKiB = 1 << 10
 	mounterPidsLimit          = 1024
-	// mounterConcurrency bounds the mounters of one container that start
-	// or stop at once.
-	mounterConcurrency = 4
+	mounterConcurrency        = 4
 	// mounterFlushSeconds bounds how long a stopping mounter has to store
 	// what it still holds before Docker kills it. GeeseFS finishes renames
 	// in the background, and renaming a file of gigabytes is a server-side
 	// copy that runs for minutes.
 	mounterFlushSeconds = 600
-	// grantMargin is how long a stored key must still be valid to mount.
-	grantMargin = time.Minute
-	// volumeTraceWindow bounds the reads a start records: a cold load of a
-	// model's weights takes minutes on a small host.
-	volumeTraceWindow = 10 * time.Minute
+	grantMargin         = time.Minute
+	volumeTraceWindow   = 10 * time.Minute
 )
 
-// volumes owns the host's mount containers and their credentials.
 type volumes struct {
-	a *Agent
-	// sources is the snapshotter's VolumeSources; set before the first
-	// session.
+	a       *Agent
 	sources imagefsproto.VolumeSourcesClient
 
-	mu sync.Mutex
-	// granted is closed once a workspace's first grant is written.
+	mu      sync.Mutex
 	granted map[string]chan struct{}
-	// mounts are the mount containers of each container with a slice.
-	mounts map[string][]*mounter
-	// peers are each workspace's volume peers as its last start named
-	// them, handed over with every grant.
-	peers map[string][]string
-	// bus reaches systemd, which runs the slices.
-	bus *systemd.Conn
+	mounts  map[string][]*mounter
+	peers   map[string][]string
+	bus     *systemd.Conn
 }
 
-// mounter is one mount container.
 type mounter struct {
-	// name is the Docker name, which also names its mount and cloud bucket
-	// keys; dir is the host path of the mount; id is the Docker id once it
-	// runs.
-	name, dir, id string
-	// container is the workload the mount serves, and workspace the one
-	// whose platform volumes it mounts, empty for a cloud bucket's.
+	name, dir, id        string
 	container, workspace string
-	// exited closes when the mount container stops running.
-	exited chan struct{}
+	exited               chan struct{}
 
-	// The fields below are guarded by volumes.mu.
-	// up: the mount appeared.
-	up bool
-	// stopping: the container stops on purpose, so its exit fails no one.
-	stopping bool
+	underVolumesMu struct {
+		up, stopping bool
+	}
 }
 
 func newVolumes(a *Agent) *volumes {
@@ -144,9 +102,6 @@ func (v *volumes) storageDir(workspace string) string {
 
 func (v *volumes) mountDir() string { return filepath.Join(v.a.cfg.StateDir, "mounts") }
 
-// newMounter returns the mount container name, which serves container. Each
-// mounts in its own directory directly in the mount directory, so no mount
-// lies inside another's.
 func (v *volumes) newMounter(name, container, workspace string) *mounter {
 	return &mounter{name: name, dir: filepath.Join(v.mountDir(), name), container: container, workspace: workspace, exited: make(chan struct{})}
 }
@@ -155,8 +110,7 @@ func mounterName(container string, n int) string {
 	return "lazycloud-mount-" + container + "-" + strconv.Itoa(n)
 }
 
-// grantChannel closes once workspace's grant is stored; v.mu is held.
-func (v *volumes) grantChannel(workspace string) chan struct{} {
+func (v *volumes) grantChannelLocked(workspace string) chan struct{} {
 	ch, ok := v.granted[workspace]
 	if !ok {
 		ch = make(chan struct{})
@@ -165,9 +119,8 @@ func (v *volumes) grantChannel(workspace string) chan struct{} {
 	return ch
 }
 
-// markGranted closes workspace's grant channel; v.mu is held.
-func (v *volumes) markGranted(workspace string) {
-	ch := v.grantChannel(workspace)
+func (v *volumes) markGrantedLocked(workspace string) {
+	ch := v.grantChannelLocked(workspace)
 	select {
 	case <-ch:
 	default:
@@ -187,9 +140,6 @@ type processCredentials struct {
 	Expiration string `json:"Expiration,omitempty"`
 }
 
-// writeCredentials writes the credential_process files a mount reads its
-// keys from into dir. With keep set a key already there stays, and the
-// error is fs.ErrExist.
 func writeCredentials(dir string, creds processCredentials, keep bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create credential directory: %w", err)
@@ -210,14 +160,12 @@ func writeCredentials(dir string, creds processCredentials, keep bool) error {
 		return nil
 	}
 	text := "[default]\ncredential_process = cat /creds/credentials.json\n"
-	if err := hostproto.WriteFile(config, []byte(text), 0o644); err != nil { //nolint:gosec // Holds no secret.
+	if err := hostproto.WriteFile(config, []byte(text), 0o644); err != nil {
 		return fmt.Errorf("write credential config: %w", err)
 	}
 	return nil
 }
 
-// grant stores a workspace's credentials, which the snapshotter's grants
-// and the disks' publishes read.
 func (v *volumes) grant(g *hostproto.StorageGrant) error {
 	workspace := g.GetWorkspaceId()
 	if !isUUID(workspace) {
@@ -243,14 +191,11 @@ func (v *volumes) grant(g *hostproto.StorageGrant) error {
 		return fmt.Errorf("write bucket location: %w", err)
 	}
 	v.mu.Lock()
-	v.markGranted(workspace)
+	v.markGrantedLocked(workspace)
 	v.mu.Unlock()
 	return nil
 }
 
-// grantVolumes hands the stored grant of a workspace to the snapshotter,
-// with a container's mount key, or with "" none, and the peers the
-// workspace's frames are asked of.
 func (v *volumes) grantVolumes(ctx context.Context, workspace, container, key string) error {
 	c, err := v.credentials(workspace)
 	if err != nil {
@@ -275,9 +220,6 @@ func (v *volumes) grantVolumes(ctx context.Context, workspace, container, key st
 	return nil
 }
 
-// refreshGrant hands a workspace's fresh grant to the snapshotter with the
-// key of each live mount of its volumes, so one restarted since knows them
-// all again.
 func (v *volumes) refreshGrant(ctx context.Context, workspace string) error {
 	v.mu.Lock()
 	var mounts []*mounter
@@ -304,9 +246,6 @@ func (v *volumes) refreshGrant(ctx context.Context, workspace string) error {
 	return nil
 }
 
-// mountKey returns the key the platform-volume mount mounter signs with,
-// made on first use beside the mount's other keys. Callers that make it at
-// once all get the first one written.
 func (v *volumes) mountKey(mounter string) (string, error) {
 	dir := v.mountKeys(mounter)
 	if key, err := readKey(dir); err == nil {
@@ -320,10 +259,9 @@ func (v *volumes) mountKey(mounter string) (string, error) {
 	return key, err
 }
 
-// readKey reads the access key of the credential_process files in dir.
 func readKey(dir string) (string, error) {
 	var c processCredentials
-	data, err := os.ReadFile(filepath.Join(dir, "credentials.json")) //nolint:gosec // The agent's own key file.
+	data, err := os.ReadFile(filepath.Join(dir, "credentials.json")) //nolint:gosec // A fixed name under the state directory and a mounter name the agent built from a validated container id or read back from Docker, whose names hold no separator.
 	if err != nil {
 		return "", fmt.Errorf("read mount key: %w", err)
 	}
@@ -333,10 +271,6 @@ func readKey(dir string) (string, error) {
 	return c.AccessKeyID, nil
 }
 
-// warm has the snapshotter fill the objects a start's workload recorded
-// reading from its platform volumes, once their grant is here and while
-// the start pulls its image. A start asked to record its reads reports
-// them.
 func (v *volumes) warm(c *container, spec *hostproto.StartContainer) {
 	mounter, workspace, volumeIDs, err := platformMounts(c.id, spec.GetVolumes())
 	if err != nil || mounter == "" {
@@ -371,9 +305,6 @@ func (v *volumes) warm(c *container, spec *hostproto.StartContainer) {
 	})
 }
 
-// trace reports the objects of 1 MiB or more the container's mount read
-// through its first task or request, or volumeTraceWindow. A container that
-// exits first reports none.
 func (v *volumes) trace(ctx context.Context, c *container) {
 	timer := time.NewTimer(volumeTraceWindow)
 	defer timer.Stop()
@@ -397,15 +328,12 @@ func (v *volumes) trace(ctx context.Context, c *container) {
 	}
 }
 
-// bucketLocation is where a workspace's bucket is, kept beside its
-// credentials so a restarted agent can remount.
 type bucketLocation struct {
 	Endpoint  string `json:"endpoint"`
 	Region    string `json:"region"`
 	Bucket    string `json:"bucket"`
 	PathStyle bool   `json:"path_style"`
-	// PeerKey signs the frame reads of the workspace's peers.
-	PeerKey []byte `json:"peer_key,omitempty"`
+	PeerKey   []byte `json:"peer_key,omitempty"`
 }
 
 func (v *volumes) location(workspace string) (bucketLocation, error) {
@@ -420,10 +348,9 @@ func (v *volumes) location(workspace string) (bucketLocation, error) {
 	return loc, nil
 }
 
-// waitGrant waits for the first grant of workspace in this agent's life.
 func (v *volumes) waitGrant(ctx context.Context, workspace string) error {
 	v.mu.Lock()
-	ch := v.grantChannel(workspace)
+	ch := v.grantChannelLocked(workspace)
 	v.mu.Unlock()
 	timer := time.NewTimer(grantWait)
 	defer timer.Stop()
@@ -437,9 +364,6 @@ func (v *volumes) waitGrant(ctx context.Context, workspace string) error {
 	}
 }
 
-// mount starts the container's slice and its mounters, and returns the
-// slice and the binds of its mounts. What it started goes in release, also
-// after a failure.
 func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.StartContainer) (string, []mount.Mount, error) {
 	specs := spec.GetVolumes()
 	if len(specs) == 0 {
@@ -458,7 +382,6 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 	for n, group := range groups {
 		mounters[n] = v.newMounter(mounterName(c.id, n), c.id, group[0].GetVolume().GetWorkspaceId())
 	}
-	// Tracked first, so that release removes what is made for them.
 	v.mu.Lock()
 	v.mounts[c.id] = mounters
 	v.mu.Unlock()
@@ -492,22 +415,19 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 		})
 	}
 	if err := starts.Wait(); err != nil {
-		return "", nil, err //nolint:wrapcheck // Each mount's error names it.
+		return "", nil, err
 	}
 	binds := make([]mount.Mount, 0, len(specs))
 	for n, group := range groups {
 		for i, s := range group {
 			source, err := v.bind(mounters[n], i, dirs[n][i])
 			if err != nil {
-				// What the mount printed names why its filesystem refused.
 				return "", nil, fmt.Errorf("bind the volume at %s: %w; the mount printed: %s", s.GetMountPath(), err, v.a.containerOutput(ctx, mounters[n].name))
 			}
 			binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: s.GetMountPath(), ReadOnly: s.GetReadOnly()})
 			if s.GetVolume() != nil {
-				// The link tree's directory of the volume, which the
-				// snapshotter fills with the complete objects it caches.
 				dir := filepath.Join(layersource.VolumeLinkDir, s.GetVolume().GetWorkspaceId(), s.GetVolume().GetVolumeId())
-				if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // Workloads read the tree.
+				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return "", nil, fmt.Errorf("create the volume cache directory: %w", err)
 				}
 				binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: dir, Target: containerVolumeCache + s.GetMountPath(), ReadOnly: true})
@@ -517,17 +437,12 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 	return slice, binds, nil
 }
 
-// rememberPeers keeps the peers a start of workspace names, which every
-// grant of the workspace hands the snapshotter.
 func (v *volumes) rememberPeers(workspace string, spec *hostproto.StartContainer) {
 	v.mu.Lock()
 	v.peers[workspace] = spec.GetVolumePeers()
 	v.mu.Unlock()
 }
 
-// cacheLibrary returns the bind of the preload library and the environment
-// that has a workload with platform volumes open cached objects through
-// it; nothing for a start without them or an agent without the library.
 func (v *volumes) cacheLibrary(spec *hostproto.StartContainer) ([]mount.Mount, []string) {
 	var paths []string
 	for _, s := range spec.GetVolumes() {
@@ -569,7 +484,7 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 			err = unix.Mkdirat(fd, name, 0o755)
 			if errors.Is(err, unix.EROFS) {
 				empty := filepath.Join(v.a.cfg.StateDir, "empty")
-				return empty, os.MkdirAll(empty, 0o555) //nolint:gosec,wrapcheck // Workloads of any user list it.
+				return empty, os.MkdirAll(empty, 0o555) //nolint:wrapcheck // Workloads of any user list it.
 			}
 			if err == nil || errors.Is(err, unix.EEXIST) {
 				next, err = unix.Openat2(fd, name, how)
@@ -596,8 +511,6 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 	return path, nil
 }
 
-// unbind detaches the binds of a mounter, which dir holds, and removes
-// them, each only once nothing is mounted on it.
 func unbind(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -615,9 +528,6 @@ func unbind(dir string) error {
 	return errors.Join(err, os.Remove(dir))
 }
 
-// mounterGroups splits a container's mounts among its mounters: one for all
-// its platform volumes and one per distinct cloud bucket, in the order the
-// start names them.
 func mounterGroups(specs []*hostproto.VolumeMount) [][]*hostproto.VolumeMount {
 	type key struct {
 		cloud                                          bool
@@ -642,8 +552,6 @@ func mounterGroups(specs []*hostproto.VolumeMount) [][]*hostproto.VolumeMount {
 	return groups
 }
 
-// platformMounts returns the mounter of the container's platform volumes,
-// "" for none, their workspace and their ids.
 func platformMounts(container string, specs []*hostproto.VolumeMount) (string, string, []string, error) {
 	for n, group := range mounterGroups(specs) {
 		if group[0].GetCloudBucket() != nil {
@@ -667,9 +575,6 @@ func platformMounts(container string, specs []*hostproto.VolumeMount) (string, s
 	return "", "", nil, nil
 }
 
-// volumeSpec mounts the volumes/ prefix of the workspace bucket through the
-// snapshotter's endpoint with the mounter's key, and returns each volume's
-// directory in it.
 func (v *volumes) volumeSpec(ctx context.Context, container, mounter string, group []*hostproto.VolumeMount) (mountSpec, []string, error) {
 	_, workspace, dirs, err := platformMounts(container, group)
 	if err != nil {
@@ -686,7 +591,6 @@ func (v *volumes) volumeSpec(ctx context.Context, container, mounter string, gro
 	if err != nil {
 		return mountSpec{}, nil, err
 	}
-	// The snapshotter may have restarted since it last held the grant.
 	if err := v.grantVolumes(ctx, workspace, container, key); err != nil {
 		return mountSpec{}, nil, err
 	}
@@ -696,8 +600,6 @@ func (v *volumes) volumeSpec(ctx context.Context, container, mounter string, gro
 	}, dirs, nil
 }
 
-// release stops the container's mounts, deletes their keys and stops its
-// slice, after the container is gone.
 func (v *volumes) release(ctx context.Context, container string) {
 	v.mu.Lock()
 	mounts, ok := v.mounts[container]
@@ -708,9 +610,6 @@ func (v *volumes) release(ctx context.Context, container string) {
 	}
 }
 
-// stopAll stops mounts, deletes their keys and has the snapshotter forget
-// them, then stops slices, which would kill a mount still storing what its
-// workload left.
 func (v *volumes) stopAll(ctx context.Context, mounts []*mounter, slices ...string) {
 	var stops errgroup.Group
 	stops.SetLimit(mounterConcurrency)
@@ -765,8 +664,6 @@ func fuseConnection(path string) (string, *os.File) {
 	return connection, root
 }
 
-// mountDevice returns the major:minor of the device mounted at path. Of
-// mounts stacked at path it names the top one.
 func mountDevice(path string) (device string, ok bool) {
 	mounts, _ := hostproto.ReadMounts()
 	for _, m := range mounts {
@@ -777,17 +674,13 @@ func mountDevice(path string) (device string, ok bool) {
 	return device, ok
 }
 
-// mounted reports whether path is the root of a mount.
 func mounted(path string) bool {
 	_, ok := mountDevice(path)
 	return ok
 }
 
-// abortConnection ends the FUSE connection whose control directory is
-// connection: its daemon's reads fail and it exits. A connection already
-// gone needs nothing.
 func abortConnection(connection string) error {
-	f, err := os.OpenFile(filepath.Join(connection, "abort"), os.O_WRONLY, 0) //nolint:gosec // A kernel control file under fuseConnections.
+	f, err := os.OpenFile(filepath.Join(connection, "abort"), os.O_WRONLY, 0) //nolint:gosec // /sys/fs/fuse/connections/<minor> from the kernel's mount table.
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -798,10 +691,6 @@ func abortConnection(connection string) error {
 	return errors.Join(err, f.Close())
 }
 
-// start runs m's container and waits for its mount, at most mountWait or
-// until the mount reports a certificate its trust bundle does not verify;
-// release removes it after a failure, which carries the end of what it
-// printed.
 func (v *volumes) start(ctx context.Context, m *mounter, image string, spec mountSpec) error {
 	since := time.Now()
 	if err := v.runMount(ctx, m, image, spec); err != nil {
@@ -838,8 +727,6 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 	return fmt.Errorf("%s %s: %s", spec.what, failure, output)
 }
 
-// printedSince reports whether the container printed text at or after
-// since, reading all it printed since then.
 func (v *volumes) printedSince(ctx context.Context, name string, since time.Time, text string) bool {
 	logs, err := v.a.docker.ContainerLogs(ctx, name, client.ContainerLogsOptions{
 		ShowStdout: true, ShowStderr: true, Since: fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()),
@@ -853,12 +740,8 @@ func (v *volumes) printedSince(ctx context.Context, name string, since time.Time
 	return bytes.Contains(out.Bytes(), []byte(text))
 }
 
-// mountSpec is what one GeeseFS mount container mounts.
 type mountSpec struct {
-	// what names the mount in errors; creds holds its credential_process
-	// files.
-	what, creds string
-	// source is bucket:prefix.
+	what, creds              string
 	source, endpoint, region string
 	pathStyle, readOnly      bool
 }
@@ -879,21 +762,18 @@ func HostTrustBundle() string {
 		if path == "" {
 			continue
 		}
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { //nolint:gosec // The host's own setting, as Go's TLS reads it.
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { //nolint:gosec // The operator's SSL_CERT_FILE or a fixed path, only stat'd.
 			return path
 		}
 	}
 	return ""
 }
 
-// runMount starts m's GeeseFS mount container in its container's slice.
 func (v *volumes) runMount(ctx context.Context, m *mounter, image string, spec mountSpec) error {
-	// Only the agent (and root, which Docker runs as) may walk into the
-	// mounts; workloads reach their own volume through a bind.
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		return fmt.Errorf("create mount directory: %w", err)
 	}
-	if err := os.Chmod(v.mountDir(), 0o700); err != nil { //nolint:gosec // A directory needs its search bit.
+	if err := os.Chmod(v.mountDir(), 0o700); err != nil {
 		return fmt.Errorf("restrict mount directory: %w", err)
 	}
 	target := "/mnt/" + filepath.Base(m.dir)
@@ -917,7 +797,7 @@ func (v *volumes) runMount(ctx context.Context, m *mounter, image string, spec m
 	args = append(args, spec.source, target)
 	quoted := make([]string, len(args))
 	for n, arg := range args {
-		quoted[n] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		quoted[n] = hostproto.ShellQuote(arg)
 	}
 	// GeeseFS cannot unmount itself here and leaves a dead mount when it
 	// exits, and it exits without storing what it holds once its mount
@@ -934,7 +814,7 @@ while kill -0 $pid 2>/dev/null; do wait $pid; done
 umount -l %[1]s 2>/dev/null
 exit 1`, target, strings.Join(quoted, " "))
 	labels := v.a.hostLabels()
-	labels[labelKind] = kindMount
+	labels[hostproto.KindLabel] = hostproto.MountKind
 	labels[labelContainer] = m.container
 	if m.workspace != "" {
 		labels[labelWorkspace] = m.workspace
@@ -944,9 +824,8 @@ exit 1`, target, strings.Join(quoted, " "))
 	m.id, err = v.a.createContainer(ctx, m.name, client.ContainerCreateOptions{
 		Name: m.name,
 		Config: &containertypes.Config{
-			Image:      image,
-			Entrypoint: []string{"/bin/sh", "-c", script},
-			// Docker's own stops, as at its shutdown, wait as long as ours.
+			Image:       image,
+			Entrypoint:  []string{"/bin/sh", "-c", script},
 			StopTimeout: &flushSeconds,
 			Env: []string{
 				"AWS_SDK_LOAD_CONFIG=1", "AWS_CONFIG_FILE=/creds/config",
@@ -986,13 +865,10 @@ exit 1`, target, strings.Join(quoted, " "))
 	return nil
 }
 
-// watch waits for m's container to stop. Unless the agent stopped it or
-// it never mounted, the mount under its workload is dead, so the workload
-// stops and reports the exit rather than run on with a broken volume.
 func (v *volumes) watch(ctx context.Context, m *mounter) {
 	for {
-		exited, err := v.a.waitExit(ctx, m.id)
-		if exited {
+		err := v.a.waitNotRunning(ctx, m.id)
+		if err == nil {
 			break
 		}
 		if ctx.Err() != nil {
@@ -1013,7 +889,6 @@ func (v *volumes) watch(ctx context.Context, m *mounter) {
 	}
 }
 
-// markUp records that m mounted, unless its container exited first.
 func (v *volumes) markUp(m *mounter) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -1021,18 +896,16 @@ func (v *volumes) markUp(m *mounter) bool {
 	case <-m.exited:
 		return false
 	default:
-		m.up = true
+		m.underVolumesMu.up = true
 		return true
 	}
 }
 
-// markExited records that m's container exited and reports whether that lost
-// a mount in use: one that came up and was not stopped on purpose.
 func (v *volumes) markExited(m *mounter) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	close(m.exited)
-	return m.up && !m.stopping
+	return m.underVolumesMu.up && !m.underVolumesMu.stopping
 }
 
 // stop removes m's binds, stops m's container, whose script on SIGTERM
@@ -1045,7 +918,7 @@ func (v *volumes) markExited(m *mounter) bool {
 // binds or a directory left behind are only logged.
 func (v *volumes) stop(ctx context.Context, m *mounter) error {
 	v.mu.Lock()
-	m.stopping = true
+	m.underVolumesMu.stopping = true
 	v.mu.Unlock()
 	if err := unbind(filepath.Join(v.bindsDir(), m.name)); err != nil {
 		v.a.log.Warn("removing a mount's binds failed", "mount", m.name, "error", err)
@@ -1084,39 +957,32 @@ func (v *volumes) stop(ctx context.Context, m *mounter) error {
 	return nil
 }
 
-// adopt takes over the mounts and slices a previous agent left and the
-// grants it stored; the agent has tracked the workload containers. A mount
-// whose container runs on and that still mounts is kept; any other is
-// removed, with the keys and directories no kept mount has and the slices of
-// containers the agent does not track. A running container bound into a
-// mount that is gone fails.
 func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary) error {
 	live := map[string]*mounter{}
 	var dead []*mounter
 	for _, s := range summaries {
-		if s.Labels[labelKind] != kindMount || len(s.Names) == 0 {
+		if s.Labels[hostproto.KindLabel] != hostproto.MountKind || len(s.Names) == 0 {
 			continue
 		}
 		m := v.newMounter(strings.TrimPrefix(s.Names[0], "/"), s.Labels[labelContainer], s.Labels[labelWorkspace])
 		m.id = s.ID
 		if c := v.a.lookup(m.container); c != nil && !c.hasExited() && s.State == containertypes.StateRunning && mounted(m.dir) {
-			m.up = true
+			m.underVolumesMu.up = true
 			live[m.name] = m
 		} else {
 			dead = append(dead, m)
 		}
 	}
+	boundNow, boundByEarlierRelease := v.bindsDir(), v.mountDir()
 	var lost []string
 	for _, s := range summaries {
 		id := s.Labels[labelContainer]
-		if s.Labels[labelKind] != "" || s.State != containertypes.StateRunning || v.a.lookup(id) == nil {
+		if s.Labels[hostproto.KindLabel] != "" || s.State != containertypes.StateRunning || v.a.lookup(id) == nil {
 			continue
 		}
-		// Workloads an earlier agent release started bind the mount directory
-		// itself rather than binds/.
 	points:
 		for _, point := range s.Mounts {
-			for _, dir := range []string{v.bindsDir(), v.mountDir()} {
+			for _, dir := range []string{boundNow, boundByEarlierRelease} {
 				rel, err := filepath.Rel(dir, point.Source)
 				if point.Type != mount.TypeBind || err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 					continue
@@ -1154,12 +1020,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 			c.failVolume(ctx, "a volume mount of this container stopped while the agent was away")
 		}
 	}
-	// A mount the agent did not adopt may still be storing what its
-	// workload left, so it stops without holding up the start.
 	v.a.goOwned(func(ctx context.Context) { v.stopAll(ctx, dead, orphans...) })
-	// Starts and stops cut short leave keys, binds and directories no
-	// mounter has. A directory goes only when nothing is mounted on it and
-	// it is empty.
 	stopping := map[string]bool{}
 	for _, m := range dead {
 		stopping[m.name] = true
@@ -1180,8 +1041,6 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	return nil
 }
 
-// removeAll stops this host's slices and deletes the storage keys it holds,
-// once its containers are gone.
 func (v *volumes) removeAll(ctx context.Context) error {
 	sliced, err := v.hostSlices(ctx)
 	if err != nil {
@@ -1196,8 +1055,6 @@ func (v *volumes) removeAll(ctx context.Context) error {
 	return nil
 }
 
-// adoptGrants counts each stored grant as received while its key is valid;
-// otherwise starts wait for the fresh one the server sends.
 func (v *volumes) adoptGrants() {
 	entries, err := os.ReadDir(filepath.Join(v.a.cfg.StateDir, "storage"))
 	if err != nil {
@@ -1212,12 +1069,11 @@ func (v *volumes) adoptGrants() {
 		}
 		c, err := v.credentials(workspace)
 		if _, statErr := os.Stat(filepath.Join(v.storageDir(workspace), "location.json")); err == nil && statErr == nil && time.Until(c.Expires) > grantMargin {
-			v.markGranted(workspace)
+			v.markGrantedLocked(workspace)
 		}
 	}
 }
 
-// credentials reads the workspace's current key.
 func (v *volumes) credentials(workspace string) (aws.Credentials, error) {
 	var c processCredentials
 	data, err := os.ReadFile(filepath.Join(v.storageDir(workspace), "credentials.json"))

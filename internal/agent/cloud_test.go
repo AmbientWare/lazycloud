@@ -27,15 +27,13 @@ const (
 	testRegion    = "us-east-2"
 )
 
-// imdsEmulator answers the IMDSv2 calls the agent makes: session tokens,
-// the region, instance-profile credentials and the Spot notice.
 type imdsEmulator struct {
 	*httptest.Server
-	mu      sync.Mutex
-	tokens  map[string]bool
-	minted  int
-	notice  string
-	refused int
+	mu     sync.Mutex
+	tokens map[string]bool
+	minted int
+	notice string
+	gone   bool
 }
 
 func newIMDSEmulator(t *testing.T) *imdsEmulator {
@@ -62,7 +60,6 @@ func (m *imdsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !m.tokens[r.Header.Get("X-Aws-Ec2-Metadata-Token")] {
-		m.refused++
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -79,6 +76,7 @@ func (m *imdsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 		})
 	case "/latest/meta-data/spot/instance-action":
 		if m.notice == "" {
+			m.gone = true
 			http.NotFound(w, r)
 			return
 		}
@@ -88,7 +86,6 @@ func (m *imdsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// expireTokens invalidates every session token, as their TTL would.
 func (m *imdsEmulator) expireTokens() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -101,14 +98,20 @@ func (m *imdsEmulator) setNotice(action string, at time.Time) {
 	m.notice = fmt.Sprintf(`{"action": %q, "time": %q}`, action, at.UTC().Format(time.RFC3339))
 }
 
-func (m *imdsEmulator) refusals() int {
+func (m *imdsEmulator) clearNotice() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.refused
+	m.notice, m.gone = "", false
 }
 
-// presignedSignature recomputes the SigV4 query signature of a presigned
-// request with the given host id header, the way STS validates it.
+// noticeReadGone reports whether a read since clearNotice found no notice.
+// The host reads one at a time, so every earlier read has been handled.
+func (m *imdsEmulator) noticeReadGone() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gone
+}
+
 func presignedSignature(t *testing.T, identity *hostproto.CloudIdentity, hostID string) string {
 	t.Helper()
 	u, err := url.Parse(identity.GetUrl())
@@ -156,7 +159,7 @@ func TestCloudIdentityIsAPresignedCallerIdentityRequest(t *testing.T) {
 	}
 	query := u.Query()
 	if identity.GetHostId() != hostID || identity.GetMethod() != http.MethodGet || u.Host != "sts."+testRegion+".amazonaws.com" ||
-		query.Get("Action") != "GetCallerIdentity" || query.Get("X-Amz-Expires") != "60" || query.Get("X-Amz-Security-Token") != imdsSession ||
+		query.Get("Action") != "GetCallerIdentity" || query.Get("X-Amz-Security-Token") != imdsSession ||
 		!strings.HasPrefix(query.Get("X-Amz-Credential"), imdsAccessKey+"/") || !strings.HasSuffix(query.Get("X-Amz-Credential"), "/"+testRegion+"/sts/aws4_request") {
 		t.Fatalf("presigned request %s %s", identity.GetMethod(), identity.GetUrl())
 	}

@@ -9,9 +9,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// ResolveImage computes a definition's image without building it.
 func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject) (ResolveImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	resolution, err := s.owners.Images.Resolve(ctx, ws.ID, *req.Body)
@@ -21,10 +21,9 @@ func (s *server) ResolveImage(ctx context.Context, req ResolveImageRequestObject
 	return ResolveImage200JSONResponse(resolutionOut(resolution)), nil
 }
 
-// BuildImage resolves a definition and builds its image unless it is ready.
 func (s *server) BuildImage(ctx context.Context, req BuildImageRequestObject) (BuildImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	force := valueOr(req.Params.Force, false)
+	force := pick.Value(req.Params.Force)
 	resolution, err := s.owners.Images.Build(ctx, ws.ID, *req.Body, force)
 	if err != nil {
 		return nil, err
@@ -32,7 +31,6 @@ func (s *server) BuildImage(ctx context.Context, req BuildImageRequestObject) (B
 	return BuildImage200JSONResponse(resolutionOut(resolution)), nil
 }
 
-// PrepareImage starts or joins the build that makes an image ready.
 func (s *server) PrepareImage(ctx context.Context, req PrepareImageRequestObject) (PrepareImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	resolution, err := s.owners.Images.Prepare(ctx, ws.ID, req.Image)
@@ -42,7 +40,6 @@ func (s *server) PrepareImage(ctx context.Context, req PrepareImageRequestObject
 	return PrepareImage200JSONResponse(resolutionOut(resolution)), nil
 }
 
-// GetImage returns an image the workspace resolved.
 func (s *server) GetImage(ctx context.Context, req GetImageRequestObject) (GetImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	image, err := s.owners.Images.Get(ctx, ws.ID, req.Image)
@@ -52,10 +49,9 @@ func (s *server) GetImage(ctx context.Context, req GetImageRequestObject) (GetIm
 	return GetImage200JSONResponse(imageOut(image)), nil
 }
 
-// GetImageBuild reads a build, waiting for it to finish when asked.
 func (s *server) GetImageBuild(ctx context.Context, req GetImageBuildRequestObject) (GetImageBuildResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(valueOr(req.Params.WaitSeconds, 0)) * time.Second
+	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
 	build, err := s.owners.Images.GetBuild(ctx, s.owners.Listener, ws.ID, req.Build, wait)
 	if err != nil {
 		return nil, err
@@ -63,14 +59,12 @@ func (s *server) GetImageBuild(ctx context.Context, req GetImageBuildRequestObje
 	return GetImageBuild200JSONResponse(buildOut(build)), nil
 }
 
-// StreamImageBuildLogs writes build output as NDJSON, like task logs.
 func (s *server) StreamImageBuildLogs(ctx context.Context, req StreamImageBuildLogsRequestObject) (StreamImageBuildLogsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	// Report an unknown build as an error before the stream starts.
 	if _, err := s.owners.Images.GetBuild(ctx, s.owners.Listener, ws.ID, req.Build, 0); err != nil {
 		return nil, err
 	}
-	after, follow := valueOr(req.Params.After, 0), valueOr(req.Params.Follow, false)
+	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
 	line := func(e images.LogEntry) apitypes.ImageBuildLogEntry {
 		return apitypes.ImageBuildLogEntry{Id: e.ID, Attempt: e.Attempt, Data: e.Data, Time: e.Time}
 	}
@@ -79,9 +73,6 @@ func (s *server) StreamImageBuildLogs(ctx context.Context, req StreamImageBuildL
 	}, "build log stream", "build", req.Build.String()), nil
 }
 
-// checkImages rejects a deployment naming an image the workspace cannot run
-// and pins each named image's reference into the request, so the release
-// runs exactly that image.
 func (s *server) checkImages(ctx context.Context, workspace identity.WorkspaceID, req *apitypes.DeploymentRequest) error {
 	for n := range req.Workloads {
 		if err := s.pinImage(ctx, workspace, &req.Workloads[n]); err != nil {
@@ -91,8 +82,6 @@ func (s *server) checkImages(ctx context.Context, workspace identity.WorkspaceID
 	return nil
 }
 
-// pinImage does checkImages for one function spec, and refuses a pin to a
-// machine that does not serve the workspace.
 func (s *server) pinImage(ctx context.Context, workspace identity.WorkspaceID, spec *apitypes.WorkloadSpec) error {
 	if machine := compute.PinnedMachine(*spec); machine != "" {
 		if err := s.owners.Compute.CheckMachineServes(ctx, workspace, machine); err != nil {

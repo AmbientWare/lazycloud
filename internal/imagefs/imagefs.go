@@ -6,12 +6,13 @@
 package imagefs
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
 	"time"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 // Digest is a layer's uncompressed digest (diff_id), "sha256:<hex>".
@@ -20,7 +21,7 @@ type Digest string
 // Check reports whether d is "sha256:" and 64 lowercase hex digits.
 func (d Digest) Check() error {
 	h, ok := strings.CutPrefix(string(d), "sha256:")
-	if _, err := hex.DecodeString(h); !ok || len(h) != 64 || strings.ToLower(h) != h || err != nil {
+	if _, err := hostproto.ParseSHA256(h); !ok || err != nil {
 		return fmt.Errorf("layer digest %q is not sha256:<64 lowercase hex>", string(d))
 	}
 	return nil
@@ -29,9 +30,8 @@ func (d Digest) Check() error {
 // FrameSize is the uncompressed size of every data frame but the last.
 const FrameSize = 4 << 20
 
-// MaxTraceReads bounds the frames one startup trace records and one prefetch
-// names: 16 GiB uncompressed, past what a startup reads. The server stores
-// traces under the same bound.
+// MaxTraceReads bounds the frames one startup trace records, one prefetch
+// names and the server stores.
 const MaxTraceReads = 4096
 
 // Index is one layer's file tree and the frame table of its data object.
@@ -54,7 +54,6 @@ func (ix Index) FrameLen(i int) int {
 	return int(min(FrameSize, ix.StreamSize-int64(i)*FrameSize))
 }
 
-// EntryType is the kind of file an entry describes.
 type EntryType string
 
 const (
@@ -102,6 +101,3 @@ var (
 	// format's invariants.
 	ErrInvalidIndex = errors.New("invalid index")
 )
-
-// ceilDiv is n/d rounded up, for n >= 0 and d > 0.
-func ceilDiv(n, d int64) int64 { return (n + d - 1) / d }

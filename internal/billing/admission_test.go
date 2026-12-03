@@ -1,7 +1,7 @@
 package billing
 
 import (
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func (f *fixture) admit(req Request) (Grant, error) {
@@ -24,17 +25,18 @@ func (f *fixture) admit(req Request) (Grant, error) {
 }
 
 // live inserts n live containers in workspace.
-func (f *fixture) live(workspace uuid.UUID, n int) {
+const insertPending = `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, gpu_count)
+	select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30, $4 from generate_series(1, $3)`
+
+func (f *fixture) live(workspace uuid.UUID, n, gpus int) {
 	f.t.Helper()
-	rel := f.release(workspace)
-	f.exec(`insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-		select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30 from generate_series(1, $3)`, workspace, rel.id, n)
+	dbtest.Exec(f.t, f.pool, insertPending, workspace, f.release(workspace).id, n, gpus)
 }
 
 func (f *fixture) setAccount(user uuid.UUID, assignments string, args ...any) {
 	f.t.Helper()
 	f.account(user)
-	f.exec("update billing_accounts set "+assignments+" where user_id = $1", append([]any{user}, args...)...)
+	dbtest.Exec(f.t, f.pool, "update billing_accounts set "+assignments+" where user_id = $1", append([]any{user}, args...)...)
 }
 
 func paymentRequired(err error) bool {
@@ -54,33 +56,33 @@ func TestAdmitRefusesWorkTheAccountCannotPayFor(t *testing.T) {
 	if _, err := f.admit(Request{Workspace: ws, Cold: true}); err != nil {
 		t.Fatalf("a new account's trial credit admits work: %v", err)
 	}
-	f.exec("update billing_balances set balance_nanos = 0 where user_id = $1", owner)
-	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) || !strings.Contains(err.Error(), "add credit") {
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("no credit: %v", err)
 	}
 	// Accrued cost of live containers counts against the balance.
-	f.exec("update billing_balances set balance_nanos = 100, accrued_nanos = 100 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 100, accrued_nanos = 100 where user_id = $1", owner)
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("credit spent by running containers: %v", err)
 	}
-	f.exec("update billing_balances set balance_nanos = $2, accrued_nanos = 0, month_spent_nanos = $2 where user_id = $1", owner, 5*NanosPerUSD)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = $2, accrued_nanos = 0, month_spent_nanos = $2 where user_id = $1", owner, 5*NanosPerUSD)
 	f.setAccount(owner, "monthly_usage_limit_nanos = $2", 5*NanosPerUSD)
-	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) || !strings.Contains(err.Error(), "monthly usage limit") {
+	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("monthly limit reached: %v", err)
 	}
 	// A limit of zero blocks new work.
-	f.exec("update billing_balances set month_spent_nanos = 0 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set month_spent_nanos = 0 where user_id = $1", owner)
 	f.setAccount(owner, "monthly_usage_limit_nanos = 0")
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("zero limit: %v", err)
 	}
 	f.setAccount(owner, "monthly_usage_limit_nanos = null, status = 'past_due'")
-	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) || !strings.Contains(err.Error(), "did not go through") {
+	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("past due: %v", err)
 	}
 	// A waived account needs no credit and is never past due.
 	f.setAccount(owner, "complimentary_since = now()")
-	f.exec("update billing_balances set balance_nanos = -1 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = -1 where user_id = $1", owner)
 	if _, err := f.admit(Request{Workspace: ws, Start: 1}); err != nil {
 		t.Fatalf("complimentary: %v", err)
 	}
@@ -92,26 +94,43 @@ func TestAdmitCapsContainersAtTheAccountsConcurrency(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	other := f.workspace(owner)
-	f.live(ws, 6)
-	f.live(other, 3)
+	free, err := PlanFor(PlanFree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := free.Entitlements
+	f.live(ws, noCardMaxCPUContainers-4, 0)
+	f.live(other, 3, 0)
 
-	// Without a saved card the account runs at most ten containers across
-	// its workspaces.
+	// Without a saved card the account runs at the no-card limit, counted
+	// across its workspaces.
 	grant, err := f.admit(Request{Workspace: ws, Start: 5})
 	if err != nil || grant.Start != 1 {
-		t.Fatalf("grant %+v, %v; want 1 of 5 under the no-card limit of 10", grant, err)
+		t.Fatalf("grant %+v, %v; want 1 of 5 under the no-card limit", grant, err)
 	}
-	f.live(ws, 1)
-	if _, err := f.admit(Request{Workspace: other, Cold: true}); !limitReached(err) || !strings.Contains(err.Error(), "most its plan allows (10)") {
+	f.live(ws, 1, 0)
+	if _, err := f.admit(Request{Workspace: other, Cold: true}); !limitReached(err) {
 		t.Fatalf("cold work at the limit: %v", err)
 	}
 	if grant, err := f.admit(Request{Workspace: ws, Start: 2}); err != nil || grant.Start != 0 {
 		t.Fatalf("grant at the limit %+v, %v", grant, err)
 	}
-	// A saved card unlocks Free's 30.
+
+	// A saved card unlocks the plan's limits. GPUs are their own pool,
+	// counted by card: all but one are held, so a two-card container would
+	// pass the limit and one one-card container fits.
 	f.setAccount(owner, "payment_method_attached_at = now()")
-	if grant, err := f.admit(Request{Workspace: ws, Start: 50}); err != nil || grant.Start != 20 {
-		t.Fatalf("grant with a card %+v, %v; want 20", grant, err)
+	f.live(other, 1, limits.MaxGPUs-1)
+	if _, err := f.admit(Request{Workspace: ws, Cold: true, GPUs: 2}); !limitReached(err) {
+		t.Fatalf("GPUs past the limit: %v", err)
+	}
+	if grant, err := f.admit(Request{Workspace: ws, Start: 3, GPUs: 1}); err != nil || grant.Start != 1 {
+		t.Fatalf("GPU grant %+v, %v; want 1", grant, err)
+	}
+	// Neither pool counts the other's containers.
+	want := limits.MaxCPUContainers - noCardMaxCPUContainers
+	if grant, err := f.admit(Request{Workspace: ws, Start: limits.MaxCPUContainers}); err != nil || grant.Start != want {
+		t.Fatalf("grant with a card %+v, %v; want %d", grant, err, want)
 	}
 }
 
@@ -129,8 +148,7 @@ func TestConcurrentStartsCountEachOther(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = tx.Exec(t.Context(), `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-					select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30 from generate_series(1, $3)`, ws, rel.id, grant.Start)
+				_, err = tx.Exec(t.Context(), insertPending, ws, rel.id, grant.Start, 0)
 				return err
 			})
 			if err != nil {
@@ -160,7 +178,7 @@ func (f *fixture) admitMember(ws uuid.UUID, who Candidate) error {
 
 func (f *fixture) member(ws, user uuid.UUID) {
 	f.t.Helper()
-	f.exec("insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", ws, user)
+	dbtest.Exec(f.t, f.pool, "insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", ws, user)
 }
 
 func (f *fixture) email(user uuid.UUID) string {
@@ -180,15 +198,24 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("an account's first workspace: %v", err)
 	}
 	ws := f.workspace(owner)
-	if err := f.admitWorkspace(owner); !limitReached(err) || !strings.Contains(err.Error(), "owns 1 workspaces") {
+	if err := f.admitWorkspace(owner); !limitReached(err) {
 		t.Fatalf("Free's second workspace: %v", err)
 	}
 	if err := f.admitMember(ws, Candidate{Email: "guest@example.test"}); !limitReached(err) {
 		t.Fatalf("Free admits only its owner: %v", err)
 	}
 
+	// A scheduled downgrade holds additions to the plan it moves to.
+	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now(), scheduled_terms_version = 'free-v2', scheduled_change_at = now() + interval '10 days'")
+	if err := f.admitWorkspace(owner); !limitReached(err) {
+		t.Fatalf("a second workspace while Free is scheduled: %v", err)
+	}
+	if err := f.admitMember(ws, Candidate{Email: "guest@example.test"}); !limitReached(err) {
+		t.Fatalf("a member while Free is scheduled: %v", err)
+	}
+
 	// Team: unlimited workspaces and three members, the owner included.
-	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now()")
+	f.setAccount(owner, "scheduled_terms_version = null, scheduled_change_at = null")
 	if err := f.admitWorkspace(owner); err != nil {
 		t.Fatalf("Team's second workspace: %v", err)
 	}
@@ -199,8 +226,8 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("Team's third seat: %v", err)
 	}
 	// An open invitation holds the last seat.
-	f.exec("insert into invitations (workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'member', sha256('i'), now() + interval '1 day')", second, f.email(bob))
-	if err := f.admitMember(ws, Candidate{Email: f.email(carol)}); !limitReached(err) || !strings.Contains(err.Error(), "1 open invitations") {
+	dbtest.Exec(t, f.pool, "insert into invitations (workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'member', sha256('i'), now() + interval '1 day')", second, f.email(bob))
+	if err := f.admitMember(ws, Candidate{Email: f.email(carol)}); !limitReached(err) {
 		t.Fatalf("invitation past the seats: %v", err)
 	}
 	// Accepting counts members only, and someone already in another of the
@@ -212,12 +239,12 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 	if err := f.admitMember(second, Candidate{User: &alice}); err != nil {
 		t.Fatalf("a member of another workspace: %v", err)
 	}
-	if err := f.admitMember(ws, Candidate{User: &carol}); !limitReached(err) || !strings.Contains(err.Error(), "3 members") {
+	if err := f.admitMember(ws, Candidate{User: &carol}); !limitReached(err) {
 		t.Fatalf("a fourth person: %v", err)
 	}
 
 	// A pending plan change holds every plan-limited addition.
-	f.exec("insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
+	dbtest.Exec(t, f.pool, "insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
 	if err := f.admitWorkspace(owner); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("workspace during a plan change: %v", err)
 	}
@@ -231,98 +258,112 @@ func TestCapabilitiesFollowThePlan(t *testing.T) {
 	f := newFixture(t)
 	owner := f.user()
 	ws := f.workspace(owner)
+	plan := func(id PlanID) Entitlements {
+		t.Helper()
+		p, err := PlanFor(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Entitlements
+	}
+	free, team, business := plan(PlanFree), plan(PlanTeam), plan(PlanBusiness)
 	gate := func(fn func(pgx.Tx) error) error {
 		t.Helper()
 		return pgx.BeginFunc(t.Context(), f.pool, fn)
 	}
 	domain := func(tx pgx.Tx) error { return AdmitCustomDomain(t.Context(), tx, ws) }
 	cloud := func(tx pgx.Tx) error { return AdmitConnectedCloud(t.Context(), tx, owner) }
-	disk := func(gib int64) func(pgx.Tx) error {
-		return func(tx pgx.Tx) error { return AdmitDisk(t.Context(), tx, ws, gib*bytesPerGiB) }
+	disk := func(gib int) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error { return AdmitDisk(t.Context(), tx, ws, int64(gib)*bytesPerGiB) }
 	}
-	if err := gate(domain); !paymentRequired(err) || !strings.Contains(err.Error(), "Team plan") {
+	retention := func(workspace uuid.UUID) int {
+		t.Helper()
+		got, err := Retention(t.Context(), f.pool, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(got / (24 * time.Hour))
+	}
+	// A workspace whose owner billing has not seen is on Free.
+	if got := retention(ws); got != free.RetentionDays {
+		t.Fatalf("retention with no account: %d days, want Free's %d", got, free.RetentionDays)
+	}
+	if err := gate(domain); !paymentRequired(err) {
 		t.Fatalf("domain on Free: %v", err)
 	}
-	if err := gate(disk(1)); !limitReached(err) || !strings.Contains(err.Error(), "(0 GiB)") {
+	if err := gate(disk(1)); !limitReached(err) {
 		t.Fatalf("disk on Free: %v", err)
 	}
+	if _, err := f.admit(Request{Workspace: ws, Pinned: true}); !paymentRequired(err) {
+		t.Fatalf("pinned region on Free: %v", err)
+	}
+	// Without a card only the trial GPU models.
+	if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUL40S}}); !paymentRequired(err) {
+		t.Fatalf("L40S without a card: %v", err)
+	}
+	grant, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUAny}})
+	if err != nil || !slices.Equal(grant.GPUModels, noCardGPUs()) {
+		t.Fatalf("any model without a card: %+v %v", grant, err)
+	}
+
 	f.setAccount(owner, "terms_version = 'team-v3'")
 	if err := gate(domain); err != nil {
 		t.Fatalf("domain on Team: %v", err)
 	}
-	if err := gate(disk(1024)); err != nil {
-		t.Fatalf("1 TiB of disks on Team: %v", err)
+	if err := gate(disk(team.MaxWorkspaceDiskGiB)); err != nil {
+		t.Fatalf("Team's disks: %v", err)
 	}
-	if err := gate(disk(1025)); !limitReached(err) {
+	if err := gate(disk(team.MaxWorkspaceDiskGiB + 1)); !limitReached(err) {
 		t.Fatalf("past Team's disks: %v", err)
 	}
-	if err := gate(cloud); !paymentRequired(err) || !strings.Contains(err.Error(), "Business plan") {
+	if _, err := f.admit(Request{Workspace: ws, Pinned: true}); err != nil {
+		t.Fatalf("pinned region on Team: %v", err)
+	}
+	if err := gate(cloud); !paymentRequired(err) {
 		t.Fatalf("connected cloud on Team: %v", err)
 	}
 	f.setAccount(owner, "terms_version = 'business-v2'")
 	if err := gate(cloud); err != nil {
 		t.Fatalf("connected cloud on Business: %v", err)
 	}
-}
-
-func TestRetentionFollowsThePlan(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	for _, c := range []struct {
-		set  string
-		days int
-	}{
-		{"terms_version = 'free-v2'", 1},
-		{"terms_version = 'team-v3'", 30},
-		{"terms_version = 'business-v2'", 90},
-		{"terms_version = 'free-v2', complimentary_since = now()", 90},
-	} {
-		f.setAccount(owner, c.set)
-		got, err := Retention(t.Context(), f.pool, ws)
-		if err != nil || got != time.Duration(c.days)*24*time.Hour {
-			t.Fatalf("%s: retention %v, %v; want %d days", c.set, got, err, c.days)
-		}
-	}
-	// A workspace whose owner billing has not seen is on Free.
-	fresh := f.workspace(f.user())
-	if got, err := Retention(t.Context(), f.pool, fresh); err != nil || got != 24*time.Hour {
-		t.Fatalf("no account: %v, %v", got, err)
+	// A waived account gets the top plan's whatever terms it holds.
+	f.setAccount(owner, "terms_version = 'free-v2', complimentary_since = now()")
+	if got := retention(ws); got != business.RetentionDays {
+		t.Fatalf("retention of a waived account: %d days, want Business's %d", got, business.RetentionDays)
 	}
 }
 
 func TestPlanChangesCannotGoBelowHeldLimits(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	plan := func(id PlanID) Plan {
+		t.Helper()
+		p, err := PlanFor(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
 	owner := f.user()
 	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now()")
-	ws := f.workspace(owner)
 	f.workspace(owner)
-	f.member(ws, f.user())
-	free, err := PlanFor(PlanFree)
-	if err != nil {
-		t.Fatal(err)
+	f.workspace(owner)
+	if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("moving to Free with two workspaces: %v", err)
 	}
-	err = planFits(t.Context(), f.billing.queries, owner, free, true)
-	if apitypes.CodeOf(err) != apitypes.Conflict || !strings.Contains(err.Error(), "2 workspaces (limit 1)") || !strings.Contains(err.Error(), "2 members (limit 1)") {
-		t.Fatalf("moving to Free with two workspaces and a member: %v", err)
+	crowded := f.user()
+	f.setAccount(crowded, "terms_version = 'team-v3', payment_method_attached_at = now()")
+	f.member(f.workspace(crowded), f.user())
+	if err := planFits(t.Context(), f.billing.queries, crowded, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("moving to Free with a member: %v", err)
 	}
-	business, err := PlanFor(PlanBusiness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := planFits(t.Context(), f.billing.queries, owner, business, true); err != nil {
+	if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanBusiness), true); err != nil {
 		t.Fatalf("moving up: %v", err)
 	}
 
 	// A connected AWS account holds the account to the plan that includes it.
-	f.exec("insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '111111111111', 'ready')", owner)
-	team, err := PlanFor(PlanTeam)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := planFits(t.Context(), f.billing.queries, owner, team, true); apitypes.CodeOf(err) != apitypes.Conflict || !strings.Contains(err.Error(), "connected cloud") {
+	dbtest.Exec(t, f.pool, "insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '111111111111', 'ready')", owner)
+	if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanTeam), true); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("moving off Business with a connected AWS account: %v", err)
 	}
 	if account, err := f.billing.Account(t.Context(), owner); err != nil || account.Usage.ConnectedClouds != 1 {

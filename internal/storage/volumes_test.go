@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const volumeSpec = `{"name":"fn","volumes":[{"name":"data"},{"name":"bucket","cloud_bucket":{"bucket":"elsewhere"}}]}`
@@ -94,7 +95,7 @@ func TestVolumeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, _ := get(t, url.Url); status != http.StatusOK || string(body) != "gamma" {
+	if status, body, _ := testkit.Get(t, url.Url, nil); status != http.StatusOK || string(body) != "gamma" {
 		t.Fatalf("read moved file: %d %q", status, body)
 	}
 
@@ -106,19 +107,30 @@ func TestVolumeFiles(t *testing.T) {
 	if _, err := s.RemoveVolumeFiles(ctx, f.ws, "data", "."); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("remove of the root: %v", err)
 	}
+
+	putFile(t, s, f, "src/a%20b.txt", []byte("percent"))
+	putFile(t, s, f, "src/a b.txt", []byte("space"))
+	if _, err := s.MoveVolumeFile(ctx, f.ws, "data", "src", "dst"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"dst/a%20b.txt": "percent", "dst/a b.txt": "space"} {
+		url, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{Path: name, Method: apitypes.PresignVolumeFileRequestMethodGet})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, body, _ := testkit.Get(t, url.Url, nil); status != http.StatusOK || string(body) != want {
+			t.Fatalf("%s after move: %d %q, want %q", name, status, body, want)
+		}
+	}
 }
 
-// TestBrowserUploadsFromTheDashboard: a workspace bucket answers the
-// dashboard's CORS preflight for a presigned PUT and refuses other origins,
-// so uploads go from the page straight to the store, and a download URL
-// makes the browser save the file.
 func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t, volumeSpec)
 	var s *Storage
 	cfg := withLinks(t, func() *Storage { return s })
-	cfg.BrowserOrigin = "https://dashboard.test/"
+	cfg.BrowserOrigin = "https://dashboard.test"
 	s = NewStorage(f.pool, cfg, compute.NewCompute(f.pool, nil, compute.Config{}))
 	if _, err := s.CreateVolume(ctx, f.ws, "data"); err != nil {
 		t.Fatal(err)
@@ -127,8 +139,6 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// preflight returns the status and allowed origin of a browser's CORS
-	// preflight for the presigned PUT.
 	preflight := func(origin string) (int, string) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodOptions, target.Url, nil)
 		if err != nil {
@@ -150,7 +160,6 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 		t.Fatalf("another origin's preflight: %d", status)
 	}
 
-	// A download link makes the browser save the file rather than show it.
 	f.storage = s
 	putFile(t, s, f, "dir/notes.txt", []byte("notes"))
 	download := true
@@ -160,35 +169,9 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, header := get(t, saved.Url); status != http.StatusOK || string(body) != "notes" ||
+	if status, body, header := testkit.Get(t, saved.Url, nil); status != http.StatusOK || string(body) != "notes" ||
 		header.Get("Content-Disposition") != `attachment; filename=notes.txt` {
 		t.Fatalf("download: %d %q %q", status, body, header.Get("Content-Disposition"))
-	}
-}
-
-// TestMoveKeepsNamesThatLookEscaped: copy sources are URL paths, so a file
-// named "a%20b" must not copy "a b".
-func TestMoveKeepsNamesThatLookEscaped(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, volumeSpec)
-	s := f.storage
-	if _, err := s.CreateVolume(ctx, f.ws, "data"); err != nil {
-		t.Fatal(err)
-	}
-	putFile(t, s, f, "src/a%20b.txt", []byte("percent"))
-	putFile(t, s, f, "src/a b.txt", []byte("space"))
-	if _, err := s.MoveVolumeFile(ctx, f.ws, "data", "src", "dst"); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]string{"dst/a%20b.txt": "percent", "dst/a b.txt": "space"} {
-		url, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{Path: name, Method: apitypes.PresignVolumeFileRequestMethodGet})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status, body, _ := get(t, url.Url); status != http.StatusOK || string(body) != want {
-			t.Fatalf("%s after move: %d %q, want %q", name, status, body, want)
-		}
 	}
 }
 
@@ -233,9 +216,6 @@ func TestVolumeMultipartUpload(t *testing.T) {
 	}
 }
 
-// TestVolumeDeletionChecksLiveMounts covers the transactional invariant: a
-// volume a running container mounts cannot be deleted, and a deleted
-// volume's name is free at once for a new, empty volume.
 func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -257,7 +237,6 @@ func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 	if err != nil || *again[0].Volume != *mounts[0].Volume {
 		t.Fatalf("remount: %+v err=%v", again, err)
 	}
-	// A cloud bucket is not a platform volume.
 	if _, err := s.GetVolume(ctx, f.ws, "bucket"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cloud bucket as volume: %v", err)
 	}
@@ -305,8 +284,6 @@ func bucketOf(t *testing.T, f *fixture) string {
 	return bucket
 }
 
-// TestHostGrantReachesOneWorkspace proves a host credential reaches its
-// workspace bucket and nothing else, and that expired keys are revoked.
 func TestHostGrantReachesOneWorkspace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -351,5 +328,29 @@ func TestHostGrantReachesOneWorkspace(t *testing.T) {
 	}
 	if err := write(grant.Bucket); err == nil {
 		t.Fatal("a revoked grant still writes")
+	}
+}
+
+func TestCloudBucketPrefixesStayBelowTheRoot(t *testing.T) {
+	t.Parallel()
+	for prefix, ok := range map[string]bool{
+		"": true, "data/": true, "data/2026/": true, "a.b/..c/": true,
+		"data": false, "/data/": false, "data//x/": false, "./": false, "data/./": false, "../": false, "data/../x/": false, "/": false,
+	} {
+		spec := apitypes.VolumeMountSpec{Name: "data", CloudBucket: &apitypes.CloudBucketSpec{
+			Bucket: "my-data", Region: aws.String("us-east-2"), Prefix: &prefix, AccessKeySecret: "KEY", SecretKeySecret: "SECRET",
+		}}
+		if err := ValidateVolumes([]apitypes.VolumeMountSpec{spec}); (err == nil) != ok {
+			t.Errorf("prefix %q: %v, want accepted %v", prefix, err, ok)
+		}
+	}
+	for name, specs := range map[string][]apitypes.VolumeMountSpec{
+		"an AWS bucket without a region": {{Name: "videos", CloudBucket: &apitypes.CloudBucketSpec{Bucket: "my-videos", AccessKeySecret: "KEY", SecretKeySecret: "SECRET"}}},
+		"a volume on a path with ':'":    {{Name: "models", MountPath: aws.String("/mnt/a:b")}},
+		"a volume below another":         {{Name: "a", MountPath: aws.String("/mnt/a")}, {Name: "b", MountPath: aws.String("/mnt/a/b")}},
+	} {
+		if err := ValidateVolumes(specs); err == nil {
+			t.Errorf("deployed %s", name)
+		}
 	}
 }

@@ -18,10 +18,8 @@ import {
 } from "@/components/ui/table";
 import { startupBetween } from "@/lib/format";
 import { isRequest, rowFacts, type TaskRow } from "@/lib/queries/tasks";
-import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
-/** Tasks, or an endpoint's or ASGI app's requests, one row each. */
 export function TaskTable({
   tasks,
   taskLink,
@@ -29,19 +27,14 @@ export function TaskTable({
   showWorkload = true,
   compact = false,
   emptyMessage = "No tasks",
-  className,
   continuation,
 }: {
   tasks: readonly TaskRow[] | undefined;
-  /** Builds the drawer route for a task; keeps the drawer nested in the page context. */
   taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
   showApp?: boolean;
-  /** Off where every row belongs to the same workload and the page names it. */
   showWorkload?: boolean;
-  /** Keeps workload-local activity readable without the full task inventory columns. */
   compact?: boolean;
   emptyMessage?: string;
-  className?: string;
   continuation?: ReactNode;
 }) {
   const { workspace } = useWorkspace();
@@ -51,7 +44,7 @@ export function TaskTable({
     <ContentTransition
       pending={!tasks}
       data-task-table-scroll=""
-      className={cn("overflow-auto", className)}
+      className="min-h-0 flex-1 overflow-auto"
     >
       {!tasks ? (
         <RowsSkeleton rows={5} height="h-10" />
@@ -103,7 +96,7 @@ export function TaskTable({
                           >
                             {facts.name}
                           </Link>
-                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                          <span className="shrink-0 text-2xs text-muted-foreground">
                             {facts.kind}
                             {row.version ? ` · v${row.version}` : ""}
                           </span>

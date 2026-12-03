@@ -28,7 +28,6 @@ func detectDiskQuota(ctx context.Context, docker *client.Client) (bool, error) {
 	return false, nil
 }
 
-// diskLimit is the writable layer limit for a container's resources.
 func (a *Agent) diskLimit(r *hostproto.Resources) map[string]string {
 	if !a.diskQuota || r.GetDiskLimitBytes() <= 0 {
 		return nil

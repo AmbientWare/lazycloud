@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import JsonValue
 
 from lazycloud._shared.callbacks import normalize_callback_url
-from lazycloud._shared.gpu import gpu_preference
+from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
-from lazycloud._shared.tasks import RetryPolicy
+from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskStatus
+from lazycloud.abstractions.image import Image
+from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.references import dotted_reference
 
 
@@ -61,7 +64,6 @@ def lifecycle_hook_references(value: LifecycleHookInput = None) -> tuple[str, ..
 
 
 def lifecycle_hooks(owner: Any) -> dict[str, list[str]]:
-    """The API lifecycle hooks of a workload: each hook it sets, as import references."""
     hooks: dict[str, list[str]] = {}
     for hook in LifecycleHookName:
         refs = lifecycle_hook_references(getattr(owner, hook.value, None))
@@ -73,8 +75,31 @@ def lifecycle_hooks(owner: Any) -> dict[str, list[str]]:
 REGIONS = ("us-east", "us-west", "eu-central", "eu-north", "ap-southeast")
 
 
-def check_workload_options(owner: Any) -> None:
-    """Refuse GPU, placement and callback options no deploy could honor, where they are declared."""
+@dataclass(kw_only=True, slots=True)
+class WorkloadOptions:
+    image: Image = field(default_factory=Image)
+    disk: str | None = None
+    gpu: GpuInput = None
+    gpu_count: int = 0
+    env: dict[str, str] = field(default_factory=dict)
+    secrets: list[str] = field(default_factory=list)
+    volumes: list[VolumeMount] = field(default_factory=list)
+    docker_enabled: bool = False
+    region: str | None = None
+    availability_zone: str = ""
+    machine: MachineInput = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.image = self.image or Image()
+        self.env = dict(self.env or {})
+        self.secrets = [str(secret) for secret in self.secrets or ()]
+        self.volumes = volume_mounts(self.volumes or ())
+        self.metadata = dict(self.metadata or {})
+        check_workload_options(self)
+
+
+def check_workload_options(owner: WorkloadOptions) -> None:
     gpu_preference(owner.gpu)
     normalize_callback_url(getattr(owner, "callback_url", None))
     if owner.gpu_count < 0:
@@ -106,10 +131,6 @@ def retry_policy_config(
     retry_delay_seconds: float | None = None,
     default_retries: int = 0,
 ) -> RetryPolicy | None:
-    """Resolve a workload's retries; `retries` and the delay override a policy's fields.
-
-    `default_retries` applies only when the caller set none of the three.
-    """
     if value is None and retries is None and retry_delay_seconds is None:
         retries = default_retries
     if (
@@ -124,6 +145,28 @@ def retry_policy_config(
     if retry_delay_seconds is not None:
         fields["delay_seconds"] = max(float(retry_delay_seconds), 0.0)
     return RetryPolicy.model_validate(fields)
+
+
+_RETRY_ON: dict[TaskStatus, tuple[str, ...]] = {
+    TaskStatus.Failed: ("user_error", "lost"),
+    TaskStatus.Timeout: ("timeout",),
+}
+
+
+def retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:
+    spec = policy.model_dump(
+        mode="json",
+        include={"max_attempts", "delay_seconds", "backoff", "max_delay_seconds"},
+        exclude_none=True,
+    )
+    if set(policy.retry_on_statuses) == set(DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE):
+        return spec
+    kinds = [kind for status in policy.retry_on_statuses for kind in _RETRY_ON.get(status, ())]
+    if kinds:
+        spec["retry_on"] = list(dict.fromkeys(kinds))
+    else:
+        spec["max_attempts"] = 1
+    return spec
 
 
 def _json_object(value: Mapping[str, JsonValue], *, field: str) -> dict[str, JsonValue]:
@@ -162,5 +205,6 @@ __all__ = [
     "lifecycle_hook_references",
     "lifecycle_hooks",
     "retry_policy_config",
+    "retry_policy_spec",
     "schema_metadata",
 ]

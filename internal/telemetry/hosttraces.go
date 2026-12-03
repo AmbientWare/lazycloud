@@ -26,19 +26,12 @@ const HostTraceSocket = "/run/lazycloud-traces.sock"
 const (
 	// MaxHostTraceBytes bounds one batch a host sends; an exporter batch
 	// holds at most 512 spans.
-	MaxHostTraceBytes = 4 << 20
-	// hostSpansPerSecond and hostSpanBurst bound the spans each host may
-	// send. A start records a few dozen.
+	MaxHostTraceBytes  = 4 << 20
 	hostSpansPerSecond = 200
 	hostSpanBurst      = 2000
-	// hostBucketIdle drops the budget of a host that sent nothing for that
-	// long; a new one starts full.
-	hostBucketIdle = 10 * time.Minute
-	// hostTraceQueue bounds the batches waiting to be forwarded. Past it
-	// batches are dropped, since spans only explain latency.
-	hostTraceQueue = 64
-	// hostTraceTimeout bounds one forward to the collector.
-	hostTraceTimeout = 10 * time.Second
+	hostBucketIdle     = 10 * time.Minute
+	hostTraceQueue     = 64
+	hostTraceTimeout   = 10 * time.Second
 )
 
 // HostTraces forwards the spans hosts send over their sessions to the
@@ -55,7 +48,6 @@ type HostTraces struct {
 	buckets map[string]spanBucket
 }
 
-// spanBucket is one host's span budget; the zero value is a full one.
 type spanBucket struct {
 	tokens float64
 	last   time.Time
@@ -103,8 +95,6 @@ func (h *HostTraces) Offer(host string, otlp []byte) {
 	h.dropped.Add(float64(spans))
 }
 
-// take spends spans of host's budget, refilled at hostSpansPerSecond up to
-// hostSpanBurst, and reports whether it held them.
 func (h *HostTraces) take(host string, spans int, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -119,7 +109,6 @@ func (h *HostTraces) take(host string, spans int, now time.Time) bool {
 	return held
 }
 
-// sweep drops the budgets of hosts idle past hostBucketIdle.
 func (h *HostTraces) sweep(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -156,11 +145,6 @@ func (h *HostTraces) Run(ctx context.Context) error {
 	}
 }
 
-// hostRequest decodes a batch host sent and rewrites it: each resource
-// keeps its version and is the snapshotter or else the agent, so a host
-// never speaks as the control plane; each span loses the attributes a
-// backend reads as identity or AWS metadata; and both name host. It returns
-// the span count, and false for a batch that is malformed or too large.
 func hostRequest(host string, otlp []byte) (*collector.ExportTraceServiceRequest, int, bool) {
 	if len(otlp) > MaxHostTraceBytes {
 		return nil, 0, false
@@ -206,8 +190,6 @@ func hostRequest(host string, otlp []byte) (*collector.ExportTraceServiceRequest
 	return &request, spans, true
 }
 
-// hostSpanAttrs drops the attributes a host may not set and removes URL
-// queries from the rest.
 func hostSpanAttrs(attrs []*commonpb.KeyValue) []*commonpb.KeyValue {
 	out := attrs[:0]
 	for _, a := range attrs {

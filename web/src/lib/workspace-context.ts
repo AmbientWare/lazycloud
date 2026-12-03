@@ -18,7 +18,6 @@ export const WorkspaceLiveUpdatesContext = createContext<WorkspaceLiveUpdatesCon
   null,
 );
 
-/** Active workspace resolved from the `/w/$workspace` route param. */
 export function useWorkspace(): WorkspaceContextValue {
   const value = useContext(WorkspaceContext);
   if (!value) {

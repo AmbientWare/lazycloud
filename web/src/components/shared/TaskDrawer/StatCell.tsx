@@ -14,7 +14,7 @@ export function StatCell({
   return (
     <div className={cn("px-4 py-2.5", className)}>
       <div className="micro-label">{label}</div>
-      <div className="readout mt-1 text-[15px]">{value}</div>
+      <div className="readout mt-1 text-base">{value}</div>
     </div>
   );
 }

@@ -10,16 +10,13 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from lazycloud._shared.enums import StringEnum
-from lazycloud.control import ResourceControlBinding, storage_client
+from lazycloud.control import StorageControlBinding
 
-# Declaring a volume loads no storage client or API models.
 if TYPE_CHECKING:
-    from lazycloud.clients.storage import StorageClient
     from lazycloud.contracts import api
 
 DEFAULT_VOLUME_MOUNT_ROOT = "/volumes"
 DEFAULT_MULTIPART_CHUNK_SIZE_BYTES = 5 * 1024 * 1024
-# put() sends files above this size as a multipart upload.
 MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024
 _PUT_PART_SIZE_BYTES = 16 * 1024 * 1024
 _MAX_UPLOAD_PARTS = 10_000
@@ -119,8 +116,6 @@ class MultipartAbort:
 
 @dataclass(frozen=True, slots=True)
 class VolumeMount:
-    """A volume, or a cloud bucket described by `config`, as a workload mounts it."""
-
     name: str
     mount_path: str
     read_only: bool = False
@@ -174,22 +169,12 @@ class CloudBucket:
 
 
 @dataclass(slots=True)
-class Volume(ResourceControlBinding["StorageClient"]):
+class Volume(StorageControlBinding):
     name: str
     mount_path: str | None = None
     workspace: str | None = None
     ready: bool = field(default=False, init=False)
     volume_id: str | None = field(default=None, init=False)
-    client: StorageClient | None = field(default=None, init=False, repr=False)
-    endpoint: str | None = field(default=None, init=False, repr=False)
-    token: str | None = field(default=None, init=False, repr=False)
-    timeout_seconds: float = field(default=10.0, init=False, repr=False)
-
-    @property
-    def control_client(self) -> StorageClient:
-        if self.client is None:
-            self.client = storage_client(self._config())
-        return self.client
 
     def get_or_create(self) -> bool:
         self.create()

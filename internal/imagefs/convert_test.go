@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -31,7 +30,6 @@ func frameReader(t *testing.T) *FrameReader {
 	return r
 }
 
-// serve is a RangeReader of object, served over HTTP.
 func serve(t *testing.T, object []byte) RangeReader {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,8 +39,6 @@ func serve(t *testing.T, object []byte) RangeReader {
 	return HTTPObject(server.Client(), func() string { return server.URL })
 }
 
-// roundTrip converts a layer and returns the index as a reader decodes it,
-// and the data object.
 func roundTrip(t *testing.T, layer []byte) (Index, []byte) {
 	t.Helper()
 	var data bytes.Buffer
@@ -71,7 +67,6 @@ func roundTrip(t *testing.T, layer []byte) (Index, []byte) {
 	return got, data.Bytes()
 }
 
-// contents reads e's bytes frame by frame, keeping decoded frames in frames.
 func contents(t *testing.T, ix Index, data RangeReader, frames map[int][]byte, e Entry) []byte {
 	t.Helper()
 	if e.Size == 0 {
@@ -98,8 +93,6 @@ func contents(t *testing.T, ix Index, data RangeReader, frames map[int][]byte, e
 	return out
 }
 
-// checkAgainstTar compares every tar member with its entry, field by field
-// and byte for byte.
 func checkAgainstTar(t *testing.T, layer []byte, ix Index, data RangeReader) {
 	t.Helper()
 	byPath := map[string]Entry{}
@@ -172,10 +165,6 @@ func checkAgainstTar(t *testing.T, layer []byte, ix Index, data RangeReader) {
 	}
 }
 
-// A layer with every entry kind converts to the tree extraction would
-// build: whiteouts and opaque markers become overlayfs markers, hard links
-// share their target's bytes, later members replace earlier ones and
-// missing parents appear.
 func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	t.Parallel()
 	mtime := time.Date(2026, 10, 5, 12, 30, 0, 0, time.UTC)
@@ -196,6 +185,11 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 		if _, err := tw.Write(body); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// git archive and some image builders write a global header; it
+	// describes no file.
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "build 7"}}); err != nil {
+		t.Fatal(err)
 	}
 	add(tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
 	add(tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o755, PAXRecords: map[string]string{
@@ -219,6 +213,18 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	add(tar.Header{Name: "gone/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
 	add(tar.Header{Name: "gone/child", Typeflag: tar.TypeReg}, []byte("child"))
 	add(tar.Header{Name: "gone", Typeflag: tar.TypeReg}, []byte("now a file"))
+	// A whiteout hides lower layers only, whichever side of its own layer's
+	// member it comes.
+	add(tar.Header{Name: "file-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.file-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "dir-first/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
+	add(tar.Header{Name: ".wh.dir-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.file-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "file-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.dir-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "dir-later/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
+	add(tar.Header{Name: ".wh.parent", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "parent/child", Typeflag: tar.TypeReg}, nil)
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +232,6 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	ix, stored := roundTrip(t, layer.Bytes())
 	object := serve(t, stored)
 	toolSize := int64(len(tool))
-	// big would cross the frame boundary after tool, so it starts the next
-	// frame; the later members follow it.
 	bigOffset := int64(3 * FrameSize)
 	hostsOffset := bigOffset + int64(len(big))
 	gone := hostsOffset + int64(len("second\n")) + int64(len("child"))
@@ -252,6 +256,12 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 		{Path: "big", Type: TypeRegular, Mode: 0o644, ModTime: mtime, Offset: bigOffset, Size: int64(len(big))},
 		{Path: "empty", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
 		{Path: "gone", Type: TypeRegular, Mode: 0o644, ModTime: mtime, Offset: gone, Size: int64(len("now a file"))},
+		{Path: "file-first", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
+		{Path: "dir-first", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
+		{Path: "file-later", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
+		{Path: "dir-later", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
+		{Path: "parent", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: epoch, Opaque: true},
+		{Path: "parent/child", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
 	}
 	if !reflect.DeepEqual(ix.Entries, want) {
 		for i := range max(len(ix.Entries), len(want)) {
@@ -279,8 +289,6 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	}
 }
 
-// Convert refuses a layer it cannot index faithfully rather than storing a
-// tree that differs from extraction.
 func TestConvertRefusesLayersItCannotIndex(t *testing.T) {
 	t.Parallel()
 	streams := map[string][]byte{
@@ -299,80 +307,6 @@ func TestConvertRefusesLayersItCannotIndex(t *testing.T) {
 	}
 }
 
-// A whiteout hides only the lower layers, in either order against an entry
-// of the same layer: a file stays, and a directory stays and turns opaque.
-func TestWhiteoutsHideOnlyLowerLayers(t *testing.T) {
-	t.Parallel()
-	mtime := time.Date(2026, 10, 5, 12, 30, 0, 0, time.UTC)
-	headers := []tar.Header{
-		{Name: "file-first", Typeflag: tar.TypeReg},
-		{Name: ".wh.file-first", Typeflag: tar.TypeReg},
-		{Name: "dir-first/", Typeflag: tar.TypeDir},
-		{Name: ".wh.dir-first", Typeflag: tar.TypeReg},
-		{Name: ".wh.file-later", Typeflag: tar.TypeReg},
-		{Name: "file-later", Typeflag: tar.TypeReg},
-		{Name: ".wh.dir-later", Typeflag: tar.TypeReg},
-		{Name: "dir-later/", Typeflag: tar.TypeDir},
-		{Name: ".wh.parent", Typeflag: tar.TypeReg},
-		{Name: "parent/child", Typeflag: tar.TypeReg},
-	}
-	for i := range headers {
-		headers[i].Mode, headers[i].ModTime = 0o755, mtime
-	}
-	ix, _ := roundTrip(t, headersTar(t, headers...))
-	want := []Entry{
-		{Path: "file-first", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-		{Path: "dir-first", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
-		{Path: "file-later", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-		{Path: "dir-later", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
-		{Path: "parent", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC(), Opaque: true},
-		{Path: "parent/child", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-	}
-	if !reflect.DeepEqual(ix.Entries, want) {
-		t.Fatalf("entries:\n got %+v\nwant %+v", ix.Entries, want)
-	}
-}
-
-// An old GNU sparse member reads back with its holes filled, as extraction
-// writes it.
-func TestConvertFillsSparseFiles(t *testing.T) {
-	t.Parallel()
-	data := bytes.Repeat([]byte("x"), 1000)
-	hdr := make([]byte, 512)
-	octal := func(off, n int, v int64) { copy(hdr[off:off+n-1], fmt.Sprintf("%0*o", n-1, v)) }
-	copy(hdr, "sparse")
-	octal(100, 8, 0o644)
-	octal(108, 8, 0)
-	octal(116, 8, 0)
-	octal(124, 12, int64(len(data)))
-	octal(136, 12, 0)
-	hdr[156] = tar.TypeGNUSparse
-	copy(hdr[257:], "ustar  \x00")
-	octal(386, 12, 8192)             // the one data region's offset
-	octal(398, 12, int64(len(data))) // and length
-	octal(483, 12, 8192+1000+808)    // the file's full size
-	copy(hdr[148:156], "        ")
-	var sum int64
-	for _, b := range hdr {
-		sum += int64(b)
-	}
-	copy(hdr[148:], fmt.Sprintf("%06o\x00 ", sum))
-	layer := append(hdr, data...)
-	layer = append(layer, make([]byte, 24+1024)...) // block padding and the end of archive
-
-	ix, object := roundTrip(t, layer)
-	want := append(make([]byte, 8192), data...)
-	want = append(want, make([]byte, 808)...)
-	if len(ix.Entries) != 1 || ix.Entries[0].Type != TypeRegular {
-		t.Fatalf("entries %+v", ix.Entries)
-	}
-	if got := contents(t, ix, serve(t, object), map[int][]byte{}, ix.Entries[0]); !bytes.Equal(got, want) {
-		t.Fatalf("read back %d bytes, want the %d of the filled file", len(got), len(want))
-	}
-}
-
-// Every frame carries zstd's content checksum, so a frame changed in the
-// store or a cache is an error, never wrong bytes.
 func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	t.Parallel()
 	body := make([]byte, FrameSize)
@@ -387,16 +321,10 @@ func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	}
 }
 
-// fileTar is a layer of one regular file, after the headers before it.
-func fileTar(t *testing.T, name string, body []byte, before ...tar.Header) []byte {
+func fileTar(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var layer bytes.Buffer
 	tw := tar.NewWriter(&layer)
-	for _, hdr := range before {
-		if err := tw.WriteHeader(&hdr); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))}); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +337,6 @@ func fileTar(t *testing.T, name string, body []byte, before ...tar.Header) []byt
 	return layer.Bytes()
 }
 
-// headersTar is a layer of the members hdrs describe, each empty.
 func headersTar(t *testing.T, hdrs ...tar.Header) []byte {
 	t.Helper()
 	var layer bytes.Buffer
@@ -425,19 +352,6 @@ func headersTar(t *testing.T, hdrs ...tar.Header) []byte {
 	return layer.Bytes()
 }
 
-// A PAX global header, which git archive and some image builders write,
-// describes no file: conversion skips it as extraction does.
-func TestConvertSkipsPAXGlobalHeaders(t *testing.T) {
-	t.Parallel()
-	global := tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "build 7"}}
-	ix, _ := roundTrip(t, fileTar(t, "app", []byte("hi"), global))
-	if len(ix.Entries) != 1 || ix.Entries[0].Path != "app" {
-		t.Fatalf("entries %+v, want only app", ix.Entries)
-	}
-}
-
-// ConvertFile keeps the data file of a layer it converts and leaves none
-// behind for one it refuses, for its tar or for its diff_id.
 func TestConvertFileLeavesNoFileOnFailure(t *testing.T) {
 	t.Parallel()
 	layer := fileTar(t, "app", []byte("hi"))

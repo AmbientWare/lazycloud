@@ -10,22 +10,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// workspaceDir is where relative paths of the control API resolve, and
-// where processes and shells start.
 const workspaceDir = "/workspace"
 
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// login is the account a shell or SSH session runs as. Sessions run with the
-// supervisor's own identity; the account supplies the home and shell.
 type login struct {
 	user  string
 	home  string
 	shell string
 }
 
-// currentLogin is the passwd account of the supervisor's uid. It is read for
-// every session, so a changed login shell takes effect at once.
 func currentLogin() login {
 	uid := strconv.Itoa(os.Getuid())
 	l := login{user: uid, home: "/"}
@@ -64,14 +58,11 @@ func executableFile(path string) bool {
 	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
 }
 
-// usableDir reports whether dir is a directory the supervisor can enter.
 func usableDir(dir string) bool {
 	info, err := os.Stat(dir)
 	return err == nil && info.IsDir() && unix.Access(dir, unix.X_OK) == nil
 }
 
-// sessionDir is where a shell starts: the workspace when the container has
-// one, else the login's home, else /.
 func sessionDir(l login) string {
 	for _, dir := range []string{workspaceDir, l.home} {
 		if usableDir(dir) {
@@ -81,8 +72,6 @@ func sessionDir(l login) string {
 	return "/"
 }
 
-// containerEnvironment is the container's environment without the agent
-// link socket, which only the supervisor uses.
 func containerEnvironment() []string {
 	env := make([]string, 0, len(os.Environ()))
 	for _, kv := range os.Environ() {
@@ -93,8 +82,6 @@ func containerEnvironment() []string {
 	return env
 }
 
-// mergeEnvironment returns base with each NAME=value of overrides replacing
-// or appending to it, in order.
 func mergeEnvironment(base []string, overrides ...string) []string {
 	index := make(map[string]int, len(base)+len(overrides))
 	env := make([]string, 0, len(base)+len(overrides))
@@ -113,7 +100,6 @@ func mergeEnvironment(base []string, overrides ...string) []string {
 	return env
 }
 
-// loginEnvironment is the container environment for a session of l.
 func loginEnvironment(base []string, l login, extra ...string) []string {
 	env := mergeEnvironment(base, append([]string{
 		"HOME=" + l.home, "USER=" + l.user, "LOGNAME=" + l.user, "SHELL=" + l.shell,

@@ -30,8 +30,6 @@ type DrainContainersOnHostRow struct {
 	ImageBuildID *uuid.UUID
 }
 
-// Starting and ready containers on the host stop claiming; the host stops
-// them once their running attempts finish.
 func (q *Queries) DrainContainersOnHost(ctx context.Context, arg DrainContainersOnHostParams) ([]DrainContainersOnHostRow, error) {
 	rows, err := q.db.Query(ctx, drainContainersOnHost, arg.HostID, arg.WorkspaceIds)
 	if err != nil {
@@ -59,8 +57,6 @@ join releases r on r.id = c.release_id
 where c.host_id = any($1::uuid[]) and c.state <> 'stopped' and c.purpose = 'serve' and release_moves(r.spec)
 `
 
-// The releases with live serve containers on the hosts that could move to
-// Spot.
 func (q *Queries) MovableReleasesOnHosts(ctx context.Context, hostIds []uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, movableReleasesOnHosts, hostIds)
 	if err != nil {

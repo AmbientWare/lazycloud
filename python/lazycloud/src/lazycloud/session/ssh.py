@@ -1,11 +1,3 @@
-"""Local SSH setup for deployed pods: key, certificate, pinned host keys, and config.
-
-Everything lives under the client's state home in ``ssh/``. The key never leaves
-this machine; the control plane only ever sees its public half, which it signs
-into a short-lived certificate for one workspace. Each workspace has its own
-certificate authority, so each workspace gets its own certificate file.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -20,8 +12,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from secrets import token_hex
 
+from lazycloud._shared.durable_files import write_atomic
 from lazycloud._shared.ssh import SSH_LOGIN_USER, ssh_host_label
 from lazycloud.clients.api import pages
 from lazycloud.clients.workloads import WorkloadsClient
@@ -98,7 +90,6 @@ def list_ssh_hosts(
     pod: str | None = None,
     role: PodRole | None = None,
 ) -> SshHostList:
-    """The workspace's SSH hosts as the control plane lists them, every page."""
     hosts = [
         SshPodHost(
             alias=item.alias,
@@ -117,8 +108,6 @@ def list_ssh_hosts(
 
 @dataclass(slots=True)
 class SshAccess:
-    """SSH setup for one workspace, addressed by the workspace's name."""
-
     client: WorkloadsClient
     workspace: str
     paths: SshPaths
@@ -143,7 +132,6 @@ class SshAccess:
         self.paths.key.chmod(_PRIVATE_FILE_MODE)
 
     def refresh_certificate(self, *, force: bool = False) -> bool:
-        """Sign the key again when its certificate is missing, stale, or for another key."""
         self.ensure_key()
         public_key = self.paths.public_key.read_text(encoding="utf-8").strip()
         certificate = self.paths.certificate(self.workspace)
@@ -151,7 +139,7 @@ class SshAccess:
             return False
         response = self.client.create_ssh_certificate(public_key)
         _private_directory(certificate.parent)
-        _write_atomic(certificate, response.certificate.strip() + "\n", _PUBLIC_FILE_MODE)
+        write_atomic(certificate, f"{response.certificate.strip()}\n".encode(), _PUBLIC_FILE_MODE)
         return True
 
     def write_hosts(self, hosts: list[SshPodHost]) -> None:
@@ -160,19 +148,15 @@ class SshAccess:
         _private_directory(self.paths.hosts)
         self._write_known_hosts(hosts)
         for host in hosts:
-            _write_atomic(
-                self.paths.host_config(host.alias), self._host_block(host), _PRIVATE_FILE_MODE
+            write_atomic(
+                self.paths.host_config(host.alias),
+                self._host_block(host).encode(),
+                _PRIVATE_FILE_MODE,
             )
         include = f"Include {_config_path(self.paths.hosts)}/*.conf\n"
-        _write_atomic(self.paths.config, include, _PRIVATE_FILE_MODE)
+        write_atomic(self.paths.config, include.encode(), _PRIVATE_FILE_MODE)
 
     def sync_hosts(self, hosts: list[SshPodHost], *, app: str | None = None) -> list[str]:
-        """Write these hosts and remove this workspace's others; returns the removed aliases.
-
-        A host file belongs to this workspace only when its owner header says so,
-        so files for other workspaces and files this CLI did not write stay. With
-        `app`, only that app's hosts are replaced.
-        """
         self.write_hosts(hosts)
         current = {host.alias for host in hosts}
         removed = sorted(
@@ -188,9 +172,9 @@ class SshAccess:
                 for line in self.paths.known_hosts.read_text(encoding="utf-8").splitlines()
                 if line.split(" ", 1)[0] not in removed
             ]
-            _write_atomic(
+            write_atomic(
                 self.paths.known_hosts,
-                "\n".join(kept) + "\n" if kept else "",
+                ("\n".join(kept) + "\n" if kept else "").encode(),
                 _PUBLIC_FILE_MODE,
             )
         return removed
@@ -202,8 +186,6 @@ class SshAccess:
         )
 
     def _refuse_alias_collisions(self, hosts: list[SshPodHost]) -> None:
-        # Labels are lowercased and hyphenated, so distinct app/pod names can
-        # meet at one alias; pinning two host keys under it would break both.
         owners: dict[str, str] = {}
         for host in hosts:
             owner = self._host_owner(host)
@@ -265,7 +247,8 @@ class SshAccess:
         )
         kept = [line for line in existing if line.split(" ", 1)[0] not in aliases]
         pinned = [f"{host.alias} {_key_type_and_blob(host.host_public_key)}" for host in hosts]
-        _write_atomic(self.paths.known_hosts, "\n".join([*kept, *pinned]) + "\n", _PUBLIC_FILE_MODE)
+        pins = "\n".join([*kept, *pinned]) + "\n"
+        write_atomic(self.paths.known_hosts, pins.encode(), _PUBLIC_FILE_MODE)
 
     def _certificate_current(self, certificate: Path, public_key: str) -> bool:
         try:
@@ -282,10 +265,6 @@ class SshAccess:
 
 
 def install_ssh_include(paths: SshPaths, *, user_config: Path | None = None) -> bool:
-    """Name the LazyCloud config at the top of the user's OpenSSH config once.
-
-    Returns whether the user's config changed. Nothing else in it is touched.
-    """
     target = user_config or Path.home() / ".ssh" / "config"
     include = f"Include {_config_path(paths.config)}"
     existing = target.read_text(encoding="utf-8") if target.exists() else ""
@@ -295,7 +274,8 @@ def install_ssh_include(paths: SshPaths, *, user_config: Path | None = None) -> 
             return False
     _private_directory(target.parent)
     mode = target.stat().st_mode & 0o777 if target.exists() else _PRIVATE_FILE_MODE
-    _write_atomic(target, f"{include}\n\n{existing}" if existing else f"{include}\n", mode)
+    content = f"{include}\n\n{existing}" if existing else f"{include}\n"
+    write_atomic(target, content.encode(), mode)
     return True
 
 
@@ -315,13 +295,6 @@ def bridge_stdio(
     on_first_byte: Callable[[], None] | None = None,
     on_failure: Callable[[str], None] | None = None,
 ) -> int:
-    """Carry SSH bytes between stdin/stdout and the pod tunnel until either side ends.
-
-    Stdout carries the SSH stream and nothing else; every diagnostic goes to stderr,
-    through `on_failure` when given. `on_first_byte` runs once, before the pod's
-    first byte is written: the tunnel is accepted before the pod answers, so the
-    first byte is when the connection is really made.
-    """
     from websockets.exceptions import ConnectionClosed, InvalidHandshake
     from websockets.sync.client import connect
 
@@ -336,7 +309,6 @@ def bridge_stdio(
             close_timeout=5,
             max_size=None,
             compression=None,
-            # SSH keepalives cover the idle stream.
             ping_interval=None,
         )
     except (OSError, InvalidHandshake) as exc:
@@ -382,8 +354,6 @@ def _report_failure(message: str) -> None:
 
 
 def current_cli_command() -> tuple[str, ...]:
-    """How ssh should invoke this CLI: the installation running now, not
-    whichever `lazycloud` its PATH finds first, which may be another version."""
     return (sys.executable, "-m", "lazycloud.cli.main")
 
 
@@ -459,24 +429,6 @@ def _quoted_exec(command: str) -> str:
 
 def _private_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True, mode=_DIRECTORY_MODE)
-
-
-def _write_atomic(path: Path, content: str, mode: int) -> None:
-    staged = path.with_name(f".{path.name}.{os.getpid()}.{token_hex(4)}")
-    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.fchmod(descriptor, mode)
-        view = memoryview(content.encode("utf-8"))
-        while view:
-            view = view[os.write(descriptor, view) :]
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    try:
-        os.replace(staged, path)
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
 
 
 __all__ = [

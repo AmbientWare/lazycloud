@@ -1,5 +1,4 @@
 -- name: InstanceRelease :one
--- The release an instance runs, with its workload, in the workspace.
 select r.id, r.workload_id, w.kind, w.name, a.name as app_name, a.workspace_id, r.version, r.spec,
        release_mounters(r.spec) as mounters,
        (w.desired_state <> 'deleted' and a.state = 'active' and ws.state = 'active')::bool as live
@@ -23,7 +22,6 @@ from releases r where r.id = @release_id
 returning id, created_at;
 
 -- name: InstanceView :one
--- A container as an instance: its release, workload and lifetime.
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, w.kind, c.state,
        c.purpose, c.keep_warm_seconds, c.active_until, c.stop_reason, c.exit_message, c.exit_code,
        c.created_at, c.ready_at, c.host_id, c.exposed_ports, r.spec
@@ -34,34 +32,27 @@ join apps a on a.id = w.app_id
 where c.id = @id and c.workspace_id = @workspace_id;
 
 -- name: UpsertContainerLeases :exec
--- Holder keeps the containers active for ttl_seconds more.
 insert into container_leases (container_id, holder_id, expires_at)
 select unnest(@container_ids::uuid[]), @holder_id, now() + make_interval(secs => @ttl_seconds::float8)
 on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at;
 
 -- name: EndContainerLeases :exec
--- The connections ended now. The rows stay so a container stays active for
--- its keep-warm window after the last one; the sweep deletes them later.
 update container_leases set expires_at = least(expires_at, now())
 where holder_id = @holder_id and container_id = any(@container_ids::uuid[]);
 
 -- name: DeleteOldContainerLeases :exec
--- Leases of stopped containers, and leases past any keep-warm window.
 delete from container_leases l
 using containers c
 where c.id = l.container_id
   and (c.state = 'stopped' or l.expires_at < now() - interval '8 days');
 
 -- name: TouchContainer :exec
--- A call on the container is activity: it stays active for its keep-warm
--- window. Writes only when that moves active_until by a meaningful amount.
 update containers
 set active_until = now() + make_interval(secs => keep_warm_seconds)
 where id = @id and keep_warm_seconds is not null and state <> 'stopped'
   and (active_until is null or active_until < now() + make_interval(secs => keep_warm_seconds / 2.0));
 
 -- name: SetContainerTTL :one
--- ttl seconds from now become the instance's idle window; null never idles.
 update containers
 set keep_warm_seconds = sqlc.narg('keep_warm_seconds'),
     active_until = case when sqlc.narg('keep_warm_seconds')::int is null then null
@@ -70,8 +61,6 @@ where id = @id and workspace_id = @workspace_id and state in ('pending', 'starti
 returning keep_warm_seconds, active_until;
 
 -- name: DrainIdleInstances :many
--- Ready instances and shell containers past their lifetime with no
--- connection inside its window drain; their hosts stop them.
 update containers c
 set state = 'draining', drain_started_at = now()
 where c.id in (
@@ -90,9 +79,6 @@ where c.id in (
 returning c.id, c.host_id;
 
 -- name: PodReleases :many
--- Pod releases after @after_id that need a decision: live serve
--- containers, a wake or a count, or an always-on active release. Each source
--- reads live rows only.
 with candidates as (
     select c.release_id
     from containers c
@@ -153,8 +139,6 @@ cross join lateral (
            count(*) filter (where c.state = 'starting') as starting,
            count(*) filter (where c.state = 'ready') as ready,
            count(*) filter (where c.state = 'draining') as draining,
-           -- Starting containers and ready ones still inside their
-           -- keep-warm window or holding a connection.
            count(*) filter (where c.state = 'starting' or (c.state = 'ready' and (
                c.keep_warm_seconds is null or c.active_until is null or c.active_until > now()
                or exists (
@@ -166,10 +150,6 @@ cross join lateral (
 order by r.id;
 
 -- name: DrainExcessContainers :many
--- Idle ready containers first, then the newest: the oldest active ones are
--- the warmest and hold connections. Supervisors finish requests in flight
--- before they exit, and the edge stops routing to a container once it sees
--- the drain.
 update containers
 set state = 'draining', drain_started_at = now()
 where id in (
@@ -188,8 +168,6 @@ where id in (
 returning id, host_id;
 
 -- name: LockPodWorkload :one
--- A pod in the workspace with its app, locked so a scale, wake or park is
--- decided against its current state.
 select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
@@ -204,12 +182,10 @@ insert into pod_states (workload_id, replicas) values (@workload_id, @replicas)
 on conflict (workload_id) do update set replicas = excluded.replicas;
 
 -- name: WakePod :exec
--- A connection or Start asks for a container now.
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, now(), false)
 on conflict (workload_id) do update set woken_at = now(), parked = false;
 
 -- name: ParkPod :exec
--- A stop overrides an earlier scale.
 insert into pod_states (workload_id, woken_at, parked) values (@workload_id, null, true)
 on conflict (workload_id) do update set woken_at = null, parked = true, replicas = null;
 
@@ -229,7 +205,6 @@ where workload_id = @workload_id::uuid and purpose = 'serve' and state = 'pendin
 returning id;
 
 -- name: ContainerRoute :one
--- A live container with what routing to it needs.
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
        w.id as workload_id, w.kind, a.state as app_state, w.desired_state, r.spec, c.created_by_container
 from containers c
@@ -240,7 +215,6 @@ join workspaces ws on ws.id = c.workspace_id
 where c.id = @id;
 
 -- name: PodRelease :one
--- A pod or sandbox release with what routing to it needs.
 select r.id, r.workload_id, w.kind, a.workspace_id, ws.name as workspace_name, r.spec,
        (w.desired_state = 'active' and a.state = 'active')::bool as accepting
 from releases r
@@ -259,7 +233,6 @@ returning host_id, block_network, allow_list, network_version;
 select state, network_applied_version, network_error from containers where id = @id;
 
 -- name: RecordNetworkApplied :one
--- Keeps the newest version a host reports for a container it holds.
 update containers set network_applied_version = @version, network_error = sqlc.narg('error')
 where id = @id and host_id = @host_id and network_applied_version < @version
 returning id;
@@ -268,8 +241,6 @@ returning id;
 select block_network, allow_list from containers where id = @id and workspace_id = @workspace_id;
 
 -- name: NetworkPoliciesOnHost :many
--- Live containers on the host whose policy changed after their start, which
--- carried the first one.
 select id, block_network, allow_list, network_version from containers
 where host_id = @host_id and state in ('starting', 'ready', 'draining') and network_version > 0
 order by id;
@@ -281,7 +252,6 @@ where id = @id and workspace_id = @workspace_id and state <> 'stopped'
 returning exposed_ports;
 
 -- name: ListSandboxes :many
--- Sandbox containers newest first below the cursor.
 select c.id, c.release_id::uuid as release_id, a.name as app_name, w.name as workload_name, c.state, c.stop_reason,
        c.created_at, c.ready_at, c.stopped_at, r.spec
 from containers c
@@ -326,8 +296,6 @@ order by 1;
 select release_id::uuid as release_id from containers where id = @id and release_id is not null;
 
 -- name: StopUnservedPendingInstances :many
--- Pending instances and shell containers whose workload stopped, app
--- paused or workspace is being deleted never start.
 update containers c
 set state = 'stopped', stop_reason = 'stopped', exit_message = 'the workload stopped', stopped_at = now()
 from releases r
@@ -339,8 +307,6 @@ where r.id = c.release_id and c.purpose <> 'serve' and c.state = 'pending'
 returning c.id;
 
 -- name: DrainUnservedInstances :many
--- Running instances and shell containers of such workloads drain; their
--- hosts stop them.
 update containers c
 set state = 'draining', drain_started_at = now()
 from releases r

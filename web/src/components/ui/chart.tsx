@@ -49,7 +49,6 @@ function ChartContainer({
     width: number;
     height: number;
   };
-  /** Shown over the plot while it has nothing to draw; the frame and axes stay. */
   empty?: React.ReactNode;
 }) {
   const uniqueId = React.useId();
@@ -71,7 +70,7 @@ function ChartContainer({
           {children}
         </RechartsPrimitive.ResponsiveContainer>
         {empty ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-2xs text-muted-foreground">
             {empty}
           </div>
         ) : null}
@@ -164,7 +163,7 @@ function ChartTooltipContent({
   return (
     <div
       className={cn(
-        "grid min-w-[8rem] items-start gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl",
+        "grid min-w-32 items-start gap-1.5 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs shadow-lg",
         className,
       )}
     >
@@ -297,7 +296,6 @@ function ChartLegendContent({
   );
 }
 
-// Helper to extract item config from a payload.
 function getPayloadConfigFromPayload(config: ChartConfig, payload: unknown, key: string) {
   if (typeof payload !== "object" || payload === null) {
     return undefined;
@@ -323,6 +321,13 @@ function getPayloadConfigFromPayload(config: ChartConfig, payload: unknown, key:
   return configLabelKey in config ? config[configLabelKey] : config[key];
 }
 
+const axisStyle = {
+  stroke: "var(--muted-foreground)",
+  tickLine: false,
+  axisLine: false,
+  tick: { fontSize: 11 },
+} as const;
+
 /**
  * Fixed Y-axis ticks for a plot with nothing to draw. Recharts draws no ticks
  * on an axis without data unless its domain may overflow.
@@ -331,8 +336,29 @@ function emptyAxis(empty: boolean, ticks: number[]) {
   return empty ? { domain: [0, ticks.at(-1) ?? 0], ticks, allowDataOverflow: true } : {};
 }
 
+function formatChartValue(
+  value: TooltipValueType | undefined,
+  formatValue: (value: number) => string,
+): string {
+  if (value === undefined || value === null) return "";
+  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
+  return Number.isFinite(numberValue) ? formatValue(numberValue) : String(value);
+}
+
+function ChartTooltipRow({ name, value }: { name: React.ReactNode; value: React.ReactNode }) {
+  return (
+    <div className="flex flex-1 items-center justify-between gap-2 leading-none">
+      <span className="text-muted-foreground">{name}</span>
+      <span className="font-mono font-medium tabular-nums text-foreground">{value}</span>
+    </div>
+  );
+}
+
 export {
+  axisStyle,
   emptyAxis,
+  formatChartValue,
+  ChartTooltipRow,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,

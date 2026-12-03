@@ -55,18 +55,17 @@ type Grant struct {
 
 // standing is an account's billing state as admission reads it.
 type standing struct {
-	user          uuid.UUID
-	plan          Plan
-	status        string
-	hasCard       bool
-	complimentary bool
-	limit         *int64
-	balance       int64
-	monthSpent    int64
-	changePending bool
-	entitlements  Entitlements
-	// limits are the workspace and member limits additions are held to.
-	limits Entitlements
+	user           uuid.UUID
+	plan           Plan
+	status         string
+	hasCard        bool
+	complimentary  bool
+	limit          *int64
+	balance        int64
+	monthSpent     int64
+	changePending  bool
+	entitlements   Entitlements
+	stricterLimits Entitlements
 }
 
 // readStanding returns the account of user, creating it on first use.
@@ -86,27 +85,20 @@ func readStanding(ctx context.Context, q *Queries, user uuid.UUID) (standing, er
 		user: user, plan: plan, status: row.Status, hasCard: row.PaymentMethodAttachedAt != nil,
 		complimentary: row.ComplimentarySince != nil, limit: row.MonthlyUsageLimitNanos,
 		balance: row.BalanceNanos - row.AccruedNanos, changePending: row.PlanChangePending,
+		monthSpent: spentThisMonth(row.Now, row.MonthStartedAt, row.MonthSpentNanos, row.AccruedNanos),
 	}
-	// A month the rollup has not reached yet has spent nothing but what is
-	// accruing.
-	if row.MonthStartedAt.Equal(monthStart(row.Now)) {
-		s.monthSpent = row.MonthSpentNanos
-	}
-	s.monthSpent += row.AccruedNanos
 	s.entitlements, err = accountEntitlements(plan, s.hasCard, s.complimentary)
 	if err != nil {
 		return standing{}, err
 	}
-	s.limits = s.entitlements
+	s.stricterLimits = s.entitlements
 	if row.ScheduledTermsVersion != nil && !s.complimentary {
-		// While a cheaper plan is scheduled, additions are held to the
-		// stricter of the two, so the account fits it when it applies.
 		next, err := planOfTerms(TermsVersion(*row.ScheduledTermsVersion))
 		if err != nil {
 			return standing{}, err
 		}
-		s.limits.MaxWorkspaces = stricter(s.limits.MaxWorkspaces, next.Entitlements.MaxWorkspaces)
-		s.limits.MaxMembers = stricter(s.limits.MaxMembers, next.Entitlements.MaxMembers)
+		s.stricterLimits.MaxWorkspaces = stricter(s.stricterLimits.MaxWorkspaces, next.Entitlements.MaxWorkspaces)
+		s.stricterLimits.MaxMembers = stricter(s.stricterLimits.MaxMembers, next.Entitlements.MaxMembers)
 	}
 	return s, nil
 }
@@ -142,8 +134,9 @@ const statusPastDue = "past_due"
 // billing account may take on req. It refuses GPU work only the platform
 // fleet can serve, naming only models it does not offer, as Unsupported;
 // work the account cannot pay for as PaymentRequired; and cold work at the
-// concurrency limit as LimitReached. Starting containers takes the account's container lock for the
-// rest of tx, so concurrent starts count each other.
+// concurrency limit as LimitReached. Starting containers takes the
+// account's container lock for the rest of tx, so concurrent starts count
+// each other.
 func Admit(ctx context.Context, tx pgx.Tx, req Request) (Grant, error) {
 	q := New(tx)
 	ws, err := q.AdmissionWorkspace(ctx, req.Workspace)
@@ -157,8 +150,8 @@ func Admit(ctx context.Context, tx pgx.Tx, req Request) (Grant, error) {
 		}
 	}
 	if req.Start > 0 {
-		if err := q.LockAccountContainers(ctx, owner); err != nil {
-			return Grant{}, fmt.Errorf("lock account containers: %w", err)
+		if err := q.LockAccountPlanLimitedAdditions(ctx, owner); err != nil {
+			return Grant{}, fmt.Errorf("lock account plan-limited additions: %w", err)
 		}
 	}
 	s, err := readStanding(ctx, q, owner)
@@ -250,11 +243,7 @@ func (e Entitlements) gpuModels(requested []GPUType, fleet bool) ([]GPUType, *GP
 }
 
 func joinModels(models []GPUType) string {
-	names := make([]string, len(models))
-	for n, m := range models {
-		names[n] = string(m)
-	}
-	return strings.Join(names, ", ")
+	return strings.Join(gpuNames(models), ", ")
 }
 
 // planChangePending refuses plan-limited additions while a change is
@@ -265,12 +254,11 @@ func planChangePending() error {
 
 // AdmitWorkspace applies the owner's workspace limit to a new workspace,
 // inside the creating transaction. An account's first workspace is always
-// allowed.
+// allowed. Concurrent additions count each other.
 func AdmitWorkspace(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error {
 	q := New(tx)
-	// Concurrent additions count each other.
-	if err := q.LockAccountContainers(ctx, owner); err != nil {
-		return fmt.Errorf("lock account: %w", err)
+	if err := q.LockAccountPlanLimitedAdditions(ctx, owner); err != nil {
+		return fmt.Errorf("lock account plan-limited additions: %w", err)
 	}
 	owned, err := q.OwnedWorkspaceCount(ctx, owner)
 	if err != nil {
@@ -286,7 +274,7 @@ func AdmitWorkspace(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error {
 	if s.changePending {
 		return planChangePending()
 	}
-	if l := s.limits.MaxWorkspaces; !l.Unlimited && int(owned) >= l.Max {
+	if l := s.stricterLimits.MaxWorkspaces; !l.Unlimited && int(owned) >= l.Max {
 		return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
 			"this account already owns %d workspaces, which is the most its plan allows (%d)", owned, l.Max)}
 	}
@@ -304,16 +292,16 @@ type Candidate struct {
 // distinct people across every workspace the owner holds, the owner
 // included. An invitation holds a seat while it is open, so sending one
 // counts open offers; accepting one counts members. Someone already in
-// another of the owner's workspaces takes no new seat.
+// another of the owner's workspaces takes no new seat. Concurrent
+// invitations and acceptances count each other.
 func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candidate) error {
 	q := New(tx)
 	owner, err := q.WorkspaceOwner(ctx, workspace)
 	if err != nil {
 		return fmt.Errorf("read workspace owner: %w", err)
 	}
-	// Concurrent invitations and acceptances count each other.
-	if err := q.LockAccountContainers(ctx, owner); err != nil {
-		return fmt.Errorf("lock account: %w", err)
+	if err := q.LockAccountPlanLimitedAdditions(ctx, owner); err != nil {
+		return fmt.Errorf("lock account plan-limited additions: %w", err)
 	}
 	s, err := readStanding(ctx, q, owner)
 	if err != nil {
@@ -322,7 +310,7 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 	if s.changePending {
 		return planChangePending()
 	}
-	limit := s.limits.MaxMembers
+	limit := s.stricterLimits.MaxMembers
 	if limit.Unlimited {
 		return nil
 	}
@@ -364,12 +352,7 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 // would declare in total; Free allows none. The account must be able to pay
 // for the disk.
 func AdmitDisk(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, declaredBytes int64) error {
-	q := New(tx)
-	owner, err := q.WorkspaceOwner(ctx, workspace)
-	if err != nil {
-		return fmt.Errorf("read workspace owner: %w", err)
-	}
-	s, err := readStanding(ctx, q, owner)
+	s, err := workspaceStanding(ctx, New(tx), workspace)
 	if err != nil {
 		return err
 	}
@@ -386,27 +369,29 @@ func AdmitDisk(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, declaredByte
 // artifact, to a workspace whose owner cannot pay for them. Reads and
 // deletes stay open so the owner can take data out.
 func AdmitStorage(ctx context.Context, db DBTX, workspace uuid.UUID) error {
-	q := New(db)
-	owner, err := q.WorkspaceOwner(ctx, workspace)
-	if err != nil {
-		return fmt.Errorf("read workspace owner: %w", err)
-	}
-	s, err := readStanding(ctx, q, owner)
+	s, err := workspaceStanding(ctx, New(db), workspace)
 	if err != nil {
 		return err
 	}
 	return s.fundsRefusal()
 }
 
+func workspaceStanding(ctx context.Context, q *Queries, workspace uuid.UUID) (standing, error) {
+	owner, err := q.WorkspaceOwner(ctx, workspace)
+	if err != nil {
+		return standing{}, fmt.Errorf("read workspace owner: %w", err)
+	}
+	return readStanding(ctx, q, owner)
+}
+
 // AdmitCustomDomain refuses a custom domain to a workspace whose owner's
 // plan has none; Team and Business include them.
 func AdmitCustomDomain(ctx context.Context, tx pgx.Tx, workspace uuid.UUID) error {
-	q := New(tx)
-	owner, err := q.WorkspaceOwner(ctx, workspace)
+	owner, err := New(tx).WorkspaceOwner(ctx, workspace)
 	if err != nil {
 		return fmt.Errorf("read workspace owner: %w", err)
 	}
-	return admitCapability(ctx, q, owner, func(e Entitlements) bool { return e.CustomDomains }, "custom domains require the Team plan")
+	return AdmitAccountCustomDomain(ctx, tx, owner)
 }
 
 // AdmitAccountCustomDomain refuses registering a custom domain to an
@@ -444,12 +429,8 @@ func Retention(ctx context.Context, db DBTX, workspace uuid.UUID) (time.Duration
 		return 0, fmt.Errorf("read workspace owner: %w", err)
 	}
 	row, err := q.AccountStanding(ctx, owner)
-	free, ferr := PlanFor(PlanFree)
-	if ferr != nil {
-		return 0, ferr
-	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Duration(free.Entitlements.RetentionDays) * 24 * time.Hour, nil
+		row, err = AccountStandingRow{TermsVersion: string(TermsFree)}, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read billing account: %w", err)

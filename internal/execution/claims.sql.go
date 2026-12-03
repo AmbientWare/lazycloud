@@ -100,10 +100,6 @@ type ClaimQueuedTasksRow struct {
 	AvailableAt  time.Time
 }
 
-// Due queued tasks of the release become running attempts on the container.
-// Concurrent claimers skip each other's rows. The claim takes the longest
-// prefix whose inputs total at most max_input_bytes, and always the first
-// task, so the response stays within the host message limit.
 func (q *Queries) ClaimQueuedTasks(ctx context.Context, arg ClaimQueuedTasksParams) ([]ClaimQueuedTasksRow, error) {
 	rows, err := q.db.Query(ctx, claimQueuedTasks,
 		arg.ReleaseID,
@@ -171,8 +167,6 @@ type LockContainerForClaimRow struct {
 	Traceparent *string
 }
 
-// Claims of one container run one at a time, so its slot count holds.
-// Container transitions wait for the claim to commit.
 func (q *Queries) LockContainerForClaim(ctx context.Context, id uuid.UUID) (LockContainerForClaimRow, error) {
 	row := q.db.QueryRow(ctx, lockContainerForClaim, id)
 	var i LockContainerForClaimRow
@@ -195,7 +189,6 @@ order by available_at
 limit 1
 `
 
-// When the release's next queued task becomes due, if any.
 func (q *Queries) NextQueuedAt(ctx context.Context, releaseID uuid.UUID) (time.Time, error) {
 	row := q.db.QueryRow(ctx, nextQueuedAt, releaseID)
 	var available_at time.Time

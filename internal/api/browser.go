@@ -17,18 +17,12 @@ const (
 	signInCookie  = "__Host-lazycloud_sign_in"
 )
 
-// Browser sign-in routes. They answer with redirects because the caller is
-// a browser navigating; failures land on the dashboard's sign-in page with
-// a reason from a closed set.
 const (
 	signInStartPath   = "/auth/github/start"
 	signInPagePath    = "/signin"
 	signInDefaultPath = "/dashboard"
 )
 
-// startSignIn sets the sign-in cookie and sends the browser to GitHub. A
-// browser whose session cookie is still live goes straight to its return
-// path, so a sign-in link never makes a signed-in person sign in again.
 func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 	returnTo := r.URL.Query().Get("return_to")
 	if cookie, err := r.Cookie(SessionCookie); err == nil && cookie.Value != "" {
@@ -65,8 +59,6 @@ func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, start.AuthorizeURL, http.StatusFound)
 }
 
-// completeSignIn redeems GitHub's code, sets the session cookie and lands
-// the browser on its return path. GitHub's own error text is never shown.
 func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	http.SetCookie(w, expiredCookie(signInCookie))
@@ -98,8 +90,8 @@ func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: SessionCookie, Value: session.Token, Path: "/", Expires: session.ExpiresAt,
-		MaxAge: int(time.Until(session.ExpiresAt) / time.Second), HttpOnly: true, Secure: true,
+		Name: SessionCookie, Value: session.Token, Path: "/", Expires: session.CookieExpiresAt,
+		MaxAge: int(time.Until(session.CookieExpiresAt) / time.Second), HttpOnly: true, Secure: true,
 		SameSite: http.SameSiteLaxMode,
 	})
 	target := session.ReturnTo

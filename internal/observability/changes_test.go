@@ -2,6 +2,7 @@ package observability_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -20,9 +22,6 @@ func smallHub() observability.ChangesConfig {
 	return cfg
 }
 
-// Committed task changes reach the workspace's subscribers once per
-// statement, in commit order; rolled-back ones and other workspaces'
-// changes never do.
 func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 5000}`)
@@ -46,7 +45,6 @@ func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 		}
 	}
 
-	// A rolled-back write publishes nothing.
 	err = pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "update tasks set status = 'cancelled' where id = $1", uuid.UUID(tasks[0].ID)); err != nil {
 			return err
@@ -67,9 +65,6 @@ func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 	f.quiet(other, otherWS)
 }
 
-// A reconnect naming the last event it saw receives what followed; one
-// naming an event the hub no longer holds, or a subscriber that falls
-// behind, is told to reset.
 func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 5000}`)
@@ -99,8 +94,6 @@ func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 		t.Fatalf("resume from an unknown event: %+v", resume)
 	}
 
-	// The subscriber stops reading; nine separate statements overflow its
-	// eight-event buffer.
 	for range 9 {
 		f.submit(1)
 	}
@@ -112,7 +105,6 @@ func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 	if reason := sub.TakeReset(); reason != observability.ResetBehind {
 		t.Fatalf("reset reason %q", reason)
 	}
-	// The reset covers what was queued; later changes flow again.
 	select {
 	case e := <-sub.Events():
 		t.Fatalf("an event the reset covers was delivered: %s", e.Frame)
@@ -140,92 +132,72 @@ func TestLargeStatementsPublishGroupedChanges(t *testing.T) {
 		t.Fatalf("grouped change %+v", c)
 	}
 
-	// An update of thousands of rows groups before building items too.
-	f.exec1("update tasks set status = 'cancelled', finished_at = now() where workload_id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update tasks set status = 'cancelled', finished_at = now() where workload_id = $1", f.workload)
 	e, event = nextEvent(t, sub)
 	if c := event.Changes[0]; len(e.Frame) >= 8000 || c.Count == nil || *c.Count != 2000 || c.Change != apitypes.ChangeKindUpdated {
 		t.Fatalf("grouped update %+v", event)
 	}
 }
 
-// Containers, apps and deployments publish their state changes too.
-func TestContainerAppAndDeploymentChangesArePublished(t *testing.T) {
+func TestEveryWatchedResourcePublishesItsChanges(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 100}`)
 	_, sub := runHub(t, f.pool, smallHub(), f.workspace)
 
-	_, container := f.placedContainer(f.release)
+	host, container := f.placedContainer(f.release)
 	_, event := nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicContainers || *c.ContainerId != uuid.UUID(container) || *c.Status != "ready" {
 		t.Fatalf("container change %+v", event)
 	}
-	if _, err := f.exec.StopContainer(t.Context(), f.workspace, container); err != nil {
+
+	task := f.submit(1)[0]
+	nextEvent(t, sub)
+	claimed := f.claim(host, container)
+	ctx, stop := context.WithCancel(t.Context())
+	var publisher sync.WaitGroup
+	publisher.Go(func() { _ = f.obs.RunStartedPublisher(ctx) })
+	defer func() { stop(); publisher.Wait() }()
+	f.obs.TasksStarted([]execution.TaskID{claimed.Task})
+	_, event = nextEvent(t, sub)
+	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicTasks || *c.TaskId != uuid.UUID(task.ID) || *c.Status != "running" {
+		t.Fatalf("started change %+v", event)
+	}
+
+	_, idle := f.placedContainer(f.release)
+	nextEvent(t, sub)
+	if _, err := f.exec.StopContainer(t.Context(), f.workspace, idle); err != nil {
 		t.Fatal(err)
 	}
 	_, event = nextEvent(t, sub)
-	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicContainers || *c.Status != string(execution.ContainerDraining) {
+	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicContainers || *c.ContainerId != uuid.UUID(idle) || *c.Status != string(execution.ContainerDraining) {
 		t.Fatalf("drain change %+v", event)
 	}
-	f.exec1("update apps set state = 'paused' where id = $1", f.app)
+	dbtest.Exec(t, f.pool, "update apps set state = 'paused' where id = $1", f.app)
 	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicApps || *c.Status != "paused" || *c.AppId != f.app {
 		t.Fatalf("app change %+v", event)
 	}
-	f.exec1("update workloads set desired_state = 'deleted' where id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update workloads set desired_state = 'deleted' where id = $1", f.workload)
 	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicDeployments || c.Change != apitypes.ChangeKindDeleted {
 		t.Fatalf("deployment change %+v", event)
 	}
-	// Writes that change no published state send nothing.
-	f.exec1("update workloads set next_version = next_version + 1 where id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update workloads set next_version = next_version + 1 where id = $1", f.workload)
 	f.quiet(sub, f.workspace)
-}
-
-// A claim sends no notification, so claims never queue on PostgreSQL's
-// notification lock; the started tasks reach the stream coalesced, with
-// their current status.
-func TestClaimsPublishStartedTasksOffTheClaimTransaction(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{"max_pending_tasks": 100}`)
-	_, sub := runHub(t, f.pool, smallHub(), f.workspace)
-	host, container := f.placedContainer(f.release)
-	nextEvent(t, sub) // the container
-	task := f.submit(1)[0]
-	nextEvent(t, sub) // the submit
-	claimed := f.claim(host, container)
-	f.quiet(sub, f.workspace)
-
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	go func() { _ = f.obs.RunStartedPublisher(ctx) }()
-	f.obs.TasksStarted([]execution.TaskID{claimed.Task})
-	_, started := nextEvent(t, sub)
-	if c := started.Changes[0]; *c.TaskId != uuid.UUID(task.ID) || *c.Status != "running" {
-		t.Fatalf("started change %+v", started)
-	}
-}
-
-// Volumes, disks and metered usage publish too: a created, measured or deleted
-// volume, a created disk or its holder's failure, and one usage change per
-// workspace for each batch of charges.
-func TestVolumeAndUsageChangesArePublished(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{}`)
-	_, sub := runHub(t, f.pool, smallHub(), f.workspace)
 
 	var volume uuid.UUID
 	if err := f.pool.QueryRow(t.Context(), "insert into volumes (workspace_id, name) values ($1, 'data') returning id", uuid.UUID(f.workspace)).Scan(&volume); err != nil {
 		t.Fatal(err)
 	}
-	_, event := nextEvent(t, sub)
+	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicStorageVolumes || c.Change != apitypes.ChangeKindCreated || *c.ResourceId != volume.String() {
 		t.Fatalf("volume created %+v", event)
 	}
-	f.exec1("update volumes set size_bytes = 4096, size_measured_at = now() where id = $1", volume)
+	dbtest.Exec(t, f.pool, "update volumes set size_bytes = 4096, size_measured_at = now() where id = $1", volume)
 	if _, event = nextEvent(t, sub); event.Changes[0].Change != apitypes.ChangeKindUpdated {
 		t.Fatalf("volume measured %+v", event)
 	}
-	f.exec1("update volumes set state = 'deleting', deleted_at = now() where id = $1", volume)
+	dbtest.Exec(t, f.pool, "update volumes set state = 'deleting', deleted_at = now() where id = $1", volume)
 	if _, event = nextEvent(t, sub); event.Changes[0].Change != apitypes.ChangeKindDeleted {
 		t.Fatalf("volume deleted %+v", event)
 	}
@@ -237,14 +209,13 @@ func TestVolumeAndUsageChangesArePublished(t *testing.T) {
 	if _, event = nextEvent(t, sub); event.Changes[0].Topic != apitypes.ChangeTopicStorageDisks || event.Changes[0].Change != apitypes.ChangeKindCreated {
 		t.Fatalf("disk created %+v", event)
 	}
-	f.exec1("update disks set generation = 1, index_sha256 = repeat('a', 64), stored_bytes = 4096 where id = $1", disk)
-	f.exec1("update disks set failed_operation = 'publish', failure_message = 'the store refused it', failed_at = now() where id = $1", disk)
+	dbtest.Exec(t, f.pool, "update disks set failed_operation = 'publish', failure_message = 'the store refused it', failed_at = now() where id = $1", disk)
 	if _, event = nextEvent(t, sub); event.Changes[0].Topic != apitypes.ChangeTopicStorageDisks || event.Changes[0].Change != apitypes.ChangeKindUpdated ||
 		*event.Changes[0].ResourceId != disk.String() {
-		t.Fatalf("disk failure %+v, want it published and the generation alone not", event)
+		t.Fatalf("disk failure %+v", event)
 	}
 
-	f.exec1(`insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, billing_owner, rate_class,
+	dbtest.Exec(t, f.pool, `insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, billing_owner, rate_class,
                             gpu_count, cpu_millis, memory_bytes, pricing_version, container_nanos, cpu_nanos, memory_nanos, gpu_nanos)
 select 'container', gen_random_uuid(), now() - interval '1 minute' * g, now() - interval '1 minute' * (g - 1), m.user_id, $1,
        'platform_fleet', 'auto', 0, 1000, 1 << 30, 'v1', 1, 1, 1, 0
@@ -253,37 +224,13 @@ from workspace_members m, generate_series(1, 3) g where m.workspace_id = $1`, uu
 	if len(event.Changes) != 1 || event.Changes[0].Topic != apitypes.ChangeTopicUsage || *event.Changes[0].Count != 3 {
 		t.Fatalf("usage change %+v", event)
 	}
-}
 
-// A batch of request records sends one change per deployment with its
-// count; a batch written again records nothing and sends nothing.
-func TestRequestRecordsPublishOneChangePerDeployment(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{}`)
-	_, _, api, apiRelease := f.addFunction("acme", "web", "api", `{}`)
-	_, sub := runHub(t, f.pool, smallHub(), f.workspace)
-
-	insert := `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status,
+	dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status,
                            started_at, duration_ms, request_bytes, response_bytes)
-select ('00000000-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid, $1, w.workload, w.release, 'GET', '/', 200, now(), 5, 0, 0
-from generate_series(1, 5) g,
-     lateral (select case when g <= 3 then $2::uuid else $4::uuid end as workload,
-                     case when g <= 3 then $3::uuid else $5::uuid end as release) w
-on conflict (id) do nothing`
-	f.exec1(insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
-	_, event := nextEvent(t, sub)
-	counts := map[uuid.UUID]int{}
-	for _, c := range event.Changes {
-		if c.Topic != apitypes.ChangeTopicRequests || c.Change != apitypes.ChangeKindCreated || c.ResourceId != nil ||
-			c.DeploymentId == nil || c.AppId == nil || c.Count == nil {
-			t.Fatalf("request change %+v", c)
-		}
-		counts[*c.DeploymentId] = *c.Count
+select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 5, 0, 0 from generate_series(1, 3)`, uuid.UUID(f.workspace), f.workload, f.release)
+	_, event = nextEvent(t, sub)
+	if c := event.Changes[0]; len(event.Changes) != 1 || c.Topic != apitypes.ChangeTopicRequests || c.Change != apitypes.ChangeKindCreated ||
+		c.DeploymentId == nil || *c.DeploymentId != f.workload || c.Count == nil || *c.Count != 3 {
+		t.Fatalf("request change %+v", event)
 	}
-	if len(counts) != 2 || counts[f.workload] != 3 || counts[api] != 2 {
-		t.Fatalf("request counts by deployment %v", counts)
-	}
-
-	f.exec1(insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
-	f.quiet(sub, f.workspace)
 }

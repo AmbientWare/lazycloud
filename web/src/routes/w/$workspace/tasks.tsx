@@ -24,6 +24,7 @@ import {
 } from "@/lib/queries/tasks";
 import { workloadsQueryOptions } from "@/lib/queries/deployments";
 import { useWorkspace } from "@/lib/workspace-context";
+import { pickOption } from "@/lib/utils";
 
 const TASK_STATUSES: readonly Schemas["TaskStatus"][] = [
   "queued",
@@ -33,11 +34,8 @@ const TASK_STATUSES: readonly Schemas["TaskStatus"][] = [
   "cancelled",
 ];
 
-/** Every task runs a function; endpoint and ASGI requests are listed on their workload. */
-
 type TasksSearch = {
   status?: Schemas["TaskStatus"];
-  /** App and workload by name; a version narrows the workload. */
   app?: string;
   workload?: string;
   version?: number;
@@ -57,13 +55,6 @@ export const Route = createFileRoute("/w/$workspace/tasks")({
   errorComponent: RouteErrorFallback,
 });
 
-function pickOption<T extends string>(value: unknown, options: readonly T[]): T | undefined {
-  return typeof value === "string" && (options as readonly string[]).includes(value)
-    ? (value as T)
-    : undefined;
-}
-
-/** Workspace-wide tasks feed; the task drawer nests over it at /tasks/$taskId. */
 function TasksPage() {
   const { workspace } = useWorkspace();
   const search = Route.useSearch();
@@ -82,7 +73,6 @@ function TasksPage() {
     ),
   );
   const apps = useQuery(appsQueryOptions(workspace.name));
-  // The API narrows to a function within an app, so workloads are offered once an app is.
   const workloads = useQuery({
     ...workloadsQueryOptions(workspace.name, search.app),
     enabled: Boolean(search.app),
@@ -163,31 +153,26 @@ function TasksPage() {
           {tasks.isError && !tasks.isFetchNextPageError ? (
             <PanelError message={tasks.error.message} layout="centered" />
           ) : (
-            <>
-              <TaskTable
-                tasks={tasks.isPending ? undefined : taskList.items}
-                taskLink={(taskId) => ({
-                  to: "/w/$workspace/tasks/$taskId",
-                  params: { workspace: workspace.name, taskId },
-                  search,
-                })}
-                emptyMessage={
-                  search.status || search.app || search.workload || search.version
-                    ? "No tasks match these filters"
-                    : "No tasks yet"
-                }
-                className="min-h-0 flex-1"
-                continuation={
-                  <InfiniteScrollBoundary
-                    nextCursor={taskList.nextCursor}
-                    loading={tasks.isFetchingNextPage}
-                    error={tasks.isFetchNextPageError}
-                    onLoadMore={() => void tasks.fetchNextPage()}
-                    resourceLabel="tasks"
-                  />
-                }
-              />
-            </>
+            <TaskTable
+              tasks={tasks.isPending ? undefined : taskList.items}
+              taskLink={(taskId) => ({
+                to: "/w/$workspace/tasks/$taskId",
+                params: { workspace: workspace.name, taskId },
+                search,
+              })}
+              emptyMessage={
+                search.status || search.app || search.workload || search.version
+                  ? "No tasks match these filters"
+                  : "No tasks yet. Run a function to see its tasks here."
+              }
+              continuation={
+                <InfiniteScrollBoundary
+                  nextCursor={taskList.nextCursor}
+                  query={tasks}
+                  resourceLabel="tasks"
+                />
+              }
+            />
           )}
         </section>
       </WorkspacePage>

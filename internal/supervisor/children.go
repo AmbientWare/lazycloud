@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -15,8 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// children tracks the runner processes os/exec waits for, so the orphan
-// reaper never takes their exit status.
 type children struct {
 	mu   sync.Mutex
 	pids map[int]struct{}
@@ -26,8 +25,6 @@ func newChildren() *children {
 	return &children{pids: make(map[int]struct{})}
 }
 
-// start registers the process before the reaper can observe it. The lock
-// covers only fork and exec.
 func (c *children) start(cmd *exec.Cmd) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -81,7 +78,7 @@ func (c *children) reapExited() {
 }
 
 func parentPID(pid string) int {
-	status, err := os.ReadFile("/proc/" + pid + "/status") //nolint:gosec // pid is a /proc entry name
+	status, err := os.ReadFile("/proc/" + pid + "/status")
 	if err != nil {
 		return 0
 	}
@@ -99,30 +96,39 @@ func parentPID(pid string) int {
 // cannot be reused, so a caller can stop signalling them.
 func (c *children) wait(cmd *exec.Cmd, exited func()) error {
 	pid := cmd.Process.Pid
-	awaitExit(pid)
+	waitExitedUnreaped(pid)
 	exited()
 	err := cmd.Wait()
 	c.remove(pid)
 	return err //nolint:wrapcheck // callers read the exit status from *exec.ExitError
 }
 
-// exitCode is a process's exit status, 128+N for a process signal N ended.
-func exitCode(err error) int {
+const failedExit = 1
+
+func exitCode(err error) uint8 {
 	if err == nil {
 		return 0
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
-		return 1
+		return failedExit
 	}
+	code := exitErr.ExitCode()
 	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal())
+		code = SignalExitCode(status.Signal())
 	}
-	return exitErr.ExitCode()
+	if code < 0 || code > math.MaxUint8 {
+		return failedExit
+	}
+	return uint8(code)
 }
 
-// awaitExit blocks until pid has exited without reaping it.
-func awaitExit(pid int) {
+// SignalExitCode is the exit status of a process that signal sig ended.
+func SignalExitCode(sig syscall.Signal) int {
+	return 128 + int(sig)
+}
+
+func waitExitedUnreaped(pid int) {
 	var info unix.Siginfo
 	for {
 		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)

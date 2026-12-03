@@ -15,28 +15,15 @@ import (
 	"time"
 )
 
-// Hosts of one region that hold a workspace's grant are its peers: before
-// a frame is fetched from the store it is asked of each peer the start
-// named, which answers from its own cache or not at all. A peer read is
-// signed with the workspace's peer key, which only the grant carries, so a
-// host serves frames of a workspace only to hosts granted it. A peer that
-// fails is left alone for peerDownFor; every failure falls through to the
-// store, so a peer costs a read at most peerTimeout.
 const (
-	peerTimeout = 3 * time.Second
-	peerDownFor = time.Minute
-	// peerConnections bounds the connections the peer port holds open and
-	// peerServes the frames read for peers at once: the port is reachable
-	// by every host of the region, workloads' traffic included, and must
-	// not starve the host's own mounts.
+	peerTimeout     = 3 * time.Second
+	peerDownFor     = time.Minute
 	peerConnections = 256
 	peerServes      = 16
-	// peerSkew bounds how old a signed peer request may be.
-	peerSkew   = 5 * time.Minute
-	peerHeader = "X-Lazycloud-Peer"
+	peerSkew        = 5 * time.Minute
+	peerHeader      = "X-Lazycloud-Peer"
 )
 
-// peerRequest names a frame of a version, as a peer request's query.
 type peerRequest struct {
 	workspace, bucket, key, etag string
 	frame                        int
@@ -46,8 +33,6 @@ func (r peerRequest) query() string {
 	return "workspace=" + r.workspace + "&bucket=" + r.bucket + "&key=" + s3Escape(r.key) + "&etag=" + s3Escape(r.etag) + "&frame=" + strconv.Itoa(r.frame)
 }
 
-// sign returns the request's signature header value at now: the time and
-// the HMAC of the request with the workspace's peer key.
 func (r peerRequest) sign(key []byte, now time.Time) string {
 	at := strconv.FormatInt(now.Unix(), 10)
 	mac := hmac.New(sha256.New, key)
@@ -55,7 +40,6 @@ func (r peerRequest) sign(key []byte, now time.Time) string {
 	return at + ":" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// signed reports whether header signs r with key within peerSkew of now.
 func (r peerRequest) signed(key []byte, header string, now time.Time) bool {
 	at, _, ok := strings.Cut(header, ":")
 	sent, err := strconv.ParseInt(at, 10, 64)
@@ -65,17 +49,15 @@ func (r peerRequest) signed(key []byte, header string, now time.Time) bool {
 	return subtle.ConstantTimeCompare([]byte(header), []byte(r.sign(key, time.Unix(sent, 0)))) == 1
 }
 
-// fromPeers asks each live peer of the version's workspace for the frame
-// and returns the first answer. False means no peer had it.
 func (v *volumes) fromPeers(ctx context.Context, o objectVersion, frame int) ([]byte, bool) {
 	g, ok := v.live(o.bucket)
 	if !ok || len(g.peerKey) == 0 {
 		return nil, false
 	}
 	v.mu.Lock()
-	peers := make([]string, 0, len(v.peers[o.workspace]))
-	for _, p := range v.peers[o.workspace] {
-		if time.Now().After(v.peerDown[p]) {
+	peers := make([]string, 0, len(v.locked.peers[o.workspace]))
+	for _, p := range v.locked.peers[o.workspace] {
+		if time.Now().After(v.locked.peerDown[p]) {
 			peers = append(peers, p)
 		}
 	}
@@ -88,7 +70,7 @@ func (v *volumes) fromPeers(ctx context.Context, o objectVersion, frame int) ([]
 		}
 		if !errors.Is(err, errNotHeld) {
 			v.mu.Lock()
-			v.peerDown[p] = time.Now().Add(peerDownFor)
+			v.locked.peerDown[p] = time.Now().Add(peerDownFor)
 			v.mu.Unlock()
 			v.log.Debug("a volume peer failed", "peer", p, "error", err)
 		}
@@ -96,7 +78,6 @@ func (v *volumes) fromPeers(ctx context.Context, o objectVersion, frame int) ([]
 	return nil, false
 }
 
-// errNotHeld is a peer's answer that it holds no such frame.
 var errNotHeld = errors.New("the peer does not hold the frame")
 
 func (v *volumes) askPeer(ctx context.Context, peer string, r peerRequest, key []byte, size int) ([]byte, error) {
@@ -125,8 +106,6 @@ func (v *volumes) askPeer(ctx context.Context, peer string, r peerRequest, key [
 	return data, nil
 }
 
-// peerServer answers other hosts' frame requests from the cache: a frame
-// of a granted workspace's object the host holds in memory or on disk.
 type peerServer struct{ v *volumes }
 
 func (s peerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -149,8 +128,6 @@ func (s peerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k := objectVersion{workspace: req.workspace, bucket: req.bucket, name: req.key, etag: req.etag}.key(frame)
 	data, ok := s.v.cache.fromMemory(k)
 	if !ok {
-		// A frame past the version's end is one the object file holds no
-		// frame for.
 		path, n, stored := s.v.cache.objectFrame(k)
 		if !stored {
 			http.Error(w, "not cached", http.StatusNotFound)

@@ -6,19 +6,15 @@ import (
 	"slices"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// Pod defaults: pods and sandboxes stay up
-// ten idle minutes and are public, devboxes stay half an hour, keep their
-// machine and always serve SSH.
 const (
 	podKeepWarmSeconds    = 600
 	devboxKeepWarmSeconds = 1800
 	maxAllowList          = 10
 )
 
-// resolvePod checks and fills the pod section of a resolved spec. A spec
-// without one must name a handler.
 func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	invalid := func(reason string) error { return invalidSpec(spec.Name, reason) }
 	if err := resolveDisks(spec, out); err != nil {
@@ -58,17 +54,16 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		keepWarm = *spec.KeepWarmSeconds
 	}
 	out.KeepWarmSeconds = &keepWarm
-	// Pods answer without a token unless they ask for one.
-	out.Authorized = orDefault(spec.Authorized, false)
+	out.Authorized = new(pick.Or(spec.Authorized, false))
 
 	ports := map[string]int{}
 	if p.Ports != nil {
 		ports = *p.Ports
 	}
 	p.Ports = &ports
-	p.Tcp = orDefault(p.Tcp, false)
-	p.Ssh = orDefault(p.Ssh, false)
-	p.BlockNetwork = orDefault(p.BlockNetwork, false)
+	p.Tcp = new(pick.Or(p.Tcp, false))
+	p.Ssh = new(pick.Or(p.Ssh, false))
+	p.BlockNetwork = new(pick.Or(p.BlockNetwork, false))
 	allow, err := allowList(p.AllowList)
 	if err != nil {
 		return invalid(err.Error())
@@ -92,14 +87,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 			return invalid("tcp needs a port to serve")
 		}
 	}
-	var root *apitypes.DiskMountSpec
-	if out.Disks != nil {
-		for n, d := range *out.Disks {
-			if d.MountPath == "/" {
-				root = &(*out.Disks)[n]
-			}
-		}
-	}
+	root := rootMount(out.Disks)
 	switch p.Kind {
 	case apitypes.PodKindDevbox:
 		if spec.Pod.Ssh != nil && !*spec.Pod.Ssh {
@@ -146,8 +134,6 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	return nil
 }
 
-// resolveDisks checks disk declarations; a workload with one runs one
-// container at a time.
 func resolveDisks(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if spec.Disks == nil || len(*spec.Disks) == 0 {
 		out.Disks = nil
@@ -194,7 +180,6 @@ func allowList(entries *[]string) ([]string, error) {
 	return out, nil
 }
 
-// firstPort is the port of the first name in order.
 func firstPort(ports map[string]int) (int, bool) {
 	names := make([]string, 0, len(ports))
 	for name := range ports {

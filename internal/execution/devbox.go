@@ -87,14 +87,12 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		return PodView{}, fmt.Errorf("read pod state: %w", err)
 	}
 	woken := err == nil && !state.Parked && state.WokenAt != nil && time.Since(*state.WokenAt) < podWakeWindow
-	// A failed start shows for the wake window, and a release that stopped
-	// starting keeps its failure until a start or a redeploy retries it.
 	exhausted := row.StartFailures >= startFailureLimit
-	since := new(time.Now().Add(-podWakeWindow))
-	if exhausted || row.LoadFailed {
-		since = nil
+	var failureShownSince *time.Time
+	if stoppedStarting := exhausted || row.LoadFailed; !stoppedStarting {
+		failureShownSince = new(time.Now().Add(-podWakeWindow))
 	}
-	failure, err := e.queries.PodFailure(ctx, PodFailureParams{WorkloadID: workload, Since: since})
+	failure, err := e.queries.PodFailure(ctx, PodFailureParams{WorkloadID: workload, Since: failureShownSince})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return PodView{}, fmt.Errorf("read pod failure: %w", err)
 	}
@@ -109,7 +107,6 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		out.Phase, out.Reason = apitypes.DevboxPhaseFailed, failure.Reason
 	case woken && out.Active:
 		out.Phase = apitypes.DevboxPhaseQueued
-		// Planning waits on work billing refuses; say why.
 		refusal, err := e.admissionRefusal(ctx, uuid.UUID(workspace), out.Spec)
 		if err != nil {
 			return PodView{}, err
@@ -129,8 +126,6 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 	return out, nil
 }
 
-// admissionRefusal is why billing refuses to start a container of spec in
-// workspace now, or "".
 func (e *Execution) admissionRefusal(ctx context.Context, workspace uuid.UUID, spec apitypes.WorkloadSpec) (string, error) {
 	var refusal string
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
@@ -160,8 +155,6 @@ func (e *Execution) PodStartFailure(ctx context.Context, workload uuid.UUID, sin
 	return failure.Reason, nil
 }
 
-// livePhase is what a live container is doing: placed or not, then the
-// first start stage its host has not finished.
 func livePhase(state ContainerState, placed bool, stages []string, disks bool) apitypes.DevboxPhase {
 	switch {
 	case state == ContainerReady:

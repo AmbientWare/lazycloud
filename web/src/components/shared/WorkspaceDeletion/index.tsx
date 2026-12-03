@@ -3,16 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 
 import { useSession } from "@/components/shared/AuthGate/session";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Input } from "@/components/ui/input";
 import { useWorkspaceSelection } from "@/lib/workspace-selection";
 
@@ -24,8 +15,6 @@ export function WorkspaceDeletionProvider({ children }: { children: ReactNode })
   const { user, workspaces } = useSession();
   const lastWorkspaceName = useWorkspaceSelection((state) => state.lastWorkspaceName);
   const rememberWorkspaceName = useWorkspaceSelection((state) => state.rememberWorkspaceName);
-  // The session states the role, so nothing here has to infer it from a 403 against
-  // a workspace picked arbitrarily to ask in.
   const canManage = user.is_admin;
   const controller = useWorkspaceDeletionController({
     canManage,
@@ -46,56 +35,30 @@ export function WorkspaceDeletionProvider({ children }: { children: ReactNode })
 function WorkspaceDeletionDialog({ controller }: { controller: WorkspaceDeletionController }) {
   const workspace = controller.target?.workspace ?? null;
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={workspace !== null}
-      onOpenChange={(open) => {
-        if (!open) controller.close();
-      }}
+      onCancel={controller.close}
+      title={`${workspace?.state === "deleting" ? "Resume deleting" : "Delete"} ${workspace?.name}?`}
+      description="This permanently deletes the workspace, its access tokens and configuration, and the resources it owns. Enter the workspace name to continue."
+      cancelLabel="Keep workspace"
+      confirmLabel="Delete permanently"
+      icon={<Trash2 />}
+      pending={controller.isPending}
+      disabled={workspace === null || controller.confirmation !== workspace.name}
+      error={controller.error}
+      onConfirm={controller.submit}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {workspace?.state === "deleting" ? "Resume deleting" : "Delete"} {workspace?.name}?
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            This permanently deletes the workspace, its access tokens and configuration, and the
-            resources it owns. Enter the workspace name to continue.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <label className="block text-xs font-medium text-muted-foreground">
-          Workspace name
-          <Input
-            autoFocus
-            value={controller.confirmation}
-            onChange={(event) => controller.setConfirmation(event.target.value)}
-            className="mono mt-1"
-            autoComplete="off"
-            disabled={controller.isPending}
-          />
-        </label>
-        {controller.error ? (
-          <p className="text-sm text-destructive" role="alert">
-            {controller.error.message}
-          </p>
-        ) : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={controller.isPending}>Keep workspace</AlertDialogCancel>
-          <Button
-            pending={controller.isPending}
-            icon={<Trash2 />}
-            type="button"
-            variant="destructive"
-            disabled={
-              controller.isPending ||
-              workspace === null ||
-              controller.confirmation !== workspace.name
-            }
-            onClick={controller.submit}
-          >
-            Delete permanently
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      <label className="block text-xs font-medium text-muted-foreground">
+        Workspace name
+        <Input
+          autoFocus
+          value={controller.confirmation}
+          onChange={(event) => controller.setConfirmation(event.target.value)}
+          className="font-mono mt-1"
+          autoComplete="off"
+          disabled={controller.isPending}
+        />
+      </label>
+    </ConfirmDialog>
   );
 }

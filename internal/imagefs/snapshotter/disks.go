@@ -31,70 +31,50 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
-// diskTraceWindow is how long after an attach a disk's reads make its start
-// trace.
 const diskTraceWindow = time.Minute
 
-// disks serves disk generations as read-only files in one FUSE directory,
-// named <disk id>-<generation>. Each generation holds its frames in the
-// cache while it is served.
 type disks struct {
-	cache  *frameCache
-	dir    string
-	http   *http.Client
-	log    *slog.Logger
-	inodes atomic.Uint64
-	// root and server are the mounted directory, set by mount.
+	cache   *frameCache
+	dir     string
+	http    *http.Client
+	log     *slog.Logger
+	inodes  atomic.Uint64
 	mountMu sync.Mutex
 	root    *gofs.Inode
 	server  *fuse.Server
 
-	// grants reads each disk's objects; a disk without one is not served.
 	grants grants[string, imagefs.Bucket]
 
 	mu   sync.Mutex
 	byID map[string]*disk
 }
 
-// disk is one served disk: its generations and its start trace.
 type disk struct {
-	id     string
-	grants *grants[string, imagefs.Bucket]
-	// traceGen counts the start traces begun. A frame whose generation's
-	// stamp holds it was recorded since the latest began, so reading it
-	// again takes no lock.
+	id       string
+	grants   *grants[string, imagefs.Bucket]
 	traceGen atomic.Uint32
 
 	mu          sync.Mutex
 	generations map[int64]*diskGeneration
-	// traceStart is when the latest prefetching serve began the start
-	// trace, and trace the frames first read since, within the window.
-	traceStart time.Time
-	trace      []uint32
-	traced     map[uint32]bool
+	prefetches  map[int64]context.CancelFunc
+	traceStart  time.Time
+	trace       []uint32
+	traced      map[uint32]bool
 }
 
-// diskGeneration is one served generation of a disk.
 type diskGeneration struct {
 	disk       *disk
 	generation int64
 	index      imagefs.DiskIndex
 	name       string
 	cache      *frameCache
-	// traced stamps each frame with the disk's traceGen once recorded.
-	traced []atomic.Uint32
-	// stopPrefetch ends the generation's prefetch; nil until one starts.
-	// Guarded by disk.mu.
-	stopPrefetch context.CancelFunc
+	traced     []atomic.Uint32
 }
 
 func newDisks(dir string, cache *frameCache, client *http.Client, log *slog.Logger) *disks {
 	return &disks{cache: cache, dir: dir, http: client, log: log, byID: map[string]*disk{}}
 }
 
-// mount mounts the directory disk generations are served in, once, when
-// the first generation is served. Only its owner reads it: the snapshotter,
-// the disk engine's daemons and the agent all run as root.
 func (d *disks) mount() error {
 	d.mountMu.Lock()
 	defer d.mountMu.Unlock()
@@ -136,7 +116,6 @@ func (d *disks) lookup(id string) *disk {
 	return d.byID[id]
 }
 
-// grant records a disk's credential unless the current one expires later.
 func (d *disks) grant(id string, g *imagefsproto.BucketGrant) error {
 	creds, err := grantCredentials(g)
 	if err != nil {
@@ -146,7 +125,6 @@ func (d *disks) grant(id string, g *imagefsproto.BucketGrant) error {
 	return nil
 }
 
-// liveGrant returns the disk's bucket while its grant has not expired.
 func (k *disk) liveGrant() (imagefs.Bucket, error) {
 	b, ok := k.grants.lookup(k.id)
 	if !ok {
@@ -155,9 +133,6 @@ func (k *disk) liveGrant() (imagefs.Bucket, error) {
 	return b, nil
 }
 
-// serve serves a generation and returns its file, reading its index the
-// first time. With prefetch it begins the disk's start trace and fetches
-// the index's start and recent frames in the background.
 func (d *disks) serve(ctx context.Context, req *imagefsproto.ServeDiskRequest) (*diskGeneration, error) { //nolint:contextcheck // a prefetch lives with the cache, not the call
 	if _, ok := d.grants.lookup(req.GetDiskId()); !ok {
 		return nil, status.Errorf(codes.FailedPrecondition, "disk %s has no grant", req.GetDiskId())
@@ -165,7 +140,7 @@ func (d *disks) serve(ctx context.Context, req *imagefsproto.ServeDiskRequest) (
 	d.mu.Lock()
 	k := d.byID[req.GetDiskId()]
 	if k == nil {
-		k = &disk{id: req.GetDiskId(), grants: &d.grants, generations: map[int64]*diskGeneration{}, traced: map[uint32]bool{}}
+		k = &disk{id: req.GetDiskId(), grants: &d.grants, generations: map[int64]*diskGeneration{}, prefetches: map[int64]context.CancelFunc{}, traced: map[uint32]bool{}}
 		d.byID[k.id] = k
 	}
 	d.mu.Unlock()
@@ -183,16 +158,14 @@ func (d *disks) serve(ctx context.Context, req *imagefsproto.ServeDiskRequest) (
 		k.traceStart, k.trace = time.Now(), nil
 		clear(k.traced)
 		k.traceGen.Add(1)
-		// A generation served again, as by a repeated attach, keeps its
-		// prefetch.
 		var life context.Context
-		prefetch := g.stopPrefetch == nil
-		if prefetch {
-			life, g.stopPrefetch = context.WithTimeout(d.cache.life, prefetchLife)
+		stop, running := k.prefetches[g.generation]
+		if !running {
+			life, stop = context.WithTimeout(d.cache.life, prefetchLife)
+			k.prefetches[g.generation] = stop
 		}
-		stop := g.stopPrefetch
 		k.mu.Unlock()
-		if prefetch {
+		if !running {
 			d.cache.background.Go(func() {
 				defer stop()
 				d.prefetch(life, g)
@@ -205,7 +178,6 @@ func (d *disks) serve(ctx context.Context, req *imagefsproto.ServeDiskRequest) (
 	return g, nil
 }
 
-// open reads a generation's index and adds its file.
 func (d *disks) open(ctx context.Context, k *disk, req *imagefsproto.ServeDiskRequest) (*diskGeneration, error) {
 	if err := d.mount(); err != nil {
 		return nil, err
@@ -232,15 +204,12 @@ func (d *disks) open(ctx context.Context, k *disk, req *imagefsproto.ServeDiskRe
 	return g, nil
 }
 
-// index returns the generation's stored index from the engine's copy at
-// req's index path, or when that is missing from the store, writing it
-// there.
 func (d *disks) index(ctx context.Context, k *disk, req *imagefsproto.ServeDiskRequest) ([]byte, error) {
 	path := req.GetIndexPath()
-	raw, err := os.ReadFile(path) //nolint:gosec // The disk engine's file; only root reaches the socket.
+	raw, err := os.ReadFile(path)
 	fetched := errors.Is(err, fs.ErrNotExist)
 	if fetched {
-		key := imagefs.DiskIndexKey(k.id, req.GetGeneration(), req.GetIndexSha256())
+		key := hostproto.DiskIndexKey(k.id, req.GetGeneration(), req.GetIndexSha256())
 		err = retry(ctx, func() error {
 			grant, err := k.liveGrant()
 			if err != nil {
@@ -261,7 +230,7 @@ func (d *disks) index(ctx context.Context, k *disk, req *imagefsproto.ServeDiskR
 	}
 	if fetched {
 		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil { //nolint:gosec // As the read above.
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 			return nil, fmt.Errorf("keep the index of disk %s: %w", k.id, err)
 		}
 		if err := os.Rename(tmp, path); err != nil {
@@ -271,8 +240,6 @@ func (d *disks) index(ctx context.Context, k *disk, req *imagefsproto.ServeDiskR
 	return raw, nil
 }
 
-// release stops serving every generation of the disk but keep, and forgets
-// a disk left with none, and its grant.
 func (d *disks) release(id string, keep int64) {
 	k := d.lookup(id)
 	if k == nil {
@@ -283,8 +250,9 @@ func (d *disks) release(id string, keep int64) {
 	var gone []*diskGeneration
 	for n, g := range k.generations {
 		if n != keep {
-			if g.stopPrefetch != nil {
-				g.stopPrefetch()
+			if stop := k.prefetches[n]; stop != nil {
+				stop()
+				delete(k.prefetches, n)
 			}
 			gone = append(gone, g)
 			delete(k.generations, n)
@@ -309,8 +277,6 @@ func (d *disks) release(id string, keep int64) {
 	}
 }
 
-// prefetch fetches g's start frames, then its recent ones, at most a
-// quarter of the cache, until ctx ends.
 func (d *disks) prefetch(ctx context.Context, g *diskGeneration) {
 	began := time.Now()
 	order := slices.Concat(g.index.Start, g.index.Recent)
@@ -326,13 +292,8 @@ func (d *disks) prefetch(ctx context.Context, g *diskGeneration) {
 		"fetched", fetched, "seconds", time.Since(began).Seconds(), "error", ctx.Err())
 }
 
-// prefetchFrames bounds the frames one prefetch fetches: a quarter of the
-// cache, so it never evicts most of what containers use.
 func (c *frameCache) prefetchFrames() int { return int(c.limit / imagefs.FrameSize / 4) }
 
-// reads returns the disk's start trace, once its window has passed, and
-// the frames of its newest generation the cache holds, most recently used
-// first.
 func (d *disks) reads(id string) (*imagefsproto.DiskReadsResponse, error) {
 	k := d.lookup(id)
 	if k == nil {
@@ -353,7 +314,6 @@ func (d *disks) reads(id string) (*imagefsproto.DiskReadsResponse, error) {
 	if newest == nil {
 		return out, nil
 	}
-	// Frames of equal bytes share one cached frame, named by the first.
 	frames := map[frameKey]uint32{}
 	for i, f := range slices.Backward(newest.index.Frames) {
 		if !f.Zero() {
@@ -364,7 +324,6 @@ func (d *disks) reads(id string) (*imagefsproto.DiskReadsResponse, error) {
 	return out, nil
 }
 
-// record counts a read of frame in the disk's start trace.
 func (g *diskGeneration) record(frame int) {
 	k := g.disk
 	gen := k.traceGen.Load()
@@ -387,7 +346,6 @@ func (g *diskGeneration) key(frame int) frameKey {
 
 func (g *diskGeneration) frameLen(frame int) int { return g.index.FrameLen(frame) }
 
-// keys yields the keys of the generation's stored frames.
 func (g *diskGeneration) keys() iter.Seq[frameKey] {
 	return func(yield func(frameKey) bool) {
 		for i, f := range g.index.Frames {
@@ -398,7 +356,6 @@ func (g *diskGeneration) keys() iter.Seq[frameKey] {
 	}
 }
 
-// frames yields the stored frames among list.
 func (g *diskGeneration) frames(list []uint32) iter.Seq2[frameSource, int] {
 	return func(yield func(frameSource, int) bool) {
 		for _, i := range list {
@@ -409,8 +366,6 @@ func (g *diskGeneration) frames(list []uint32) iter.Seq2[frameSource, int] {
 	}
 }
 
-// fetch reads frame's stored copy through the disk's grant and checks it
-// against its digest.
 func (g *diskGeneration) fetch(ctx context.Context, frame int) ([]byte, error) {
 	f := g.index.Frames[frame]
 	var data []byte
@@ -419,12 +374,12 @@ func (g *diskGeneration) fetch(ctx context.Context, frame int) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		packed, err := grant.Get(ctx, imagefs.DiskPrefix(g.disk.id)+f.Name(), f.Size)
+		packed, err := grant.Get(ctx, hostproto.DiskPrefix(g.disk.id)+f.Name(), f.Size)
 		if err != nil {
 			return err
 		}
 		data, err = g.cache.reader.DecodeDiskFrame(packed, f, g.index.FrameLen(frame))
-		return err //nolint:wrapcheck // wrapped below
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read frame %d of disk %s generation %d: %w", frame, g.disk.id, g.generation, err)
@@ -432,7 +387,6 @@ func (g *diskGeneration) fetch(ctx context.Context, frame int) ([]byte, error) {
 	return data, nil
 }
 
-// diskFile is a served generation's file.
 type diskFile struct {
 	gofs.Inode
 	gen *diskGeneration
@@ -453,17 +407,13 @@ func (f *diskFile) Getattr(_ context.Context, _ gofs.FileHandle, out *fuse.AttrO
 	return 0
 }
 
-// untraced is the handle of a file opened with O_NOATIME, as the disk
-// engine's publish opens it: its reads are not the disk's use.
 type untraced struct{}
 
-// Open serves reads directly: the disk engine's daemon caches what it
-// needs, and the frame cache holds the rest.
 func (f *diskFile) Open(_ context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
 	if flags&(syscall.O_WRONLY|syscall.O_RDWR|syscall.O_TRUNC|syscall.O_APPEND) != 0 {
 		return nil, 0, syscall.EROFS
 	}
-	if flags&syscall.O_NOATIME != 0 {
+	if flags&layersource.UntracedOpen != 0 {
 		return untraced{}, fuse.FOPEN_DIRECT_IO, 0
 	}
 	return nil, fuse.FOPEN_DIRECT_IO, 0
@@ -517,10 +467,8 @@ func (f *diskFile) Lseek(_ context.Context, _ gofs.FileHandle, off uint64, whenc
 	return uint64(ix.Size), 0 //nolint:gosec // sizes are validated positive
 }
 
-// path is where generation g's file is.
 func (d *disks) path(g *diskGeneration) string { return filepath.Join(d.dir, g.name) }
 
-// diskSources serves DiskSources on the snapshotter's socket.
 type diskSources struct {
 	imagefsproto.UnimplementedDiskSourcesServer
 	disks *disks

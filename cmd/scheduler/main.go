@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,71 +45,17 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// leaderLock names the session advisory lock the leader holds.
 const leaderLock = "scheduler_leader"
 
-// ticks paces the scheduler's loops: each is the longest its loop waits
-// between passes on the leader without a wake. main runs production's.
 type ticks struct {
-	// tick bounds how long a missed wake delays planning, placement and
-	// attempt deadlines while work is live; safety bounds it otherwise.
-	tick time.Duration
-	// safety bounds how long a quiet loop on the leader waits without a
-	// wake while no work is live, covering a lost notification.
-	safety time.Duration
-	// leaderCheck paces the leader's ping of the session that holds its
-	// lock, and a standby's tries for the lock.
-	leaderCheck time.Duration
-	// contendedRetry reruns a pass that found its lock held, because the
-	// holder may have read state before this replica's change committed.
-	contendedRetry time.Duration
-	// hostLoss paces host-loss detection; hosts are lost after
-	// compute.LivenessTimeout, so detection lags by at most this much.
-	hostLoss time.Duration
-	// buildRecovery paces build deadlines; container stops wake recovery
-	// at once.
-	buildRecovery time.Duration
-	// sweep paces storage retention: expired artifacts and map keys,
-	// deleted volumes and disks, expired host keys and volume sizes.
-	sweep time.Duration
-	// layerSweep paces the sweep of converted image layers; each pass
-	// reads every live image reference, and pairs wait a day anyway.
-	layerSweep time.Duration
-	// purge paces deletion of finished callbacks.
-	purge time.Duration
-	// fleet paces capacity planning, launches, retirement and preemption;
-	// compute wakes cut it short.
-	fleet time.Duration
-	// connections paces connection steps, so a setup check comes due
-	// within this of its time.
-	connections time.Duration
-	// networks paces the fleet network check.
-	networks time.Duration
-	// quotas paces the check for EC2 quotas due a read, so a newly
-	// connected account's are read within it of its networks.
-	quotas time.Duration
-	// reconcile paces comparing cloud hosts with the provider.
-	reconcile time.Duration
-	// spendAlerts paces checking the platform fleet's spend against the
-	// administrators' alert limits.
-	spendAlerts time.Duration
-	// rollup paces folding container metric samples into minute
-	// points; a pass that is behind reruns at once.
-	rollup time.Duration
-	// email bounds how long a missed wake or a due retry waits.
-	email time.Duration
-	// housekeeping paces pruning expired sessions and device codes and
-	// purging old email bodies.
-	housekeeping time.Duration
-	// deletion paces workspace deletion while hosts stop containers.
-	deletion time.Duration
-	// metering paces metering, balance rollups and enforcement, so a
-	// balance trails usage by about this much.
-	metering time.Duration
-	// payments paces Stripe deliveries, purchases and plan changes.
-	payments time.Duration
-	// retention paces unfunded data retention, which is counted in days.
-	retention time.Duration
+	tick, safety, leaderCheck time.Duration
+	// contendedRetry reruns a pass that found its lock held: the holder's
+	// PostgreSQL snapshot may predate this replica's commit.
+	contendedRetry                                     time.Duration
+	hostLoss, buildRecovery, sweep, layerSweep, purge  time.Duration
+	fleet, connections, networks, quotas, reconcile    time.Duration
+	spendAlerts, rollup, email, housekeeping, deletion time.Duration
+	metering, payments, retention                      time.Duration
 }
 
 func productionTicks() ticks {
@@ -143,12 +90,11 @@ func (t ticks) validate() error {
 var version = "dev"
 
 func main() {
-	format, err := telemetry.LogFormatFromEnv(telemetry.LogJSON)
+	logger, err := telemetry.LoggerFromEnv("scheduler", telemetry.LogJSON)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "scheduler:", err)
 		os.Exit(2)
 	}
-	logger := telemetry.NewLogger(os.Stderr, format, "scheduler")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err = run(ctx, logger, productionTicks())
 	stop()
@@ -162,31 +108,12 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	if err := t.validate(); err != nil {
 		return err
 	}
-	telemetryConfig, err := telemetry.ConfigFromEnv("scheduler", "")
+	pool, session, closePools, err := database.OpenMigrated(ctx, os.Getenv("LAZYCLOUD_DATABASE_URL"), os.Getenv("LAZYCLOUD_DATABASE_SESSION_URL"))
 	if err != nil {
 		return err
 	}
-	url := os.Getenv("LAZYCLOUD_DATABASE_URL")
-	if url == "" {
-		return errors.New("LAZYCLOUD_DATABASE_URL is required")
-	}
-
-	pool, err := database.Open(ctx, url)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	// LISTEN, the metering lock and the migration lock hold session state.
-	session, closeSession, err := database.OpenSession(ctx, os.Getenv("LAZYCLOUD_DATABASE_SESSION_URL"), pool)
-	if err != nil {
-		return err
-	}
-	defer closeSession()
-	if err := database.Migrate(ctx, session); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-
-	tel, err := telemetry.New(ctx, telemetryConfig)
+	defer closePools()
+	tel, err := telemetry.StartFromEnv(ctx, "scheduler", "")
 	if err != nil {
 		return err
 	}
@@ -207,12 +134,9 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	}
 	exec := execution.NewExecution(pool)
 	sched := scheduling.NewScheduling(pool, exec, logger)
-	// Cloud instances reach the server across a network, so they always
-	// dial with TLS.
-	// The scheduler ships with the server, so the server serves the agent
-	// release of this version.
 	computeConfig := compute.Config{
-		InstallURL: os.Getenv("LAZYCLOUD_INSTALL_URL"), ServerAddress: os.Getenv("LAZYCLOUD_AGENT_SERVER_ADDR"), Fleet: fleet,
+		InstallURL: strings.TrimRight(os.Getenv("LAZYCLOUD_INSTALL_URL"), "/"), ServerAddress: os.Getenv("LAZYCLOUD_AGENT_SERVER_ADDR"), Fleet: fleet,
+		ServerPlaintext: false,
 	}
 	if version != "dev" {
 		computeConfig.ServedRelease = version
@@ -238,13 +162,12 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	if err != nil {
 		return err
 	}
-	// Build recovery and the layer sweep need no registry: they read and move
-	// build state and delete layer pairs.
 	buildCPU, err := cpu.ParseCores(cmp.Or(os.Getenv("LAZYCLOUD_BUILD_CPU"), "4"))
 	if err != nil {
 		return fmt.Errorf("LAZYCLOUD_BUILD_CPU: %w", err)
 	}
-	im, err := images.NewImages(pool, exec, vault, store, images.Config{BuildCPU: buildCPU, PlatformTransferBackoff: images.PlatformTransferBackoff})
+	recoveryWithoutRegistry := images.Config{BuildCPU: buildCPU, PlatformTransferBackoff: images.PlatformTransferBackoff}
+	im, err := images.NewImages(pool, exec, vault, store, recoveryWithoutRegistry)
 	if err != nil {
 		return err
 	}
@@ -271,11 +194,9 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	liveWake, cancelLiveWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelLiveWake()
 	schedulesWake, cancelSchedulesWake := listener.Subscribe(schedules.Channel, "")
+	defer cancelSchedulesWake()
 	callbacksWake, cancelCallbacksWake := listener.Subscribe(database.ChannelCallback, "")
 	defer cancelCallbacksWake()
-	defer cancelSchedulesWake()
-	// Planning signals placement after creating containers. One pending
-	// value is enough: placement reads every pending container.
 	placeNow := make(chan struct{}, 1)
 
 	var healthListener net.Listener
@@ -300,24 +221,20 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	})
 	group.Go(func() error { return p.watch(ctx, exec.HasLiveWork, liveWake, logger) })
 	group.Go(func() error { return tel.ServeMetrics(ctx, logger) })
-	// When a release held back after failed starts may start again, and when
-	// the purchases the last fleet pass held for arriving containers may
-	// proceed. Each loop's goroutine alone reads and writes its own.
-	var retryAt, batchAt time.Time
+	var planRetryAt, fleetRerunAt time.Time
 	loops := []loop{
 		{name: "metrics_rollup", cadence: cadence{every: t.rollup}, watch: tracked, pass: func(ctx context.Context) bool {
 			result, err := obs.RollUp(ctx)
 			if err != nil {
 				logger.ErrorContext(ctx, "metrics rollup pass", "error", err)
 			}
-			// Behind reruns the pass at once, like a contended lock.
 			return result.Behind
 		}},
 		{
 			name: "plan", watch: tracked, wake: planWake,
-			cadence: cadence{every: t.tick, quiet: true, due: func(context.Context) (time.Time, bool, error) { return retryAt, !retryAt.IsZero(), nil }},
+			cadence: cadence{every: t.tick, quiet: true, due: func(context.Context) (time.Time, bool, error) { return planRetryAt, !planRetryAt.IsZero(), nil }},
 			pass: func(ctx context.Context) bool {
-				retryAt = time.Time{}
+				planRetryAt = time.Time{}
 				skipped, created := false, 0
 				for _, planner := range []struct {
 					what string
@@ -328,13 +245,11 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 						logger.ErrorContext(ctx, planner.what, "error", err)
 					}
 					skipped, created = skipped || result.Skipped, created+result.Created
-					if at := result.RetryAt; !at.IsZero() && (retryAt.IsZero() || at.Before(retryAt)) {
-						retryAt = at
+					if at := result.RetryAt; !at.IsZero() && (planRetryAt.IsZero() || at.Before(planRetryAt)) {
+						planRetryAt = at
 					}
 				}
 				if created > 0 {
-					// New pending containers are live work before any report
-					// wakes the probe.
 					p.setLive(true)
 					select {
 					case placeNow <- struct{}{}:
@@ -359,45 +274,35 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			step{what: "start deadline pass", do: exec.TimeOutStarts})},
 		{name: "schedules", cadence: cadence{every: t.tick, quiet: true, due: crons.NextFire}, wake: schedulesWake, watch: tracked,
 			pass: steps(logger, step{what: "schedule pass", do: crons.Fire})},
-		// Queued callbacks wake delivery at once rather than on its next tick.
 		{name: "callbacks", cadence: cadence{every: t.tick, quiet: true, due: deliverer.NextDue}, wake: callbacksWake, watch: tracked,
-			pass: steps(logger, step{what: "callback pass", do: discardContext(deliverer.Deliver)})},
-		// Purging finished callbacks runs apart, so a long delivery pass never
-		// holds it back, and on the leader's timer like other upkeep.
+			pass: steps(logger, step{what: "callback pass", do: discardNoLogger(deliverer.Deliver)})},
 		{name: "callback_purge", cadence: cadence{every: t.purge}, watch: tracked, pass: steps(logger,
 			step{what: "callback purge", do: func(ctx context.Context, _ *slog.Logger) error { return deliverer.Purge(ctx) }})},
 		{name: "host_loss", cadence: cadence{every: t.hostLoss}, watch: tracked,
 			pass: steps(logger, step{what: "host loss pass", do: exec.ReleaseLostHosts})},
 		{
 			name: "fleet_plan", watch: timedOnly, wake: capacityWake, also: capacityFleetWake,
-			cadence: cadence{every: t.fleet, rerun: func() (time.Time, bool) { return batchAt, !batchAt.IsZero() }},
+			cadence: cadence{every: t.fleet, rerun: func() (time.Time, bool) { return fleetRerunAt, !fleetRerunAt.IsZero() }},
 			pass: func(ctx context.Context) bool {
 				result, err := comp.Plan(ctx, logger)
 				if err != nil {
 					logger.ErrorContext(ctx, "fleet planning pass", "error", err)
 				}
-				batchAt = time.Time{}
+				fleetRerunAt = time.Time{}
 				if result.BatchWait > 0 {
-					batchAt = time.Now().Add(result.BatchWait)
+					fleetRerunAt = time.Now().Add(result.BatchWait)
 				}
 				return result.Skipped
 			},
 		},
-		// A launch walks EC2's refused pools on a loop of its own, so it holds
-		// up no reserve, retirement or preemption.
 		{name: "fleet_launch", cadence: cadence{every: t.fleet}, wake: launchWake, watch: timedOnly,
 			pass: steps(logger, step{what: "launch pass", do: discard(comp.Launch)})},
 		{name: "fleet_hosts", cadence: cadence{every: t.fleet}, wake: fleetWake, watch: timedOnly, pass: steps(logger,
 			step{what: "reserve actuator pass", do: discard(comp.Actuate)},
 			step{what: "retire pass", do: comp.Retire},
 			step{what: "preempt pass", do: discard(comp.Preempt)})},
-		// Connection steps wait on AWS calls in customer accounts, so they run
-		// on a loop of their own and hold up no actuation.
 		{name: "connections", cadence: cadence{every: t.connections}, wake: connectionWake, watch: timedOnly,
 			pass: steps(logger, step{what: "connection pass", do: discard(comp.AdvanceConnections)})},
-		// Each account's networks, made once it takes hosts and found again
-		// every half hour, on the leader's timer; the networks lock keeps a
-		// replica's start-up pass apart from it.
 		{name: "fleet_networks", cadence: cadence{every: t.networks}, watch: timedOnly,
 			pass: steps(logger, step{what: "fleet networks incomplete", warn: true, do: comp.EnsureNetworks})},
 		{name: "spot_prices", cadence: cadence{every: compute.SpotPriceInterval}, watch: tracked,

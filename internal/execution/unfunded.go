@@ -10,7 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// unfundedBatch bounds the containers one listing of StopUnfunded reads.
 const unfundedBatch = 100
 
 // StopUnfunded stops the workspace's function containers because its billing

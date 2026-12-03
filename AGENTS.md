@@ -11,9 +11,10 @@ constraints.
   `cmd/scheduler` runs execution planning, placement, the cloud fleet, cron,
   callbacks, email and sweeps; replicas share passes through advisory locks
   and one elected leader runs the timers. `cmd/agent` runs on each host and
-  supervises its containers. `cmd/supervisor` is PID 1 in every workload
-  container and runs the language runner (`python/runner`) over the local
-  runner protocol. `web/` is the dashboard.
+  supervises its containers. `cmd/snapshotter` runs beside it and serves
+  lazily read image layers, disks and volume mounts. `cmd/supervisor` is
+  PID 1 in every workload container and runs the language runner
+  (`python/runner`) over the local runner protocol. `web/` is the dashboard.
 - Owners are packages under `internal/`: control (apps, releases), execution
   (admission, attempts, container lifecycle, replica counts), scheduling
   (placement), compute (hosts, fleet, agent releases), identity, billing,
@@ -42,161 +43,106 @@ constraints.
 
 ## Ownership and implementation
 
-- Build backend and host runtime code in Go. Keep the public SDK, CLI and
-  Python runner in Python, and the frontend in TypeScript.
+- Backend and host runtime are Go; the public SDK, CLI and runner are Python;
+  the frontend is TypeScript. SDK and runner import no backend code.
 - Name code for its responsibility: execution, scheduler, agent. No language,
-  version or legacy labels in product names; public protocol versions such as
-  `/v1` are the exception.
+  version or legacy labels; public protocol versions such as `/v1` are the
+  exception.
 - Domain modules own decisions, workflows and transitions. Repositories own
   queries. Binaries own composition and process lifetime. Transports validate,
-  authorize, invoke an owner and map typed results.
-- Execution owns admission, workload scaling and container lifecycle; scheduling
-  owns placement; compute owns machine capacity. Give each decision and state
-  one owner. Keep cross-owner coordination explicit and small.
-- Start with one package per owner. Add a package or process only for a concrete
-  dependency, security, scaling, reuse or lifetime boundary. No package or service
-  per entity.
-- Prefer concrete dependencies. Define interfaces at the consumer, and only for
-  actual substitution or external boundaries. Avoid service locators, giant dependency bundles, forwarding
-  layers, speculative frameworks and abstractions used only by tests.
-- PostgreSQL owns durable state and NOTIFY wake-ups; object stores and
-  filesystems own bytes. No duplicate authorities. A cache or projection
-  names its durable source and how it rebuilds.
-- Use one production implementation everywhere, local deploy included. No
-  fake success, weaker test backends, compatibility shims or fallback
-  implementations. A change that replaces a path deletes the old one: no
-  adapters, dead helpers or mixed-version code.
+  authorize, call one owner and map typed results.
+- Give each decision, state and value one owner and one copy. Execution owns
+  admission, workload scaling and container lifecycle; scheduling owns
+  placement; compute owns machine capacity. A cache or projection names its
+  durable source and how it rebuilds.
+- One package per owner. Add a package or process only for a concrete
+  dependency, security, scaling, reuse or lifetime boundary.
+- Pass dependencies explicitly from main. Define an interface at the consumer,
+  and only for real substitution or an external boundary. No service locators,
+  forwarding layers, or abstractions used only by tests.
+- One production implementation everywhere, local deploy included: no fake
+  success, weaker test backends, shims or fallbacks. A change that replaces a
+  path deletes the old one.
 - Fix a defect where the wrong decision is made, then look for the same
-  pattern elsewhere. Correct, simplify or delete the rule that makes it rather
-  than stacking defaults, guards, special cases or retries on top; guard only
-  causes outside our code. A fix leaves code and tests no larger than the
-  corrected behavior needs, with one test proving that behavior.
-- SDK and runner remain independent of backend implementations. Cross-language
-  contracts are language-neutral; Python code serialization stays explicit.
+  pattern elsewhere. Correct or delete the rule that makes it rather than
+  stacking defaults, guards or retries; guard only causes outside our code.
+- Fix what a linter reports. Suppress a finding only where the linter is
+  wrong, with the reason beside it.
+- Preserve product behavior unless the user asks for a redesign.
 
 ## Development
 
-- Use one root Go module with a pinned `toolchain` directive. Pin code
-  generators and linters as `tool` dependencies in go.mod. Keep dependencies small and justified. Use gofmt, go vet,
-  golangci-lint and focused tests.
-- Use typed identifiers and typed string constants for enums, checked for
-  exhaustive switches. Never let a Go zero value stand for "omitted"; use
-  pointers or explicit optional types where absence differs from zero.
-  Distinguish absence, rejection and failure. Do not replace domain types with
-  untyped maps or stringify errors before transport boundaries.
-- Pass dependencies explicitly from main. No package-level mutable state and no
-  init side effects. Share memory only behind a named owner; keep mutex scopes
+- One root Go module with a pinned `toolchain`; code generators and linters
+  are `tool` dependencies in go.mod. Keep dependencies small and justified.
+- Strong types for anything with domain meaning: typed identifiers and typed
+  string constants for enums, checked for exhaustive switches; no untyped maps
+  for domain data. A zero value never stands for "omitted". Distinguish
+  absence, rejection and failure.
+- No package-level mutable state and no init side effects. Keep mutex scopes
   narrow and never hold one across network, disk or channel waits.
 - Every goroutine has an owner that waits for it and a context that stops it.
-  Bound queues, in-flight work and concurrency. Propagate cancellation and
-  deadlines. Account for partial completion during shutdown and retries. Run
-  tests with the race detector.
-- Wrap errors with context (`%w`); match them with errors.Is/As, not strings. Do
-  not ignore returned errors or panic for expected failure. Avoid unsafe and cgo
-  unless a demonstrated need is documented. Memory safety does not prove
-  authorization or distributed concurrency.
+  Bound queues, in-flight work and concurrency.
+- Wrap errors with context (`%w`) and match them with errors.Is/As. Never
+  ignore a returned error or panic for an expected failure. No unsafe or cgo
+  without a documented need.
 - `./check.sh` runs every formatter and linter as CI does; `--fix` applies the
   formatters first.
-- Use uv from the root for Python, Ruff for formatting/imports and Bun for web.
-  Preserve declared Python support, including Python 3.10+ for SDK and runner.
-  Use Pydantic at Python wire boundaries.
-- Use apply_patch for manual edits. Read consumers before changing contracts,
-  statuses, defaults or ownership. Comments, docstrings and field comments
-  follow the `no-comments` skill: they state current constraints, never why
-  something changed or what a fix was for; that belongs in the commit.
-  Describe LazyCloud directly.
-- Write all prose (replies, comments, docs, prompts, commits, PRs) with the
-  `unslop` skill.
+- Use uv from the root for Python, Ruff for formatting and Bun for web. SDK
+  and runner support Python 3.10+. Use Pydantic at Python wire boundaries.
+- Read consumers before changing contracts, statuses, defaults or ownership.
 - Update the owning AGENTS.md when the user sets a recurring rule.
 
 ## Data and contracts
 
-- Filter, aggregate and project in SQL. Batch actual reads and writes. Recurring
-  work scans relevant live or due resources, not retained history. Reuse scoped
-  snapshots and retain authoritative admission and assignment checks.
-- Name the invariant behind each transaction, lease and lock. Acquire ownership
-  when work can execute, fence stale owners and keep retries bounded and fair.
-  A batch failure must not discard successful results.
-- Design resource APIs with typed errors. Keep operation IDs stable, paginate
-  collections, and coordinate changed contracts with SDK, CLI, runner and web
-  consumers.
-- Authorize each requested workspace against token scope and membership. Only an
-  administrator may reach tenant workspaces without membership. Worker commands
-  must also match current assignment authority.
-- Separate wire/storage/domain types only where meanings differ. Do not copy
-  every model into every layer. Update contracts and Python/runner/web consumers
-  together; avoid hand-maintained parallel schemas.
-- Freeze every migration once deployed; add a new one for each change.
-  Production resets and data imports require separately authorized scope.
+- Filter, aggregate and project in SQL. Batch reads and writes. Recurring work
+  scans live or due resources, not retained history.
+- Name the invariant behind each transaction, lease and lock. Fence stale
+  owners and keep retries bounded. A batch failure never discards successful
+  results.
+- APIs return typed errors, keep operation IDs stable and paginate
+  collections. A contract change updates SDK, CLI, runner and web consumers
+  together; no hand-maintained parallel schemas.
+- Authorize each requested workspace against token scope and membership. Only
+  an administrator may reach tenant workspaces without membership. Worker
+  commands must also match current assignment authority.
+- Separate wire, storage and domain types only where meanings differ.
+- A deployed migration is frozen; add a new one for each change. Production
+  resets and data imports need separately authorized scope.
 
 ## Acceptance
 
-- Define the user-visible outcome and cheapest authoritative evidence first.
-  Verify material invariants at owner/public boundaries. Use real services,
-  containers and providers when those boundaries change, under prod's
-  conditions where they differ from the test stack: TLS stores with a private
-  CA, runsc, and agents updating across releases.
-- Retain tests only for unique proof of authorization, integrity, durability,
-  concurrency, cleanup or public behavior. Do not test implementation shape,
-  mock call order, wiring, snapshots or behavior already proven elsewhere.
-- A test states behavior the product keeps after the change that added it.
-  Do not add tests that only prove a refactor, a PR or a migration step
-  happened: that a call is gone, which queries run by name, or that an
-  internal type keeps its shape. Guard costs by how they scale with
-  replicas, history or backlog, not by exact counts.
-- Tests prove that a mechanism works, never today's settings. A test that
-  needs a price, a margin, a limit or which models are offered reads it
-  from the owner's config or injects its own through the owner's inputs,
-  so changing a setting breaks no test.
-- Test an owner through its entry points: state and inputs in, decisions and
-  state out. A rewrite of the owner keeps its tests and passes them as the
-  spec of what it must still do.
-- A regression test for an incident fails on the code before the fix. Prove it
-  by reverting the fix and watching the test fail.
-- Fakes of outside systems reproduce recorded behaviour: the errors, delays
-  and orderings that CloudTrail, provider responses or prod traces show, with
-  the record named beside the fake. Never fill a fake with assumed behaviour.
-- Decide designs and tuning from prod traces and measurements. A model of our
-  own code repeats our assumptions and proves nothing about prod.
-- Tests wait on the event or state they expect, never a fixed sleep. Timed
-  behaviour runs with short intervals through the owner's settings, not a
-  test-only clock.
-- No test compares elapsed wall time: it measures the machine, not the code,
-  and fails under load. Prove ordering with locks or events, prove costs by
-  how they scale, and bound a wait only by a deadline far above any real
-  duration.
-- Tests that share no state run in parallel. Tests that need root, a VM,
-  Docker images or a cloud account stay out of the default `go test ./...`.
-- Owner tests live beside code; `acceptance/` covers cross-owner workflows
-  against real PostgreSQL, Docker and the managed runtime.
-- Run focused checks with visible output. Use gofmt, go vet, golangci-lint and
-  targeted `go test -race`; use pytest -x for Python. Owner tests need
-  `docker compose -f compose.test.yaml up -d --wait`. Broad gates support
-  releases or changes that span those owners.
-- Owner and acceptance tests that need the managed runtime run locally
-  through `deploy/local/test-vm.sh` before pushing; CI confirms.
-- Implement a whole change before testing it, then run its checks together
-  once. Do not rerun suites after each small edit; rerun only what a fix
-  touched.
-- Measure admission/placement separately from capacity wait and user execution.
-  Record affected latency, queries, bytes, round trips and contention with idle,
-  active and growing-backlog workloads.
-- Missing services or credentials are acceptance gaps, not permission for mocks.
-  Name unverified boundaries and clean up every task resource.
-- Back simplification and performance claims with before/after measurements of
-  the same capability.
-
-## Replies
-
-- Lead with the answer or result in one sentence, then at most three short
-  bullets with only what the user needs to act or decide, then one question
-  only if something blocks you.
-- No paragraphs, headers, tables, bold labels or caveat sections in chat. Fold
-  a real risk into one sentence. Don't restate the question or list what you
-  checked.
-- Plain words, no jargon or internal names when a plain word works. Status
-  lines while working are one short line.
-- Go longer only when asked for detail, a plan or an explanation.
+- A test earns its place when its failure means the product is broken: a
+  user, an operator or another owner would notice. Delete a test when nobody
+  can name the failure it prevents.
+- Test an owner through the entry points its callers use. A rewrite that
+  keeps the behavior keeps every test passing.
+- One test per rule. Its name states the rule, a failure points at that rule,
+  and variants are rows in its table, not new tests.
+- Spend tests on what is costly to get wrong: authorization, money, data
+  loss, concurrency, limits and contracts between owners. Not every case and
+  not every change needs one; prefer a row in an existing test.
+- No tests of internals, call counts, fakes or deleted code. No tests of
+  settings: prices, limits, timeouts and exact messages change on purpose.
+  No tests of the standard library, an SDK, a framework or generated code.
+- A test gives the same result on every run and every machine. It waits on
+  the state it expects, never a fixed sleep; never compares wall time; never
+  assumes the machine's size or speed; never reaches the live network.
+  Tests that share no state run in parallel.
+- Owner tests are fast enough to run before every push.
+- Fakes of outside systems reproduce recorded provider behavior, never assumed
+  behavior. Missing services or credentials are gaps to name, not a reason to
+  mock.
+- Owner tests live beside code and need
+  `docker compose -f compose.test.yaml up -d --wait`; `acceptance/` covers
+  cross-owner workflows against real PostgreSQL, Docker and the managed
+  runtime. Tests that need root, a VM, Docker images or a cloud account stay
+  out of the default `go test ./...`; run them through
+  `deploy/local/test-vm.sh` before pushing when that boundary changes.
+- Implement the whole change before testing it. Run the narrowest checks first
+  (gofmt, go vet, golangci-lint, targeted `go test -race`, pytest -x), then
+  broaden when shared behavior changed. Say which checks were not run.
+- Decide designs and tuning from production measurements, and back
+  simplification or speed claims with before/after numbers.
 
 ## Skills
 
@@ -214,10 +160,11 @@ came with.
   changes PDF.
 - `condense-commits` when asked to condense, squash or regroup a branch's
   commits.
-- `no-comments` before writing a comment or docstring, and to review the ones
-  a change added.
-- `unslop` for every piece of prose.
-- `simple` for every chat reply: it is the Replies section above as a skill.
+- `no-comments` for every comment, docstring and field comment, and to
+  review the ones a change added.
+- `unslop` for every piece of prose: replies, comments, docs, prompts, commits
+  and PRs.
+- `simple` for every chat reply.
 - `web-design` before building, restyling or reviewing anything a person sees
   in the dashboard or website.
 - `video-ads` when asked for an ad, a spot, a bumper or a new cut of one.
@@ -229,9 +176,8 @@ came with.
 ## Safety and delivery
 
 - Inspect dirty trees and preserve unrelated work. Never copy another
-  checkout's credentials, environment or runtime state.
-- Local backends use isolated local databases, queues and development credentials.
-  Do not inherit another checkout's .env. Reset only task-owned Compose projects.
+  checkout's credentials, environment or runtime state; local backends use
+  their own databases and development credentials.
 - Inspect external systems before changing them. Delete only exact task-owned
   resources. State irreversible actions beforehand. Ask when architectural,
   public-contract, security, cost or destructive scope is unresolved.
@@ -242,15 +188,9 @@ came with.
   checks need, not a sandbox. Verify profiles and STS identity. Never change
   accounts to bypass a failure or copy credentials into workloads. CI uses
   OIDC.
-- Use a task branch and one PR per coherent change. Review and pass relevant
-  checks before merge or deployment. Follow-up fixes and delegated work
-  merge into that branch locally and push to its PR; open no PR per small
-  change.
-- When delegating, agree contracts first, then assign disjoint owners and files;
-  one integrator owns shared definitions and root build files. Verify returned
-  work and integrated evidence.
-- Plan work that spans owners, PRs or parallel agents in a PLANNING.md. Keep
-  plans and progress with the task, outside the tree.
-- Finish the requested scope, then stop. No commit attribution trailers, and
-  no "Generated with" lines or tool credits in commits, PRs or issues.
-  Report outcomes, blockers and unverified boundaries briefly.
+- One task branch and one PR per coherent change; follow-up fixes and
+  delegated work go on the open PR. Run `pr-prep` before opening one.
+- When delegating, assign disjoint owners and files, and verify returned work.
+  Keep plans and progress outside the tree.
+- Finish the requested scope, then stop. No attribution trailers or tool
+  credits in commits, PRs or issues.

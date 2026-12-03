@@ -12,7 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
-// GPUAny in a preference accepts any model.
 const GPUAny = "any"
 
 // Requirement is what a container needs from its host.
@@ -115,7 +114,6 @@ func (h HostCapacity) Accepts(r Requirement) bool {
 		if h.Kind != KindMachine || h.Name != r.Machine || !slices.Contains(h.Workspaces, r.Workspace) {
 			return false
 		}
-	// A fleet host serves its own account's workspaces.
 	case h.Kind == KindMachine || !sameOwner(h.Connection, r.Connection):
 		return false
 	}
@@ -131,16 +129,16 @@ func (h HostCapacity) Accepts(r Requirement) bool {
 	if n := r.GPUsNeeded(); n > 0 {
 		return h.GPUCount >= n && GPUAccepted(r.GPUs, h.GPUType)
 	}
-	// Fleet GPU instances are bought for GPU work: CPU work that packs fills
-	// their spare room only while they run GPU work. Joined machines and
-	// operator hosts run whatever is pinned or sent to them.
-	return h.GPUCount == 0 || h.Provider != ProviderAWS || h.packs(r)
+	return !h.fleetGPUHost() || h.packs(r)
 }
 
-// packs reports whether r is CPU work that packs onto the host, a fleet GPU
-// host running GPU work.
+func (h HostCapacity) fleetGPUHost() bool {
+	return h.GPUCount > 0 && h.Provider == ProviderAWS
+}
+
 func (h HostCapacity) packs(r Requirement) bool {
-	return r.Packs && r.GPUsNeeded() == 0 && h.GPUCount > 0 && h.Provider == ProviderAWS && h.FreeGPUs < h.GPUCount
+	runsGPUWork := h.FreeGPUs < h.GPUCount
+	return r.Packs && r.GPUsNeeded() == 0 && h.fleetGPUHost() && runsGPUWork
 }
 
 // Fits reports whether the host accepts r and has room for it now, GPU
@@ -151,8 +149,6 @@ func (h HostCapacity) Fits(r Requirement) bool {
 		h.FreeGPUs >= r.GPUsNeeded() && h.FreeDiskSlots >= r.Disks
 }
 
-// room is the CPU and memory r may take: the free room, and for GPU work
-// the packed CPU work's too.
 func (h HostCapacity) room(r Requirement) FleetCapacity {
 	room := FleetCapacity{CPUMillis: h.FreeCPUMillis, MemoryBytes: h.FreeMemoryBytes}
 	if r.GPUsNeeded() > 0 {
@@ -166,8 +162,6 @@ func (h HostCapacity) Evicts(r Requirement) bool {
 	return r.GPUsNeeded() > 0 && (h.FreeCPUMillis < r.CPUMillis || h.FreeMemoryBytes < r.MemoryBytes)
 }
 
-// floorHost reports an on-demand fleet CPU host, which keeps the on-demand
-// warm floor; keepsFloor one with floor free.
 func (h HostCapacity) floorHost() bool {
 	return h.Kind != KindMachine && h.Market == MarketOnDemand && h.GPUCount == 0
 }
@@ -250,8 +244,6 @@ func (h *HostCapacity) Evict(shape FleetCapacity) {
 	h.FreeMemoryBytes += shape.MemoryBytes
 }
 
-// GPUAccepted reports whether a preference takes model. An empty
-// preference takes nothing: the caller asked for no GPU.
 func GPUAccepted(preference []string, model string) bool {
 	if model == "" {
 		return false
@@ -264,7 +256,6 @@ func GPUAccepted(preference []string, model string) bool {
 	return false
 }
 
-// GPURank is model's position in preference, or -1.
 func GPURank(preference []string, model string) int {
 	for n, p := range preference {
 		if p == GPUAny || p == model {
@@ -274,8 +265,6 @@ func GPURank(preference []string, model string) int {
 	return -1
 }
 
-// ProductRegion maps a provider region to the product region workloads
-// name, or "" for a host with no region.
 func ProductRegion(region string) string {
 	switch region {
 	case "us-east-1", "us-east-2":

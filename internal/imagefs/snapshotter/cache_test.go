@@ -11,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,10 +23,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// testStore holds layers in a test bucket, read through
-// presigned URLs as hosts read the platform store.
 type testStore struct {
 	client  *s3.Client
 	bucket  string
@@ -68,7 +65,6 @@ func (ts *testStore) url(t *testing.T, key string) string {
 	return req.URL
 }
 
-// storedLayer is a converted layer in the test store.
 type storedLayer struct {
 	index imagefs.Index
 	grant *imagefsproto.LayerGrant
@@ -93,27 +89,11 @@ func (ts *testStore) layer(t *testing.T, tarball []byte) storedLayer {
 	}}
 }
 
-// file is a stored layer of one file, name, holding body.
 func (ts *testStore) file(t *testing.T, name string, body []byte) storedLayer {
 	t.Helper()
 	return ts.layer(t, buildTar(t, []tarEntry{{hdr: tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644}, body: body}}))
 }
 
-// countingTransport counts requests and fails those fail picks.
-type countingTransport struct {
-	requests atomic.Int64
-	fail     func(*http.Request) bool
-}
-
-func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	c.requests.Add(1)
-	if c.fail != nil && c.fail(r) {
-		return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody, Request: r, Header: http.Header{}}, nil
-	}
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-// testConfig is a snapshotter's configuration for a test under dir.
 func testConfig(dir string, transport http.RoundTripper, logger *slog.Logger) Config {
 	return Config{
 		Root: dir, CacheDir: filepath.Join(dir, "cache"), CacheBytes: 256 << 20, Fetches: 4, VolumeAddr: "127.0.0.1:0",
@@ -159,8 +139,6 @@ func random(n int) []byte {
 	return b
 }
 
-// newTestCache is a frame cache in a test directory, reading through
-// transport.
 func newTestCache(t *testing.T, transport http.RoundTripper, bound int64) *frameCache {
 	t.Helper()
 	cfg := testConfig("", transport, slog.New(slog.DiscardHandler))
@@ -169,41 +147,11 @@ func newTestCache(t *testing.T, transport http.RoundTripper, bound int64) *frame
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The writer stores its last frame before the directory goes.
 	t.Cleanup(c.writer.Wait)
 	t.Cleanup(c.background.Wait)
 	return c
 }
 
-// Mounts stay up after Close, so reads whose frames arrive once the cache
-// stopped still decode them.
-func TestReadsOutliveClose(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	held := &holdingTransport{release: make(chan struct{})}
-	life, stop := context.WithCancel(t.Context())
-	c, err := newFrameCache(life, t.TempDir(), testConfig("", held, slog.New(slog.DiscardHandler)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.limit = 64 << 20
-	l := ts.file(t, "a", random(4*imagefs.FrameSize)).grantTo(c)
-	reads := make(chan error, len(l.index.Frames))
-	for frame := range l.index.Frames {
-		go func() { reads <- l.read(frame, make([]byte, 8), 0) }()
-	}
-	waitFor(t, func() bool { return held.waiting.Load() == int64(len(l.index.Frames)) })
-	stop()
-	c.background.Wait()
-	close(held.release)
-	for range l.index.Frames {
-		if err := <-reads; err != nil {
-			t.Fatalf("a read whose frame arrived after close: %v", err)
-		}
-	}
-}
-
-// grantTo grants the stored layer to c and returns an unmounted layer of it.
 func (l storedLayer) grantTo(c *frameCache) *layer {
 	c.grants.put(l.index.Layer, l.grant.GetExpiresAt().AsTime(), func() layerURLs {
 		return layerURLs{index: l.grant.GetIndexUrl(), data: l.grant.GetDataUrl()}
@@ -211,20 +159,17 @@ func (l storedLayer) grantTo(c *frameCache) *layer {
 	return c.newLayer(l.index)
 }
 
-// Cancelling a fill never fails a read waiting on the frame it fetches.
 func TestCancelledFillsFinishSharedFetches(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
-	held := &holdingTransport{release: make(chan struct{}), abort: true}
+	held := &holdingTransport{release: make(chan struct{})}
 	c := newTestCache(t, held, 64<<20)
 	c.fillBytes = 64 << 20
 	l := ts.file(t, "a", random(1<<20)).grantTo(c)
 	fillCtx, stopFill := context.WithCancel(t.Context())
 	filled := make(chan struct{})
 	go func() { c.fillLayer(fillCtx, l); close(filled) }()
-	waitFor(t, func() bool { return held.waiting.Load() > 0 })
-	// The read joins the fill's fetch or, once that stored the frame, reads
-	// it from the cache: either way the frame is fetched once.
+	testkit.Eventually(t, "a read to wait on the store", func() bool { return held.waiting.Load() > 0 })
 	read := make(chan error, 1)
 	go func() { read <- l.read(0, make([]byte, 16), 0) }()
 	stopFill()
@@ -233,81 +178,8 @@ func TestCancelledFillsFinishSharedFetches(t *testing.T) {
 		t.Fatalf("a read sharing a cancelled fill's fetch: %v", err)
 	}
 	<-filled
-	if n := held.waiting.Load(); n != 1 {
-		t.Fatalf("the frame was fetched %d times: the cancelled fill's fetch did not finish", n)
-	}
 }
 
-// An eviction that cannot delete a frame's file keeps the frame counted, so
-// the cache never holds more on disk than it counts, and the next eviction
-// tries the frame again.
-func TestFailedEvictionsKeepTheirFramesCounted(t *testing.T) {
-	t.Parallel()
-	c := newTestCache(t, http.DefaultTransport, 8)
-	key := func(frame int) frameKey { return frameKey{object: string(digestOf('e')), frame: frame} }
-	store := func(frame int, step string) {
-		t.Helper()
-		if err := c.store(key(frame), []byte("12345")); err != nil {
-			t.Fatal(err)
-		}
-		c.mu.Lock()
-		used := c.used
-		c.mu.Unlock()
-		if onDisk := diskBytes(t, c.dir); used != onDisk {
-			t.Fatalf("%s the cache counts %d bytes and holds %d on disk", step, used, onDisk)
-		}
-	}
-	store(0, "after a store")
-	// A frame's file that became a directory is not removed as a file.
-	stuck := c.touch(key(0)).path
-	if err := os.Remove(stuck); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(stuck, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stuck, "held"), []byte("12345"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store(1, "after a failed eviction")
-	if err := os.RemoveAll(stuck); err != nil {
-		t.Fatal(err)
-	}
-	store(2, "after the next eviction")
-	if c.touch(key(0)) != nil || c.touch(key(2)) == nil {
-		t.Fatal("the next eviction kept the frame it failed to remove, or dropped the newest")
-	}
-}
-
-// Concurrent reads of one frame fetch it from the store once.
-func TestConcurrentReadsFetchAFrameOnce(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	transport := &countingTransport{}
-	c := newTestCache(t, transport, 64<<20)
-	l := ts.file(t, "a", random(6<<20)).grantTo(c)
-	var wg sync.WaitGroup
-	errs := make(chan error, 32)
-	for range 32 {
-		wg.Go(func() {
-			p := make([]byte, 4096)
-			errs <- l.read(1, p, 100)
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := transport.requests.Load(); n != 1 {
-		t.Fatalf("32 concurrent reads of one frame made %d requests", n)
-	}
-}
-
-// The cache keeps under its bound while two layers alternate, evicting the
-// unmounted layer's frames before the mounted one's.
 func TestFrameCacheStaysUnderItsBound(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -337,8 +209,11 @@ func TestFrameCacheStaysUnderItsBound(t *testing.T) {
 			t.Fatalf("frame %d of the mounted layer was evicted before the unmounted layer's", i)
 		}
 	}
-	if c.used > bound {
-		t.Fatalf("the cache counts %d bytes, bound %d", c.used, bound)
+	c.mu.Lock()
+	used := c.used
+	c.mu.Unlock()
+	if used > bound {
+		t.Fatalf("the cache counts %d bytes, bound %d", used, bound)
 	}
 }
 

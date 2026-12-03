@@ -3,20 +3,8 @@ import { Check, Loader2, X, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-/** How long an armed control waits for an answer before it folds back. */
 const ARMED_MS = 5000;
 
-/**
- * An icon control that asks before it acts, in place of a confirmation dialog.
- *
- * The first press arms it: the icon turns into a cancel mark and a confirm mark
- * slides out to its left. Cancel stays where the icon was and keeps focus, so a
- * double click or a second Enter cancels rather than confirming. Escape, focus leaving, or five idle
- * seconds fold it back. Use it where the action and its target are plain from
- * the row it sits in; keep a dialog for anything that needs explaining.
- *
- * `label` names the action, such as "Delete feedback".
- */
 export function ConfirmButton({
   label,
   icon: Icon,
@@ -29,7 +17,6 @@ export function ConfirmButton({
   label: string;
   icon: LucideIcon;
   onConfirm: () => void;
-  /** Runs when the control arms, to put away anything the action would race. */
   onArm?: () => void;
   pending?: boolean;
   disabled?: boolean;
@@ -50,7 +37,6 @@ export function ConfirmButton({
     return () => clearTimeout(timer);
   }, [armed, pending]);
 
-  // An answer folds it back; a failure is for the caller to report.
   useEffect(() => {
     if (wasPending.current && !pending) setArmed(false);
     wasPending.current = pending;

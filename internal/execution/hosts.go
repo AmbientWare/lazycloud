@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -95,7 +94,7 @@ func (e *Execution) WakeReleasesOnHosts(ctx context.Context, tx pgx.Tx, hosts []
 // GPU work takes their room at once. Their running attempts are preempted
 // and retried. It stops them in id order.
 func (e *Execution) EvictContainers(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) error {
-	for _, id := range slices.SortedFunc(slices.Values(ids), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+	for _, id := range slices.SortedFunc(slices.Values(ids), compareUUID) {
 		if err := e.containerExited(ctx, tx, ContainerID(id), ContainerExit{
 			Reason: StopRequested, Message: "evicted for GPU work", Preempted: true,
 		}); err != nil {
@@ -112,17 +111,9 @@ func (e *Execution) StoppedAmong(ctx context.Context, ids []ContainerID) ([]Cont
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	raw := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		raw[n] = uuid.UUID(id)
-	}
-	rows, err := e.queries.StoppedContainersAmong(ctx, raw)
+	rows, err := e.queries.StoppedContainersAmong(ctx, database.IDs[uuid.UUID](ids))
 	if err != nil {
 		return nil, fmt.Errorf("read stopped containers: %w", err)
 	}
-	out := make([]ContainerID, len(rows))
-	for n, row := range rows {
-		out[n] = ContainerID(row)
-	}
-	return out, nil
+	return database.IDs[ContainerID](rows), nil
 }

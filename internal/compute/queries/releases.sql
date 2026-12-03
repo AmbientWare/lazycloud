@@ -5,7 +5,6 @@ select version, sha256_amd64, sha256_arm64, rollout_percent, build from agent_re
 select version, sha256_amd64, sha256_arm64, rollout_percent, build from agent_releases where version = @version;
 
 -- name: UpsertAgentRelease :execrows
--- A version is immutable: republishing it with other digests changes no row.
 insert into agent_releases (version, sha256_amd64, sha256_arm64, rollout_percent, build)
 values (@version, sqlc.narg(sha256_amd64), sqlc.narg(sha256_arm64), @rollout_percent, sqlc.narg(build))
 on conflict (version) do update
@@ -23,5 +22,4 @@ update agent_releases set target = true where version = @version;
 select version, architecture, sha256 from agent_updates where host_id = @id;
 
 -- name: MarkUpdating :exec
--- An agent told to update restarts; until this passes it is not lost.
 update hosts set updating_until = now() + make_interval(secs => @seconds::float8) where id = @id;

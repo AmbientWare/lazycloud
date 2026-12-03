@@ -29,7 +29,6 @@ type ContainerImageRow struct {
 	Reference   string
 }
 
-// The workspace and image reference of a live container on the host.
 func (q *Queries) ContainerImage(ctx context.Context, arg ContainerImageParams) (ContainerImageRow, error) {
 	row := q.db.QueryRow(ctx, containerImage, arg.ID, arg.HostID)
 	var i ContainerImageRow
@@ -52,7 +51,6 @@ type ContainerWorkloadRow struct {
 	WorkloadID  uuid.UUID
 }
 
-// The workspace and workload of a live function container on the host.
 func (q *Queries) ContainerWorkload(ctx context.Context, arg ContainerWorkloadParams) (ContainerWorkloadRow, error) {
 	row := q.db.QueryRow(ctx, containerWorkload, arg.ID, arg.HostID)
 	var i ContainerWorkloadRow
@@ -80,9 +78,6 @@ type EndedAttemptsOnHostRow struct {
 	ContainerID uuid.UUID
 }
 
-// Attempts that ended without their slot knowing: the host kills them. A
-// lost attempt on a live container was stopped by request or omitted from a
-// report, and its slot must not keep running it.
 func (q *Queries) EndedAttemptsOnHost(ctx context.Context, arg EndedAttemptsOnHostParams) ([]EndedAttemptsOnHostRow, error) {
 	rows, err := q.db.Query(ctx, endedAttemptsOnHost, arg.HostID, arg.WithinSeconds)
 	if err != nil {
@@ -118,8 +113,6 @@ type IdleDrainingContainersOnHostRow struct {
 	GraceSeconds int32
 }
 
-// An HTTP container has no attempts; its supervisor finishes the requests in
-// flight, which may take the release's timeout.
 func (q *Queries) IdleDrainingContainersOnHost(ctx context.Context, hostID *uuid.UUID) ([]IdleDrainingContainersOnHostRow, error) {
 	rows, err := q.db.Query(ctx, idleDrainingContainersOnHost, hostID)
 	if err != nil {
@@ -147,7 +140,6 @@ where host_id = $1 and state <> 'stopped' and image_reference is not null
 order by 1
 `
 
-// The image references the host's live containers were started with.
 func (q *Queries) LiveImagesOnHost(ctx context.Context, hostID *uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, liveImagesOnHost, hostID)
 	if err != nil {
@@ -274,9 +266,6 @@ type VolumePeersParams struct {
 	MaxPeers    int32
 }
 
-// The other online hosts of the host's region that run a live container of
-// the workspace and serve a volume cache, those with the newest container
-// first.
 func (q *Queries) VolumePeers(ctx context.Context, arg VolumePeersParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, volumePeers, arg.HostID, arg.WorkspaceID, arg.MaxPeers)
 	if err != nil {

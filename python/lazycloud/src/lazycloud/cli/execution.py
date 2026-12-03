@@ -41,12 +41,7 @@ from lazycloud.contracts.api import (
     PodKind,
     Release,
 )
-from lazycloud.control import (
-    api_client,
-    control_workspace_scope,
-    require_workspace,
-    resolve_control_client_config,
-)
+from lazycloud.control import control_workspace_scope
 from lazycloud.session.deployment import (
     AppFunctions,
     DeploymentClient,
@@ -94,9 +89,7 @@ def deploy(
             raise typer.BadParameter("multiple references must select complete apps")
         if prune and len(apps) != len(loaded):
             raise typer.BadParameter("--prune requires complete apps")
-        config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
-        client = api_client(config)
-        selected_workspace = require_workspace(config)
+        client, selected_workspace = api_session(workspace=workspace, timeout_seconds=60)
         if apps:
             combined = App.combine(apps)
             targets = [app.deployment_target(prune=prune) for app in combined]
@@ -327,7 +320,6 @@ def run(
         ),
     ] = None,
 ) -> None:
-    """Run a function remotely with JSON arguments; --json sends and returns JSON."""
     args = command or []
     if not args:
         raise typer.BadParameter("handler is required")

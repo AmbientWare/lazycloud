@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/api"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -21,14 +22,8 @@ import (
 const (
 	// MaxContainerAPIBody bounds one container API request body.
 	MaxContainerAPIBody = 32 << 20
-	// apiChunk bounds one response body message.
-	apiChunk = 256 << 10
-	// TaskHeader names the task whose attempt makes a container API call.
-	TaskHeader = "LazyCloud-Task"
 )
 
-// errBodyTooLarge ends a request body above MaxContainerAPIBody; the API
-// answers it as payload_too_large.
 var errBodyTooLarge = &http.MaxBytesError{Limit: MaxContainerAPIBody}
 
 // ContainerAPI serves one public API request a container made. The
@@ -56,16 +51,16 @@ func (s *Server) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIReque
 	header := http.Header{}
 	hostproto.HeadersIn(header, head.GetHeaders())
 	var task *execution.TaskID
-	if value := header.Get(TaskHeader); value != "" {
+	if value := header.Get(hostproto.TaskHeader); value != "" {
 		id, err := uuid.Parse(value)
 		if err != nil {
-			return status.Errorf(codes.InvalidArgument, "%s is not a task id", TaskHeader)
+			return status.Errorf(codes.InvalidArgument, "%s is not a task id", hostproto.TaskHeader)
 		}
 		task = (*execution.TaskID)(&id)
 	}
 	principal, err := s.execution.ContainerPrincipal(ctx, hostFrom(ctx), container, task)
 	if errors.Is(err, execution.ErrTaskNotRunningHere) {
-		return status.Errorf(codes.PermissionDenied, "task %s is not running on this container", header.Get(TaskHeader))
+		return status.Errorf(codes.PermissionDenied, "task %s is not running on this container", header.Get(hostproto.TaskHeader))
 	}
 	if err != nil {
 		return s.grpcError(ctx, err)
@@ -90,8 +85,6 @@ func (s *Server) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIReque
 	return w.FlushError()
 }
 
-// copyRequestBody writes the request body to w until the client half-closes.
-// It returns nil at the end of the body.
 func copyRequestBody(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse], first []byte, w io.Writer) error {
 	total := 0
 	chunk := first
@@ -116,9 +109,6 @@ func copyRequestBody(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostp
 	}
 }
 
-// apiResponseWriter sends a response as a head message, then body chunks.
-// Writes are buffered up to apiChunk; Flush sends what is buffered, which
-// streaming operations call after each batch.
 type apiResponseWriter struct {
 	stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse]
 	header http.Header
@@ -142,7 +132,7 @@ func (w *apiResponseWriter) Write(p []byte) (int, error) {
 	}
 	w.WriteHeader(http.StatusOK)
 	w.buf.Write(p)
-	if w.buf.Len() >= apiChunk {
+	if w.buf.Len() >= hostproto.APIChunk {
 		if err := w.FlushError(); err != nil {
 			return 0, err
 		}
@@ -158,10 +148,10 @@ func (w *apiResponseWriter) FlushError() error {
 	w.WriteHeader(http.StatusOK)
 	msg := &hostproto.APIResponse{}
 	if !w.sent {
-		msg.Head = &hostproto.ResponseHead{Status: int32(w.status), Headers: hostproto.HeadersOut(w.header)} //nolint:gosec // HTTP status codes fit
+		msg.Head = &hostproto.ResponseHead{Status: arith.ClampInt32(w.status), Headers: hostproto.HeadersOut(w.header)}
 	}
 	for w.buf.Len() > 0 || msg.Head != nil {
-		msg.Body = w.buf.Next(apiChunk)
+		msg.Body = w.buf.Next(hostproto.APIChunk)
 		if err := w.stream.Send(msg); err != nil {
 			w.err = fmt.Errorf("send response: %w", err)
 			return w.err

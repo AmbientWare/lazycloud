@@ -1,11 +1,3 @@
-"""Serve the local runner protocol on the socket the supervisor passes in.
-
-Frames are a 4-byte big-endian header length, a UTF-8 JSON header, a 4-byte
-big-endian payload length and the payload bytes. The schemas live in
-contracts/runner.yaml. Stdout and stderr belong to the user's task output, so
-protocol errors are reported on stderr only when the runner is about to exit.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -24,6 +16,7 @@ from typing import Annotated, Any
 
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.function_display import build_function_result_display
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud._shared.lifecycle import LifecycleHookName, LifecycleTaskContext
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.task_context import task_context
@@ -33,7 +26,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from runner import routed_output
 from runner.handler_loading import load_handler
 from runner.hooks import run_startup_hooks, run_task_hooks, startup_context
-from runner.invocation import cloudpickle_bytes, invoke_handler
+from runner.invocation import invoke_handler
 from runner.protocol_models import (
     Arguments,
     Dependency,
@@ -64,25 +57,19 @@ _INBOUND: TypeAdapter[Load | Dependency | Invoke] = TypeAdapter(
 )
 _FUNCTION_CALL = "function_call"
 
-# Upstream results by task id, for the invoke that follows them.
 Dependencies = dict[str, tuple[Encoding, bytearray]]
 
 
 class ProtocolError(Exception):
-    """The supervisor sent a frame the protocol does not allow."""
+    pass
 
 
 class Connection:
-    """Frame reads and writes on the supervisor socket."""
-
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
-        # Attempt threads send concurrently; a frame is never interleaved.
         self._send_lock = threading.Lock()
 
     def receive(self) -> tuple[Load | Dependency | Invoke, bytearray] | None:
-        """Read one frame, or None when the supervisor closed between frames."""
-
         prefix = self._read_prefix()
         if prefix is None:
             return None
@@ -110,8 +97,6 @@ class Connection:
                 self._sock.sendall(payload)
 
     def wait_closed(self) -> None:
-        """Block until the supervisor closes the socket; HTTP workers get no frames."""
-
         while True:
             try:
                 if not self._sock.recv(4096):
@@ -120,8 +105,6 @@ class Connection:
                 return
 
     def _read_prefix(self) -> bytearray | None:
-        """The next frame's header length bytes, or None on a clean close."""
-
         first = self._sock.recv(1)
         if not first:
             return None
@@ -140,8 +123,6 @@ class Connection:
 
 
 def serve(connection: Connection) -> int:
-    """Load the handler, then run invocations or serve HTTP until the supervisor closes."""
-
     frame = connection.receive()
     if frame is None:
         return 0
@@ -150,7 +131,6 @@ def serve(connection: Connection) -> int:
         raise ProtocolError("expected load as the first frame")
     hooks = load.hooks or LifecycleHooks()
     if load.concurrency > 1 or load.http is not None:
-        # Before user code loads, so module-level loggers write through it.
         routed_output.install()
     try:
         handler = load_handler(load.handler)
@@ -163,8 +143,6 @@ def serve(connection: Connection) -> int:
         return LOAD_FAILED_EXIT
     _flush_output()
     if load.http is not None:
-        # uvicorn and asyncio load only for HTTP workers; a function runner
-        # starts without them.
         from runner.http import serve_http
 
         return serve_http(connection, handler, load.http)
@@ -188,10 +166,6 @@ def serve(connection: Connection) -> int:
 
 
 def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int) -> int:
-    """Run up to `concurrency` attempts at once, one thread each, sending each
-    attempt's output as frames. Closing the socket ends the process; the
-    supervisor closes it only once no attempt runs."""
-
     def send_output(attempt_id: str, stream: Stream, data: str) -> None:
         for chunk in routed_output.utf8_chunks(data):
             connection.send(Output(type="output", attempt_id=attempt_id, stream=stream), chunk)
@@ -227,8 +201,6 @@ def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int)
 
 
 class _Attempts:
-    """Runs attempts of one handler with its lifecycle hooks."""
-
     def __init__(self, handler: Callable[..., Any], hooks: LifecycleHooks, reference: str) -> None:
         self._handler = handler
         self._hooks = hooks
@@ -237,11 +209,6 @@ class _Attempts:
     def run(
         self, invoke: Invoke, payload: bytearray, dependencies: Dependencies
     ) -> tuple[Succeeded | Failed, bytes]:
-        """Run the handler between its hooks: on_running; then on_success or
-        on_error followed by on_retry or on_failure; then on_finish. Hooks run
-        before the outcome is sent, so their output is the attempt's and the
-        attempt's deadline covers them."""
-
         encoding = invoke.input_encoding
         root = invoke.root_task_id or invoke.task_id
         context = LifecycleTaskContext(
@@ -299,7 +266,6 @@ class _Attempts:
             }
         )
         run_task_hooks(self._hooks, LifecycleHookName.Error, failed)
-        # The platform retries a raised exception while attempts remain.
         if context.attempt_number < context.max_attempts:
             final = failed.model_copy(update={"status": TaskStatus.Retry, "retry_scheduled": True})
             run_task_hooks(self._hooks, LifecycleHookName.Retry, final)
@@ -335,8 +301,6 @@ def _decode_arguments(
 
 
 class _DependencyUnpickler(pickle.Unpickler):
-    """Resolves `("function_call", task_id)` to the upstream task's decoded result."""
-
     def __init__(self, file: io.BytesIO, dependencies: Dependencies) -> None:
         super().__init__(file)
         self._dependencies = dependencies
@@ -357,7 +321,6 @@ class _DependencyUnpickler(pickle.Unpickler):
 
 
 def _display(result: Any) -> ResultDisplay:
-    """How a pickled result shows where it is never loaded, as the value renders itself."""
     shown = build_function_result_display(result)
     rich: RichDisplay | None = None
     if shown.png is not None:
@@ -404,8 +367,6 @@ def _runner_error(exc: BaseException) -> RunnerError:
 
 
 def _exception_payload(exc: BaseException) -> bytes:
-    """Cloudpickle the exception when it survives a round trip, else nothing."""
-
     try:
         encoded = cloudpickle_bytes(exc)
         pickle.loads(encoded)
@@ -423,7 +384,6 @@ def _flush_output() -> None:
 
 
 def main() -> int:
-    # Removed from the environment so user code and its subprocesses never see it.
     raw_fd = os.environ.pop(RUNNER_FD_ENV, "")
     try:
         sock = socket.socket(fileno=int(raw_fd))

@@ -1,6 +1,4 @@
 -- name: LockFunctionForSubmit :one
--- The workload lock makes the max_pending_tasks count exact for this submit.
--- Without a release id the task runs on the active release.
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
        coalesce(preview_live(p), false)::bool as preview_live
@@ -16,14 +14,12 @@ for update of w;
 select count(*) from tasks where workload_id = @workload_id and status = 'queued';
 
 -- name: CountLiveReleaseContainers :one
--- Work for a release without live containers needs one started.
 select count(*)::int from containers where release_id = @release_id::uuid and state <> 'stopped';
 
 -- name: LockUpstreamTasks :many
 -- FOR SHARE holds each upstream's status until the submit commits, so an
 -- upstream either finished before and is read here, or finishes after and
 -- sees the new dependency rows.
--- A succeeded upstream reports the size of the result it hands on.
 select t.id, t.status, coalesce(octet_length(r.data), 0)::bigint as result_bytes
 from tasks t
 left join task_results r on r.task_id = t.id
@@ -35,7 +31,6 @@ for share of t;
 select id, root_task_id from tasks where id = @id and workspace_id = @workspace_id;
 
 -- name: InsertTasks :many
--- One statement inserts every task and its input; rows return in input order.
 with input as materialized (
     select uuidv7() as id, i as ord, (@encodings::text[])[i] as encoding, (@data::bytea[])[i] as data,
            (@unmet::int[])[i] as unmet

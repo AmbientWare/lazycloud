@@ -1,5 +1,4 @@
-import { LoaderCircle } from "lucide-react";
-
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Panel } from "@/components/shared/Panel";
 import { Button } from "@/components/ui/button";
@@ -38,9 +37,11 @@ export function BillingSettings({
               <Skeleton className="h-4 w-72" />
             </div>
           ) : controller.loadError || !summary ? (
-            <p className="text-sm text-destructive" role="alert">
-              {controller.loadError?.message ?? "Could not load your plan."}
-            </p>
+            <ApiErrorNotice
+              error={controller.loadError}
+              title="Could not load your plan"
+              className="p-0"
+            />
           ) : (
             <>
               {complimentary ? (
@@ -68,11 +69,9 @@ export function BillingSettings({
                         variant={summary.payment_method_on_file ? "outline" : "default"}
                         size="sm"
                         disabled={controller.busy}
+                        pending={controller.leaving === "card"}
                         onClick={controller.startCard}
                       >
-                        {controller.leaving === "card" ? (
-                          <LoaderCircle className="size-4 animate-spin" />
-                        ) : null}
                         {summary.payment_method_on_file
                           ? "Update payment method"
                           : "Add payment method"}
@@ -84,11 +83,9 @@ export function BillingSettings({
                       variant="outline"
                       size="sm"
                       disabled={controller.busy}
+                      pending={controller.leaving === "portal"}
                       onClick={controller.openPortal}
                     >
-                      {controller.leaving === "portal" ? (
-                        <LoaderCircle className="size-4 animate-spin" />
-                      ) : null}
                       Invoices
                     </Button>
                   ) : null}

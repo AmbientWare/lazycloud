@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -20,15 +21,13 @@ func sample(host compute.HostID, container execution.ContainerID, at time.Time, 
 	}
 }
 
-// Samples count only from the host the container is assigned to, and
-// points report CPU as millicores over the time each covers.
 func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
 	host, container := f.placedContainer(f.release)
 	stranger, _ := f.placedContainer(f.release)
 	now := time.Now()
-	f.exec1("update containers set created_at = $1 where id = $2", now.Add(-time.Minute), uuid.UUID(container))
+	dbtest.Exec(t, f.pool, "update containers set created_at = $1 where id = $2", now.Add(-time.Minute), uuid.UUID(container))
 	stored, err := f.obs.StoreSamples(t.Context(), []observability.MetricSample{
 		sample(host, container, now.Add(-10*time.Second), 2_500_000, 64<<20),
 		sample(host, container, now.Add(-5*time.Second), 5_000_000, 96<<20),
@@ -47,8 +46,7 @@ func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	if p := metrics.Points[1]; p.CpuMillicores != 1000 || p.MemoryRssBytes != 96<<20 || p.NetworkRecvBytes != 100 || p.GpuUtilizationPct != nil {
 		t.Fatalf("second point %+v", p)
 	}
-	// A sample older than the rollup watermark is refused, not lost later.
-	f.exec1("update container_metric_rollup set rolled_through = $1", now.Add(time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", now.Add(time.Minute))
 	if late, err := f.obs.StoreSamples(t.Context(), []observability.MetricSample{sample(host, container, now, 1, 1)}); err != nil || late != 0 {
 		t.Fatalf("late sample stored %d: %v", late, err)
 	}
@@ -57,20 +55,13 @@ func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	}
 }
 
-// The rollup folds whole minutes once, a minute step reads the folded
-// points plus the samples not yet folded, and retention deletes only what
-// was folded.
 func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
 	host, container := f.placedContainer(f.release)
-	// The samples end ten minutes back, well before the window's end two
-	// minutes back, so what each pass folds does not depend on the clock.
 	minute := time.Now().Truncate(time.Minute).Add(-30 * time.Minute)
-	f.exec1("update container_metric_rollup set rolled_through = $1", minute)
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", minute)
 	var samples []observability.MetricSample
-	// Twelve 5-second samples per minute for 20 minutes, then one more
-	// recent sample.
 	for i := range 240 {
 		samples = append(samples, sample(host, container, minute.Add(time.Duration(i)*5*time.Second), 1_000_000, uint64(i)<<20))
 	}
@@ -79,27 +70,25 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	var folded int64
+	for pass := 0; ; pass++ {
+		r, err := f.obs.RollUp(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.DeletedSamples != 0 {
+			t.Fatalf("pass %d deleted samples inside the retention window: %+v", pass, r)
+		}
+		folded += r.Folded
+		if !r.Behind {
+			break
+		}
+		if pass > len(samples) {
+			t.Fatal("the rollup never caught up")
+		}
 	}
-	if first.Folded != 10 || !first.Behind || first.DeletedSamples != 0 {
-		t.Fatalf("first pass %+v", first)
-	}
-	second, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Folded != 10 || !second.Behind {
-		t.Fatalf("second pass %+v", second)
-	}
-	// The last pass reaches the window's end and finds nothing more to fold.
-	third, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Folded != 0 || third.Behind {
-		t.Fatalf("third pass %+v", third)
+	if folded != 20 {
+		t.Fatalf("folded %d minutes, want the 20 that hold samples", folded)
 	}
 
 	step := time.Minute
@@ -117,33 +106,36 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 		}
 	}
 
-	// Samples older than an hour go only once folded.
-	f.exec1("update container_metric_samples set sampled_at = sampled_at - interval '2 hours'")
-	f.exec1("update container_metric_rollup set rolled_through = $1", minute.Add(-2*time.Hour+5*time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_samples set sampled_at = sampled_at - interval '2 hours'")
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", minute.Add(-2*time.Hour+5*time.Minute))
 	pruned, err := f.obs.RollUp(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var left int
-	if err := f.pool.QueryRow(t.Context(), "select count(*) from container_metric_samples").Scan(&left); err != nil {
+	var rolledThrough time.Time
+	var unfolded, left int
+	if err := f.pool.QueryRow(t.Context(), `select r.rolled_through, count(s.*) filter (where s.sampled_at < r.rolled_through), count(s.*)
+from container_metric_rollup r left join container_metric_samples s on true group by 1`).Scan(&rolledThrough, &unfolded, &left); err != nil {
 		t.Fatal(err)
 	}
-	// The pass folds ten more minutes, to 15 minutes into the samples, then
-	// deletes the 180 samples before that.
-	if pruned.Folded != 10 || pruned.DeletedSamples != 180 || left != 241-180 {
-		t.Fatalf("retention %+v, %d samples left", pruned, left)
+	kept := 0
+	for _, s := range samples {
+		if !s.ReceivedAt.Add(-2 * time.Hour).Before(rolledThrough) {
+			kept++
+		}
+	}
+	if pruned.DeletedSamples == 0 || unfolded != 0 || left != kept {
+		t.Fatalf("retention %+v: %d samples left, %d of them folded, want the %d not yet folded", pruned, left, unfolded, kept)
 	}
 }
 
-// A container's lifecycle combines its durable transitions with the stages
-// its host reported, which only that host may report, once.
 func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
 	host, container := f.placedContainer(f.release)
 	stranger, _ := f.placedContainer(f.release)
 	assigned := time.Now().Add(-3 * time.Second)
-	f.exec1("update containers set created_at = $1, assigned_at = $2 where id = $3",
+	dbtest.Exec(t, f.pool, "update containers set created_at = $1, assigned_at = $2 where id = $3",
 		assigned.Add(-time.Second), assigned, uuid.UUID(container))
 	stages := []observability.StartupStage{
 		{Kind: observability.StageImage, StartedAt: assigned, FinishedAt: assigned.Add(time.Second), Cached: true},

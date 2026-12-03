@@ -1,8 +1,11 @@
+//go:build cloudaccount
+
 package billing
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"github.com/stripe/stripe-go/v87/webhook"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // testModeWebhookSecret signs the deliveries this test hands to
@@ -23,15 +27,16 @@ const testModeWebhookSecret = "whsec_lazycloud_test_mode"
 
 // TestStripeTestMode runs billing's payment flows against real Stripe test
 // mode: the card, credit purchase, reload, plan change and portal calls,
-// and deliveries of the events Stripe recorded for them. It needs a
-// test-mode secret key in LAZYCLOUD_TEST_STRIPE_API_KEY and refuses any
-// other key. It deletes the customer it creates; the plan prices and the
+// and deliveries of the events Stripe recorded for them. It builds only
+// under the cloudaccount tag (go test -tags cloudaccount), needs a test-mode
+// secret key in LAZYCLOUD_TEST_STRIPE_API_KEY and refuses any other key. It
+// deletes the customer it creates; the plan prices and the
 // portal configuration stay, as the platform reuses them.
 func TestStripeTestMode(t *testing.T) {
 	t.Parallel()
 	key := os.Getenv("LAZYCLOUD_TEST_STRIPE_API_KEY")
 	if key == "" {
-		t.Skip("real Stripe test mode: set LAZYCLOUD_TEST_STRIPE_API_KEY to a test-mode secret key")
+		t.Fatal("real Stripe test mode: set LAZYCLOUD_TEST_STRIPE_API_KEY to a test-mode secret key")
 	}
 	if !strings.HasPrefix(key, "sk_test_") && !strings.HasPrefix(key, "rk_test_") {
 		t.Fatal("LAZYCLOUD_TEST_STRIPE_API_KEY is not a test-mode key")
@@ -69,25 +74,18 @@ func TestStripeTestMode(t *testing.T) {
 	// hands it to the webhook endpoint and processing.
 	deliver := func(kind stripe.EventType, object string) {
 		t.Helper()
-		var event *stripe.Event
-		for deadline := time.Now().Add(time.Minute); event == nil; {
+		event := testkit.Await(t, fmt.Sprintf("stripe records a %s event about %s", kind, object), func() (*stripe.Event, bool) {
 			params := &stripe.EventListParams{Type: stripe.String(string(kind)), CreatedRange: &stripe.RangeQueryParams{GreaterThanOrEqual: started.Unix()}}
 			for e, err := range client.V1Events.List(ctx, params).All(ctx) {
 				if err != nil {
 					t.Fatalf("list %s events: %v", kind, err)
 				}
 				if e.GetObjectValue("id") == object {
-					event = e
-					break
+					return e, true
 				}
 			}
-			if event == nil {
-				if time.Now().After(deadline) {
-					t.Fatalf("stripe recorded no %s event about %s", kind, object)
-				}
-				time.Sleep(2 * time.Second)
-			}
-		}
+			return nil, false
+		})
 		payload, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
@@ -160,7 +158,7 @@ func TestStripeTestMode(t *testing.T) {
 		t.Fatalf("expire checkout: %v", err)
 	}
 	deliver(stripe.EventTypeCheckoutSessionExpired, session)
-	if p, err := f.billing.CreditPurchase(ctx, owner, purchase.Id); err != nil || p.Status != apitypes.CreditPaymentStatus(paymentCancelled) {
+	if p, err := f.billing.creditPurchase(ctx, owner, purchase.Id); err != nil || p.Status != apitypes.CreditPaymentStatus(paymentCancelled) {
 		t.Fatalf("abandoned purchase %+v: %v", p, err)
 	}
 

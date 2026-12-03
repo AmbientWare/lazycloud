@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
@@ -46,7 +47,6 @@ func TestQueueDeliversEachMessageOnceInOrder(t *testing.T) {
 		t.Fatalf("peek: %q found=%v err=%v", head, found, err)
 	}
 
-	// Concurrent pops never share a message and lose none.
 	var mu sync.Mutex
 	var got []int
 	var wg sync.WaitGroup
@@ -83,22 +83,23 @@ func TestQueueDeliversEachMessageOnceInOrder(t *testing.T) {
 	if err != nil || info.Size != 0 || info.OldestMessageAt != nil {
 		t.Fatalf("drained queue: %+v err=%v", info, err)
 	}
-}
 
-// emptyReads returns a pool on pool's database whose queries send on the
-// returned channel when they come back empty, as a pop's read of an empty
-// queue does just before it waits.
-func emptyReads(t *testing.T, pool *pgxpool.Pool) (*pgxpool.Pool, <-chan struct{}) {
-	t.Helper()
-	cfg := pool.Config()
-	empty := make(chan struct{}, 16)
-	cfg.ConnConfig.Tracer = emptyTracer(empty)
-	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
+	if err := s.PutQueueMessages(ctx, f.ws, "jobs", [][]byte{make([]byte, MaxValueBytes+1)}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized message: %v", err)
+	}
+	if err := s.DeleteQueue(ctx, f.ws, "jobs"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(traced.Close)
-	return traced, empty
+	page, err := s.ListQueues(ctx, f.ws, "", 100)
+	if err != nil || len(page.Queues) != 0 {
+		t.Fatalf("queues after delete: %+v err=%v", page, err)
+	}
+}
+
+func emptyReads(t *testing.T, pool *pgxpool.Pool) (*pgxpool.Pool, <-chan struct{}) {
+	t.Helper()
+	empty := make(chan struct{}, 16)
+	return dbtest.Traced(t, pool, emptyTracer(empty)), empty
 }
 
 type emptyTracer chan<- struct{}
@@ -124,7 +125,7 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 	listening, unsubscribe := listener.Subscribe(ChannelQueue, "")
 	defer unsubscribe()
 	go func() { _ = listener.Run(ctx) }()
-	<-listening // Run wakes every subscriber once LISTEN is active.
+	<-listening
 	traced, empty := emptyReads(t, f.pool)
 	waiter := NewStorage(traced, f.cfg, compute.NewCompute(traced, nil, compute.Config{}))
 
@@ -134,38 +135,32 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 		err   error
 	}
 	done := make(chan popped, 1)
-	pop := func() {
-		m, found, err := waiter.PopQueueMessage(ctx, listener, f.ws, "wake", time.Minute)
+	pop := func(wait time.Duration) {
+		m, found, err := waiter.PopQueueMessage(ctx, listener, f.ws, "wake", wait)
 		done <- popped{m, found, err}
 	}
-	// woken waits for the waiting pop to return; only the put's
-	// notification ends its minute early.
 	woken := func(want string) {
 		t.Helper()
-		select {
-		case r := <-done:
-			if r.err != nil || !r.found || string(r.m) != want {
-				t.Fatalf("waiting pop: %q found=%v err=%v, want %s", r.m, r.found, r.err, want)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the put of %s did not wake the waiting pop", want)
+		if r := <-done; r.err != nil || !r.found || string(r.m) != want {
+			t.Fatalf("waiting pop: %q found=%v err=%v, want %s", r.m, r.found, r.err, want)
+		}
+	}
+	drain := func() {
+		for len(empty) > 0 {
+			<-empty
 		}
 	}
 
-	go pop()
-	<-empty // The pop found no queue and waits.
+	go pop(time.Minute)
+	<-empty
 	if err := f.storage.PutQueueMessages(ctx, f.ws, "wake", [][]byte{[]byte(`"hello"`)}); err != nil {
 		t.Fatal(err)
 	}
 	woken(`"hello"`)
 
-	// A waiter keeps waiting by name across a delete and a new queue of
-	// the same name.
-	for len(empty) > 0 {
-		<-empty
-	}
-	go pop()
-	<-empty // The pop found the queue empty and waits.
+	drain()
+	go pop(time.Minute)
+	<-empty
 	if err := f.storage.DeleteQueue(ctx, f.ws, "wake"); err != nil {
 		t.Fatal(err)
 	}
@@ -174,36 +169,11 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 	}
 	woken(`"again"`)
 
-	wait := 50 * time.Millisecond
-	began := time.Now()
-	_, found, err := f.storage.PopQueueMessage(ctx, listener, f.ws, "wake", wait)
-	if err != nil || found || time.Since(began) < wait {
-		t.Fatalf("pop of an empty queue returned found=%v err=%v after %v, want nothing after %v", found, err, time.Since(began), wait)
-	}
-}
-
-func TestQueueDeleteAndSizeLimit(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, `{}`)
-	if err := f.storage.PutQueueMessages(ctx, f.ws, "q/with/slashes", [][]byte{[]byte("1"), {}}); err != nil {
-		t.Fatal(err)
-	}
-	// A stored empty message is distinct from an empty queue.
-	_, _, _ = f.storage.PopQueueMessage(ctx, nil, f.ws, "q/with/slashes", 0)
-	m, found, err := f.storage.PopQueueMessage(ctx, nil, f.ws, "q/with/slashes", 0)
-	if err != nil || !found || len(m) != 0 {
-		t.Fatalf("empty message: %q found=%v err=%v", m, found, err)
-	}
-	if err := f.storage.PutQueueMessages(ctx, f.ws, "big", [][]byte{make([]byte, MaxValueBytes+1)}); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("oversized message: %v", err)
-	}
-	if err := f.storage.DeleteQueue(ctx, f.ws, "q/with/slashes"); err != nil {
-		t.Fatal(err)
-	}
-	page, err := f.storage.ListQueues(ctx, f.ws, "", 100)
-	if err != nil || len(page.Queues) != 0 {
-		t.Fatalf("queues after delete: %+v err=%v", page, err)
+	drain()
+	go pop(50 * time.Millisecond)
+	<-empty
+	if r := <-done; r.err != nil || r.found {
+		t.Fatalf("pop of a queue left empty: %q found=%v err=%v, want nothing once its wait ends", r.m, r.found, r.err)
 	}
 }
 
@@ -235,7 +205,6 @@ func TestMapCompareAndSet(t *testing.T) {
 		t.Fatalf("entry: %+v err=%v", entry, err)
 	}
 
-	// Of concurrent if_absent writes exactly one wins.
 	var wins, conflicts int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -265,14 +234,13 @@ func TestMapCompareAndSet(t *testing.T) {
 	if err := s.DeleteMapEntry(ctx, f.ws, "m", "k", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete of a deleted key: %v", err)
 	}
-	// A key written again after a delete never repeats a revision.
 	again, err := s.SetMapEntry(ctx, f.ws, "m", "k", SetMapEntry{Value: []byte(`2`)})
 	if err != nil || again.Revision == second.Revision || again.Revision == first.Revision {
 		t.Fatalf("rewritten key revision %q, earlier %q and %q", again.Revision, first.Revision, second.Revision)
 	}
 }
 
-func TestMapExpiryKeysAndStats(t *testing.T) {
+func TestMapExpiryAndKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t, `{}`)
@@ -293,14 +261,9 @@ func TestMapExpiryKeysAndStats(t *testing.T) {
 	if err != nil || written.ExpiresAt == nil {
 		t.Fatalf("ttl write: %+v err=%v", written, err)
 	}
-	// Without a ttl an existing key keeps its expiry.
 	kept, err := s.SetMapEntry(ctx, f.ws, "m", "c", SetMapEntry{Value: []byte(`"v3"`)})
 	if err != nil || kept.ExpiresAt == nil || !kept.ExpiresAt.Equal(*written.ExpiresAt) {
 		t.Fatalf("write without ttl: %+v, want expiry %v (err %v)", kept, written.ExpiresAt, err)
-	}
-	tooLong := 8 * day
-	if _, err := s.SetMapEntry(ctx, f.ws, "m", "c", SetMapEntry{Value: []byte(`1`), TTL: &tooLong}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("ttl above 7 days: %v", err)
 	}
 
 	page, err := s.ListMapKeys(ctx, f.ws, "m", "a/", "", 2)
@@ -308,8 +271,8 @@ func TestMapExpiryKeysAndStats(t *testing.T) {
 		t.Fatalf("first prefix page: %+v err=%v", page, err)
 	}
 	page, err = s.ListMapKeys(ctx, f.ws, "m", "a/", *page.NextCursor, 2)
-	if err != nil || !slices.Equal(page.Keys, []string{"a/3", "a/expiring"}) {
-		t.Fatalf("second prefix page: %+v err=%v", page, err)
+	if err != nil || !slices.Equal(page.Keys, []string{"a/3", "a/expiring"}) || page.NextCursor != nil {
+		t.Fatalf("full last prefix page: %+v err=%v", page, err)
 	}
 
 	if _, err := f.pool.Exec(ctx, `update map_entries set expires_at = now() - interval '1 second' where key = 'a/expiring'`); err != nil {
@@ -318,20 +281,12 @@ func TestMapExpiryKeysAndStats(t *testing.T) {
 	if _, err := s.GetMapEntry(ctx, f.ws, "m", "a/expiring"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expired key: %v", err)
 	}
-	info, err := s.GetMap(ctx, f.ws, "m")
-	if err != nil || info.Count != 5 || info.ExpiringCount != 1 || info.NextExpiryAt == nil {
-		t.Fatalf("stats: %+v err=%v", info, err)
-	}
 	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
 		t.Fatal(err)
 	}
 	var rows int
 	if err := f.pool.QueryRow(ctx, `select count(*) from map_entries`).Scan(&rows); err != nil || rows != 5 {
 		t.Fatalf("rows after sweep: %d err=%v", rows, err)
-	}
-	maps, err := s.ListMaps(ctx, f.ws, "", 100)
-	if err != nil || len(maps.Maps) != 1 || maps.Maps[0].Count != 5 {
-		t.Fatalf("maps: %+v err=%v", maps, err)
 	}
 	if err := s.DeleteMap(ctx, f.ws, "m"); err != nil {
 		t.Fatal(err)

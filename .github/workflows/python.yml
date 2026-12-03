@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: python-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   # A pull request runs the jobs below only when it changes what they
   # check; "Python passed" always reports, so it can be required.

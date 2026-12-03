@@ -8,14 +8,13 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 func fleetCapacityOut(c compute.FleetCapacity) apitypes.FleetCapacity {
 	return apitypes.FleetCapacity{CpuMillicores: int64(c.CPUMillis), MemoryMib: c.MemoryBytes >> 20, GpuCount: c.GPUs}
 }
 
-// GetFleet returns the platform fleet's published plan and agent rollout
-// for administrators. The plan is absent while none is current.
 func (s *server) GetFleet(ctx context.Context, _ GetFleetRequestObject) (GetFleetResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
@@ -33,8 +32,6 @@ func (s *server) GetFleet(ctx context.Context, _ GetFleetRequestObject) (GetFlee
 				WarmTarget: fleetCapacityOut(m.WarmTarget), ReserveReady: fleetCapacityOut(m.ReserveReady),
 				ReserveTarget: fleetCapacityOut(m.StoppedTarget), States: []apitypes.FleetStateCapacity{}, Reason: m.Reason.Message(),
 			}
-			// The plan's load also counts pending requests; allocated is
-			// what the market's hosts hold.
 			var allocated compute.FleetCapacity
 			for _, st := range m.States {
 				market.States = append(market.States, apitypes.FleetStateCapacity{
@@ -54,17 +51,15 @@ func (s *server) GetFleet(ctx context.Context, _ GetFleetRequestObject) (GetFlee
 	return out, nil
 }
 
-// ListFleetNodes lists the platform's hosts with an instance for
-// administrators.
 func (s *server) ListFleetNodes(ctx context.Context, req ListFleetNodesRequestObject) (ListFleetNodesResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
 	}
 	var after uuid.UUID
-	if err := decodeCursor(req.Params.Cursor, &after); err != nil {
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := valueOr(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultLimit)
 	nodes, err := s.owners.Compute.FleetNodes(ctx, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -87,8 +82,6 @@ func (s *server) ListFleetNodes(ctx context.Context, req ListFleetNodesRequestOb
 	return out, nil
 }
 
-// GetFleetSpend returns what the platform's cloud hosts cost for
-// administrators.
 func (s *server) GetFleetSpend(ctx context.Context, _ GetFleetSpendRequestObject) (GetFleetSpendResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err

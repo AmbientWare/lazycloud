@@ -2,8 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
@@ -16,15 +14,14 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// artifactPartBytes is the part size of artifact uploads; smaller artifacts
-// upload with one plain PUT.
 const artifactPartBytes = 64 << 20
 
-// ArtifactRetention is how long a workspace's new artifacts are kept: its
-// owner's plan decides, one day on Free, 30 on Team and 90 on Business.
+// ArtifactRetention is how long a workspace's new artifacts are kept, as its
+// owner's plan sets.
 func (s *Storage) ArtifactRetention(ctx context.Context, workspace identity.WorkspaceID) (time.Duration, error) {
 	retention, err := billing.Retention(ctx, s.pool, uuid.UUID(workspace))
 	if err != nil {
@@ -58,7 +55,7 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 		return apitypes.ArtifactUpload{}, fmt.Errorf("read artifact task: %w", err)
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.ArtifactUpload{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.ArtifactUpload{}, err
 	}
 	retention, err := s.ArtifactRetention(ctx, workspace)
 	if err != nil {
@@ -79,9 +76,7 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 	}
 	upload := apitypes.Upload{ExpiresAt: time.Now().Add(lifetime)}
 	if req.SizeBytes <= artifactPartBytes {
-		// The signed length makes the store refuse other bytes. The content
-		// type is applied when the artifact is read, so clients send no
-		// signed headers.
+		// The signed length makes the store refuse other bytes.
 		r, err := s.platform.presign.PresignPutObject(ctx, &s3.PutObjectInput{
 			Bucket: aws.String(s.platform.name), Key: aws.String(key), ContentLength: aws.Int64(req.SizeBytes),
 		}, s3.WithPresignExpires(lifetime))
@@ -97,8 +92,6 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 		partSize := int64(artifactPartBytes)
 		upload.UploadId, upload.Parts, upload.PartSizeBytes = &uploadID, parts, &partSize
 	}
-	// Nothing is stored at key until the client uploads, after this row
-	// exists; the sweep removes an upload abandoned for a day with its row.
 	row, err := s.queries.InsertArtifact(ctx, InsertArtifactParams{
 		ID: id, WorkspaceID: uuid.UUID(workspace), TaskID: &req.TaskId, AppID: &task.AppID, AppName: &task.AppName,
 		Filename: req.Filename, ContentType: contentType, SizeBytes: req.SizeBytes, UploadID: upload.UploadId,
@@ -121,7 +114,6 @@ func (s *Storage) CompleteArtifact(ctx context.Context, workspace identity.Works
 		q := s.queries.WithTx(tx)
 		row, err := q.LockUploadingArtifact(ctx, LockUploadingArtifactParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// A retried completion of a stored artifact succeeds.
 			stored, err := q.StoredArtifact(ctx, StoredArtifactParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -135,7 +127,7 @@ func (s *Storage) CompleteArtifact(ctx context.Context, workspace identity.Works
 		key := artifactKey(workspace, id)
 		if row.UploadID != nil {
 			if len(parts) == 0 {
-				return invalid("a multipart artifact needs its part ETags")
+				return apitypes.Invalid("a multipart artifact needs its part ETags")
 			}
 			if err := s.completeMultipart(ctx, s.platform, key, *row.UploadID, parts); err != nil {
 				return err
@@ -143,13 +135,13 @@ func (s *Storage) CompleteArtifact(ctx context.Context, workspace identity.Works
 		}
 		o, err := head(ctx, s.platform, key)
 		if errors.Is(err, ErrNotFound) {
-			return invalid("the artifact's bytes were not uploaded")
+			return apitypes.Invalid("the artifact's bytes were not uploaded")
 		}
 		if err != nil {
 			return err
 		}
 		if o.Size != row.SizeBytes {
-			return invalid("uploaded %d bytes, declared %d", o.Size, row.SizeBytes)
+			return apitypes.Invalid("uploaded %d bytes, declared %d", o.Size, row.SizeBytes)
 		}
 		stored, err := q.StoreArtifact(ctx, id)
 		if err != nil {
@@ -176,7 +168,6 @@ func (s *Storage) GetArtifact(ctx context.Context, workspace identity.WorkspaceI
 	return artifactOut(row), nil
 }
 
-// ArtifactFilter narrows an artifact listing.
 type ArtifactFilter struct {
 	Task          *uuid.UUID
 	App           *string
@@ -193,15 +184,15 @@ type artifactCursor struct {
 
 // ListArtifacts returns stored, unexpired artifacts, newest first.
 func (s *Storage) ListArtifacts(ctx context.Context, workspace identity.WorkspaceID, f ArtifactFilter, cursor string, limit int) (apitypes.ArtifactPage, error) {
+	size := database.PageSize[int32](limit)
 	params := ListArtifactsParams{
 		WorkspaceID: uuid.UUID(workspace), TaskID: f.Task, AppName: f.App, Search: f.Search, ContentType: f.ContentType,
-		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, MaxRows: int32(limit), //nolint:gosec // The schema caps limit.
+		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, MaxRows: size + 1,
 	}
 	if cursor != "" {
 		var c artifactCursor
-		raw, err := base64.RawURLEncoding.DecodeString(cursor)
-		if err != nil || json.Unmarshal(raw, &c) != nil {
-			return apitypes.ArtifactPage{}, invalid("the cursor is not one this listing returned")
+		if err := apitypes.DecodeCursor(cursor, &c); err != nil {
+			return apitypes.ArtifactPage{}, err
 		}
 		params.CursorAt, params.CursorID = &c.CreatedAt, &c.ID
 	}
@@ -209,17 +200,14 @@ func (s *Storage) ListArtifacts(ctx context.Context, workspace identity.Workspac
 	if err != nil {
 		return apitypes.ArtifactPage{}, fmt.Errorf("list artifacts: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.ArtifactPage{Artifacts: make([]apitypes.Artifact, len(rows))}
 	for n, row := range rows {
 		page.Artifacts[n] = artifactOut(row)
 	}
-	if len(rows) == limit {
+	if more {
 		last := rows[len(rows)-1]
-		raw, err := json.Marshal(artifactCursor{CreatedAt: last.CreatedAt, ID: last.ID})
-		if err != nil {
-			return apitypes.ArtifactPage{}, fmt.Errorf("encode cursor: %w", err)
-		}
-		next := base64.RawURLEncoding.EncodeToString(raw)
+		next := apitypes.EncodeCursor(artifactCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 		page.NextCursor = &next
 	}
 	return page, nil

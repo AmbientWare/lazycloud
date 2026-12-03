@@ -33,12 +33,12 @@ with recursive spaces as (
         from webhook_deliveries d
         where d.workspace_id = s.workspace_id and d.state = 'pending' and d.next_attempt_at <= now()
         order by d.next_attempt_at, d.id
-        limit $2
+        limit $2::bigint
     ) q
     where s.workspace_id is not null
 ), picked as (
     select p.id from webhook_deliveries p
-    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit $2)
+    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit $2::bigint)
       and p.state = 'pending' and p.next_attempt_at <= now()
     for update skip locked
 )
@@ -52,7 +52,7 @@ returning d.id, d.deliveries, d.workspace_id, w.name as workspace_name, h.url, d
 
 type ClaimDueWebhookDeliveriesParams struct {
 	LeaseSeconds float64
-	BatchSize    int32
+	BatchSize    int64
 }
 
 type ClaimDueWebhookDeliveriesRow struct {
@@ -119,13 +119,13 @@ func (q *Queries) DeleteWebhook(ctx context.Context, arg DeleteWebhookParams) (i
 
 const finishWebhookDelivery = `-- name: FinishWebhookDelivery :exec
 update webhook_deliveries
-set state = $1, response_status = $2, last_error = $3, finished_at = now()
+set state = $1, response_status = $2::bigint, last_error = $3, finished_at = now()
 where id = $4 and deliveries = $5 and state = 'pending'
 `
 
 type FinishWebhookDeliveryParams struct {
 	State          string
-	ResponseStatus *int32
+	ResponseStatus *int64
 	LastError      *string
 	ID             int64
 	Deliveries     int32
@@ -180,7 +180,6 @@ type InsertTestDeliveryParams struct {
 	ID          uuid.UUID
 }
 
-// A webhook.test event for one webhook.
 func (q *Queries) InsertTestDelivery(ctx context.Context, arg InsertTestDeliveryParams) (WebhookDelivery, error) {
 	row := q.db.QueryRow(ctx, insertTestDelivery, arg.WorkspaceID, arg.ID)
 	var i WebhookDelivery
@@ -245,17 +244,16 @@ select d.id, d.webhook_id, d.workspace_id, d.event_id, d.event, d.data, d.state,
 join webhooks h on h.id = d.webhook_id
 where h.workspace_id = $1 and d.webhook_id = $2 and d.id < $3::bigint
 order by d.id desc
-limit $4
+limit $4::bigint
 `
 
 type ListWebhookDeliveriesParams struct {
 	WorkspaceID uuid.UUID
 	WebhookID   uuid.UUID
 	Before      int64
-	MaxRows     int32
+	MaxRows     int64
 }
 
-// The webhook's deliveries below the cursor id, newest first.
 func (q *Queries) ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]WebhookDelivery, error) {
 	rows, err := q.db.Query(ctx, listWebhookDeliveries,
 		arg.WorkspaceID,
@@ -299,13 +297,13 @@ const listWebhooks = `-- name: ListWebhooks :many
 select id, workspace_id, url, events, description, enabled, created_at, apps from webhooks
 where workspace_id = $1 and id > $2::uuid
 order by id
-limit $3
+limit $3::bigint
 `
 
 type ListWebhooksParams struct {
 	WorkspaceID uuid.UUID
 	After       uuid.UUID
-	MaxRows     int32
+	MaxRows     int64
 }
 
 func (q *Queries) ListWebhooks(ctx context.Context, arg ListWebhooksParams) ([]Webhook, error) {
@@ -357,7 +355,6 @@ const nextWebhookDeliveryAt = `-- name: NextWebhookDeliveryAt :many
 select next_attempt_at from webhook_deliveries where state = 'pending' order by next_attempt_at limit 1
 `
 
-// When the earliest pending delivery is due; no row without one.
 func (q *Queries) NextWebhookDeliveryAt(ctx context.Context) ([]time.Time, error) {
 	rows, err := q.db.Query(ctx, nextWebhookDeliveryAt)
 	if err != nil {
@@ -383,13 +380,13 @@ delete from webhook_deliveries
 where id in (
     select f.id from webhook_deliveries f
     where f.state <> 'pending' and f.finished_at < now() - make_interval(secs => $1::float8)
-    limit $2
+    limit $2::bigint
 )
 `
 
 type PurgeFinishedWebhookDeliveriesParams struct {
 	RetainSeconds float64
-	BatchSize     int32
+	BatchSize     int64
 }
 
 func (q *Queries) PurgeFinishedWebhookDeliveries(ctx context.Context, arg PurgeFinishedWebhookDeliveriesParams) (int64, error) {
@@ -403,13 +400,13 @@ func (q *Queries) PurgeFinishedWebhookDeliveries(ctx context.Context, arg PurgeF
 const retryWebhookDelivery = `-- name: RetryWebhookDelivery :exec
 update webhook_deliveries
 set next_attempt_at = now() + make_interval(secs => $1::float8),
-    response_status = $2, last_error = $3
+    response_status = $2::bigint, last_error = $3
 where id = $4 and deliveries = $5 and state = 'pending'
 `
 
 type RetryWebhookDeliveryParams struct {
 	DelaySeconds   float64
-	ResponseStatus *int32
+	ResponseStatus *int64
 	LastError      *string
 	ID             int64
 	Deliveries     int32
@@ -447,7 +444,6 @@ type UpdateWebhookParams struct {
 	ID          uuid.UUID
 }
 
-// Sets the named fields; an empty apps takes the webhook to every app.
 func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (Webhook, error) {
 	row := q.db.QueryRow(ctx, updateWebhook,
 		arg.Url,

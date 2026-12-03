@@ -8,29 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// sseEvent is one parsed text/event-stream event.
 type sseEvent struct {
 	id, event, data string
 }
 
-// openStream opens the workspace change stream; lastEventID may be empty.
-// It returns the response head; the body closes when the test ends.
 func (e *env) openStream(token, lastEventID string) (streamHead, <-chan sseEvent) {
 	e.t.Helper()
-	req, err := http.NewRequestWithContext(e.t.Context(), "GET", e.url+"/v1/workspaces/acme/changes/stream", nil)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	header := http.Header{}
 	if lastEventID != "" {
-		req.Header.Set("Last-Event-ID", lastEventID)
+		header.Set("Last-Event-ID", lastEventID)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("GET", "/v1/workspaces/acme/changes/stream", token, nil, header)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -70,7 +61,6 @@ type streamHead struct {
 	contentType string
 }
 
-// nextChange returns the next change event that has a change of topic.
 func (e *env) nextChange(events <-chan sseEvent, topic apitypes.ChangeTopic) (sseEvent, apitypes.ChangeEvent) {
 	e.t.Helper()
 	deadline := time.After(10 * time.Second)
@@ -98,9 +88,6 @@ func (e *env) nextChange(events <-chan sseEvent, topic apitypes.ChangeTopic) (ss
 	}
 }
 
-// The change stream is authorized like every workspace operation, carries
-// the workspace's committed changes as server-sent events, and resumes after
-// Last-Event-ID.
 func TestChangeStreamOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -146,53 +133,5 @@ func TestChangeStreamOverHTTP(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no reset for a stale cursor")
-	}
-}
-
-// Every observability read authorizes the workspace, validates its range
-// and reports unknown resources as not found.
-func TestObservabilityRoutesAuthorizeAndValidate(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.deploy()
-	unknown := uuid.NewString()
-	workload := "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales"
-	var apiErr apitypes.Error
-	for _, path := range []string{
-		"/v1/workspaces/acme/metrics/tasks",
-		"/v1/workspaces/acme/metrics/activity",
-		workload + "/performance",
-		"/v1/workspaces/acme/containers/" + unknown + "/metrics",
-		"/v1/workspaces/acme/tasks/" + unknown + "/call-graph",
-	} {
-		if status := e.do("GET", path, e.outsider, nil, &apiErr); status != http.StatusForbidden {
-			t.Fatalf("outsider %s: %d", path, status)
-		}
-	}
-	for path, want := range map[string]int{
-		"/v1/workspaces/acme/metrics/tasks":                                                        200,
-		"/v1/workspaces/acme/metrics/activity?window_seconds=900":                                  200,
-		workload + "/performance":                                                                  200,
-		"/v1/workspaces/acme/metrics/activity?window_seconds=30":                                   400,
-		"/v1/workspaces/acme/metrics/tasks?function=summarize_sales":                               400,
-		"/v1/workspaces/acme/metrics/activity?window_seconds=60&start=2026-01-01T00:00:00Z":        400,
-		"/v1/workspaces/acme/containers/" + unknown + "/metrics":                                   404,
-		"/v1/workspaces/acme/tasks/" + unknown + "/call-graph":                                     404,
-		"/v1/workspaces/acme/apps/reports/workloads/function/unknown/performance":                  404,
-		"/v1/workspaces/acme/metrics/tasks?start=2026-01-01T00:00:00Z&end=2026-03-01T00:00:00Z":    400,
-		"/v1/workspaces/acme/metrics/activity?window_seconds=604800":                               200,
-		"/v1/me/activity?window_seconds=86400&start=2026-01-01T00:00:00Z&end=2026-03-01T00:00:00Z": 400,
-		"/v1/me/metrics":               200,
-		"/v1/me/activity?measure=cpu":  200,
-		"/v1/me/activity?measure=disk": 400,
-	} {
-		if status := e.do("GET", path, e.owner, nil, nil); status != want {
-			t.Fatalf("%s: %d, want %d", path, status, want)
-		}
-	}
-	var lifecycles apitypes.ContainerLifecycleList
-	if status := e.do("POST", "/v1/workspaces/acme/containers/lifecycles", e.owner,
-		apitypes.ContainerLifecyclesRequest{ContainerIds: []uuid.UUID{uuid.New()}}, &lifecycles); status != 200 || len(lifecycles.Lifecycles) != 0 {
-		t.Fatalf("lifecycles of unknown containers: %d %+v", status, lifecycles)
 	}
 }

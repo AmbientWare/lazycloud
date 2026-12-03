@@ -1,5 +1,4 @@
 -- name: TaskViews :many
--- The workspace's tasks of ids, newest first.
 select t.id, a.name as app_name, w.name as function_name, t.release_id, r.version, t.status,
        t.attempt_count, t.max_attempts, t.preemptions, t.parent_task_id, t.root_task_id, t.available_at,
        t.created_at, t.started_at, t.finished_at, t.failure, t.scheduled_for,
@@ -15,9 +14,6 @@ join releases r on r.id = t.release_id
 where t.id = any(@ids::uuid[]) and t.workspace_id = @workspace_id
 order by t.id desc;
 
--- Listings take the ids of a page below the cursor, newest first, from one
--- index range per key, and TaskViews loads them.
-
 -- name: WorkspaceTaskIDs :many
 select id from tasks
 where workspace_id = @workspace_id and id < @before
@@ -25,7 +21,6 @@ order by id desc
 limit @max_rows;
 
 -- name: WorkspaceTaskIDsByStatus :many
--- One range per status and spawned flag.
 select k.id
 from unnest(@statuses::text[]) s(status)
 cross join unnest(@spawned::bool[]) p(spawned)
@@ -39,7 +34,6 @@ order by k.id desc
 limit @max_rows;
 
 -- name: WorkloadTaskIDs :many
--- One range per workload.
 select k.id
 from unnest(@workload_ids::uuid[]) w(id)
 cross join lateral (
@@ -52,7 +46,6 @@ order by k.id desc
 limit @max_rows;
 
 -- name: WorkloadTaskIDsByStatus :many
--- One range per workload, status and spawned flag.
 select k.id
 from unnest(@workload_ids::uuid[]) w(id)
 cross join unnest(@statuses::text[]) s(status)
@@ -67,7 +60,6 @@ order by k.id desc
 limit @max_rows;
 
 -- name: ReleaseTaskIDs :many
--- One range per release, status and spawned flag.
 select k.id
 from unnest(@release_ids::uuid[]) r(id)
 cross join unnest(@statuses::text[]) s(status)
@@ -82,8 +74,6 @@ order by k.id desc
 limit @max_rows;
 
 -- name: WorkloadTaskIDsInRange :many
--- One range per workload, status and spawned flag, of the ids from id_low to
--- id_high that a search's id prefix spans; with releases, only theirs.
 select k.id
 from unnest(@workload_ids::uuid[]) w(id)
 cross join unnest(@statuses::text[]) s(status)
@@ -100,20 +90,15 @@ order by k.id desc
 limit @max_rows;
 
 -- name: ListingWorkloads :many
--- The workspace's workloads, narrowed to its live app of a name and to a
--- function name; with a version, each one's release of that version.
 select w.id, w.name, r.id as release_id
 from workloads w
 join apps a on a.id = w.app_id
-left join releases r on r.workload_id = w.id and r.version = sqlc.narg(version)::int
+left join releases r on r.workload_id = w.id and r.version = sqlc.narg(version)
 where a.workspace_id = @workspace_id
   and (sqlc.narg(app)::text is null or a.name = sqlc.narg(app)::text and a.state <> 'deleted')
   and (sqlc.narg(function)::text is null or w.name = sqlc.narg(function)::text);
 
 -- name: PendingFacts :many
--- What a queued task waits for, from the release's live containers: the
--- earliest starting and unplaced containers and whether any is ready.
--- Reads the containers_live_release partial index once per release.
 with task as (
     select t.id, t.release_id, t.unmet_dependencies, t.attempt_count, t.available_at, t.created_at,
            latest.finished_at as last_finished_at
@@ -154,7 +139,6 @@ left join task_results r on r.task_id = t.id
 where t.id = @id and t.workspace_id = @workspace_id;
 
 -- name: MissingTasks :many
--- The ids, in order, that name no task in the workspace.
 select req.id::uuid as id
 from unnest(@ids::uuid[]) with ordinality as req(id, n)
 where not exists (select 1 from tasks t where t.id = req.id and t.workspace_id = @workspace_id)

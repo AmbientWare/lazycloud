@@ -1,3 +1,4 @@
+import { exactTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import type { AxisTick } from "./timeline";
@@ -7,12 +8,12 @@ export function AxisLabels({ ticks, className }: { ticks: AxisTick[]; className:
     <span
       key={tick.timestampMs}
       className={cn(
-        "absolute text-[10px] tabular-nums text-muted-foreground",
+        "absolute text-2xs tabular-nums text-muted-foreground",
         className,
         index > 0 && (index === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"),
       )}
       style={{ left: `${tick.leftPct}%` }}
-      title={new Date(tick.timestampMs).toLocaleString()}
+      title={exactTime(tick.timestampMs)}
     >
       {tick.label}
     </span>

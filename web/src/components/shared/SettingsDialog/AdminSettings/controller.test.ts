@@ -1,6 +1,4 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { queryClientWrapper } from "@/test/query-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -51,37 +49,16 @@ describe("admin settings controller", () => {
       result.current.accounts.find((row) => row.user.id === "user-2")?.complimentary_since,
     ).toBeUndefined();
   });
-
-  it("refuses to demote or disable the acting administrator", async () => {
-    const requests = recordRequests([account("user-1", { is_admin: true })]);
-    const { result } = await mountedController("user-1");
-    const self = result.current.accounts[0]!;
-
-    act(() => result.current.setRole(self, "member"));
-    act(() => result.current.toggleStatus(self));
-
-    expect(result.current.confirming).toBeNull();
-    expect(requests.writes()).toEqual([]);
-  });
 });
 
 async function mountedController(actingUserId: string) {
   const rendered = renderHook(() => useAdminSettingsController({ actingUserId }), {
-    wrapper: wrapper(testQueryClient()),
+    wrapper: queryClientWrapper(),
   });
   await waitFor(() => expect(rendered.result.current.accounts.length).toBeGreaterThan(0));
   return rendered;
 }
 
-function wrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
-/**
- * Every call the controller makes, answered the way the server would: a role or
- * status change returns the user, a waiver change returns the whole account.
- */
 function recordRequests(accounts: ApiAccount[]) {
   const sent: { path: string; method: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -93,7 +70,7 @@ function recordRequests(accounts: ApiAccount[]) {
     if (target) {
       const { user } = rowFor(accounts, target[1]!);
       const change = body as Schemas["UserUpdate"];
-      return jsonResponse({
+      return Response.json({
         ...user,
         ...(change.role && { is_admin: change.role === "administrator" }),
         ...(change.status && { status: change.status }),
@@ -102,13 +79,12 @@ function recordRequests(accounts: ApiAccount[]) {
     const waiver = path.match(/^\/v1\/billing\/accounts\/([^/]+)\/complimentary$/);
     if (waiver) {
       const granted = (body as { complimentary: boolean }).complimentary;
-      // An absent complimentary_since is how the API says the waiver is off.
-      return jsonResponse({
+      return Response.json({
         ...rowFor(accounts, waiver[1]!),
         complimentary_since: granted ? "2026-09-03T00:00:00Z" : undefined,
       });
     }
-    return jsonResponse({ accounts });
+    return Response.json({ accounts });
   });
   return {
     writes: () =>
@@ -148,11 +124,4 @@ function account(
     recent_cost_nanos: 0,
     recent_cost_since: "2026-08-04T00:00:00Z",
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }

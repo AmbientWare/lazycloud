@@ -31,7 +31,7 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 	if !filepath.IsAbs(req.Mountpoint) {
 		return fmt.Errorf("%w: mountpoint must be absolute, got %q", ErrInvalid, req.Mountpoint)
 	}
-	if b := req.Base; b != nil && (b.Generation <= 0 || !sha256Hex.MatchString(b.IndexSHA256)) {
+	if b := req.Base; b != nil && (b.Generation <= 0 || !hostproto.IsSHA256(b.IndexSHA256)) {
 		return fmt.Errorf("%w: generation %d needs a positive number and a sha256 index digest", ErrInvalid, b.Generation)
 	}
 	target := filepath.Clean(req.Mountpoint)
@@ -47,7 +47,6 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 				}
 				return nil
 			}
-			// An agent that died left this attachment; its daemon or device is gone.
 			if err := teardown(ctx, p, state); err != nil {
 				return fmt.Errorf("release the previous attachment: %w", err)
 			}
@@ -72,37 +71,17 @@ func (e *Engine) Attach(ctx context.Context, req AttachRequest) error {
 	})
 }
 
-// start makes the local stack sit on req.Base, has the snapshotter serve
-// req.Base, prefetching, and starts the daemon serving both. A stack
-// already on req.Base is kept; any other is replaced by an empty head.
 func (e *Engine) start(ctx context.Context, p diskPaths, state *diskState, req AttachRequest, target string) (*diskState, error) {
-	if state != nil && state.Pending != nil && req.Base != nil && state.Pending.generation() == *req.Base {
-		// The control plane recorded the upload; the confirmation never arrived.
-		held, err := state.commitPending(p)
-		if err != nil {
-			return nil, err
-		}
-		if err := saveState(p, state); err != nil {
-			return nil, err
-		}
-		for _, l := range held {
-			if err := removeIfExists(p.layerPath(l)); err != nil {
-				return nil, err
-			}
-		}
+	if err := commitRecordedUpload(p, state, req.Base); err != nil {
+		return nil, err
 	}
 	reuse, err := reusable(p, state, req.Base)
 	if err != nil {
 		return nil, err
 	}
 	if !reuse {
-		// Writes a stale local copy holds were fenced off: the disk moved on
-		// without them.
-		if err := os.RemoveAll(p.dir()); err != nil {
-			return nil, fmt.Errorf("remove stale local copy: %w", err)
-		}
-		if err := os.MkdirAll(p.layerDir(), 0o700); err != nil {
-			return nil, fmt.Errorf("create layer directory: %w", err)
+		if err := discardFencedCopy(p); err != nil {
+			return nil, err
 		}
 	}
 	basePath, baseSize := "", int64(0)
@@ -136,7 +115,35 @@ func (e *Engine) start(ctx context.Context, p diskPaths, state *diskState, req A
 	return state, telemetry.Step(ctx, "diskengine.start_daemon", func(ctx context.Context) error { return startAttachment(ctx, p, state, target, basePath) })
 }
 
-// growKept grows a kept stack to size bytes.
+func commitRecordedUpload(p diskPaths, state *diskState, base *Generation) error {
+	if state == nil || state.Pending == nil || base == nil || state.Pending.generation() != *base {
+		return nil
+	}
+	held, err := state.commitPending(p)
+	if err != nil {
+		return err
+	}
+	if err := saveState(p, state); err != nil {
+		return err
+	}
+	for _, l := range held {
+		if err := removeIfExists(p.layerPath(l)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func discardFencedCopy(p diskPaths) error {
+	if err := os.RemoveAll(p.dir()); err != nil {
+		return fmt.Errorf("remove stale local copy: %w", err)
+	}
+	if err := os.MkdirAll(p.layerDir(), 0o700); err != nil {
+		return fmt.Errorf("create layer directory: %w", err)
+	}
+	return nil
+}
+
 func growKept(ctx context.Context, p diskPaths, state *diskState, size int64) error {
 	if state.SizeBytes > size {
 		return fmt.Errorf("%w: disk %s is %d bytes and cannot shrink to %d", ErrInvalid, p.id, state.SizeBytes, size)
@@ -147,14 +154,11 @@ func growKept(ctx context.Context, p diskPaths, state *diskState, size int64) er
 	return nil
 }
 
-// newStack records a stack of one empty head on req.Base. A base of
-// baseSize bytes under a larger disk leaves the filesystem to grow once
-// mounted.
 func newStack(ctx context.Context, p diskPaths, req AttachRequest, baseSize int64) (*diskState, error) {
 	if baseSize > req.SizeBytes {
 		return nil, fmt.Errorf("%w: generation %d of disk %s is %d bytes and cannot shrink to %d", ErrInvalid, generationOf(req.Base), p.id, baseSize, req.SizeBytes)
 	}
-	state := &diskState{DiskID: p.id, SizeBytes: req.SizeBytes, Base: req.Base, HeadFresh: true,
+	state := &diskState{DiskID: p.id, SizeBytes: req.SizeBytes, Base: req.Base, Head: headEmpty,
 		Unformatted: req.Base == nil, GrowFilesystem: req.Base != nil && baseSize < req.SizeBytes}
 	head := state.newLayer()
 	if err := createLayer(ctx, p.layerPath(head), req.SizeBytes); err != nil {
@@ -164,7 +168,6 @@ func newStack(ctx context.Context, p diskPaths, req AttachRequest, baseSize int6
 	return state, saveState(p, state)
 }
 
-// generationOf is g's number, or 0 for no generation.
 func generationOf(g *Generation) int64 {
 	if g == nil {
 		return 0
@@ -172,8 +175,6 @@ func generationOf(g *Generation) int64 {
 	return g.Generation
 }
 
-// reusable reports whether the local stack sits on base, so attaching keeps
-// it. Anything it holds beyond base was written by the last holder here.
 func reusable(p diskPaths, state *diskState, base *Generation) (bool, error) {
 	if state == nil || (state.Base == nil) != (base == nil) || state.Base != nil && *state.Base != *base {
 		return false, nil
@@ -187,13 +188,12 @@ func reusable(p diskPaths, state *diskState, base *Generation) (bool, error) {
 	return true, nil
 }
 
-// startAttachment starts the daemon over the stack and the base file at
-// basePath, and records the attachment.
 func startAttachment(ctx context.Context, p diskPaths, state *diskState, mountpoint, basePath string) error {
 	a := &attachment{Mountpoint: mountpoint}
 	if basePath != "" {
 		var err error
-		if a.BasePath, a.BaseDevice, err = served(basePath); err != nil {
+		a.BasePath = basePath
+		if a.BaseMount, err = servingMount(basePath); err != nil {
 			return err
 		}
 	}
@@ -243,11 +243,6 @@ func connectAndMount(ctx context.Context, p diskPaths, state *diskState) error {
 	return saveState(p, state)
 }
 
-// growHead raises the disk's size to size before the daemon opens it. Only
-// the head changes. The layers and base below keep their size, and reads
-// past the end of a smaller one return zeroes. connectAndMount grows the
-// filesystem once it is mounted. The flag asking for that is saved first,
-// so an attach that stops between the two still grows it next time.
 func growHead(ctx context.Context, p diskPaths, state *diskState, size int64) error {
 	if _, err := runTool(ctx, toolImage, "resize", "-q", "-f", "qcow2", p.layerPath(state.head()), strconv.FormatInt(size, 10)); err != nil {
 		return err
@@ -257,8 +252,6 @@ func growHead(ctx context.Context, p diskPaths, state *diskState, size int64) er
 	return saveState(p, state)
 }
 
-// attachmentHealthy reports whether the daemon, device and mount of the
-// attachment run.
 func attachmentHealthy(p diskPaths, state *diskState) (bool, error) {
 	a := state.Attachment
 	if !a.Mounted || a.Device == "" || !daemonAlive(p, a.DaemonPID) || !nbdConnected(a.Device) {
@@ -271,26 +264,20 @@ func attachmentHealthy(p diskPaths, state *diskState) (bool, error) {
 	return slices.Contains(points, a.Mountpoint), nil
 }
 
-// baseLost says why the attachment's base file is no longer the one its
-// daemon opened, if it is not: the snapshotter that served it stopped.
 func baseLost(a *attachment) error {
 	if a.BasePath == "" {
 		return nil
 	}
-	_, device, err := served(a.BasePath)
+	mount, err := servingMount(a.BasePath)
 	if err != nil {
 		return fmt.Errorf("the snapshotter stopped serving the disk's base: %w", err)
 	}
-	if device != a.BaseDevice {
+	if mount != a.BaseMount {
 		return errors.New("the snapshotter serving the disk's base restarted")
 	}
 	return nil
 }
 
-// teardown unmounts, disconnects and stops whatever the attachment still
-// holds, in that order, and records the disk as detached. Each step checks
-// the live system rather than the record, so it also finishes a teardown
-// that was interrupted or an agent that died mid-attach.
 func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 	a := state.Attachment
 	if a == nil {
@@ -320,18 +307,14 @@ func teardown(ctx context.Context, p diskPaths, state *diskState) error {
 		}
 	}
 	if daemonAlive(p, a.DaemonPID) {
-		if state.HeadFresh {
-			written, err := daemonHeadWritten(ctx, p, state)
-			if err != nil {
-				return err
-			}
-			state.HeadFresh = !written
+		if err := recordHeadWrites(ctx, p, state); err != nil {
+			return err
 		}
 		if err := stopDaemon(ctx, p, a.DaemonPID); err != nil {
 			return err
 		}
 	} else {
-		state.HeadFresh = false
+		state.Head = headMayHoldWrites
 	}
 	state.Attachment, state.Stalled = nil, false
 	return saveState(p, state)

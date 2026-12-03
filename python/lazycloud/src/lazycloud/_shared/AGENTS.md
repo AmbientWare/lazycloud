@@ -1,13 +1,15 @@
-# Shared contracts
+# Shared helpers
 
-- Own Python consumer contracts, precise types and deterministic helpers. No
-  backend policy, database clients, server state or SDK session behavior.
-- JSON contracts live by domain under `_shared.http` and extend `HttpModel`.
-  Use typed payloads and deliberate exports; remove unused models and duplicate
-  request/body shapes. Errors have their existing domain/transport owners.
-- Follow the language-neutral wire contracts; API models are generated into
-  `lazycloud.contracts`. Do not maintain competing Python/Go schemas.
-- Fetch pricing and policy from backend owners. Keep client defaults limited to
-  authoring concerns and preserve omitted versus explicit values.
-- Resource and placement helpers describe what the SDK sends; scheduling
-  decisions stay in the backend.
+`_shared` owns the types and deterministic helpers that both the SDK and
+the runner load.
+
+- Import nothing from `lazycloud` except `lazycloud.contracts`, which itself
+  imports nothing else from `lazycloud`. No SDK session behavior, clients or
+  terminal output.
+- API models are generated into `lazycloud.contracts.api`. Write no second
+  Python copy of one.
+- Hold no prices or platform policy; the SDK fetches them from the API.
+  Client defaults cover authoring only, and an omitted value stays distinct
+  from an explicit one.
+- Resource and placement helpers describe what the SDK sends. They make no
+  scheduling decision.

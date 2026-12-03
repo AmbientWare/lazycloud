@@ -33,7 +33,6 @@ func StaleHosts(ctx context.Context, db DBTX, after *StaleHost, limit int32) ([]
 	}
 	hosts := make([]StaleHost, 0, len(rows))
 	for _, row := range rows {
-		// The query filters on last_seen_at, so it is never null here.
 		hosts = append(hosts, StaleHost{ID: HostID(row.ID), LastSeenAt: *row.LastSeenAt})
 	}
 	return hosts, nil

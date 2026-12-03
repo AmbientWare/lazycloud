@@ -66,17 +66,12 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 		actions = ReportActions{}
 		q := e.queries.WithTx(tx)
 		row, err := q.LockContainer(ctx, uuid.UUID(report.Container))
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (row.HostID == nil || *row.HostID != uuid.UUID(host))) {
-			if report.Phase != ReportExited {
-				actions.Stop = append(actions.Stop, report.Container)
-			}
-			return nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("lock container: %w", err)
 		}
 		state := ContainerState(row.State)
-		if state == ContainerStopped {
+		assigned := err == nil && row.HostID != nil && *row.HostID == uuid.UUID(host)
+		if !assigned || state == ContainerStopped {
 			if report.Phase != ReportExited {
 				actions.Stop = append(actions.Stop, report.Container)
 			}
@@ -89,22 +84,18 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 				if err := q.MarkContainerReady(ctx, row.ID); err != nil {
 					return fmt.Errorf("mark container ready: %w", err)
 				}
-				// Callers waiting on this container, such as a shell or a
-				// connect, wake on its own key.
 				if err := database.Notify(ctx, tx, database.ChannelContainerOp, report.Container.String()); err != nil {
 					return err
 				}
 			}
-			// A ready build container runs its build; nothing else waits.
-			if release := row.ReleaseID; state == ContainerStarting && release != nil {
-				if err := q.ResetStartFailures(ctx, *release); err != nil {
+			if state == ContainerStarting && !row.buildContainer() {
+				release := *row.ReleaseID
+				if err := q.ResetStartFailures(ctx, release); err != nil {
 					return fmt.Errorf("reset start failures: %w", err)
 				}
 				if err := database.Notify(ctx, tx, database.ChannelExecution, release.String()); err != nil {
 					return err
 				}
-				// Claims that arrived while the container was starting
-				// wait on the release's claim channel.
 				if err := database.Notify(ctx, tx, database.ChannelClaim, release.String()); err != nil {
 					return err
 				}
@@ -132,16 +123,12 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 	return actions, nil
 }
 
-// loseOmittedAttempts finishes as lost the running attempts on the reported
-// container that started before the report but are missing from it, so the
-// retry policy applies. The caller holds the container lock.
+const claimInFlightGrace = 60 * time.Second
+
 func (e *Execution) loseOmittedAttempts(ctx context.Context, tx pgx.Tx, report ContainerReport) error {
-	reported := make([]uuid.UUID, len(report.Running))
-	for n, a := range report.Running {
-		reported[n] = uuid.UUID(a)
-	}
 	omitted, err := e.queries.WithTx(tx).OmittedRunningAttempts(ctx, OmittedRunningAttemptsParams{
-		ContainerID: uuid.UUID(report.Container), ObservedAt: report.ObservedAt, Reported: reported,
+		ContainerID: uuid.UUID(report.Container), ObservedAt: report.ObservedAt, Reported: database.IDs[uuid.UUID](report.Running),
+		GraceSeconds: claimInFlightGrace.Seconds(),
 	})
 	if err != nil {
 		return fmt.Errorf("list omitted attempts: %w", err)
@@ -153,7 +140,7 @@ func (e *Execution) loseOmittedAttempts(ctx context.Context, tx pgx.Tx, report C
 			Failure: &Failure{Kind: FailureLost, Message: "the host no longer runs the attempt"},
 		}
 	}
-	stale, err := e.finishAttempts(ctx, tx, nil, nil, outcomes)
+	stale, err := e.finishAttempts(ctx, tx, outcomes)
 	if err != nil {
 		return fmt.Errorf("lose attempts: %w", err)
 	}
@@ -163,18 +150,11 @@ func (e *Execution) loseOmittedAttempts(ctx context.Context, tx pgx.Tx, report C
 	return nil
 }
 
-// endedAttempts returns the reported running attempts whose durable attempt
-// is no longer running on container, which covers cancels lost in a
-// disconnect.
 func endedAttempts(ctx context.Context, q *Queries, container ContainerID, running []AttemptID) ([]CancelCommand, error) {
 	if len(running) == 0 {
 		return nil, nil
 	}
-	ids := make([]uuid.UUID, len(running))
-	for n, a := range running {
-		ids[n] = uuid.UUID(a)
-	}
-	rows, err := q.AttemptStates(ctx, ids)
+	rows, err := q.AttemptStates(ctx, database.IDs[uuid.UUID](running))
 	if err != nil {
 		return nil, fmt.Errorf("read attempt states: %w", err)
 	}
@@ -183,12 +163,12 @@ func endedAttempts(ctx context.Context, q *Queries, container ContainerID, runni
 		durable[row.ID] = row
 	}
 	var cancel []CancelCommand
-	for _, id := range ids {
-		row, ok := durable[id]
+	for _, id := range running {
+		row, ok := durable[uuid.UUID(id)]
 		if ok && row.ContainerID == uuid.UUID(container) && AttemptState(row.State) == AttemptRunning {
 			continue
 		}
-		cancel = append(cancel, CancelCommand{Container: container, Attempt: AttemptID(id)})
+		cancel = append(cancel, CancelCommand{Container: container, Attempt: id})
 	}
 	return cancel, nil
 }
@@ -211,7 +191,7 @@ func (e *Execution) ReconcileHost(ctx context.Context, host compute.HostID, repo
 		actions.merge(a)
 		reported[report.Container] = true
 	}
-	live, err := e.queries.LiveContainersOnHost(ctx, hostUUID(host))
+	live, err := e.queries.LiveContainersOnHost(ctx, host.Ref())
 	if err != nil {
 		return ReportActions{}, fmt.Errorf("list host containers: %w", err)
 	}

@@ -15,7 +15,6 @@ import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
 import type { AwsConnectionDialogRecoveryAction } from "./lifecycle";
 
-/** The actions the dialog confirms before running. */
 export type AwsConnectionConfirmedAction = "remove" | "forget";
 
 type AwsConnectionDialogAction =
@@ -39,7 +38,6 @@ type AwsConnectionController = {
   confirmError: Error | null;
   confirming: AwsConnectionConfirmedAction | null;
   setConfirming: (action: AwsConnectionConfirmedAction | null) => void;
-  /** What a forgotten connection left in AWS; null until a forget succeeds. */
   leftInAws: Schemas["AwsLeftover"][] | null;
   create: (accountId: string) => void;
   validate: () => void;
@@ -89,17 +87,12 @@ export function useAwsConnectionController({
       );
       if (outcome.action === "remove" || outcome.action === "forget") {
         setConfirming(null);
-        // The whole account-level compute root: the connection is gone or going,
-        // and so is the capacity, the inventory, and the catalog read through it.
         void queryClient.invalidateQueries({ queryKey: accountQueryKeys.compute.root() });
       }
       if (outcome.action === "forget") {
-        // The dialog stays open to list what the customer deletes in AWS.
         setLeftInAws(outcome.leftInAws);
         return;
       }
-      // Removing closes the dialog; every other action leaves it open on the
-      // connection's new state.
       if (outcome.action === "remove") onClose();
     },
     onSettled: () => {

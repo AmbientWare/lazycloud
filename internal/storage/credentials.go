@@ -18,7 +18,7 @@ import (
 )
 
 // ConfigFromEnv reads and validates the object store from LAZYCLOUD_OBJECT_STORE_*
-// and the workspace bucket settings, which fleet's prefix and account name.
+// and the workspace bucket settings.
 func ConfigFromEnv(fleet compute.Fleet) (Config, error) {
 	cfg := Config{
 		Endpoint:        os.Getenv("LAZYCLOUD_OBJECT_STORE_ENDPOINT"),
@@ -85,8 +85,7 @@ func (c Config) validate() error {
 
 var (
 	accountPattern = regexp.MustCompile(`^[0-9]{12}$`)
-	// prefixPattern is the connection template's BucketPrefix pattern.
-	prefixPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
+	prefixPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 )
 
 // credentialProvider is the static key pair when cfg has one, and
@@ -108,10 +107,6 @@ const credentialWindow = 15 * time.Minute
 
 func renewEarly(o *aws.CredentialsCacheOptions) { o.ExpiryWindow = credentialWindow }
 
-// defaultChain resolves the default credential chain, cached and renewed
-// credentialWindow early, on first use, so constructing the owner needs no
-// network and a server starts even while the chain's source is slow to
-// appear.
 type defaultChain struct {
 	region string
 	once   sync.Once
@@ -119,7 +114,6 @@ type defaultChain struct {
 	err    error
 }
 
-// Retrieve returns credentials from the default chain.
 func (d *defaultChain) Retrieve(ctx context.Context) (aws.Credentials, error) {
 	d.once.Do(func() {
 		loaded, err := config.LoadDefaultConfig(ctx, config.WithRegion(d.region), config.WithCredentialsCacheOptions(renewEarly))

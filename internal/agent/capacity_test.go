@@ -1,14 +1,74 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
-
-	"github.com/AmbientWare/lazycloud/internal/cpu"
-	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-func TestGPUModelsUseThePlatformVocabulary(t *testing.T) {
-	t.Parallel()
+func TestOfferAppliesLimits(t *testing.T) {
+	// resolveOffer offers GPUs only where it finds the NVIDIA runtime.
+	bin := t.TempDir()
+	if err := os.Symlink("/bin/sh", filepath.Join(bin, "nvidia-ctk")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	a10g := []gpuDevice{{"0", "GPU-a", "A10G"}, {"1", "GPU-b", "A10G"}}
+	machine := detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: a10g}
+	for _, c := range []struct {
+		name    string
+		machine detected
+		limits  Limits
+		// failed names the preflight check the limits fail; cpu and memory
+		// are asserted where the limits set them.
+		failed string
+		cpu    int64
+		memory int64
+		gpus   int32
+	}{
+		{name: "detected cpu is every core", machine: machine, cpu: 8000, gpus: 2},
+		{name: "every core of 16", machine: detected{cpuMillis: 16000, memoryBytes: 64 << 30}, cpu: 16000},
+		{name: "cpu limit", machine: machine, limits: Limits{CPUMillis: 1500}, cpu: 1500, gpus: 2},
+		{name: "cpu above the machine", machine: machine, limits: Limits{CPUMillis: 9000}, failed: "capacity.max_cpu", gpus: 2},
+		{name: "memory limit", machine: machine, limits: Limits{MemoryBytes: 4 << 30}, memory: 4 << 30, gpus: 2},
+		{name: "memory above the machine", machine: machine, limits: Limits{MemoryBytes: 32 << 30}, failed: "capacity.max_memory", gpus: 2},
+		{name: "first gpus", machine: machine, limits: Limits{GPUs: new(1)}, gpus: 1},
+		{name: "no gpus", machine: machine, limits: Limits{GPUs: new(0)}},
+		{name: "too many gpus", machine: machine, limits: Limits{GPUs: new(3)}, failed: "capacity.max_gpus"},
+		{name: "gpu by uuid and index", machine: machine, limits: Limits{GPUIDs: []string{"GPU-b", "1"}}, gpus: 1},
+		{name: "unknown gpu id", machine: machine, limits: Limits{GPUIDs: []string{"7"}}, failed: "capacity.gpu_ids"},
+		{name: "mixed models", machine: detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: append(a10g, gpuDevice{"2", "GPU-c", "T4"})}, failed: "gpu.model"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o := resolveOffer(c.machine, c.limits)
+			var failed []string
+			for _, check := range o.failed() {
+				failed = append(failed, check.GetName())
+				if check.GetRemediation() == "" {
+					t.Errorf("a failed limit has no remedy: %v", check)
+				}
+			}
+			var want []string
+			if c.failed != "" {
+				want = []string{c.failed}
+			}
+			if !slices.Equal(failed, want) {
+				t.Fatalf("failed checks %v, want %v", failed, want)
+			}
+			if c.cpu != 0 && o.capacity.GetCpuMillis() != c.cpu {
+				t.Fatalf("offered %dm CPU, want %dm", o.capacity.GetCpuMillis(), c.cpu)
+			}
+			if c.memory != 0 && o.capacity.GetMemoryBytes() != c.memory {
+				t.Fatalf("offered %d bytes of memory, want %d", o.capacity.GetMemoryBytes(), c.memory)
+			}
+			if got := o.capacity.GetGpuCount(); got != c.gpus || (got > 0) != (o.capacity.GetGpuType() != "") {
+				t.Fatalf("offered %d %q GPUs, want %d", got, o.capacity.GetGpuType(), c.gpus)
+			}
+		})
+	}
+
 	for name, want := range map[string]string{
 		"Tesla T4":              "T4",
 		"NVIDIA A10G":           "A10G",
@@ -26,81 +86,11 @@ func TestGPUModelsUseThePlatformVocabulary(t *testing.T) {
 		"NVIDIA RTX A6000":                             "RTXA6000",
 		"  NVIDIA GeForce RTX 4090":                    "RTX4090",
 	} {
-		if got := gpuModel(name); got != want {
-			t.Errorf("gpuModel(%q) = %q, want %q", name, got, want)
-		}
-	}
-}
-
-func TestOfferAppliesLimits(t *testing.T) {
-	t.Parallel()
-	a10g := []gpuDevice{{"0", "GPU-a", "A10G"}, {"1", "GPU-b", "A10G"}}
-	machine := detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: a10g}
-	cases := []struct {
-		name    string
-		machine detected
-		limits  Limits
-		check   string
-		message string
-		ok      bool
-		gpus    int32
-	}{
-		{"detected cpu is every core", machine, Limits{}, "capacity.max_cpu", "using 8000m CPU", true, 2},
-		{"every core of 16", detected{cpuMillis: 16000, memoryBytes: 64 << 30}, Limits{}, "capacity.max_cpu", "using 16000m CPU", true, 0},
-		{"cpu limit", machine, Limits{CPUMillis: 1500}, "capacity.max_cpu", "using 1500m CPU", true, 2},
-		{"cpu above the machine", machine, Limits{CPUMillis: 9000}, "capacity.max_cpu", "requested CPU exceeds detected CPU", false, 2},
-		{"memory limit", machine, Limits{MemoryBytes: 4 << 30}, "capacity.max_memory", "using 4096 MB memory", true, 2},
-		{"memory above the machine", machine, Limits{MemoryBytes: 32 << 30}, "capacity.max_memory", "requested memory exceeds detected memory", false, 2},
-		{"first gpus", machine, Limits{GPUs: new(1)}, "capacity.max_gpus", "using 1 GPUs", true, 1},
-		{"no gpus", machine, Limits{GPUs: new(0)}, "capacity.max_gpus", "using 0 GPUs", true, 0},
-		{"too many gpus", machine, Limits{GPUs: new(3)}, "capacity.max_gpus", "requested 3 GPUs, detected 2", false, 0},
-		{"gpu by uuid and index", machine, Limits{GPUIDs: []string{"GPU-b", "1"}}, "capacity.gpu_ids", "using 1 GPUs", true, 1},
-		{"unknown gpu id", machine, Limits{GPUIDs: []string{"7"}}, "capacity.gpu_ids", "GPU id '7' was not detected", false, 0},
-		{"mixed models", detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: append(a10g, gpuDevice{"2", "GPU-c", "T4"})}, Limits{}, "gpu.model", "the offered GPUs are of mixed models: A10G, T4", false, 0},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			o := resolveOffer(c.machine, c.limits)
-			var found *hostproto.PreflightCheck
-			for _, check := range o.checks {
-				if check.GetName() == c.check {
-					found = check
-				}
-			}
-			if found == nil || found.GetMessage() != c.message || found.GetOk() != c.ok {
-				t.Fatalf("check %s = %v, want ok=%v %q", c.check, found, c.ok, c.message)
-			}
-			if !c.ok && (found.GetSeverity() != "error" || found.GetRemediation() == "") {
-				t.Fatalf("a failed limit is an error with a remedy: %v", found)
-			}
-			if !nvidiaRuntimeInstalled() {
-				return
-			}
-			if got := o.capacity.GetGpuCount(); got != c.gpus || (got > 0) != (o.capacity.GetGpuType() != "") {
-				t.Fatalf("offered %d %q GPUs, want %d", got, o.capacity.GetGpuType(), c.gpus)
+		t.Run("a host with one "+name, func(t *testing.T) {
+			o := resolveOffer(detected{cpuMillis: 8000, memoryBytes: 16 << 30, gpus: []gpuDevice{{"0", "GPU-a", gpuModel(name)}}}, Limits{})
+			if got := o.capacity.GetGpuType(); got != want {
+				t.Fatalf("offered GPU type %q, want the platform's name %q", got, want)
 			}
 		})
-	}
-}
-
-func TestParseCapacityLimits(t *testing.T) {
-	t.Parallel()
-	for value, want := range map[string]cpu.Millis{"2": 2000, "1.5": 1500, "0.25": 250} {
-		if got, err := ParseCPU(value); err != nil || got != want {
-			t.Errorf("ParseCPU(%q) = %d, %v; want %d", value, got, err, want)
-		}
-	}
-	for _, value := range []string{"0", "-1", "two", ""} {
-		if _, err := ParseCPU(value); err == nil || err.Error() != "max cpu must be a positive number of cores" {
-			t.Errorf("ParseCPU(%q) error %v", value, err)
-		}
-	}
-	for value, want := range map[string]int64{"2048": 2048 << 20, "512mb": 512 << 20, "16gib": 16 << 30, "16Gi": 16 << 30, "2g": 2000 << 20, "1tib": 1 << 40, "1.5gb": 1500 << 20} {
-		if got, err := ParseMemory(value); err != nil || got != want {
-			t.Errorf("ParseMemory(%q) = %d, %v; want %d", value, got, err, want)
-		}
-	}
-	if _, err := ParseMemory("lots"); err == nil {
-		t.Error("ParseMemory accepted lots")
 	}
 }

@@ -11,12 +11,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// errPreviewNotRunning means the preview has no ready container to sync.
 var errPreviewNotRunning error = &apitypes.Error{Code: apitypes.Conflict, Message: "the preview has no ready container"}
 
-// renewEvery paces lease renewals while a follower reads a preview's output.
 const renewEvery = 15 * time.Second
 
 func (s *server) previewOut(ctx context.Context, p control.Preview) (apitypes.Preview, error) {
@@ -26,8 +25,8 @@ func (s *server) previewOut(ctx context.Context, p control.Preview) (apitypes.Pr
 	}
 	if p.Live {
 		expires := p.LeaseExpiresAt
-		if p.DeadlineAt != nil && p.DeadlineAt.Before(expires) {
-			expires = *p.DeadlineAt
+		if p.DeadlineAt != nil {
+			expires = pick.Earlier(*p.DeadlineAt, expires)
 		}
 		out.ExpiresAt = &expires
 	}
@@ -42,8 +41,6 @@ func (s *server) previewOut(ctx context.Context, p control.Preview) (apitypes.Pr
 			out.State = apitypes.PreviewStateReady
 		}
 	}
-	// A handler that cannot import ends the preview: no container of it
-	// starts again, so serve shows why instead of waiting.
 	if p.LoadError != nil {
 		reason := apitypes.StopReasonLoadError
 		out.StopReason, out.Error = &reason, p.LoadError
@@ -54,7 +51,6 @@ func (s *server) previewOut(ctx context.Context, p control.Preview) (apitypes.Pr
 	return out, nil
 }
 
-// CreatePreview starts a preview of one workload definition.
 func (s *server) CreatePreview(ctx context.Context, req CreatePreviewRequestObject) (CreatePreviewResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	caller, err := s.principal(ctx)
@@ -64,7 +60,7 @@ func (s *server) CreatePreview(ctx context.Context, req CreatePreviewRequestObje
 	if err := s.pinImage(ctx, ws.ID, &req.Body.Spec); err != nil {
 		return nil, err
 	}
-	p, err := s.owners.Control.CreatePreview(ctx, ws.ID, caller.User, req.App, req.Body.Spec, valueOr(req.Body.TimeoutSeconds, 0))
+	p, err := s.owners.Control.CreatePreview(ctx, ws.ID, caller.User, req.App, req.Body.Spec, pick.Value(req.Body.TimeoutSeconds))
 	if err != nil {
 		return nil, err
 	}
@@ -81,14 +77,12 @@ func (s *server) preview(ctx context.Context, id uuid.UUID) (identity.Workspace,
 	return ws, p, err
 }
 
-// GetPreview reads a preview, waiting for its container when asked.
 func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (GetPreviewResponseObject, error) {
 	ws, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
 		return nil, err
 	}
-	wait := time.Duration(valueOr(req.Params.WaitSeconds, 0)) * time.Second
-	// A container becoming ready wakes claims of its release.
+	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelClaim, p.Release.String())
 	defer cancel()
 	deadline := time.After(wait)
@@ -103,8 +97,6 @@ func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (G
 		if out.State != apitypes.PreviewStateStarting || wait == 0 {
 			return GetPreview200JSONResponse(out), nil
 		}
-		// A caller waiting for the container follows the preview, so a slow
-		// start (a new host, a large image) does not outlast the lease.
 		if time.Since(renewed) >= renewEvery {
 			if _, err := s.owners.Control.RenewPreview(ctx, p.Release); err != nil {
 				return nil, err
@@ -125,7 +117,6 @@ func (s *server) GetPreview(ctx context.Context, req GetPreviewRequestObject) (G
 	}
 }
 
-// StopPreview stops a preview and its container.
 func (s *server) StopPreview(ctx context.Context, req StopPreviewRequestObject) (StopPreviewResponseObject, error) {
 	ws, _, err := s.preview(ctx, req.Preview)
 	if err != nil {
@@ -145,8 +136,6 @@ func (s *server) StopPreview(ctx context.Context, req StopPreviewRequestObject) 
 	return StopPreview200JSONResponse(out), nil
 }
 
-// SyncPreviewFiles applies a tar of source changes to the preview's
-// container.
 func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesRequestObject) (SyncPreviewFilesResponseObject, error) {
 	_, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
@@ -166,8 +155,6 @@ func (s *server) SyncPreviewFiles(ctx context.Context, req SyncPreviewFilesReque
 	return SyncPreviewFiles200JSONResponse{Written: written, Removed: removed}, nil
 }
 
-// StreamPreviewOutput writes the preview container's output as NDJSON. A
-// follower keeps the preview alive; the stream ends when it stops.
 func (s *server) StreamPreviewOutput(ctx context.Context, req StreamPreviewOutputRequestObject) (StreamPreviewOutputResponseObject, error) {
 	_, p, err := s.preview(ctx, req.Preview)
 	if err != nil {
@@ -182,7 +169,7 @@ func (s *server) StreamPreviewOutput(ctx context.Context, req StreamPreviewOutpu
 		renewed = time.Now()
 		return !live, err
 	}
-	after, follow := valueOr(req.Params.After, 0), valueOr(req.Params.Follow, false)
+	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
 		return s.owners.Execution.StreamReleaseLogs(ctx, s.owners.Listener, p.Release, after, follow, logHeartbeat, done, emit)
 	}, "preview output stream", "preview", p.Release.String()), nil

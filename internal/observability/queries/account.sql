@@ -1,5 +1,4 @@
 -- name: LiveContainerCounts :many
--- From the containers_live_workspace partial index of each workspace.
 select c.state, count(*)::int as containers
 from containers c
 where c.workspace_id = any(@workspace_ids::uuid[]) and c.state <> 'stopped'
@@ -37,9 +36,7 @@ group by 1, 2, 3, 4;
 -- name: Allocations :many
 -- Reserved amount-seconds per workspace, app and bucket, where the amount
 -- weighs CPU, memory and GPU reservations. A container reserves capacity
--- on its host from assignment until it stops. The live partial index and the
--- stopped index together find every container alive in the range without
--- reading older history.
+-- on its host from assignment until it stops.
 with alive as (
     select c.workspace_id, c.workload_id, c.assigned_at, c.stopped_at,
            (c.cpu_millis * sqlc.arg(per_cpu_milli)::float8 + c.memory_bytes * sqlc.arg(per_memory_byte)::float8

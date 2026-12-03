@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -18,6 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
 // InvokeWait is how long an invocation holds the request for its result.
@@ -27,10 +27,9 @@ const InvokeWait = 60 * time.Second
 var ErrInvalidArguments = errors.New("invalid request payload")
 
 // InvocationArguments turns an HTTP body and query into a function's JSON
-// arguments: the body's `args` and `kwargs`
-// when present, else the whole body as keyword arguments, plus each query
-// parameter as a keyword argument, a float when it parses as one and a list
-// when it repeats.
+// arguments: the body's `args` and `kwargs` when present, else the whole body
+// as keyword arguments, plus each query parameter as a keyword argument, a
+// float when it parses as one and a list when it repeats.
 func InvocationArguments(body []byte, query url.Values) ([]byte, error) {
 	args := []json.RawMessage{}
 	kwargs := map[string]json.RawMessage{}
@@ -89,7 +88,6 @@ func InvocationArguments(body []byte, query url.Values) ([]byte, error) {
 	return out, nil
 }
 
-// queryValue is a float when the value parses as one, else the string.
 func queryValue(value string) json.RawMessage {
 	if f, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
 		text := strconv.FormatFloat(f, 'g', -1, 64)
@@ -98,7 +96,7 @@ func queryValue(value string) json.RawMessage {
 		}
 		return json.RawMessage(text)
 	}
-	encoded, _ := json.Marshal(value) //nolint:errchkjson // a string always encodes
+	encoded, _ := json.Marshal(value) // a string always encodes
 	return encoded
 }
 
@@ -128,20 +126,18 @@ func Invoke(ctx context.Context, exec *execution.Execution, listener *database.L
 	return out, nil
 }
 
-// invoke runs a function from its deployed host: POST with JSON arguments.
 func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "a function is invoked with POST")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, execution.MaxPayloadBytes+1))
+	body, err := limitio.ReadAtMost(r.Body, execution.MaxPayloadBytes)
+	if errors.Is(err, limitio.ErrTooLarge) {
+		err = errBodyTooLarge
+	}
 	if err != nil {
 		e.fail(w, r, err)
-		return
-	}
-	if len(body) > execution.MaxPayloadBytes {
-		e.fail(w, r, errBodyTooLarge)
 		return
 	}
 	arguments, err := InvocationArguments(body, r.URL.Query())
@@ -170,9 +166,7 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 		e.fail(w, r, err)
 		return
 	}
-	// Function invocations are tasks; the header names it.
 	w.Header().Set("X-Task-Id", out.Task.Id.String())
 	w.Header().Add("Access-Control-Expose-Headers", "X-Task-Id")
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(out) //nolint:errchkjson // The client is gone if this fails.
+	apitypes.WriteJSON(w, http.StatusOK, out)
 }

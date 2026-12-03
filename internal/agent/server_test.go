@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,69 +19,300 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// hostServer is the server's side of HostService for focused agent tests.
-// Integration with the real server happens in the integrated slice.
 type hostServer struct {
 	hostproto.UnimplementedHostServiceServer
-	joinToken, hostID, hostToken string
+	joinToken, hostID string
+	data              *dataServer
+	view              *hostView
 
-	sessions    chan *serverSession
-	enrolls     chan *hostproto.EnrollRequest
-	completions chan *hostproto.CompleteTaskRequest
-	builds      chan *hostproto.CompleteImageBuildRequest
-	snapshots   chan *hostproto.CompleteSnapshotRequest
-	filesystems chan *hostproto.CompleteFilesystemImageRequest
-	data        *dataServer
-
-	mu      sync.Mutex
-	queued  map[string][]*hostproto.ClaimedTask
-	changed chan struct{}
-	logs    []*hostproto.LogLine
-	// containerLogs holds each container's logged lines.
-	containerLogs map[string][]string
-	// buildLogs holds image build output in arrival order.
-	buildLogs []string
-	// appendDelay makes AppendLogs a slow consumer.
-	appendDelay time.Duration
-	// releases answers ReleaseDisk in disk tests.
-	releases *releases
-	// completeOutage fails CompleteTask as unavailable while set;
-	// refusedCompletions counts the calls it failed.
-	completeOutage     bool
-	refusedCompletions int
-	// answerBuild answers CompleteImageBuild when set.
-	answerBuild func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
-	// answerPlatform gives the platform images a session sends at open,
-	// none when it returns none or is unset.
+	mu             sync.Mutex
+	hostToken      string
+	queued         map[string][]*hostproto.ClaimedTask
+	queueChanged   chan struct{}
+	held           map[string]*os.File
+	completeOutage bool
+	takesReleases  bool
+	refuseReleases int
+	answerBuild    func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
 	answerPlatform func(named []string) []*hostproto.PlatformImage
-}
-
-type serverSession struct {
-	hello  *hostproto.Hello
-	stream hostproto.HostService_SessionServer
-	msgs   chan *hostproto.HostMessage
-	// end ends the session from the server's side.
-	end chan struct{}
-	// exits holds the exit reports until passed over while waiting for
-	// other messages, by container.
-	exits map[string]*hostproto.ContainerExit
 }
 
 func newHostServer() *hostServer {
 	return &hostServer{
 		joinToken: "lc_join", hostID: uuid.NewString(), hostToken: "lc_host_" + uuid.NewString(),
-		sessions:      make(chan *serverSession, 8),
-		enrolls:       make(chan *hostproto.EnrollRequest, 8),
-		completions:   make(chan *hostproto.CompleteTaskRequest, 64),
-		builds:        make(chan *hostproto.CompleteImageBuildRequest, 8),
-		snapshots:     make(chan *hostproto.CompleteSnapshotRequest, 8),
-		filesystems:   make(chan *hostproto.CompleteFilesystemImageRequest, 8),
-		data:          &dataServer{calls: make(chan *forwardCall, 64)},
-		queued:        map[string][]*hostproto.ClaimedTask{},
-		containerLogs: map[string][]string{},
+		data:         &dataServer{calls: make(chan *forwardCall, 64)},
+		view:         newHostView(),
+		queued:       map[string][]*hostproto.ClaimedTask{},
+		queueChanged: make(chan struct{}),
+		held:         map[string]*os.File{},
+	}
+}
+
+type hostView struct {
+	mu      sync.Mutex
+	changed chan struct{}
+	agent   *agentRun
+
+	enrollments        []*hostproto.EnrollRequest
+	sessions           []*serverSession
+	unfinished         map[string]bool
+	completions        map[string]*hostproto.CompleteTaskRequest
+	repeated           []*hostproto.CompleteTaskRequest
+	refusedCompletions int
+	builds             map[string][]*hostproto.CompleteImageBuildRequest
+	snapshots          map[string]*hostproto.CompleteSnapshotRequest
+	filesystems        map[string]*hostproto.CompleteFilesystemImageRequest
+	released           []*hostproto.ReleaseDiskRequest
+	refusedReleases    int
+	diskFailures       []*hostproto.DiskFailure
+	logs               []*hostproto.LogLine
+	containerLogs      map[string][]string
+	buildLogs          []string
+}
+
+type agentRun struct {
+	done chan struct{}
+	err  error
+}
+
+func newHostView() *hostView {
+	return &hostView{
 		changed:       make(chan struct{}),
+		unfinished:    map[string]bool{},
+		completions:   map[string]*hostproto.CompleteTaskRequest{},
+		builds:        map[string][]*hostproto.CompleteImageBuildRequest{},
+		snapshots:     map[string]*hostproto.CompleteSnapshotRequest{},
+		filesystems:   map[string]*hostproto.CompleteFilesystemImageRequest{},
+		containerLogs: map[string][]string{},
+	}
+}
+
+func (v *hostView) fold(record func()) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	record()
+	close(v.changed)
+	v.changed = make(chan struct{})
+}
+
+func (v *hostView) wake() {
+	v.fold(func() {})
+}
+
+func (v *hostView) failWaitsWhenExited(a *agentRun) {
+	v.fold(func() { v.agent = a })
+}
+
+func (v *hostView) await(t testing.TB, what string, ok func() bool) {
+	t.Helper()
+	v.wait(t, testkit.WaitLimit, nil, what, ok)
+}
+
+func (v *hostView) awaitBuild(t testing.TB, what string, ok func() bool) {
+	t.Helper()
+	v.wait(t, 5*time.Minute, nil, what, ok)
+}
+
+func (v *hostView) wait(t testing.TB, limit time.Duration, session *serverSession, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	for {
+		v.mu.Lock()
+		done := ok()
+		changed, agent := v.changed, v.agent
+		failure := ""
+		if !done {
+			failure = v.endedLocked(session)
+		}
+		if failure != "" {
+			failure += " before " + what + "\n" + v.describeLocked()
+		}
+		v.mu.Unlock()
+		if done {
+			return
+		}
+		if failure != "" {
+			t.Fatal(failure)
+		}
+		var exit <-chan struct{}
+		if agent != nil && !agent.exited() {
+			exit = agent.done
+		}
+		select {
+		case <-changed:
+		case <-exit:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s\n%s", what, v.describe())
+		}
+	}
+}
+
+func (a *agentRun) exited() bool {
+	select {
+	case <-a.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (v *hostView) endedLocked(session *serverSession) string {
+	if session != nil && session.closed {
+		return "the session ended"
+	}
+	if v.agent == nil || !v.agent.exited() || slices.ContainsFunc(v.sessions, func(s *serverSession) bool { return !s.closed }) {
+		return ""
+	}
+	return fmt.Sprintf("the agent exited (%v)", v.agent.err)
+}
+
+func (v *hostView) describe() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.describeLocked()
+}
+
+func (v *hostView) describeLocked() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "the host told the server: %d enrollments, %d sessions, %d task outcomes (%d repeated, %d refused), %d build outcomes, %d snapshots, %d filesystems\n",
+		len(v.enrollments), len(v.sessions), len(v.completions), len(v.repeated), v.refusedCompletions, len(v.builds), len(v.snapshots), len(v.filesystems))
+	if v.agent != nil && v.agent.exited() {
+		fmt.Fprintf(&b, "  the agent exited: %v\n", v.agent.err)
+	}
+	for n, s := range v.sessions {
+		s.describeLocked(&b, n+1)
+	}
+	for attempt, claimed := range v.unfinished {
+		state := "queued"
+		if claimed {
+			state = "claimed"
+		}
+		fmt.Fprintf(&b, "  attempt %s has no outcome (%s)\n", attempt, state)
+	}
+	return b.String()
+}
+
+type serverSession struct {
+	hello *hostproto.Hello
+	view  *hostView
+
+	sending sync.Mutex
+	stream  hostproto.HostService_SessionServer
+	ended   chan struct{}
+	endOnce sync.Once
+
+	received   []*hostproto.HostMessage
+	closed     bool
+	containers map[string]*containerView
+	unacked    map[string]string
+	acks       map[string]bool
+	reserve    map[string]*hostproto.ReserveReady
+	traces     map[string]*hostproto.StartupTrace
+}
+
+type containerView struct {
+	reports []*hostproto.ContainerReport
+}
+
+func (c *containerView) reached(phase hostproto.ContainerPhase) *hostproto.ContainerReport {
+	if c == nil {
+		return nil
+	}
+	for _, r := range c.reports {
+		if r.GetPhase() == phase {
+			return r
+		}
+	}
+	return nil
+}
+
+func (c *containerView) latest() *hostproto.ContainerReport {
+	if c == nil || len(c.reports) == 0 {
+		return nil
+	}
+	return c.reports[len(c.reports)-1]
+}
+
+func (c *containerView) phases() []hostproto.ContainerPhase {
+	var phases []hostproto.ContainerPhase
+	if c == nil {
+		return nil
+	}
+	for _, r := range c.reports {
+		if len(phases) == 0 || phases[len(phases)-1] != r.GetPhase() {
+			phases = append(phases, r.GetPhase())
+		}
+	}
+	return phases
+}
+
+func newServerSession(view *hostView, hello *hostproto.Hello, stream hostproto.HostService_SessionServer) *serverSession {
+	s := &serverSession{
+		hello: hello, view: view, stream: stream, ended: make(chan struct{}),
+		containers: map[string]*containerView{},
+		unacked:    map[string]string{},
+		acks:       map[string]bool{},
+		reserve:    map[string]*hostproto.ReserveReady{},
+		traces:     map[string]*hostproto.StartupTrace{},
+	}
+	for _, report := range hello.GetContainers() {
+		s.report(report)
+	}
+	return s
+}
+
+func (s *serverSession) report(r *hostproto.ContainerReport) {
+	c := s.containers[r.GetContainerId()]
+	if c == nil {
+		c = &containerView{}
+		s.containers[r.GetContainerId()] = c
+	}
+	c.reports = append(c.reports, r)
+}
+
+func (s *serverSession) record(m *hostproto.HostMessage) {
+	s.received = append(s.received, m)
+	switch body := m.GetBody().(type) {
+	case *hostproto.HostMessage_Container:
+		s.report(body.Container)
+	case *hostproto.HostMessage_Ack:
+		s.acks[body.Ack.GetCommandId()] = true
+		delete(s.unacked, body.Ack.GetCommandId())
+	case *hostproto.HostMessage_ReserveReady:
+		s.reserve[body.ReserveReady.GetAttemptId()] = body.ReserveReady
+	case *hostproto.HostMessage_StartupTrace:
+		s.traces[body.StartupTrace.GetContainerId()] = body.StartupTrace
+	}
+}
+
+func messageKind(body any) string {
+	kind := fmt.Sprintf("%T", body)
+	return kind[strings.LastIndex(kind, "_")+1:]
+}
+
+func (s *serverSession) describeLocked(b *strings.Builder, n int) {
+	state := "open"
+	if s.closed {
+		state = "ended"
+	}
+	kinds := map[string]int{}
+	for _, m := range s.received {
+		kinds[messageKind(m.GetBody())]++
+	}
+	fmt.Fprintf(b, "  session %d, %s: a Hello of %d containers, then %d messages %v\n", n, state, len(s.hello.GetContainers()), len(s.received), kinds)
+	for id, c := range s.containers {
+		fmt.Fprintf(b, "    container %s: %v", id, c.phases())
+		if exit := c.reached(hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit(); exit != nil {
+			fmt.Fprintf(b, " (%v: %s)", exit.GetReason(), exit.GetMessage())
+		}
+		b.WriteString("\n")
+	}
+	for id, kind := range s.unacked {
+		fmt.Fprintf(b, "    command %s (%s) has no ack\n", id, kind)
 	}
 }
 
@@ -97,12 +330,12 @@ func (s *hostServer) authorize(ctx context.Context, method string) error {
 	return nil
 }
 
+// serve keeps every socket it opens until the test ends, so serving an
+// address again after a Stop takes the same socket, not a port another
+// process may have bound meanwhile.
 func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) {
 	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := s.listen(t, address)
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(maxMessageBytes),
 		grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -124,8 +357,35 @@ func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) 
 	return server, listener.Addr().String()
 }
 
+func (s *hostServer) listen(t *testing.T, address string) net.Listener {
+	t.Helper()
+	s.mu.Lock()
+	held := s.held[address]
+	s.mu.Unlock()
+	if held != nil {
+		listener, err := net.FileListener(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listener
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err = listener.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	s.mu.Lock()
+	s.held[listener.Addr().String()] = held
+	s.mu.Unlock()
+	return listener
+}
+
 func (s *hostServer) Enroll(_ context.Context, r *hostproto.EnrollRequest) (*hostproto.EnrollResponse, error) {
-	s.enrolls <- r
+	s.view.fold(func() { s.view.enrollments = append(s.view.enrollments, r) })
 	if r.GetJoinToken() != s.joinToken && r.GetCloudIdentity() == nil {
 		return nil, status.Error(codes.PermissionDenied, "bad join token")
 	}
@@ -134,7 +394,6 @@ func (s *hostServer) Enroll(_ context.Context, r *hostproto.EnrollRequest) (*hos
 	return &hostproto.EnrollResponse{HostId: s.hostID, HostToken: s.hostToken}, nil
 }
 
-// revoke replaces the host token, as removing the machine does.
 func (s *hostServer) revoke() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,9 +405,7 @@ func (s *hostServer) Session(stream hostproto.HostService_SessionServer) error {
 	if err != nil {
 		return err
 	}
-	session := &serverSession{hello: first.GetHello(), stream: stream, msgs: make(chan *hostproto.HostMessage, 1024), end: make(chan struct{}), exits: map[string]*hostproto.ContainerExit{}}
-	// As the server does once it converted them, the session answers the
-	// platform images the Hello names with their grants.
+	session := newServerSession(s.view, first.GetHello(), stream)
 	s.mu.Lock()
 	answer := s.answerPlatform
 	s.mu.Unlock()
@@ -163,33 +420,34 @@ func (s *hostServer) Session(stream hostproto.HostService_SessionServer) error {
 			return err
 		}
 	}
-	s.sessions <- session
+	s.view.fold(func() { s.view.sessions = append(s.view.sessions, session) })
 	received := make(chan error, 1)
 	go func() {
 		for {
 			m, err := stream.Recv()
 			if err != nil {
-				close(session.msgs)
+				s.view.fold(func() { session.closed = true })
 				received <- err
 				return
 			}
-			session.msgs <- m
+			s.view.fold(func() { session.record(m) })
 		}
 	}()
 	select {
 	case err := <-received:
 		return err
-	case <-session.end:
+	case <-session.ended:
 		return status.Error(codes.Unavailable, "the test ended the session")
 	}
 }
 
 func (s *hostServer) enqueue(container string, task *hostproto.ClaimedTask) {
+	s.view.fold(func() { s.view.unfinished[task.GetAttemptId()] = false })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queued[container] = append(s.queued[container], task)
-	close(s.changed)
-	s.changed = make(chan struct{})
+	close(s.queueChanged)
+	s.queueChanged = make(chan struct{})
 }
 
 func (s *hostServer) ClaimTasks(ctx context.Context, r *hostproto.ClaimTasksRequest) (*hostproto.ClaimTasksResponse, error) {
@@ -201,9 +459,14 @@ func (s *hostServer) ClaimTasks(ctx context.Context, r *hostproto.ClaimTasksRequ
 		if n > 0 {
 			s.queued[r.GetContainerId()] = queue[n:]
 			s.mu.Unlock()
+			s.view.fold(func() {
+				for _, task := range queue[:n] {
+					s.view.unfinished[task.GetAttemptId()] = true
+				}
+			})
 			return &hostproto.ClaimTasksResponse{Tasks: queue[:n]}, nil
 		}
-		changed := s.changed
+		changed := s.queueChanged
 		s.mu.Unlock()
 		select {
 		case <-changed:
@@ -215,40 +478,46 @@ func (s *hostServer) ClaimTasks(ctx context.Context, r *hostproto.ClaimTasksRequ
 	}
 }
 
+func (s *hostServer) refuseOutcomes(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.completeOutage = on
+}
+
 func (s *hostServer) CompleteTask(_ context.Context, r *hostproto.CompleteTaskRequest) (*hostproto.CompleteTaskResponse, error) {
 	s.mu.Lock()
 	outage := s.completeOutage
-	if outage {
-		s.refusedCompletions++
-	}
 	s.mu.Unlock()
 	if outage {
+		s.view.fold(func() { s.view.refusedCompletions++ })
 		return nil, status.Error(codes.Unavailable, "server is restarting")
 	}
-	s.completions <- r
+	s.view.fold(func() {
+		if _, ok := s.view.completions[r.GetAttemptId()]; ok {
+			s.view.repeated = append(s.view.repeated, r)
+			return
+		}
+		s.view.completions[r.GetAttemptId()] = r
+		delete(s.view.unfinished, r.GetAttemptId())
+	})
 	return &hostproto.CompleteTaskResponse{}, nil
 }
 
-func (s *hostServer) AppendLogs(_ context.Context, r *hostproto.AppendLogsRequest) (*hostproto.AppendLogsResponse, error) {
-	s.mu.Lock()
-	delay := s.appendDelay
-	s.mu.Unlock()
-	time.Sleep(delay)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.logs = append(s.logs, r.GetLines()...)
-	for _, line := range r.GetLines() {
-		s.containerLogs[r.GetContainerId()] = append(s.containerLogs[r.GetContainerId()], line.GetData())
-	}
+func (s *hostServer) AppendLogs(ctx context.Context, r *hostproto.AppendLogsRequest) (*hostproto.AppendLogsResponse, error) {
+	s.view.fold(func() {
+		s.view.logs = append(s.view.logs, r.GetLines()...)
+		for _, line := range r.GetLines() {
+			s.view.containerLogs[r.GetContainerId()] = append(s.view.containerLogs[r.GetContainerId()], line.GetData())
+		}
+	})
 	return &hostproto.AppendLogsResponse{}, nil
 }
 
-// output joins the logged lines of one attempt.
 func (s *hostServer) output(attempt string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
 	var b strings.Builder
-	for _, line := range s.logs {
+	for _, line := range s.view.logs {
 		if line.GetAttemptId() == attempt {
 			b.WriteString(line.GetData() + "\n")
 		}
@@ -256,50 +525,67 @@ func (s *hostServer) output(attempt string) string {
 	return b.String()
 }
 
-// shortDir is a directory removed when the test ends, short enough to hold
-// Unix sockets, which a test's own directory may not be.
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "lca")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 func (s *serverSession) send(t *testing.T, m *hostproto.ServerMessage) {
 	t.Helper()
+	s.view.fold(func() { s.unacked[m.GetCommandId()] = messageKind(m.GetBody()) })
+	// gRPC allows one sender on a stream at a time.
+	s.sending.Lock()
+	defer s.sending.Unlock()
 	if err := s.stream.Send(m); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// until reads host messages until match accepts one.
-func (s *serverSession) until(t *testing.T, timeout time.Duration, match func(*hostproto.HostMessage) bool) *hostproto.HostMessage {
-	t.Helper()
-	deadline := time.After(timeout)
-	for {
-		select {
-		case m, ok := <-s.msgs:
-			if !ok {
-				t.Fatal("session closed")
-			}
-			if match(m) {
-				return m
-			}
-			if r := m.GetContainer(); r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
-				s.exits[r.GetContainerId()] = r.GetExit()
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for a host message")
-			return nil
-		}
-	}
+func (s *serverSession) end() {
+	s.endOnce.Do(func() { close(s.ended) })
 }
 
-// dataServer is the edge's side of HostData: each Forward stream the agent
-// opens waits in calls until a test assigns it a request.
+func (s *serverSession) await(t testing.TB, what string, ok func() bool) {
+	t.Helper()
+	s.view.wait(t, testkit.WaitLimit, s, what, ok)
+}
+
+func (s *serverSession) phase(t *testing.T, container string, phase hostproto.ContainerPhase) *hostproto.ContainerReport {
+	t.Helper()
+	var report, exit *hostproto.ContainerReport
+	s.await(t, fmt.Sprintf("container %s in %v", container, phase), func() bool {
+		report = s.containers[container].reached(phase)
+		exit = s.containers[container].reached(hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+		return report != nil || exit != nil
+	})
+	if report == nil {
+		t.Fatalf("container %s exited before %v: %v\n%s", container, phase, exit.GetExit(), s.view.describe())
+	}
+	return report
+}
+
+func (s *serverSession) phases(container string) []hostproto.ContainerPhase {
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
+	return s.containers[container].phases()
+}
+
+func (s *serverSession) acked(t *testing.T, command string) {
+	t.Helper()
+	s.await(t, "the ack of command "+command, func() bool { return s.acks[command] })
+}
+
+func awaited[T any](t testing.TB, await func(testing.TB, string, func() bool), what string, find func() *T) *T {
+	t.Helper()
+	var found *T
+	await(t, what, func() bool {
+		found = find()
+		return found != nil
+	})
+	return found
+}
+
+func (s *serverSession) messages() []*hostproto.HostMessage {
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
+	return slices.Clone(s.received)
+}
+
 type dataServer struct {
 	hostproto.UnimplementedHostDataServer
 	calls chan *forwardCall
@@ -329,14 +615,12 @@ func (d *dataServer) Forward(stream hostproto.HostData_ForwardServer) error {
 	return nil
 }
 
-// forwarded is what the agent answered on one stream.
 type forwarded struct {
 	status int32
 	body   string
 	err    *hostproto.ForwardError
 }
 
-// forward sends one request on an idle stream and reads the answer.
 func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body string) forwarded {
 	t.Helper()
 	call := d.assign(t, head)
@@ -372,11 +656,9 @@ func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body str
 	}
 }
 
-// assign sends head on an idle stream of a live agent; streams of a
-// stopped agent may still wait in calls.
 func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardCall {
 	t.Helper()
-	deadline := time.After(30 * time.Second)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case call := <-d.calls:
@@ -391,8 +673,6 @@ func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardC
 	}
 }
 
-// tunnel sends an upgrade request and returns the stream once the agent
-// answered 101, to exchange raw bytes over.
 func (d *dataServer) tunnel(t *testing.T, head *hostproto.RequestHead) *forwardCall {
 	t.Helper()
 	call := d.assign(t, head)
@@ -418,24 +698,23 @@ func portHead(container string, port int32, uri string, headers ...*hostproto.He
 }
 
 func (s *hostServer) CompleteSnapshot(_ context.Context, r *hostproto.CompleteSnapshotRequest) (*hostproto.CompleteSnapshotResponse, error) {
-	s.snapshots <- r
+	s.view.fold(func() { s.view.snapshots[r.GetSnapshotId()] = r })
 	return &hostproto.CompleteSnapshotResponse{}, nil
 }
 
 func (s *hostServer) CompleteFilesystemImage(_ context.Context, r *hostproto.CompleteFilesystemImageRequest) (*hostproto.CompleteFilesystemImageResponse, error) {
-	s.filesystems <- r
+	s.view.fold(func() { s.view.filesystems[r.GetRequestId()] = r })
 	return &hostproto.CompleteFilesystemImageResponse{}, nil
 }
 
-// containerLog joins the output the container logged outside attempts.
 func (s *hostServer) containerLog(container string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return strings.Join(s.containerLogs[container], "\n")
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
+	return strings.Join(s.view.containerLogs[container], "\n")
 }
 
 func (s *hostServer) CompleteImageBuild(_ context.Context, r *hostproto.CompleteImageBuildRequest) (*hostproto.CompleteImageBuildResponse, error) {
-	s.builds <- r
+	s.view.fold(func() { s.view.builds[r.GetContainerId()] = append(s.view.builds[r.GetContainerId()], r) })
 	s.mu.Lock()
 	answer := s.answerBuild
 	s.mu.Unlock()
@@ -446,73 +725,47 @@ func (s *hostServer) CompleteImageBuild(_ context.Context, r *hostproto.Complete
 }
 
 func (s *hostServer) AppendImageBuildLogs(_ context.Context, r *hostproto.AppendImageBuildLogsRequest) (*hostproto.AppendImageBuildLogsResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, line := range r.GetLines() {
-		s.buildLogs = append(s.buildLogs, line.GetData())
-	}
+	s.view.fold(func() {
+		for _, line := range r.GetLines() {
+			s.view.buildLogs = append(s.view.buildLogs, line.GetData())
+		}
+	})
 	return &hostproto.AppendImageBuildLogsResponse{}, nil
 }
 
 func (s *hostServer) buildOutput() string {
+	s.view.mu.Lock()
+	defer s.view.mu.Unlock()
+	return strings.Join(s.view.buildLogs, "\n")
+}
+
+func (s *hostServer) takeReleasesAfterRefusing(refuse int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return strings.Join(s.buildLogs, "\n")
-}
-
-// releases records ReleaseDisk calls and fails the first failures of them,
-// and records the failures the agent reports.
-type releases struct {
-	mu       sync.Mutex
-	failures int
-	released []*hostproto.ReleaseDiskRequest
-	reported []*hostproto.DiskFailure
-}
-
-func (r *releases) release(req *hostproto.ReleaseDiskRequest) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.failures > 0 {
-		r.failures--
-		return status.Error(codes.Unavailable, "release refused for the test")
-	}
-	r.released = append(r.released, req)
-	return nil
-}
-
-func (r *releases) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.released)
-}
-
-func (r *releases) failuresReported() []*hostproto.DiskFailure {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]*hostproto.DiskFailure(nil), r.reported...)
+	s.takesReleases, s.refuseReleases = true, refuse
 }
 
 func (s *hostServer) RecordDiskFailure(_ context.Context, req *hostproto.RecordDiskFailureRequest) (*hostproto.RecordDiskFailureResponse, error) {
-	s.releases.mu.Lock()
-	defer s.releases.mu.Unlock()
 	if req.GetFailure() != nil {
-		s.releases.reported = append(s.releases.reported, req.GetFailure())
+		s.view.fold(func() { s.view.diskFailures = append(s.view.diskFailures, req.GetFailure()) })
 	}
 	return &hostproto.RecordDiskFailureResponse{}, nil
 }
 
-func (r *releases) failuresLeft() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.failures
-}
-
 func (s *hostServer) ReleaseDisk(_ context.Context, req *hostproto.ReleaseDiskRequest) (*hostproto.ReleaseDiskResponse, error) {
-	if s.releases == nil {
+	s.mu.Lock()
+	takes, refuse := s.takesReleases, s.refuseReleases > 0
+	if refuse {
+		s.refuseReleases--
+	}
+	s.mu.Unlock()
+	if !takes {
 		return nil, status.Error(codes.Unimplemented, "no disks in this test")
 	}
-	if err := s.releases.release(req); err != nil {
-		return nil, err
+	if refuse {
+		s.view.fold(func() { s.view.refusedReleases++ })
+		return nil, status.Error(codes.Unavailable, "release refused for the test")
 	}
+	s.view.fold(func() { s.view.released = append(s.view.released, req) })
 	return &hostproto.ReleaseDiskResponse{}, nil
 }

@@ -66,21 +66,17 @@ type Endpoints struct {
 	S3 string
 }
 
-// Network is where instances launch in one region.
 type Network struct {
 	VPCID           string   `json:"vpc_id"`
 	SecurityGroupID string   `json:"security_group_id"`
 	Subnets         []Subnet `json:"subnets"`
 }
 
-// NodeImages maps region to AMI id for CPU and GPU hosts, as the node image
-// bake publishes them.
 type NodeImages struct {
 	CPU map[string]string `json:"cpu"`
 	GPU map[string]string `json:"gpu"`
 }
 
-// Subnet is one launchable subnet and its zone.
 type Subnet struct {
 	ID     string `json:"id"`
 	Zone   string `json:"zone"`
@@ -108,8 +104,6 @@ func (f Fleet) withDefaults() Fleet {
 
 const gib = int64(1) << 30
 
-// subnetFor picks the subnet to launch in: one in zone when set, otherwise
-// the one after the host id's position, which spreads hosts over zones.
 func subnetFor(network Network, zone string, host uuid.UUID) (Subnet, bool) {
 	var candidates []Subnet
 	for _, s := range network.Subnets {

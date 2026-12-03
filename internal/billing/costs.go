@@ -2,14 +2,15 @@ package billing
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -43,10 +44,10 @@ type costCursor struct {
 
 func checkWindow(start, end time.Time) error {
 	if !end.After(start) {
-		return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a cost window must end after it starts"}
+		return apitypes.Invalid("a cost window must end after it starts")
 	}
 	if end.Sub(start) > maxCostWindow {
-		return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a cost window may span at most 400 days"}
+		return apitypes.Invalid("a cost window may span at most 400 days")
 	}
 	return nil
 }
@@ -62,22 +63,19 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	if err := checkWindow(q.Start, q.End); err != nil {
 		return apitypes.UsageCostPage{}, err
 	}
+	size := database.PageSize[int32](q.Limit)
 	params := CostRowsParams{
 		ByWorkload: q.GroupBy != apitypes.UsageCostGroupApp, ByTask: q.GroupBy == apitypes.UsageCostGroupTask,
 		UserID: user, StartAt: q.Start, EndAt: q.End,
-		WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload, RowLimit: int32(q.Limit + 1), //nolint:gosec // The API bounds the limit to 200.
+		WorkspaceID: q.Workspace, AppID: q.App, WorkloadID: q.Workload, RowLimit: size + 1,
 	}
 	if q.Category != nil {
 		params.Category = string(*q.Category)
 	}
 	if q.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
 		var c costCursor
-		if err == nil {
-			err = json.Unmarshal(raw, &c)
-		}
-		if err != nil {
-			return apitypes.UsageCostPage{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from a previous page"}
+		if err := apitypes.DecodeCursor(q.Cursor, &c); err != nil {
+			return apitypes.UsageCostPage{}, err
 		}
 		params.HasCursor, params.AfterCost, params.AfterWorkspace = true, c.Cost, c.Workspace
 		params.AfterApp, params.AfterWorkload, params.AfterCategory, params.AfterDisk = c.App, c.Workload, c.Category, c.Disk
@@ -97,18 +95,13 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	page := apitypes.UsageCostPage{
 		Start: q.Start, End: q.End, Currency: Currency, GroupBy: q.GroupBy, CostNanos: total, Rows: []apitypes.UsageCostRow{},
 	}
-	if len(rows) > q.Limit {
-		last := rows[q.Limit-1]
-		raw, err := json.Marshal(costCursor{
+	rows, more := database.Page(rows, size)
+	if more {
+		last := rows[len(rows)-1]
+		page.NextCursor = new(apitypes.EncodeCursor(costCursor{
 			Cost: last.CostNanos, Workspace: last.WorkspaceID, App: last.AppKey, Workload: last.WorkloadKey,
 			Task: last.TaskKey, Category: last.Category, Disk: last.DiskKey,
-		})
-		if err != nil {
-			return apitypes.UsageCostPage{}, fmt.Errorf("encode cursor: %w", err)
-		}
-		next := base64.RawURLEncoding.EncodeToString(raw)
-		page.NextCursor = &next
-		rows = rows[:q.Limit]
+		}))
 	}
 	for _, r := range rows {
 		page.Rows = append(page.Rows, costRow(r))
@@ -199,10 +192,10 @@ func (b *Billing) CostSeries(ctx context.Context, user uuid.UUID, start, end tim
 	if bucket == apitypes.Hour {
 		width = time.Hour
 	}
-	count := int((end.Sub(start) + width - 1) / width)
+	count := int(arith.CeilDiv(end.Sub(start), width))
 	if count > maxCostIntervals {
-		return apitypes.UsageCostSeries{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf(
-			"a cost series holds at most %d intervals; this window is %d of them", maxCostIntervals, count)}
+		return apitypes.UsageCostSeries{}, apitypes.Invalid(
+			"a cost series holds at most %d intervals; this window is %d of them", maxCostIntervals, count)
 	}
 	rows, err := b.queries.CostBuckets(ctx, CostBucketsParams{UserID: user, StartAt: start, EndAt: end, WidthSeconds: width.Seconds()})
 	if err != nil {
@@ -222,8 +215,8 @@ func (b *Billing) CostSeries(ctx context.Context, user uuid.UUID, start, end tim
 	}
 	for n := range count {
 		from := start.Add(time.Duration(n) * width)
-		interval := apitypes.UsageCostInterval{StartedAt: from, EndedAt: minTime(from.Add(width), end), Dimensions: []apitypes.UsageCostDimension{}}
-		for _, d := range costs[int32(n)] { //nolint:gosec // Bounded by maxCostIntervals.
+		interval := apitypes.UsageCostInterval{StartedAt: from, EndedAt: pick.Earlier(from.Add(width), end), Dimensions: []apitypes.UsageCostDimension{}}
+		for _, d := range costs[int32(n)] {
 			interval.CostNanos += d.CostNanos
 			interval.Dimensions = append(interval.Dimensions, d)
 		}

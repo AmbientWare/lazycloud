@@ -1,19 +1,20 @@
 package storage_test
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// A download is a link that lasts as long as it was asked to, since each
-// use is presigned afresh; HEAD follows it too. Links the server did not
-// sign, changed ones and expired ones open nothing.
 func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -33,10 +34,13 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 		return url
 	}
 	long := read(apitypes.PresignVolumeFileRequestMethodGet, &week)
-	if time.Until(long.ExpiresAt) < 7*24*time.Hour-time.Minute {
-		t.Fatalf("a week-long link expires at %s", long.ExpiresAt)
+	if usual := read(apitypes.PresignVolumeFileRequestMethodGet, nil); !long.ExpiresAt.After(usual.ExpiresAt) {
+		t.Fatalf("a week-long link expires at %s, no later than the usual link's %s", long.ExpiresAt, usual.ExpiresAt)
 	}
-	if status, body, _ := get(t, long.Url); status != http.StatusOK || string(body) != "alpha" {
+	if upload := read(apitypes.PresignVolumeFileRequestMethodPut, &week); !upload.ExpiresAt.Before(long.ExpiresAt) {
+		t.Fatalf("an upload URL asked to last a week expires at %s, the week-long link at %s", upload.ExpiresAt, long.ExpiresAt)
+	}
+	if status, body, _ := testkit.Get(t, long.Url, nil); status != http.StatusOK || string(body) != "alpha" {
 		t.Fatalf("follow a link: %d %q", status, body)
 	}
 	head := read(apitypes.PresignVolumeFileRequestMethodHead, nil)
@@ -61,8 +65,6 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 		}
 	}
 
-	// A link names the file it was made for, not whatever is at its path
-	// later; a link made before a file existed never serves one.
 	before, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{
 		Path: "b.txt", Method: apitypes.PresignVolumeFileRequestMethodGet,
 	})
@@ -75,24 +77,45 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	putFile(t, s, f, "a.txt", []byte("replaced"))
 	putFile(t, s, f, "b.txt", []byte("later"))
 	for name, url := range map[string]string{"replaced": long.Url, "made before the file": before.Url} {
-		if status, body, _ := get(t, url); status != http.StatusNotFound {
+		if status, body, _ := testkit.Get(t, url, nil); status != http.StatusNotFound {
 			t.Errorf("%s: %d %q, want 404", name, status, body)
 		}
 	}
-	second := 1
-	short := read(apitypes.PresignVolumeFileRequestMethodGet, &second)
 	current := read(apitypes.PresignVolumeFileRequestMethodGet, nil)
-	if status, body, _ := get(t, current.Url); status != http.StatusOK || string(body) != "replaced" {
+	if status, body, _ := testkit.Get(t, current.Url, nil); status != http.StatusOK || string(body) != "replaced" {
 		t.Fatalf("a new link to the new file: %d %q", status, body)
 	}
 
-	// A link opens nothing once the expiry it was given passes; a longer
-	// link to the same file still opens.
-	<-time.After(time.Until(short.ExpiresAt))
-	if _, err := s.OpenLink(ctx, short.Url[strings.LastIndex(short.Url, "/")+1:], false); !errors.Is(err, ErrNotFound) {
+	if _, err := s.OpenLink(ctx, expiredLink(t, f.cfg.Links.Key, current.Url), false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired link: %v, want ErrNotFound", err)
 	}
-	if status, body, _ := get(t, current.Url); status != http.StatusOK || string(body) != "replaced" {
+	if status, body, _ := testkit.Get(t, current.Url, nil); status != http.StatusOK || string(body) != "replaced" {
 		t.Fatalf("an unexpired link beside an expired one: %d %q", status, body)
 	}
+}
+
+// expiredLink is the token of url as this server signed it when its expiry
+// had already passed.
+func expiredLink(t *testing.T, key []byte, url string) string {
+	t.Helper()
+	body, _, _ := strings.Cut(url[strings.LastIndex(url, "/")+1:], ".")
+	payload, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["e"]; !ok {
+		t.Fatalf("link %s names no expiry", payload)
+	}
+	fields["e"] = json.RawMessage("1")
+	if payload, err = json.Marshal(fields); err != nil {
+		t.Fatal(err)
+	}
+	body = base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(body))
+	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

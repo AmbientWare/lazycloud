@@ -3,7 +3,6 @@ import { toast } from "sonner";
 
 const COPIED_FEEDBACK_MS = 1_500;
 
-// A callback builds expensive values such as log buffers only when copied.
 export function useCopyToClipboard(value: string | (() => string)): {
   copied: boolean;
   copy: () => void;

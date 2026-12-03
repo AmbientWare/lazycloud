@@ -1,5 +1,4 @@
 -- name: UpsertZoneOfferings :exec
--- One region's zone offerings, one element per zone and type.
 insert into fleet_zone_offerings (region, availability_zone_id, instance_type, observed_at)
 select @region::text, unnest(@zone_ids::text[]), unnest(@instance_types::text[]), now()
 on conflict (region, availability_zone_id, instance_type) do update set observed_at = excluded.observed_at;

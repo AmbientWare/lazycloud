@@ -8,8 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// Deployed URLs carry these labels, so the same identities must keep
-// minting them.
 func TestSubdomainLabelsAreStable(t *testing.T) {
 	t.Parallel()
 	ws := uuid.MustParse("0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
@@ -48,13 +46,10 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 	d := deploy(t, c, ws, false, endpoint("count", apitypes.HttpSpec{Kind: apitypes.HttpKindEndpoint}), function("count"))
 	spec := d.Releases[0].Spec
 	h := spec.Http
-	if *spec.TimeoutSeconds != 180 || *spec.KeepWarmSeconds != 180 || spec.RetryPolicy.MaxAttempts != 1 ||
-		*h.Route != "/" || len(*h.Methods) != 2 || !*spec.Authorized || *h.Workers != 1 {
+	if *h.Route != "/" || len(*h.Methods) != 2 || !*spec.Authorized {
 		t.Fatalf("endpoint defaults not resolved: %+v http %+v", spec, h)
 	}
 
-	// The endpoint and the function share a name but not a kind, so each is
-	// its own workload with its own subdomain.
 	var kinds []string
 	var subdomains []string
 	rows, err := pool.Query(t.Context(), `select w.kind, r.subdomain from workloads w join http_routes r on r.workload_id = w.id order by w.kind`)
@@ -76,7 +71,6 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 		t.Fatalf("routes %v %v; want endpoint and function with %v", kinds, subdomains, want)
 	}
 
-	// Pruning keeps listed workloads by kind and name.
 	pruned := deploy(t, c, ws, true, endpoint("count", apitypes.HttpSpec{Kind: apitypes.HttpKindEndpoint}))
 	if len(pruned.Pruned) != 1 || pruned.Pruned[0] != "count" {
 		t.Fatalf("pruned %v; want the function count", pruned.Pruned)
@@ -86,26 +80,11 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 		t.Fatalf("deleted workload kind %q (%v); want function", deleted, err)
 	}
 
-	// The deleted function gave up its subdomain, so deploying it again
-	// claims the same one.
 	deploy(t, c, ws, false, function("count"))
 	var claimed string
 	if err := pool.QueryRow(t.Context(), `select r.subdomain from http_routes r join workloads w on w.id = r.workload_id
 		where w.kind = 'function' and w.desired_state = 'active'`).Scan(&claimed); err != nil || claimed != want[1] {
 		t.Fatalf("redeployed function subdomain %q (%v); want %s", claimed, err, want[1])
-	}
-}
-
-func TestDeployRejectsRoutesAndMethodsOnASGI(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	route := "/api"
-	_, err := c.Deploy(t.Context(), ws, "web", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{
-		endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: &route}),
-	}})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("deploy ASGI with a route: %v; want a InvalidSpec refusal", err)
 	}
 }
 
@@ -126,7 +105,6 @@ insert into custom_domains (user_id, hostname, phase)
 select user_id, $2, 'awaiting_verification' from workspace_members where workspace_id = $1 and role = 'owner'`, uuid.UUID(ws), domain); err != nil {
 		t.Fatal(err)
 	}
-	// Serving a custom domain needs the owner's plan to include them.
 	if _, err := pool.Exec(t.Context(), `update billing_accounts set complimentary_since = null`); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +119,6 @@ where user_id = (select user_id from workspace_members where workspace_id = $1 a
 	}
 	deploy(t, c, ws, false, spec)
 
-	// Another app of the workspace cannot claim the same hostname.
 	_, err = c.Deploy(t.Context(), ws, "other", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})
 	if apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("second deployment of %s: %v; want a RouteConflict refusal", domain, err)

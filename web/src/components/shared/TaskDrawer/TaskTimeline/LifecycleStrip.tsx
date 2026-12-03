@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { type ExecutionPhase, type ExecutionPhaseDomain } from "./phases";
-import { axisTicks, elapsedLabel } from "./timeline";
+import { axisTicks } from "./timeline";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { AxisLabels } from "./AxisLabels";
@@ -22,13 +22,13 @@ export function LifecycleStrip({
 
   return (
     <div className="min-w-0">
-      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-[11px]">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-2xs">
         <span className={cn("size-2 shrink-0", phaseClass(activePhase))} aria-hidden="true" />
         <span className="min-w-0 truncate text-foreground">{activePhase.label}</span>
         <span className="shrink-0 tabular-nums text-muted-foreground">
           {formatDuration(activePhase.durationMs)} ·{" "}
-          {elapsedLabel(activePhase.startMs - domain.startMs)}-
-          {elapsedLabel(activePhase.endMs - domain.startMs)}
+          {formatDuration(activePhase.startMs - domain.startMs, { minUnit: "s" })}-
+          {formatDuration(activePhase.endMs - domain.startMs, { minUnit: "s" })}
         </span>
       </div>
 
@@ -51,7 +51,7 @@ export function LifecycleStrip({
               width: `${phase.widthPct}%`,
               minWidth: phase.durationMs > 0 ? "2px" : undefined,
             }}
-            aria-label={`${phase.label}, ${formatDuration(phase.durationMs)}, ${elapsedLabel(phase.startMs - domain.startMs)} to ${elapsedLabel(phase.endMs - domain.startMs)}`}
+            aria-label={`${phase.label}, ${formatDuration(phase.durationMs)}, ${formatDuration(phase.startMs - domain.startMs, { minUnit: "s" })} to ${formatDuration(phase.endMs - domain.startMs, { minUnit: "s" })}`}
             aria-pressed={activePhaseKey === phaseKey(phase)}
             title={`${phase.label}: ${formatDuration(phase.durationMs)}`}
             onMouseEnter={() => setActivePhaseKey(phaseKey(phase))}
@@ -61,7 +61,7 @@ export function LifecycleStrip({
             {phase.widthPct >= 18 ? (
               <span
                 className={cn(
-                  "flex h-full min-w-0 items-center justify-center gap-1 px-1.5 text-[10px]",
+                  "flex h-full min-w-0 items-center justify-center gap-1 px-1.5 text-2xs",
                   phase.kind === "execution" ? "text-brand-foreground" : "text-foreground/90",
                 )}
               >
@@ -80,7 +80,7 @@ export function LifecycleStrip({
       </div>
 
       {showLegend && (
-        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 pb-0.5 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 pb-0.5 text-2xs text-muted-foreground">
           {phases.map((phase) => (
             <button
               key={phaseKey(phase)}

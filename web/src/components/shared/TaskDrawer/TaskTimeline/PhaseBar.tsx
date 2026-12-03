@@ -5,7 +5,6 @@ import { containerLifecycleQueryOptions } from "@/lib/queries/containers";
 import { executionPhaseDomain, executionPhases } from "./phases";
 import { LifecycleStrip } from "./LifecycleStrip";
 
-/** Single-strip task lifecycle with proportional phases and stable detail text. */
 export function PhaseBar({
   workspace,
   containerId,

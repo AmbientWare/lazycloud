@@ -14,20 +14,15 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
-	// changeHeartbeat is the longest a change stream stays silent.
-	changeHeartbeat = 15 * time.Second
-	// changeStreamLifetime ends a stream so the client reconnects, which
-	// authorizes the workspace again.
-	changeStreamLifetime = 10 * time.Minute
-	// changeWriteTimeout drops a client that stops reading.
-	changeWriteTimeout = 10 * time.Second
+	changeHeartbeat              = 15 * time.Second
+	reauthorizeChangeStreamAfter = 10 * time.Minute
+	changeWriteTimeout           = 10 * time.Second
 )
 
-// StreamChanges opens the workspace's change stream. Authorization and the
-// resume point are settled before the response starts.
 func (s *server) StreamChanges(ctx context.Context, req StreamChangesRequestObject) (StreamChangesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	var after *int64
@@ -45,8 +40,6 @@ func (s *server) StreamChanges(ctx context.Context, req StreamChangesRequestObje
 	return changeStream{ctx: ctx, hub: s.owners.Changes, sub: sub, resume: resume}, nil
 }
 
-// streamOwner names who holds a stream, for the per-caller limit: the
-// user, or the container.
 func (s *server) streamOwner(ctx context.Context) string {
 	if c, ok := containerFrom(ctx); ok {
 		return "container:" + c.Container.String()
@@ -55,10 +48,9 @@ func (s *server) streamOwner(ctx context.Context) string {
 	return "user:" + uuid.UUID(p.User).String()
 }
 
-// changeStream writes the subscription as text/event-stream.
 type changeStream struct {
 	// ctx is the request's context; the generated visitor does not pass one.
-	ctx    context.Context //nolint:containedctx // Lives for one response.
+	ctx    context.Context // Lives for one response.
 	hub    *observability.Changes
 	sub    *observability.Subscription
 	resume observability.Resume
@@ -73,7 +65,9 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	write := func(b []byte) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(changeWriteTimeout))
+		if extendWriteDeadline(rc, changeWriteTimeout) != nil {
+			return false
+		}
 		_, err := w.Write(b)
 		return err == nil
 	}
@@ -96,7 +90,7 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 	}
 	heartbeat := time.NewTicker(changeHeartbeat)
 	defer heartbeat.Stop()
-	lifetime := time.NewTimer(changeStreamLifetime)
+	lifetime := time.NewTimer(reauthorizeChangeStreamAfter)
 	defer lifetime.Stop()
 	for {
 		select {
@@ -110,7 +104,6 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 			if !write(e.Frame) {
 				return nil
 			}
-			// Write whatever else is queued before one flush.
 			for more := true; more; {
 				select {
 				case e := <-c.sub.Events():
@@ -141,10 +134,8 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 	}
 }
 
-// resetFrame tells the client to reload. Its id, when known, is the newest
-// event the server holds, so a later resumption starts after it.
 func resetFrame(reason observability.ResetReason, latest int64, known bool) []byte {
-	data, _ := json.Marshal(apitypes.ChangeReset{Reason: apitypes.ChangeResetReason(reason)}) //nolint:errchkjson // A fixed struct.
+	data, _ := json.Marshal(apitypes.ChangeReset{Reason: apitypes.ChangeResetReason(reason)}) // A fixed struct.
 	frame := "event: reset\ndata: " + string(data) + "\n\n"
 	if known {
 		frame = "id: " + strconv.FormatInt(latest, 10) + "\n" + frame
@@ -152,7 +143,6 @@ func resetFrame(reason observability.ResetReason, latest int64, known bool) []by
 	return []byte(frame)
 }
 
-// GetContainerMetrics returns a container's use over time.
 func (s *server) GetContainerMetrics(ctx context.Context, req GetContainerMetricsRequestObject) (GetContainerMetricsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	q := observability.MetricsQuery{Start: req.Params.Start, End: req.Params.End}
@@ -167,7 +157,6 @@ func (s *server) GetContainerMetrics(ctx context.Context, req GetContainerMetric
 	return GetContainerMetrics200JSONResponse(metrics), nil
 }
 
-// ListContainerLifecycles returns the lifecycles of several containers.
 func (s *server) ListContainerLifecycles(ctx context.Context, req ListContainerLifecyclesRequestObject) (ListContainerLifecyclesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.ContainerID, len(req.Body.ContainerIds))
@@ -181,7 +170,6 @@ func (s *server) ListContainerLifecycles(ctx context.Context, req ListContainerL
 	return ListContainerLifecycles200JSONResponse{Lifecycles: lifecycles}, nil
 }
 
-// GetTaskCallGraph returns the tasks of a task's call graph.
 func (s *server) GetTaskCallGraph(ctx context.Context, req GetTaskCallGraphRequestObject) (GetTaskCallGraphResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	graph, err := s.owners.Observability.TaskCallGraph(ctx, ws.ID, execution.TaskID(req.Task))
@@ -199,8 +187,6 @@ func rangeQuery(start, end *time.Time, windowSeconds *int) observability.RangeQu
 	return q
 }
 
-// GetWorkloadPerformance returns a workload's latency, outcomes and cold
-// starts over time.
 func (s *server) GetWorkloadPerformance(ctx context.Context, req GetWorkloadPerformanceRequestObject) (GetWorkloadPerformanceResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -214,7 +200,6 @@ func (s *server) GetWorkloadPerformance(ctx context.Context, req GetWorkloadPerf
 	return GetWorkloadPerformance200JSONResponse(perf), nil
 }
 
-// GetTaskMetrics summarizes the workspace's tasks over a range.
 func (s *server) GetTaskMetrics(ctx context.Context, req GetTaskMetricsRequestObject) (GetTaskMetricsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if req.Params.Function != nil && req.Params.App == nil {
@@ -228,7 +213,6 @@ func (s *server) GetTaskMetrics(ctx context.Context, req GetTaskMetricsRequestOb
 	return GetTaskMetrics200JSONResponse(metrics), nil
 }
 
-// GetTaskActivity counts the workspace's tasks per bucket.
 func (s *server) GetTaskActivity(ctx context.Context, req GetTaskActivityRequestObject) (GetTaskActivityResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	activity, err := s.owners.Observability.TaskActivity(ctx, ws.ID,
@@ -239,8 +223,6 @@ func (s *server) GetTaskActivity(ctx context.Context, req GetTaskActivityRequest
 	return GetTaskActivity200JSONResponse(activity), nil
 }
 
-// memberWorkspaces are the workspaces account metrics cover: the caller's
-// memberships, or only its token's workspace.
 func (s *server) memberWorkspaces(ctx context.Context) ([]identity.Workspace, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -249,7 +231,6 @@ func (s *server) memberWorkspaces(ctx context.Context) ([]identity.Workspace, er
 	return s.owners.Identity.Workspaces(ctx, p)
 }
 
-// GetAccountMetrics returns the caller's live containers.
 func (s *server) GetAccountMetrics(ctx context.Context, _ GetAccountMetricsRequestObject) (GetAccountMetricsResponseObject, error) {
 	workspaces, err := s.memberWorkspaces(ctx)
 	if err != nil {
@@ -262,7 +243,6 @@ func (s *server) GetAccountMetrics(ctx context.Context, _ GetAccountMetricsReque
 	return GetAccountMetrics200JSONResponse{Containers: containers}, nil
 }
 
-// GetAccountActivity measures the caller's workspaces per app over time.
 func (s *server) GetAccountActivity(ctx context.Context, req GetAccountActivityRequestObject) (GetAccountActivityResponseObject, error) {
 	workspaces, err := s.memberWorkspaces(ctx)
 	if err != nil {
@@ -270,7 +250,7 @@ func (s *server) GetAccountActivity(ctx context.Context, req GetAccountActivityR
 	}
 	q := observability.ActivityQuery{
 		RangeQuery: rangeQuery(req.Params.Start, req.Params.End, req.Params.WindowSeconds),
-		Measure:    valueOr(req.Params.Measure, ""), Limit: valueOr(req.Params.Limit, 5),
+		Measure:    pick.Value(req.Params.Measure), Limit: pick.Or(req.Params.Limit, 5),
 	}
 	activity, err := s.owners.Observability.AccountActivity(ctx, workspaces, q)
 	if err != nil {

@@ -2,7 +2,6 @@
 select expression from schedules where workload_id = @workload_id;
 
 -- name: ReplaceSchedule :exec
--- A new expression starts over: its first occurrence follows the deploy.
 insert into schedules (workload_id, expression, next_fire_at)
 values (@workload_id, @expression, @next_fire_at)
 on conflict (workload_id) do update
@@ -44,5 +43,4 @@ join apps a on a.id = w.app_id
 where a.workspace_id = @workspace_id and a.name = @app_name and w.kind = 'function' and w.name = @name;
 
 -- name: NextFireAt :many
--- When the earliest schedule fires next; no row without schedules.
 select next_fire_at from schedules order by next_fire_at limit 1;

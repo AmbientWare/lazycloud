@@ -191,7 +191,6 @@ type BuildsToRecoverRow struct {
 }
 
 // Building builds past their deadline or whose newest container stopped.
-// Reads the image_builds_building partial index.
 func (q *Queries) BuildsToRecover(ctx context.Context, arg BuildsToRecoverParams) ([]BuildsToRecoverRow, error) {
 	rows, err := q.db.Query(ctx, buildsToRecover, arg.AfterID, arg.BatchSize)
 	if err != nil {

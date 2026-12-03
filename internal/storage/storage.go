@@ -24,6 +24,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -33,19 +34,16 @@ const (
 )
 
 // ErrInvalidDigest means a digest is not 64 lowercase hex characters.
-var ErrInvalidDigest error = &apitypes.Error{Code: apitypes.InvalidRequest, Message: "invalid sha256 digest"}
+var ErrInvalidDigest error = apitypes.Invalid("invalid sha256 digest")
 
 // Digest is the SHA-256 of an object's bytes.
 type Digest [32]byte
 
 // ParseDigest reads a lowercase hex digest.
 func ParseDigest(s string) (Digest, error) {
-	var d Digest
-	if len(s) != 64 {
-		return d, ErrInvalidDigest
-	}
-	if _, err := hex.Decode(d[:], []byte(s)); err != nil {
-		return d, ErrInvalidDigest
+	d, err := hostproto.ParseSHA256(s)
+	if err != nil {
+		return Digest{}, ErrInvalidDigest
 	}
 	return d, nil
 }
@@ -68,8 +66,7 @@ type Config struct {
 	LayerReplicas   map[string]string
 	AccessKeyID     string
 	SecretAccessKey string
-	// Workspaces configures the buckets that hold volumes and disks.
-	Workspaces WorkspaceBuckets
+	Workspaces      WorkspaceBuckets
 	// BrowserOrigin is the dashboard's origin. When set, buckets let pages
 	// from it send and read presigned requests: uploads, downloads and
 	// previews go from the browser to the store, not through the API.
@@ -82,21 +79,14 @@ type Config struct {
 	DeleteChunk int32
 }
 
-// Storage is the storage owner.
 type Storage struct {
-	pool    *pgxpool.Pool
-	queries *Queries
-	// platform is the platform bucket, which holds sources, artifacts and
-	// snapshots; layers holds converted image layers, and replicas are its
-	// copies by region, each signed for its own region.
-	platform bucketClient
-	layers   bucketClient
-	replicas map[string]bucketClient
-	config   Config
-	// buckets is the provider of the platform's workspace buckets.
-	buckets bucketProvider
-	// connections reaches connected AWS accounts, which hold the buckets
-	// of the workspaces that live in them.
+	pool        *pgxpool.Pool
+	queries     *Queries
+	platform    bucketClient
+	layers      bucketClient
+	replicas    map[string]bucketClient
+	config      Config
+	buckets     bucketProvider
 	connections *compute.Compute
 	// mu guards clients, storeOf's clients by account and region, and
 	// credentials, each connection's role credentials, which its clients
@@ -104,8 +94,7 @@ type Storage struct {
 	mu          sync.Mutex
 	clients     map[string]bucketClient
 	credentials map[uuid.UUID]aws.CredentialsProvider
-	// orphanAge is the sweep's orphanAge; tests in this package shorten it.
-	orphanAge time.Duration
+	orphanAge   time.Duration
 }
 
 // NewStorage returns the storage owner over pool and the configured bucket.
@@ -118,7 +107,6 @@ func NewStorage(pool *pgxpool.Pool, cfg Config, connections *compute.Compute) *S
 	}
 	var options []func(*s3.Options)
 	if cfg.Workspaces.Provider == ProviderAWS {
-		// The platform's buckets are all in its own account.
 		options = append(options, expectOwner(cfg.Workspaces.AccountID))
 	}
 	client := s3.New(s3.Options{
@@ -178,8 +166,6 @@ func (s *Storage) RegisterSource(ctx context.Context, workspace identity.Workspa
 		return SourceUpload{}, fmt.Errorf("read source object: %w", err)
 	}
 
-	// An object of the size, with the digest when the store kept a SHA-256
-	// checksum, is the archive.
 	key := sourceKey(workspace, digest)
 	checksum := base64.StdEncoding.EncodeToString(digest[:])
 	stored, err := head(ctx, s.platform, key)

@@ -18,7 +18,6 @@ import (
 // not hold.
 var ErrUnknownKey = errors.New("secret was wrapped by an unknown master key")
 
-// masterKeyBytes is the length of a key file: an AES-256 key.
 const masterKeyBytes = 32
 
 // FileKey is the master key, read from a local file of 32 random bytes,
@@ -51,8 +50,6 @@ func LoadFileKey(path string) (*FileKey, error) {
 	return NewFileKey(key)
 }
 
-// privateKeyFile reports whether only the owner, and the group when this
-// process belongs to it, can read the file, and nobody else can write it.
 func privateKeyFile(info os.FileInfo) bool {
 	perm := info.Mode().Perm()
 	if perm&0o077 == 0 {
@@ -72,7 +69,6 @@ func privateKeyFile(info os.FileInfo) bool {
 	return memberOf(int(stat.Gid), os.Getgid(), groups)
 }
 
-// memberOf reports whether gid is the process group or a supplementary one.
 func memberOf(gid, own int, supplementary []int) bool {
 	return gid == own || slices.Contains(supplementary, gid)
 }
@@ -95,20 +91,14 @@ func (k *FileKey) Derive(purpose string) []byte {
 	return mac.Sum(nil)
 }
 
-// envelope is a value sealed under a fresh data key and the data key wrapped
-// by the master key. KeyID names that master key by a digest prefix, so a
-// replaced key file is recognized rather than producing authentication
-// failures. Box and WrappedKey are nonce || ciphertext.
 type envelope struct {
 	KeyID      string `json:"key_id"`
 	WrappedKey []byte `json:"wrapped_key"`
 	Box        []byte `json:"box"`
 }
 
-// gcmNonceSize is the nonce length at the front of every box.
 const gcmNonceSize = 12
 
-// seal encrypts plaintext, bound to additional, under a fresh data key.
 func (k *FileKey) seal(plaintext, additional []byte) (envelope, error) {
 	dataKey := make([]byte, masterKeyBytes)
 	if _, err := rand.Read(dataKey); err != nil {
@@ -129,7 +119,6 @@ func (k *FileKey) seal(plaintext, additional []byte) (envelope, error) {
 	return envelope{KeyID: k.id, WrappedKey: wrapped, Box: box}, nil
 }
 
-// open decrypts an envelope seal made with the same additional data.
 func (k *FileKey) open(e envelope, additional []byte) ([]byte, error) {
 	if e.KeyID != k.id {
 		return nil, fmt.Errorf("unwrap data key: %w: %s", ErrUnknownKey, e.KeyID)
@@ -157,7 +146,6 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
-// sealBox returns nonce || ciphertext.
 func sealBox(aead cipher.AEAD, plaintext, additional []byte) ([]byte, error) {
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {

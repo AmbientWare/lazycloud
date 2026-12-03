@@ -21,6 +21,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
@@ -31,20 +32,17 @@ var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not f
 
 // ErrNothingToDeploy rejects a deploy that lists no function and does not
 // prune.
-var ErrNothingToDeploy error = &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a deploy needs at least one function unless it prunes"}
+var ErrNothingToDeploy error = apitypes.Invalid("a deploy needs at least one function unless it prunes")
 
-// invalidSpec rejects a function definition the schema cannot express.
 func invalidSpec(function, reason string) error {
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("function %s: %s", function, reason)}
+	return apitypes.Invalid("function %s: %s", function, reason)
 }
 
-// Control is the control owner.
 type Control struct {
 	pool    *pgxpool.Pool
 	queries *Queries
 }
 
-// NewControl returns the control owner over pool.
 func NewControl(pool *pgxpool.Pool) *Control {
 	return &Control{pool: pool, queries: New(pool)}
 }
@@ -56,9 +54,9 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	if err := checkKind(spec); err != nil {
 		return out, err
 	}
-	out.TimeoutSeconds = orDefault(spec.TimeoutSeconds, 3600)
-	out.Concurrency = orDefault(spec.Concurrency, 1)
-	out.MaxPendingTasks = orDefault(spec.MaxPendingTasks, 100)
+	out.TimeoutSeconds = new(pick.Or(spec.TimeoutSeconds, 3600))
+	out.Concurrency = new(pick.Or(spec.Concurrency, 1))
+	out.MaxPendingTasks = new(pick.Or(spec.MaxPendingTasks, 100))
 
 	if r := spec.Resources; r.CpuLimitMillis != nil && *r.CpuLimitMillis < r.CpuMillis {
 		return out, invalidSpec(spec.Name, "resources.cpu_limit_millis is below cpu_millis")
@@ -71,9 +69,9 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	if spec.Autoscaler != nil {
 		scaler = *spec.Autoscaler
 	}
-	scaler.MinContainers = orDefault(scaler.MinContainers, 0)
-	scaler.MaxContainers = orDefault(scaler.MaxContainers, 1)
-	scaler.TasksPerContainer = orDefault(scaler.TasksPerContainer, 1)
+	scaler.MinContainers = new(pick.Or(scaler.MinContainers, 0))
+	scaler.MaxContainers = new(pick.Or(scaler.MaxContainers, 1))
+	scaler.TasksPerContainer = new(pick.Or(scaler.TasksPerContainer, 1))
 	if *scaler.MinContainers > *scaler.MaxContainers {
 		return out, invalidSpec(spec.Name, "autoscaler.min_containers exceeds max_containers")
 	}
@@ -83,8 +81,8 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 	if spec.RetryPolicy != nil {
 		retry = *spec.RetryPolicy
 	}
-	retry.DelaySeconds = orDefault(retry.DelaySeconds, 0)
-	retry.Backoff = orDefault(retry.Backoff, apitypes.Fixed)
+	retry.DelaySeconds = new(pick.Or(retry.DelaySeconds, 0))
+	retry.Backoff = new(pick.Or(retry.Backoff, apitypes.Fixed))
 	out.RetryPolicy = &retry
 
 	env := map[string]string{}
@@ -106,14 +104,6 @@ func Resolve(spec apitypes.WorkloadSpec) (apitypes.WorkloadSpec, error) {
 		return out, err
 	}
 	return out, resolvePod(spec, &out)
-}
-
-func orDefault[T any](v *T, def T) *T {
-	if v != nil {
-		c := *v
-		return &c
-	}
-	return &def
 }
 
 type resolvedFunction struct {
@@ -142,7 +132,6 @@ func resolveFunction(spec apitypes.WorkloadSpec) (resolvedFunction, error) {
 	return resolvedFunction{spec: resolved, digest: digest[:], source: source}, nil
 }
 
-// addRelease records f as a release of workload.
 func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedFunction, version *int32, preview bool) (InsertReleaseRow, error) {
 	row, err := q.InsertRelease(ctx, InsertReleaseParams{
 		WorkloadID: workload, Preview: preview, Version: version,
@@ -154,8 +143,23 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 	return row, nil
 }
 
-// requireSources fails unless the workspace registered every function's
-// source archive.
+// admit refuses functions a deploy may not hold, then returns their app,
+// created when missing, once every source is registered.
+func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, functions []resolvedFunction) (UpsertAppRow, error) {
+	specs := make([]apitypes.WorkloadSpec, len(functions))
+	for n, f := range functions {
+		specs[n] = f.spec
+	}
+	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
+		return UpsertAppRow{}, err
+	}
+	appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+	if err != nil {
+		return UpsertAppRow{}, fmt.Errorf("upsert app: %w", err)
+	}
+	return appRow, requireSources(ctx, q, workspace, functions)
+}
+
 func requireSources(ctx context.Context, q *Queries, workspace identity.WorkspaceID, functions []resolvedFunction) error {
 	digests := make([][]byte, len(functions))
 	for n, f := range functions {
@@ -185,14 +189,12 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 	if len(req.Workloads) == 0 && (req.Prune == nil || !*req.Prune) {
 		return apitypes.Deployment{}, ErrNothingToDeploy
 	}
-	// The releases it creates store this span's trace, which their first
-	// containers join.
 	ctx, span := telemetry.Start(ctx, "control.deploy", trace.WithAttributes(attribute.Int("lazycloud.workloads", len(req.Workloads))))
 	defer span.End()
 	functions := make([]resolvedFunction, len(req.Workloads))
 	seen := map[string]bool{}
 	for n, spec := range req.Workloads {
-		key := string(spec.Kind) + ":" + spec.Name
+		key := workloadKey(spec)
 		if seen[key] {
 			return apitypes.Deployment{}, invalidSpec(spec.Name, "listed more than once")
 		}
@@ -203,34 +205,17 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 		}
 		functions[n] = f
 	}
-	// Workloads lock in name order, although the app row already
-	// serializes deploys of one app.
-	order := make([]int, len(functions))
-	for n := range order {
-		order[n] = n
-	}
-	sort.Slice(order, func(a, b int) bool { return functions[order[a]].spec.Name < functions[order[b]].spec.Name })
 
 	var out apitypes.Deployment
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
-		specs := make([]apitypes.WorkloadSpec, len(functions))
-		for n, f := range functions {
-			specs[n] = f.spec
-		}
-		if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
-			return err
-		}
 		q := c.queries.WithTx(tx)
-		appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+		appRow, err := admit(ctx, tx, q, workspace, app, functions)
 		if err != nil {
-			return fmt.Errorf("upsert app: %w", err)
-		}
-		if err := requireSources(ctx, q, workspace, functions); err != nil {
 			return err
 		}
 
 		releases := make([]apitypes.Release, len(functions))
-		for _, n := range order {
+		for _, n := range lockOrder(functions) {
 			release, err := c.deployFunction(ctx, tx, q, uuid.UUID(workspace), appRow.ID, appRow.Name, functions[n])
 			if err != nil {
 				return err
@@ -243,7 +228,7 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 		if req.Prune != nil && *req.Prune {
 			keep := make([]string, len(functions))
 			for n, f := range functions {
-				keep[n] = string(f.spec.Kind) + ":" + f.spec.Name
+				keep[n] = workloadKey(f.spec)
 			}
 			rows, err := q.PruneFunctions(ctx, PruneFunctionsParams{AppID: appRow.ID, Keep: keep})
 			if err != nil {
@@ -255,7 +240,6 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 			}
 			sort.Strings(pruned)
 			if len(rows) > 0 {
-				// Planning retires the deleted workloads' releases.
 				if err := database.Notify(ctx, tx, database.ChannelExecution, appRow.ID.String()); err != nil {
 					return err
 				}
@@ -279,9 +263,19 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 	return out, nil
 }
 
-// deployFunction upserts and locks the workload, then keeps or replaces its
-// active release. Execution is woken for the new release and for the one it
-// replaces, which drains once its work finishes.
+func workloadKey(spec apitypes.WorkloadSpec) string {
+	return string(spec.Kind) + ":" + spec.Name
+}
+
+func lockOrder(functions []resolvedFunction) []int {
+	order := make([]int, len(functions))
+	for n := range order {
+		order[n] = n
+	}
+	sort.Slice(order, func(a, b int) bool { return functions[order[a]].spec.Name < functions[order[b]].spec.Name })
+	return order
+}
+
 func (c *Control) deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace, app uuid.UUID, appName string, f resolvedFunction) (apitypes.Release, error) {
 	workload, err := q.UpsertWorkload(ctx, UpsertWorkloadParams{
 		AppID: app, Kind: string(f.spec.Kind), Name: f.spec.Name, State: string(WorkloadActive), Activate: true,
@@ -300,17 +294,15 @@ func (c *Control) deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, wor
 		if err != nil {
 			return apitypes.Release{}, fmt.Errorf("read active release of %s: %w", f.spec.Name, err)
 		}
-		// A reused release may have been stopped; a replaced one drains.
 		if err := database.Notify(ctx, tx, database.ChannelExecution, active.ID.String()); err != nil {
 			return apitypes.Release{}, err
 		}
 		if bytes.Equal(active.SpecDigest, f.digest) {
-			// Deploying it again retries it if it stopped starting.
 			if _, err := execution.RetryStarts(ctx, tx, []uuid.UUID{active.ID}); err != nil {
 				return apitypes.Release{}, err
 			}
 			return apitypes.Release{
-				Id: active.ID, Name: f.spec.Name, Version: versionOf(active.Version), CreatedAt: active.CreatedAt, Spec: f.spec,
+				Id: active.ID, Name: f.spec.Name, Version: database.IntOf(active.Version), CreatedAt: active.CreatedAt, Spec: f.spec,
 			}, nil
 		}
 	}
@@ -328,15 +320,6 @@ func (c *Control) deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, wor
 		return apitypes.Release{}, err
 	}
 	return apitypes.Release{
-		Id: inserted.ID, Name: f.spec.Name, Version: versionOf(inserted.Version), CreatedAt: inserted.CreatedAt, Spec: f.spec,
+		Id: inserted.ID, Name: f.spec.Name, Version: database.IntOf(inserted.Version), CreatedAt: inserted.CreatedAt, Spec: f.spec,
 	}, nil
-}
-
-// versionOf is a release's deployed version; working-tree releases have none.
-func versionOf(v *int32) *int {
-	if v == nil {
-		return nil
-	}
-	n := int(*v)
-	return &n
 }

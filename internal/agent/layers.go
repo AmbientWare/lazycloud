@@ -19,34 +19,20 @@ import (
 )
 
 const (
-	// grantTimeout bounds one call to the snapshotter, which answers from
-	// memory.
-	grantTimeout = 10 * time.Second
-	// Failed refreshes are retried after a delay doubling up to
-	// maxGrantRetry.
+	grantTimeout  = 10 * time.Second
 	minGrantRetry = time.Second
 	maxGrantRetry = 30 * time.Second
-	// traceWindow bounds a startup trace, which ends with the container's
-	// first task or request: a handler's imports run in it, after the
-	// container is ready, and a start that records its trace has no
-	// prefetch to speed them.
-	traceWindow = 60 * time.Second
+	traceWindow   = 60 * time.Second
 )
 
-// layerSources hands layer grants to the snapshotter. Refreshes go through
-// one owned goroutine, so the session never waits on the snapshotter and at
-// most one refresh call is in flight. A failed refresh is queued again and
-// retried until it succeeds, a newer grant replaces it or it expires.
 type layerSources struct {
 	client *layersource.Client
 	wake   chan struct{}
 
-	mu sync.Mutex
-	// pending holds the newest grant per layer not yet handed over.
+	mu      sync.Mutex
 	pending map[string]*imagefsproto.LayerGrant
 
-	smu sync.Mutex
-	// startups holds the containers started here that have not exited.
+	smu      sync.Mutex
 	startups map[string]*startup
 }
 
@@ -57,8 +43,6 @@ func newLayerSources(client *layersource.Client) *layerSources {
 	}
 }
 
-// grant hands layers to the snapshotter for the platform image start name
-// and returns once it holds them.
 func (l *layerSources) grant(ctx context.Context, name string, layers []*imagefsproto.LayerGrant) error {
 	if len(layers) == 0 {
 		return nil
@@ -68,10 +52,9 @@ func (l *layerSources) grant(ctx context.Context, name string, layers []*imagefs
 	l.smu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
 	defer cancel()
-	return l.client.Grant(ctx, name, layers) //nolint:wrapcheck // The client names the call.
+	return l.client.Grant(ctx, name, layers)
 }
 
-// refresh queues fresh grants for refreshLoop.
 func (l *layerSources) refresh(layers []*imagefsproto.LayerGrant) {
 	l.queue(layers)
 	select {
@@ -80,8 +63,6 @@ func (l *layerSources) refresh(layers []*imagefsproto.LayerGrant) {
 	}
 }
 
-// queue adds grants to pending, keeping the later of two grants for one
-// layer and dropping expired ones.
 func (l *layerSources) queue(grants []*imagefsproto.LayerGrant) {
 	now := time.Now()
 	l.mu.Lock()
@@ -97,7 +78,6 @@ func (l *layerSources) queue(grants []*imagefsproto.LayerGrant) {
 	}
 }
 
-// take empties pending.
 func (l *layerSources) take() []*imagefsproto.LayerGrant {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -106,7 +86,6 @@ func (l *layerSources) take() []*imagefsproto.LayerGrant {
 	return grants
 }
 
-// refreshLoop hands queued refreshes to the snapshotter until ctx ends.
 func (l *layerSources) refreshLoop(ctx context.Context, log *slog.Logger) {
 	retry := minGrantRetry
 	for {
@@ -144,24 +123,15 @@ func layersOf(grants []*imagefsproto.LayerGrant) []imagefs.Digest {
 	return out
 }
 
-// startup is what the snapshotter does for one container this agent
-// started: the layers it uses, and whether it prefetches or traces them.
 type startup struct {
 	layers      []imagefs.Digest
 	prefetching bool
 	tracing     bool
-	// began is when the start began; its trace runs at most traceWindow
-	// from then.
-	began time.Time
-	// shared is set once another start or a platform image on the host
-	// names one of its layers.
-	shared bool
-	// released is closed once the container exited or failed to start.
-	released chan struct{}
+	began       time.Time
+	shared      bool
+	released    chan struct{}
 }
 
-// shareLocked marks shared every live start other than name that uses one
-// of layers, and reports whether there was one.
 func (l *layerSources) shareLocked(name string, layers []imagefs.Digest) bool {
 	shared := false
 	for id, other := range l.startups {
@@ -172,8 +142,6 @@ func (l *layerSources) shareLocked(name string, layers []imagefs.Digest) bool {
 	return shared
 }
 
-// begin records that container starts with layers and reports whether a
-// live start on the host shares one of them.
 func (l *layerSources) begin(container string, layers []imagefs.Digest) bool {
 	l.smu.Lock()
 	defer l.smu.Unlock()
@@ -182,21 +150,27 @@ func (l *layerSources) begin(container string, layers []imagefs.Digest) bool {
 	return shared
 }
 
-// start hands the start's grants to the snapshotter, which then reads the
-// image's layers only through them, and returns once it holds them. It
-// then starts the start's prefetch, and its trace when asked and no live
-// start on the host shares a layer, and reports whether it traces.
-// Prefetching and tracing only speed starts up, so their refusals are
-// logged.
-//
-// The snapshotter cannot tell apart the reads of starts sharing a layer. It
-// leaves incomplete a trace that began with one of its layers mounted or
-// whose layers a later grant names, but not one whose layers another start
-// was granted, unmounted, before it began. The agent marks such a start
-// shared, and end drops its trace.
-func (l *layerSources) start(ctx context.Context, log *slog.Logger, container string, spec *hostproto.StartContainer) (bool, error) {
+type startupTracing int
+
+const (
+	startupUntraced startupTracing = iota
+	startupTraced
+)
+
+type traceVerdict string
+
+const (
+	traceKept            traceVerdict = ""
+	traceNeverBegan      traceVerdict = "the container was released before its trace began"
+	traceExitedUnserved  traceVerdict = "the container exited before it was served"
+	traceReadsIndistinct traceVerdict = "the snapshotter could not tell its reads from others'"
+	traceLayerShared     traceVerdict = "another start shares a layer"
+	traceReadNothing     traceVerdict = "it read nothing"
+)
+
+func (l *layerSources) start(ctx context.Context, log *slog.Logger, container string, spec *hostproto.StartContainer) (startupTracing, error) {
 	if len(spec.GetLayers()) == 0 {
-		return false, nil
+		return startupUntraced, nil
 	}
 	layers := layersOf(spec.GetLayers())
 	shared := l.begin(container, layers)
@@ -206,7 +180,7 @@ func (l *layerSources) start(ctx context.Context, log *slog.Logger, container st
 	defer cancel()
 	if err := l.client.Grant(ctx, container, spec.GetLayers()); err != nil {
 		telemetry.Fail(span, err)
-		return false, err //nolint:wrapcheck // The client names the call.
+		return startupUntraced, err
 	}
 	defer span.End()
 	prefetching := false
@@ -229,23 +203,21 @@ func (l *layerSources) start(ctx context.Context, log *slog.Logger, container st
 		s.prefetching, s.tracing = prefetching, tracing
 	}
 	l.smu.Unlock()
-	return tracing, nil
+	if !tracing {
+		return startupUntraced, nil
+	}
+	return startupTraced, nil
 }
 
-// await ends the trace of container, whose start traces, once served
-// closes, at most traceWindow from the start, and returns it when the
-// snapshotter counts every read in it as this start's. It alone ends the
-// trace: a container that exits ends it unreported unless it was served
-// first, as a pod whose command ends exits right after. It returns nil at
-// once if ctx ends.
 func (l *layerSources) await(ctx context.Context, log *slog.Logger, container string, served <-chan struct{}) *hostproto.ImageTrace {
 	l.smu.Lock()
 	s, ok := l.startups[container]
 	l.smu.Unlock()
-	report := ok
+	verdict := traceNeverBegan
 	if ok {
 		timer := time.NewTimer(time.Until(s.began.Add(traceWindow)))
 		defer timer.Stop()
+		verdict = traceKept
 		select {
 		case <-served:
 		case <-timer.C:
@@ -253,7 +225,7 @@ func (l *layerSources) await(ctx context.Context, log *slog.Logger, container st
 			select {
 			case <-served:
 			default:
-				report = false
+				verdict = traceExitedUnserved
 			}
 		case <-ctx.Done():
 			return nil
@@ -266,31 +238,26 @@ func (l *layerSources) await(ctx context.Context, log *slog.Logger, container st
 		log.Warn("ending the startup read trace failed", "error", err)
 		return nil
 	}
-	reason := "the container was released before its trace began"
-	if ok {
-		// A start that began while the trace ended shares it too.
+	if verdict == traceKept {
 		l.smu.Lock()
 		shared := s.shared
 		l.smu.Unlock()
 		switch {
-		case !report:
-			reason = "the container exited before it was served"
 		case !complete:
-			reason = "the snapshotter could not tell its reads from others'"
+			verdict = traceReadsIndistinct
 		case shared:
-			reason = "another start shares a layer"
+			verdict = traceLayerShared
 		case len(reads) == 0:
-			reason = "it read nothing"
-		default:
-			return &hostproto.ImageTrace{Reads: reads}
+			verdict = traceReadNothing
 		}
 	}
-	log.Info("startup trace dropped", "reason", reason)
-	return nil
+	if verdict != traceKept {
+		log.Info("startup trace dropped", "reason", string(verdict))
+		return nil
+	}
+	return &hostproto.ImageTrace{Reads: reads}
 }
 
-// release forgets container once it exited or failed to start, stops its
-// prefetch and lets await end its trace.
 func (l *layerSources) release(ctx context.Context, log *slog.Logger, container string) {
 	l.smu.Lock()
 	s, ok := l.startups[container]

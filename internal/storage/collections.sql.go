@@ -162,7 +162,6 @@ type ListMapKeysParams struct {
 	MaxRows int32
 }
 
-// Keys compare in byte order (collate "C"), so a prefix is a range scan.
 func (q *Queries) ListMapKeys(ctx context.Context, arg ListMapKeysParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listMapKeys,
 		arg.MapID,
@@ -221,7 +220,6 @@ type ListMapsRow struct {
 	NextExpiryAt  interface{}
 }
 
-// A listing counts at most 100,001 live entries per map.
 func (q *Queries) ListMaps(ctx context.Context, arg ListMapsParams) ([]ListMapsRow, error) {
 	rows, err := q.db.Query(ctx, listMaps, arg.WorkspaceID, arg.After, arg.MaxRows)
 	if err != nil {
@@ -272,8 +270,6 @@ type ListQueuesRow struct {
 	Oldest interface{}
 }
 
-// A listing counts at most 100,001 messages per queue, so one huge
-// queue does not slow every page.
 func (q *Queries) ListQueues(ctx context.Context, arg ListQueuesParams) ([]ListQueuesRow, error) {
 	rows, err := q.db.Query(ctx, listQueues, arg.WorkspaceID, arg.After, arg.MaxRows)
 	if err != nil {

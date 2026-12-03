@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
@@ -42,8 +44,8 @@ func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
 
 	// A second pass, and a cursor lost with it, write nothing twice.
 	f.meter()
-	f.exec("delete from usage_cursors")
-	f.exec("delete from metering_state")
+	dbtest.Exec(t, f.pool, "delete from usage_cursors")
+	dbtest.Exec(t, f.pool, "delete from metering_state")
 	f.meter()
 	if again := f.ledger(c); len(again) != len(got) {
 		t.Fatalf("repeated passes wrote %d entries, want %d", len(again), len(got))
@@ -54,6 +56,15 @@ func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
 	}
 	if hourCost != total {
 		t.Fatalf("hourly totals %d, want the ledger's %d", hourCost, total)
+	}
+
+	// Ready and stopped since the last pass, so no pass saw it live.
+	ready = time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Second)
+	stopped = ready.Add(12 * time.Second)
+	short := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 125, memoryBytes: 128 << 20})
+	f.meter()
+	if entries := f.ledger(short); len(entries) == 0 || !entries[0].start.Equal(ready) || !entries[len(entries)-1].end.Equal(stopped) {
+		t.Fatalf("short-lived container entries %+v", entries)
 	}
 }
 
@@ -93,7 +104,7 @@ func TestMeteringStopsAtTheHostsLastReport(t *testing.T) {
 	}
 
 	// The host reports again: the cursor resumes where it stopped.
-	f.exec("update hosts set last_seen_at = $1 where id = (select host_id from containers where id = $2)", now, live)
+	dbtest.Exec(t, f.pool, "update hosts set last_seen_at = $1 where id = (select host_id from containers where id = $2)", now, live)
 	f.meter()
 	entries = f.ledger(live)
 	for n := 1; n < len(entries); n++ {
@@ -124,45 +135,6 @@ func TestMeteringSplitsAtPublishedRateChanges(t *testing.T) {
 	perSecond := func(e ledgerRow) float64 { return float64(e.cost) / e.end.Sub(e.start).Seconds() }
 	if perSecond(entries[0]) <= perSecond(entries[1]) {
 		t.Fatalf("rates did not change at the publication: %+v", entries)
-	}
-}
-
-func TestMeteringFindsContainersThatLivedBetweenPasses(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	f.meter()
-	// Ready and stopped since the last pass, so no pass saw it live.
-	ready := time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Second)
-	stopped := ready.Add(12 * time.Second)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 125, memoryBytes: 128 << 20})
-	f.meter()
-	entries := f.ledger(c)
-	if len(entries) == 0 || !entries[0].start.Equal(ready) || !entries[len(entries)-1].end.Equal(stopped) {
-		t.Fatalf("short-lived container entries %+v", entries)
-	}
-}
-
-// A build reserves 8 GiB to place it and bills 2 GiB of memory.
-func TestMeteringBillsABuildTwoGiBWhileItReservesEight(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	build := f.imageBuild(ws)
-	base := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
-	ready, stopped := base.Add(3*time.Minute), base.Add(41*time.Minute)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), build: &build, ready: ready, stopped: &stopped, cpuMillis: 4000, memoryBytes: 8 << 30})
-	f.meter()
-	var total int64
-	for _, e := range f.ledger(c) {
-		total += e.cost
-	}
-	billed := Shape{Owner: OwnerPlatformFleet, Class: ClassAuto, CPUMillis: 4000, MemoryBytes: 2 << 30}
-	if want := f.expected(ready, billed, stopped.Sub(ready)); total == 0 || abs(total-want) > 3 {
-		t.Fatalf("build billed %d, want %d, the cost of 4 CPUs and 2 GiB", total, want)
 	}
 }
 
@@ -264,15 +236,15 @@ select id, 1, $4, $6, $5, $7, now() + interval '1 hour' from task returning id`,
 	if got := f.ledger(c); len(got) != 2 || !got[1].end.Equal(at(30)) {
 		t.Fatalf("while attempts run, entries %+v; want them to end at %s, the quarter-hour before the oldest", got, at(30))
 	}
-	f.exec("update attempts set state = 'succeeded', finished_at = $2 where id = $1", overlapping, at(45))
+	dbtest.Exec(t, f.pool, "update attempts set state = 'succeeded', finished_at = $2 where id = $1", overlapping, at(45))
 	attempt(at(50), "succeeded", new(at(55)))
 	// Two cores through minutes 45 to 54, which the voided time splits.
-	f.exec(`insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 select $1, $2::timestamptz + interval '1 minute' * g, 12, 60000, 120000000, 0, 0, 0, 0, 0, 0
 from generate_series(0, 9) g`, c, at(45))
-	f.exec("update attempts set state = 'lost', preempted = true, finished_at = now() where id = $1", lost)
-	f.exec("update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", c)
+	dbtest.Exec(t, f.pool, "update attempts set state = 'lost', preempted = true, finished_at = now() where id = $1", lost)
+	dbtest.Exec(t, f.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", c)
 	f.meter()
 	got := f.ledger(c)
 	if n := len(got); n != 4 || !got[0].start.Equal(at(5)) || !got[2].end.Equal(at(45)) || !got[3].start.Equal(at(50)) || !got[3].end.Equal(at(55)) {

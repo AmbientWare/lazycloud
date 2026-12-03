@@ -15,7 +15,7 @@ import (
 const (
 	// UnfundedRetention is how long an account without credit keeps its
 	// stored data, free of storage charges.
-	UnfundedRetention   = 30 * 24 * time.Hour
+	UnfundedRetention   = unfundedRetainDays * 24 * time.Hour
 	unfundedBatch       = 100
 	unfundedSubject     = "Add credit within 30 days to keep your stored data"
 	unfundedRetainDays  = 30
@@ -97,9 +97,9 @@ func warnUnfunded(ctx context.Context, tx pgx.Tx, q *Queries, user uuid.UUID, st
 
 // ExpiredUnfunded returns the accounts that stayed without credit through
 // the retention period, with the workspaces whose data storage deletes.
+// Each expired account is settled first, so credit added on the last day
+// counts before anything is deleted.
 func (b *Billing) ExpiredUnfunded(ctx context.Context) ([]Unfunded, error) {
-	// Settle each expired account first, so credit added on the last day
-	// counts before anything is deleted.
 	users, err := b.queries.ExpiredUnfundedAccounts(ctx, unfundedRetainDays)
 	if err != nil {
 		return nil, fmt.Errorf("list expired retention: %w", err)

@@ -22,22 +22,6 @@ func (q *Queries) ContainerRelease(ctx context.Context, id uuid.UUID) (uuid.UUID
 	return release_id, err
 }
 
-const releaseOfVersion = `-- name: ReleaseOfVersion :one
-select id from releases where workload_id = $1 and version = $2
-`
-
-type ReleaseOfVersionParams struct {
-	WorkloadID uuid.UUID
-	Version    *int32
-}
-
-func (q *Queries) ReleaseOfVersion(ctx context.Context, arg ReleaseOfVersionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, releaseOfVersion, arg.WorkloadID, arg.Version)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const releaseRoute = `-- name: ReleaseRoute :one
 select rel.id as release_id, rel.version, rel.spec,
        w.id as workload_id, w.kind, w.name, w.desired_state, (w.active_release_id is not distinct from rel.id)::bool as active,

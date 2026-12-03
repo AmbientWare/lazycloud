@@ -11,7 +11,7 @@ function metered(nanosPerHour: number, meter: Meter): number {
   return meter === "hour" ? nanosPerHour : nanosPerHour / SECONDS_PER_HOUR;
 }
 
-export type RateLine = {
+type RateLine = {
   label: string;
   figure: number | string;
   unit: string;
@@ -83,21 +83,17 @@ export function RateList({ groups }: { groups: readonly RateGroup[] }) {
           className="px-3 py-3 [--surface-grain-blend:soft-light]"
           key={group.heading ?? group.lines[0].label}
         >
-          {group.heading ? (
-            <h3 className="mb-2.5 text-[12px] font-medium">{group.heading}</h3>
-          ) : null}
+          {group.heading ? <h3 className="mb-2.5 text-xs font-medium">{group.heading}</h3> : null}
           <dl className="space-y-1.5">
             {group.lines.map((line) => (
               <div
                 className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
                 key={line.label}
               >
-                <dt className="min-w-0 text-[13px] leading-snug text-muted-foreground">
-                  {line.label}
-                </dt>
-                <dd className="shrink-0 font-mono text-[13px] whitespace-nowrap">
+                <dt className="min-w-0 text-sm leading-snug text-muted-foreground">{line.label}</dt>
+                <dd className="shrink-0 font-mono text-sm whitespace-nowrap">
                   {line.note ? (
-                    <span className="mr-2 font-sans text-[12px] text-muted-foreground">
+                    <span className="mr-2 font-sans text-xs text-muted-foreground">
                       {line.note}
                     </span>
                   ) : null}

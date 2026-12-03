@@ -14,22 +14,14 @@ import (
 )
 
 const (
-	// maxContainerAPICalls bounds container API calls in flight per
-	// container. The supervisor queues callers below it; a container that
-	// bypasses the supervisor is refused above it.
 	maxContainerAPICalls = 64
-	// maxContainerAPIBody bounds one request body, which the server also
-	// enforces.
-	maxContainerAPIBody = 32 << 20
+	maxContainerAPIBody  = 32 << 20
 )
 
-// API relays one container API call to the server on the payload
-// connection. The supervisor is untrusted, so the agent names the container
-// itself and bounds the body and the calls in flight.
 func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 	select {
-	case l.c.apiCalls <- struct{}{}:
-		defer func() { <-l.c.apiCalls }()
+	case l.apiCalls <- struct{}{}:
+		defer func() { <-l.apiCalls }()
 	default:
 		return status.Errorf(codes.ResourceExhausted, "more than %d container API calls are in flight", maxContainerAPICalls)
 	}
@@ -40,21 +32,19 @@ func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 	if first.GetHead() == nil {
 		return status.Error(codes.InvalidArgument, "the first message must carry the request head")
 	}
-	first.Head.ContainerId = l.c.id
+	first.Head.ContainerId = l.container
 	if len(first.GetBody()) > maxContainerAPIBody {
 		return status.Error(codes.ResourceExhausted, "the request body is too large")
 	}
-	ctx, cancel := context.WithCancel(l.c.taskContext(stream.Context(), taskOf(first.GetHead())))
+	ctx, cancel := context.WithCancel(l.taskContext(stream.Context(), taskOf(first.GetHead())))
 	defer cancel()
-	up, err := l.c.a.host.ContainerAPI(ctx)
+	up, err := l.payload.ContainerAPI(ctx)
 	if err != nil {
 		return fmt.Errorf("open container API call: %w", err)
 	}
 	if err := up.Send(first); err != nil {
 		return fmt.Errorf("forward request head: %w", err)
 	}
-	// The body copy ends when the supervisor half-closes, or when this
-	// handler returns and the stream ends; the link waits for it on close.
 	l.goroutines.Go(func() {
 		total := len(first.GetBody())
 		for {
@@ -81,8 +71,7 @@ func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 			return nil
 		}
 		if err != nil {
-			// Keep the server's status, such as a stale task.
-			return err //nolint:wrapcheck // The status passes through to the supervisor.
+			return err
 		}
 		if err := stream.Send(msg); err != nil {
 			return fmt.Errorf("forward response: %w", err)
@@ -90,14 +79,9 @@ func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 	}
 }
 
-// taskHeader names the task whose attempt makes a container API call, as
-// the server reads it.
-const taskHeader = "LazyCloud-Task"
-
-// taskOf is the task head names, or "".
 func taskOf(head *hostproto.APIRequestHead) string {
 	for _, h := range head.GetHeaders() {
-		if strings.EqualFold(h.GetName(), taskHeader) {
+		if strings.EqualFold(h.GetName(), hostproto.TaskHeader) {
 			return h.GetValue()
 		}
 	}

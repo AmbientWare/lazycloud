@@ -6,13 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -20,6 +13,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { ContentTransition } from "@/components/shared/ContentTransition";
@@ -35,6 +30,7 @@ import {
   type ArtifactFilters,
 } from "@/lib/queries/artifacts";
 import { appsQueryOptions } from "@/lib/queries/apps";
+import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import { workspaceQueryKeys, accountQueryKeys } from "@/lib/queries/workspace-keys";
 import { ArtifactRow } from "./ArtifactRow";
 
@@ -50,7 +46,7 @@ export function Artifacts({ taskId }: { taskId?: string }) {
   );
   const summary = useQuery({ ...artifactStorageQuery(workspace), enabled: !taskId });
   const apps = useQuery({ ...appsQueryOptions(workspace), enabled: !taskId });
-  const rows = query.data?.pages.flatMap((page) => page.artifacts) ?? [];
+  const { items: rows, nextCursor } = selectInfiniteList(query.data, query.hasNextPage);
   const selected = rows.filter((row) => selectedIds.includes(row.id));
   const selectable = rows.slice(0, 100);
   const allSelected =
@@ -241,9 +237,8 @@ export function Artifacts({ taskId }: { taskId?: string }) {
             Delete
           </Button>
           <Button
-            size="icon"
+            size="icon-sm"
             variant="ghost"
-            className="size-7"
             aria-label="Clear selection"
             onClick={() => setSelectedIds([])}
           >
@@ -263,12 +258,12 @@ export function Artifacts({ taskId }: { taskId?: string }) {
             ))}
           </div>
         ) : query.error && !query.data ? (
-          <div role="alert" className="flex items-center justify-center gap-2 p-8 text-sm">
-            Could not load artifacts.
-            <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
-              Retry
-            </Button>
-          </div>
+          <ApiErrorNotice
+            error={query.error}
+            title="Could not load artifacts"
+            onRetry={() => void query.refetch()}
+            retrying={query.isRefetching}
+          />
         ) : rows.length === 0 ? (
           <PanelEmpty
             icon={File}
@@ -321,10 +316,8 @@ export function Artifacts({ taskId }: { taskId?: string }) {
         )}
         <InfiniteScrollBoundary
           key={JSON.stringify(filters)}
-          nextCursor={query.data?.pages.at(-1)?.next_cursor}
-          loading={query.isFetchingNextPage}
-          error={query.isFetchNextPageError}
-          onLoadMore={() => void query.fetchNextPage()}
+          nextCursor={nextCursor}
+          query={query}
           resourceLabel="artifacts"
         />
       </ContentTransition>
@@ -392,48 +385,32 @@ function ArtifactDeleteDialog({
     onSettled: invalidate,
   });
   return (
-    <Dialog
+    <ConfirmDialog
       open
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) onClose();
-      }}
+      onCancel={onClose}
+      title={
+        artifacts.length === 1
+          ? `Delete ${artifacts[0].filename}?`
+          : `Delete ${artifacts.length} files?`
+      }
+      description="This permanently deletes the selected files."
+      confirmLabel="Delete permanently"
+      icon={<Trash2 />}
+      pending={mutation.isPending}
+      error={mutation.error}
+      onConfirm={() => mutation.mutate()}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {artifacts.length === 1 ? "Delete file?" : `Delete ${artifacts.length} files?`}
-          </DialogTitle>
-          <DialogDescription>This permanently deletes the selected files.</DialogDescription>
-        </DialogHeader>
-        <div className="max-h-60 divide-y overflow-auto rounded-md border text-sm">
-          {artifacts.map((item) => (
-            <div key={item.id} className="flex items-center gap-3 px-3 py-2.5">
-              <File className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">{item.filename}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {formatBytes(item.size_bytes)}
-              </span>
-            </div>
-          ))}
-        </div>
-        {mutation.error && (
-          <p role="alert" className="text-sm text-destructive">
-            {mutation.error.message}
-          </p>
-        )}
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" disabled={mutation.isPending} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={mutation.isPending}
-            onClick={() => mutation.mutate()}
-          >
-            {mutation.isPending ? "Deleting…" : "Delete permanently"}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+      <div className="max-h-60 divide-y overflow-auto rounded-md border text-sm">
+        {artifacts.map((item) => (
+          <div key={item.id} className="flex items-center gap-3 px-3 py-2.5">
+            <File className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{item.filename}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {formatBytes(item.size_bytes)}
+            </span>
+          </div>
+        ))}
+      </div>
+    </ConfirmDialog>
   );
 }

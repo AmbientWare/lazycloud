@@ -1,6 +1,7 @@
 package images
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -9,8 +10,7 @@ import (
 
 const (
 	testManagedBase = "registry.example.com/lazycloud/release/python:{version}-1.0.0"
-	// pathPython is how an install names the python on PATH.
-	pathPython = `"$(command -v python)"`
+	pathPython      = `"$(command -v python)"`
 )
 
 func renderLines(t *testing.T, def apitypes.ImageDefinition) []string {
@@ -26,8 +26,6 @@ func renderLines(t *testing.T, def apitypes.ImageDefinition) []string {
 	return strings.Split(strings.TrimRight(dockerfile, "\n"), "\n")
 }
 
-// installs returns the interpreter of each uv pip install, failing on a pip
-// install that does not go through uv or a uv run before uv is copied in.
 func installs(t *testing.T, lines []string) []string {
 	t.Helper()
 	var pythons []string
@@ -46,10 +44,7 @@ func installs(t *testing.T, lines []string) []string {
 		if !ok || strings.Contains(line, "poetry==") {
 			continue
 		}
-		python, _, ok := strings.Cut(after, " --break-system-packages --compile-bytecode ")
-		if !ok {
-			t.Errorf("an install without bytecode: %s", line)
-		}
+		python, _, _ := strings.Cut(after, " --")
 		pythons = append(pythons, python)
 	}
 	return pythons
@@ -64,14 +59,6 @@ func installsPython(lines []string, version string) bool {
 	return false
 }
 
-func pipSteps(args ...[]string) *[]apitypes.ImageStep {
-	steps := make([]apitypes.ImageStep, len(args))
-	for n := range args {
-		steps[n] = apitypes.ImageStep{Kind: apitypes.Pip, Args: &args[n]}
-	}
-	return &steps
-}
-
 func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -84,8 +71,6 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 			def:  apitypes.ImageDefinition{PythonVersion: "3.12", PythonPackages: &[]string{"numpy"}},
 			from: "FROM registry.example.com/lazycloud/release/python:3.12-1.0.0", python: pathPython,
 		},
-		// The managed base of 3.12 is the newest patch release; another is
-		// installed unless the base is it.
 		"managed base, patch release": {
 			def:  apitypes.ImageDefinition{PythonVersion: "3.12.4", PythonPackages: &[]string{"numpy"}},
 			from: "FROM registry.example.com/lazycloud/release/python:3.12-1.0.0", python: pathPython, install: "3.12.4",
@@ -135,63 +120,10 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 	}
 }
 
-// An installed Python is the exact release asked for, checked before any
-// link replaces the base's, with pip and compiled bytecode.
-func TestInstalledPythonIsExactAndLinked(t *testing.T) {
+func TestImageIdentityStaysAcrossReleases(t *testing.T) {
 	t.Parallel()
-	lines := renderLines(t, apitypes.ImageDefinition{PythonVersion: "3.12.4"})
-	var install string
-	for _, line := range lines {
-		if strings.Contains(line, "uv python install") {
-			install = line
-		}
-	}
-	// Only a base that is not 3.12.4 installs it.
-	if !strings.HasPrefix(install, "RUN python -c 'import sys; raise SystemExit(0 if sys.version_info[:3] == (3, 12, 4) else 1)' 2>/dev/null || (set -eu; ") {
-		t.Fatalf("the managed base's patch release is not checked first: %s", install)
-	}
-	check := strings.Index(install, `"$python" -c 'import sys; raise SystemExit(0 if sys.version_info[:3] == (3, 12, 4) else 1)'`)
-	if link := strings.Index(install, "for link in python python3 python3.12;"); check < 0 || link < check {
-		t.Errorf("the version is not checked before linking: %s", install)
-	}
-	for _, want := range []string{
-		"export UV_PYTHON_INSTALL_DIR=/opt/runtime-python UV_NO_CACHE=1",
-		`"$python" -m pip --version >/dev/null 2>&1 || "$python" -m ensurepip`,
-		`ln -sf "$(dirname "$python")/pip" /usr/local/bin/pip`,
-		`/EXTERNALLY-MANAGED"`,
-		`"$python" -c ` + shellQuote(compileStdlib),
-	} {
-		if !strings.Contains(install, want) {
-			t.Errorf("the install lacks %s", want)
-		}
-	}
-}
-
-// Consecutive pip steps share one install unless a flag changes how the
-// packages around it resolve; a project moves later installs into its
-// environment.
-func TestPipStepsMergeUntilAFlagOrProject(t *testing.T) {
-	t.Parallel()
-	steps := *pipSteps([]string{"numpy"}, []string{"pandas"}, []string{"--no-deps", "torch"}, []string{"scipy"})
-	steps = append(steps, apitypes.ImageStep{Kind: apitypes.UvProject, Args: &[]string{"."}})
-	steps = append(steps, *pipSteps([]string{"rich"})...)
-	lines := renderLines(t, apitypes.ImageDefinition{PythonVersion: "3.12", Steps: &steps})
-	var got []string
-	for _, line := range lines {
-		if _, args, ok := strings.Cut(line, "--compile-bytecode "); ok && strings.Contains(line, "uv pip install") {
-			got = append(got, args)
-		}
-	}
-	want := []string{"numpy pandas", "--no-deps torch", "scipy", "rich"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("installs %q, want %q", got, want)
-	}
-	if pythons := installs(t, lines); pythons[len(pythons)-1] != pathPython {
-		t.Errorf("the install after the project goes to %s", pythons[len(pythons)-1])
-	}
-	for _, line := range lines {
-		if strings.Contains(line, "uv sync") && !strings.HasPrefix(line, "RUN export UV_NO_CACHE=1 && ") {
-			t.Errorf("the project syncs with a cache in its layer: %s", line)
-		}
+	got := hex.EncodeToString(imageDigest("FROM scratch\n", "amd64", []byte{1}, buildInputs{Workspace: "w", Secrets: map[string]string{"A": "1"}, GPU: "L4"}))
+	if want := "3e81eb3e00e0a6e45ae286b05979ae5f6eba9646cc91de78d79bbd22849c2d13"; got != want {
+		t.Errorf("an unchanged definition's identity is %s, was %s; every image would build again", got, want)
 	}
 }

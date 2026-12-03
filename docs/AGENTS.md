@@ -1,12 +1,16 @@
 # Documentation
 
-- Use Mintlify MDX and keep `docs.json` navigation current. Reuse snippets and
-  give each fact one home; remove obsolete pages instead of preserving aliases.
-- Document current public SDK/CLI workflows. Hosted-platform docs are not operator
-  installation guides; avoid internal environment variables and wire identifiers.
-- Keep examples runnable and aligned with typed configuration. Distinguish local
-  code from remote execution and use public resource types such as `GpuType`.
-- Name secret variables without values. Avoid repeating frontmatter in body copy.
-- Say what each thing is for and when it fits rather than directing the
-  reader; imperative only for literal setup steps and CLI syntax. One job per
-  page.
+`docs/` owns the public documentation for the hosted SDK, CLI and
+dashboard, written in Mintlify MDX.
+
+- Keep `docs.json` navigation current. Each fact has one home; reuse
+  snippets and delete obsolete pages instead of keeping aliases.
+- Document current public workflows. No operator installation guides,
+  internal environment variables or wire identifiers.
+- Examples run as written and match the typed configuration. Say which code
+  runs locally and which remotely, and use public resource types such as
+  `GpuType`.
+- Name secret variables without values. Do not repeat frontmatter in the
+  body.
+- One job per page. Say what each thing is for and when it fits; use the
+  imperative only for setup steps and CLI syntax.

@@ -1,10 +1,12 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { Panel } from "@/components/shared/Panel";
-import { PanelError } from "@/components/shared/PanelError";
+import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -20,6 +22,7 @@ import type { Schemas } from "@/lib/api/client";
 import { fleetNodesQueryOptions, fleetSummaryQueryOptions } from "@/lib/queries/fleet";
 import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
+import { formatCpu, formatMemoryMib } from "@/lib/format";
 
 type FleetCapacity = Schemas["FleetCapacity"];
 
@@ -36,13 +39,10 @@ const states: Record<Schemas["FleetState"], string> = {
   image_saved: "Hibernated",
 };
 
-const quantity = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
 function Capacity({ value }: { value: FleetCapacity }) {
   return (
-    <span className="font-mono text-[11px] tabular-nums">
-      {quantity.format(value.cpu_millicores / 1000)} CPU ·{" "}
-      {quantity.format(value.memory_mib / 1024)} GiB
+    <span className="font-mono text-2xs tabular-nums">
+      {formatCpu(value.cpu_millicores)} · {formatMemoryMib(value.memory_mib)}
       {value.gpu_count > 0 ? ` · ${value.gpu_count} GPU` : ""}
     </span>
   );
@@ -86,15 +86,12 @@ export function FleetSettings() {
         <Button
           size="sm"
           variant="ghost"
-          disabled={refreshing}
+          pending={refreshing}
+          icon={<RefreshCw />}
           onClick={() =>
             void client.invalidateQueries({ queryKey: accountQueryKeys.admin.fleet.root() })
           }
         >
-          <RefreshCw
-            className={refreshing ? "size-3.5 motion-safe:animate-spin" : "size-3.5"}
-            aria-hidden="true"
-          />
           Refresh
         </Button>
       }
@@ -105,7 +102,9 @@ export function FleetSettings() {
           <TabsTrigger value="nodes">Nodes</TabsTrigger>
         </TabsList>
         <TabsContent value="capacity" className="min-h-0 flex-1 overflow-auto">
-          {summary.error ? <PanelError message={summary.error.message} /> : null}
+          {summary.error ? (
+            <ApiErrorNotice error={summary.error} title="Could not load fleet capacity" />
+          ) : null}
           {summary.isPending ? (
             <Skeleton className="m-4 h-28" />
           ) : summary.data ? (
@@ -113,7 +112,7 @@ export function FleetSettings() {
               plan.markets.length > 0 ? (
                 <CapacityTable markets={plan.markets} />
               ) : (
-                <p className="p-4 text-sm text-muted-foreground">No capacity markets.</p>
+                <PanelEmpty message="No capacity markets" className="min-h-32" />
               )
             ) : (
               <p className="p-4 text-sm text-warning" role="status">
@@ -127,18 +126,16 @@ export function FleetSettings() {
         <TabsContent value="nodes" className="min-h-0 flex-1 overflow-auto">
           {inventory.isPending ? <Skeleton className="m-4 h-24" /> : null}
           {inventory.error && !inventory.isFetchNextPageError ? (
-            <PanelError message={inventory.error.message} />
+            <ApiErrorNotice error={inventory.error} title="Could not load nodes" />
           ) : null}
           {nodes.items.length > 0 ? (
             <NodeTable nodes={nodes.items} />
           ) : inventory.isSuccess ? (
-            <p className="p-4 text-sm text-muted-foreground">No platform nodes.</p>
+            <PanelEmpty message="No platform nodes" className="min-h-32" />
           ) : null}
           <InfiniteScrollBoundary
             nextCursor={nodes.nextCursor}
-            loading={inventory.isFetchingNextPage}
-            error={inventory.isFetchNextPageError}
-            onLoadMore={() => void inventory.fetchNextPage()}
+            query={inventory}
             resourceLabel="nodes"
           />
         </TabsContent>
@@ -176,22 +173,19 @@ function CapacityTable({ markets }: { markets: Schemas["FleetMarket"][] }) {
                     aria-controls={open ? `fleet-market-${key}` : undefined}
                     onClick={() => setExpanded(open ? null : key)}
                   >
-                    <ChevronRight
-                      className={open ? "size-3 rotate-90" : "size-3"}
-                      aria-hidden="true"
-                    />
+                    <DisclosureChevron open={open} />
                     {label}
                   </Button>
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
                   <Capacity value={market.warm_free} />
-                  <div className="mt-1 text-[11px] text-muted-foreground">
+                  <div className="mt-1 text-2xs text-muted-foreground">
                     Target <Capacity value={market.warm_target} />
                   </div>
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
                   <Capacity value={market.reserve_ready} />
-                  <div className="mt-1 text-[11px] text-muted-foreground">
+                  <div className="mt-1 text-2xs text-muted-foreground">
                     Target <Capacity value={market.reserve_target} />
                   </div>
                 </TableCell>
@@ -263,7 +257,7 @@ function NodeTable({ nodes }: { nodes: Schemas["FleetNode"][] }) {
               <div className="font-mono text-xs whitespace-nowrap">
                 {node.instance_id || node.machine_id || node.id}
               </div>
-              <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+              <div className="mt-1 flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
                 <span>{node.region}</span>
                 <span>{node.instance_type || "Type pending"}</span>
                 <span>{node.preemptible ? "Spot" : "On-demand"}</span>

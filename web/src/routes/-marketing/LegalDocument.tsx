@@ -24,7 +24,7 @@ export function LegalDocument({
 }) {
   return (
     <MarketingLayout>
-      <main className="marketing-home" id="marketing-main">
+      <main id="marketing-main">
         <section
           className="marketing-legal-hero relative overflow-hidden border-b border-border bg-background"
           aria-labelledby="legal-document-title"
@@ -33,16 +33,13 @@ export function LegalDocument({
           <div
             className={cn(
               shell,
-              "relative z-[2] flex min-h-[320px] flex-col justify-center py-10 sm:min-h-[360px] sm:py-12 lg:min-h-[400px] lg:py-14",
+              "relative z-2 flex min-h-80 flex-col justify-center py-10 sm:min-h-90 sm:py-12 lg:min-h-100 lg:py-14",
             )}
           >
-            <h1
-              className="max-w-[52rem] font-sans text-[clamp(2.75rem,7vw,4.75rem)] leading-[1.08] font-[550] tracking-[-0.045em] text-balance"
-              id="legal-document-title"
-            >
+            <h1 className="max-w-4xl text-display text-balance" id="legal-document-title">
               {title}
             </h1>
-            <p className="mt-5 max-w-[47rem] text-base leading-[1.7] text-muted-foreground sm:text-[17px]">
+            <p className="mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:text-lg">
               {summary}
             </p>
             <p className="mt-6 font-mono text-xs text-muted-foreground">
@@ -63,7 +60,7 @@ export function LegalDocument({
               {sections.map((section) => (
                 <li key={section.id}>
                   <a
-                    className="flex min-h-9 items-start py-1.5 text-[13px] leading-snug text-muted-foreground transition-colors hover:text-foreground [@media(pointer:coarse)]:min-h-11"
+                    className="flex min-h-9 items-start py-1.5 text-sm leading-snug text-muted-foreground transition-colors hover:text-foreground [@media(pointer:coarse)]:min-h-11"
                     href={`#${section.id}`}
                   >
                     {section.title}
@@ -73,16 +70,14 @@ export function LegalDocument({
             </ol>
           </nav>
 
-          <article className="min-w-0 text-base leading-[1.75] text-muted-foreground">
+          <article className="min-w-0 text-base leading-relaxed text-muted-foreground">
             {sections.map((section) => (
               <section
                 className="scroll-mt-28 border-t border-border pt-10 first:border-0 first:pt-0 [&+section]:mt-12 sm:[&+section]:mt-14"
                 id={section.id}
                 key={section.id}
               >
-                <h2 className="font-sans text-[clamp(1.75rem,4vw,2.25rem)] leading-[1.08] font-[550] tracking-[-0.045em] text-foreground">
-                  {section.title}
-                </h2>
+                <h2 className="text-heading text-foreground">{section.title}</h2>
                 <div className="mt-5 space-y-4 [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:decoration-border [&_a]:underline-offset-4 hover:[&_a]:decoration-foreground [&_h3]:pt-2 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-foreground [&_li]:pl-1 [&_strong]:font-semibold [&_strong]:text-foreground [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-6">
                   {section.content}
                 </div>

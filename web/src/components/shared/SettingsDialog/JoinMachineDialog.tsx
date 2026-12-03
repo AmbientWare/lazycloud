@@ -2,8 +2,11 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Check, Circle, Loader2, Server } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { CliHint } from "@/components/shared/CliHint";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +20,6 @@ import { WorkspaceChecklist } from "./MachineWorkspaces";
 
 type Machine = Schemas["Machine"];
 
-/** Mirrors the name rule on the join-command contract. */
 const MACHINE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 function machineNameError(name: string): string | null {
@@ -66,14 +68,9 @@ function JoinMachineFlow() {
 
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         {machinesQuery.isPending ? (
-          <div className="flex h-36 items-center justify-center text-sm text-muted-foreground">
-            <Loader2 className="mr-2 size-4 animate-spin" />
-            Loading connected machines
-          </div>
+          <RowsSkeleton rows={3} height="h-9" className="p-0" />
         ) : queryError ? (
-          <div className="border-l-2 border-destructive bg-destructive/5 px-3 py-2 text-sm text-destructive">
-            {queryError.message}
-          </div>
+          <ApiErrorNotice error={queryError} title="Could not load machines" className="p-0" />
         ) : !join.data ? (
           <GenerateCommandStep
             onGenerate={(input) => join.mutate(input)}
@@ -132,7 +129,7 @@ function GenerateCommandStep({
             onBlur={() => setNameTouched(true)}
             placeholder="gpu-1"
             autoComplete="off"
-            className="mono mt-1"
+            className="font-mono mt-1"
             aria-invalid={nameTouched && nameError !== null}
           />
           <span className="mt-1 block font-normal">
@@ -165,7 +162,7 @@ function GenerateCommandStep({
           Generate install command
         </Button>
       </div>
-      {error ? <p className="mt-2 text-xs text-destructive">{error.message}</p> : null}
+      <ActionError error={error} className="mt-2" />
     </form>
   );
 }
@@ -203,7 +200,7 @@ function JoinProgress({
           <StatusChip status={ready ? "Ready" : blocked ? "Failed" : "Pending"} live={ready} />
         </div>
         <CliHint command={command} className="mt-3 bg-muted/30" />
-        <p className="mt-2 text-[11px] text-muted-foreground">
+        <p className="mt-2 text-2xs text-muted-foreground">
           Run it only on the machine you want to connect. It carries a temporary credential and is
           cleared from this browser when you close the dialog.
         </p>
@@ -217,7 +214,7 @@ function JoinProgress({
           <ProgressRow state="complete" label="Install command generated" />
           <ProgressRow
             state={joined ? "complete" : "active"}
-            label={joined ? "Agent connected" : "Waiting for the agent to connect"}
+            label={joined ? "Machine connected" : "Waiting for the machine to connect"}
           />
           <ProgressRow
             state={ready ? "complete" : blocked ? "blocked" : joined ? "active" : "pending"}
@@ -236,7 +233,7 @@ function JoinProgress({
       {blocked ? (
         <section
           aria-labelledby="remediation-title"
-          className="border-l-2 border-destructive bg-destructive/[0.035] p-3"
+          className="border-l-2 border-destructive bg-destructive/5 p-3"
         >
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
@@ -283,7 +280,7 @@ function ProgressRow({
         {state === "complete" ? (
           <Check className="size-4 text-positive" />
         ) : state === "active" ? (
-          <Loader2 className="size-4 animate-spin text-brand" />
+          <Loader2 className="size-4 animate-spin text-warning" />
         ) : state === "blocked" ? (
           <AlertTriangle className="size-4 text-destructive" />
         ) : (

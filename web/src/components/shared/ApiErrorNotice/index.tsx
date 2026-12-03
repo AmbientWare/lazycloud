@@ -1,17 +1,10 @@
-import { useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useLiveNow } from "@/hooks/use-live-now";
 import { ApiError } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
-/**
- * The failure a region reports in place of the content it could not produce,
- * whether that came back from the API or was thrown while rendering.
- *
- * `error` is `unknown` because a render throw is not required to be an `Error`,
- * and a boundary that narrowed it would have to keep its own copy of this.
- */
 export function ApiErrorNotice({
   error,
   title,
@@ -30,16 +23,10 @@ export function ApiErrorNotice({
   const apiError = error instanceof ApiError ? error : null;
   const message =
     error instanceof Error && error.message ? error.message : "An unexpected error occurred.";
-  const [now, setNow] = useState(() => Date.now());
+  const now = useLiveNow(Boolean(apiError?.retryAt));
   const waitSeconds = apiError?.retryAt
     ? Math.max(0, Math.ceil((apiError.retryAt - now) / 1_000))
     : 0;
-
-  useEffect(() => {
-    if (!apiError?.retryAt || waitSeconds === 0) return;
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [apiError?.retryAt, waitSeconds]);
 
   return (
     <div
@@ -62,7 +49,7 @@ export function ApiErrorNotice({
               </span>
             ) : null}
             {apiError.requestId ? (
-              <span className="mono min-w-0 truncate" title={apiError.requestId}>
+              <span className="font-mono min-w-0 truncate" title={apiError.requestId}>
                 Request {apiError.requestId}
               </span>
             ) : null}

@@ -10,8 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/migrations"
 )
 
-// Migrate is safe to rerun: a second run applies nothing. A deployed
-// migration whose file changed stops it.
 func TestMigrateIsRepeatableAndRefusesAChangedMigration(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

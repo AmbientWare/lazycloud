@@ -1,23 +1,27 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
+import { HOUR_MS } from "@/lib/activity-window";
 import { api, ok, type Schemas } from "@/lib/api/client";
 import type { operations } from "@/lib/api/generated/openapi";
 
-import { LIVE_LIST_MAX_PAGES, nextListCursor, selectInfiniteList } from "./infinite-list";
+import {
+  LIVE_LIST_MAX_PAGES,
+  nextListCursor,
+  selectInfiniteList,
+  LIST_PAGE_SIZE,
+} from "./infinite-list";
 import {
   criticalLiveQueryMeta,
   workspaceLiveQueryMeta,
   workspaceQueryKeys,
 } from "./workspace-keys";
 
-/** A row of a task list: a task, or an endpoint or ASGI request record. */
 export type TaskRow = Schemas["Task"] | Schemas["HttpRequest"];
 
 export function isRequest(row: TaskRow): row is Schemas["HttpRequest"] {
   return "method" in row;
 }
 
-/** Endpoint and ASGI workloads serve request records, not tasks. */
 export function servesRequests(kind: string): boolean {
   return kind === "endpoint" || kind === "asgi";
 }
@@ -26,23 +30,16 @@ export function taskFinished(status: Schemas["TaskStatus"]): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
-/**
- * A request in the task status words. The edge records a request once it
- * ends: failed when the workload answered with a server error, cancelled when
- * the caller left first (499).
- */
 function requestStatus(request: Schemas["HttpRequest"]): Schemas["TaskStatus"] {
   if (request.status === 499) return "cancelled";
   return request.status >= 500 ? "failed" : "succeeded";
 }
 
-/** A task failure as the text a person reads: the traceback, else the exception. */
 export function failureText(failure: Schemas["TaskFailure"]): string {
   if (failure.traceback) return failure.traceback.trimEnd();
   return failure.type ? `${failure.type}: ${failure.message}` : failure.message;
 }
 
-/** The row's status, name and times, read from whichever record it is. */
 export function rowFacts(row: TaskRow) {
   if (!isRequest(row)) {
     return {
@@ -68,12 +65,10 @@ const taskPath = (workspace: string, task: string) => ({
   params: { path: { workspace, task } },
 });
 
-/** Re-submit a finished task with the same payload as a new task. */
 export function rerunTask(workspace: string, taskId: string): Promise<Schemas["Task"]> {
   return ok(api.POST("/v1/workspaces/{workspace}/tasks/{task}/rerun", taskPath(workspace, taskId)));
 }
 
-/** Cancel a queued or running task. */
 export function cancelTask(workspace: string, taskId: string): Promise<Schemas["Task"]> {
   return ok(
     api.POST("/v1/workspaces/{workspace}/tasks/{task}/cancel", taskPath(workspace, taskId)),
@@ -84,16 +79,13 @@ type TaskListQuery = NonNullable<operations["listTasks"]["parameters"]["query"]>
 
 type TaskFilter = Omit<TaskListQuery, "limit" | "cursor">;
 
-const TASK_PAGE_SIZE = 50;
-
-async function listTasks(
+export async function listTasks(
   workspace: string,
   filter: TaskFilter,
   limit: number,
   cursor: string,
   signal: AbortSignal,
 ): Promise<{ data: Schemas["Task"][]; next: string }> {
-  // A function narrows an app, and a version narrows a function.
   const fn = filter.app ? filter.function : undefined;
   const query: TaskListQuery = {
     ...filter,
@@ -131,11 +123,10 @@ function taskListKey(
   });
 }
 
-/** The newest page of tasks the filter selects. */
 export function tasksQueryOptions(
   workspace: string,
   filter: TaskFilter = {},
-  limit = TASK_PAGE_SIZE,
+  limit = LIST_PAGE_SIZE,
 ) {
   return queryOptions({
     queryKey: taskListKey(workspace, filter, limit, "page"),
@@ -147,7 +138,7 @@ export function tasksQueryOptions(
 export function tasksInfiniteQueryOptions(
   workspace: string,
   filter: TaskFilter = {},
-  limit = TASK_PAGE_SIZE,
+  limit = LIST_PAGE_SIZE,
 ) {
   return infiniteQueryOptions({
     queryKey: taskListKey(workspace, filter, limit, "infinite"),
@@ -166,11 +157,6 @@ export function selectTaskList(
   return selectInfiniteList(data, hasNextPage, (task) => task.id);
 }
 
-/**
- * The newest requests one endpoint or ASGI workload served. The edge records
- * them in batches about a second after they end, and each batch publishes a
- * requests change.
- */
 export function requestsQueryOptions(workspace: string, app: string, name: string, limit = 50) {
   return queryOptions({
     queryKey: workspaceQueryKeys.requests.list(workspace, app, name, limit),
@@ -195,8 +181,6 @@ type TaskDetail = {
 export function taskQueryOptions(workspace: string, taskId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.tasks.detail(workspace, taskId),
-    // A running task is read with the API's wait, which answers as soon as it
-    // finishes; the change stream refreshes a queued one when it starts.
     queryFn: async ({ client, queryKey, signal }): Promise<TaskDetail> => {
       const known = client.getQueryData<TaskDetail>(queryKey);
       const task = await ok(
@@ -220,14 +204,11 @@ export function taskQueryOptions(workspace: string, taskId: string) {
       return { task, result };
     },
     refetchInterval: (query) => (query.state.data?.task.status === "running" ? 1_000 : false),
-    // Rate-limited drawer reads preserve their explicit Retry-After recovery
-    // instead of being retried by an unrelated workspace reconnect.
     retry: false,
     meta: workspaceLiveQueryMeta(true, true, false),
   });
 }
 
-/** An endpoint or ASGI request record, which is complete once it exists. */
 export function requestQueryOptions(workspace: string, requestId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.requests.detail(workspace, requestId),
@@ -245,10 +226,6 @@ export function requestQueryOptions(workspace: string, requestId: string) {
 
 export type CallGraphNode = Schemas["CallGraphNode"] & { children: CallGraphNode[] };
 
-/**
- * The task's call graph as trees: each task under the task that spawned it,
- * oldest first. A graph past the API's 2,000 tasks ends there.
- */
 export function callGraphQueryOptions(workspace: string, rootTaskId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.tasks.callGraph(workspace, rootTaskId),
@@ -264,7 +241,6 @@ export function callGraphQueryOptions(workspace: string, rootTaskId: string) {
       for (const node of graph.nodes) {
         const tree: CallGraphNode = { ...node, children: [] };
         nodes.set(node.task_id, tree);
-        // Parents precede their children, so a parent not seen is outside the graph.
         const parent = node.parent_task_id ? nodes.get(node.parent_task_id) : undefined;
         if (parent) parent.children.push(tree);
         else roots.push(tree);
@@ -283,7 +259,7 @@ export function taskMetricsQueryOptions(workspace: string, hours = 24, app?: str
         api.GET("/v1/workspaces/{workspace}/metrics/tasks", {
           params: {
             path: { workspace },
-            query: { start: new Date(Date.now() - hours * 3_600_000).toISOString(), app },
+            query: { start: new Date(Date.now() - hours * HOUR_MS).toISOString(), app },
           },
           signal,
         }),

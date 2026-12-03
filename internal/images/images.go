@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,11 +26,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
@@ -39,21 +41,14 @@ import (
 
 const (
 	// BuildTimeout bounds one build across its attempts.
-	BuildTimeout = time.Hour
-	// maxAttempts is how many containers a build may use. Only a container
-	// lost without an outcome earns another; a failed build step does not.
-	maxAttempts = 2
-	// Build containers reserve Config.BuildCPU and buildMemoryBytes and may
-	// use the host's CPU but no more memory than they reserve, so a build
-	// never takes memory a neighbour holds. A 4-core c6a.2xlarge, about
-	// 13.5 GiB usable, holds a build.
+	BuildTimeout     = time.Hour
+	maxAttempts      = 2
 	buildMemoryBytes = 8 << 30
 	maxFailureBytes  = 64 << 10
-	// maxLogBytes and maxLogLines bound the output one attempt stores.
-	maxLogBytes   = 8 << 20
-	maxLogLines   = 100_000
-	recoveryBatch = 100
-	logBatch      = 500
+	maxLogBytes      = 8 << 20
+	maxLogLines      = 100_000
+	recoveryBatch    = 100
+	logBatch         = 500
 )
 
 var (
@@ -65,12 +60,6 @@ var (
 	// discarded.
 	ErrStaleBuild = errors.New("the build already finished")
 )
-
-func invalid(format string, args ...any) error {
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf(format, args...)}
-}
-
-var manifestDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // Config locates the platform registry builds publish to and the managed
 // base images.
@@ -106,7 +95,6 @@ type Config struct {
 // PlatformTransferBackoff is Config.PlatformTransferBackoff in production.
 const PlatformTransferBackoff = time.Second
 
-// validate refuses settings the owner cannot run with.
 func (c Config) validate() error {
 	if c.PlatformTransferBackoff <= 0 {
 		return fmt.Errorf("images: the platform transfer backoff must be positive, not %s", c.PlatformTransferBackoff)
@@ -117,18 +105,10 @@ func (c Config) validate() error {
 	return nil
 }
 
-// Repositories under Repository, by what they hold. A built image has a
-// repository of its own, named by its digest, which every workspace that
-// resolved its definition may pull; caches and filesystem images have one
-// per workspace. Host logins name these repositories, so a host can reach
-// only what its command needs.
 func (c Config) imageRepository(digest []byte) string {
 	return c.Repository + "/images/" + hex.EncodeToString(digest)
 }
 
-// workspaceImageRepository holds a workspace's own builds of an image: a
-// forced rebuild, or any build on a host a customer controls. Only that
-// workspace pulls from it.
 func (c Config) workspaceImageRepository(workspace uuid.UUID, digest []byte) string {
 	return c.Repository + "/workspace-images/" + workspace.String() + "/" + hex.EncodeToString(digest)
 }
@@ -141,8 +121,6 @@ func (c Config) filesystemRepository(workspace identity.WorkspaceID) string {
 	return c.Repository + "/filesystems/" + workspace.String()
 }
 
-// repositoryOf is the repository path of reference, an image in Registry,
-// and whether it is under Repository.
 func (c Config) repositoryOf(reference string) (string, bool) {
 	path, ok := strings.CutPrefix(reference, c.Registry+"/")
 	if !ok {
@@ -152,18 +130,11 @@ func (c Config) repositoryOf(reference string) (string, bool) {
 	return path, strings.HasPrefix(path, c.Repository+"/")
 }
 
-// buildTarget is where a build pushes and whom its result serves.
 type buildTarget struct {
 	repository string
-	// scoped means the image, and the layers its build converts, are the
-	// workspace's alone.
-	scoped bool
+	scoped     bool
 }
 
-// targetOf is where a build of digest pushes. A build on a connected
-// account's or joined machine's host runs where the customer controls it, so
-// only the shared image a platform host built may be published for every
-// workspace.
 func (c Config) targetOf(platformHost bool, workspace uuid.UUID, digest []byte, forced bool) buildTarget {
 	if forced || !platformHost {
 		return buildTarget{repository: c.workspaceImageRepository(workspace, digest), scoped: true}
@@ -171,24 +142,17 @@ func (c Config) targetOf(platformHost bool, workspace uuid.UUID, digest []byte, 
 	return buildTarget{repository: c.imageRepository(digest)}
 }
 
-// Images is the images owner.
 type Images struct {
 	pool      *pgxpool.Pool
 	queries   *Queries
 	execution *execution.Execution
-	// secrets holds the workspace secrets builds read.
-	secrets *secrets.Secrets
-	// storage holds the converted layers of published images.
-	storage  *storage.Storage
-	resolver *resolver
-	config   Config
-	login    *platformLogin
-	// transfer stores the layer pairs of platform images.
-	transfer *http.Client
+	secrets   *secrets.Secrets
+	storage   *storage.Storage
+	resolver  *resolver
+	config    Config
+	login     *platformLogin
+	transfer  *http.Client
 
-	// managed holds the managed sources read, by Python version. The
-	// source managed_images records for a version under
-	// Config.ManagedBase never changes.
 	managedMu sync.Mutex
 	managed   map[string]string
 }
@@ -205,27 +169,21 @@ func NewImages(pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Sec
 	}, nil
 }
 
-// Image is a resolved image.
 type Image struct {
 	ID            string
 	PythonVersion string
 	Architecture  string
 	// Reference is the pullable reference by digest once published, as the
 	// workspace that read the image sees it.
-	Reference *string
-	// globalReference is the reference every workspace without its own
-	// rebuild sees.
+	Reference       *string
 	globalReference *string
-	// unconverted is the reference stored for the workspace while it has no
-	// layer rows; a mirror build converts it.
-	unconverted *string
-	digest      []byte
-	CreatedAt   time.Time
+	unconverted     *string
+	digest          []byte
+	CreatedAt       time.Time
 	// ReadyAt is when Reference was last published.
 	ReadyAt *time.Time
 }
 
-// BuildStatus is a build's outcome so far.
 type BuildStatus string
 
 const (
@@ -234,7 +192,6 @@ const (
 	BuildFailed    BuildStatus = "failed"
 )
 
-// BuildPhase is where a running build is.
 type BuildPhase string
 
 const (
@@ -244,17 +201,15 @@ const (
 	PhaseFinished BuildPhase = "finished"
 )
 
-// Build is one build of an image.
 type Build struct {
-	ID         uuid.UUID
-	ImageID    string
-	Status     BuildStatus
-	Phase      BuildPhase
-	Attempt    int
-	Failure    string
-	CreatedAt  time.Time
-	FinishedAt *time.Time
-	// traceparent is the trace of the request that started the build.
+	ID          uuid.UUID
+	ImageID     string
+	Status      BuildStatus
+	Phase       BuildPhase
+	Attempt     int
+	Failure     string
+	CreatedAt   time.Time
+	FinishedAt  *time.Time
 	traceparent string
 }
 
@@ -264,21 +219,15 @@ type Resolution struct {
 	Build *Build
 }
 
-// prepared is a definition rendered to its identity.
 type prepared struct {
-	spec       spec
-	dockerfile string
-	digest     []byte
-	id         string
-	// auth holds base image logins by registry host.
-	auth map[string]Auth
-	// secretVersions are the versions of the secrets the build reads, by
-	// name.
+	spec           spec
+	dockerfile     string
+	digest         []byte
+	id             string
+	auth           map[string]Auth
 	secretVersions map[string]string
 }
 
-// prepare validates def for workspace, pins its base images and computes its
-// identity. Registry lookups happen here, outside any transaction.
 func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, def apitypes.ImageDefinition) (prepared, error) {
 	s, err := validate(def)
 	if err != nil {
@@ -290,7 +239,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 			return prepared{}, fmt.Errorf("read build context: %w", err)
 		}
 		if !ok {
-			return prepared{}, invalid("context %s is not uploaded to this workspace", hex.EncodeToString(s.context))
+			return prepared{}, apitypes.Invalid("context %s is not uploaded to this workspace", hex.EncodeToString(s.context))
 		}
 	}
 	base := s.baseReference(i.config.ManagedBase)
@@ -314,7 +263,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 		secret, err := i.secrets.Get(ctx, workspace, name)
 		var missing *secrets.NotFoundError
 		if errors.As(err, &missing) {
-			return prepared{}, invalid("secret %s does not exist in this workspace", name)
+			return prepared{}, apitypes.Invalid("secret %s does not exist in this workspace", name)
 		}
 		if err != nil {
 			return prepared{}, fmt.Errorf("read build secret: %w", err)
@@ -329,8 +278,6 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 		sum := sha256.Sum256(versions)
 		s.secretVersionsKey = hex.EncodeToString(sum[:16])
 	}
-	// The managed base is the platform's choice; every other image is the
-	// user's and must come from a public registry other than the platform's.
 	managed := ""
 	if s.managed() {
 		managed = base
@@ -342,7 +289,7 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 		}
 		if ref != managed {
 			if host == i.config.Registry {
-				return "", invalid("%s is in the platform registry; use a built image by its id with Image.from_id", ref)
+				return "", apitypes.Invalid("%s is in the platform registry; use a built image by its id with Image.from_id", ref)
 			}
 			if err := checkRegistryHost(host); err != nil {
 				return "", err
@@ -363,7 +310,6 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	}
 	inputs := buildInputs{Secrets: out.secretVersions, GPU: s.gpu}
 	if len(s.secrets) > 0 {
-		// Another workspace's secrets of the same names build another image.
 		inputs.Workspace = uuid.UUID(workspace).String()
 	}
 	out.spec = s
@@ -372,8 +318,6 @@ func (i *Images) prepare(ctx context.Context, workspace identity.WorkspaceID, de
 	return out, nil
 }
 
-// pin resolves ref, an image in host, to its digest: with the server's own
-// login in the platform registry, and with auth elsewhere.
 func (i *Images) pin(ctx context.Context, ref, host string, auth *Auth) (string, error) {
 	login, insecure, err := i.registryLogin(ctx, host)
 	if err != nil {
@@ -385,9 +329,6 @@ func (i *Images) pin(ctx context.Context, ref, host string, auth *Auth) (string,
 	return i.resolver.pin(ctx, ref, auth, insecure)
 }
 
-// registryLogin is the server's login to the registry at host and whether
-// that registry speaks plain HTTP: the platform registry's login, and
-// anonymous HTTPS for every other.
 func (i *Images) registryLogin(ctx context.Context, host string) (*Auth, bool, error) {
 	if host != i.config.Registry {
 		return nil, false, nil
@@ -396,8 +337,6 @@ func (i *Images) registryLogin(ctx context.Context, host string) (*Auth, bool, e
 	return auth, i.config.Insecure, err
 }
 
-// layersOf reads the layers of reference, an image by digest, for linux on
-// architecture.
 func (i *Images) layersOf(ctx context.Context, reference, architecture string) ([]registryLayer, error) {
 	host, err := registryHost(reference)
 	if err != nil {
@@ -446,25 +385,14 @@ func (i *Images) Build(ctx context.Context, workspace identity.WorkspaceID, def 
 	return i.build(ctx, workspace, p, force, buildDefinition)
 }
 
-// buildKind is what a build makes of its Dockerfile.
 type buildKind string
 
 const (
-	// buildDefinition runs a definition's steps.
-	buildDefinition buildKind = "definition"
-	// buildSharedMirror copies a public or platform-global image into the
-	// platform registry and converts it, on a platform host, for every
-	// workspace.
+	buildDefinition   buildKind = "definition"
 	buildSharedMirror buildKind = "shared_mirror"
-	// buildOwnMirror copies one of the workspace's own images and converts
-	// it where the workspace's builds run, for that workspace alone.
-	buildOwnMirror buildKind = "own_mirror"
+	buildOwnMirror    buildKind = "own_mirror"
 )
 
-// buildsAlone reports whether workspace's request for image builds for the
-// workspace alone: a forced rebuild of a published image, a mirror of one
-// of its own images, or any definition of a workspace whose builds run on
-// its connected account's hosts.
 func (i *Images) buildsAlone(ctx context.Context, q *Queries, workspace identity.WorkspaceID, image Image, force bool, kind buildKind) (bool, error) {
 	if force && image.globalReference != nil {
 		return true, nil
@@ -483,29 +411,23 @@ func (i *Images) buildsAlone(ctx context.Context, q *Queries, workspace identity
 	return customer, nil
 }
 
-// activeBuild is the build of image running for workspace: the global one,
-// or with alone the workspace's own. It is nil when none runs.
 func (i *Images) activeBuild(ctx context.Context, q *Queries, image Image, workspace identity.WorkspaceID, alone bool) (*Build, error) {
 	row, err := q.ActiveBuild(ctx, ActiveBuildParams{ImageDigest: image.digest, Forced: alone, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // No build runs.
+		return nil, nil // No build runs.
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read active build: %w", err)
 	}
 	b, err := i.buildOut(ctx, q, row.ID, image.ID, row.State, row.Failure, row.CreatedAt, row.FinishedAt)
-	b.traceparent = database.Value(row.Traceparent)
+	b.traceparent = pick.Value(row.Traceparent)
 	return &b, err
 }
 
-// build starts a build of p for workspace unless the image is ready, or
-// joins the one running. A definition whose stored reference lost its layer
-// rows is converted again by mirroring that reference, not rebuilt.
 func (i *Images) build(ctx context.Context, workspace identity.WorkspaceID, p prepared, force bool, kind buildKind) (Resolution, error) {
 	var auth []byte
 	var err error
 	if len(p.auth) > 0 {
-		// The logins are stored until the build ends; see image_builds.
 		if auth, err = json.Marshal(p.auth); err != nil { //nolint:gosec // The build needs the password.
 			return Resolution{}, fmt.Errorf("encode registry logins: %w", err)
 		}
@@ -519,8 +441,6 @@ func (i *Images) build(ctx context.Context, workspace identity.WorkspaceID, p pr
 			return err
 		}
 		out = Resolution{Image: image}
-		// Every image builds, even one that only names its base: the build
-		// converts its layers.
 		if !force && image.Reference != nil {
 			return nil
 		}
@@ -535,8 +455,6 @@ func (i *Images) build(ctx context.Context, workspace identity.WorkspaceID, p pr
 		if out.Build, err = i.activeBuild(ctx, q, image, workspace, alone); err != nil || out.Build != nil {
 			return err
 		}
-		// The image row lock serializes requests for this image, so no other
-		// build can start between the check and the insert.
 		row, err := q.InsertBuild(ctx, InsertBuildParams{
 			ImageDigest: p.digest, WorkspaceID: uuid.UUID(workspace), Forced: alone, Mirror: kind == buildSharedMirror, ContextSha256: p.spec.context,
 			RegistryAuth: auth, TimeoutSeconds: BuildTimeout.Seconds(), Traceparent: telemetry.StoredTraceParent(ctx),
@@ -575,8 +493,6 @@ func (i *Images) upsert(ctx context.Context, q *Queries, workspace identity.Work
 	if err != nil {
 		return Image{}, fmt.Errorf("encode secret versions: %w", err)
 	}
-	// A new row is locked by its insert, an existing one by LockImage, so
-	// build requests for one image run one at a time.
 	id, err := q.InsertImage(ctx, InsertImageParams{
 		Digest: p.digest, ID: p.id, Dockerfile: p.dockerfile, PythonVersion: p.spec.python,
 		Architecture: p.spec.architecture, BuildSecrets: versions, BuildGpu: p.spec.gpu,
@@ -607,8 +523,6 @@ func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace ident
 		ID: row.ID, PythonVersion: row.PythonVersion, Architecture: row.Architecture, digest: row.Digest,
 		Reference: row.Reference, globalReference: row.GlobalReference, CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt,
 	}
-	// A reference is published only while it has layer rows; without them
-	// the image reads as unpublished until a build converts it.
 	if !row.Converted {
 		image.unconverted, image.Reference, image.ReadyAt = row.Reference, nil, nil
 	}
@@ -631,7 +545,7 @@ func (i *Images) Deployable(ctx context.Context, workspace identity.WorkspaceID,
 		return "", err
 	}
 	if minorVersion(image.PythonVersion) != python {
-		return "", invalid("image %s has Python %s, not %s", id, image.PythonVersion, python)
+		return "", apitypes.Invalid("image %s has Python %s, not %s", id, image.PythonVersion, python)
 	}
 	if image.Reference != nil {
 		return *image.Reference, nil
@@ -639,15 +553,12 @@ func (i *Images) Deployable(ctx context.Context, workspace identity.WorkspaceID,
 	if image.unconverted == nil {
 		return "", ErrNotReady
 	}
-	// A stored reference without layer rows converts through a mirror build;
-	// until it publishes the deploy gets a BuildWaitError.
 	if err := i.convertReference(ctx, workspace, image.PythonVersion, image.Architecture, *image.unconverted); err != nil {
 		return "", err
 	}
 	return *image.unconverted, nil
 }
 
-// Pull is what a host needs to pull a ready image.
 type Pull struct {
 	Reference string
 	// Auth logs in to the platform registry; nil for other registries,
@@ -656,9 +567,6 @@ type Pull struct {
 	Platform string
 }
 
-// pull is how a host pulls reference for linux on architecture: from the
-// platform registry with a login to its repository alone that stays valid
-// for window at least, and from any other registry anonymously.
 func (i *Images) pull(ctx context.Context, reference, architecture string, window time.Duration) (Pull, error) {
 	pull := Pull{Reference: reference, Platform: "linux/" + architecture}
 	if !strings.HasPrefix(reference, i.config.Registry+"/") {
@@ -677,7 +585,7 @@ func (i *Images) pull(ctx context.Context, reference, architecture string, windo
 }
 
 func (i *Images) buildOut(ctx context.Context, q *Queries, id uuid.UUID, imageID, state string, failure *string, created time.Time, finished *time.Time) (Build, error) {
-	b := Build{ID: id, ImageID: imageID, Status: BuildStatus(state), Failure: database.Value(failure), CreatedAt: created, FinishedAt: finished}
+	b := Build{ID: id, ImageID: imageID, Status: BuildStatus(state), Failure: pick.Value(failure), CreatedAt: created, FinishedAt: finished}
 	phase, err := q.BuildPhase(ctx, &id)
 	if err != nil {
 		return Build{}, fmt.Errorf("read build phase: %w", err)
@@ -734,7 +642,6 @@ func (i *Images) GetBuild(ctx context.Context, listener *database.Listener, work
 	}
 }
 
-// LogEntry is one line of build output.
 type LogEntry struct {
 	ID      int64
 	Attempt int
@@ -758,8 +665,6 @@ func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, wo
 		defer idle.Stop()
 	}
 	for {
-		// The state is read first: lines written before a build finished are
-		// all visible to the reads that follow.
 		build, err := i.queries.WorkspaceBuild(ctx, WorkspaceBuildParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -767,6 +672,7 @@ func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, wo
 		if err != nil {
 			return fmt.Errorf("read build: %w", err)
 		}
+		finishedBeforeLogsRead := BuildStatus(build.State) != BuildBuilding
 		for {
 			rows, err := i.queries.BuildLogsAfter(ctx, BuildLogsAfterParams{BuildID: id, After: after, MaxEntries: logBatch})
 			if err != nil {
@@ -789,7 +695,7 @@ func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, wo
 				break
 			}
 		}
-		if !follow || BuildStatus(build.State) != BuildBuilding {
+		if !follow || finishedBeforeLogsRead {
 			return nil
 		}
 		select {
@@ -806,14 +712,11 @@ func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, wo
 	}
 }
 
-// BuildCommand is what a host needs to run one build attempt.
 type BuildCommand struct {
 	Build      uuid.UUID
 	Attempt    int
 	Dockerfile string
-	// Workspace is the one the build runs for, which stores Context, the
-	// archive the build reads.
-	Workspace identity.WorkspaceID
+	Workspace  identity.WorkspaceID
 	// CacheWorkspace is Workspace when the image is that workspace's alone,
 	// and its builds on a host may share a local cache; nil otherwise.
 	CacheWorkspace *identity.WorkspaceID
@@ -828,11 +731,9 @@ type BuildCommand struct {
 	// Secrets are the values of the build's secrets by name, current when
 	// the build starts.
 	Secrets map[string]string
-	// GPUs is how many GPUs the build container holds.
-	GPUs int
+	GPUs    int
 }
 
-// buildGPUs is how many GPUs a build on gpu holds: one card of the model.
 func buildGPUs(gpu string) int {
 	if gpu == "" {
 		return 0
@@ -871,20 +772,10 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 		}
 	}
 	base := dockerfileBase(row.Dockerfile)
-	// A workspace's images on one base share a cache. Workspaces never share
-	// one: a build could write any cache entry it can push, and caches hold
-	// the workspace's build contexts.
-	scope := sha256.Sum256([]byte(row.WorkspaceID.String() + "\n" + row.Architecture + "\n" + base))
 	target := i.config.targetOf(row.PlatformHost, row.WorkspaceID, row.Digest, row.Forced)
 	image := target.repository
 	cache := i.config.cacheRepository(row.WorkspaceID)
-	// The build pushes only its image and its workspace's cache, until its
-	// deadline.
 	access := hostAccess{push: []string{image, cache}}
-	// A build reads its base from the platform registry only when it mirrors
-	// an image there or starts from the managed base, which may sit outside
-	// the workload repositories; definitions cannot name other platform
-	// images.
 	if repository, _ := i.config.repositoryOf(base); repository != "" {
 		access.pull = []string{repository}
 	}
@@ -900,7 +791,7 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 		Context: row.ContextSha256, Workspace: identity.WorkspaceID(row.WorkspaceID),
 		Platform:       "linux/" + row.Architecture,
 		PushRepository: i.config.Registry + "/" + image,
-		CacheRef:       i.config.Registry + "/" + cache + ":" + hex.EncodeToString(scope[:16]),
+		CacheRef:       i.config.Registry + "/" + cache + ":" + workspaceBaseCacheTag(row.WorkspaceID, row.Architecture, base),
 		Insecure:       i.config.Insecure, Auth: auth, Deadline: row.DeadlineAt,
 		Secrets: values, GPUs: buildGPUs(row.BuildGpu),
 	}
@@ -910,7 +801,11 @@ func (i *Images) BuildCommandOf(ctx context.Context, host compute.HostID, start 
 	return command, nil
 }
 
-// BuildResources are the reservations and ceilings of a build container.
+func workspaceBaseCacheTag(workspace uuid.UUID, architecture, base string) string {
+	sum := sha256.Sum256([]byte(workspace.String() + "\n" + architecture + "\n" + base))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (i *Images) BuildResources() (cpuMillis cpu.Millis, memoryBytes, memoryLimitBytes int64) {
 	return i.config.BuildCPU, buildMemoryBytes, buildMemoryBytes
 }
@@ -951,8 +846,8 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 	if outcome.Failure != "" {
 		return nil, fail(outcome.Failure, outcome.Transient)
 	}
-	if !manifestDigest.MatchString(outcome.Digest) {
-		return nil, invalid("digest %q is not sha256:<hex>", outcome.Digest)
+	if imagefs.Digest(outcome.Digest).Check() != nil {
+		return nil, apitypes.Invalid("digest %q is not sha256:<hex>", outcome.Digest)
 	}
 	target := i.config.targetOf(started.PlatformHost, started.WorkspaceID, started.Digest, started.Forced)
 	pushed := publication{
@@ -988,8 +883,6 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 		case failure != "":
 			return &buildEnd{failure: failure}, nil
 		}
-		// A workspace-scoped build, or one a customer's host ran, is that
-		// workspace's image only; other workspaces that joined it build again.
 		if target.scoped {
 			err = q.PublishWorkspaceImage(ctx, PublishWorkspaceImageParams{
 				WorkspaceID: row.WorkspaceID, ImageDigest: started.Digest, Reference: pushed.reference,
@@ -1011,36 +904,23 @@ func (i *Images) CompleteBuild(ctx context.Context, host compute.HostID, contain
 	return i.presignUploads(ctx, offered)
 }
 
-// buildEnd is how a build ends: with failure, or as a success when it is
-// empty. transient says the failure is not the image's content; stop stops
-// the build's containers, which have not reported an outcome.
 type buildEnd struct {
 	failure         string
 	transient, stop bool
 }
 
-// failBuild ends a running build as end says. A build that already
-// finished is ErrStaleBuild.
 func (i *Images) failBuild(ctx context.Context, build uuid.UUID, digest []byte, end buildEnd) error {
 	return i.endBuild(ctx, build, digest, func(pgx.Tx, *Queries, LockBuildRow) (*buildEnd, error) { return &end, nil })
 }
 
-// endBuild runs fn on the locked image and build rows of a building build
-// and ends the build as fn returns, if it does. An ended build is announced
-// and recorded as a span in the trace that asked for it. A build that
-// already finished is ErrStaleBuild.
 func (i *Images) endBuild(ctx context.Context, build uuid.UUID, digest []byte, fn func(pgx.Tx, *Queries, LockBuildRow) (*buildEnd, error)) error {
 	var row LockBuildRow
 	var end *buildEnd
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		// Lock order: image, then build.
-		if _, err := q.LockImage(ctx, digest); err != nil {
-			return fmt.Errorf("lock image: %w", err)
-		}
 		var err error
-		if row, err = q.LockBuild(ctx, build); err != nil {
-			return fmt.Errorf("lock build: %w", err)
+		if row, err = lockImageThenBuild(ctx, q, digest, build); err != nil {
+			return err
 		}
 		if BuildStatus(row.State) != BuildBuilding {
 			return ErrStaleBuild
@@ -1072,13 +952,22 @@ func (i *Images) endBuild(ctx context.Context, build uuid.UUID, digest []byte, f
 	return nil
 }
 
-// LogLine is one line of build output from a host.
+func lockImageThenBuild(ctx context.Context, q *Queries, digest []byte, build uuid.UUID) (LockBuildRow, error) {
+	if _, err := q.LockImage(ctx, digest); err != nil {
+		return LockBuildRow{}, fmt.Errorf("lock image: %w", err)
+	}
+	row, err := q.LockBuild(ctx, build)
+	if err != nil {
+		return LockBuildRow{}, fmt.Errorf("lock build: %w", err)
+	}
+	return row, nil
+}
+
 type LogLine struct {
 	Data string
 	Time time.Time
 }
 
-// AppendLogs stores output of the build container on host.
 func (i *Images) AppendLogs(ctx context.Context, host compute.HostID, container execution.ContainerID, lines []LogLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -1089,7 +978,6 @@ func (i *Images) AppendLogs(ctx context.Context, host compute.HostID, container 
 	}
 	if err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		// The build row lock orders appends, so the counts stay exact.
 		row, err := q.LockBuild(ctx, build)
 		if err != nil {
 			return fmt.Errorf("lock build: %w", err)
@@ -1102,19 +990,17 @@ func (i *Images) AppendLogs(ctx context.Context, host compute.HostID, container 
 			keep++
 			size += int64(len(line.Data))
 		}
-		// More lines than the cap means the cut is already marked.
 		if int(row.LogLines) > maxLogLines {
 			return nil
 		}
 		kept := lines[:keep]
-		count := CountBuildLogsParams{ID: build, Bytes: size, Lines: int32(keep)} //nolint:gosec // Bounded by maxLogLines.
+		count := CountBuildLogsParams{ID: build, Bytes: size, Lines: int32(keep)}
 		if keep < len(lines) {
-			// Mark the cut once; a count above the cap drops later output.
 			kept = append(slices.Clone(kept), LogLine{
 				Data: fmt.Sprintf("build output truncated: an attempt keeps at most %d lines and %d MiB", maxLogLines, maxLogBytes>>20),
 				Time: time.Now(),
 			})
-			count.Bytes, count.Lines = size, int32(maxLogLines+1)-row.LogLines //nolint:gosec // Bounded by maxLogLines.
+			count.Bytes, count.Lines = size, int32(maxLogLines+1)-row.LogLines
 		}
 		if err := q.CountBuildLogs(ctx, count); err != nil {
 			return fmt.Errorf("count build logs: %w", err)
@@ -1133,7 +1019,7 @@ func insertLogs(ctx context.Context, tx pgx.Tx, q *Queries, build uuid.UUID, att
 		data[n], times[n] = l.Data, l.Time
 	}
 	if err := q.InsertBuildLogs(ctx, InsertBuildLogsParams{
-		BuildID: build, Attempt: int32(attempt), Data: data, LoggedAt: times, //nolint:gosec // At most maxAttempts.
+		BuildID: build, Attempt: arith.ClampInt32(attempt), Data: data, LoggedAt: times,
 	}); err != nil {
 		return fmt.Errorf("insert build logs: %w", err)
 	}
@@ -1176,12 +1062,9 @@ func (i *Images) recoverBuild(ctx context.Context, id uuid.UUID, digest []byte) 
 		fail := func(reason string, transient bool) (*buildEnd, error) {
 			return &buildEnd{failure: reason, transient: transient, stop: true}, nil
 		}
-		// A build that ran out of time or of attempts may fail the same way
-		// every time, so its failure is the image's; one that never reached
-		// a host waited for capacity, which says nothing of the image.
 		if time.Now().After(build.DeadlineAt) {
-			ran := slices.ContainsFunc(containers, func(c execution.BuildContainer) bool { return c.Host != nil })
-			return fail(fmt.Sprintf("the build did not finish within %s", BuildTimeout), !ran)
+			onlyWaitedForCapacity := !slices.ContainsFunc(containers, func(c execution.BuildContainer) bool { return c.Host != nil })
+			return fail(fmt.Sprintf("the build did not finish within %s", BuildTimeout), onlyWaitedForCapacity)
 		}
 		if len(containers) == 0 {
 			return fail("the build has no container", true)
@@ -1203,8 +1086,7 @@ func (i *Images) recoverBuild(ctx context.Context, id uuid.UUID, digest []byte) 
 		if err := q.ResetBuildLogCount(ctx, id); err != nil {
 			return nil, fmt.Errorf("reset build log count: %w", err)
 		}
-		// The next attempt's container joins the build's trace.
-		ctx := telemetry.WithTraceParent(ctx, database.Value(build.Traceparent))
+		ctx := telemetry.WithTraceParent(ctx, pick.Value(build.Traceparent))
 		if build.Mirror {
 			_, err = i.execution.CreatePlatformBuildContainer(ctx, tx, identity.WorkspaceID(build.WorkspaceID), id, i.config.BuildCPU, buildMemoryBytes)
 			return nil, err

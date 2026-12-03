@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 var (
@@ -41,22 +41,18 @@ var (
 	ErrAdminRequired error = &apitypes.Error{Code: apitypes.Forbidden, Message: "platform administrator access is required"}
 )
 
-// UserID identifies a user.
 type UserID uuid.UUID
 
 func (id UserID) String() string { return uuid.UUID(id).String() }
 
-// WorkspaceID identifies a workspace.
 type WorkspaceID uuid.UUID
 
 func (id WorkspaceID) String() string { return uuid.UUID(id).String() }
 
-// TokenID identifies an API token.
 type TokenID uuid.UUID
 
 func (id TokenID) String() string { return uuid.UUID(id).String() }
 
-// SessionID identifies a browser session.
 type SessionID uuid.UUID
 
 func (id SessionID) String() string { return uuid.UUID(id).String() }
@@ -95,7 +91,6 @@ const (
 	RoleMember Role = "member"
 )
 
-// covers reports whether r carries at least the authority of required.
 func (r Role) covers(required Role) bool { return r.rank() >= required.rank() }
 
 func (r Role) rank() int {
@@ -139,21 +134,17 @@ type Config struct {
 	GitHub    GitHubConfig
 }
 
-// Identity is the identity owner.
 type Identity struct {
 	pool    *pgxpool.Pool
 	queries *Queries
 	cfg     Config
 	github  *gitHub
 
-	// usage holds token last-used times not yet written; see FlushTokenUse.
 	usageMu sync.Mutex
 	usage   map[TokenID]time.Time
 }
 
-// NewIdentity returns the identity owner over pool.
 func NewIdentity(pool *pgxpool.Pool, cfg Config) *Identity {
-	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
 	return &Identity{
 		pool: pool, queries: New(pool), cfg: cfg,
 		github: newGitHub(cfg.GitHub, cfg.PublicURL+GitHubCallbackPath),
@@ -177,13 +168,23 @@ func NewToken() (token string, digest []byte, err error) {
 	return newSecret(TokenPrefix)
 }
 
+const secretBytes = 32
+
 func newSecret(prefix string) (secret string, digest []byte, err error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", nil, fmt.Errorf("generate secret: %w", err)
+	random, err := RandomSecret(secretBytes)
+	if err != nil {
+		return "", nil, err
 	}
-	secret = prefix + base64.RawURLEncoding.EncodeToString(raw[:])
+	secret = prefix + random
 	return secret, HashToken(secret), nil
+}
+
+func RandomSecret(size int) (string, error) {
+	raw := make([]byte, size)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate secret: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 // HashToken is the stored digest of token.
@@ -203,7 +204,7 @@ func (i *Identity) Authenticate(ctx context.Context, token string) (Principal, e
 	}
 	id := TokenID(row.ID)
 	i.recordTokenUse(id, time.Now())
-	p := Principal{User: UserID(row.UserID), Email: database.Value(row.Email), IsAdmin: row.IsAdmin, Token: &id}
+	p := Principal{User: UserID(row.UserID), Email: pick.Value(row.Email), IsAdmin: row.IsAdmin, Token: &id}
 	if row.WorkspaceID != nil {
 		ws := WorkspaceID(*row.WorkspaceID)
 		p.TokenWorkspace = &ws
@@ -220,9 +221,24 @@ func (i *Identity) AuthorizeWorkspace(ctx context.Context, p Principal, name str
 		return Workspace{}, err
 	}
 	if ws.State == WorkspaceDeleting {
-		return Workspace{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace %s is being deleted", ws.Name)}
+		return Workspace{}, errWorkspaceDeleting(ws.Name)
 	}
 	return ws, nil
+}
+
+func errWorkspaceDeleting(name string) error {
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace %s is being deleted", name)}
+}
+
+func lockWorkspaceActive(ctx context.Context, q *Queries, ws WorkspaceID) error {
+	_, err := q.LockActiveWorkspace(ctx, uuid.UUID(ws))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &apitypes.Error{Code: apitypes.Conflict, Message: "the workspace is being deleted"}
+	}
+	if err != nil {
+		return fmt.Errorf("lock workspace: %w", err)
+	}
+	return nil
 }
 
 // AuthorizeWorkspaceRole is AuthorizeWorkspace for actions that need at
@@ -238,7 +254,6 @@ func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name
 	return ws, nil
 }
 
-// reachWorkspace applies the token and membership rules in any state.
 func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
 	row, err := i.queries.WorkspaceAccess(ctx, WorkspaceAccessParams{UserID: uuid.UUID(p.User), Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -262,7 +277,6 @@ func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string)
 	}, nil
 }
 
-// maxMemberships bounds the workspaces Workspaces returns.
 const maxMemberships = 1000
 
 // Workspaces lists the workspaces p is a member of and its token reaches,
@@ -298,15 +312,11 @@ func (i *Identity) CreateUser(ctx context.Context, email string, admin bool) (Us
 func (i *Identity) CreateWorkspace(ctx context.Context, name, ownerEmail string) (Workspace, error) {
 	var ws Workspace
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
-		q := i.queries.WithTx(tx)
-		owner, err := q.UserByEmail(ctx, &ownerEmail)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("user %s: %w", ownerEmail, ErrNotFound)
-		}
+		owner, err := userIDByEmail(ctx, i.queries.WithTx(tx), ownerEmail)
 		if err != nil {
-			return fmt.Errorf("read owner: %w", err)
+			return err
 		}
-		ws, err = addWorkspace(ctx, tx, name, UserID(owner.ID))
+		ws, err = addWorkspace(ctx, tx, name, owner)
 		return err
 	})
 	if err != nil {
@@ -315,8 +325,6 @@ func (i *Identity) CreateWorkspace(ctx context.Context, name, ownerEmail string)
 	return ws, nil
 }
 
-// addWorkspace adds a workspace and its owner's membership in tx, after
-// billing applies the owner's workspace limit.
 func addWorkspace(ctx context.Context, tx pgx.Tx, name string, owner UserID) (Workspace, error) {
 	if err := billing.AdmitWorkspace(ctx, tx, uuid.UUID(owner)); err != nil {
 		return Workspace{}, err
@@ -339,12 +347,9 @@ func addWorkspace(ctx context.Context, tx pgx.Tx, name string, owner UserID) (Wo
 // workspace when it is not empty. The token is returned once and only its
 // digest is stored. It is the bootstrap path of the admin command.
 func (i *Identity) CreateToken(ctx context.Context, email, workspace, name string) (string, error) {
-	user, err := i.queries.UserByEmail(ctx, &email)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("user %s: %w", email, ErrNotFound)
-	}
+	user, err := userIDByEmail(ctx, i.queries, email)
 	if err != nil {
-		return "", fmt.Errorf("read user: %w", err)
+		return "", err
 	}
 	var restrict *uuid.UUID
 	if workspace != "" {
@@ -362,7 +367,7 @@ func (i *Identity) CreateToken(ctx context.Context, email, workspace, name strin
 		return "", err
 	}
 	if _, err := i.queries.InsertToken(ctx, InsertTokenParams{
-		UserID: user.ID, WorkspaceID: restrict, Name: name, TokenHash: digest, Prefix: DisplayPrefix(token),
+		UserID: uuid.UUID(user), WorkspaceID: restrict, Name: name, TokenHash: digest, Prefix: DisplayPrefix(token),
 	}); err != nil {
 		return "", fmt.Errorf("insert token: %w", err)
 	}
@@ -373,14 +378,27 @@ func (i *Identity) CreateToken(ctx context.Context, email, workspace, name strin
 // sign-in would, and returns its cookie value. It is the admin command's way
 // into the dashboard where no GitHub App is configured, such as a local stack.
 func (i *Identity) CreateSession(ctx context.Context, email string) (Session, error) {
-	user, err := i.queries.UserByEmail(ctx, &email)
+	user, err := userIDByEmail(ctx, i.queries, email)
+	if err != nil {
+		return Session{}, err
+	}
+	return openSession(ctx, i.queries, user)
+}
+
+// UserIDByEmail is the user with email, or ErrNotFound.
+func (i *Identity) UserIDByEmail(ctx context.Context, email string) (UserID, error) {
+	return userIDByEmail(ctx, i.queries, email)
+}
+
+func userIDByEmail(ctx context.Context, q *Queries, email string) (UserID, error) {
+	user, err := q.UserByEmail(ctx, &email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, fmt.Errorf("user %s: %w", email, ErrNotFound)
+		return UserID{}, fmt.Errorf("user %s: %w", email, ErrNotFound)
 	}
 	if err != nil {
-		return Session{}, fmt.Errorf("read user: %w", err)
+		return UserID{}, fmt.Errorf("read user: %w", err)
 	}
-	return openSession(ctx, i.queries, UserID(user.ID))
+	return UserID(user.ID), nil
 }
 
 // Housekeeping removes expired sessions and device codes, and feedback

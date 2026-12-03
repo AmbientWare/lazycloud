@@ -8,28 +8,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// ErrPhaseTransition is a phase write the lifecycle does not allow.
 var ErrPhaseTransition = errors.New("host phase transition not allowed")
 
-// CanBecome reports whether a host in phase p may move to next. It is the
-// host lifecycle:
-//
-//	requested -> provisioning -> booting -> joining -> ready
-//	ready <-> draining -> terminating -> deleted
-//	ready -> preparing -> stopping -> stopped -> resuming -> joining -> ready
-//	joining -> preparing     a host bought for the reserve
-//	preparing -> ready       the agent refused to stop
-//	preparing -> draining    a pass retires a reserve still preparing
-//	stopping -> resuming     work waits for a Spot reserve EC2 cannot start yet,
-//	                         or the agent says Hello before EC2 reports it stopped
-//	stopped -> terminating   a reserve retires
-//	any launched -> terminating  its instance must end: a failure is recorded
-//	                         with it, and the host fails once the instance is gone
-//	any -> failed
-//
-// Machines an account joins also go requested -> joining, failed ->
-// requested on a new join, and any -> deleted when removed; a requested
-// cloud host whose owner disconnects is deleted unlaunched.
 func (p Phase) CanBecome(next Phase) bool {
 	if next == PhaseFailed {
 		return p != PhaseDeleted
@@ -68,8 +48,6 @@ func (p Phase) CanBecome(next Phase) bool {
 	return false
 }
 
-// transition checks that from may become to; every phase write in Go goes
-// through it before its guarded statement runs.
 func transition(from, to Phase) error {
 	if !from.CanBecome(to) {
 		return fmt.Errorf("%w: %s to %s", ErrPhaseTransition, from, to)
@@ -77,8 +55,6 @@ func transition(from, to Phase) error {
 	return nil
 }
 
-// changePhase moves a host from one phase to the next with the phase's
-// default message. It reports false when the host had already left from.
 func changePhase(ctx context.Context, q *Queries, host uuid.UUID, from, to Phase) (bool, error) {
 	if err := transition(from, to); err != nil {
 		return false, err

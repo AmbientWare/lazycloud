@@ -1,5 +1,3 @@
-"""API calls for previews, HTTP requests and custom domains."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -7,7 +5,7 @@ from uuid import UUID
 
 import httpx
 
-from lazycloud.clients.api import ApiClient, ApiConnectionError, _api_error, _path
+from lazycloud.clients.api import ApiClient, ApiConnectionError, _api_error, _path, workspace_path
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     ContainerLogList,
@@ -21,16 +19,14 @@ from lazycloud.contracts.api import (
     PreviewSync,
 )
 
-# The longest wait the API holds a preview read for a ready container.
 PREVIEW_WAIT_SECONDS = 60
-# Added to a long poll's hold so the read does not time out first.
 _WAIT_MARGIN_SECONDS = 15.0
 _SYNC_TIMEOUT_SECONDS = 300.0
 
 
 def create_preview(client: ApiClient, workspace: str, app: str, request: PreviewRequest) -> Preview:
     return client._send(
-        Preview, "POST", _path("v1", "workspaces", workspace, "apps", app, "previews"), body=request
+        Preview, "POST", workspace_path(workspace, "apps", app, "previews"), body=request
     )
 
 
@@ -40,24 +36,20 @@ def get_preview(
     return client._send(
         Preview,
         "GET",
-        _path("v1", "workspaces", workspace, "previews", str(preview)),
+        workspace_path(workspace, "previews", str(preview)),
         params={"wait_seconds": wait_seconds} if wait_seconds else None,
         read_timeout=wait_seconds + _WAIT_MARGIN_SECONDS if wait_seconds else None,
     )
 
 
 def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
-    return client._send(
-        Preview, "DELETE", _path("v1", "workspaces", workspace, "previews", str(preview))
-    )
+    return client._send(Preview, "DELETE", workspace_path(workspace, "previews", str(preview)))
 
 
 def sync_preview_files(
     client: ApiClient, workspace: str, preview: UUID, archive: bytes
 ) -> PreviewSync:
-    """Send a tar of changed and removed files to the preview's container."""
-
-    path = _path("v1", "workspaces", workspace, "previews", str(preview), "files")
+    path = workspace_path(workspace, "previews", str(preview), "files")
     try:
         response = client._client().post(
             path,
@@ -75,9 +67,7 @@ def sync_preview_files(
 def stream_preview_output(
     client: ApiClient, workspace: str, preview: UUID, *, after: int = 0, follow: bool = False
 ) -> Iterator[ContainerLogEntry]:
-    """Yield the preview container's output; following keeps the preview alive."""
-
-    path = _path("v1", "workspaces", workspace, "previews", str(preview), "output")
+    path = workspace_path(workspace, "previews", str(preview), "output")
     return client._stream_lines(ContainerLogEntry, path, after=after, tail=None, follow=follow)
 
 
@@ -89,8 +79,6 @@ def list_http_requests(
     name: str | None = None,
     limit: int = 50,
 ) -> list[HttpRequest]:
-    """An app's endpoint and ASGI requests, newest first, up to `limit`."""
-
     requests: list[HttpRequest] = []
     before = ""
     while len(requests) < limit:
@@ -102,7 +90,7 @@ def list_http_requests(
         page = client._send(
             HttpRequestList,
             "GET",
-            _path("v1", "workspaces", workspace, "apps", app, "requests"),
+            workspace_path(workspace, "apps", app, "requests"),
             params=params,
         )
         requests.extend(page.data)
@@ -113,15 +101,13 @@ def list_http_requests(
 
 
 def http_request_logs(client: ApiClient, workspace: str, request: UUID) -> list[ContainerLogEntry]:
-    """What the workload wrote while serving the request, in order."""
-
     entries: list[ContainerLogEntry] = []
     after = 0
     while True:
         page = client._send(
             ContainerLogList,
             "GET",
-            _path("v1", "workspaces", workspace, "requests", str(request), "logs"),
+            workspace_path(workspace, "requests", str(request), "logs"),
             params={"after": after, "limit": 1000},
         )
         entries.extend(page.data)

@@ -8,9 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// Each version that becomes active, by deploy or by start on a version,
-// announces workload.deployed with the version it replaced; a deploy that
-// changes nothing announces nothing.
 func TestActivatingAVersionAnnouncesWorkloadDeployed(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)

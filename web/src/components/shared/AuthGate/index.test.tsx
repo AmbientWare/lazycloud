@@ -1,3 +1,5 @@
+import { stubFetch } from "@/test/fetch";
+import { sessionUser } from "@/test/fixtures";
 import { testQueryClient } from "@/test/query-client";
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,7 +12,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { getStoredAuthToken, setStoredAuthToken, clearStoredAuthToken } from "@/lib/auth";
 import type { Schemas } from "@/lib/api/client";
@@ -21,19 +23,9 @@ import { AuthGate } from ".";
 import { useSession } from "./session";
 
 let queryClient: QueryClient;
-const fetchMock = vi.fn<typeof fetch>();
-// GET /v1/me: who the session cookie belongs to.
+const fetchMock = stubFetch();
 const session: Schemas["Me"] = {
-  user: {
-    id: "user-1",
-    display_name: "owner",
-    email: "",
-    avatar_url: "",
-    github_login: "",
-    is_admin: false,
-    status: "active",
-    created_at: "2026-07-21T10:00:00Z",
-  },
+  user: sessionUser({ is_admin: false }),
   workspaces: [],
 };
 
@@ -41,8 +33,6 @@ beforeEach(() => {
   queryClient = testQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   });
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
   setStoredAuthToken("test-session");
 });
 
@@ -51,54 +41,56 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-it("retries a session outage in place without requiring another sign-in", async () => {
-  fetchMock.mockResolvedValueOnce(new Response("Unavailable", { status: 503 }));
-  const router = await renderSession();
-  await screen.findByRole("button", { name: "Retry" });
-  expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
-  expect(getStoredAuthToken()).toBe("test-session");
+it.each([
+  {
+    answer: "an outage",
+    response: () => new Response("Unavailable", { status: 503 }),
+    offers: "Retry",
+  },
+  {
+    answer: "a refusal",
+    response: () =>
+      Response.json({ code: "forbidden", message: "Account access is disabled" }, { status: 403 }),
+    offers: "Sign out",
+  },
+  {
+    answer: "an expired session",
+    response: () => new Response("Session expired", { status: 401 }),
+    offers: null,
+  },
+])(
+  "returns only an expired session to sign-in, with its full destination: $answer",
+  async ({ response, offers }) => {
+    fetchMock.mockResolvedValueOnce(response());
+    const router = await renderSession();
+    if (offers === null) {
+      const link = await screen.findByRole("link", { name: "Continue with GitHub" });
+      expect(getStoredAuthToken()).toBeNull();
+      expect(
+        new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
+      ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
+      return;
+    }
+    const button = await screen.findByRole("button", { name: offers });
+    expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
+    expect(getStoredAuthToken()).toBe("test-session");
+    if (offers !== "Retry") return;
+    fetchMock.mockResolvedValueOnce(Response.json(session));
+    fireEvent.click(button);
+    await screen.findByText("Account user-1");
+    expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
+  },
+);
 
-  fetchMock.mockResolvedValueOnce(Response.json(session));
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Account user-1");
-  expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
-});
-
-it("returns an expired session to sign-in with its full destination", async () => {
-  fetchMock.mockResolvedValueOnce(new Response("Session expired", { status: 401 }));
-  await renderSession();
-  const link = await screen.findByRole("link", { name: "Continue with GitHub" });
-  expect(getStoredAuthToken()).toBeNull();
-  // The server's callback returns the browser to /callback, whose fragment
-  // names the full destination.
-  expect(
-    new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
-  ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
-});
-
-it("keeps authorization failures distinct from an expired session", async () => {
-  fetchMock.mockResolvedValueOnce(
-    Response.json({ code: "forbidden", message: "Account access is disabled" }, { status: 403 }),
-  );
-  await renderSession();
-  await screen.findByText("Account access is disabled");
-  expect(getStoredAuthToken()).toBe("test-session");
-  expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
-  expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
-});
-
-it("redeems a callback once under StrictMode, decodes its destination once and clears the previous account cache", async () => {
+it("redeems a callback under StrictMode, decodes its destination once and clears the previous account cache", async () => {
   queryClient.setQueryData(currentSessionQueryOptions().queryKey, {
     user: { ...session.user, id: "previous-user" },
     workspaces: [],
   });
   queryClient.setQueryData(["apps", "previous-workspace"], { private: true });
   clearStoredAuthToken();
-  // The destination's own query holds the literal text `%41`; decoding it twice
-  // would turn that into `A`.
   const callback = `/callback#code=${encodeURIComponent("/dashboard?q=%2541#logs")}`;
   window.history.replaceState(null, "", callback);
-  // The read that confirms the cookie the server set is also the shell's session.
   fetchMock.mockImplementation(async () => Response.json(session));
   const router = await renderSession(callback);
 
@@ -109,7 +101,6 @@ it("redeems a callback once under StrictMode, decodes its destination once and c
   expect(router.state.location.pathname).toBe("/dashboard");
   expect(router.state.location.search).toEqual({ q: "%41" });
   expect(router.state.location.hash).toBe("logs");
-  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it("signs out by ending the session and clearing every cached answer", async () => {

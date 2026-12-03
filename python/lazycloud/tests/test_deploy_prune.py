@@ -1,23 +1,16 @@
-"""`lazycloud deploy --prune` across several apps."""
-
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
-from lazycloud.cli.main import build_public_cli
-from typer.testing import CliRunner
 
-from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
-
-cli = build_public_cli()
+from tests.api_server import TEAM, FakeApi, serve_deployment
+from tests.cli import invoke_cli
+from tests.project import import_project
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-NOW = "2026-10-01T00:00:00Z"
-TEAM = "/v1/workspaces/team"
 APPS = """\
 import lazycloud
 
@@ -31,73 +24,76 @@ def job() -> int:
 """
 
 
-def _serve(api: FakeApi) -> None:
-    @api.route("POST", f"{TEAM}/images/resolve")
-    def resolve(request: ApiRequest) -> Reply:
-        image: dict[str, object] = {
-            "id": "img_0123456789abcdef01234567",
-            "python_version": request.json()["python_version"],
-            "architecture": "amd64",
-            "ready": True,
-            "created_at": NOW,
-        }
-        return json_reply({"image": image})
-
-    @api.route("POST", f"{TEAM}/sources")
-    def sources(request: ApiRequest) -> Reply:
-        return json_reply({"sha256": request.json()["sha256"], "present": True})
-
-    @api.route("POST", f"{TEAM}/apps/[^/]+/deployment-plan")
-    def plan(request: ApiRequest) -> Reply:
-        listed: list[dict[str, Any]] = request.json()["workloads"]
-        items: list[dict[str, object]] = [
-            {"kind": item["kind"], "name": item["name"], "action": "add", "versions": 0}
-            for item in listed
-        ]
-        return json_reply({"app": request.path.split("/")[5], "prune": True, "items": items})
-
-    @api.route("POST", f"{TEAM}/apps/[^/]+/deployments")
-    def deploy(request: ApiRequest) -> Reply:
-        workloads: list[dict[str, Any]] = request.json()["workloads"]
-        app: dict[str, object] = {
-            "id": "0192f0a0-0000-7000-8000-000000000001",
-            "name": request.path.split("/")[5],
-            "state": "active",
-            "workloads": len(workloads),
-            "running_containers": 0,
-            "created_at": NOW,
-        }
-        releases: list[dict[str, object]] = [
-            {
-                "id": "0192f0a0-0000-7000-8000-000000000002",
-                "name": spec["name"],
-                "version": 1,
-                "created_at": NOW,
-                "spec": spec,
-            }
-            for spec in workloads
-        ]
-        return json_reply({"app": app, "releases": releases, "pruned": [], "removed_versions": 0})
-
-
-def test_every_app_takes_its_workloads_before_any_app_is_pruned(
+def test_every_app_takes_its_workloads_before_any_app_is_pruned_and_a_diff_deploys_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
-    (tmp_path / "apps.py").write_text(APPS, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    _serve(fake_api)
+    import_project(tmp_path, monkeypatch, "apps", APPS)
+    serve_deployment(fake_api, set())
 
-    result = CliRunner().invoke(cli, ["deploy", "apps.py:live", "apps.py:gone", "--prune"])
+    preview = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--diff", "--prune")
+
+    assert preview.exit_code == 0, preview.output
+    assert fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployments") == []
+
+    result = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--prune")
 
     assert result.exit_code == 0, result.output
     sent = [
         (r.path.split("/")[5], r.json()["prune"], [w["name"] for w in r.json()["workloads"]])
         for r in fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployments")
     ]
-    # An app with no workloads only prunes, after every app has its workloads.
     assert sent == [
         ("live", False, ["job"]),
         ("live", True, ["job"]),
         ("gone", True, []),
     ]
+
+
+SHARED_APP = {
+    "app_definition.py": 'from lazycloud import App\napp = App("example")\n'
+    'pod = app.pod(name="worker")\n',
+    "workloads.py": "from app_definition import app\nalias = app\n"
+    "@app.function()\ndef hello(): return 1\n",
+}
+SEVERAL_APPS = {
+    "several_apps.py": 'from lazycloud import App\nfirst = App("first")\nsecond = App("second")\n'
+    "@second.function()\ndef job(): return 1\n"
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "target", "planned"),
+    [
+        pytest.param(SHARED_APP, "workloads.py", ("example", ["worker", "hello"]), id="file"),
+        pytest.param(SHARED_APP, "workloads:app", ("example", ["worker", "hello"]), id="app"),
+        pytest.param(SEVERAL_APPS, "several_apps.py:second", ("second", ["job"]), id="one-of-two"),
+        pytest.param(SEVERAL_APPS, "several_apps.py", None, id="ambiguous"),
+        pytest.param({"empty.py": "def helper(): return 1\n"}, "empty.py", None, id="no-app"),
+    ],
+)
+def test_a_deploy_target_selects_exactly_one_app_or_plans_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_api: FakeApi,
+    files: dict[str, str],
+    target: str,
+    planned: tuple[str, list[str]] | None,
+) -> None:
+    for name, source in files.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    serve_deployment(fake_api, set())
+
+    result = invoke_cli("deploy", target, "--diff")
+
+    plans = [
+        (r.path.split("/")[5], [item["name"] for item in r.json()["workloads"]])
+        for r in fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployment-plan")
+    ]
+    if planned is None:
+        assert result.exit_code != 0
+        assert plans == []
+    else:
+        assert result.exit_code == 0, result.output
+        assert plans == [planned]

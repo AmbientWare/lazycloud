@@ -19,6 +19,7 @@ from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.http.errors import HttpApiError
 from lazycloud._terminal import theme
 from lazycloud._terminal.cards import card
+from lazycloud._terminal.formatting import label
 from lazycloud._terminal.streams import error_console
 from lazycloud.abstractions.function import FunctionOperationError
 from lazycloud.cli.components.output import print_json_line
@@ -205,7 +206,6 @@ def _details_from_error_code(
     exc: BaseException,
     message: str,
 ) -> ClientErrorDetails | None:
-    """Classify from the code the server sent rather than its prose."""
     for item in exception_chain(exc):
         code = (
             item.code.value
@@ -218,14 +218,10 @@ def _details_from_error_code(
             continue
         return ClientErrorDetails(
             type=code,
-            title=_CODE_TITLES.get(code, _titleize(code)),
+            title=_CODE_TITLES.get(code, label(code)),
             message=message,
         )
     return None
-
-
-def _titleize(code: str) -> str:
-    return code.replace("_", " ").capitalize()
 
 
 def render_exception(
@@ -276,12 +272,6 @@ def _message_from_exception(exc: BaseException) -> str:
 
 
 def _response_message(exc: HttpApiError | ApiError) -> str:
-    """Concise message for a non-success HTTP response without a typed error.
-
-    Proxies and misconfigured endpoints answer with HTML pages or other large
-    non-JSON bodies; collapsing those to the status and origin keeps the error
-    readable and self-diagnosing.
-    """
     body = (exc.message if isinstance(exc, ApiError) else str(exc)).strip()
     if body:
         extracted = _extracted_json_message(body)

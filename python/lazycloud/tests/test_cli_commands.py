@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+import pytest
+
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, json_reply
+from tests.cli import invoke_cli
+from tests.records import (
+    NOW,
+    RELEASE_ID,
+    app_record,
+    container_record,
+    log_record,
+    ndjson,
+    record_id,
+    task_record,
+    workload_record,
+)
+
+APP_ID = record_id(1)
+TASK_ID = record_id(2)
+CONTAINER_ID = record_id(3)
+SNAPSHOT_ID = record_id(4)
+WORKLOAD_ID = record_id(5)
+MACHINE_ID = record_id(6)
+ACCOUNT = "123456789012"
+ROLE = "arn:aws:iam::123456789012:role/platform-management"
+BOX = f"{TEAM}/containers/{CONTAINER_ID}"
+WEB = f"{TEAM}/apps/tools/workloads/pod/web"
+DEVBOX = f"{TEAM}/apps/tools/workloads/pod/box/devbox"
+AWS = "/v1/aws-connection"
+HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+
+def _connection(phase: str, **extra: object) -> dict[str, object]:
+    return {
+        "id": record_id(7),
+        "account_id": ACCOUNT,
+        "phase": phase,
+        "revision": 2,
+        "hosts_workloads": phase == "ready",
+        "can_manage_existing_capacity": phase == "ready",
+        "available_actions": [],
+        "detail": "",
+        "created_at": NOW,
+        "updated_at": NOW,
+        **extra,
+    }
+
+
+def _machine(name: str) -> dict[str, object]:
+    return {
+        "id": MACHINE_ID,
+        "name": name,
+        "workspaces": ["dev", "team"],
+        "placement": f"machine:{MACHINE_ID}",
+        "provider": "agent",
+        "lifecycle": "ready",
+        "lifecycle_message": "",
+        "lifecycle_at": NOW,
+        "cpu": 8000,
+        "memory": 32768,
+        "gpu": "",
+        "gpu_count": 0,
+        "connected": True,
+        "schedulable": True,
+        "capacity_state": "available",
+        "capacity_reason": "",
+        "preflight_checks": [],
+        "remediation": [],
+        "agent_version": "1.0.0",
+        "created_at": NOW,
+        "updated_at": NOW,
+    }
+
+
+def _devbox(state: str) -> dict[str, object]:
+    return {
+        "deployment_id": WORKLOAD_ID,
+        "name": "box",
+        "app": "tools",
+        "ssh_command": "lazycloud devbox box ssh",
+        "ssh_host": "lazycloud-team-tools-box",
+        "state": state,
+        "phase": state,
+        "open_connections": 0,
+    }
+
+
+WEB_POD = workload_record(WORKLOAD_ID, "web", app="tools", kind="pod")
+DEVBOX_HOST: dict[str, object] = {
+    "app": "tools",
+    "pod": "box",
+    "role": "devbox",
+    "deployment_id": WORKLOAD_ID,
+    "alias": "lazycloud-team-tools-box",
+    "host_public_key": HOST_KEY,
+}
+SNAPSHOT: dict[str, object] = {
+    "id": SNAPSHOT_ID,
+    "container_id": CONTAINER_ID,
+    "release_id": RELEASE_ID,
+    "state": "available",
+    "created_at": NOW,
+}
+WEBHOOK: dict[str, object] = {
+    "id": record_id(8),
+    "url": "https://hooks.example.com/a",
+    "events": ["task.failed", "workload.deployed"],
+    "description": "",
+    "enabled": False,
+    "apps": ["tools", "reports"],
+    "created_at": NOW,
+}
+VOLUME_FILES: dict[str, object] = {
+    "files": [{"path": "subdir/a.txt", "is_dir": False, "size_bytes": 3}]
+}
+AUTHORIZATION: dict[str, object] = {
+    "connection": _connection("awaiting_authorization"),
+    "authorization": {"external_id": "customer-test-external-id-0123456789abcdef"},
+}
+
+
+@dataclass(frozen=True)
+class Command:
+    """A CLI invocation, the request it must send and the replies it reads on the way."""
+
+    argv: tuple[str, ...]
+    method: str
+    path: str
+    reply: object = None
+    body: object = None
+    query: dict[str, list[str]] = field(default_factory=dict)
+    reads: dict[str, object] = field(default_factory=dict)
+
+
+COMMANDS = [
+    Command(
+        ("app", "list", "--inactive"),
+        "GET",
+        f"{TEAM}/apps",
+        {"apps": [app_record(APP_ID, state="paused")]},
+        query={"state": ["paused"]},
+    ),
+    Command(
+        ("app", "pause", "reports"),
+        "PATCH",
+        f"{TEAM}/apps/reports",
+        app_record(APP_ID, state="paused"),
+        body={"paused": True},
+    ),
+    Command(
+        ("app", "resume", "reports"),
+        "PATCH",
+        f"{TEAM}/apps/reports",
+        app_record(APP_ID),
+        body={"paused": False},
+    ),
+    Command(
+        ("app", "delete", "reports"),
+        "DELETE",
+        f"{TEAM}/apps/reports",
+        app_record(APP_ID, state="deleted"),
+    ),
+    Command(
+        ("deployment", "scale", "web", "--containers", "2"),
+        "POST",
+        f"{WEB}/scale",
+        WEB_POD,
+        body={"containers": 2},
+        reads={f"{TEAM}/workloads": {"workloads": [WEB_POD]}},
+    ),
+    Command(
+        ("task", "list", "--app", "reports"),
+        "GET",
+        f"{TEAM}/tasks",
+        {"tasks": [task_record(TASK_ID, "running")]},
+        query={"app": ["reports"]},
+    ),
+    Command(
+        ("task", "stop", TASK_ID),
+        "POST",
+        f"{TEAM}/tasks/stop",
+        {"stopped": [TASK_ID], "skipped": []},
+        body={"task_ids": [TASK_ID]},
+    ),
+    Command(
+        ("task", "logs", TASK_ID, "--limit", "2"),
+        "GET",
+        f"{TEAM}/tasks/{TASK_ID}/logs",
+        ndjson(log_record(TASK_ID, 4, "line four")),
+        query={"tail": ["2"]},
+    ),
+    Command(
+        ("logs", "--task-id", TASK_ID, "--follow", "-n", "10"),
+        "GET",
+        f"{TEAM}/tasks/{TASK_ID}/logs",
+        ndjson(log_record(TASK_ID, 1, "first")),
+        query={"tail": ["10"], "follow": ["true"]},
+    ),
+    Command(
+        ("container", "stop", CONTAINER_ID),
+        "POST",
+        f"{BOX}/stop",
+        container_record(CONTAINER_ID, RELEASE_ID, "draining"),
+    ),
+    Command(
+        ("container", "checkpoint", CONTAINER_ID, "--checkpoint-id", SNAPSHOT_ID),
+        "POST",
+        f"{BOX}/snapshots",
+        SNAPSHOT,
+        body={"snapshot_id": SNAPSHOT_ID},
+    ),
+    Command(
+        ("devbox", "list", "--limit", "1"),
+        "GET",
+        f"{TEAM}/ssh/hosts",
+        {"hosts": [DEVBOX_HOST]},
+        query={"role": ["devbox"], "limit": ["1"]},
+    ),
+    Command(
+        ("devbox", "box", "stop"),
+        "POST",
+        f"{DEVBOX}/stop",
+        _devbox("stopped"),
+        reads={f"{TEAM}/ssh/hosts": {"hosts": [DEVBOX_HOST]}, DEVBOX: _devbox("starting")},
+    ),
+    Command(
+        ("ls", "lazycloud://myvol/subdir"),
+        "GET",
+        f"{TEAM}/volumes/myvol/files",
+        VOLUME_FILES,
+        query={"path": ["subdir"]},
+    ),
+    Command(
+        (
+            "webhook",
+            "add",
+            "https://hooks.example.com/a",
+            "--event",
+            "task.failed",
+            "--event",
+            "workload.deployed",
+            "--app",
+            "tools",
+            "--app",
+            "reports",
+            "--disabled",
+        ),
+        "POST",
+        f"{TEAM}/webhooks",
+        WEBHOOK,
+        body={
+            "url": "https://hooks.example.com/a",
+            "events": ["task.failed", "workload.deployed"],
+            "apps": ["tools", "reports"],
+            "enabled": False,
+        },
+    ),
+    Command(
+        ("compute", "status", "--workspace", "platform"),
+        "GET",
+        "/v1/workspaces/platform/compute",
+        {
+            "connection": {"account_id": ACCOUNT, "phase": "ready"},
+            "instances": {"total": 3, "ready": 1, "pending": 2, "degraded": 0},
+            "cost": {"hourly_micros": 340000, "currency": "USD", "estimated": True},
+            "workload_count": 3,
+        },
+    ),
+    Command(
+        ("machine", "update", "gpu-1", "--workspaces", "dev, team", "--workspaces", "dev"),
+        "PATCH",
+        "/v1/machines/gpu-1",
+        _machine("gpu-1"),
+        body={"workspaces": ["dev", "team"]},
+    ),
+    Command(("machine", "remove", MACHINE_ID), "DELETE", f"/v1/machines/{MACHINE_ID}"),
+    Command(
+        ("cloud", "connect", "aws", "--account-id", ACCOUNT),
+        "POST",
+        AWS,
+        AUTHORIZATION,
+        body={"account_id": ACCOUNT},
+    ),
+    Command(
+        ("cloud", "connect", "aws", "--account-id", ACCOUNT, "--role-arn", ROLE),
+        "POST",
+        AWS,
+        AUTHORIZATION,
+        body={"account_id": ACCOUNT, "role_arn": ROLE},
+    ),
+    Command(
+        ("cloud", "reconnect", "--role-arn", ROLE),
+        "POST",
+        f"{AWS}/reconnect",
+        {**AUTHORIZATION, "connection": _connection("reconnect_pending")},
+        body={"role_arn": ROLE},
+    ),
+    Command(("cloud", "cancel-reconnect"), "DELETE", f"{AWS}/reconnect", _connection("ready")),
+    Command(("cloud", "retry"), "POST", f"{AWS}/retry", _connection("action_required")),
+    Command(
+        ("cloud", "disconnect"),
+        "DELETE",
+        AWS,
+        {"connection": _connection("disconnect_draining")},
+        reads={AWS: {"connection": _connection("ready")}},
+    ),
+    Command(("cloud", "forget", "--yes"), "POST", f"{AWS}/forget", {"left_in_aws": []}),
+]
+
+
+def _reply(payload: object) -> Reply:
+    if payload is None:
+        return 204, {}, b""
+    if isinstance(payload, bytes):
+        return 200, {}, payload
+    return json_reply(payload)
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=lambda command: " ".join(command.argv[:3]))
+def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Command) -> None:
+    for path, payload in command.reads.items():
+        fake_api.route("GET", path)(lambda _, payload=payload: _reply(payload))
+    fake_api.route(command.method, command.path)(lambda _: _reply(command.reply))
+
+    result = invoke_cli("--json", *command.argv)
+
+    assert result.exit_code == 0, result.output
+    (request,) = fake_api.calls(command.method, command.path)
+    if command.body is None:
+        assert not request.body
+    else:
+        assert request.json() == command.body
+    assert {name: request.query[name] for name in command.query} == command.query
+
+
+@pytest.mark.parametrize(
+    ("connection", "code"),
+    [
+        (_connection("ready"), 0),
+        (
+            _connection(
+                "degraded",
+                pending_authorization={
+                    "generation": 1,
+                    "authorization_mode": "managed_stack",
+                    "phase": "degraded",
+                    "created_at": NOW,
+                    "updated_at": NOW,
+                    "error_code": "assume_role_denied",
+                    "error_message": "The role does not trust the platform.",
+                },
+            ),
+            1,
+        ),
+    ],
+    ids=["validated", "refused"],
+)
+def test_cloud_validate_exits_non_zero_when_aws_refuses_the_authorization(
+    fake_api: FakeApi, connection: dict[str, object], code: int
+) -> None:
+    fake_api.route("POST", f"{AWS}/validate")(lambda _: json_reply(connection))
+
+    result = invoke_cli("--json", "cloud", "validate")
+
+    assert result.exit_code == code, result.output
+    assert json.loads(result.stdout)["phase"] == connection["phase"]
+
+
+@pytest.mark.parametrize(
+    ("stopped", "code"),
+    [
+        ({"kind": "pod", "exit_code": 0}, 0),
+        ({"kind": "pod", "exit_code": 3}, 3),
+        ({"stop_reason": "crashed"}, 1),
+    ],
+    ids=["command succeeded", "command failed", "crashed"],
+)
+def test_container_attach_follows_the_container_and_exits_with_its_outcome(
+    fake_api: FakeApi, stopped: dict[str, object], code: int
+) -> None:
+    states = iter(["ready"])
+
+    @fake_api.route("GET", BOX)
+    def container(_: ApiRequest) -> Reply:
+        state = next(states, "stopped")
+        extra = stopped if state == "stopped" else {"kind": stopped.get("kind", "function")}
+        return json_reply(container_record(CONTAINER_ID, RELEASE_ID, state, **extra))
+
+    line: dict[str, object] = {"id": 1, "stream": "stdout", "data": "serving", "time": NOW}
+    fake_api.route("GET", f"{BOX}/output")(
+        lambda _: (
+            200,
+            {"Content-Type": "application/x-ndjson"},
+            [json.dumps(line).encode() + b"\n"],
+        )
+    )
+    fake_api.route("GET", f"{BOX}/logs")(
+        lambda _: (200, {}, ndjson(log_record(TASK_ID, 1, "serving")))
+    )
+
+    result = invoke_cli("container", "attach", CONTAINER_ID)
+
+    assert result.exit_code == code, result.output
+    assert "serving" in result.output

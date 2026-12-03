@@ -65,9 +65,7 @@ type AllocationsRow struct {
 
 // Reserved amount-seconds per workspace, app and bucket, where the amount
 // weighs CPU, memory and GPU reservations. A container reserves capacity
-// on its host from assignment until it stops. The live partial index and the
-// stopped index together find every container alive in the range without
-// reading older history.
+// on its host from assignment until it stops.
 func (q *Queries) Allocations(ctx context.Context, arg AllocationsParams) ([]AllocationsRow, error) {
 	rows, err := q.db.Query(ctx, allocations,
 		arg.BucketWidth,
@@ -181,7 +179,6 @@ type LiveContainerCountsRow struct {
 	Containers int32
 }
 
-// From the containers_live_workspace partial index of each workspace.
 func (q *Queries) LiveContainerCounts(ctx context.Context, workspaceIds []uuid.UUID) ([]LiveContainerCountsRow, error) {
 	rows, err := q.db.Query(ctx, liveContainerCounts, workspaceIds)
 	if err != nil {

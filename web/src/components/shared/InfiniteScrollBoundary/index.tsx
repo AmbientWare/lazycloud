@@ -3,19 +3,26 @@ import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
+export type NextPageQuery = {
+  isFetchingNextPage: boolean;
+  isFetchNextPageError: boolean;
+  fetchNextPage: () => Promise<unknown>;
+};
+
 export function InfiniteScrollBoundary({
   nextCursor,
-  loading,
-  error,
-  onLoadMore,
+  query,
   resourceLabel,
 }: {
   nextCursor: string | undefined;
-  loading: boolean;
-  error: boolean;
-  onLoadMore: () => void;
+  query: NextPageQuery;
   resourceLabel: string;
 }) {
+  const {
+    isFetchingNextPage: loading,
+    isFetchNextPageError: error,
+    fetchNextPage: loadMore,
+  } = query;
   const boundaryRef = useRef<HTMLDivElement>(null);
   const requestedCursorRef = useRef<string | undefined>(undefined);
 
@@ -27,13 +34,13 @@ export function InfiniteScrollBoundary({
       ([entry]) => {
         if (!entry?.isIntersecting || requestedCursorRef.current === nextCursor) return;
         requestedCursorRef.current = nextCursor;
-        onLoadMore();
+        void loadMore();
       },
       { rootMargin: "0px 0px 160px" },
     );
     observer.observe(boundary);
     return () => observer.disconnect();
-  }, [error, loading, nextCursor, onLoadMore]);
+  }, [error, loading, nextCursor, loadMore]);
 
   if (!nextCursor) {
     return (
@@ -59,7 +66,7 @@ export function InfiniteScrollBoundary({
           size="sm"
           onClick={() => {
             requestedCursorRef.current = undefined;
-            onLoadMore();
+            void loadMore();
           }}
         >
           Retry loading {resourceLabel}

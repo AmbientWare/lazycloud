@@ -7,9 +7,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// A release pins the image by digest the workspace could deploy when it was
-// created; a caller cannot send a reference, and a later publish of the image
-// does not change the release.
 func TestDeployPinsTheImageReference(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -23,7 +20,6 @@ with ws as (select id from workspaces where name = 'acme'),
 insert into workspace_images (workspace_id, image_digest) select ws.id, img.digest from ws, img`, first); err != nil {
 		t.Fatal(err)
 	}
-	// Each reference is published as a build publishes it: converted.
 	converted := func(reference string) {
 		t.Helper()
 		if _, err := e.pool.Exec(ctx, `

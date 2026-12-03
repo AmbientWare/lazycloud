@@ -23,8 +23,6 @@ type CheckQuotasParams struct {
 	Markets []string
 }
 
-// A read of one account's quotas in one region that failed: the region
-// waits the recheck before the next, and its quotas stay as last read.
 func (q *Queries) CheckQuotas(ctx context.Context, arg CheckQuotasParams) error {
 	_, err := q.db.Exec(ctx, checkQuotas,
 		arg.Owner,
@@ -95,8 +93,6 @@ type RefuseQuotaParams struct {
 	Seconds    float64
 }
 
-// EC2 refused one account a launch or start for quota: the class has no
-// room in the region until the cooldown ends, whatever the quota read said.
 func (q *Queries) RefuseQuota(ctx context.Context, arg RefuseQuotaParams) error {
 	_, err := q.db.Exec(ctx, refuseQuota,
 		arg.Owner,
@@ -123,8 +119,6 @@ type UpsertQuotasParams struct {
 	Vcpus   []int32
 }
 
-// One account's EC2 vCPU quotas in one region, in one statement. The
-// arrays have one element per quota.
 func (q *Queries) UpsertQuotas(ctx context.Context, arg UpsertQuotasParams) error {
 	_, err := q.db.Exec(ctx, upsertQuotas,
 		arg.Owner,

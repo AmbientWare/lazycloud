@@ -16,20 +16,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// The host offers every core; the agent keeps its CPU through cgroup weight
-// (renderUnit in cmd/agent, deploy/ami/node-setup.sh). Memory keeps a reserve
-// for the agent, Docker and the kernel: the larger of a fixed floor and a
-// tenth of the machine. An explicit limit replaces what was detected.
-const reserveMemoryBytes = 512 << 20
+const (
+	reserveMemoryFloorBytes = 512 << 20
+	reserveMemoryFraction   = 10
+)
 
-// gpuQueryTimeout bounds nvidia-smi; a hung driver means no GPUs.
+func reservedMemory(total int64) int64 {
+	return max(reserveMemoryFloorBytes, total/reserveMemoryFraction)
+}
+
 const gpuQueryTimeout = 5 * time.Second
 
-// Preflight check severities.
 const (
 	severityInfo  = "info"
 	severityError = "error"
@@ -45,14 +47,12 @@ type Limits struct {
 	GPUIDs []string
 }
 
-// gpuDevice is one NVIDIA GPU as nvidia-smi reports it.
 type gpuDevice struct {
 	Index string
 	UUID  string
 	Model string
 }
 
-// detected is the machine before limits.
 type detected struct {
 	topology    cpu.Topology
 	cpuMillis   cpu.Millis
@@ -72,11 +72,8 @@ func detect(ctx context.Context) (detected, error) {
 	return detected{topology: topology, cpuMillis: topology.CPUMillis(), memoryBytes: memory, gpus: detectGPUs(ctx)}, nil
 }
 
-// cpuRoot is where the kernel lists the machine's hardware threads.
 const cpuRoot = "/sys/devices/system/cpu"
 
-// detectTopology counts the online hardware threads under root and the
-// cores they run on: threads that list the same siblings share a core.
 func detectTopology(root string) (cpu.Topology, error) {
 	lists, err := filepath.Glob(filepath.Join(root, "cpu[0-9]*", "topology", "thread_siblings_list"))
 	if err != nil {
@@ -84,7 +81,7 @@ func detectTopology(root string) (cpu.Topology, error) {
 	}
 	cores := map[string]bool{}
 	for _, path := range lists {
-		siblings, err := os.ReadFile(path) //nolint:gosec // A sysfs path the glob under root found.
+		siblings, err := os.ReadFile(path) //nolint:gosec // Globbed under the constant cpuRoot.
 		if err != nil {
 			return cpu.Topology{}, fmt.Errorf("read the CPU topology: %w", err)
 		}
@@ -94,15 +91,12 @@ func detectTopology(root string) (cpu.Topology, error) {
 	return t, t.Validate()
 }
 
-// offer is what the host offers after its limits, with the checks that
-// decided it.
 type offer struct {
 	capacity *hostproto.Capacity
 	gpus     []gpuDevice
 	checks   []*hostproto.PreflightCheck
 }
 
-// failed returns the failed error-severity checks.
 func (o offer) failed() []*hostproto.PreflightCheck {
 	var failed []*hostproto.PreflightCheck
 	for _, check := range o.checks {
@@ -113,13 +107,10 @@ func (o offer) failed() []*hostproto.PreflightCheck {
 	return failed
 }
 
-// resolveOffer applies limits to the detected machine. A limit the machine
-// cannot meet is a failed check, so the server shows why the host cannot
-// join.
 func resolveOffer(machine detected, limits Limits) offer {
 	o := offer{capacity: &hostproto.Capacity{
 		CpuMillis:   int64(machine.cpuMillis),
-		MemoryBytes: max(0, machine.memoryBytes-max(reserveMemoryBytes, machine.memoryBytes/10)),
+		MemoryBytes: max(0, machine.memoryBytes-reservedMemory(machine.memoryBytes)),
 	}}
 	if limits.CPUMillis > 0 {
 		ok := limits.CPUMillis <= machine.cpuMillis
@@ -171,11 +162,10 @@ func resolveOffer(machine detected, limits Limits) offer {
 	o.checks = append(o.checks, check("nvidia-runtime", true, "the NVIDIA container runtime is installed", ""))
 	o.gpus = gpus
 	o.capacity.GpuType = models[0]
-	o.capacity.GpuCount = int32(len(gpus)) //nolint:gosec // a host has few GPUs
+	o.capacity.GpuCount = arith.ClampInt32(len(gpus))
 	return o
 }
 
-// selectGPUs picks the offered GPUs and the check that explains the choice.
 func selectGPUs(gpus []gpuDevice, limits Limits) ([]gpuDevice, *hostproto.PreflightCheck) {
 	switch {
 	case len(limits.GPUIDs) > 0:
@@ -211,8 +201,6 @@ func check(name string, ok bool, message, remediation string) *hostproto.Preflig
 	return c
 }
 
-// detectGPUs lists NVIDIA GPUs. A host without nvidia-smi, or one where it
-// fails, has none.
 func detectGPUs(ctx context.Context) []gpuDevice {
 	var gpus []gpuDevice
 	for _, row := range queryGPUs(ctx, gpuQueryTimeout, "index,uuid,name") {
@@ -221,13 +209,10 @@ func detectGPUs(ctx context.Context) []gpuDevice {
 	return gpus
 }
 
-// queryGPUs reads fields, comma-separated nvidia-smi query names, of every
-// GPU: a row of values per GPU, none when nvidia-smi is missing, fails or
-// takes longer than timeout.
 func queryGPUs(ctx context.Context, timeout time.Duration, fields string) [][]string {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+fields, "--format=csv,noheader,nounits").Output() //nolint:gosec // Fixed query names.
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+fields, "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return nil
 	}
@@ -258,18 +243,8 @@ func nvidiaRuntimeInstalled() bool {
 	return false
 }
 
-// gpuAliases maps compact names to the platform's model vocabulary, most
-// specific first.
-var gpuAliases = [...]struct{ alias, model string }{ //nolint:gochecknoglobals // constant table
-	{"RTXPRO6000", "RTXPro6000"},
-	{"GH200", "GH200"}, {"H200", "H200"}, {"H100", "H100"},
-	{"L40S", "L40S"}, {"L40", "L40"}, {"L4", "L4"}, {"T4", "T4"}, {"A10G", "A10G"},
-}
-
 var nonAlphanumeric = regexp.MustCompile(`[^A-Z0-9]+`)
 
-// gpuModel normalizes an nvidia-smi name to the platform's model names. A
-// card outside that vocabulary keeps its compact name, such as RTX3090.
 func gpuModel(name string) string {
 	key := nonAlphanumeric.ReplaceAllString(strings.ToUpper(strings.TrimSpace(name)), "")
 	for _, vendor := range []string{"NVIDIA", "GEFORCE", "TESLA", "QUADRO"} {
@@ -283,7 +258,11 @@ func gpuModel(name string) string {
 			return "A100-40"
 		}
 	}
-	for _, a := range gpuAliases {
+	for _, a := range [...]struct{ alias, model string }{
+		{"RTXPRO6000", "RTXPro6000"},
+		{"GH200", "GH200"}, {"H200", "H200"}, {"H100", "H100"},
+		{"L40S", "L40S"}, {"L40", "L40"}, {"L4", "L4"}, {"T4", "T4"}, {"A10G", "A10G"},
+	} {
 		if strings.Contains(key, a.alias) {
 			return a.model
 		}
@@ -300,23 +279,27 @@ func ParseCPU(value string) (cpu.Millis, error) {
 	return cpu.Millis(math.Floor(cores*1000 + 0.5)), nil
 }
 
-// memoryUnits are suffixes and their size in MB (MiB), longest first.
-// Decimal suffixes count 1000 MB per GB. A bare number is MB.
-var memoryUnits = [...]struct { //nolint:gochecknoglobals // constant table
-	suffix string
-	mb     float64
-}{
-	{"tib", 1 << 20}, {"tb", 1e6}, {"gib", 1 << 10}, {"gb", 1e3}, {"gi", 1 << 10}, {"g", 1e3},
-	{"mib", 1}, {"mb", 1}, {"mi", 1}, {"m", 1},
-}
+const (
+	mibPerMiB       = 1
+	mibPerGiB       = 1 << 10
+	mibPerTiB       = 1 << 20
+	mibPerDecimalGB = 1000
+	mibPerDecimalTB = 1000 * mibPerDecimalGB
+)
 
 // ParseMemory reads a size such as 16gib, 512mb or 2048 (MB) as bytes.
 func ParseMemory(value string) (int64, error) {
 	text := strings.ToLower(strings.TrimSpace(value))
-	scale := 1.0
-	for _, unit := range memoryUnits {
+	scale := float64(mibPerMiB)
+	for _, unit := range [...]struct {
+		suffix string
+		mib    float64
+	}{
+		{"tib", mibPerTiB}, {"tb", mibPerDecimalTB}, {"gib", mibPerGiB}, {"gb", mibPerDecimalGB}, {"gi", mibPerGiB}, {"g", mibPerDecimalGB},
+		{"mib", mibPerMiB}, {"mb", mibPerMiB}, {"mi", mibPerMiB}, {"m", mibPerMiB},
+	} {
 		if strings.HasSuffix(text, unit.suffix) {
-			text, scale = strings.TrimSpace(strings.TrimSuffix(text, unit.suffix)), unit.mb
+			text, scale = strings.TrimSpace(strings.TrimSuffix(text, unit.suffix)), unit.mib
 			break
 		}
 	}

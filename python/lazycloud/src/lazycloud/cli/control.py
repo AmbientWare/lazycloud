@@ -17,13 +17,11 @@ def api_session(
     workspace: str | None = None,
     timeout_seconds: float = 10.0,
 ) -> tuple[ApiClient, str]:
-    """The public API client and the workspace a command acts in."""
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
     return api_client(config), require_workspace(config)
 
 
 def workloads(*, workspace: str | None = None, timeout_seconds: float = 10.0) -> WorkloadsClient:
-    """The workload operations of the workspace a command acts in."""
     return workloads_client(
         resolve_control_client_config(workspace=workspace, timeout_seconds=timeout_seconds)
     )

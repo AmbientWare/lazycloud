@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -57,7 +58,7 @@ func (e *Execution) AppendLogs(ctx context.Context, host compute.HostID, contain
 		Data:        make([]string, len(lines)),
 		LoggedAt:    make([]time.Time, len(lines)),
 		ContainerID: uuid.UUID(container),
-		HostID:      hostUUID(host),
+		HostID:      host.Ref(),
 	}
 	for n, line := range lines {
 		params.AttemptIds[n] = uuid.UUID(line.Attempt)
@@ -121,12 +122,9 @@ type LogQuery struct {
 	Heartbeat time.Duration
 }
 
-// logBatch bounds one read of a log.
 const logBatch = 500
 
-// unsettledRetry is how soon a follower reads again after stopping at a line
-// whose transaction may still have older lines in flight.
-const unsettledRetry = 50 * time.Millisecond
+const rereadUnsettledAfter = 50 * time.Millisecond
 
 // logPosition is a position in (writer, id) order. Writers commit identity
 // values out of order, but a transaction that commits after a read has a
@@ -161,9 +159,7 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 		idle = time.NewTimer(query.Heartbeat)
 		defer idle.Stop()
 	}
-	// Check the source before reading any entry, so an unknown one fails
-	// before the stream starts.
-	finished, err := e.logSourceFinished(ctx, workspace, source)
+	finishedBeforeRead, err := e.logSourceFinished(ctx, workspace, source)
 	if err != nil {
 		return err
 	}
@@ -188,22 +184,20 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 		}
 		cursor = page.cursor
 		if !query.Follow {
-			// A read without follow waits briefly for lines in flight, so it
-			// returns what had committed when it began.
 			if !page.unsettled || time.Now().After(settleBy) {
 				return nil
 			}
-			if !hostproto.Sleep(ctx, unsettledRetry) {
+			if !hostproto.Sleep(ctx, rereadUnsettledAfter) {
 				return nil
 			}
 			continue
 		}
-		if finished && !page.unsettled {
+		if finishedBeforeRead && !page.unsettled {
 			return nil
 		}
 		var retry <-chan time.Time
 		if page.unsettled {
-			retry = time.After(unsettledRetry)
+			retry = time.After(rereadUnsettledAfter)
 		}
 		select {
 		case <-wake:
@@ -215,23 +209,17 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 		case <-ctx.Done():
 			return nil
 		}
-		// Read the state before the entries: entries a finished source
-		// wrote are all visible to the read that follows.
-		if finished, err = e.logSourceFinished(ctx, workspace, source); err != nil {
+		if finishedBeforeRead, err = e.logSourceFinished(ctx, workspace, source); err != nil {
 			return err
 		}
 	}
 }
 
-// logPage is where a drain of settled entries ended.
 type logPage struct {
-	cursor logPosition
-	// unsettled means the drain stopped at an entry an older running
-	// transaction may still precede.
+	cursor    logPosition
 	unsettled bool
 }
 
-// drainLogs sends every settled entry after cursor in batches.
 func (e *Execution) drainLogs(ctx context.Context, source LogSource, cursor logPosition, send func([]LogEntry) error) (logPage, error) {
 	page := logPage{cursor: cursor}
 	for {
@@ -262,8 +250,6 @@ func (e *Execution) drainLogs(ctx context.Context, source LogSource, cursor logP
 	}
 }
 
-// startCursor is where a stream begins: after the entry the client names,
-// or at the last query.Tail entries when that is later.
 func (e *Execution) startCursor(ctx context.Context, source LogSource, query LogQuery) (logPosition, error) {
 	cursor := logPosition{id: query.After}
 	if query.After > 0 {
@@ -278,7 +264,7 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 	if query.Tail <= 0 {
 		return cursor, nil
 	}
-	n := int32(min(query.Tail, maxPage)) //nolint:gosec // Bounded by maxPage.
+	n := arith.ClampInt32(min(query.Tail, database.MaxPage))
 	var tail logPosition
 	var err error
 	switch source.Kind {
@@ -296,13 +282,11 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 		tail = logPosition{writer: row.Writer, id: row.ID}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Fewer lines than the tail: start at the beginning.
 		return cursor, nil
 	}
 	if err != nil {
 		return logPosition{}, fmt.Errorf("read log tail: %w", err)
 	}
-	// Just before the oldest tail line.
 	tail.id--
 	if cursor.less(tail) {
 		return tail, nil
@@ -310,7 +294,6 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 	return cursor, nil
 }
 
-// logRows reads up to logBatch entries after cursor in (writer, id) order.
 func (e *Execution) logRows(ctx context.Context, source LogSource, cursor logPosition) ([]TaskLogsAfterRow, error) {
 	var rows []TaskLogsAfterRow
 	var err error
@@ -349,8 +332,6 @@ func (e *Execution) CheckLogSource(ctx context.Context, workspace identity.Works
 	return err
 }
 
-// logSourceFinished reports whether the source writes no more lines, after
-// checking it belongs to the workspace.
 func (e *Execution) logSourceFinished(ctx context.Context, workspace identity.WorkspaceID, source LogSource) (bool, error) {
 	var finished bool
 	var err error
@@ -375,9 +356,4 @@ func (e *Execution) logSourceFinished(ctx context.Context, workspace identity.Wo
 		return false, fmt.Errorf("read log source: %w", err)
 	}
 	return finished, nil
-}
-
-func hostUUID(host compute.HostID) *uuid.UUID {
-	id := uuid.UUID(host)
-	return &id
 }

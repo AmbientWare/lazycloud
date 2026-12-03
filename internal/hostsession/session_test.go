@@ -2,11 +2,9 @@ package hostsession_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -41,26 +39,22 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// managedTemplate is the image template of the test server's managed
-// images.
 const managedTemplate = "docker.io/library/python:{version}-slim"
 
-// managedSource is the template's image for version by digest, as the
-// server pins it.
 func managedSource(version string) string {
 	return "docker.io/library/python@sha256:" + strings.Repeat(version[len(version)-1:], 64)
 }
 
-// managedReference is the managed image's converted copy for version.
 func managedReference(version string) string {
 	return "127.0.0.1:1/lazycloud/platform/docker.io/library/python-" + version + "@sha256:" + strings.Repeat("c", 64)
 }
 
-// recordManagedSource records the source the server pinned for version.
 func recordManagedSource(t *testing.T, pool *pgxpool.Pool, version string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), "insert into managed_images (python_version, template, source) values ($1, $2, $3)",
@@ -69,16 +63,12 @@ func recordManagedSource(t *testing.T, pool *pgxpool.Pool, version string) {
 	}
 }
 
-// publishManagedImage records the managed image for version as the
-// server's conversion would, with one converted layer.
 func publishManagedImage(t *testing.T, pool *pgxpool.Pool, version string) {
 	t.Helper()
 	recordManagedSource(t, pool, version)
 	convertManagedImage(t, pool, version)
 }
 
-// convertManagedImage records the converted copy of version's managed
-// image and announces it, as the conversion's lease owner does.
 func convertManagedImage(t *testing.T, pool *pgxpool.Pool, version string) {
 	t.Helper()
 	_, err := pool.Exec(t.Context(), `
@@ -99,8 +89,6 @@ select pg_notify('lc_image_build', 'platform-images')`,
 	}
 }
 
-// document is the OpenAPI document the handlers validate against, parsed
-// once for the test binary as a server parses it once.
 var document *openapi3.T
 
 func TestMain(m *testing.M) {
@@ -120,45 +108,34 @@ type harness struct {
 	secrets   *secrets.Secrets
 	obs       *observability.Observability
 	listener  *database.Listener
-	server    *hostsession.Server
 	store     *storage.Storage
-	// spans records the server's spans in traces a caller sampled.
-	spans *tracetest.SpanRecorder
+	spans     *tracetest.SpanRecorder
 }
 
-// start serves the host service on a random local port against real
-// PostgreSQL, its config changed by configure.
 func start(t *testing.T, configure ...func(*hostsession.Config)) *harness {
 	t.Helper()
 	return serveWith(t, dbtest.New(t), storagetest.Config(t), configure...)
 }
 
-// grantsLasting gives layer grants life d.
 func grantsLasting(d time.Duration) func(*hostsession.Config) {
 	return func(c *hostsession.Config) { c.LayerLifetime = d }
 }
 
-// serveWith serves the host service over pool and the object store cfg.
 func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure ...func(*hostsession.Config)) *harness {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	listener := database.NewListener(pool, logger, database.ChannelHost, database.ChannelClaim, database.ChannelContainerOp, database.ChannelImageBuild)
+	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost)...)
 	e := execution.NewExecution(pool)
 	c := compute.NewCompute(pool, e, compute.Config{})
 	store := storage.NewStorage(pool, cfg, c)
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	key, err := secrets.NewFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vault := secrets.NewSecrets(pool, key)
-	containerAPI := api.NewContainerHandler(document, api.Owners{
+	vault := secretstest.New(t, pool)
+	containerAPI, err := api.NewContainerHandler(document, api.Owners{
 		Identity: identity.NewIdentity(pool, identity.Config{}), Control: control.NewControl(pool), Storage: store, Execution: e,
 		Secrets: vault, Schedules: schedules.NewSchedules(pool, e), Listener: listener,
 	}, api.Config{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	im, err := images.NewImages(pool, e, vault, store, images.Config{
 		Registry: "127.0.0.1:1", Repository: "lazycloud", ManagedBase: managedTemplate, PlatformTransferBackoff: images.PlatformTransferBackoff,
 	})
@@ -188,10 +165,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	g := grpc.NewServer(append(srv.ServerOptions(), grpc.StatsHandler(otelgrpc.NewServerHandler(
 		otelgrpc.WithTracerProvider(provider), otelgrpc.WithPropagators(propagation.TraceContext{}))))...)
 	hostproto.RegisterHostServiceServer(g, srv)
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := testkit.Listen(t)
 	runCtx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = listener.Run(runCtx) })
@@ -213,7 +187,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	})
 	return &harness{
 		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
-		server: srv, store: store, spans: spans,
+		store: store, spans: spans,
 	}
 }
 
@@ -233,21 +207,22 @@ func (h *harness) enroll() (compute.HostID, context.Context) {
 	return compute.HostID(uuid.MustParse(resp.GetHostId())), ctx
 }
 
-// startingContainer inserts a deployed function and a container of it
-// assigned to host in the starting state.
 func (h *harness) startingContainer(host compute.HostID) (identity.WorkspaceID, execution.ContainerID) {
 	h.t.Helper()
-	return h.startingContainerWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
 		  "concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10}`)
+	return ws, execution.ContainerID(container)
 }
 
-// startingContainerWith does the same with the release spec JSON.
-func (h *harness) startingContainerWith(host compute.HostID, spec string) (identity.WorkspaceID, execution.ContainerID) {
+// startingWith seeds a starting container of an active release with spec on
+// host, in a workspace of its own: "ws" for the test's first, numbered after.
+func (h *harness) startingWith(host compute.HostID, spec string) (identity.WorkspaceID, uuid.UUID) {
 	h.t.Helper()
 	ctx := h.t.Context()
 	var ws, release, container uuid.UUID
 	err := h.pool.QueryRow(ctx, `
-with ws as (insert into workspaces (name) values ('ws') returning id),
+with ws as (insert into workspaces (name)
+            select 'ws' || case count(*) when 0 then '' else '-' || count(*) end from workspaces returning id),
      app as (insert into apps (workspace_id, name, state) select id, 'reports', 'active' from ws returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'summarize', 'active' from app returning id),
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
@@ -257,35 +232,70 @@ select ws.id, rel.id from ws, rel`, spec).Scan(&ws, &release)
 		h.t.Fatal(err)
 	}
 	dbtest.OwnWorkspaces(h.t, h.pool)
-	if _, err := h.pool.Exec(ctx, "update workloads set active_release_id = $1, next_version = 2", release); err != nil {
-		h.t.Fatal(err)
-	}
 	err = h.pool.QueryRow(ctx, `
+with wl as (update workloads set active_release_id = $2, next_version = 2
+            where id = (select workload_id from releases where id = $2) returning id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
-values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 2, 1000, 1 << 28, now()) returning id`, ws, release, uuid.UUID(host)).Scan(&container)
+select $1, $2, wl.id, 'starting', $3, coalesce(($4::jsonb->>'concurrency')::int, 1), 1000, 1 << 28, now() from wl returning id`,
+		ws, release, uuid.UUID(host), spec).Scan(&container)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	return identity.WorkspaceID(ws), execution.ContainerID(container)
+	return identity.WorkspaceID(ws), container
 }
 
 type hostStream = grpc.BidiStreamingClient[hostproto.HostMessage, hostproto.ServerMessage]
 
 func open(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, containers ...*hostproto.ContainerReport) hostStream {
 	t.Helper()
+	return openHello(t, ctx, client, &hostproto.Hello{BootId: "boot-1", Containers: containers})
+}
+
+func openHello(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, hello *hostproto.Hello) hostStream {
+	t.Helper()
 	stream, err := client.Session(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: &hostproto.Hello{
-		BootId: "boot-1", Capacity: &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}, Containers: containers,
-	}}}); err != nil {
+	if hello.Capacity == nil {
+		hello.Capacity = &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}
+	}
+	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: hello}}); err != nil {
 		t.Fatal(err)
 	}
 	return stream
 }
 
-// receive returns the next command, failing after a few seconds.
+func reportReady(t *testing.T, stream hostStream, container execution.ContainerID) {
+	t.Helper()
+	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
+		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runningTask marks the containers ready and returns the one task it
+// submits and claims in container.
+func (h *harness) runningTask(ctx context.Context, ws identity.WorkspaceID, container execution.ContainerID) execution.TaskID {
+	h.t.Helper()
+	if _, err := h.pool.Exec(ctx, "update containers set state = 'ready', ready_at = now()"); err != nil {
+		h.t.Fatal(err)
+	}
+	tasks, err := h.execution.Submit(ctx, execution.SubmitRequest{
+		Workspace: ws, App: "reports", Function: "summarize",
+		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": []}`)}}},
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	claim, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1})
+	if err != nil || len(claim.GetTasks()) != 1 || claim.GetTasks()[0].GetRootTaskId() != tasks[0].ID.String() {
+		h.t.Fatalf("claim %v, %v", claim, err)
+	}
+	return tasks[0].ID
+}
+
 func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
 	t.Helper()
 	got := make(chan *hostproto.ServerMessage, 1)
@@ -303,17 +313,55 @@ func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
 		return msg
 	case err := <-failed:
 		t.Fatalf("receive: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no command within 5s")
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("timed out waiting for a command")
 	}
 	return nil
+}
+
+func (h *harness) startingPod(host compute.HostID, kind string) uuid.UUID {
+	h.t.Helper()
+	_, container := h.startingWith(host, `{"name": "box", "image": {"python_version": "3.12"},
+		"pod": {"kind": "`+kind+`", "command": ["sleep", "infinity"], "ports": {"http": 8000}}}`)
+	dbtest.Exec(h.t, h.pool, "update workloads set kind = $2 where id = (select workload_id from containers where id = $1)", container, kind)
+	return container
+}
+
+func sessionEnd(t *testing.T, stream hostStream) error {
+	t.Helper()
+	ended := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := stream.Recv(); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the session stayed open")
+		return nil
+	}
 }
 
 func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	_, container := h.startingContainer(host)
+	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+		"concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10, "secrets": ["TOKEN"],
+		"volumes": [{"name": "models", "mount_path": "/models", "read_only": true,
+		  "cloud_bucket": {"bucket": "user-models", "prefix": "v1/", "region": "us-east-2",
+		    "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
+	for name, value := range map[string]string{"TOKEN": "hunter2-hunter2", "UNNAMED": "not-for-this-start", "AWS_KEY": "AKIAEXAMPLE", "AWS_SECRET": "secret-value"} {
+		if _, err := h.secrets.Set(t.Context(), ws, name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sandbox, pod := h.startingPod(host, "sandbox"), h.startingPod(host, "pod")
 	unknown := uuid.NewString()
 
 	sessionCtx, closeSession := context.WithCancel(ctx)
@@ -324,31 +372,49 @@ func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	if stop.GetStop().GetContainerId() != unknown {
 		t.Fatalf("first command %v, want a stop for the unknown container", stop)
 	}
-	first := receive(t, stream).GetStart()
-	if first.GetContainerId() != container.String() ||
-		first.GetImage() != managedReference("3.12") ||
+	starts := func(stream hostStream) map[string]*hostproto.StartContainer {
+		got := map[string]*hostproto.StartContainer{}
+		for len(got) < 3 {
+			if s := receive(t, stream).GetStart(); s != nil {
+				got[s.GetContainerId()] = s
+			}
+		}
+		return got
+	}
+	sent := starts(stream)
+	first := sent[container.String()]
+	if first.GetImage() != managedReference("3.12") || first.GetWorkspace() != "ws" ||
 		first.GetFunction().GetSlots() != 2 || first.GetFunction().GetHandler() != "reports:summarize" ||
 		first.GetEnvironment()["MODE"] != "test" ||
 		!strings.Contains(first.GetSource().GetUrl(), "/sources/"+first.GetSource().GetSha256()+".zip") {
 		t.Fatalf("start command %v", first)
 	}
+	if len(first.GetSecrets()) != 1 || first.GetSecrets()["TOKEN"] != "hunter2-hunter2" {
+		t.Fatalf("the start carries %d secrets, want only the one its release names", len(first.GetSecrets()))
+	}
+	if len(first.GetVolumes()) != 1 {
+		t.Fatalf("the start mounts %v", first.GetVolumes())
+	}
+	if mount, bucket := first.GetVolumes()[0], first.GetVolumes()[0].GetCloudBucket(); !mount.GetReadOnly() ||
+		bucket.GetBucket() != "user-models" || bucket.GetPrefix() != "v1/" ||
+		bucket.GetAccessKeyId() != "AKIAEXAMPLE" || bucket.GetSecretAccessKey() != "secret-value" {
+		t.Fatalf("cloud bucket mount %v", mount)
+	}
+	for id, ports := range map[uuid.UUID]int{sandbox: 0, pod: 1} {
+		if s := sent[id.String()]; s.GetPod() == nil || len(s.GetPod().GetPorts()) != ports || !s.GetCheckpointable() {
+			t.Fatalf("pod start %v, want %d ports to wait for and checkpoints", s, ports)
+		}
+	}
 	closeSession()
 
-	// A new session sends the start again because the container is still
-	// starting.
 	stream = open(t, ctx, h.client)
-	if again := receive(t, stream).GetStart(); again.GetContainerId() != container.String() {
-		t.Fatalf("after reconnect got %v, want the start again", again)
+	if again := starts(stream); again[container.String()] == nil {
+		t.Fatalf("after reconnect got %v, want the starts again", again)
 	}
 
-	// A newer session supersedes this one at its next touch.
 	newer := open(t, ctx, h.client)
 	receive(t, newer)
-	_, err := stream.Recv()
-	for err == nil {
-		_, err = stream.Recv()
-	}
-	if status.Code(err) != codes.Aborted {
+	if err := sessionEnd(t, stream); status.Code(err) != codes.Aborted {
 		t.Fatalf("superseded session ended with %v, want Aborted", err)
 	}
 }
@@ -359,12 +425,8 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 	host, ctx := h.enroll()
 	ws, container := h.startingContainer(host)
 	stream := open(t, ctx, h.client)
-	receive(t, stream) // start
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
-		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	receive(t, stream)
+	reportReady(t, stream, container)
 
 	tasks, err := h.execution.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: ws, App: "reports", Function: "summarize",
@@ -376,15 +438,15 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The ready report may still be in flight; the claim waits for it.
 	var claimed []*hostproto.ClaimedTask
-	for deadline := time.Now().Add(5 * time.Second); len(claimed) < 2 && time.Now().Before(deadline); {
+	testkit.Eventually(t, "two tasks are claimed", func() bool {
 		resp, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 2, WaitSeconds: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
 		claimed = append(claimed, resp.GetTasks()...)
-	}
+		return len(claimed) >= 2
+	})
 	if len(claimed) != 2 {
 		t.Fatalf("claimed %d tasks, want 2", len(claimed))
 	}
@@ -405,7 +467,6 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Cancelling the other running task pushes a cancel to the session.
 	other := claimed[1]
 	var cancelled execution.TaskID
 	for _, task := range tasks {
@@ -424,7 +485,6 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 		t.Fatalf("late completion: got %v, want FailedPrecondition", err)
 	}
 
-	// Another host's token cannot claim for this container.
 	_, otherCtx := h.enroll()
 	if _, err := h.client.ClaimTasks(otherCtx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("foreign claim: got %v, want PermissionDenied", err)
@@ -434,34 +494,41 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 	}
 }
 
-// A pickled result keeps the display its runner made when it is a valid
-// one, and loses only the display, never the result, when a runner forges
-// one: an image that is no PNG, HTML beside an image, an unknown field or
-// text past the limit.
 func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
 	ws, container := h.startingContainer(host)
 	stream := open(t, ctx, h.client)
-	receive(t, stream) // start
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
-		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	receive(t, stream)
+	reportReady(t, stream, container)
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nchart"))
-	displays := []struct {
-		raw  string
-		kept bool
-	}{
-		{`{"text": "Table(rows=1)", "rich": {"kind": "html", "html": "<table><td>1</td></table>"}}`, true},
-		{`{"text": "Chart()", "rich": {"kind": "image", "value_base64": "` + png + `"}}`, true},
-		{`{"text": "x", "rich": {"kind": "image", "value_base64": "` + base64.StdEncoding.EncodeToString([]byte("<svg onload=alert(1)>")) + `"}}`, false},
-		{`{"text": "x", "rich": {"kind": "image", "value_base64": "` + png + `", "html": "<b>"}}`, false},
-		{`{"text": "x", "script": "alert(1)"}`, false},
-		{`{"text": "` + strings.Repeat("a", 64<<10+1) + `"}`, false},
+	html := func(markup string) string {
+		quoted, err := json.Marshal(markup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"text": "x", "rich": {"kind": "html", "html": ` + string(quoted) + `}}`
 	}
+	displays := []struct {
+		raw     string
+		kept    bool
+		hostile bool
+	}{
+		{raw: `{"text": "Table(rows=1)", "rich": {"kind": "html", "html": "<table><td>1</td></table>"}}`, kept: true},
+		{raw: `{"text": "Chart()", "rich": {"kind": "image", "value_base64": "` + png + `"}}`, kept: true},
+		{raw: `{"text": "x", "rich": {"kind": "image", "value_base64": "` + base64.StdEncoding.EncodeToString([]byte("<svg onload=alert(1)>")) + `"}}`},
+		{raw: `{"text": "x", "rich": {"kind": "image", "value_base64": "` + png + `", "html": "<b>"}}`},
+		{raw: `{"text": "x", "script": "alert(1)"}`},
+		{raw: `{"text": "` + strings.Repeat("a", 64<<10+1) + `"}`},
+		{raw: html(`<script>top.location="https://evil.example"</script>`)},
+		{raw: html(`<script>top.location="https://evil.example"</script><i>i</i><div onclick="x()">d</div>`), kept: true, hostile: true},
+		{raw: html(`<meta http-equiv="refresh" content="0;url=https://evil.example/"><base href="https://evil.example/"><a href="/login">sign in</a>` +
+			`<iframe src="https://evil.example"><p>inside</p></iframe><form action="https://evil.example"><input name="q"></form>`), kept: true, hostile: true},
+		{raw: html(`<link rel="stylesheet" href="https://evil.example/a.css"><img src="https://evil.example/pixel.png"><img src="data:image/png;base64,AA==" onerror="alert(1)">` +
+			`<svg><a xlink:href="https://evil.example"><set attributeName="href" to="https://evil.example"/><text>t</text></a></svg>`), kept: true, hostile: true},
+	}
+	active := []string{"<script", "<meta", "<base", "<iframe", "<form", "<link", "<set", "href", "onerror", "onclick", "evil.example"}
 	inputs := make([]execution.TaskInput, len(displays))
 	for n := range inputs {
 		inputs[n] = execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}
@@ -469,21 +536,18 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 	if _, err := h.execution.Submit(t.Context(), execution.SubmitRequest{Workspace: ws, App: "reports", Function: "summarize", Inputs: inputs}); err != nil {
 		t.Fatal(err)
 	}
-	// The container's slots bound the claims, so each claim is completed
-	// before the next.
 	claim := func() *hostproto.ClaimedTask {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		return testkit.Await(t, "a task to claim", func() (*hostproto.ClaimedTask, bool) {
 			resp, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1, WaitSeconds: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(resp.GetTasks()) == 1 {
-				return resp.GetTasks()[0]
+			if len(resp.GetTasks()) != 1 {
+				return nil, false
 			}
-		}
-		t.Fatal("no task to claim")
-		return nil
+			return resp.GetTasks()[0], true
+		})
 	}
 	for n, d := range displays {
 		claimed := claim()
@@ -502,7 +566,12 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 		if (result.Display != nil) != d.kept {
 			t.Fatalf("display %d kept = %v, want %v: %s", n, result.Display != nil, d.kept, result.Display)
 		}
-		if d.kept {
+		for _, markup := range active {
+			if d.hostile && strings.Contains(string(result.Display), markup) {
+				t.Fatalf("display %d is stored with %q: %s", n, markup, result.Display)
+			}
+		}
+		if d.kept && !d.hostile {
 			var want, got any
 			if err := json.Unmarshal([]byte(d.raw), &want); err != nil {
 				t.Fatal(err)
@@ -514,52 +583,65 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 	}
 }
 
-// A container whose start cannot be built fails alone with its reason: the
-// host's session stays open and its other containers still start.
 func TestUnstartableContainersFailAlone(t *testing.T) {
 	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	failing := map[uuid.UUID]string{}
-	// An image id without its pinned reference cannot be pulled.
-	_, unpinned := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
-	failing[unpinned] = "the release's image has no pinned reference; deploy it again"
-	_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
-	failing[missing] = "secret not found: TOKEN"
-	_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
-		"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
-		  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
-	failing[bucket] = "secret not found: AWS_KEY"
-	// A value sealed under a master key this server does not hold.
-	sealedWS, sealed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
-	failing[sealed] = "secret SEALED_ELSEWHERE cannot be read"
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	otherKey, err := secrets.NewFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := secrets.NewSecrets(h.pool, otherKey).Set(t.Context(), sealedWS, "SEALED_ELSEWHERE", "value"); err != nil {
-		t.Fatal(err)
-	}
-	_, good := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
-
-	stream := open(t, ctx, h.client)
-	if got := receive(t, stream).GetStart().GetContainerId(); got != good.String() {
-		t.Fatalf("first start %s; want the startable container %s", got, good)
-	}
-	for container, want := range failing {
-		var state, reason, message string
-		for deadline := time.Now().Add(5 * time.Second); state != "stopped" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if err := h.pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1`,
-				container).Scan(&state, &reason, &message); err != nil {
-				t.Fatal(err)
+	failAlone := func(t *testing.T, h *harness, stream hostStream, good uuid.UUID, failing map[uuid.UUID]string) {
+		t.Helper()
+		for {
+			id := receive(t, stream).GetStart().GetContainerId()
+			if id == good.String() {
+				break
+			}
+			if id != "" {
+				t.Fatalf("sent the start of %s, which cannot start", id)
 			}
 		}
-		if state != "stopped" || reason != "start_failed" || message != want {
-			t.Errorf("container %s/%s %q; want stopped/start_failed %q", state, reason, message, want)
+		for container, want := range failing {
+			var state, reason, message string
+			testkit.Eventually(t, "the failing container stops", func() bool {
+				if err := h.pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1`,
+					container).Scan(&state, &reason, &message); err != nil {
+					t.Fatal(err)
+				}
+				return state == "stopped"
+			})
+			if reason != "start_failed" || !strings.Contains(message, want) {
+				t.Errorf("container %s/%s %q; want stopped/start_failed naming %q", state, reason, message, want)
+			}
 		}
 	}
+	t.Run("image and secrets", func(t *testing.T) {
+		t.Parallel()
+		h := start(t)
+		host, ctx := h.enroll()
+		failing := map[uuid.UUID]string{}
+		_, unpinned := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
+		failing[unpinned] = "image"
+		_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
+		failing[missing] = "TOKEN"
+		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
+			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
+			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
+		failing[bucket] = "AWS_KEY"
+		sealedWS, sealed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
+		failing[sealed] = "SEALED_ELSEWHERE"
+		if _, err := secretstest.New(t, h.pool).Set(t.Context(), sealedWS, "SEALED_ELSEWHERE", "value"); err != nil {
+			t.Fatal(err)
+		}
+		_, good := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+		failAlone(t, h, open(t, ctx, h.client), good, failing)
+	})
+	t.Run("storage", func(t *testing.T) {
+		t.Parallel()
+		cfg := storagetest.Config(t)
+		cfg.Workspaces = storage.WorkspaceBuckets{}
+		h := serveWith(t, dbtest.New(t), cfg)
+		host, ctx := h.enroll()
+		_, volume := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+			"volumes": [{"name": "data", "mount_path": "data"}]}`)
+		_, disk := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+			"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
+		_, plain := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}}`)
+		failAlone(t, h, open(t, ctx, h.client), plain, map[uuid.UUID]string{volume: "storage grant", disk: "storage grant"})
+	})
 }

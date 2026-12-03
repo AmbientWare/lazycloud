@@ -1,6 +1,4 @@
 -- name: DrainContainersOnHost :many
--- Starting and ready containers on the host stop claiming; the host stops
--- them once their running attempts finish.
 update containers
 set state = 'draining', drain_started_at = now()
 where host_id = @host_id and state in ('starting', 'ready')
@@ -8,8 +6,6 @@ where host_id = @host_id and state in ('starting', 'ready')
 returning id, release_id, image_build_id;
 
 -- name: MovableReleasesOnHosts :many
--- The releases with live serve containers on the hosts that could move to
--- Spot.
 select distinct r.id
 from containers c
 join releases r on r.id = c.release_id

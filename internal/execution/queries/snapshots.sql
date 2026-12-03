@@ -1,5 +1,4 @@
 -- name: LockSnapshotSource :one
--- A container that can be snapshotted: ready, on a host, in the workspace.
 select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec
 from containers c
 join releases r on r.id = c.release_id
@@ -17,8 +16,6 @@ select id, container_id, release_id, workspace_id, automatic, state, failure, si
 from memory_snapshots where id = @id;
 
 -- name: PendingSnapshotsOnHost :many
--- Snapshots the host's live containers still owe, with how a pod's
--- automatic one waits for readiness.
 select s.id, s.workspace_id, s.container_id::uuid as container_id, s.automatic, s.created_at, r.spec, s.traceparent
 from memory_snapshots s
 join containers c on c.id = s.container_id
@@ -27,7 +24,6 @@ where c.host_id = @host_id and c.state in ('ready', 'draining') and s.state = 'p
 order by s.id;
 
 -- name: FinishSnapshot :one
--- The host holding the snapshot's container reports its outcome once.
 update memory_snapshots s
 set state = @state, failure = sqlc.narg('failure'), size_bytes = sqlc.narg('size_bytes'),
     sha256 = sqlc.narg('sha256'), finished_at = now()
@@ -36,7 +32,6 @@ where s.id = @id and s.state = 'pending' and c.id = s.container_id and c.id = @c
 returning s.id;
 
 -- name: FailStaleSnapshots :many
--- Pending snapshots whose container stopped or that ran past the deadline.
 update memory_snapshots s
 set state = 'failed', failure = 'the container stopped or the snapshot timed out', finished_at = now()
 where s.id in (
@@ -51,10 +46,6 @@ where s.id in (
 returning s.id;
 
 -- name: TakeAutomaticSnapshots :many
--- Requests a snapshot of the oldest ready serve container of each
--- checkpoint-enabled release with no automatic snapshot pending or
--- available, and returns the hosts to wake. One automatic snapshot per
--- release at a time; a concurrent request loses.
 insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, traceparent)
 select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true, 'pending', sqlc.narg('traceparent')::text
 from containers c
@@ -69,8 +60,6 @@ on conflict (release_id) where automatic and state <> 'failed' do nothing
 returning (select h.host_id from containers h where h.id = container_id) as host_id;
 
 -- name: RestoreSnapshot :one
--- What a starting container restores: its own snapshot, or the available
--- automatic snapshot of its release.
 select s.id, s.sha256::text as sha256, s.automatic, s.workspace_id
 from containers c
 join memory_snapshots s on s.id = c.snapshot_id
@@ -80,7 +69,6 @@ order by (s.id = c.snapshot_id) desc, s.created_at desc
 limit 1;
 
 -- name: RecordRestoreFailed :exec
--- An automatic snapshot that cannot restore is not offered again.
 update memory_snapshots set state = 'failed', failure = 'restore failed: ' || @reason::text
 where id = @id and automatic and state = 'available';
 

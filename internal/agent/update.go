@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,25 +18,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moby/moby/client"
-
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// An installed agent lives in a root directory:
-//
-//	releases/<version>/{lazycloud-agent,lazycloud-snapshotter,supervisor,runtime/<python>}
-//	current  -> releases/<version>
-//	previous -> releases/<version>
-//	agent-service.sh, the service's start wrapper
-//
-// An update unpacks the next release beside the current one, writes the
-// trial marker, switches current and exits. The wrapper rolls current back
-// to previous when the new release starts three times without opening a
-// session.
 const (
 	// AgentExecutable is the agent's name inside a release.
 	AgentExecutable = "lazycloud-agent"
+	// ReleasesDir in the agent root holds one directory per release.
+	ReleasesDir = "releases"
+	// CurrentLink and PreviousLink in the agent root point into ReleasesDir
+	// at the release the service runs and the one it rolls back to.
+	CurrentLink  = "current"
+	PreviousLink = "previous"
 	// TrialFile in the state directory names a release on trial; the wrapper
 	// appends a line per start.
 	TrialFile = "update-trial"
@@ -49,26 +40,25 @@ const (
 	maxReleaseBytes   = 2 << 30
 	maxReleaseEntries = 50_000
 	smokeTimeout      = 30 * time.Second
-	// trialTimeout ends an agent on trial that opened no session, so the
-	// wrapper counts another start.
-	trialTimeout = 5 * time.Minute
+	trialTimeout      = 5 * time.Minute
 )
 
 // ErrUpdateInstalled ends Run after a new release is installed; the service
 // restarts into it.
 var ErrUpdateInstalled = errors.New("agent update installed")
 
+// ExitRestart is the agent process's exit status after ErrUpdateInstalled.
+const ExitRestart = 75
+
 var errTrialExpired = errors.New("the release on trial opened no session")
 
 var releaseVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
-// updatable reports whether executable is a release inside root, which
-// the service wrapper runs and can roll back.
 func updatable(root, executable string) bool {
 	if root == "" || executable == "" {
 		return false
 	}
-	releases, err := filepath.EvalSymlinks(filepath.Join(root, "releases"))
+	releases, err := filepath.EvalSymlinks(filepath.Join(root, ReleasesDir))
 	if err != nil {
 		return false
 	}
@@ -80,10 +70,8 @@ func updatable(root, executable string) bool {
 	return err == nil && filepath.IsLocal(rel) && filepath.Dir(rel) != "." && filepath.Dir(filepath.Dir(rel)) == "."
 }
 
-// readMarker returns the first line of a marker file in the state
-// directory, or "" when it does not exist.
 func readMarker(stateDir, name string) string {
-	data, err := os.ReadFile(filepath.Join(stateDir, name)) //nolint:gosec // a marker name this package defines
+	data, err := os.ReadFile(filepath.Join(stateDir, name)) //nolint:gosec // Callers pass constant names in the operator's state directory.
 	if err != nil {
 		return ""
 	}
@@ -91,8 +79,6 @@ func readMarker(stateDir, name string) string {
 	return strings.TrimSpace(line)
 }
 
-// update installs an offered release and ends Run so the service restarts
-// into it. Offers of the running, rejected or in-flight release are ignored.
 func (a *Agent) update(offer *hostproto.UpdateAgent) {
 	version := offer.GetVersion()
 	if !a.updatable {
@@ -123,21 +109,18 @@ func (a *Agent) update(offer *hostproto.UpdateAgent) {
 	})
 }
 
-// installRelease downloads, verifies, unpacks and smoke-runs a release,
-// then makes it current with the trial marker written first, so a crash at
-// any point leaves either the old release or a release on trial.
 func installRelease(ctx context.Context, httpClient *http.Client, root, stateDir string, offer *hostproto.UpdateAgent) error {
 	version := offer.GetVersion()
 	if !releaseVersion.MatchString(version) {
 		return fmt.Errorf("release version %q is not a version name", version)
 	}
-	if !sha256Hex.MatchString(offer.GetSha256()) {
+	if !hostproto.IsSHA256(offer.GetSha256()) {
 		return fmt.Errorf("release digest %q is not a lowercase SHA-256", offer.GetSha256())
 	}
-	releases := filepath.Join(root, "releases")
-	archive, err := downloadRelease(ctx, httpClient, releases, offer.GetUrl(), offer.GetSha256())
+	releases := filepath.Join(root, ReleasesDir)
+	archive, err := downloadFile(ctx, httpClient, offer.GetUrl(), offer.GetSha256(), maxReleaseBytes, releases, ".download-")
 	if err != nil {
-		return err
+		return fmt.Errorf("download release: %w", err)
 	}
 	defer func() { _ = os.Remove(archive) }()
 	staging, err := os.MkdirTemp(releases, ".release-")
@@ -158,65 +141,21 @@ func installRelease(ctx context.Context, httpClient *http.Client, root, stateDir
 	if err := os.Rename(staging, target); err != nil {
 		return fmt.Errorf("install release: %w", err)
 	}
-	current, err := os.Readlink(filepath.Join(root, "current"))
+	current, err := os.Readlink(filepath.Join(root, CurrentLink))
 	if err != nil {
 		return fmt.Errorf("read current release: %w", err)
 	}
-	if err := replaceLink(filepath.Join(root, "previous"), current); err != nil {
+	if err := replaceLink(filepath.Join(root, PreviousLink), current); err != nil {
 		return err
 	}
 	if err := hostproto.WriteFile(filepath.Join(stateDir, TrialFile), []byte(version+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write update trial: %w", err)
 	}
-	return replaceLink(filepath.Join(root, "current"), filepath.Join("releases", version))
+	return replaceLink(filepath.Join(root, CurrentLink), filepath.Join(ReleasesDir, version))
 }
 
-func downloadRelease(ctx context.Context, httpClient *http.Client, dir, url, digest string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("release URL: %w", err)
-	}
-	response, err := httpClient.Do(request)
-	if err != nil {
-		return "", fmt.Errorf("download release: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download release: HTTP %d", response.StatusCode)
-	}
-	file, err := os.CreateTemp(dir, ".download-")
-	if err != nil {
-		return "", fmt.Errorf("create release download: %w", err)
-	}
-	keep := false
-	defer func() {
-		_ = file.Close()
-		if !keep {
-			_ = os.Remove(file.Name())
-		}
-	}()
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, maxReleaseBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("download release: %w", err)
-	}
-	if n > maxReleaseBytes {
-		return "", fmt.Errorf("release archive exceeds %d bytes", maxReleaseBytes)
-	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != digest {
-		return "", fmt.Errorf("release archive digest is %s, expected %s", got, digest)
-	}
-	if err := file.Close(); err != nil {
-		return "", fmt.Errorf("write release download: %w", err)
-	}
-	keep = true
-	return file.Name(), nil
-}
-
-// extractRelease unpacks a tar.gz of regular files and directories into
-// dir, refusing paths that leave it.
 func extractRelease(archive, dir string) error {
-	f, err := os.Open(archive) //nolint:gosec // a path this agent created
+	f, err := os.Open(archive) //nolint:gosec // The temporary file downloadFile created in the releases directory.
 	if err != nil {
 		return fmt.Errorf("open release archive: %w", err)
 	}
@@ -248,7 +187,7 @@ func extractRelease(archive, dir string) error {
 		path := filepath.Join(dir, name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil { //nolint:gosec // releases are world-readable
+			if err := os.MkdirAll(path, 0o755); err != nil {
 				return fmt.Errorf("unpack release: %w", err)
 			}
 		case tar.TypeReg:
@@ -256,7 +195,7 @@ func extractRelease(archive, dir string) error {
 			if total > maxReleaseBytes {
 				return fmt.Errorf("release archive unpacks to more than %d bytes", maxReleaseBytes)
 			}
-			if err := writeReleaseFile(path, reader, header.FileInfo().Mode().Perm()); err != nil {
+			if err := writeReleaseFile(path, reader, header.Size, header.FileInfo().Mode().Perm()); err != nil {
 				return err
 			}
 		default:
@@ -266,15 +205,15 @@ func extractRelease(archive, dir string) error {
 	return nil
 }
 
-func writeReleaseFile(path string, r io.Reader, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // releases are world-readable
+func writeReleaseFile(path string, r io.Reader, size int64, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("unpack release: %w", err)
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o755) //nolint:gosec // inside the staging directory
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o755) //nolint:gosec // extractRelease checks filepath.IsLocal and unpacks only files and directories into a fresh directory, so no link leads out.
 	if err != nil {
 		return fmt.Errorf("unpack release: %w", err)
 	}
-	if _, err := io.Copy(out, r); err != nil { //nolint:gosec // total size is bounded by the caller
+	if _, err := io.CopyN(out, r, size); err != nil {
 		_ = out.Close()
 		return fmt.Errorf("unpack release: %w", err)
 	}
@@ -284,12 +223,10 @@ func writeReleaseFile(path string, r io.Reader, mode fs.FileMode) error {
 	return nil
 }
 
-// smokeRun checks that the new agent runs on this host and is the version
-// offered.
 func smokeRun(ctx context.Context, executable, version string) error {
 	ctx, cancel := context.WithTimeout(ctx, smokeTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, executable, "--version").Output() //nolint:gosec // the verified release
+	out, err := exec.CommandContext(ctx, executable, "--version").Output()
 	if err != nil {
 		return fmt.Errorf("run new agent --version: %w", err)
 	}
@@ -299,7 +236,6 @@ func smokeRun(ctx context.Context, executable, version string) error {
 	return nil
 }
 
-// replaceLink points link at target atomically.
 func replaceLink(link, target string) error {
 	tmp := link + ".new"
 	_ = os.Remove(tmp)
@@ -313,8 +249,6 @@ func replaceLink(link, target string) error {
 	return nil
 }
 
-// removeTree renames a directory aside before deleting it, so an
-// interrupted removal never leaves a partial release under its name.
 func removeTree(path string) error {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -329,8 +263,6 @@ func removeTree(path string) error {
 	return nil
 }
 
-// watchTrial ends an agent on trial that does not commit in time, so the
-// wrapper counts another start towards rollback.
 func (a *Agent) watchTrial(ctx context.Context) {
 	timer := time.NewTimer(trialTimeout)
 	defer timer.Stop()
@@ -346,8 +278,6 @@ func (a *Agent) watchTrial(ctx context.Context) {
 // DefaultCommitAfter is Config.CommitAfter in production.
 const DefaultCommitAfter = 10 * time.Second
 
-// commitAfterSession commits the release on trial once a session has
-// stayed open for Config.CommitAfter.
 func (a *Agent) commitAfterSession(ctx context.Context) {
 	if !hostproto.Sleep(ctx, a.cfg.CommitAfter) {
 		return
@@ -358,7 +288,6 @@ func (a *Agent) commitAfterSession(ctx context.Context) {
 		return
 	}
 	a.trial = ""
-	// Pruning must not race an update's download into the releases directory.
 	a.updating = true
 	a.mu.Unlock()
 	defer func() {
@@ -377,27 +306,21 @@ func (a *Agent) commitAfterSession(ctx context.Context) {
 	}
 }
 
-// pruneReleases removes releases other than current and previous that no
-// container on this host still mounts, and leftovers of interrupted
-// installs.
 func (a *Agent) pruneReleases(ctx context.Context) error {
 	root := a.cfg.AgentRoot
-	releases := filepath.Join(root, "releases")
+	releases := filepath.Join(root, ReleasesDir)
 	keep := []string{}
-	for _, link := range []string{"current", "previous"} {
+	for _, link := range []string{CurrentLink, PreviousLink} {
 		if target, err := filepath.EvalSymlinks(filepath.Join(root, link)); err == nil {
 			keep = append(keep, target)
 		}
 	}
-	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID),
-	})
+	list, err := a.hostContainers(ctx, true)
 	if err != nil {
-		return fmt.Errorf("list containers: %w", err)
+		return err
 	}
 	var mounted []string
-	for _, summary := range list.Items {
+	for _, summary := range list {
 		for _, m := range summary.Mounts {
 			mounted = append(mounted, m.Source)
 		}

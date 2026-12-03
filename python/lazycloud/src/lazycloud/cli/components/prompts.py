@@ -1,5 +1,3 @@
-"""Consistent, automation-safe terminal prompts."""
-
 from __future__ import annotations
 
 import sys

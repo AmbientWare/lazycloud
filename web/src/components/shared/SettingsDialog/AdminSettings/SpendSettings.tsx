@@ -2,15 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { Fact } from "@/components/shared/Fact";
 import { FactGrid } from "@/components/shared/Fact/FactGrid";
 import { Panel } from "@/components/shared/Panel";
-import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { formatCostNanos } from "@/lib/money";
+import { formatCostNanos, MICROS_PER_DOLLAR, NANOS_PER_DOLLAR } from "@/lib/money";
 import {
   adminAlertsQueryOptions,
   fleetSpendQueryOptions,
@@ -18,12 +19,12 @@ import {
 } from "@/lib/queries/spend";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
-const usd = (micros: number) => formatCostNanos(micros * 1000, "USD", 2);
+const usd = (micros: number) =>
+  formatCostNanos((micros * NANOS_PER_DOLLAR) / MICROS_PER_DOLLAR, "USD", 2);
 
-/** A limit field's dollars as micros: undefined when blank, null when under a micro or not a number. */
 function limitMicros(text: string): number | undefined | null {
   if (!text.trim()) return undefined;
-  const micros = Math.round(Number(text) * 1e6);
+  const micros = Math.round(Number(text) * MICROS_PER_DOLLAR);
   return Number.isFinite(micros) && micros >= 1 ? micros : null;
 }
 
@@ -44,21 +45,20 @@ export function SpendSettings() {
         <Button
           size="sm"
           variant="ghost"
-          disabled={spend.isFetching}
+          pending={spend.isFetching}
+          icon={<RefreshCw />}
           onClick={() =>
             void client.invalidateQueries({ queryKey: accountQueryKeys.admin.spend() })
           }
         >
-          <RefreshCw
-            className={spend.isFetching ? "size-3.5 motion-safe:animate-spin" : "size-3.5"}
-            aria-hidden="true"
-          />
           Refresh
         </Button>
       }
     >
       <section className="border-b border-border p-4">
-        {spend.error ? <PanelError message={spend.error.message} /> : null}
+        {spend.error ? (
+          <ApiErrorNotice error={spend.error} title="Could not load spend" className="p-0" />
+        ) : null}
         {spend.isPending ? <Skeleton className="h-16" /> : null}
         {s ? (
           <FactGrid columns={4}>
@@ -93,7 +93,7 @@ export function SpendSettings() {
           </FactGrid>
         ) : null}
       </section>
-      {alerts.error ? <PanelError message={alerts.error.message} /> : null}
+      {alerts.error ? <ApiErrorNotice error={alerts.error} title="Could not load alerts" /> : null}
       {alerts.isPending ? <Skeleton className="m-4 h-40" /> : null}
       {alerts.data ? <AlertsForm saved={alerts.data} /> : null}
     </Panel>
@@ -102,7 +102,8 @@ export function SpendSettings() {
 
 function AlertsForm({ saved }: { saved: Schemas["AdminAlerts"] }) {
   const client = useQueryClient();
-  const text = (micros: number | undefined) => (micros === undefined ? "" : String(micros / 1e6));
+  const text = (micros: number | undefined) =>
+    micros === undefined ? "" : String(micros / MICROS_PER_DOLLAR);
   const [email, setEmail] = useState(saved.email);
   const [hourly, setHourly] = useState(text(saved.hourly_limit_micros));
   const [daily, setDaily] = useState(text(saved.daily_limit_micros));
@@ -153,22 +154,20 @@ function AlertsForm({ saved }: { saved: Schemas["AdminAlerts"] }) {
             onChange={(event) => field.set(event.target.value)}
             placeholder={field.placeholder}
             aria-invalid={field.limit && limitMicros(field.value) === null}
-            className={field.limit ? "h-8 bg-background font-mono" : "h-8 bg-background"}
+            className={field.limit ? "h-8 font-mono" : "h-8"}
           />
         </label>
       ))}
       <div className="flex items-center justify-end gap-3 sm:col-span-3">
         {save.error ? (
-          <span className="text-xs text-destructive" role="alert">
-            {save.error.message}
-          </span>
+          <ActionError error={save.error} />
         ) : save.isSuccess && !changed ? (
           <span className="text-xs text-muted-foreground" role="status">
             Saved
           </span>
         ) : null}
         <Button pending={save.isPending} type="submit" size="sm" disabled={invalid || !changed}>
-          Save
+          Save alerts
         </Button>
       </div>
     </form>

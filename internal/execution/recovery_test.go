@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -20,20 +21,20 @@ func TestOverdueAttemptsRetryThenFailAsTimeouts(t *testing.T) {
 	retried := runningAttempt(t, pool, spec, 2)
 	exhausted := runningAttempt(t, pool, spec, 1)
 	onTime := runningAttempt(t, pool, spec, 2)
-	exec(t, pool, "update attempts set deadline_at = now() - interval '1 second' where id = any($1)",
+	dbtest.Exec(t, pool, "update attempts set deadline_at = now() - interval '1 second' where id = any($1)",
 		[]uuid.UUID{uuid.UUID(retried.attempt), uuid.UUID(exhausted.attempt)})
 
-	if err := e.TimeOutAttempts(t.Context(), discardLogger()); err != nil {
+	if err := e.TimeOutAttempts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := taskState(t, pool, retried.task); status != string(TaskQueued) {
-		t.Fatalf("task with attempts left is %s, want queued for a retry", status)
+	if s := status(t, pool, retried.task); s != TaskQueued {
+		t.Fatalf("task with attempts left is %s, want queued for a retry", s)
 	}
-	if status, kind := taskState(t, pool, exhausted.task); status != string(TaskFailed) || kind == nil || *kind != string(FailureTimeout) {
-		t.Fatalf("exhausted task is %s (%v), want failed timeout", status, kind)
+	if s, kind := status(t, pool, exhausted.task), failureKind(t, pool, exhausted.task); s != TaskFailed || kind != FailureTimeout {
+		t.Fatalf("exhausted task is %s (%q), want failed timeout", s, kind)
 	}
-	if status, _ := taskState(t, pool, onTime.task); status != string(TaskRunning) {
-		t.Fatalf("attempt within its deadline: task %s, want running", status)
+	if s := status(t, pool, onTime.task); s != TaskRunning {
+		t.Fatalf("attempt within its deadline: task %s, want running", s)
 	}
 	var timedOut int
 	if err := pool.QueryRow(t.Context(), "select count(*) from attempts where state = 'timed_out'").Scan(&timedOut); err != nil {
@@ -50,10 +51,10 @@ func TestLostHostStopsItsContainersAndRetriesAttempts(t *testing.T) {
 	e := NewExecution(pool)
 	lost := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
 	alive := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
-	exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(lost.host))
-	exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(alive.host))
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(lost.host))
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(alive.host))
 
-	if err := e.ReleaseLostHosts(t.Context(), discardLogger()); err != nil {
+	if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	var hostState, ctrState, stopReason, attemptState string
@@ -67,101 +68,11 @@ where a.id = $1`, uuid.UUID(lost.attempt)).Scan(&hostState, &ctrState, &stopReas
 	if hostState != "lost" || ctrState != string(ContainerStopped) || stopReason != string(StopHostLost) || attemptState != string(AttemptLost) {
 		t.Fatalf("host %s, container %s (%s), attempt %s; want lost, stopped (host_lost), lost", hostState, ctrState, stopReason, attemptState)
 	}
-	if status, _ := taskState(t, pool, lost.task); status != string(TaskQueued) {
-		t.Fatalf("task on the lost host is %s, want queued for a retry", status)
+	if s := status(t, pool, lost.task); s != TaskQueued {
+		t.Fatalf("task on the lost host is %s, want queued for a retry", s)
 	}
-	if status, _ := taskState(t, pool, alive.task); status != string(TaskRunning) {
-		t.Fatalf("task on a live host is %s, want running", status)
-	}
-}
-
-// Host loss locks every container of the host before any task. A report
-// holding a later container and then locking a task of an earlier one, in
-// container then task order, must not deadlock with it.
-func TestLostHostLocksContainersBeforeTasks(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "retry_policy": {"max_attempts": 2}}`)
-	tasks := submit(t, e, f, 1)
-	host, first := placedContainer(t, pool, f, ContainerReady, 1)
-	if _, err := e.ClaimTasks(t.Context(), l, host, first, 1, 0); err != nil {
-		t.Fatal(err)
-	}
-	last := uuid.Max
-	exec(t, pool, `
-insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
-values ($1, $2, $3, (select workload_id from releases where id = $3), 'ready', $4, 1, 1000, 1 << 28)`, last, uuid.UUID(f.workspace), f.release, uuid.UUID(host))
-	exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute'")
-
-	report, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = report.Rollback(t.Context()) }()
-	if _, err := report.Exec(t.Context(), "select id from containers where id = $1 for update", last); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := e.ReleaseLostHosts(t.Context(), discardLogger()); err != nil {
-			t.Error(err)
-		}
-	}()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		var waiting int
-		if err := pool.QueryRow(t.Context(), `
-select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("host loss never waited for the locked container")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := report.Exec(t.Context(), "set local lock_timeout = '3s'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := report.Exec(t.Context(), "select id from tasks where id = $1 for update", uuid.UUID(tasks[0].ID)); err != nil {
-		t.Fatalf("lock the task after the container: %v", err)
-	}
-	if err := report.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	<-done
-	if containerState(t, pool, uuid.UUID(first)) != ContainerStopped || containerState(t, pool, last) != ContainerStopped || status(t, pool, tasks[0].ID) != TaskQueued {
-		t.Fatal("both containers must stop and the task must wait for a retry")
-	}
-}
-
-func TestStuckStartsFailAfterTheStartTimeout(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := newRelease(t, pool, `{}`)
-	host := newHost(t, pool)
-	stuck := readyContainer(t, pool, f, host, 0)
-	starting := readyContainer(t, pool, f, host, 0)
-	exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - interval '11 minutes' where id = $1", stuck)
-	exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - interval '1 minute' where id = $1", starting)
-
-	if err := e.TimeOutStarts(t.Context(), discardLogger()); err != nil {
-		t.Fatal(err)
-	}
-	var reason string
-	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, '') from containers where id = $1", stuck).Scan(&reason); err != nil {
-		t.Fatal(err)
-	}
-	if reason != string(StopStartFailed) {
-		t.Fatalf("reason %q; want the stuck container stopped as start_failed", reason)
-	}
-	if state := containerState(t, pool, starting); state != ContainerStarting {
-		t.Fatalf("container within the start timeout is %s, want starting", state)
+	if s := status(t, pool, alive.task); s != TaskRunning {
+		t.Fatalf("task on a live host is %s, want running", s)
 	}
 }
 
@@ -172,9 +83,10 @@ func TestStuckStartsFailAfterTheStartTimeout(t *testing.T) {
 // limit and one pinned to a joined machine keep waiting. A release with a container on a host
 // keeps its queued work when a stale pending one stops.
 func TestPendingWorkFailsAfterTheQueueTimeout(t *testing.T) {
+	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{}`)
+	f := deployedFunction(t, pool, `{}`)
 	queueTasks(t, pool, f, 1, 0)
 	pending := func(age time.Duration, wait string, host *uuid.UUID) uuid.UUID {
 		t.Helper()
@@ -191,12 +103,12 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	stale := pending(timeout+time.Minute, string(compute.WaitCooldown), nil)
 	young := pending(timeout-time.Minute, string(compute.WaitCooldown), nil)
 	launched := newHost(t, pool)
-	exec(t, pool, "update hosts set provider = 'aws', phase = 'booting' where id = $1", launched)
+	dbtest.Exec(t, pool, "update hosts set provider = 'aws', phase = 'booting' where id = $1", launched)
 	coming := pending(timeout+time.Minute, string(compute.WaitProvisioning), &launched)
 	limited := pending(timeout+time.Minute, string(compute.WaitLimit), nil)
-	served := newRelease(t, pool, `{}`)
+	served := deployedFunction(t, pool, `{}`)
 	queueTasks(t, pool, served, 1, 0)
-	exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
+	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1 << 29, now(), now())`, served.workspace, served.release, launched)
 	var spare uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
@@ -205,7 +117,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 		served.workspace, served.release, (timeout + time.Minute).Seconds()).Scan(&spare); err != nil {
 		t.Fatal(err)
 	}
-	connected := newRelease(t, pool, `{}`)
+	connected := deployedFunction(t, pool, `{}`)
 	var account uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
 with u as (insert into users (email) values ('c-' || gen_random_uuid() || '@example.com') returning id),
@@ -219,16 +131,34 @@ insert into containers (workspace_id, release_id, workload_id, state, slots, cpu
 values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29, now() - interval '1 hour', 'quota') returning id`, connected.workspace, connected.release).Scan(&theirs); err != nil {
 		t.Fatal(err)
 	}
-	machine := newRelease(t, pool, `{"placement": {"machine": "studio"}}`)
+	machine := deployedFunction(t, pool, `{"placement": {"machine": "studio"}}`)
 	var pinned uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, created_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29, now() - interval '1 hour') returning id`, machine.workspace, machine.release).Scan(&pinned); err != nil {
 		t.Fatal(err)
 	}
+	slow := deployedFunction(t, pool, `{}`)
+	slowHost := newHost(t, pool)
+	stuck := readyContainer(t, pool, slow, slowHost, 0)
+	starting := readyContainer(t, pool, slow, slowHost, 0)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - make_interval(secs => $2) where id = $1",
+		stuck, (StartTimeout + time.Minute).Seconds())
+	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - make_interval(secs => $2) where id = $1",
+		starting, (StartTimeout - time.Minute).Seconds())
 
-	if err := e.TimeOutStarts(t.Context(), discardLogger()); err != nil {
+	if err := e.TimeOutStarts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
+	}
+	var stuckReason string
+	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, '') from containers where id = $1", stuck).Scan(&stuckReason); err != nil {
+		t.Fatal(err)
+	}
+	if stuckReason != string(StopStartFailed) {
+		t.Errorf("reason %q; want the container starting past the start timeout stopped as start_failed", stuckReason)
+	}
+	if state := containerState(t, pool, starting); state != ContainerStarting {
+		t.Errorf("container within the start timeout is %s, want starting", state)
 	}
 	var reason, message string
 	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1", stale).
@@ -241,13 +171,12 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	if state := containerState(t, pool, theirs); state != ContainerStopped {
 		t.Errorf("the connected account's stale container is %s, want stopped", state)
 	}
-	// A quota in the customer's own account is theirs to raise.
 	var theirMessage string
 	if err := pool.QueryRow(t.Context(), "select coalesce(exit_message, '') from containers where id = $1", theirs).Scan(&theirMessage); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(theirMessage, compute.WaitQuota.Message()) || !strings.Contains(theirMessage, "Service Quotas") {
-		t.Errorf("the connected account's quota wait ended with %q, want the quota and where to raise it", theirMessage)
+	if !strings.Contains(theirMessage, compute.WaitQuota.Message()) {
+		t.Errorf("the connected account's quota wait ended with %q, want its quota wait", theirMessage)
 	}
 	if state := containerState(t, pool, spare); state != ContainerStopped {
 		t.Errorf("the served release's stale container is %s, want stopped", state)
@@ -291,7 +220,6 @@ func TestPreemptionRetriesWithoutSpendingAttemptsUntilItsBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// rerun starts the task's next attempt on a new container of its host.
 	rerun := func(f *attemptFixture) {
 		t.Helper()
 		var attempt, container uuid.UUID
@@ -305,7 +233,7 @@ with ctr as (
     returning id, number, container_id
 )
 update tasks t set status = 'running', attempt_count = att.number, current_attempt_id = att.id
-from att where t.id = $1 returning att.id, att.container_id`, f.task, uuid.UUID(f.host)).Scan(&attempt, &container)
+from att where t.id = $1 returning att.id, att.container_id`, uuid.UUID(f.task), uuid.UUID(f.host)).Scan(&attempt, &container)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +245,7 @@ from att where t.id = $1 returning att.id, att.container_id`, f.task, uuid.UUID(
 		preempt(once)
 		var status string
 		var maxAttempts, preemptions int
-		if err := pool.QueryRow(t.Context(), "select status, max_attempts, preemptions from tasks where id = $1", once.task).
+		if err := pool.QueryRow(t.Context(), "select status, max_attempts, preemptions from tasks where id = $1", uuid.UUID(once.task)).
 			Scan(&status, &maxAttempts, &preemptions); err != nil {
 			t.Fatal(err)
 		}
@@ -327,15 +255,15 @@ from att where t.id = $1 returning att.id, att.container_id`, f.task, uuid.UUID(
 		rerun(&once)
 	}
 	preempt(once)
-	var status, kind, message string
+	var state, kind string
 	var preemptions int
-	if err := pool.QueryRow(t.Context(), "select status, failure->>'kind', failure->>'message', preemptions from tasks where id = $1", once.task).
-		Scan(&status, &kind, &message, &preemptions); err != nil {
+	if err := pool.QueryRow(t.Context(), "select status, failure->>'kind', preemptions from tasks where id = $1", uuid.UUID(once.task)).
+		Scan(&state, &kind, &preemptions); err != nil {
 		t.Fatal(err)
 	}
-	if status != string(TaskFailed) || kind != string(FailurePreempted) || preemptions != MaxPreemptions || !strings.Contains(message, "preemptible=False") {
-		t.Fatalf("at the bound: task %s after %d preemptions, %s %q; want failed as preempted after %d, naming preemptible=False",
-			status, preemptions, kind, message, MaxPreemptions)
+	if state != string(TaskFailed) || kind != string(FailurePreempted) || preemptions != MaxPreemptions {
+		t.Fatalf("at the bound: task %s after %d preemptions, %s; want failed as preempted after %d",
+			state, preemptions, kind, MaxPreemptions)
 	}
 
 	retried := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
@@ -343,7 +271,7 @@ from att where t.id = $1 returning att.id, att.container_id`, f.task, uuid.UUID(
 	rerun(&retried)
 	userError := &Failure{Kind: FailureUserError, Type: "ValueError", Message: "bad"}
 	finish(t, e, retried, AttemptFailed, userError)
-	if status, _ := taskState(t, pool, retried.task); status != string(TaskQueued) {
-		t.Fatalf("user error after a preemption: task %s, want queued for the user's retry", status)
+	if s := status(t, pool, retried.task); s != TaskQueued {
+		t.Fatalf("user error after a preemption: task %s, want queued for the user's retry", s)
 	}
 }

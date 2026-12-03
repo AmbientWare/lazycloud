@@ -1,4 +1,5 @@
 import { Panel } from "@/components/shared/Panel";
+import { PanelError } from "@/components/shared/PanelError";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -6,10 +7,6 @@ import { cn } from "@/lib/utils";
 import { AppActivityChart, AppActivityLegend } from "./AppActivityChart";
 import { appRunActivity } from "./app-activity-buckets";
 
-/**
- * The app's tasks per hour over the last day. The chart keeps its size while
- * the read is pending.
- */
 export function AppActivitySection({
   series,
   runningContainers,
@@ -38,15 +35,11 @@ export function AppActivitySection({
         contentClassName="overflow-hidden p-0"
       >
         {error ? (
-          <div className="flex h-full min-h-32 items-center justify-center px-4 text-sm text-destructive">
-            {error}
-          </div>
+          <PanelError message={error} layout="centered" />
         ) : (
           <div className="flex h-full min-h-0 flex-col px-4 py-2">
             <div className="flex shrink-0 items-baseline gap-2">
-              <span className="readout text-2xl leading-none text-foreground">
-                {count(activity.total)}
-              </span>
+              <span className="readout text-figure text-foreground">{count(activity.total)}</span>
               <span className="text-xs text-muted-foreground">Tasks</span>
               <span
                 className={cn(
@@ -64,8 +57,6 @@ export function AppActivitySection({
               >
                 {count(activity.totals.inFlight)} pending
               </span>
-              {/* Counted now, not over the window the figures beside it cover —
-                  labelled "running" rather than given the same 24-hour framing. */}
               {runningContainers === undefined ? null : (
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                   {countLabel(runningContainers, "container")} running

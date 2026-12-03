@@ -1,4 +1,6 @@
-import { formatDistanceStrict, parseISO } from "date-fns";
+import { format, formatDistanceStrict, parseISO } from "date-fns";
+
+import type { Schemas } from "@/lib/api/client";
 
 type RowValue = string | number | boolean | null | undefined;
 
@@ -19,39 +21,55 @@ export function relativeTime(value: string | undefined, now = Date.now()): strin
   }
 }
 
-/** The machine-precise reading of a timestamp, for the `title` behind a relative one. */
-export function exactTime(value: string): string {
-  const timestamp = new Date(value);
-  return Number.isNaN(timestamp.getTime()) ? value : timestamp.toLocaleString();
+export function formatTimestamp(value: string, pattern: string): string {
+  try {
+    return format(parseISO(value), pattern);
+  } catch {
+    return value;
+  }
 }
 
-/** The end of an ID. IDs are UUIDv7, whose first digits are a timestamp that IDs made close together share. */
+export function exactTime(value: string | number): string {
+  const timestamp = new Date(value);
+  return Number.isNaN(timestamp.getTime()) ? String(value) : timestamp.toLocaleString();
+}
+
+export const RANGE_LABELS = {
+  "6h": "6 hours",
+  "24h": "24 hours",
+  "7d": "7 days",
+  "30d": "30 days",
+  month: "This month",
+} as const;
+
 export function shortId(id: string): string {
   return id.slice(-8);
 }
 
-/** `12 apps`, `1 app` — the count first, because that is what is being scanned. */
 export function countLabel(value: number, singular: string, plural = `${singular}s`): string {
   return `${value.toLocaleString()} ${value === 1 ? singular : plural}`;
 }
 
-/** A hyphenated wire token — a workload kind, a status — as the words a reader sees. */
-export function formatKind(kind: string): string {
-  return kind
-    .split("-")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+export function humanize(value: string): string {
+  const spaced = value.replaceAll("_", " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-/**
- * A fraction of a whole, in words.
- *
- * One rule everywhere a share is printed, because the same figure appearing as
- * `<1%` beside one bar and `0.3%` beside another reads as two different
- * measurements. Sub-percent shares keep a digit rather than collapsing to `0%`:
- * a row that cost something, or a failure rate over a busy window, is a reading
- * the reader acts on, and rounding it to nothing states the opposite.
- */
+const WORKLOAD_KIND_LABELS: Record<Schemas["WorkloadKind"], string> = {
+  function: "Function",
+  endpoint: "Endpoint",
+  asgi: "ASGI",
+  pod: "Pod",
+  sandbox: "Sandbox",
+};
+
+export function workloadKindLabel(
+  kind: Schemas["WorkloadKind"],
+  role?: Schemas["PodRole"],
+): string {
+  return role === "devbox" ? "Devbox" : WORKLOAD_KIND_LABELS[kind];
+}
+
 export function shareLabel(share: number): string {
   if (!Number.isFinite(share) || share <= 0) return "0%";
   const percent = share * 100;
@@ -62,15 +80,40 @@ export function shareLabel(share: number): string {
 
 export type TaskActivityBand = "succeeded" | "inFlight" | "failed" | "other";
 
-export function formatDuration(milliseconds: number): string {
-  if (milliseconds < 1_000) return `${Math.round(milliseconds)}ms`;
-  const seconds = milliseconds / 1_000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+export function formatDuration(
+  milliseconds: number,
+  { minUnit = "ms" }: { minUnit?: "ms" | "s" } = {},
+): string {
+  const ms = Math.max(milliseconds, 0);
+  if (ms < 1_000 && minUnit === "ms") return `${Math.round(ms)}ms`;
+  const seconds = ms / 1_000;
+  if (seconds < 60) return `${seconds.toFixed(1).replace(/\.0$/, "")}s`;
   const minutes = Math.floor(seconds / 60);
-  const remainder = Math.round(seconds % 60);
-  if (minutes < 60) return `${minutes}m ${remainder}s`;
+  if (minutes < 60) return pair(minutes, "m", Math.round(seconds % 60), "s");
   const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
+  if (hours < 24) return pair(hours, "h", minutes % 60, "m");
+  return pair(Math.floor(hours / 24), "d", hours % 24, "h");
+}
+
+function pair(major: number, majorUnit: string, minor: number, minorUnit: string): string {
+  return minor ? `${major}${majorUnit} ${minor}${minorUnit}` : `${major}${majorUnit}`;
+}
+
+export function parseMs(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function elapsedMs(
+  startedAt: string | null | undefined,
+  finishedAt: string | null | undefined,
+  now?: number,
+): number | null {
+  const start = parseMs(startedAt);
+  const end = finishedAt ? parseMs(finishedAt) : (now ?? null);
+  if (start === null || end === null || end < start) return null;
+  return end - start;
 }
 
 export function formatBytes(size: number): string {
@@ -84,7 +127,11 @@ export function formatBytes(size: number): string {
     value /= 1024;
     unit = candidate;
   }
-  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${unit}`;
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1).replace(/\.0$/, "")} ${unit}`;
+}
+
+export function formatMemoryMib(mebibytes: number): string {
+  return formatBytes(mebibytes * 1024 * 1024);
 }
 
 export function durationBetween(
@@ -92,38 +139,25 @@ export function durationBetween(
   finishedAt: string | null | undefined,
   now = Date.now(),
 ): string | null {
-  if (!startedAt) return null;
-  const end = finishedAt ? Date.parse(finishedAt) : now;
-  const start = Date.parse(startedAt);
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
-  return formatDuration(end - start);
+  const ms = elapsedMs(startedAt, finishedAt, now);
+  return ms === null ? null : formatDuration(ms);
 }
 
-/**
- * Startup latency: creation to execution start. Unlike `durationBetween`,
- * this stays empty until the task has actually started.
- */
 export function startupBetween(
   createdAt: string | null | undefined,
   startedAt: string | null | undefined,
 ): string | null {
-  if (!createdAt || !startedAt) return null;
-  const created = Date.parse(createdAt);
-  const started = Date.parse(startedAt);
-  if (Number.isNaN(created) || Number.isNaN(started) || started < created) return null;
-  return formatDuration(started - created);
+  return startedAt ? durationBetween(createdAt, startedAt) : null;
 }
 
 function isTimestamp(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}T/.test(value);
 }
 
-/** Thousandths of a CPU as CPUs, such as `0.25 CPU` or `2 CPU`. One CPU is one physical core. */
 export function formatCpu(millicores: number): string {
   return `${Number((millicores / 1000).toFixed(3))} CPU`;
 }
 
-/** A reservation with its ceiling when one is set, such as `0.25 CPU (limit 1 CPU)`. */
 export function resourceAllocation(
   request: number,
   limit: number | null | undefined,

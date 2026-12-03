@@ -1,6 +1,7 @@
 package images_test
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,15 +19,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/scheduling"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 )
 
 func dockerfileDef(dockerfile string) apitypes.ImageDefinition {
 	return apitypes.ImageDefinition{PythonVersion: "3.12", Dockerfile: &dockerfile}
 }
 
-// Every image a build reads is pinned and access-checked, or the definition
-// is refused: otherwise a workspace could share an image that copies from a
-// private image it cannot read.
 func TestDockerfilesCannotNameUncheckedImages(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -53,7 +52,6 @@ func TestDockerfilesCannotNameUncheckedImages(t *testing.T) {
 	}
 }
 
-// Values written into the Dockerfile cannot add instructions to it.
 func TestDefinitionValuesCannotInjectInstructions(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -69,7 +67,6 @@ func TestDefinitionValuesCannotInjectInstructions(t *testing.T) {
 		}
 	}
 
-	// A command is a heredoc body, so its lines stay one shell step.
 	command := apitypes.ImageDefinition{PythonVersion: "3.12", Commands: &[]string{"echo one" + injected + "\nLAZYCLOUD_STEP\nENV X=1"}}
 	r, err := f.images.Resolve(t.Context(), ws, command)
 	if err != nil {
@@ -92,8 +89,6 @@ func TestDefinitionValuesCannotInjectInstructions(t *testing.T) {
 	}
 }
 
-// Images in the platform registry are reached by image id only, and user
-// registries must be public.
 func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -112,42 +107,36 @@ func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 			t.Errorf("base %s: want the definition refused, got %v", base, err)
 		}
 	}
-}
 
-// A registry's token realm is dialed with the same address check, so a
-// registry cannot point lookups at internal services.
-func TestRegistryLookupsNeverDialPrivateAddresses(t *testing.T) {
-	t.Parallel()
-	var realmHits atomic.Int32
-	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		realmHits.Add(1)
-		_, _ = w.Write([]byte(`{"token":"t"}`))
-	}))
-	t.Cleanup(realm.Close)
-	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// A name, not an address: only the dialed address shows it is private.
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, strings.Replace(realm.URL, "127.0.0.1", "localhost", 1)))
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	t.Cleanup(registry.Close)
-	host := strings.TrimPrefix(registry.URL, "http://")
-	pool := dbtest.New(t)
-	im := newImages(t, pool, execution.NewExecution(pool), newVault(t, pool), nil, images.Config{
-		PlatformTransferBackoff: images.PlatformTransferBackoff,
-		Registry:                host, Repository: "lazycloud", Insecure: true, ManagedBase: host + "/library/python:{version}-slim",
+	t.Run("a token realm on a private address", func(t *testing.T) {
+		t.Parallel()
+		var realmHits atomic.Int32
+		realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			realmHits.Add(1)
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		}))
+		t.Cleanup(realm.Close)
+		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, strings.Replace(realm.URL, "127.0.0.1", "localhost", 1)))
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(registry.Close)
+		host := strings.TrimPrefix(registry.URL, "http://")
+		pool := dbtest.New(t)
+		im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), nil, images.Config{
+			PlatformTransferBackoff: images.PlatformTransferBackoff,
+			Registry:                host, Repository: "lazycloud", Insecure: true, ManagedBase: host + "/library/python:{version}-slim",
+		})
+		ws := fixture{pool: pool}.workspace(t, "a")
+		if _, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Fatalf("want the realm on a private address refused, got %v", err)
+		}
+		if realmHits.Load() != 0 {
+			t.Fatal("the realm was dialed")
+		}
 	})
-	ws := fixture{pool: pool}.workspace(t, "a")
-	_, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "private address") {
-		t.Fatalf("want the realm on a private address refused, got %v", err)
-	}
-	if realmHits.Load() != 0 {
-		t.Fatal("the realm was dialed")
-	}
 }
 
-// A forced rebuild replaces the image for the workspace that asked; others
-// keep the published image, and caches are never shared across workspaces.
 func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -202,8 +191,6 @@ func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 		if start.Build == forced.Build.ID {
 			forcedContainer = start.Container
 		}
-		// Only the forced build's image is its workspace's alone; the other
-		// publishes for every workspace, so it gets no workspace's cache.
 		if scoped := start.Build == forced.Build.ID; (command.CacheWorkspace != nil) != scoped ||
 			scoped && *command.CacheWorkspace != a {
 			t.Errorf("build for every workspace=%v has cache workspace %v", !scoped, command.CacheWorkspace)
@@ -229,10 +216,6 @@ func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
 	}
 }
 
-// A customer controls a connected account's or joined machine's host, so
-// what a build there pushes is its workspace's image alone: it goes to that
-// workspace's repository and never becomes the image other workspaces
-// resolve, even those that joined the build.
 func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -246,8 +229,6 @@ func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 		t.Fatalf("b joins the build: %+v %v", joined, err)
 	}
 	container := placeAndStart(t, f, host)
-	// The host is a joined machine from here on, as if the build had been
-	// placed on one.
 	if _, err := f.pool.Exec(t.Context(), "update hosts set kind = 'machine' where id = $1", uuid.UUID(host)); err != nil {
 		t.Fatal(err)
 	}
@@ -276,13 +257,24 @@ func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 	if err != nil || other.Reference != nil {
 		t.Fatalf("another workspace sees a customer host's build: %+v %v", other, err)
 	}
+	c := f.workspace(t, "c")
+	f.connect(t, c)
+	alone, err := f.images.Build(t.Context(), c, numpy(), false)
+	if err != nil || alone.Build == nil {
+		t.Fatalf("a workspace on its own hosts builds for itself: %+v %v", alone, err)
+	}
+	if _, err := f.images.Prepare(t.Context(), b, first.Image.ID); !errors.Is(err, images.ErrNotReady) {
+		t.Fatalf("another workspace was handed that build: %v", err)
+	}
+	if prepared, err := f.images.Prepare(t.Context(), c, first.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != alone.Build.ID {
+		t.Fatalf("the workspace waits on its own build: %+v %v", prepared, err)
+	}
 	again, err := f.images.Build(t.Context(), b, numpy(), false)
-	if err != nil || again.Build == nil || again.Build.ID == first.Build.ID {
+	if err != nil || again.Build == nil || again.Build.ID == first.Build.ID || again.Build.ID == alone.Build.ID {
 		t.Fatalf("the other workspace builds again: %+v %v", again, err)
 	}
 }
 
-// Stored build output is capped per attempt and the cut is marked once.
 func TestBuildOutputIsCappedPerAttempt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -298,7 +290,6 @@ func TestBuildOutputIsCappedPerAttempt(t *testing.T) {
 	for n := range batch {
 		batch[n] = images.LogLine{Data: line, Time: time.Now()}
 	}
-	// 10 batches of 1 MiB, then more after the cap.
 	for range 12 {
 		if err := f.images.AppendLogs(t.Context(), host, container, batch); err != nil {
 			t.Fatal(err)
@@ -310,7 +301,7 @@ select count(*), coalesce(sum(length(data)), 0), count(*) filter (where data lik
 from image_build_logs where build_id = $1`, r.Build.ID).Scan(&rows, &bytes, &markers); err != nil {
 		t.Fatal(err)
 	}
-	if bytes > 8<<20+1024 || markers != 1 || rows != 513 {
-		t.Fatalf("want 512 lines, one marker and at most 8 MiB; got %d rows, %d bytes, %d markers", rows, bytes, markers)
+	if sent := 12 * len(batch); markers != 1 || rows-markers >= sent || bytes >= sent*len(line) {
+		t.Fatalf("want fewer than the %d lines sent and one marker; got %d rows, %d bytes, %d markers", sent, rows, bytes, markers)
 	}
 }

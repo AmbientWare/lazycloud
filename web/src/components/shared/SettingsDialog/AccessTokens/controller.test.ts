@@ -1,6 +1,6 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
+import { deferred } from "@/test/deferred";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,11 +20,11 @@ describe("access tokens controller", () => {
         createRequests += 1;
         return createResponse.promise;
       }
-      return jsonResponse({ tokens: [existing] });
+      return Response.json({ tokens: [existing] });
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {
-      wrapper: wrapper(queryClient),
+      wrapper: queryClientWrapper(queryClient),
     });
     await waitFor(() => expect(ids(result.current.tokens)).toEqual(["existing"]));
 
@@ -37,7 +37,9 @@ describe("access tokens controller", () => {
     expect(createRequests).toBe(1);
     expect(result.current.createMode).toBe("creating");
 
-    createResponse.resolve(jsonResponse({ token: "lc_9zzone-time-value", record: created }, 201));
+    createResponse.resolve(
+      Response.json({ token: "lc_9zzone-time-value", record: created }, { status: 201 }),
+    );
     await waitFor(() => expect(result.current.createMode).toBe("issued"));
 
     expect(result.current.issued).toEqual({
@@ -61,14 +63,14 @@ describe("access tokens controller", () => {
       if ((input as Request).method === "DELETE") {
         revokeRequests += 1;
         return revokeRequests === 1
-          ? jsonResponse({ code: "unavailable", message: "revoke unavailable" }, 503)
+          ? Response.json({ code: "unavailable", message: "revoke unavailable" }, { status: 503 })
           : new Response(null, { status: 204 });
       }
-      return jsonResponse({ tokens: [target, sibling] });
+      return Response.json({ tokens: [target, sibling] });
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {
-      wrapper: wrapper(queryClient),
+      wrapper: queryClientWrapper(queryClient),
     });
     await waitFor(() => expect(result.current.tokens).toHaveLength(2));
 
@@ -87,20 +89,13 @@ describe("access tokens controller", () => {
   });
 });
 
-function wrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
 function ids(tokens: readonly { id: string }[]): string[] {
   return tokens.map((item) => item.id);
 }
 
 function cachedTokens(queryClient: QueryClient): { id: string }[] {
-  const cache = queryClient.getQueryData<InfiniteData<Schemas["TokenList"]>>(
-    tokensQueryOptions(false).queryKey,
-  );
-  return (cache?.pages ?? []).flatMap((page) => page.tokens);
+  const cache = queryClient.getQueryData(tokensQueryOptions(false).queryKey);
+  return (cache?.pages ?? []).flatMap((page) => page.data);
 }
 
 function serializedQueryState(queryClient: QueryClient): string {
@@ -112,7 +107,6 @@ function serializedQueryState(queryClient: QueryClient): string {
   );
 }
 
-/** A token as GET /v1/tokens returns it. */
 function token(overrides: Partial<Schemas["Token"]> = {}): Schemas["Token"] {
   return {
     id: "token-1",
@@ -123,19 +117,4 @@ function token(overrides: Partial<Schemas["Token"]> = {}): Schemas["Token"] {
     created_at: "2026-07-21T12:00:00Z",
     ...overrides,
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function deferred<T>() {
-  let resolvePromise: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((resolve) => {
-    resolvePromise = resolve;
-  });
-  return { promise, resolve: resolvePromise };
 }

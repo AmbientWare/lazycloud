@@ -1,3 +1,5 @@
+//go:build cloudaccount
+
 package compute_test
 
 import (
@@ -22,34 +24,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// acceptanceFleet tags everything the acceptance run creates; the sweep
-// ends exactly what carries it.
 const acceptanceFleet = "acceptance"
 
-// acceptanceRegion is where the lifecycle runs launch:
-// LAZYCLOUD_EC2_ACCEPTANCE_REGION, or us-east-2.
 func acceptanceRegion() string {
 	return cmp.Or(os.Getenv("LAZYCLOUD_EC2_ACCEPTANCE_REGION"), "us-east-2")
 }
 
-// TestRealEC2Fleet checks against real EC2 what only EC2 can show: that
-// the catalog, Spot price and quota reads match what EC2 answers, and that
-// reserves launched through the launcher stop, hibernate, start and
-// terminate through the actuator and reconciliation as the fleet expects.
-// The hosts cannot reach a server, so the test stands in for their
-// sessions' phase moves. It runs only with LAZYCLOUD_EC2_ACCEPTANCE_PROFILE
-// naming the platform account's profile. Each reserve kind runs
-// LAZYCLOUD_EC2_ACCEPTANCE_RUNS cycles (default 1), the GPU one
-// LAZYCLOUD_EC2_ACCEPTANCE_GPU_RUNS, one instance per kind at a time; every
-// instance and Spot request tagged for the acceptance fleet is ended when
-// it finishes. LAZYCLOUD_FLEET_IMAGES launches the lifecycle from baked
-// node images, and LAZYCLOUD_FLEET_NODE_ROLE_ARN and
-// LAZYCLOUD_FLEET_INSTANCE_PROFILE name the node role it runs as, as the
-// server reads them. With
-// LAZYCLOUD_FLEET_SPOT_SNAPSHOT naming a file it writes the Spot prices it
-// read there.
 func TestRealEC2Fleet(t *testing.T) {
 	t.Parallel()
 	profile := os.Getenv("LAZYCLOUD_EC2_ACCEPTANCE_PROFILE")
@@ -104,7 +87,6 @@ func TestRealEC2Fleet(t *testing.T) {
 			{instanceType: "m7i.large", market: compute.MarketSpot, mode: compute.ReserveHibernate},
 			{instanceType: "g4dn.xlarge", market: compute.MarketOnDemand, mode: compute.ReserveStop, gpus: 1},
 			{instanceType: "g4dn.xlarge", market: compute.MarketSpot, mode: compute.ReserveStop, gpus: 1},
-			// A Spot GPU host bought for work, which returns to the reserve.
 			{instanceType: "g4dn.xlarge", market: compute.MarketSpot, gpus: 1},
 		} {
 			cycles := runs
@@ -139,7 +121,6 @@ func envCount(t *testing.T, name string, fallback int) int {
 	return n
 }
 
-// lifecycleTimings collects the durations of every lifecycle run by path.
 type lifecycleTimings struct {
 	mu     sync.Mutex
 	byPath map[string][]time.Duration
@@ -151,10 +132,6 @@ func (l *lifecycleTimings) add(path string, d time.Duration) {
 	l.byPath[path] = append(l.byPath[path], d.Round(time.Second))
 }
 
-// reserveCase is one reserve the lifecycle launches, or without a mode a
-// host bought for work that returns to the reserve in stop mode. Each case
-// runs its cycles one after another, so at most one instance per case
-// lives.
 type reserveCase struct {
 	instanceType string
 	market       compute.Market
@@ -169,16 +146,13 @@ func (c reserveCase) name() string {
 	return c.instanceType + " " + string(c.market) + " " + string(c.mode)
 }
 
-// launchReserve asks for a reserve of the case and launches it through the
-// launcher, in the next zone when one refuses the type for capacity or does
-// not sell it.
 func launchReserve(t *testing.T, o owners, client *ec2.Client, network compute.Network, c reserveCase, timings *lifecycleTimings) (liveReserve, time.Time) {
 	typ, ok := compute.CatalogTypeNamed(c.instanceType)
 	if !ok {
 		t.Fatalf("%s is not in the catalog", c.instanceType)
 	}
 	for _, subnet := range network.Subnets {
-		host := scan[uuid.UUID](t, o.pool, `
+		host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, availability_zone,
                    instance_type, market, reserve_mode)
 values ('acceptance', 'offline', 'platform', 'aws', 'requested', $1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''))
@@ -214,7 +188,6 @@ returning id`, typ.CPUMillis(), typ.MemoryBytes, typ.GPU, c.gpus, acceptanceRegi
 	return liveReserve{}, time.Time{}
 }
 
-// liveReserve drives one launched host through its lifecycle.
 type liveReserve struct {
 	t       *testing.T
 	o       owners
@@ -225,16 +198,15 @@ type liveReserve struct {
 }
 
 func (r liveReserve) phase() string {
-	return scan[string](r.t, r.o.pool, "select phase from hosts where id = $1", r.host)
+	return dbtest.One[string](r.t, r.o.pool, "select phase from hosts where id = $1", r.host)
 }
 
-// move stands in for the session or the planner.
 func (r liveReserve) move(to compute.Phase) {
-	run(r.t, r.o.pool, "update hosts set phase = $2, phase_at = now(), launch_lease_until = null where id = $1", r.host, string(to))
+	dbtest.Exec(r.t, r.o.pool, "update hosts set phase = $2, phase_at = now(), launch_lease_until = null where id = $1", r.host, string(to))
 }
 
 func (r liveReserve) act() {
-	run(r.t, r.o.pool, "update hosts set launch_lease_until = null where id = $1", r.host)
+	dbtest.Exec(r.t, r.o.pool, "update hosts set launch_lease_until = null where id = $1", r.host)
 	if _, err := r.o.compute.Actuate(r.t.Context(), discard()); err != nil {
 		r.t.Logf("actuate: %v", err)
 	}
@@ -247,7 +219,7 @@ func (r liveReserve) reconcile() {
 }
 
 func (r liveReserve) instance() ec2types.Instance {
-	id := scan[string](r.t, r.o.pool, "select instance_id from hosts where id = $1", r.host)
+	id := dbtest.One[string](r.t, r.o.pool, "select instance_id from hosts where id = $1", r.host)
 	for start := time.Now(); ; time.Sleep(2 * time.Second) {
 		out, err := r.client.DescribeInstances(r.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
 		// EC2 may not list an instance for a few seconds after launching it.
@@ -261,8 +233,6 @@ func (r liveReserve) instance() ec2types.Instance {
 	}
 }
 
-// until polls EC2 every 2 seconds, running step between polls, until the
-// instance reaches state, and reports when it did.
 func (r liveReserve) until(state ec2types.InstanceStateName, limit time.Duration, step func()) time.Time {
 	start := time.Now()
 	for {
@@ -290,22 +260,19 @@ func (r liveReserve) cycle(launched time.Time) {
 		r.reconcile()
 	}
 
-	// The session moves a proven host to stopping, a work host returning to
-	// the reserve in stop mode. The actuator waits out EC2's hibernation
-	// delay after the start.
 	if r.c.mode == "" {
-		run(t, r.o.pool, "update hosts set reserve_mode = 'stop' where id = $1", r.host)
+		dbtest.Exec(t, r.o.pool, "update hosts set reserve_mode = 'stop' where id = $1", r.host)
 	}
 	r.move(compute.PhaseStopping)
 	deadline := time.Now().Add(6 * time.Minute)
-	for !scan[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
+	for !dbtest.One[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
 		if time.Now().After(deadline) {
-			t.Fatalf("stop not accepted; host %s: %s", r.phase(), scan[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
+			t.Fatalf("stop not accepted; host %s: %s", r.phase(), dbtest.One[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
 		}
 		time.Sleep(2 * time.Second)
 		r.act()
 	}
-	accepted := scan[time.Time](t, r.o.pool, "select stop_requested_at from hosts where id = $1", r.host)
+	accepted := dbtest.One[time.Time](t, r.o.pool, "select stop_requested_at from hosts where id = $1", r.host)
 	stopped := r.until(ec2types.InstanceStateNameStopped, 15*time.Minute, r.act)
 	kind := "stop"
 	if r.c.mode == compute.ReserveHibernate {
@@ -322,7 +289,7 @@ func (r liveReserve) cycle(launched time.Time) {
 		r.act()
 	}
 	reason := aws.ToString(r.instance().StateReason.Code)
-	evidence := scan[string](t, r.o.pool, "select image_evidence from hosts where id = $1", r.host)
+	evidence := dbtest.One[string](t, r.o.pool, "select image_evidence from hosts where id = $1", r.host)
 	wantReason, wantEvidence := "Client.UserInitiatedShutdown", compute.EvidenceUnavailable
 	if r.c.mode == compute.ReserveHibernate {
 		wantReason, wantEvidence = "Client.UserInitiatedHibernate", compute.EvidenceSaved
@@ -331,17 +298,14 @@ func (r liveReserve) cycle(launched time.Time) {
 		t.Errorf("%s stopped for %s with evidence %s, want %s and %s", r.c.name(), reason, evidence, wantReason, wantEvidence)
 	}
 
-	// The planner resumes it.
 	r.move(compute.PhaseResuming)
 	asked := time.Now()
 	r.act()
-	// Another reserve's actuator pass may hold this host's claim. EC2 may
-	// refuse the start for Spot capacity, which returns it to the reserve.
 	refused := false
-	for scan[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
+	for dbtest.One[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
 		if r.phase() == string(compute.PhaseStopped) {
 			refused = true
-			t.Logf("%s: start refused, back in the reserve: %s", r.c.name(), scan[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
+			t.Logf("%s: start refused, back in the reserve: %s", r.c.name(), dbtest.One[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
 			break
 		}
 		if time.Since(asked) > 3*time.Minute {
@@ -357,7 +321,6 @@ func (r liveReserve) cycle(launched time.Time) {
 		r.logResume()
 	}
 
-	// The planner retires it.
 	r.move(compute.PhaseTerminating)
 	retired := time.Now()
 	r.act()
@@ -382,8 +345,6 @@ func (r liveReserve) cycle(launched time.Time) {
 	}
 }
 
-// checkLaunch checks the instance, its root volume and its Spot request
-// carry what the launcher asked for.
 func (r liveReserve) checkLaunch() {
 	t := r.t
 	i := r.instance()
@@ -394,14 +355,14 @@ func (r liveReserve) checkLaunch() {
 	if tags["lazycloud:fleet"] != acceptanceFleet || tags["lazycloud:host-id"] != r.host.String() || tags["Name"] == "" {
 		t.Errorf("instance tags %v", tags)
 	}
-	typ, _ := compute.CatalogTypeNamed(r.c.instanceType)
-	hibernates := r.c.mode == compute.ReserveHibernate
-	root := int32(100)
-	if hibernates {
-		root += int32(typ.MemoryBytes / gib) //nolint:gosec // Catalog RAM is under 150 GiB.
+	typ, ok := compute.CatalogTypeNamed(r.c.instanceType)
+	if !ok {
+		t.Fatalf("%s is not in the catalog", r.c.instanceType)
 	}
+	hibernates := r.c.mode == compute.ReserveHibernate
+	root := typ.RootGiB(hibernates)
 	configured := i.HibernationOptions != nil && aws.ToBool(i.HibernationOptions.Configured)
-	recorded := scan[bool](t, r.o.pool, "select hibernation_configured from hosts where id = $1", r.host)
+	recorded := dbtest.One[bool](t, r.o.pool, "select hibernation_configured from hosts where id = $1", r.host)
 	if configured != hibernates || recorded != hibernates {
 		t.Errorf("hibernation configured %t, recorded %t, want %t", configured, recorded, hibernates)
 	}
@@ -417,7 +378,7 @@ func (r liveReserve) checkLaunch() {
 	for _, tag := range v.Tags {
 		vtags[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
 	}
-	if aws.ToInt32(v.Size) != root || !aws.ToBool(v.Encrypted) || v.VolumeType != ec2types.VolumeTypeGp3 ||
+	if int64(aws.ToInt32(v.Size)) != root || !aws.ToBool(v.Encrypted) || v.VolumeType != ec2types.VolumeTypeGp3 ||
 		vtags["lazycloud:fleet"] != acceptanceFleet || vtags["lazycloud:host-id"] != r.host.String() {
 		t.Errorf("root volume %d GiB encrypted %t %s tags %v, want %d GiB encrypted gp3 tagged", aws.ToInt32(v.Size),
 			aws.ToBool(v.Encrypted), v.VolumeType, vtags, root)
@@ -426,7 +387,7 @@ func (r liveReserve) checkLaunch() {
 	if spot != (r.c.market == compute.MarketSpot) {
 		t.Errorf("instance lifecycle %q for a %s host", i.InstanceLifecycle, r.c.market)
 	}
-	request := scan[*string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
+	request := dbtest.One[*string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
 	if !spot {
 		if request != nil {
 			t.Errorf("on-demand host recorded spot request %s", *request)
@@ -456,29 +417,24 @@ func (r liveReserve) checkLaunch() {
 	}
 }
 
-// checkRequestEnded checks a Spot reserve's terminate cancelled its
-// persistent request and that nothing relaunched from it.
 func (r liveReserve) checkRequestEnded() {
 	t := r.t
-	request := scan[string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
+	request := dbtest.One[string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
 	out, err := r.client.DescribeSpotInstanceRequests(t.Context(), &ec2.DescribeSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{request}})
 	if err != nil || len(out.SpotInstanceRequests) != 1 || out.SpotInstanceRequests[0].State != ec2types.SpotInstanceStateCancelled {
 		t.Fatalf("spot request %s after retirement %v: %v, want cancelled", request, out, err)
 	}
-	time.Sleep(30 * time.Second)
-	launched, err := r.client.DescribeInstances(t.Context(), &ec2.DescribeInstancesInput{Filters: []ec2types.Filter{
-		{Name: aws.String("spot-instance-request-id"), Values: []string{request}},
-		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
-	}})
-	if err != nil || len(launched.Reservations) != 0 {
-		t.Fatalf("instances of the cancelled request %s: %v %v, want none", request, launched.Reservations, err)
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Second) {
+		launched, err := r.client.DescribeInstances(t.Context(), &ec2.DescribeInstancesInput{Filters: []ec2types.Filter{
+			{Name: aws.String("spot-instance-request-id"), Values: []string{request}},
+			{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
+		}})
+		if err != nil || len(launched.Reservations) != 0 {
+			t.Fatalf("instances of the cancelled request %s: %v %v, want none", request, launched.Reservations, err)
+		}
 	}
 }
 
-// logResume logs the console's lines on how the reserve resumed: the
-// kernel's hibernation lines, and the data volume's mount, which an
-// instance store, empty after every stop, reaches only once formatted. The
-// kernel stamps each line with seconds since boot.
 func (r liveReserve) logResume() {
 	for start := time.Now(); time.Since(start) < 3*time.Minute; time.Sleep(15 * time.Second) {
 		console, err := r.client.GetConsoleOutput(r.t.Context(), &ec2.GetConsoleOutputInput{InstanceId: r.instance().InstanceId, Latest: aws.Bool(true)})
@@ -512,7 +468,6 @@ func (r liveReserve) logResume() {
 	r.t.Logf("%s console: no data volume mount within 3 minutes", r.c.name())
 }
 
-// defaultNetwork is the region's default subnets as a fleet network.
 func defaultNetwork(t *testing.T, client *ec2.Client) compute.Network {
 	t.Helper()
 	subnets, err := client.DescribeSubnets(t.Context(), &ec2.DescribeSubnetsInput{
@@ -534,8 +489,6 @@ func defaultNetwork(t *testing.T, client *ec2.Client) compute.Network {
 	return network
 }
 
-// checkCatalog checks EC2 sells each catalog type in exactly the regions
-// the catalog prices it in, with the catalog's shape and hibernation flag.
 func checkCatalog(t *testing.T, client *ec2.Client, region string) {
 	var names []string
 	for _, typ := range compute.FleetCatalog() {
@@ -608,8 +561,6 @@ func checkCatalog(t *testing.T, client *ec2.Client, region string) {
 	t.Logf("%s: %d of %d catalog types sold, %d hibernate", region, len(sold), len(names), hibernating)
 }
 
-// checkSpotPrices refreshes Spot prices through the fleet's reader and
-// checks every catalog type sold in each region has a quote in every zone.
 func checkSpotPrices(t *testing.T, o owners, networks map[string]compute.Network) {
 	n, err := o.compute.RefreshSpotPrices(t.Context(), discard())
 	if err != nil {
@@ -662,9 +613,6 @@ func checkSpotPrices(t *testing.T, o owners, networks map[string]compute.Network
 	}
 }
 
-// checkQuotas refreshes the EC2 vCPU quotas through the fleet's reader and
-// checks each quota code names the class and market the fleet counts it
-// against.
 func checkQuotas(t *testing.T, o owners, cfg aws.Config, networks map[string]compute.Network) {
 	n, err := o.compute.RefreshQuotas(t.Context(), discard())
 	if err != nil || n != 6*len(networks) {
@@ -708,9 +656,6 @@ func checkQuotas(t *testing.T, o owners, cfg aws.Config, networks map[string]com
 	}
 }
 
-// sweepAcceptance cancels every acceptance Spot request still open, active
-// or disabled, terminates every live acceptance instance in the
-// acceptance region and checks none is left.
 func sweepAcceptance(t *testing.T, client *ec2.Client) {
 	ctx := context.WithoutCancel(t.Context())
 	requests, err := client.DescribeSpotInstanceRequests(ctx, &ec2.DescribeSpotInstanceRequestsInput{Filters: []ec2types.Filter{

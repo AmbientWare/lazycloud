@@ -14,12 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// traceService takes OTLP span batches from the agent's own exporter and
-// the snapshotter's, and sends each to the server over the session while
-// its queue has room. A batch travels as the bytes that arrived: the server
-// decodes, bounds and rewrites every batch a host sends. Batches that
-// arrive with no session open are dropped, since spans only explain
-// latency.
 func traceService() *grpc.ServiceDesc {
 	return &grpc.ServiceDesc{
 		ServiceName: "opentelemetry.proto.collector.trace.v1.TraceService",
@@ -41,7 +35,6 @@ func traceService() *grpc.ServiceDesc {
 	}
 }
 
-// rawCodec passes messages through as their encoded bytes.
 type rawCodec struct{}
 
 func (rawCodec) Marshal(v any) (mem.BufferSlice, error) {
@@ -63,8 +56,6 @@ func (rawCodec) Unmarshal(data mem.BufferSlice, v any) error {
 
 func (rawCodec) Name() string { return "proto" }
 
-// serveTraces serves traceService on cfg.TraceSocket until ctx ends. A
-// socket that cannot be served is logged; the host runs without traces.
 func (a *Agent) serveTraces(ctx context.Context) {
 	socket := a.cfg.TraceSocket
 	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {

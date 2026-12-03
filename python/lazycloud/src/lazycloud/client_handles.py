@@ -1,9 +1,3 @@
-"""Handles through which packages from `lazycloud app export` call deployed workloads.
-
-A generated package holds each workload's manifest and no credentials; a
-handle signs requests with the caller's own profile token.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,13 +42,6 @@ class ResourceKind(StringEnum):
 
 
 class ResourceManifest(BaseModel):
-    """One exported workload as the package and its lock file record it.
-
-    HTTP workloads also record the URL that follows their active release,
-    the methods an endpoint answers, whether requests need the caller's
-    token, and the timeout that bounds a request.
-    """
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     app: str
@@ -72,8 +59,6 @@ class ResourceManifest(BaseModel):
 
 @dataclass(slots=True)
 class FunctionHandle:
-    """Runs JSON tasks on a function's active release and returns their results."""
-
     manifest: ResourceManifest
     endpoint: str
     workspace: str
@@ -104,7 +89,6 @@ class FunctionHandle:
         events = client.run_task(self.workspace, self.app, self.name, request)
         try:
             try:
-                # Ctrl-C waits for admission so the admitted task can be cancelled.
                 admitted, interrupted = uninterrupted(lambda: next(events, None))
             except ApiError as exc:
                 if exc.code is ErrorCode.not_found:
@@ -127,7 +111,6 @@ class FunctionHandle:
         finally:
             events.close()
         if view.status is not TaskStatus.succeeded:
-            # Raises the remote exception, a typed failure or the cancellation.
             return task.outcome(view)
         if payload is None:
             payload = client.get_task_result(self.workspace, view.id)
@@ -177,7 +160,6 @@ class _HttpHandle:
         if url is None:
             msg = f"{self.manifest.kind.value} {self.name} was exported without a URL"
             raise ClientHandleError(msg)
-        # A public workload never receives the platform credential.
         token = (
             resolve_control_client_config(endpoint=self.endpoint, workspace=self.workspace).token
             if self.manifest.authorized
@@ -197,8 +179,6 @@ class _HttpHandle:
 
 
 class EndpointHandle(_HttpHandle):
-    """Sends the call's arguments as the JSON body of one endpoint request."""
-
     def request(self, *args: Any, **kwargs: Any) -> EndpointResponse:
         allowed = [method.upper() for method in self.manifest.methods]
         method = "POST" if "POST" in allowed or not allowed else allowed[0]
@@ -215,8 +195,6 @@ class EndpointHandle(_HttpHandle):
 
 
 class ASGIHandle(_HttpHandle):
-    """Sends one request to a route of an ASGI app."""
-
     def request(
         self,
         *,
@@ -275,19 +253,16 @@ def handle_from_manifest(
 def _follow_run(
     events: Iterator[TaskRunEvent], view: TaskView, payload: Payload | None
 ) -> tuple[TaskView, Payload | None]:
-    """The last task view and result the rest of a run stream carries."""
     try:
         for event in events:
             if event.task is not None:
                 view, payload = event.task, event.result
     except ApiConnectionError:
-        # A stream that drops after admission is waited on by the caller.
         pass
     return view, payload
 
 
 def _json_argument(value: object) -> JsonValue:
-    """One argument as the JSON its schema describes: models by alias, sets as arrays."""
     if isinstance(value, BaseModel):
         return to_json_value(value.model_dump(mode="json", by_alias=True))
     if isinstance(value, list | tuple | set | frozenset):

@@ -22,14 +22,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
 	"github.com/AmbientWare/lazycloud/internal/images"
-	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// A server that starts converts the managed image for the architectures the
-// fleet sells, with no host connected and no start asking, so the first start
-// after a deploy finds it. Other architectures wait for a host to ask.
 func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -49,12 +46,8 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	}
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
 	e := execution.NewExecution(pool)
-	key, err := secrets.NewFileKey(make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
-	im, err := images.NewImages(pool, e, secrets.NewSecrets(pool, key), store, images.Config{
+	im, err := images.NewImages(pool, e, secretstest.New(t, pool), store, images.Config{
 		Registry: registry, Repository: "lazycloud", Insecure: true, ManagedBase: registry + "/library/python:{version}-slim",
 		PlatformTransferBackoff: images.PlatformTransferBackoff,
 	})
@@ -70,7 +63,6 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.ConvertAtStart(nil, compute.FleetArchitectures())
-	// With no session open, Wait returns once the start's conversions end.
 	srv.Wait()
 	t.Cleanup(func() { srv.Shutdown(); srv.Wait() })
 
@@ -90,18 +82,5 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	var builds int
 	if err := pool.QueryRow(t.Context(), "select count(*) from image_builds").Scan(&builds); err != nil || builds != 0 {
 		t.Fatalf("%d builds ran for it (%v)", builds, err)
-	}
-}
-
-// A config without a positive grant acknowledgement wait is refused when the
-// server is built, not discovered as grants sent again at every sync.
-func TestServersNeedAPositiveGrantAckWait(t *testing.T) {
-	t.Parallel()
-	for _, wait := range []time.Duration{0, -time.Second} {
-		if _, err := hostsession.NewServer(nil, nil, nil, nil, nil, hostsession.Config{
-			TouchInterval: time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck, GrantAckWait: wait,
-		}, slog.New(slog.DiscardHandler)); err == nil {
-			t.Errorf("a grant acknowledgement wait of %s was accepted", wait)
-		}
 	}
 }

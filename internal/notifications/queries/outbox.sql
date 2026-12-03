@@ -4,9 +4,8 @@ values (@recipient, @subject, @html, @body_text)
 returning id;
 
 -- name: DiscardQueued :execrows
--- A message still waiting is never sent. One being delivered keeps its lease
--- and settles as sent or failed only while it is queued, so it stays
--- discarded.
+-- A message still waiting is never sent. One a pass is delivering stays
+-- discarded: sent, retry and failed settle only a queued message.
 update email_outbox
 set state = 'discarded', settled_at = now(), lease_until = null
 where id = any(@ids::uuid[]) and state = 'queued';

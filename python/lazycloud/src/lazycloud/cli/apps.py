@@ -106,7 +106,6 @@ def app_delete(
 
 
 def app_name(client: ApiClient, workspace: str, value: str) -> str:
-    """An app filter as the name the API lists by, accepting an id too."""
     try:
         UUID(value)
     except ValueError:

@@ -16,9 +16,9 @@ from poetry.core.constraints.version import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from lazycloud._shared.image_building.authoring import (
+    DEFAULT_PYTHON_VERSION,
     ImageBuildStep,
     ImageBuildStepKind,
-    ImageSpec,
     PythonVersion,
 )
 from lazycloud._shared.image_building.python import normalize_python_version
@@ -144,10 +144,6 @@ class _CondaEnvironment(BaseModel):
 
 @dataclass(frozen=True)
 class ImageProject:
-    """A project image is built from its manifests and the local dependency
-    directories they name; the root project's own sources are never part of it
-    and reach the container through source sync."""
-
     root: Path
     python_version: str
     files: tuple[str, ...]
@@ -160,8 +156,6 @@ class ImageProject:
 
 
 def project_context_files(root: Path, entries: Sequence[str]) -> list[Path]:
-    """Expand context entries into root-relative files. A directory entry is a
-    local dependency and contributes its sources under its own ``.lazycloudignore``."""
     files: set[Path] = set()
     for entry in entries:
         source = root / entry
@@ -340,7 +334,7 @@ def select_project_python(pin: str | None, requirements: Sequence[str]) -> str:
             )
         return selected
     for candidate in dict.fromkeys(
-        [ImageSpec().python_version, *(version.value for version in PythonVersion)]
+        [DEFAULT_PYTHON_VERSION, *(version.value for version in PythonVersion)]
     ):
         if compatible(candidate):
             return candidate

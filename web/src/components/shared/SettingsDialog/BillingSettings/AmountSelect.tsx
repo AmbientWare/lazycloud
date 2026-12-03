@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatCostNanos } from "@/lib/money";
+import { formatCostNanos, NANOS_PER_DOLLAR } from "@/lib/money";
 
 export function AmountSelect({
   id,
@@ -59,7 +59,7 @@ export function AmountSelect({
           {allowNoLimit ? <SelectItem value="unlimited">No limit</SelectItem> : null}
           {amounts.map((amount) => (
             <SelectItem key={amount} value={String(amount)}>
-              {formatCostNanos(amount * 1e9)}
+              {formatCostNanos(amount * NANOS_PER_DOLLAR)}
             </SelectItem>
           ))}
           <SelectItem value="custom">Custom amount</SelectItem>

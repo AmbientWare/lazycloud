@@ -18,9 +18,7 @@ from billing_accounts a
 join billing_balances b on b.user_id = a.user_id
 where a.user_id = @user_id;
 
--- name: LockAccountContainers :exec
--- Serializes the account's plan-limited additions, so containers counted
--- across planning and image builds, and workspaces and members, are exact.
+-- name: LockAccountPlanLimitedAdditions :exec
 select pg_advisory_xact_lock(hashtextextended('billing-account:' || cast(@user_id::uuid as text), 0));
 
 -- name: OwnerLiveContainers :one

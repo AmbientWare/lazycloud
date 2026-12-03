@@ -56,22 +56,36 @@ func (o AttemptOutcome) validate() error {
 	return nil
 }
 
-// finishAttempts records outcomes in tx and advances their tasks: success
-// stores the result, a retryable failure with attempts left requeues after
-// the release's retry delay, anything else fails the task. It returns which
-// outcomes were stale and changed nothing: the attempt was not running, was
-// repeated earlier in outcomes, or, with host set, was not assigned to host
-// or not on containers[n]. containers is nil or parallel to outcomes. With
-// host set, an attempt that ran on a draining container wakes the host,
-// which may now stop the container.
-func (e *Execution) finishAttempts(ctx context.Context, tx pgx.Tx, host *compute.HostID, containers []ContainerID, outcomes []AttemptOutcome) ([]bool, error) {
-	stale := make([]bool, len(outcomes))
-	if len(outcomes) == 0 {
+type attemptEnd struct {
+	outcome   AttemptOutcome
+	container *ContainerID
+}
+
+func (e *Execution) finishAttempts(ctx context.Context, tx pgx.Tx, outcomes []AttemptOutcome) ([]bool, error) {
+	ends := make([]attemptEnd, len(outcomes))
+	for n, o := range outcomes {
+		ends[n] = attemptEnd{outcome: o}
+	}
+	return e.finishAttemptEnds(ctx, tx, nil, ends)
+}
+
+func (e *Execution) finishCompletions(ctx context.Context, tx pgx.Tx, host compute.HostID, completions []Completion) ([]bool, error) {
+	ends := make([]attemptEnd, len(completions))
+	for n, c := range completions {
+		ends[n] = attemptEnd{outcome: c.Outcome, container: &c.Container}
+	}
+	return e.finishAttemptEnds(ctx, tx, &host, ends)
+}
+
+func (e *Execution) finishAttemptEnds(ctx context.Context, tx pgx.Tx, host *compute.HostID, ends []attemptEnd) ([]bool, error) {
+	stale := make([]bool, len(ends))
+	if len(ends) == 0 {
 		return stale, nil
 	}
-	ids := make([]uuid.UUID, 0, len(outcomes))
-	seen := make(map[uuid.UUID]bool, len(outcomes))
-	for n, o := range outcomes {
+	ids := make([]uuid.UUID, 0, len(ends))
+	seen := make(map[uuid.UUID]bool, len(ends))
+	for n, end := range ends {
+		o := end.outcome
 		if err := o.validate(); err != nil {
 			return nil, err
 		}
@@ -104,16 +118,17 @@ func (e *Execution) finishAttempts(ctx context.Context, tx pgx.Tx, host *compute
 	var set SetAttemptStatesParams
 	var live []liveOutcome
 	wakeHost := false
-	for n, o := range outcomes {
+	for n, end := range ends {
 		if stale[n] {
 			continue
 		}
+		o := end.outcome
 		id := uuid.UUID(o.Attempt)
 		task, locked := tasks[id]
 		attempt, ok := running[id]
 		if !locked || !ok ||
 			(host != nil && (attempt.HostID == nil || *attempt.HostID != uuid.UUID(*host))) ||
-			(containers != nil && attempt.ContainerID != uuid.UUID(containers[n])) {
+			(end.container != nil && attempt.ContainerID != uuid.UUID(*end.container)) {
 			stale[n] = true
 			continue
 		}
@@ -121,8 +136,6 @@ func (e *Execution) finishAttempts(ctx context.Context, tx pgx.Tx, host *compute
 		set.States = append(set.States, string(o.State))
 		set.Preempted = append(set.Preempted, o.Failure != nil && o.Failure.Kind == FailurePreempted)
 		wakeHost = wakeHost || (host != nil && ContainerState(attempt.ContainerState) == ContainerDraining)
-		// A task that moved on, for example through cancellation, keeps
-		// this outcome on the attempt row only.
 		if TaskStatus(task.Status) == TaskRunning && task.CurrentAttemptID != nil && *task.CurrentAttemptID == id &&
 			o.State != AttemptCancelled {
 			live = append(live, liveOutcome{task: task, outcome: o})
@@ -144,14 +157,11 @@ func (e *Execution) finishAttempts(ctx context.Context, tx pgx.Tx, host *compute
 	return stale, nil
 }
 
-// liveOutcome is an outcome of its task's current attempt.
 type liveOutcome struct {
 	task    LockTasksForAttemptsRow
 	outcome AttemptOutcome
 }
 
-// advanceTasks applies the outcomes of the tasks' current attempts, whose
-// rows the caller holds, and wakes the tasks' waiters and planning.
 func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutcome) error {
 	if len(live) == 0 {
 		return nil
@@ -246,8 +256,6 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 	return database.NotifyAll(ctx, tx, database.ChannelExecution, releases)
 }
 
-// retryPolicies reads the retry policy of each release with a failed task
-// that may retry.
 func (e *Execution) retryPolicies(ctx context.Context, q *Queries, live []liveOutcome) (map[uuid.UUID]RetryPolicy, error) {
 	var releases []uuid.UUID
 	for _, l := range live {
@@ -269,18 +277,10 @@ func (e *Execution) retryPolicies(ctx context.Context, q *Queries, live []liveOu
 	return policies, nil
 }
 
-// mayRetry reports whether failure is retryable and task has attempts left.
-// The release's retry policy then decides.
 func mayRetry(task LockTasksForAttemptsRow, failure Failure) bool {
 	return failure.Kind.Retryable() && task.AttemptCount < task.MaxAttempts
 }
 
-// resolveOutcomeDependents applies the outcomes of succeeded and failed
-// upstream tasks to their dependents. When it takes more than one locking
-// statement, every dependent locks first in a single id-ordered one, so
-// transactions that finish several upstream tasks never deadlock on shared
-// dependents. A dependent of failed tasks names its first failed upstream,
-// as when that task failed alone.
 func (e *Execution) resolveOutcomeDependents(ctx context.Context, tx pgx.Tx, succeeded, failed []uuid.UUID) error {
 	if len(failed) == 0 {
 		return e.resolveDependents(ctx, tx, succeeded, upstreamSucceeded)
@@ -288,7 +288,7 @@ func (e *Execution) resolveOutcomeDependents(ctx context.Context, tx pgx.Tx, suc
 	if len(succeeded) == 0 && len(failed) == 1 {
 		return e.resolveDependents(ctx, tx, failed, upstreamUnsuccessful)
 	}
-	locked, err := e.queries.WithTx(tx).LockOutcomeDependents(ctx, LockOutcomeDependentsParams{Succeeded: succeeded, Failed: failed})
+	locked, err := e.queries.WithTx(tx).LockOutcomeDependentsInIDOrder(ctx, LockOutcomeDependentsInIDOrderParams{Succeeded: succeeded, Failed: failed})
 	if err != nil {
 		return fmt.Errorf("lock dependents: %w", err)
 	}
@@ -298,7 +298,7 @@ func (e *Execution) resolveOutcomeDependents(ctx context.Context, tx pgx.Tx, suc
 	if err := e.resolveDependents(ctx, tx, succeeded, upstreamSucceeded); err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(locked, func(row LockOutcomeDependentsRow) bool { return row.AfterFailure }) {
+	if !slices.ContainsFunc(locked, func(row LockOutcomeDependentsInIDOrderRow) bool { return row.AfterFailure }) {
 		return nil
 	}
 	for _, id := range failed {

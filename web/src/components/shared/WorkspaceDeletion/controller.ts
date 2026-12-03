@@ -46,8 +46,6 @@ export function useWorkspaceDeletionController({
       await queryClient.cancelQueries({ queryKey: rootKey });
       queryClient.removeQueries({ queryKey: rootKey });
 
-      // The session owns the account's workspace list, so the deleted one has to
-      // leave it before anything navigates.
       const session = queryClient.getQueryData<Schemas["Me"]>(sessionKey);
       const remaining = (session?.workspaces ?? workspaces).filter(
         (item) => item.id !== workspaceId,

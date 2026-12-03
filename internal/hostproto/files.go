@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -44,4 +45,36 @@ func PlaceFile(path string, r io.Reader, mode os.FileMode, place func(tmp, path 
 // WriteFile replaces path with data as PlaceFile does.
 func WriteFile(path string, data []byte, mode os.FileMode) error {
 	return PlaceFile(path, bytes.NewReader(data), mode, os.Rename)
+}
+
+// FileMode is the permission, setuid, setgid and sticky bits of the POSIX
+// mode posix.
+func FileMode(posix uint32) fs.FileMode {
+	m := fs.FileMode(posix & 0o777)
+	if posix&0o4000 != 0 {
+		m |= fs.ModeSetuid
+	}
+	if posix&0o2000 != 0 {
+		m |= fs.ModeSetgid
+	}
+	if posix&0o1000 != 0 {
+		m |= fs.ModeSticky
+	}
+	return m
+}
+
+// PosixMode is FileMode's inverse: the POSIX permission, setuid, setgid and
+// sticky bits of m.
+func PosixMode(m fs.FileMode) uint32 {
+	posix := uint32(m.Perm())
+	if m&fs.ModeSetuid != 0 {
+		posix |= 0o4000
+	}
+	if m&fs.ModeSetgid != 0 {
+		posix |= 0o2000
+	}
+	if m&fs.ModeSticky != 0 {
+		posix |= 0o1000
+	}
+	return posix
 }

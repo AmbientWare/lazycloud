@@ -10,8 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // FleetState is a platform host's place in the fleet, as administrators see
@@ -89,7 +90,7 @@ type FleetSummary struct {
 // FleetNodes lists live platform hosts with an instance, by id after the
 // cursor.
 func (c *Compute) FleetNodes(ctx context.Context, after uuid.UUID, limit int) ([]FleetNode, error) {
-	rows, err := c.queries.PlatformHosts(ctx, PlatformHostsParams{AfterID: after, MaxRows: int32(limit)}) //nolint:gosec // The API bounds the page.
+	rows, err := c.queries.PlatformHosts(ctx, PlatformHostsParams{AfterID: after, MaxRows: arith.ClampInt32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("list platform hosts: %w", err)
 	}
@@ -98,14 +99,14 @@ func (c *Compute) FleetNodes(ctx context.Context, after uuid.UUID, limit int) ([
 	for _, r := range rows {
 		n := FleetNode{
 			ID: HostID(r.ID), Enrolled: r.Enrolled, InstanceID: r.InstanceID, Provider: Provider(r.Provider),
-			Region: r.Region, InstanceType: r.InstanceType, Preemptible: database.Value(r.Market) == string(MarketSpot),
+			Region: r.Region, InstanceType: r.InstanceType, Preemptible: pick.Value(r.Market) == string(MarketSpot),
 			GPUType: r.GpuType, Capacity: FleetCapacity{CPUMillis: r.CpuMillis, MemoryBytes: r.MemoryBytes, GPUs: int(r.GpuCount)},
 			Allocated:  FleetCapacity{CPUMillis: cpu.Millis(r.UsedCpu), MemoryBytes: r.UsedMemory, GPUs: int(r.UsedGpus)},
 			Containers: int(r.Containers),
 			State: fleetStateOf(hostStanding{
-				Phase: r.Phase, State: r.State, CapacityState: r.CapacityState, ImageEvidence: r.ImageEvidence,
-				LastSeenAt: r.LastSeenAt, ReserveMode: r.ReserveMode,
-			}, now),
+				Phase: r.Phase, CapacityState: r.CapacityState, ImageEvidence: r.ImageEvidence,
+				ReserveMode: r.ReserveMode, Connected: connected(r.State, r.LastSeenAt, now),
+			}),
 		}
 		switch n.State {
 		case FleetServing:
@@ -127,8 +128,6 @@ func (c *Compute) Fleet(ctx context.Context) (FleetSummary, error) {
 	if err != nil {
 		return FleetSummary{}, err
 	}
-	// A pass publishes every market it plans, so the plan is the newest
-	// pass's markets; a market it no longer plans keeps an older row.
 	var newest time.Time
 	for _, m := range markets {
 		if m.GeneratedAt.After(newest) {
@@ -166,11 +165,34 @@ func (c *Compute) Fleet(ctx context.Context) (FleetSummary, error) {
 	}
 	rollout := &FleetRelease{Version: release.Version, Phases: map[string]int{}}
 	for _, r := range rows {
-		if r.Phase != "" {
-			rollout.Phases[r.Phase] = int(r.Hosts)
+		if phase := rolloutPhase(r); phase != "" {
+			rollout.Phases[phase] += int(r.Hosts)
 		}
 	}
 	rollout.Complete = rollout.Phases["updating"] == 0
 	summary.Release = rollout
 	return summary, nil
+}
+
+func rolloutPhase(r FleetRolloutRow) string {
+	state := fleetStateOf(hostStanding{
+		Phase: r.Phase, CapacityState: r.CapacityState, ImageEvidence: r.ImageEvidence,
+		ReserveMode: r.ReserveMode, Connected: r.Connected,
+	})
+	if state == FleetServing || state == FleetDraining {
+		if r.AgentCurrent {
+			return "current"
+		}
+		return "updating"
+	}
+	switch Phase(r.Phase) {
+	case PhasePreparing, PhaseStopping, PhaseStopped:
+		return "reserve"
+	case PhaseRequested, PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseReady, PhaseDraining, PhaseResuming,
+		PhaseTerminating, PhaseDeleted, PhaseFailed:
+	}
+	if r.Enrolled {
+		return "offline"
+	}
+	return ""
 }

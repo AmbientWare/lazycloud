@@ -18,13 +18,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 // ChannelChanges carries committed resource changes. Statement-level
 // triggers in migrations/0001_schema.sql send one notification per
 // statement and workspace; see its change stream section for the payload.
-const ChannelChanges = "lc_changes"
+const ChannelChanges database.Channel = "lc_changes"
 
 // ChangesConfig bounds the change hub's memory.
 type ChangesConfig struct {
@@ -57,7 +58,6 @@ func DefaultChangesConfig() ChangesConfig {
 	}
 }
 
-// validate checks that every bound and interval of cfg is positive.
 func (c ChangesConfig) validate() error {
 	for _, field := range []struct {
 		name  string
@@ -96,8 +96,6 @@ type ChangeEvent struct {
 	Frame []byte
 }
 
-// changePayload holds the fields of a notification the hub routes by; the
-// body goes to subscribers as it arrived.
 type changePayload struct {
 	Seq       int64     `json:"seq"`
 	Workspace uuid.UUID `json:"workspace_id"`
@@ -114,19 +112,14 @@ type Changes struct {
 	logger  *slog.Logger
 	metrics changeMetrics
 
-	mu sync.Mutex
-	// ring holds the last Retained events in arrival order; next is the
-	// position the next one takes, and index finds an event's position by
-	// seq. A gap in the notifications (a reconnect) empties all three.
-	ring  []ChangeEvent
-	next  uint64
-	index map[int64]uint64
-	subs  map[identity.WorkspaceID]map[*Subscription]struct{}
-	count int
-	// streams counts open subscriptions per principal.
+	mu      sync.Mutex
+	ring    []ChangeEvent
+	next    uint64
+	index   map[int64]uint64
+	subs    map[identity.WorkspaceID]map[*Subscription]struct{}
+	count   int
 	streams map[string]int
-	// done is closed when Run returns, which ends every stream.
-	done chan struct{}
+	done    chan struct{}
 }
 
 type changeMetrics struct {
@@ -195,32 +188,13 @@ func (c *Changes) latestLocked() (int64, bool) {
 // connection is a gap: retained events are dropped and subscribers reset.
 func (c *Changes) Run(ctx context.Context) error {
 	defer close(c.done)
-	for {
-		err := c.listen(ctx)
-		// Stopping is no gap: streams end without a reset.
-		if ctx.Err() != nil {
-			return nil //nolint:nilerr // Cancellation is the normal stop.
-		}
-		c.gap()
-		c.logger.WarnContext(ctx, "change listener disconnected", "error", err)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(c.cfg.Reconnect):
-		}
-	}
+	return database.Listen(ctx, database.ListenLoop{
+		Pool: c.pool, Logger: c.logger, Name: "change", Channels: []database.Channel{ChannelChanges},
+		Reconnect: c.cfg.Reconnect, Lost: c.gap, Serve: c.serve,
+	})
 }
 
-func (c *Changes) listen(ctx context.Context) error {
-	pooled, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire change listener connection: %w", err)
-	}
-	conn := pooled.Hijack()
-	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // Closing a dead listener connection has no recovery.
-	if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{ChannelChanges}.Sanitize()); err != nil {
-		return fmt.Errorf("listen %s: %w", ChannelChanges, err)
-	}
+func (c *Changes) serve(ctx context.Context, conn *pgx.Conn) error {
 	// Changes committed before LISTEN took effect are unknown to this hub.
 	c.gap()
 	for {
@@ -263,11 +237,8 @@ func (c *Changes) waitAlive(ctx context.Context, conn *pgx.Conn) (*pgconn.Notifi
 	}
 }
 
-// livenessTimeout bounds the query that checks an idle listener.
 const livenessTimeout = 5 * time.Second
 
-// frame renders one text/event-stream event. data holds no newline: it is
-// compact JSON from PostgreSQL.
 func frame(id, event string, data []byte) []byte {
 	var b bytes.Buffer
 	b.Grow(len(id) + len(event) + len(data) + 24)
@@ -311,8 +282,6 @@ func (c *Changes) Publish(e ChangeEvent) {
 	c.metrics.fanout.Observe(time.Since(began).Seconds())
 }
 
-// gap drops retained events and resets every subscriber, because events may
-// have been missed.
 func (c *Changes) gap() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -343,8 +312,7 @@ type Subscription struct {
 	workspace identity.WorkspaceID
 	principal string
 	events    chan ChangeEvent
-	// wake signals that reset was set.
-	wake chan struct{}
+	wake      chan struct{}
 
 	mu    sync.Mutex
 	reset ResetReason

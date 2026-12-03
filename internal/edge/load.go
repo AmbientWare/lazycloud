@@ -10,68 +10,54 @@ import (
 )
 
 const (
-	// publishInterval paces demand publication.
 	publishInterval = time.Second
-	// renewAfter republishes unchanged demand well before its lease lapses.
-	renewAfter = execution.EndpointLoadTTL / 3
+	renewAfter      = execution.EndpointLoadTTL / 3
 )
 
-// releaseLoad is this edge's demand on one release. Requests count against
-// the release they target, so the active release of a deploy scales up
-// while an older one still serves them.
 type releaseLoad struct {
-	release  uuid.UUID
-	keepWarm time.Duration
-	inFlight int
-	waiting  int
-	window   windowMax
-	served   int64
-	// wake asks the next publication to wake planning.
-	wake bool
-	// published is what the planner last saw from this edge.
+	release    uuid.UUID
+	keepWarm   time.Duration
+	inFlight   int
+	waiting    int
+	window     windowMax
+	served     int64
+	wake       bool
 	published  execution.EndpointLoad
 	renewedAt  time.Time
 	checkedAt  time.Time
 	everPushed bool
 }
 
-// overPending reports whether the release already has max_pending requests
-// waiting at this edge.
 func (e *Edge) overPending(r *release) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.overPendingLocked(r)
+}
+
+func (e *Edge) overPendingLocked(r *release) bool {
 	l := e.loads[r.id]
 	return l != nil && l.waiting >= r.maxPending
 }
 
-// demandLocked returns the release's load, creating it. Call with e.mu held.
-func (e *Edge) demandLocked(r *release) *releaseLoad {
+func (e *Edge) countLocked(r *release, count func(*releaseLoad)) *releaseLoad {
 	l := e.loads[r.id]
 	if l == nil {
 		l = &releaseLoad{release: r.id, keepWarm: r.keepWarm}
 		e.loads[r.id] = l
 	}
+	count(l)
+	l.sampleLocked(time.Now())
 	return l
 }
 
-// sample records the current demand in the keep-warm window. Call with
-// e.mu held.
-func (l *releaseLoad) sample(now time.Time) {
+func (l *releaseLoad) sampleLocked(now time.Time) {
 	l.window.push(now, l.inFlight+l.waiting, l.keepWarm)
 }
 
-// failureCheckIn is how long until a waiting request of the release may
-// ask whether it can start; zero means now, and the ask is recorded.
-func (l *releaseLoad) failureCheckIn(now time.Time, interval time.Duration) time.Duration {
-	if wait := interval - now.Sub(l.checkedAt); wait > 0 {
-		return wait
-	}
-	l.checkedAt = now
-	return 0
+func (l *releaseLoad) untilFailureCheck(now time.Time, interval time.Duration) time.Duration {
+	return max(interval-now.Sub(l.checkedAt), 0)
 }
 
-// kick publishes a release's demand at once and wakes planning, for a
-// request that found no container.
 func (e *Edge) kick(release uuid.UUID) {
 	e.mu.Lock()
 	if l := e.loads[release]; l != nil {
@@ -84,8 +70,6 @@ func (e *Edge) kick(release uuid.UUID) {
 	}
 }
 
-// publishLoads upserts changed demand every publishInterval, or at once
-// after a kick, until ctx ends.
 func (e *Edge) publishLoads(ctx context.Context) {
 	ticker := time.NewTicker(publishInterval)
 	defer ticker.Stop()
@@ -105,7 +89,6 @@ func (e *Edge) publishLoads(ctx context.Context) {
 				return
 			}
 			e.logger.WarnContext(ctx, "publish endpoint demand", "error", err)
-			// Publish everything again next time.
 			e.mu.Lock()
 			for _, l := range e.loads {
 				l.renewedAt = time.Time{}
@@ -116,9 +99,6 @@ func (e *Edge) publishLoads(ctx context.Context) {
 	}
 }
 
-// collectLoads returns the demand to publish: what changed, what needs
-// renewing, and a final zero for releases whose demand ended, which are then
-// forgotten.
 func (e *Edge) collectLoads(now time.Time) ([]execution.EndpointLoad, []uuid.UUID) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -147,8 +127,6 @@ func (e *Edge) collectLoads(now time.Time) ([]execution.EndpointLoad, []uuid.UUI
 	return loads, wake
 }
 
-// windowMax is the largest demand seen within a release's keep-warm
-// window: a deque of samples in time order with falling values.
 type windowMax struct {
 	at     []time.Time
 	values []int
@@ -162,7 +140,6 @@ func (w *windowMax) push(now time.Time, value int, window time.Duration) {
 	w.at, w.values = append(w.at, now), append(w.values, value)
 }
 
-// max is the window's peak, at least current.
 func (w *windowMax) max(now time.Time, current int, window time.Duration) int {
 	w.expire(now, window)
 	if len(w.values) > 0 && w.values[0] > current {
@@ -172,16 +149,13 @@ func (w *windowMax) max(now time.Time, current int, window time.Duration) int {
 }
 
 func (w *windowMax) expire(now time.Time, window time.Duration) {
-	cut := 0
-	// Keep the newest sample older than the window start: its value held
-	// until the next sample, which may be inside the window.
-	for cut+1 < len(w.at) && now.Sub(w.at[cut+1]) > window {
-		cut++
+	start := now.Add(-window)
+	heldAtStart := 0
+	for heldAtStart+1 < len(w.at) && w.at[heldAtStart+1].Before(start) {
+		heldAtStart++
 	}
-	if cut > 0 {
-		w.at, w.values = w.at[cut:], w.values[cut:]
-	}
-	if len(w.at) == 1 && now.Sub(w.at[0]) > window {
+	w.at, w.values = w.at[heldAtStart:], w.values[heldAtStart:]
+	if len(w.at) == 1 && w.at[0].Before(start) {
 		w.at, w.values = w.at[:0], w.values[:0]
 	}
 }

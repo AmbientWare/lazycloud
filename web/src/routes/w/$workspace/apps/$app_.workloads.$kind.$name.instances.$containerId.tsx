@@ -17,7 +17,6 @@ function PodInstanceDrawerRoute() {
   const { app, kind, name, containerId } = Route.useParams();
   const { workspace } = useWorkspace();
   const navigate = useNavigate();
-  // The workload page shows an unknown kind as not found.
   if (!isWorkloadKind(kind)) return null;
 
   return (

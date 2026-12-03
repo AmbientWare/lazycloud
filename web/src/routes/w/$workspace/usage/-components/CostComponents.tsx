@@ -11,13 +11,13 @@ export function CostComponents({
   currency: string;
 }) {
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-2xs text-muted-foreground">
       {components
         .filter((component) => component.quantity > 0)
         .map((component) => (
           <li key={component.component} className="flex items-center gap-1.5">
             {COST_COMPONENT_LABELS[component.component]}
-            <span className="mono tabular-nums text-foreground">
+            <span className="font-mono tabular-nums text-foreground">
               {formatCostNanos(component.cost_nanos, currency)}
             </span>
           </li>

@@ -3,6 +3,7 @@ package storage_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
@@ -21,13 +23,11 @@ func generation(n int64) DiskGeneration {
 	return DiskGeneration{Generation: n, IndexSHA256: fmt.Sprintf("%064d", n)}
 }
 
-func indexKey(disk uuid.UUID, n int64) string {
-	return fmt.Sprintf("disks/%s/manifests/%012d-%064d", disk, n, n)
+// indexKey spells the stored layout, which indexes already in buckets depend on.
+func indexKey(disk uuid.UUID, g DiskGeneration) string {
+	return fmt.Sprintf("disks/%s/manifests/%012d-%s", disk, g.Generation, g.IndexSHA256)
 }
 
-// TestDiskLeaseFencesHolders covers one writer at a time: a second container
-// waits while the first holds the disk, stale holders cannot publish, and a
-// lost host frees the disk.
 func TestDiskLeaseFencesHolders(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -53,7 +53,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(1), 100); err != nil {
 		t.Fatal(err)
 	}
-	// A replay of the recorded generation is accepted; a skip is not.
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(1), 100); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
@@ -62,6 +61,10 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	}
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, []byte("forged"), generation(2), 100); !errors.Is(err, ErrStaleLease) {
 		t.Fatalf("forged token: %v", err)
+	}
+	byPath := DiskGeneration{Generation: 2, IndexSHA256: "../../volumes/x"}
+	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, byPath, 100); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("an index named by a path: %v", err)
 	}
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(2), 100); err != nil {
 		t.Fatal(err)
@@ -79,7 +82,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 		t.Fatalf("delete while attached: %v", err)
 	}
 
-	// Stopped without a release, the disk is saving and still held.
 	f.stop(first, "stopped")
 	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Status != apitypes.Saving {
 		t.Fatalf("stopped holder: %s, want saving", disk.Status)
@@ -87,8 +89,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if _, err := s.AcquireDisk(ctx, f.host, second, "root"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("acquire while saving: %v", err)
 	}
-	// A stopped holder publishes its final generation, then releases; after
-	// that it publishes no more.
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(3), 100); err != nil {
 		t.Fatalf("final publish after stop: %v", err)
 	}
@@ -114,7 +114,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Host loss ends the hold without a release.
 	f.stop(second, "host_lost")
 	third := f.container()
 	last, err := s.AcquireDisk(ctx, f.host, third, "root")
@@ -131,10 +130,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	}
 }
 
-// TestDiskCollectionIsFencedByTheLease covers deleting the objects a disk's
-// newest generation no longer reads: only the current holder deletes, only
-// indexes below the generation and frames of its own disk, and a failure
-// is recorded until a later publish clears it.
 func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -154,9 +149,9 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	if err != nil || read.Bucket != lease.Read.Bucket || read.AccessKeyID == "" {
 		t.Fatalf("read grant of the holder: %+v err=%v", read, err)
 	}
-	prefix := "disks/" + lease.Disk.String() + "/"
+	prefix := hostproto.DiskPrefix(lease.Disk.String())
 	sum := fmt.Sprintf("%064x", 9)
-	oldManifest := indexKey(lease.Disk, 1)
+	oldManifest := indexKey(lease.Disk, generation(1))
 	chunk := prefix + "frames/" + sum
 	other := "disks/" + uuid.NewString() + "/frames/" + sum
 	for _, key := range []string{oldManifest, chunk, other} {
@@ -168,7 +163,7 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		_, err := storagetest.Client().HeadObject(ctx, &s3.HeadObjectInput{Bucket: &read.Bucket, Key: aws.String(key)})
 		return err == nil
 	}
-	for _, keys := range [][]string{{other}, {indexKey(lease.Disk, 2)}, {prefix + "../volumes/x"}} {
+	for _, keys := range [][]string{{other}, {indexKey(lease.Disk, generation(2))}, {prefix + "../volumes/x"}} {
 		if err := s.CollectDisk(ctx, f.host, first, lease.Disk, lease.Token, 2, keys, 1); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Errorf("collecting %v: %v, want Invalid", keys, err)
 		}
@@ -177,7 +172,6 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		t.Fatal("a refused collection deleted another disk's frame")
 	}
 
-	// Once the disk changed hands, the old holder deletes nothing.
 	if err := s.RecordDiskFailure(ctx, first, lease.Disk, lease.Token, &DiskFailure{Operation: apitypes.DiskOperationRelease, Message: "upload refused"}); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +203,6 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		t.Fatalf("stored bytes after collecting 1 byte of 200: %d", disk.StoredBytes)
 	}
 
-	// A failure shows on the disk until the next generation.
 	if err := s.RecordDiskFailure(ctx, second, next.Disk, next.Token, &DiskFailure{Operation: apitypes.DiskOperationPublish, Message: "chunk upload refused"}); err != nil {
 		t.Fatal(err)
 	}
@@ -217,10 +210,23 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	if err != nil || disk.Failure == nil || disk.Failure.Operation != apitypes.DiskOperationPublish || disk.Failure.Message != "chunk upload refused" {
 		t.Fatalf("disk after a failed publish: %+v err=%v", disk.Failure, err)
 	}
-	if _, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100); err != nil {
-		t.Fatal(err)
+	lost := DiskGeneration{Generation: 3, IndexSHA256: fmt.Sprintf("%064x", 0xbad)}
+	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, lost, 100); !errors.Is(err, ErrStaleLease) {
+		t.Fatalf("an upload after losing the disk: %v", err)
+	}
+	for range 2 {
+		orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100)
+		if err != nil || !slices.Equal(orphans, []DiskGeneration{lost}) {
+			t.Fatalf("the holder's next generation returned orphans %v, %v; want the lost upload", orphans, err)
+		}
 	}
 	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Failure != nil {
 		t.Fatalf("a published generation left the failure %+v", disk.Failure)
+	}
+	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 3, []string{indexKey(next.Disk, lost)}, 0); err != nil {
+		t.Fatalf("collecting the orphaned index: %v", err)
+	}
+	if orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(4), 100); err != nil || len(orphans) != 0 {
+		t.Fatalf("a later generation returned orphans %v, %v", orphans, err)
 	}
 }

@@ -16,12 +16,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// readIdle is how long a start's layers go unread before its read summary
-// ends. A start reads in a burst until it is ready.
 const readIdle = 2 * time.Second
 
-// startTrace is the trace of one container start the agent granted layers
-// for, and what its layers' reads did since.
 type startTrace struct {
 	name    string
 	parent  oteltrace.SpanContext
@@ -33,22 +29,17 @@ type startTrace struct {
 	first, last         time.Time
 }
 
-// startTraces ties the snapshotter's work for a layer to the trace of the
-// newest start that granted it: the layer's index fetch and mount, and one
-// span summing its frame reads. Containerd's calls carry no trace, and a
-// FUSE read names no container, so a layer two starts share counts toward
-// the newer one. It holds at most maxTraces starts.
+// Containerd's calls carry no trace, and a FUSE read names no container,
+// so a layer two starts share counts toward the newer one.
 type startTraces struct {
 	tracer oteltrace.Tracer
-	// active counts starts so reads skip the lock when there are none.
-	active atomic.Int32
+	active atomic.Bool
 
 	mu      sync.Mutex
 	byName  map[string]*startTrace
 	byLayer map[imagefs.Digest]*startTrace
 }
 
-// incomingParent is the trace the agent's call carries, if sampled.
 func incomingParent(ctx context.Context) oteltrace.SpanContext {
 	md, _ := metadata.FromIncomingContext(ctx)
 	values := md.Get("traceparent")
@@ -58,13 +49,11 @@ func incomingParent(ctx context.Context) oteltrace.SpanContext {
 	return telemetry.SpanContextOf(values[0])
 }
 
-// span starts a span in the agent's trace parent.
 func (t *startTraces) span(parent oteltrace.SpanContext, name string, opts ...oteltrace.SpanStartOption) oteltrace.Span {
 	_, span := t.tracer.Start(oteltrace.ContextWithRemoteSpanContext(context.Background(), parent), name, opts...)
 	return span
 }
 
-// begin records that the start name, traced under parent, uses layers.
 func (t *startTraces) begin(name string, parent oteltrace.SpanContext, layers []imagefs.Digest) {
 	if name == "" || !parent.IsSampled() {
 		return
@@ -82,7 +71,7 @@ func (t *startTraces) begin(name string, parent oteltrace.SpanContext, layers []
 	for _, l := range layers {
 		t.byLayer[l] = s
 	}
-	t.active.Store(int32(len(t.byName))) //nolint:gosec // at most maxTraces
+	t.active.Store(len(t.byName) > 0)
 }
 
 func (t *startTraces) removeLocked(s *startTrace) {
@@ -92,13 +81,11 @@ func (t *startTraces) removeLocked(s *startTrace) {
 			delete(t.byLayer, l)
 		}
 	}
-	t.active.Store(int32(len(t.byName))) //nolint:gosec // at most maxTraces
+	t.active.Store(len(t.byName) > 0)
 }
 
-// start starts a span for layer in the trace of the start that granted it,
-// or returns ok false when no traced start did.
 func (t *startTraces) start(layer imagefs.Digest, name string, attrs ...attribute.KeyValue) (oteltrace.Span, bool) {
-	if t.active.Load() == 0 {
+	if !t.active.Load() {
 		return nil, false
 	}
 	t.mu.Lock()
@@ -110,10 +97,8 @@ func (t *startTraces) start(layer imagefs.Digest, name string, attrs ...attribut
 	return t.span(s.parent, name, oteltrace.WithAttributes(append(attrs, attribute.String(telemetry.AttrLayer, string(layer)))...)), true
 }
 
-// read counts a read of a frame of layer: a cache hit, or a miss that
-// waited for a fetch of n bytes.
 func (t *startTraces) read(layer imagefs.Digest, hit bool, waited time.Duration, n int) {
-	if t.active.Load() == 0 {
+	if !t.active.Load() {
 		return
 	}
 	now := time.Now()
@@ -138,8 +123,6 @@ func (t *startTraces) read(layer imagefs.Digest, hit bool, waited time.Duration,
 	s.missBytes += int64(n)
 }
 
-// flush ends the read summaries of starts idle for readIdle, and drops
-// starts that read nothing within traceLife.
 func (t *startTraces) flush(now time.Time) {
 	t.mu.Lock()
 	var done []*startTrace
@@ -163,7 +146,6 @@ func (t *startTraces) flush(now time.Time) {
 	}
 }
 
-// run flushes once a second until ctx ends.
 func (t *startTraces) run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()

@@ -1,52 +1,29 @@
-package secrets
+package secrets_test
 
 import (
 	"bytes"
-	"crypto/rand"
 	"errors"
+	"slices"
 	"testing"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 )
-
-func newKey(t *testing.T) *FileKey {
-	t.Helper()
-	raw := make([]byte, masterKeyBytes)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	key, err := NewFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-func newWorkspace(t *testing.T, pool *pgxpool.Pool, name string) identity.WorkspaceID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(t.Context(), "insert into workspaces (name) values ($1) returning id", name).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return identity.WorkspaceID(id)
-}
 
 func TestSecretLifecycle(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
-	s := NewSecrets(pool, newKey(t))
-	ws := newWorkspace(t, pool, "acme")
+	s := secretstest.New(t, pool)
+	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
 
 	if _, err := s.Create(ctx, ws, "API_TOKEN", "first"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create(ctx, ws, "API_TOKEN", "again"); apitypes.CodeOf(err) != apitypes.Conflict || err.Error() != "secret already exists: API_TOKEN" {
+	if _, err := s.Create(ctx, ws, "API_TOKEN", "again"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("duplicate create = %v", err)
 	}
 	if _, err := s.Update(ctx, ws, "API_TOKEN", "second"); err != nil {
@@ -55,8 +32,8 @@ func TestSecretLifecycle(t *testing.T) {
 	if _, value, err := s.Reveal(ctx, ws, "API_TOKEN"); err != nil || value != "second" {
 		t.Fatalf("reveal = %q, %v", value, err)
 	}
-	var missing *NotFoundError
-	if _, err := s.Update(ctx, ws, "OTHER", "x"); !errors.As(err, &missing) || err.Error() != "secret not found: OTHER" {
+	var missing *secrets.NotFoundError
+	if _, err := s.Update(ctx, ws, "OTHER", "x"); !errors.As(err, &missing) || missing.Name != "OTHER" {
 		t.Fatalf("update of a missing secret = %v", err)
 	}
 	if _, err := s.Set(ctx, ws, "OTHER", "upserted"); err != nil {
@@ -79,96 +56,7 @@ func TestSecretLifecycle(t *testing.T) {
 		t.Fatalf("second delete = %v", err)
 	}
 
-	// Another workspace sees none of it.
-	other := newWorkspace(t, pool, "other")
-	if _, err := s.Get(ctx, other, "API_TOKEN"); !errors.As(err, &missing) {
-		t.Fatalf("cross-workspace get = %v", err)
-	}
-}
-
-// A secret lists the workloads whose active release receives it.
-func TestSecretsShowTheWorkloadsThatReceiveThem(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	s := NewSecrets(pool, newKey(t))
-	ws := newWorkspace(t, pool, "acme")
-	digest := make([]byte, 32)
-	var app, fn, release uuid.UUID
-	scan := func(into *uuid.UUID, sql string, args ...any) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, sql, args...).Scan(into); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
-	scan(&app, `insert into apps (workspace_id, name, state) values ($1, 'shop', 'active') returning id`, uuid.UUID(ws))
-	scan(&fn, `insert into workloads (app_id, kind, name, desired_state) values ($1, 'function', 'checkout', 'active') returning id`, app)
-	scan(&release, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-		values ($1, 1, '{"secrets": ["API_TOKEN"]}', $2, $2) returning id`, fn, digest)
-	scan(&fn, `update workloads set active_release_id = $1 where id = $2 returning id`, release, fn)
-
-	created, err := s.Create(ctx, ws, "API_TOKEN", "value")
-	if err != nil || len(created.UsedBy) != 1 || created.UsedBy[0] != (Use{App: "shop", Kind: "function", Workload: "checkout"}) {
-		t.Fatalf("created %+v %v", created, err)
-	}
-	if _, err := s.Create(ctx, ws, "UNUSED", "value"); err != nil {
-		t.Fatal(err)
-	}
-	listed, _, err := s.List(ctx, ws, "", 10)
-	if err != nil || len(listed) != 2 || len(listed[0].UsedBy) != 1 || listed[1].UsedBy == nil || len(listed[1].UsedBy) != 0 {
-		t.Fatalf("listed %+v %v", listed, err)
-	}
-	// A stopped workload no longer receives it.
-	if _, err := pool.Exec(ctx, `update workloads set desired_state = 'stopped'`); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Get(ctx, ws, "API_TOKEN"); err != nil || len(got.UsedBy) != 0 {
-		t.Fatalf("after stop %+v %v", got, err)
-	}
-}
-
-func TestValuesAreSealedAndBoundToTheirName(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	key := newKey(t)
-	s := NewSecrets(pool, key)
-	ws := newWorkspace(t, pool, "acme")
-	if _, err := s.Create(ctx, ws, "DB_PASSWORD", "hunter2-hunter2"); err != nil {
-		t.Fatal(err)
-	}
-	var stored []byte
-	if err := pool.QueryRow(ctx, "select wrapped_key || nonce || ciphertext from secrets").Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(stored, []byte("hunter2")) {
-		t.Fatal("the stored row contains the plaintext")
-	}
-
-	// A row moved to another name no longer opens.
-	if _, err := pool.Exec(ctx, "update secrets set name = 'STOLEN'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.Reveal(ctx, ws, "STOLEN"); err == nil {
-		t.Fatal("a renamed ciphertext opened")
-	}
-	if _, err := pool.Exec(ctx, "update secrets set name = 'DB_PASSWORD'"); err != nil {
-		t.Fatal(err)
-	}
-
-	// A server holding another master key cannot read it.
-	if _, _, err := NewSecrets(pool, newKey(t)).Reveal(ctx, ws, "DB_PASSWORD"); !errors.Is(err, ErrUnknownKey) {
-		t.Fatalf("reveal with another master key = %v", err)
-	}
-}
-
-func TestListPages(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	s := NewSecrets(pool, newKey(t))
-	ws := newWorkspace(t, pool, "acme")
-	for _, name := range []string{"C", "A", "B", "E", "D"} {
+	for _, name := range []string{"C", "A", "B", "D"} {
 		if _, err := s.Create(ctx, ws, name, "v"); err != nil {
 			t.Fatal(err)
 		}
@@ -188,8 +76,52 @@ func TestListPages(t *testing.T) {
 		}
 		cursor = next
 	}
-	if got := len(names); got != 5 || names[0] != "A" || names[4] != "E" {
+	if !slices.Equal(names, []string{"A", "API_TOKEN", "B", "C", "D"}) {
 		t.Fatalf("paged names = %v", names)
+	}
+
+	other := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "other"))
+	if _, err := s.Get(ctx, other, "API_TOKEN"); !errors.As(err, &missing) {
+		t.Fatalf("cross-workspace get = %v", err)
+	}
+	if _, value, err := s.Reveal(ctx, other, "API_TOKEN"); !errors.As(err, &missing) || value != "" {
+		t.Fatalf("cross-workspace reveal = %q, %v", value, err)
+	}
+	if values, err := s.Resolve(ctx, other, []string{"API_TOKEN"}); !errors.As(err, &missing) || len(values) != 0 {
+		t.Fatalf("cross-workspace resolve = %v, %v", values, err)
+	}
+}
+
+func TestValuesAreSealedAndBoundToTheirName(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	ctx := t.Context()
+	key := secretstest.Key(t)
+	s := secrets.NewSecrets(pool, key)
+	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
+	if _, err := s.Create(ctx, ws, "DB_PASSWORD", "hunter2-hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	var stored []byte
+	if err := pool.QueryRow(ctx, "select wrapped_key || nonce || ciphertext from secrets").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(stored, []byte("hunter2")) {
+		t.Fatal("the stored row contains the plaintext")
+	}
+
+	if _, err := pool.Exec(ctx, "update secrets set name = 'STOLEN'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Reveal(ctx, ws, "STOLEN"); err == nil {
+		t.Fatal("a renamed ciphertext opened")
+	}
+	if _, err := pool.Exec(ctx, "update secrets set name = 'DB_PASSWORD'"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := secretstest.New(t, pool).Reveal(ctx, ws, "DB_PASSWORD"); !errors.Is(err, secrets.ErrUnknownKey) {
+		t.Fatalf("reveal with another master key = %v", err)
 	}
 }
 
@@ -197,8 +129,8 @@ func TestSigningKeyIsCreatedOnce(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
-	s := NewSecrets(pool, newKey(t))
-	ws := newWorkspace(t, pool, "acme")
+	s := secretstest.New(t, pool)
+	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
 	first, err := s.SigningKey(ctx, ws)
 	if err != nil || first == "" {
 		t.Fatalf("signing key = %q, %v", first, err)

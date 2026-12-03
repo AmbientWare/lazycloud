@@ -4,17 +4,19 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
-  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
-import { ChevronRight, Plus, Send, Trash2, X } from "lucide-react";
+import { Plus, Send, Trash2, X } from "lucide-react";
 
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
-import { PanelError } from "@/components/shared/PanelError";
+import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,11 +29,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import type { Schemas } from "@/lib/api/client";
 import { appsQueryOptions } from "@/lib/queries/apps";
-import { selectInfiniteList } from "@/lib/queries/infinite-list";
+import {
+  prependListItem,
+  selectInfiniteList,
+  updateListItems,
+  type InfiniteListQueryData,
+} from "@/lib/queries/infinite-list";
 import {
   createWebhook,
   deleteWebhook,
@@ -47,9 +53,7 @@ import { useWorkspace } from "@/lib/workspace-context";
 type Webhook = Schemas["Webhook"];
 type WebhookEvent = Schemas["WebhookEvent"];
 type WebhookDelivery = Schemas["WebhookDelivery"];
-type Pages<T> = InfiniteData<{ data: T[]; next: string }, string>;
 
-/** What each event means to the person choosing it; the receiver sees the code. */
 const EVENTS: Record<WebhookEvent, { group: "Tasks" | "Deploys"; label: string }> = {
   "task.succeeded": { group: "Tasks", label: "Task succeeded" },
   "task.failed": { group: "Tasks", label: "Task failed after its retries" },
@@ -70,25 +74,15 @@ function eventLabel(event: string): string {
   return event in EVENTS ? EVENTS[event as WebhookEvent].label : event;
 }
 
-/** Replace or drop one webhook in the cached pages, so a change shows without a reload. */
 function patchWebhooks(
   queryClient: QueryClient,
   workspace: string,
   id: string,
   next: Webhook | null,
 ) {
-  queryClient.setQueryData<Pages<Webhook>>(workspaceQueryKeys.webhooks.list(workspace), (data) =>
-    data
-      ? {
-          ...data,
-          pages: data.pages.map((page) => ({
-            ...page,
-            data: next
-              ? page.data.map((webhook) => (webhook.id === id ? next : webhook))
-              : page.data.filter((webhook) => webhook.id !== id),
-          })),
-        }
-      : data,
+  queryClient.setQueryData<InfiniteListQueryData<Webhook>>(
+    workspaceQueryKeys.webhooks.list(workspace),
+    (data) => updateListItems(data, (webhook) => (webhook.id === id ? next : webhook)),
   );
 }
 
@@ -106,8 +100,7 @@ export function WebhookSettings() {
       headerClassName="flex-wrap"
       contentClassName="flex flex-col overflow-hidden"
       action={
-        <Button size="sm" onClick={() => setCreating(true)} disabled={creating}>
-          <Plus />
+        <Button size="sm" icon={<Plus />} onClick={() => setCreating(true)} disabled={creating}>
           Add webhook
         </Button>
       }
@@ -117,12 +110,9 @@ export function WebhookSettings() {
           <CreateWebhookForm workspace={workspace.name} onDone={() => setCreating(false)} />
         ) : null}
         {webhooks.isPending ? (
-          <div className="space-y-2 p-4">
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
-          </div>
+          <RowsSkeleton rows={2} height="h-8" />
         ) : webhooks.error && !webhooks.isFetchNextPageError ? (
-          <PanelError message={webhooks.error.message} />
+          <ApiErrorNotice error={webhooks.error} title="Could not load webhooks" />
         ) : list.items.length === 0 ? (
           creating ? null : (
             <PanelEmpty
@@ -140,9 +130,7 @@ export function WebhookSettings() {
             </ul>
             <InfiniteScrollBoundary
               nextCursor={list.nextCursor}
-              loading={webhooks.isFetchingNextPage}
-              error={webhooks.isFetchNextPageError}
-              onLoadMore={() => void webhooks.fetchNextPage()}
+              query={webhooks}
               resourceLabel="webhooks"
             />
           </>
@@ -190,7 +178,7 @@ function CreateWebhookForm({ workspace, onDone }: { workspace: string; onDone: (
           disabled={create.isPending}
           onChange={(event) => setUrl(event.target.value)}
           placeholder="https://example.com/hooks/lazycloud"
-          className="h-8 bg-background"
+          className="h-8"
         />
       </label>
       <fieldset className="grid gap-2 sm:col-span-2">
@@ -215,7 +203,7 @@ function CreateWebhookForm({ workspace, onDone }: { workspace: string; onDone: (
                     }}
                   />
                   <span>{EVENTS[event].label}</span>
-                  <span className="mono text-[11px] text-muted-foreground">{event}</span>
+                  <span className="font-mono text-2xs text-muted-foreground">{event}</span>
                 </label>
               ))}
             </div>
@@ -240,7 +228,7 @@ function CreateWebhookForm({ workspace, onDone }: { workspace: string; onDone: (
           disabled={create.isPending}
           onChange={(event) => setDescription(event.target.value)}
           placeholder="Optional, such as on-call alerts"
-          className="h-8 bg-background"
+          className="h-8"
         />
       </label>
       <div className="flex items-center justify-end gap-2 sm:col-span-2">
@@ -262,16 +250,11 @@ function CreateWebhookForm({ workspace, onDone }: { workspace: string; onDone: (
           Add webhook
         </Button>
       </div>
-      {create.error ? (
-        <p className="text-xs text-destructive sm:col-span-2" role="alert">
-          {create.error.message}
-        </p>
-      ) : null}
+      <ActionError error={create.error} className="sm:col-span-2" />
     </form>
   );
 }
 
-/** Picks apps from the workspace's list; each pick shows as a badge that removes it. */
 function AppPicker({
   workspace,
   value,
@@ -290,7 +273,7 @@ function AppPicker({
     <div
       role="group"
       aria-labelledby="webhook-apps-label"
-      className="flex min-h-8 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-1 py-0.5"
+      className="flex min-h-8 flex-wrap items-center gap-1.5 rounded-md border border-input bg-muted px-1 py-0.5"
     >
       {value.map((name) => (
         <Badge key={name} tone="muted" className="gap-1 pr-0.5 text-foreground">
@@ -314,7 +297,7 @@ function AppPicker({
         <SelectTrigger
           size="sm"
           aria-label="Add an app"
-          className="w-auto min-w-32 flex-1 border-0 bg-transparent px-1.5 shadow-none data-[size=sm]:h-6"
+          className="w-auto min-w-32 flex-1 border-0 bg-transparent px-1.5 data-[size=sm]:h-6"
         >
           <SelectValue
             placeholder={
@@ -356,17 +339,8 @@ function WebhookRow({ workspace, webhook }: { workspace: string; webhook: Webhoo
   const test = useMutation({
     mutationFn: () => testWebhook(workspace, webhook.id),
     onSuccess: (delivery) => {
-      // The queued delivery shows at once; its pending state keeps the list polling.
-      queryClient.setQueryData<Pages<WebhookDelivery>>(deliveriesKey, (data) =>
-        data?.pages[0]
-          ? {
-              ...data,
-              pages: [
-                { ...data.pages[0], data: [delivery, ...data.pages[0].data] },
-                ...data.pages.slice(1),
-              ],
-            }
-          : data,
+      queryClient.setQueryData<InfiniteListQueryData<WebhookDelivery>>(deliveriesKey, (data) =>
+        prependListItem(data, delivery),
       );
       setExpanded(true);
       void queryClient.invalidateQueries({ queryKey: deliveriesKey });
@@ -394,17 +368,11 @@ function WebhookRow({ workspace, webhook }: { workspace: string; webhook: Webhoo
           onClick={() => setExpanded((value) => !value)}
           className="flex min-w-0 flex-1 items-start gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
-          <ChevronRight
-            className={cn(
-              "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
-              expanded && "rotate-90",
-            )}
-            aria-hidden="true"
-          />
+          <DisclosureChevron open={expanded} className="mt-0.5" />
           <span className="min-w-0">
             <span
               className={cn(
-                "mono block truncate text-sm",
+                "font-mono block truncate text-sm",
                 enabled ? "text-foreground" : "text-muted-foreground",
               )}
             >
@@ -449,11 +417,7 @@ function WebhookRow({ workspace, webhook }: { workspace: string; webhook: Webhoo
               onConfirm={() => remove.mutate()}
             />
           </div>
-          {failure ? (
-            <p className="text-xs text-destructive sm:text-right" role="alert">
-              {failure.message}
-            </p>
-          ) : null}
+          <ActionError error={failure} className="sm:text-right" />
         </div>
       </div>
       {expanded ? <WebhookDeliveries workspace={workspace} webhook={webhook.id} /> : null}
@@ -472,12 +436,9 @@ function WebhookDeliveries({ workspace, webhook }: { workspace: string; webhook:
   return (
     <div className="border-t border-border/80 bg-muted/20 pb-2">
       {deliveries.isPending ? (
-        <div className="space-y-2 px-4 py-3" aria-busy="true">
-          <Skeleton className="h-6 w-full" />
-          <Skeleton className="h-6 w-full" />
-        </div>
+        <RowsSkeleton rows={2} height="h-6" className="px-4 py-3" />
       ) : deliveries.error && !deliveries.isFetchNextPageError ? (
-        <PanelError message={deliveries.error.message} />
+        <ApiErrorNotice error={deliveries.error} title="Could not load deliveries" />
       ) : list.items.length === 0 ? (
         <PanelEmpty
           message="Nothing sent in the last 7 days"
@@ -504,9 +465,7 @@ function WebhookDeliveries({ workspace, webhook }: { workspace: string; webhook:
           </ul>
           <InfiniteScrollBoundary
             nextCursor={list.nextCursor}
-            loading={deliveries.isFetchingNextPage}
-            error={deliveries.isFetchNextPageError}
-            onLoadMore={() => void deliveries.fetchNextPage()}
+            query={deliveries}
             resourceLabel="deliveries"
           />
         </div>
@@ -517,7 +476,7 @@ function WebhookDeliveries({ workspace, webhook }: { workspace: string; webhook:
 
 function DeliveryRow({ delivery }: { delivery: WebhookDelivery }) {
   const status = delivery.response_status ? (
-    <span className="mono">{delivery.response_status}</span>
+    <span className="font-mono">{delivery.response_status}</span>
   ) : (
     <span className="text-muted-foreground">No answer</span>
   );
@@ -533,7 +492,7 @@ function DeliveryRow({ delivery }: { delivery: WebhookDelivery }) {
         <span className="lg:col-span-2">
           <StatusChip status={delivery.state} live={delivery.state === "pending"} />
         </span>
-        <span className="mono lg:col-span-1">
+        <span className="font-mono lg:col-span-1">
           {delivery.attempts}
           <span className="font-sans text-muted-foreground lg:hidden">
             {delivery.attempts === 1 ? " try" : " tries"}

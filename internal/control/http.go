@@ -9,20 +9,16 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/AmbientWare/lazycloud/internal/billing"
-
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// checkKind refuses a definition whose kind disagrees with its sections: a
-// function has neither http nor pod, an endpoint or ASGI app has http of its
-// kind, and a pod or sandbox has pod of its kind. A devbox is a pod and a
-// realtime app is an ASGI app.
 func checkKind(spec apitypes.WorkloadSpec) error {
 	http, pod := spec.Http, spec.Pod
 	var ok bool
@@ -44,19 +40,17 @@ func checkKind(spec apitypes.WorkloadSpec) error {
 	return nil
 }
 
-// HTTP workloads answer quickly and stay warm longer than functions.
 const (
 	httpTimeoutSeconds  = 180
 	httpKeepWarmSeconds = 180
+	defaultRoute        = "/"
+	hostnameRouteKey    = "http_routes_hostname_key"
 )
 
-// defaultMethods are an endpoint's methods unless it names others.
 var defaultMethods = []apitypes.HttpMethod{apitypes.HttpMethodGET, apitypes.HttpMethodPOST} //nolint:gochecknoglobals // a constant list
 
-// resolveHTTP fills the HTTP defaults of a resolved spec. Methods apply only
-// to endpoints, which answer on their route; ASGI apps own every path.
 func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
-	out.Authorized = orDefault(spec.Authorized, true)
+	out.Authorized = new(pick.Or(spec.Authorized, true))
 	if spec.Http == nil {
 		return nil
 	}
@@ -73,14 +67,12 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	case spec.InProcess != nil && *spec.InProcess:
 		return invalidSpec(spec.Name, "in_process applies to functions; HTTP workers admit concurrent requests themselves")
 	}
-	// A warm floor keeps the planner's keep-warm.
-	warmFloor := out.Autoscaler != nil && out.Autoscaler.MinContainers != nil && *out.Autoscaler.MinContainers > 0
-	if spec.KeepWarmSeconds == nil && !warmFloor {
+	if spec.KeepWarmSeconds == nil && !keepsWarmFloor(*out) {
 		out.KeepWarmSeconds = new(httpKeepWarmSeconds)
 	}
-	h.Workers = orDefault(h.Workers, 1)
+	h.Workers = new(pick.Or(h.Workers, 1))
 	if h.Kind == apitypes.HttpKindEndpoint {
-		h.Route = orDefault(h.Route, "/")
+		h.Route = new(pick.Or(h.Route, defaultRoute))
 		methods := slices.Clone(defaultMethods)
 		if h.Methods != nil {
 			methods = nil
@@ -91,15 +83,17 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 			}
 		}
 		h.Methods = &methods
-	} else if (h.Methods != nil && !slices.Equal(*h.Methods, defaultMethods)) || (h.Route != nil && *h.Route != "/") {
-		// The request validator fills the schema's defaults, so only values
-		// other than them were asked for.
+	} else if setsEndpointRouting(h) {
 		return invalidSpec(spec.Name, "route and methods apply to endpoints; an ASGI app answers every path")
 	} else {
 		h.Route, h.Methods = nil, nil
 	}
 	out.Http = &h
 	return nil
+}
+
+func setsEndpointRouting(h apitypes.HttpSpec) bool {
+	return (h.Methods != nil && !slices.Equal(*h.Methods, defaultMethods)) || (h.Route != nil && *h.Route != defaultRoute)
 }
 
 // Deployment subdomains are DNS labels: a stem from the name, an 8-hex
@@ -133,19 +127,19 @@ func Subdomain(workspace uuid.UUID, app, name string, kind apitypes.WorkloadKind
 	if len(label) > maxStemLength {
 		label = strings.TrimRight(label[:maxStemLength], "-")
 	}
-	// NUL cannot appear in any field, so distinct identities never join into
-	// the same digest input.
-	sum := sha256.Sum256([]byte(strings.Join([]string{workspace.String(), app, name, string(kind)}, "\x00")))
-	digest := hex.EncodeToString(sum[:])[:digestLength]
+	digest := workloadIdentityDigest(workspace, app, name, kind)
 	if label == "" {
 		return digest
 	}
 	return label + "-" + digest
 }
 
-// claimWorkloadRoute records the subdomain and custom hostname the workload answers
-// on, in the deploy transaction. A custom hostname must be registered by an
-// owner of the workspace.
+func workloadIdentityDigest(workspace uuid.UUID, app, name string, kind apitypes.WorkloadKind) string {
+	identity := strings.Join([]string{workspace.String(), app, name, string(kind)}, "\x00")
+	sum := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(sum[:])[:digestLength]
+}
+
 func claimWorkloadRoute(ctx context.Context, tx pgx.Tx, q *Queries, workspace, workload uuid.UUID, app string, spec apitypes.WorkloadSpec) error {
 	var hostname *string
 	if spec.Http != nil && spec.Http.Domain != nil {
@@ -166,10 +160,9 @@ func claimWorkloadRoute(ctx context.Context, tx pgx.Tx, q *Queries, workspace, w
 		return fmt.Errorf("free deleted routes: %w", err)
 	}
 	err := q.ClaimRoute(ctx, ClaimRouteParams{WorkloadID: workload, Subdomain: subdomain, Hostname: hostname})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if database.IsUniqueViolation(err) {
 		reason := "its subdomain collides with another deployment; rename it"
-		if pgErr.ConstraintName == "http_routes_hostname_key" {
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.ConstraintName == hostnameRouteKey {
 			reason = *hostname + " already serves another deployment"
 		}
 		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("function %s: %s", spec.Name, reason)}

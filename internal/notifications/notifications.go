@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
@@ -67,9 +68,6 @@ func Page(heading, inner string) string {
 		`<h1 style="font-size:20px;font-weight:600;margin:0 0 16px">` + html.EscapeString(heading) + `</h1>` + inner + `</div>`
 }
 
-// Delivery policy. With these values a message gets about 20 minutes of
-// retries; the failures that outlast that (a rejected key, an unverified
-// domain) need an operator, not more waiting.
 const (
 	MaxAttempts   = 8
 	BodyRetention = 48 * time.Hour
@@ -103,7 +101,7 @@ func Discard(ctx context.Context, tx pgx.Tx, ids []MessageID) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if _, err := New(tx).DiscardQueued(ctx, uuids(ids)); err != nil {
+	if _, err := New(tx).DiscardQueued(ctx, database.IDs[uuid.UUID](ids)); err != nil {
 		return fmt.Errorf("discard queued email: %w", err)
 	}
 	return nil
@@ -115,7 +113,7 @@ func States(ctx context.Context, db DBTX, ids []MessageID) (map[MessageID]Delive
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := New(db).DeliveryStates(ctx, uuids(ids))
+	rows, err := New(db).DeliveryStates(ctx, database.IDs[uuid.UUID](ids))
 	if err != nil {
 		return nil, fmt.Errorf("read delivery states: %w", err)
 	}
@@ -123,14 +121,6 @@ func States(ctx context.Context, db DBTX, ids []MessageID) (map[MessageID]Delive
 		out[MessageID(row.ID)] = DeliveryState(row.State)
 	}
 	return out, nil
-}
-
-func uuids(ids []MessageID) []uuid.UUID {
-	out := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		out[n] = uuid.UUID(id)
-	}
-	return out
 }
 
 // Notifications delivers the outbox.
@@ -179,7 +169,7 @@ func (n *Notifications) Deliver(ctx context.Context) (DeliverResult, error) {
 			return nil
 		})
 	}
-	_ = group.Wait() // deliverOne records failures in its outcome.
+	_ = group.Wait()
 	result := DeliverResult{More: len(claimed) == batchSize}
 	var errs []error
 	for _, o := range outcomes {
@@ -198,7 +188,6 @@ func (n *Notifications) Deliver(ctx context.Context) (DeliverResult, error) {
 	return result, errors.Join(errs...)
 }
 
-// maxError bounds the errors and details stored with messages.
 const maxError = 500
 
 type verdict int
@@ -217,8 +206,6 @@ type outcome struct {
 func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome {
 	id := MessageID(row.ID)
 	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
-	// Settle even when the pass is stopping: the provider may have accepted
-	// the message.
 	settleCtx := context.WithoutCancel(ctx)
 	var refused *RefusedError
 	switch {
@@ -238,7 +225,7 @@ func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome
 	default:
 		n.logger.WarnContext(ctx, "email delivery will retry", "message_id", id.String(), "attempts", row.Attempts, "error", sendErr)
 		_, err := n.queries.MarkRetry(settleCtx, MarkRetryParams{
-			DelaySeconds: retryDelay(int(row.Attempts)).Seconds(), LastError: database.Truncate(sendErr.Error(), maxError),
+			DelaySeconds: arith.Doubled(retryBase, retryCap, int(row.Attempts)-1).Seconds(), LastError: database.Truncate(sendErr.Error(), maxError),
 			ID: row.ID, Attempts: row.Attempts,
 		})
 		if err != nil {
@@ -246,19 +233,6 @@ func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome
 		}
 		return outcome{verdict: verdictRetry}
 	}
-}
-
-// retryDelay is the wait after the given number of failed attempts:
-// exponential from 10 seconds, capped at 10 minutes.
-func retryDelay(attempts int) time.Duration {
-	delay := retryBase
-	for range max(attempts-1, 0) {
-		delay *= 2
-		if delay >= retryCap {
-			return retryCap
-		}
-	}
-	return delay
 }
 
 // Purge empties the bodies of messages settled more than BodyRetention ago

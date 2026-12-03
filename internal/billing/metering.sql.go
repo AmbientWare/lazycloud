@@ -255,101 +255,6 @@ func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntri
 	return err
 }
 
-const liveMeteredContainers = `-- name: LiveMeteredContainers :many
-select c.id, c.workspace_id, c.release_id, c.image_build_id, c.cpu_millis, c.memory_bytes,
-       c.gpu_count, c.gpu_type, c.rate_class, c.billing_owner,
-       c.ready_at::timestamptz as ready_at, c.stopped_at, c.stop_reason, h.last_seen_at,
-       w.id as workload_id, w.app_id, o.user_id as owner_id, u.billed_through,
-       coalesce(u.complete, false)::bool as complete, replaced.ready_at as replaced_at, held.started_at as held_from
-from containers c
-left join lateral (
-    select rc.ready_at from containers rc
-    where rc.replaces = c.id and rc.ready_at is not null
-    order by rc.ready_at limit 1
-) replaced on true
-join workspace_members o on o.workspace_id = c.workspace_id and o.role = 'owner'
-left join hosts h on h.id = c.host_id
-left join attempts held on held.id = (
-    select a.id from attempts a where a.container_id = c.id and a.state = 'running' order by a.started_at limit 1
-)
-left join releases r on r.id = c.release_id
-left join workloads w on w.id = r.workload_id
-left join usage_cursors u on u.source_kind = 'container' and u.source_id = c.id
-left join image_builds b on b.id = c.image_build_id
-where c.state <> 'stopped' and c.state in ('ready', 'draining') and c.ready_at is not null and b.mirror is not true
-`
-
-type LiveMeteredContainersRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	ReleaseID     *uuid.UUID
-	ImageBuildID  *uuid.UUID
-	CpuMillis     cpu.Millis
-	MemoryBytes   int64
-	GpuCount      int32
-	GpuType       string
-	RateClass     string
-	BillingOwner  string
-	ReadyAt       time.Time
-	StoppedAt     *time.Time
-	StopReason    *string
-	LastSeenAt    *time.Time
-	WorkloadID    *uuid.UUID
-	AppID         *uuid.UUID
-	OwnerID       uuid.UUID
-	BilledThrough *time.Time
-	Complete      bool
-	ReplacedAt    *time.Time
-	HeldFrom      *time.Time
-}
-
-// Ready and draining containers: the live set, read through its partial
-// indexes rather than the container history. A mirror build's container
-// is the platform's and bills no one. replaced_at is when the first of its
-// replacements was ready, and held_from when its oldest running attempt
-// started, which preemption may yet end.
-func (q *Queries) LiveMeteredContainers(ctx context.Context) ([]LiveMeteredContainersRow, error) {
-	rows, err := q.db.Query(ctx, liveMeteredContainers)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LiveMeteredContainersRow
-	for rows.Next() {
-		var i LiveMeteredContainersRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ReleaseID,
-			&i.ImageBuildID,
-			&i.CpuMillis,
-			&i.MemoryBytes,
-			&i.GpuCount,
-			&i.GpuType,
-			&i.RateClass,
-			&i.BillingOwner,
-			&i.ReadyAt,
-			&i.StoppedAt,
-			&i.StopReason,
-			&i.LastSeenAt,
-			&i.WorkloadID,
-			&i.AppID,
-			&i.OwnerID,
-			&i.BilledThrough,
-			&i.Complete,
-			&i.ReplacedAt,
-			&i.HeldFrom,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const measuredContainerUse = `-- name: MeasuredContainerUse :many
 with want as (
     select unnest($2::uuid[]) as id,
@@ -452,7 +357,7 @@ type MeteredArtifactsRow struct {
 }
 
 // Stored artifact bytes per app, or per workspace for artifacts no app
-// owns, through the artifact listing index.
+// owns.
 func (q *Queries) MeteredArtifacts(ctx context.Context) ([]MeteredArtifactsRow, error) {
 	rows, err := q.db.Query(ctx, meteredArtifacts)
 	if err != nil {
@@ -471,6 +376,128 @@ func (q *Queries) MeteredArtifacts(ctx context.Context) ([]MeteredArtifactsRow, 
 			&i.OwnerID,
 			&i.BilledThrough,
 			&i.Waived,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const meteredContainers = `-- name: MeteredContainers :many
+with metered as (
+    select c.id, false as stopped from containers c
+    where c.state <> 'stopped' and c.state in ('ready', 'draining') and c.ready_at is not null
+      and not coalesce(c.stopped_at >= $1::timestamptz, false)
+    union all
+    select c.id, true from containers c
+    where c.ready_at is not null and c.stopped_at >= $1::timestamptz
+)
+select c.id, c.workspace_id, c.image_build_id, c.cpu_millis, c.memory_bytes,
+       c.gpu_count, c.gpu_type, c.rate_class, c.billing_owner,
+       c.ready_at::timestamptz as ready_at, c.stopped_at, c.stop_reason, h.last_seen_at,
+       w.id as workload_id, w.app_id, o.user_id as owner_id, u.billed_through,
+       replaced.ready_at as replaced_at, held.started_at as held_from, preempted.started_at as preempted_from,
+       coalesce(kept.starts, '{}')::timestamptz[] as kept_starts, coalesce(kept.ends, '{}')::timestamptz[] as kept_ends
+from metered m
+join containers c on c.id = m.id
+left join lateral (
+    select rc.ready_at from containers rc
+    where rc.replaces = c.id and rc.ready_at is not null
+    order by rc.ready_at limit 1
+) replaced on true
+join workspace_members o on o.workspace_id = c.workspace_id and o.role = 'owner'
+left join hosts h on h.id = c.host_id
+left join attempts held on not m.stopped and held.id = (
+    select a.id from attempts a where a.container_id = c.id and a.state = 'running' order by a.started_at limit 1
+)
+left join attempts preempted on m.stopped and preempted.id = (
+    select a.id from attempts a
+    where a.container_id = c.id and a.preempted and c.billing_owner = 'platform_fleet'
+    order by a.started_at limit 1
+)
+left join lateral (
+    select array_agg(a.started_at order by a.started_at) as starts, array_agg(a.finished_at order by a.started_at) as ends
+    from attempts a
+    where a.container_id = c.id and not a.preempted and a.finished_at > preempted.started_at
+) kept on true
+left join releases r on r.id = c.release_id
+left join workloads w on w.id = r.workload_id
+left join usage_cursors u on u.source_kind = 'container' and u.source_id = c.id
+left join image_builds b on b.id = c.image_build_id
+where not coalesce(u.complete, false) and b.mirror is not true
+`
+
+type MeteredContainersRow struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	ImageBuildID  *uuid.UUID
+	CpuMillis     cpu.Millis
+	MemoryBytes   int64
+	GpuCount      int32
+	GpuType       string
+	RateClass     string
+	BillingOwner  string
+	ReadyAt       time.Time
+	StoppedAt     *time.Time
+	StopReason    *string
+	LastSeenAt    *time.Time
+	WorkloadID    *uuid.UUID
+	AppID         *uuid.UUID
+	OwnerID       uuid.UUID
+	BilledThrough *time.Time
+	ReplacedAt    *time.Time
+	HeldFrom      *time.Time
+	PreemptedFrom *time.Time
+	KeptStarts    []time.Time
+	KeptEnds      []time.Time
+}
+
+// Containers that still owe entries: the live set, read through its partial
+// indexes rather than the container history, and those that stopped since
+// the look-back began. A mirror build's container is the platform's and
+// bills no one. replaced_at is when the first of its replacements was
+// ready. A live container's held_from is when its oldest running attempt
+// started, which preemption may yet end. A stopped container's
+// preempted_from is when the first of its attempts that ended by preemption
+// on the platform's fleet started, and kept spans its other attempts that
+// ended after it. A connected account's lost host is not the platform's
+// preemption.
+func (q *Queries) MeteredContainers(ctx context.Context, since time.Time) ([]MeteredContainersRow, error) {
+	rows, err := q.db.Query(ctx, meteredContainers, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MeteredContainersRow
+	for rows.Next() {
+		var i MeteredContainersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ImageBuildID,
+			&i.CpuMillis,
+			&i.MemoryBytes,
+			&i.GpuCount,
+			&i.GpuType,
+			&i.RateClass,
+			&i.BillingOwner,
+			&i.ReadyAt,
+			&i.StoppedAt,
+			&i.StopReason,
+			&i.LastSeenAt,
+			&i.WorkloadID,
+			&i.AppID,
+			&i.OwnerID,
+			&i.BilledThrough,
+			&i.ReplacedAt,
+			&i.HeldFrom,
+			&i.PreemptedFrom,
+			&i.KeptStarts,
+			&i.KeptEnds,
 		); err != nil {
 			return nil, err
 		}
@@ -707,115 +734,6 @@ on conflict (singleton) do update set stopped_since = excluded.stopped_since
 func (q *Queries) SetStoppedSince(ctx context.Context, stoppedSince time.Time) error {
 	_, err := q.db.Exec(ctx, setStoppedSince, stoppedSince)
 	return err
-}
-
-const stoppedMeteredContainers = `-- name: StoppedMeteredContainers :many
-select c.id, c.workspace_id, c.release_id, c.image_build_id, c.cpu_millis, c.memory_bytes,
-       c.gpu_count, c.gpu_type, c.rate_class, c.billing_owner,
-       c.ready_at::timestamptz as ready_at, c.stopped_at, c.stop_reason, h.last_seen_at,
-       w.id as workload_id, w.app_id, o.user_id as owner_id, u.billed_through,
-       coalesce(u.complete, false)::bool as complete, replaced.ready_at as replaced_at,
-       preempted.started_at as preempted_from,
-       coalesce(kept.starts, '{}')::timestamptz[] as kept_starts, coalesce(kept.ends, '{}')::timestamptz[] as kept_ends
-from containers c
-left join lateral (
-    select rc.ready_at from containers rc
-    where rc.replaces = c.id and rc.ready_at is not null
-    order by rc.ready_at limit 1
-) replaced on true
-join workspace_members o on o.workspace_id = c.workspace_id and o.role = 'owner'
-left join hosts h on h.id = c.host_id
-left join attempts preempted on preempted.id = (
-    select a.id from attempts a
-    where a.container_id = c.id and a.preempted and c.billing_owner = 'platform_fleet'
-    order by a.started_at limit 1
-)
-left join lateral (
-    select array_agg(a.started_at order by a.started_at) as starts, array_agg(a.finished_at order by a.started_at) as ends
-    from attempts a
-    where a.container_id = c.id and not a.preempted and a.finished_at > preempted.started_at
-) kept on true
-left join releases r on r.id = c.release_id
-left join workloads w on w.id = r.workload_id
-left join usage_cursors u on u.source_kind = 'container' and u.source_id = c.id
-left join image_builds b on b.id = c.image_build_id
-where c.ready_at is not null and c.stopped_at >= $1 and not coalesce(u.complete, false) and b.mirror is not true
-`
-
-type StoppedMeteredContainersRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	ReleaseID     *uuid.UUID
-	ImageBuildID  *uuid.UUID
-	CpuMillis     cpu.Millis
-	MemoryBytes   int64
-	GpuCount      int32
-	GpuType       string
-	RateClass     string
-	BillingOwner  string
-	ReadyAt       time.Time
-	StoppedAt     *time.Time
-	StopReason    *string
-	LastSeenAt    *time.Time
-	WorkloadID    *uuid.UUID
-	AppID         *uuid.UUID
-	OwnerID       uuid.UUID
-	BilledThrough *time.Time
-	Complete      bool
-	ReplacedAt    *time.Time
-	PreemptedFrom *time.Time
-	KeptStarts    []time.Time
-	KeptEnds      []time.Time
-}
-
-// Containers that stopped since the look-back began and still owe their
-// last entries, with when the first of their replacements was ready, when
-// the first of their attempts that ended by preemption on the platform's
-// fleet started, and the spans of their other attempts that ended after
-// it. A connected account's lost host is not the platform's preemption.
-// Mirror builds' containers bill no one.
-func (q *Queries) StoppedMeteredContainers(ctx context.Context, since *time.Time) ([]StoppedMeteredContainersRow, error) {
-	rows, err := q.db.Query(ctx, stoppedMeteredContainers, since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []StoppedMeteredContainersRow
-	for rows.Next() {
-		var i StoppedMeteredContainersRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ReleaseID,
-			&i.ImageBuildID,
-			&i.CpuMillis,
-			&i.MemoryBytes,
-			&i.GpuCount,
-			&i.GpuType,
-			&i.RateClass,
-			&i.BillingOwner,
-			&i.ReadyAt,
-			&i.StoppedAt,
-			&i.StopReason,
-			&i.LastSeenAt,
-			&i.WorkloadID,
-			&i.AppID,
-			&i.OwnerID,
-			&i.BilledThrough,
-			&i.Complete,
-			&i.ReplacedAt,
-			&i.PreemptedFrom,
-			&i.KeptStarts,
-			&i.KeptEnds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const tryMeteringLock = `-- name: TryMeteringLock :one

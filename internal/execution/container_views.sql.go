@@ -40,7 +40,7 @@ type ContainerViewsRow struct {
 	AppName         string
 	FunctionName    string
 	ReleaseID       uuid.UUID
-	Version         *int32
+	Version         *int
 	State           string
 	StopReason      *string
 	ExitMessage     *string
@@ -61,7 +61,6 @@ type ContainerViewsRow struct {
 	Image           string
 }
 
-// The workspace's function containers of ids, newest first.
 func (q *Queries) ContainerViews(ctx context.Context, arg ContainerViewsParams) ([]ContainerViewsRow, error) {
 	rows, err := q.db.Query(ctx, containerViews, arg.Ids, arg.WorkspaceID)
 	if err != nil {
@@ -129,7 +128,6 @@ type LiveFunctionContainersParams struct {
 	RowLimit    int32
 }
 
-// Containers that still run or will; draining ones are already stopping.
 func (q *Queries) LiveFunctionContainers(ctx context.Context, arg LiveFunctionContainersParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, liveFunctionContainers, arg.WorkspaceID, arg.RowLimit)
 	if err != nil {
@@ -175,7 +173,6 @@ type LiveWorkloadContainerIDsParams struct {
 	WorkloadID  *uuid.UUID
 }
 
-// Like WorkloadContainerIDs for containers that have not stopped.
 func (q *Queries) LiveWorkloadContainerIDs(ctx context.Context, arg LiveWorkloadContainerIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, liveWorkloadContainerIDs,
 		arg.Before,
@@ -253,7 +250,6 @@ type LockContainerInWorkspaceRow struct {
 	ReleaseID uuid.UUID
 }
 
-// Function containers only; image builds stop through the images owner.
 func (q *Queries) LockContainerInWorkspace(ctx context.Context, arg LockContainerInWorkspaceParams) (LockContainerInWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, lockContainerInWorkspace, arg.ID, arg.WorkspaceID)
 	var i LockContainerInWorkspaceRow
@@ -291,8 +287,6 @@ type WorkloadContainerIDsParams struct {
 	WorkloadID  *uuid.UUID
 }
 
-// One range per workload of the workspace's apps of a name, or of one
-// workload.
 func (q *Queries) WorkloadContainerIDs(ctx context.Context, arg WorkloadContainerIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workloadContainerIDs,
 		arg.Before,
@@ -320,7 +314,6 @@ func (q *Queries) WorkloadContainerIDs(ctx context.Context, arg WorkloadContaine
 }
 
 const workspaceContainerIDs = `-- name: WorkspaceContainerIDs :many
-
 select id from containers
 where workspace_id = $1 and release_id is not null and id < $2
 order by id desc
@@ -333,8 +326,6 @@ type WorkspaceContainerIDsParams struct {
 	MaxRows     int32
 }
 
-// Listings take the ids of a page of function containers below the cursor,
-// newest first, from one index range per key, and ContainerViews loads them.
 func (q *Queries) WorkspaceContainerIDs(ctx context.Context, arg WorkspaceContainerIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workspaceContainerIDs, arg.WorkspaceID, arg.Before, arg.MaxRows)
 	if err != nil {

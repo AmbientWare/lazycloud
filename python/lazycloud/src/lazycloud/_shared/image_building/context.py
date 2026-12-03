@@ -35,9 +35,6 @@ def fingerprint_build_context(
 
 
 def fingerprint_files(root: str | Path, files: Iterable[str | Path]) -> str:
-    """Digest the named entries below ``root`` with the same per-entry encoding as
-    ``fingerprint_build_context``, so a project image's identity covers only what
-    its build reads."""
     base = Path(root)
     digest = hashlib.sha256()
     for relative in sorted({Path(file).as_posix() for file in files}):

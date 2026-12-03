@@ -3,10 +3,10 @@ package compute
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
-// spendWindow is the span FleetSpend totals.
 const spendWindow = 24 * time.Hour
 
 // SpendShare is what a group of hosts costs per hour at this moment.
@@ -33,22 +33,22 @@ type FleetSpend struct {
 // HourlyMicros is the fleet's cost per hour at ObservedAt.
 func (s FleetSpend) HourlyMicros() int64 { return s.Running.HourlyMicros + s.Stopped.HourlyMicros }
 
-// billed reports whether EC2 bills an instance's hours in p;
-// PlatformHostSpend counts the same phases.
-func (p Phase) billed() bool {
-	switch p {
-	case PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseReady, PhaseDraining, PhasePreparing, PhaseStopping, PhaseResuming:
-		return true
-	case PhaseRequested, PhaseStopped, PhaseTerminating, PhaseDeleted, PhaseFailed:
+func (p Phase) billed() bool { return slices.Contains(billedPhases(), string(p)) }
+
+// billedPhases are the phases in which a provider charges for the
+// instance as running.
+func billedPhases() []string {
+	return []string{
+		string(PhaseProvisioning), string(PhaseBooting), string(PhaseJoining), string(PhaseReady), string(PhaseDraining),
+		string(PhasePreparing), string(PhaseStopping), string(PhaseResuming),
 	}
-	return false
 }
 
 // FleetSpend prices the platform fleet now and over the spendWindow from
 // each host's phase history.
 func (c *Compute) FleetSpend(ctx context.Context) (FleetSpend, error) {
 	now := time.Now()
-	rows, err := c.queries.PlatformHostSpend(ctx, now.Add(-spendWindow))
+	rows, err := c.queries.PlatformHostSpend(ctx, PlatformHostSpendParams{BilledPhases: billedPhases(), Since: now.Add(-spendWindow)})
 	if err != nil {
 		return FleetSpend{}, fmt.Errorf("read platform host spend: %w", err)
 	}

@@ -2,10 +2,8 @@ package edge
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,49 +20,31 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// With several servers an agent's data connection reaches one of them. An
-// edge that needs a host whose connection another edge holds relays the
-// request's stream to that edge, which pipes it to one of its parked
-// streams; container choice, admission and the response stay with the edge
-// the client reached. Each edge registers its relay address and a token in
-// the database, and records the hosts whose Listen call it holds.
 const (
-	// edgeTTL is how long an edge's registration lives unless renewed
-	// every edgeRenew.
-	edgeTTL   = 30 * time.Second
-	edgeRenew = 10 * time.Second
-	// peerTTL is how long the edge remembers which edge holds a host.
-	peerTTL = 2 * time.Second
-	// relayCloseWait bounds how long a finished relayed stream waits for
-	// the other edge to end it.
+	edgeTTL        = 30 * time.Second
+	edgeRenew      = 10 * time.Second
+	peerTTL        = 2 * time.Second
 	relayCloseWait = 30 * time.Second
 
 	hostMetadata = "lazycloud-host"
 )
 
-// forwardStream is one request's stream to an agent: parked on this edge,
-// or relayed through the edge that holds the agent's data connection.
 type forwardStream interface {
 	Send(*hostproto.ForwardDown) error
 	Recv() (*hostproto.ForwardUp, error)
 	Context() context.Context
 }
 
-// relaying is the edge's side of relays: its registration and the
-// connections to other edges.
 type relaying struct {
 	address string
 	token   string
 	mu      sync.Mutex
 	peers   map[string]*grpc.ClientConn
-	// links remembers which edge holds a host: its relay address, or ""
-	// for none.
-	links map[uuid.UUID]peerLink
-	// tokens caches other edges' token digests until their registration
-	// expires.
-	tokens map[uuid.UUID]peerToken
+	links   map[uuid.UUID]peerLink
+	tokens  map[uuid.UUID]peerToken
 }
 
 type peerToken struct {
@@ -78,18 +58,16 @@ type peerLink struct {
 }
 
 func newRelaying(address string) (*relaying, error) {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
+	token, err := identity.RandomSecret(32)
+	if err != nil {
 		return nil, fmt.Errorf("make relay token: %w", err)
 	}
 	return &relaying{
-		address: address, token: hex.EncodeToString(secret),
+		address: address, token: token,
 		peers: map[string]*grpc.ClientConn{}, links: map[uuid.UUID]peerLink{}, tokens: map[uuid.UUID]peerToken{},
 	}, nil
 }
 
-// registerOnce writes the edge's registration, before agents can link
-// hosts to it.
 func (e *Edge) registerOnce(ctx context.Context) error {
 	digest := sha256.Sum256([]byte(e.relay.token))
 	if err := e.queries.RegisterEdge(ctx, RegisterEdgeParams{
@@ -100,14 +78,9 @@ func (e *Edge) registerOnce(ctx context.Context) error {
 	return nil
 }
 
-// register keeps the edge's registration and host links current, and
-// forgets expired edges, until ctx ends, then removes the registration.
 func (e *Edge) register(ctx context.Context) {
-	digest := sha256.Sum256([]byte(e.relay.token))
 	renew := func() {
-		if err := e.queries.RegisterEdge(ctx, RegisterEdgeParams{
-			ID: e.id, RelayAddress: e.relay.address, TokenSha256: digest[:], ExpiresAt: time.Now().Add(edgeTTL),
-		}); err != nil {
+		if err := e.registerOnce(ctx); err != nil {
 			if ctx.Err() == nil {
 				e.logger.WarnContext(ctx, "renew the edge registration", "error", err)
 			}
@@ -127,7 +100,6 @@ func (e *Edge) register(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			// Its host links go with it; agents reconnect elsewhere.
 			_ = e.queries.ForgetEdge(context.WithoutCancel(ctx), e.id)
 			e.relay.closePeers()
 			return
@@ -146,7 +118,6 @@ func (r *relaying) closePeers() {
 	}
 }
 
-// linkHost records that this edge holds the host's data connection.
 func (e *Edge) linkHost(ctx context.Context, host uuid.UUID) {
 	if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: []uuid.UUID{host}}); err != nil && ctx.Err() == nil {
 		e.logger.WarnContext(ctx, "record the host's data connection", "host_id", host, "error", err)
@@ -159,9 +130,6 @@ func (e *Edge) unlinkHost(ctx context.Context, host uuid.UUID) {
 	}
 }
 
-// stream returns a stream to host's agent: one of this edge's when the
-// agent's data connection is here, else one relayed through the edge that
-// has it, else this edge's once the agent connects.
 func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error) {
 	if !e.hosts.connected(host) {
 		peer, err := e.peerFor(ctx, host)
@@ -175,8 +143,6 @@ func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error
 	return e.hosts.take(ctx, host)
 }
 
-// peerFor returns the relay address of the other edge that holds host, or
-// "" for none.
 func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (string, error) {
 	r := e.relay
 	now := time.Now()
@@ -196,29 +162,25 @@ func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (string, error) {
 		address = row.RelayAddress
 	}
 	r.mu.Lock()
-	if len(r.links) >= maxCachedReleases {
-		clear(r.links)
-	}
-	r.links[host] = peerLink{address: address, at: now}
+	putCapped(r.links, host, peerLink{address: address, at: now}, maxCachedReleases)
 	r.mu.Unlock()
 	return address, nil
 }
 
-// forgetPeer drops the remembered edge of host.
 func (e *Edge) forgetPeer(host uuid.UUID) {
 	e.relay.mu.Lock()
 	delete(e.relay.links, host)
 	e.relay.mu.Unlock()
 }
 
-func (r *relaying) conn(address string) (*grpc.ClientConn, error) {
+func (r *relaying) inClusterConn(address string) (*grpc.ClientConn, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c := r.peers[address]; c != nil {
 		return c, nil
 	}
-	// Relays stay inside the cluster; the token authenticates the edge.
-	c, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	plaintextInCluster := grpc.WithTransportCredentials(insecure.NewCredentials())
+	c, err := grpc.NewClient(address, plaintextInCluster)
 	if err != nil {
 		return nil, fmt.Errorf("dial edge %s: %w", address, err)
 	}
@@ -226,13 +188,11 @@ func (r *relaying) conn(address string) (*grpc.ClientConn, error) {
 	return c, nil
 }
 
-// relayTo opens a relayed stream to host through the edge at address.
 func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*parkedStream, error) {
-	conn, err := e.relay.conn(address)
+	conn, err := e.relay.inClusterConn(address)
 	if err != nil {
 		return nil, err
 	}
-	// The stream outlives the call that opened it only through finish.
 	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	streamCtx = metadata.AppendToOutgoingContext(streamCtx,
 		"authorization", "Bearer "+e.id.String()+":"+e.relay.token, hostMetadata, host.String())
@@ -248,10 +208,6 @@ func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*pa
 			cancel()
 			return
 		}
-		// Done with the stream: the other edge ends its agent's stream
-		// when it sees the half-close, and this side waits for that. A
-		// sender may still be in Send, so the half-close waits for it here
-		// rather than in finish's caller.
 		go func() {
 			defer cancel()
 			timer := time.AfterFunc(relayCloseWait, cancel)
@@ -267,8 +223,8 @@ func (e *Edge) relayTo(ctx context.Context, address string, host uuid.UUID) (*pa
 	return p, nil
 }
 
-// relayedStream serializes Send with the half-close, which gRPC does not
-// allow at once; a Send after the half-close fails.
+// gRPC forbids Send concurrent with CloseSend, so relayedStream serializes
+// them; a Send after the half-close fails.
 type relayedStream struct {
 	grpc.BidiStreamingClient[hostproto.ForwardDown, hostproto.ForwardUp]
 	mu     sync.Mutex
@@ -281,7 +237,7 @@ func (s *relayedStream) Send(msg *hostproto.ForwardDown) error {
 	if s.closed {
 		return io.ErrClosedPipe
 	}
-	return s.BidiStreamingClient.Send(msg) //nolint:wrapcheck // the stream's status passes through
+	return s.BidiStreamingClient.Send(msg)
 }
 
 func (s *relayedStream) closeSend() {
@@ -300,8 +256,6 @@ type RelayServer struct {
 // RelayServer returns the EdgeRelay service, for the relay listener.
 func (e *Edge) RelayServer() *RelayServer { return &RelayServer{edge: e} }
 
-// authenticate checks the calling edge's id and token and returns the
-// host the call names.
 func (s *RelayServer) authenticate(ctx context.Context) (uuid.UUID, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	unauthenticated := status.Error(codes.Unauthenticated, "an edge token is required")
@@ -332,10 +286,7 @@ func (s *RelayServer) authenticate(ctx context.Context) (uuid.UUID, error) {
 		}
 		cached = peerToken{digest: row.TokenSha256, expires: row.ExpiresAt}
 		r.mu.Lock()
-		if len(r.tokens) >= maxCachedReleases {
-			clear(r.tokens)
-		}
-		r.tokens[caller] = cached
+		putCapped(r.tokens, caller, cached, maxCachedReleases)
 		r.mu.Unlock()
 	}
 	sum := sha256.Sum256([]byte(token))
@@ -361,8 +312,6 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	if err != nil {
 		return err
 	}
-	// A caller whose link to this edge is stale learns at once, and reads
-	// the host's link again.
 	if !s.edge.hosts.connected(host) {
 		return status.Error(codes.Unavailable, "this edge does not hold the host's data connection")
 	}
@@ -370,10 +319,8 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}
-	// The relaying edge's messages go to the agent. Its half-close means
-	// it is done with the stream; its cancel, that the client left.
 	toAgent := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(toAgent)
 		for {
 			msg, err := stream.Recv()
@@ -406,13 +353,9 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	}
 	select {
 	case <-toAgent:
-		// The relaying edge was done with the stream first.
 		return nil
 	default:
 	}
-	// The agent's stream ended before the relaying edge was done, maybe
-	// without its response's end: ending this call tells that edge, whose
-	// receive is waiting. The receiver above ends with the call.
 	p.finish(status.Error(codes.Unavailable, "the host's stream ended"))
 	if s, ok := status.FromError(agentErr); ok && agentErr != nil && !errors.Is(agentErr, io.EOF) {
 		return s.Err()

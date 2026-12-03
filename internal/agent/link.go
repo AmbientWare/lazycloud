@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,26 +17,30 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
-// maxLinkQueue bounds commands waiting for a supervisor. The agent sends at
-// most one RunAttempt per free slot, so the bound is only reached when a
-// supervisor never connects.
-const maxLinkQueue = 1024
+const (
+	maxLinkQueue       = 1024
+	anyUserLinkDirMode = os.ModeSticky | 0o777
+)
 
-// link serves ContainerLink on a socket only one container can reach, so a
-// connection on it speaks for that container. The supervisor reconnects
-// after an agent restart; the newest connection replaces older ones. Input
-// from the link is untrusted: it can only affect its own container.
+type linkInputs struct {
+	container   string
+	log         *slog.Logger
+	payload     hostproto.HostServiceClient
+	configure   func() *hostproto.Configure
+	onMessage   func(context.Context, *hostproto.SupervisorMessage)
+	taskContext func(ctx context.Context, task string) context.Context
+}
+
 type link struct {
 	hostproto.UnimplementedContainerLinkServer
-	c        *container
+	linkInputs
 	path     string
 	listener net.Listener
 	server   *grpc.Server
+	apiCalls chan struct{}
 
-	mu    sync.Mutex
-	queue []*hostproto.SupervisorCommand
-	// stream is the connection that alone sends the queue; a new connection
-	// supersedes it.
+	mu     sync.Mutex
+	queue  []*hostproto.SupervisorCommand
 	stream *linkStream
 	served bool
 	closed bool
@@ -43,19 +48,14 @@ type link struct {
 	goroutines sync.WaitGroup
 }
 
-// listenLink creates the container's socket. Serving starts later, so the
-// socket exists before the container does.
-func listenLink(ctx context.Context, c *container, dir string) (*link, error) {
-	// The container may run as any user, and its supervisor creates its
-	// sockets here; only this container mounts the directory, and the
-	// agent's socket directory keeps everyone else out.
+func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create link directory: %w", err)
 	}
-	if err := os.Chmod(dir, os.ModeSticky|0o777); err != nil { //nolint:gosec // see above
+	if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
-	l := &link{c: c, path: filepath.Join(dir, linkSocketName)}
+	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls)}
 	listener, err := l.listen(ctx)
 	if err != nil {
 		return nil, err
@@ -64,7 +64,6 @@ func listenLink(ctx context.Context, c *container, dir string) (*link, error) {
 	return l, nil
 }
 
-// listen creates the link socket, replacing a stale one.
 func (l *link) listen(ctx context.Context) (net.Listener, error) {
 	if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove stale link socket: %w", err)
@@ -82,7 +81,6 @@ func (l *link) listen(ctx context.Context) (net.Listener, error) {
 
 func (l *link) newServer() *grpc.Server {
 	server := grpc.NewServer(
-		// Stop then waits for handlers, which own the receive goroutines.
 		grpc.WaitForHandlers(true),
 		grpc.MaxRecvMsgSize(supervisor.MaxMessageBytes),
 		grpc.MaxSendMsgSize(supervisor.MaxMessageBytes),
@@ -91,8 +89,6 @@ func (l *link) newServer() *grpc.Server {
 	return server
 }
 
-// pause closes the link socket and every connection on it, so a checkpoint
-// finds no host socket in the container; queued commands wait for resume.
 func (l *link) pause() {
 	l.mu.Lock()
 	server, serving := l.server, l.served && !l.closed
@@ -102,7 +98,6 @@ func (l *link) pause() {
 	}
 }
 
-// resume listens and serves again after pause.
 func (l *link) resume(ctx context.Context) error {
 	listener, err := l.listen(ctx)
 	if err != nil {
@@ -120,8 +115,6 @@ func (l *link) resume(ctx context.Context) error {
 	return nil
 }
 
-// chmodInside changes the mode of name in dir without following a link out
-// of dir, which a running container could swap in.
 func chmodInside(dir, name string, mode os.FileMode) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -134,7 +127,6 @@ func chmodInside(dir, name string, mode os.FileMode) error {
 	return nil
 }
 
-// linkStream is one supervisor connection's claim on the queue.
 type linkStream struct {
 	cancel context.CancelFunc
 	wake   chan struct{}
@@ -151,8 +143,6 @@ func (l *link) serve() {
 	l.goroutines.Go(func() { _ = server.Serve(listener) })
 }
 
-// close stops the link after its current stream ends on its own, or after
-// timeout. Messages the supervisor sent before exiting are handled first.
 func (l *link) close(timeout time.Duration) {
 	l.mu.Lock()
 	if l.closed {
@@ -163,7 +153,6 @@ func (l *link) close(timeout time.Duration) {
 	served, server, listener := l.served, l.server, l.listener
 	l.mu.Unlock()
 	if !served {
-		// The server only owns the listener once it serves it.
 		_ = listener.Close()
 	}
 	stopped := make(chan struct{})
@@ -187,7 +176,7 @@ func (l *link) enqueue(command *hostproto.SupervisorCommand) {
 	if l.closed || len(l.queue) >= maxLinkQueue {
 		closed := l.closed
 		l.mu.Unlock()
-		l.c.log.Warn("dropping supervisor command", "closed", closed)
+		l.log.Warn("dropping supervisor command", "closed", closed)
 		return
 	}
 	l.queue = append(l.queue, command)
@@ -200,7 +189,6 @@ func (l *link) enqueue(command *hostproto.SupervisorCommand) {
 	l.mu.Unlock()
 }
 
-// queuedAttempts lists attempts sent to no supervisor yet.
 func (l *link) queuedAttempts() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -213,7 +201,6 @@ func (l *link) queuedAttempts() []string {
 	return attempts
 }
 
-// next returns the queue's front for s, or false once s is superseded.
 func (l *link) next(s *linkStream) (*hostproto.SupervisorCommand, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -226,11 +213,7 @@ func (l *link) next(s *linkStream) (*hostproto.SupervisorCommand, bool) {
 	return l.queue[0], true
 }
 
-// sent pops the front after s delivered it. Only the current stream pops,
-// so the front is what s sent. A superseded stream leaves it for its
-// successor, which may send it again; the supervisor ignores a repeated
-// RunAttempt.
-func (l *link) sent(s *linkStream) bool {
+func (l *link) dequeueIfCurrent(s *linkStream) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stream != s {
@@ -241,8 +224,6 @@ func (l *link) sent(s *linkStream) bool {
 	return true
 }
 
-// Connect configures the supervisor, then relays queued commands while a
-// goroutine handles what the supervisor reports.
 func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
@@ -261,7 +242,7 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 		l.mu.Unlock()
 	}()
 
-	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.c.configure()}}); err != nil {
+	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.configure()}}); err != nil {
 		return fmt.Errorf("send configure: %w", err)
 	}
 	l.goroutines.Go(func() {
@@ -271,7 +252,7 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 			if err != nil {
 				return
 			}
-			l.c.onSupervisorMessage(ctx, message)
+			l.onMessage(ctx, message)
 		}
 	})
 	for {
@@ -290,7 +271,7 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 		if err := stream.Send(command); err != nil {
 			return fmt.Errorf("send supervisor command: %w", err)
 		}
-		if !l.sent(s) {
+		if !l.dequeueIfCurrent(s) {
 			return nil
 		}
 	}

@@ -1,5 +1,3 @@
-"""Definitions, targets and requests of endpoints, ASGI and realtime apps."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -10,22 +8,21 @@ from urllib.parse import urlencode
 from pydantic import JsonValue
 
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.abstractions.metadata import lifecycle_hook_references
+from lazycloud.abstractions.metadata import lifecycle_hook_references, retry_policy_spec
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.env import is_local
 from lazycloud.exceptions import SdkError
 from lazycloud.json_contracts import parse_json_value
 
-# httpx and the API models load with the first request.
 if TYPE_CHECKING:
+    from lazycloud._shared.tasks import RetryPolicy
     from lazycloud.abstractions.image import ImageBuildResult
     from lazycloud.contracts.api import WorkloadSpec
 
 InvocationTargetName: TypeAlias = Literal["auto", "served", "deployed"]
 INVOCATION_TARGETS = ("auto", "served", "deployed")
 
-# Added to the workload's timeout so the platform answers before the read gives up.
 _REQUEST_MARGIN_SECONDS = 30.0
 
 
@@ -65,11 +62,10 @@ def http_workload_spec(
     concurrency: int,
     keep_warm: int | None,
     max_pending_tasks: int | None,
-    retry_policy: Any = None,
+    retry_policy: RetryPolicy | None = None,
     route: str | None = None,
     methods: list[str] | None = None,
 ) -> WorkloadSpec:
-    """The API definition of an HTTP workload for an uploaded source and a ready image."""
     from lazycloud.abstractions.function import (
         FunctionOperationError,
         autoscaler_spec,
@@ -105,15 +101,10 @@ def http_workload_spec(
     if owner.autoscaler is not None:
         spec["autoscaler"] = autoscaler_spec(owner.autoscaler)
     if retry_policy is not None:
-        spec["retry_policy"] = retry_policy.model_dump(
-            mode="json",
-            include={"max_attempts", "delay_seconds", "backoff", "max_delay_seconds"},
-            exclude_none=True,
-        )
+        spec["retry_policy"] = retry_policy_spec(retry_policy)
     if owner.authorized is False:
         spec["authorized"] = False
     if owner.checkpoint_enabled:
-        # The runner reports readiness, so the snapshot needs no probe.
         spec["checkpoint"] = {}
     if kind == "endpoint":
         contract = build_client_contract(
@@ -123,7 +114,6 @@ def http_workload_spec(
             spec["client_contract"] = contract.model_dump(mode="json")
     on_start = lifecycle_hook_references(owner.on_start)
     if on_start:
-        # Workers run on_start once each, before they take requests.
         spec["lifecycle_hooks"] = {"on_start": list(on_start)}
     return validated_workload_spec(
         spec, label=f"{kind} {owner.resource_name}", error=FunctionOperationError
@@ -133,12 +123,6 @@ def http_workload_spec(
 def resolve_url(
     owner: Any, *, kind: str, options: InvocationOptions
 ) -> tuple[str, str | None, float]:
-    """Where a request goes, the token to send, and the read timeout.
-
-    A running preview this machine started wins unless the target is
-    `deployed`; `served` never falls back to the deployment. A public target
-    gets no token: the platform credential never reaches a workload.
-    """
     from lazycloud.abstractions.serve import read_serve_preview
     from lazycloud.contracts.api import WorkloadKind
 
@@ -164,7 +148,6 @@ def resolve_url(
             client=client,
         )
         if record is not None:
-            # The preview runs this definition.
             token = config.token if owner.authorized is not False else None
             return record.url, token, timeout
         if target == "served":
@@ -185,7 +168,6 @@ def resolve_url(
 
 
 def request_timeout(timeout_seconds: int | None) -> float:
-    """The read timeout of a request to a workload with this timeout."""
     return (timeout_seconds or 180) + _REQUEST_MARGIN_SECONDS
 
 

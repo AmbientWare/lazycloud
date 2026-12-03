@@ -7,23 +7,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// TestDiskLeasesReleaseUntilAccepted covers a lease left by a container that
-// never attached its disk: the release loop releases it without publishing,
-// keeps the record when the server fails and records the failure on the
-// disk, and retries after an agent restart until the server accepts.
 func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.server.releases = &releases{failures: 1}
+	e.server.takeReleasesAfterRefusing(1)
 	container, disk := uuid.NewString(), uuid.NewString()
 	leases := filepath.Join(e.stateDir, "disks", "leases")
 	if err := os.MkdirAll(leases, 0o700); err != nil {
@@ -38,40 +35,36 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	view := e.server.view
 	first := e.startAgent()
-	deadline := time.Now().Add(10 * time.Second)
-	for e.server.releases.failuresLeft() > 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	for len(e.server.releases.failuresReported()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
+	view.await(t, "the refused release reported", func() bool { return view.refusedReleases == 1 && len(view.diskFailures) > 0 })
 	first.stop()
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("a refused release dropped its lease record: %v", err)
 	}
-	reported := e.server.releases.failuresReported()
+	view.mu.Lock()
+	reported := slices.Clone(view.diskFailures)
+	view.mu.Unlock()
 	if len(reported) != 1 || reported[0].GetOperation() != hostproto.DiskOperation_DISK_OPERATION_RELEASE ||
 		!strings.Contains(reported[0].GetMessage(), "release refused for the test") {
 		t.Fatalf("reported failures %v, want the refused release", reported)
 	}
 
 	e.startAgent()
-	for e.server.releases.count() == 0 && time.Now().Before(deadline.Add(10*time.Second)) {
-		time.Sleep(50 * time.Millisecond)
+	var released []*hostproto.ReleaseDiskRequest
+	view.await(t, "the next agent's release of the disk", func() bool {
+		released = slices.Clone(view.released)
+		return len(released) > 0
+	})
+	if len(released) != 1 {
+		t.Fatalf("released %d times, want once", len(released))
 	}
-	if e.server.releases.count() != 1 {
-		t.Fatalf("released %d times, want once", e.server.releases.count())
-	}
-	got := e.server.releases.released[0]
+	got := released[0]
 	if got.GetContainerId() != container || got.GetDiskId() != disk || string(got.GetLeaseToken()) != "token" {
 		t.Fatalf("release %v", got)
 	}
-	for time.Now().Before(deadline.Add(10 * time.Second)) {
-		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatal("the lease record outlived its release")
+	testkit.Eventually(e.t, "the lease record goes with its release", func() bool {
+		_, err := os.Stat(file)
+		return errors.Is(err, os.ErrNotExist)
+	})
 }

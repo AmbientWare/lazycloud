@@ -1,16 +1,8 @@
 import type { ReactNode } from "react";
 
+import { Wordmark } from "@/components/shared/Wordmark";
 import { cn } from "@/lib/utils";
 
-/**
- * The full-viewport card the screens outside the app shell are made of: sign-in,
- * the OAuth callback, device approval, and the workspace states that have no
- * shell to render into.
- *
- * The screen carries the scroll rather than the page, because `html` and `body`
- * are `overflow: hidden` for the shell's sake — a card taller than the viewport
- * would otherwise have no way to reach its own bottom.
- */
 export function PreShellScreen({
   children,
   width = "md",
@@ -29,6 +21,7 @@ export function PreShellScreen({
           width === "lg" ? "max-w-lg" : "max-w-md",
         )}
       >
+        <Wordmark className="mb-4" />
         {children}
       </section>
     </main>

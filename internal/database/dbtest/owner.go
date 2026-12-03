@@ -23,11 +23,9 @@ select unnest($1::uuid[]), date_trunc('month', now(), 'UTC'), now() + interval '
 	}
 }
 
-// OwnWorkspaces gives every workspace without one the owner each workspace
-// has, with its usage charges waived. Billing admits a workspace's work
-// against its owner's account, and a waived account needs no credit and is
-// held to Business limits, so fixtures that insert workspaces directly are
-// not held to plan limits; billing tests those.
+// OwnWorkspaces gives every ownerless workspace a new owner whose usage
+// charges are waived, so plan limits and credit do not refuse the work of
+// fixtures that insert workspaces directly; billing tests those.
 func OwnWorkspaces(t testing.TB, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(t.Context(), `
@@ -47,4 +45,24 @@ select id, date_trunc('month', now(), 'UTC'), now() + interval '1 day' from owne
 	if err != nil {
 		t.Fatalf("give workspaces their owners: %v", err)
 	}
+}
+
+func NewWorkspace(t testing.TB, pool *pgxpool.Pool, name string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := pool.QueryRow(t.Context(), "insert into workspaces (name) values ($1) returning id", name).Scan(&id); err != nil {
+		t.Fatalf("insert workspace %s: %v", name, err)
+	}
+	return id
+}
+
+func NewHost(t testing.TB, pool *pgxpool.Pool, cpuMillis, memoryBytes int64) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := pool.QueryRow(t.Context(), `
+insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
+values ('h', sha256(gen_random_uuid()::text::bytea), 'online', $1, $2, now()) returning id`, cpuMillis, memoryBytes).Scan(&id); err != nil {
+		t.Fatalf("insert host: %v", err)
+	}
+	return id
 }

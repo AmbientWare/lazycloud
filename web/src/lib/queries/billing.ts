@@ -4,8 +4,6 @@ import { api, ok, type Schemas } from "@/lib/api/client";
 
 import { accountQueryKeys } from "./workspace-keys";
 
-// Provider callbacks can arrive after the hosted page redirects back, and usage
-// moves the balance; the change stream carries neither.
 const BILLING_POLL_INTERVAL_MS = 5_000;
 
 function settling(account: Schemas["BillingAccount"] | undefined): boolean {
@@ -17,14 +15,6 @@ function settling(account: Schemas["BillingAccount"] | undefined): boolean {
   );
 }
 
-/**
- * `GET /v1/billing` answers the plan, balance, spending controls and reload
- * state together, so one cache entry holds the account. Every billing command
- * answers the same account, which replaces it.
- *
- * Views that show the balance pass `balance` and poll it; the rest poll only
- * while a payment or plan change is settling.
- */
 export function billingAccountQueryOptions({ balance = false }: { balance?: boolean } = {}) {
   return queryOptions({
     queryKey: accountQueryKeys.billing(),

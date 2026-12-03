@@ -1,9 +1,19 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ApiError, type Schemas } from "@/lib/api/client";
+import { exactTime } from "@/lib/format";
 import { base64ToBytes } from "@/lib/files";
 import {
   mapValueQueryOptions,
@@ -13,6 +23,7 @@ import {
   setMapValue,
   type CollectionKind,
 } from "@/lib/queries/collections";
+import { asError } from "@/lib/utils";
 
 export function editableJson(entry: Schemas["MapEntry"]): string | null {
   try {
@@ -87,7 +98,7 @@ export function CollectionValueForm({
           setValidation(null);
           save.mutate();
         } catch (error) {
-          setValidation(error instanceof Error ? error.message : "Enter valid JSON.");
+          setValidation(asError(error, "Enter valid JSON.").message);
         }
       }}
     >
@@ -100,7 +111,7 @@ export function CollectionValueForm({
               required
               value={name}
               onChange={(event) => setName(event.target.value)}
-              className="mono"
+              className="font-mono"
             />
           </label>
         ) : null}
@@ -112,35 +123,36 @@ export function CollectionValueForm({
               value={key}
               disabled={entry !== undefined}
               onChange={(event) => setKey(event.target.value)}
-              className="mono"
+              className="font-mono"
             />
           </label>
         ) : null}
         <label className="grid min-w-0 gap-1.5 text-xs">
           {kind === "maps" ? "Value (JSON)" : "Message (JSON)"}
-          <textarea
+          <Textarea
             required
             rows={7}
             value={json}
             onChange={(event) => setJson(event.target.value)}
             spellCheck={false}
             placeholder={'{"status": "ready"}'}
-            className="mono w-full rounded-md border border-input bg-background p-3 text-xs outline-none focus:border-ring"
+            className="font-mono p-3 text-xs"
           />
         </label>
         {kind === "maps" ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="grid gap-1.5 text-xs">
               Expiry
-              <select
-                value={expiry}
-                onChange={(event) => setExpiry(event.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-2"
-              >
-                {entry ? <option value="keep">Keep existing expiry</option> : null}
-                <option value="custom">Expire after</option>
-                <option value="never">No expiry</option>
-              </select>
+              <Select value={expiry} onValueChange={setExpiry}>
+                <SelectTrigger aria-label="Expiry">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {entry ? <SelectItem value="keep">Keep existing expiry</SelectItem> : null}
+                  <SelectItem value="custom">Expire after</SelectItem>
+                  <SelectItem value="never">No expiry</SelectItem>
+                </SelectContent>
+              </Select>
             </label>
             {expiry === "custom" ? (
               <label className="grid gap-1.5 text-xs">
@@ -161,8 +173,7 @@ export function CollectionValueForm({
         ) : null}
         {entry ? (
           <p className="text-xs text-muted-foreground">
-            Current expiry:{" "}
-            {entry.expires_at ? new Date(entry.expires_at).toLocaleString() : "No expiry"}
+            Current expiry: {entry.expires_at ? exactTime(entry.expires_at) : "No expiry"}
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
@@ -179,11 +190,7 @@ export function CollectionValueForm({
           </Button>
         </div>
       </fieldset>
-      {validation || save.isError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {validation ?? save.error?.message}
-        </p>
-      ) : null}
+      <ActionError error={validation ?? save.error} />
       {conflict && entry ? (
         <Button
           type="button"
@@ -195,11 +202,7 @@ export function CollectionValueForm({
           Discard draft and reload
         </Button>
       ) : null}
-      {reload.isError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {reload.error.message}
-        </p>
-      ) : null}
+      <ActionError error={reload.error} />
     </form>
   );
 }

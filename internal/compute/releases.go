@@ -11,14 +11,15 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // AgentRelease is a published agent version with its archive digest per
@@ -35,12 +36,10 @@ type AgentRelease struct {
 	Build string
 }
 
-// updateWindow is how long an updating agent may stay away before its host
-// counts as lost: three wrapper starts and a rollback fit in it.
 const updateWindow = 5 * time.Minute
 
 func releaseOf(version string, amd64, arm64 *string, rollout int32, build *string) AgentRelease {
-	r := AgentRelease{Version: version, SHA256: map[string]string{}, RolloutPercent: int(rollout), Build: database.Value(build)}
+	r := AgentRelease{Version: version, SHA256: map[string]string{}, RolloutPercent: int(rollout), Build: pick.Value(build)}
 	if amd64 != nil {
 		r.SHA256["amd64"] = *amd64
 	}
@@ -50,13 +49,8 @@ func releaseOf(version string, amd64, arm64 *string, rollout int32, build *strin
 	return r
 }
 
-// VersionFile names the release in its archive, beside the agent; the
-// binaries carry no version, so releases that change no host code archive
-// the same bytes but it.
-const VersionFile = "VERSION"
-
 // ReleaseBuild digests the release archives of each architecture, gzipped
-// tars, over every member's name, mode and contents but VersionFile.
+// tars, over every member's name, mode and contents but hostproto.ReleaseVersionFile.
 func ReleaseBuild(archives map[string]io.Reader) (string, error) {
 	h := sha256.New()
 	for _, arch := range slices.Sorted(maps.Keys(archives)) {
@@ -73,7 +67,7 @@ func ReleaseBuild(archives map[string]io.Reader) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("read the %s archive: %w", arch, err)
 			}
-			if header.Name == VersionFile {
+			if header.Name == hostproto.ReleaseVersionFile {
 				continue
 			}
 			_, _ = fmt.Fprintf(h, "%s %s %o %d\n", arch, header.Name, header.Mode, header.Size) // A hash never fails a write.
@@ -99,8 +93,8 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 		q := c.queries.WithTx(tx)
 		n, err := q.UpsertAgentRelease(ctx, UpsertAgentReleaseParams{
 			Version: release.Version, Sha256Amd64: digest("amd64"), Sha256Arm64: digest("arm64"),
-			RolloutPercent: int32(release.RolloutPercent), //nolint:gosec // The schema bounds it to 0-100.
-			Build:          nilIfEmpty(release.Build),
+			RolloutPercent: arith.ClampInt32(release.RolloutPercent),
+			Build:          pick.NilIfZero(release.Build),
 		})
 		if err != nil {
 			return fmt.Errorf("insert release: %w", err)
@@ -168,7 +162,7 @@ func (c *Compute) UpdateFor(ctx context.Context, host HostID) (*AgentUpdate, err
 	}
 	return &AgentUpdate{
 		Version: row.Version,
-		URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", strings.TrimRight(c.config.InstallURL, "/"), row.Version, row.Architecture),
+		URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
 		SHA256:  row.Sha256,
 	}, nil
 }

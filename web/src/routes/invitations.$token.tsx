@@ -3,6 +3,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { AuthGate } from "@/components/shared/AuthGate";
+import { Notice } from "@/components/shared/Notice";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,17 +15,6 @@ import {
   invitationPreviewQueryOptions,
 } from "@/lib/queries/members";
 
-/**
- * Where an invitation link lands.
- *
- * Outside the workspace shell, because whoever arrives may reach no workspace
- * yet, and the offer belongs to the link rather than to any workspace they can
- * already see. The auth gate sends a signed-out visitor to sign in and back
- * here, so the link works whether or not they had an account when they clicked.
- *
- * Opening this page never redeems the offer. Accepting is a button, so a mail
- * scanner following the URL cannot join a workspace on somebody's behalf.
- */
 export const Route = createFileRoute("/invitations/$token")({
   component: () => (
     <AuthGate>
@@ -43,8 +33,6 @@ function InvitationPage() {
   const preview = useQuery(invitationPreviewQueryOptions(token));
 
   const settle = async () => {
-    // Accepting changes which workspaces the session reaches, so it has to be
-    // re-read before anything navigates into the new one.
     await queryClient.invalidateQueries({ queryKey: currentSessionQueryOptions().queryKey });
   };
 
@@ -98,10 +86,10 @@ function InvitationPage() {
               : `An invitation was sent to ${preview.data.email}`}{" "}
             as {preview.data.role === "administrator" ? "an administrator" : "a member"}.
           </p>
-          <p className="mt-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <Notice className="mt-3">
             You will join as the account you are signed in as, which may not be the address this was
             sent to.
-          </p>
+          </Notice>
           <div className="mt-5 flex gap-2">
             <Button
               pending={decline.isPending}
@@ -127,11 +115,6 @@ function InvitationPage() {
   );
 }
 
-/**
- * A spent, withdrawn or mistyped link all answer 404 and read the same here.
- * They are the same fact to whoever is holding it: this link does not open
- * anything, and nothing it could say would tell them which it was.
- */
 function Unavailable({ error }: { error: Error }) {
   const missing = error instanceof ApiError && error.status === 404;
   return (

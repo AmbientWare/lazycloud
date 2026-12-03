@@ -54,7 +54,6 @@ _FAILURE_LABELS = {
 
 
 def disk_failure(failure: api.DiskFailure | None) -> str:
-    """Why the holder's last save of a disk failed, or "" since it last succeeded."""
     if failure is None:
         return ""
     label = _FAILURE_LABELS[failure.operation]

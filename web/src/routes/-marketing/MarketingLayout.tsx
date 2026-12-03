@@ -3,6 +3,8 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { ArrowRight, ArrowUpRight, Menu, X } from "lucide-react";
 
 import { Clouds } from "@/components/canvasui/Clouds";
+import { scenePalette } from "@/components/canvasui/scenePalette";
+import { LogoMark } from "@/components/shared/Wordmark";
 import { DOCS_URL, EXAMPLES_URL } from "@/lib/env";
 import { cn } from "@/lib/utils";
 
@@ -15,14 +17,12 @@ const navigation: readonly { label: string; to?: MarketingRoute; href?: string }
 ];
 
 const navLink =
-  "inline-flex min-h-11 items-center rounded-md px-3 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-9 [@media(pointer:coarse)]:!min-h-11";
+  "inline-flex min-h-11 items-center rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-9 [@media(pointer:coarse)]:!min-h-11";
 
-/* The attribute selector outranks the base colour, which two competing text
-   utilities would decide by stylesheet order instead. */
 const navLinkActive = "data-[status=active]:font-semibold data-[status=active]:text-foreground";
 
 const footerLink =
-  "inline-flex min-h-9 w-max items-center text-[13px] text-muted-foreground transition-colors hover:text-foreground [@media(pointer:coarse)]:min-h-11";
+  "inline-flex min-h-9 w-max items-center text-sm text-muted-foreground transition-colors hover:text-foreground [@media(pointer:coarse)]:min-h-11";
 
 export function MarketingLayout({ children }: { children: ReactNode }) {
   const scrollportRef = useRef<HTMLDivElement>(null);
@@ -63,14 +63,7 @@ export function MarketingLayout({ children }: { children: ReactNode }) {
             "surface-frame relative flex h-14 items-center justify-between gap-3 border px-3 sm:px-4",
           )}
         >
-          <Link
-            className="inline-flex min-h-11 w-max shrink-0 items-center gap-2 text-[17px] font-semibold tracking-[-0.025em]"
-            to="/"
-            aria-label="LazyCloud home"
-          >
-            <CloudMark />
-            <span>LazyCloud</span>
-          </Link>
+          <HomeLink />
 
           <div className="flex items-center gap-2">
             <nav className="flex items-center gap-1 max-md:hidden" aria-label="Primary navigation">
@@ -101,14 +94,7 @@ export function MarketingLayout({ children }: { children: ReactNode }) {
             "flex items-center justify-between gap-x-10 gap-y-5 py-7 max-md:flex-col max-md:items-start sm:py-8",
           )}
         >
-          <Link
-            className="inline-flex min-h-11 w-max shrink-0 items-center gap-2.5 text-[17px] font-semibold tracking-[-0.025em]"
-            to="/"
-            aria-label="LazyCloud home"
-          >
-            <CloudMark />
-            <span>LazyCloud</span>
-          </Link>
+          <HomeLink />
           <nav
             className="flex flex-wrap items-center gap-x-5 gap-y-1 md:justify-end"
             aria-label="Footer navigation"
@@ -160,15 +146,15 @@ function MarketingFrame({
   }, [scrollportRef]);
 
   const contentClassName =
-    "marketing-site h-full scroll-pt-24 scroll-pb-[max(1rem,env(safe-area-inset-bottom))] overflow-x-hidden overflow-y-auto overscroll-y-contain scroll-smooth motion-reduce:scroll-auto";
+    "marketing-site scroll-pt-24 scroll-pb-[max(1rem,env(safe-area-inset-bottom))] overscroll-y-contain scroll-smooth motion-reduce:scroll-auto";
 
   return (
     <Clouds
-      className="marketing-theme dark isolate h-dvh w-full overflow-hidden bg-background text-foreground"
+      className="isolate h-dvh w-full overflow-hidden"
       contentClassName={contentClassName}
       contentRef={scrollportRef}
       blur={0.9}
-      color={[0.48, 0.48, 0.48]}
+      color={scenePalette.cloudsTint}
       cover={0.06}
       density={1.45}
       opacity={0.4}
@@ -278,6 +264,15 @@ function MobileNavigation() {
   );
 }
 
-function CloudMark() {
-  return <img className="size-8 object-contain" src="/lazycloud.png" alt="" />;
+function HomeLink() {
+  return (
+    <Link
+      className="inline-flex min-h-11 w-max shrink-0 items-center gap-2 text-lg font-semibold tracking-tight"
+      to="/"
+      aria-label="LazyCloud home"
+    >
+      <LogoMark />
+      <span>LazyCloud</span>
+    </Link>
+  );
 }

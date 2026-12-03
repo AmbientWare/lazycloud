@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -34,8 +35,6 @@ func hostReportIn(req *hostproto.EnrollRequest) compute.HostReport {
 	return report
 }
 
-// enroll exchanges a join token or a cloud identity proof for a host
-// identity.
 func (s *Server) enroll(ctx context.Context, req *hostproto.EnrollRequest) (compute.HostID, string, error) {
 	report := hostReportIn(req)
 	if proof := req.GetCloudIdentity(); proof != nil {
@@ -50,12 +49,10 @@ func (s *Server) enroll(ctx context.Context, req *hostproto.EnrollRequest) (comp
 	return s.compute.Enroll(ctx, req.GetJoinToken(), report)
 }
 
-// gpusOf is how many GPUs a release's container reserves: gpu_count, or
-// one when it names models without a count.
 func gpusOf(r apitypes.Resources) int32 {
 	n := int32(0)
 	if r.GpuCount != nil {
-		n = int32(*r.GpuCount) //nolint:gosec // The schema caps gpu_count at 8.
+		n = arith.ClampInt32(*r.GpuCount)
 	}
 	if n == 0 && r.Gpu != nil && len(*r.Gpu) > 0 {
 		n = 1
@@ -63,8 +60,6 @@ func gpusOf(r apitypes.Resources) int32 {
 	return n
 }
 
-// sessionOpenIn is what a Hello says about the host. An attempt id that is
-// not a UUID names no attempt the server made.
 func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	open := compute.SessionOpen{
 		BootID: hello.GetBootId(), Capacity: capacityIn(hello.GetCapacity()), AgentVersion: hello.GetAgentVersion(),
@@ -79,16 +74,12 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	return open
 }
 
-// reserveAttempt is the PrepareReserve this session sent and awaits.
 type reserveAttempt struct {
 	request string
 	attempt uuid.UUID
 	sentAt  time.Time
 }
 
-// syncReserve asks a host the planner is returning to the reserve to prove
-// it may stop, and asks again with a fresh attempt when an answer is
-// overdue. Only the newest attempt's answer counts.
 func (sess *session) syncReserve(ctx context.Context) error {
 	step, request, err := sess.server.compute.ReserveSync(ctx, sess.host)
 	if err != nil {
@@ -107,7 +98,7 @@ func (sess *session) syncReserve(ctx context.Context) error {
 	}
 	attempt := uuid.New()
 	msg := &hostproto.ServerMessage{CommandId: "reserve:" + attempt.String(), Body: &hostproto.ServerMessage_PrepareReserve{PrepareReserve: &hostproto.PrepareReserve{
-		RequestId: request.ID, AttemptId: attempt.String(), Gpus: int32(request.GPUs), //nolint:gosec // GPU counts are small.
+		RequestId: request.ID, AttemptId: attempt.String(), Gpus: arith.ClampInt32(request.GPUs),
 	}}}
 	if err := sess.stream.Send(msg); err != nil {
 		return fmt.Errorf("send prepare reserve: %w", err)
@@ -116,8 +107,6 @@ func (sess *session) syncReserve(ctx context.Context) error {
 	return nil
 }
 
-// answerReserve applies the answer to the attempt this session awaits; an
-// answer to any other is stale.
 func (sess *session) answerReserve(ctx context.Context, ready *hostproto.ReserveReady) error {
 	if sess.reserve == nil || ready.GetAttemptId() != sess.reserve.attempt.String() || ready.GetRequestId() != sess.reserve.request {
 		return nil
@@ -130,8 +119,6 @@ func (sess *session) answerReserve(ctx context.Context, ready *hostproto.Reserve
 		return sess.server.grpcError(ctx, err)
 	}
 	if verdict == compute.ReserveStale {
-		// The request moved on or the answer came from another boot; the
-		// next sync asks for the current one.
 		return nil
 	}
 	sess.reserve = nil

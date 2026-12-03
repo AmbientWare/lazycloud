@@ -14,6 +14,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 const (
@@ -34,14 +35,22 @@ func isNotFound(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey")
 }
 
-// ceilDiv is n/d rounded up, for n >= 0 and d > 0.
-func ceilDiv(n, d int64) int64 { return (n + d - 1) / d }
+func partNumber(n int) (int32, error) {
+	if n < 1 || n > maxParts {
+		return 0, apitypes.Invalid("part number %d is not between 1 and %d", n, maxParts)
+	}
+	return int32(n), nil
+}
 
 // presignPart returns a presigned PUT of one multipart part. A part signed
 // with a size fails its signature at any other Content-Length.
-func (s *Storage) presignPart(ctx context.Context, b bucketClient, key, uploadID string, number int32, size *int64, lifetime time.Duration) (string, error) {
+func (s *Storage) presignPart(ctx context.Context, b bucketClient, key, uploadID string, number int, size *int64, lifetime time.Duration) (string, error) {
+	part, err := partNumber(number)
+	if err != nil {
+		return "", err
+	}
 	req, err := b.presign.PresignUploadPart(ctx, &s3.UploadPartInput{
-		Bucket: aws.String(b.name), Key: aws.String(key), UploadId: aws.String(uploadID), PartNumber: aws.Int32(number), ContentLength: size,
+		Bucket: aws.String(b.name), Key: aws.String(key), UploadId: aws.String(uploadID), PartNumber: aws.Int32(part), ContentLength: size,
 	}, s3.WithPresignExpires(lifetime))
 	if err != nil {
 		return "", fmt.Errorf("presign part %d: %w", number, err)
@@ -49,12 +58,10 @@ func (s *Storage) presignPart(ctx context.Context, b bucketClient, key, uploadID
 	return req.URL, nil
 }
 
-// startMultipart creates a multipart upload of size bytes and presigns every
-// part. size 0 still gets one (empty) part.
 func (s *Storage) startMultipart(ctx context.Context, b bucketClient, key, contentType string, size, partSize int64, lifetime time.Duration) (string, []apitypes.UploadPart, error) {
-	count := max(ceilDiv(size, partSize), 1)
+	count := max(arith.CeilDiv(size, partSize), 1)
 	if count > maxParts {
-		return "", nil, invalid("%d bytes in parts of %d bytes needs more than %d parts", size, partSize, maxParts)
+		return "", nil, apitypes.Invalid("%d bytes in parts of %d bytes needs more than %d parts", size, partSize, maxParts)
 	}
 	input := &s3.CreateMultipartUploadInput{Bucket: aws.String(b.name), Key: aws.String(key)}
 	if contentType != "" {
@@ -68,7 +75,7 @@ func (s *Storage) startMultipart(ctx context.Context, b bucketClient, key, conte
 	parts := make([]apitypes.UploadPart, 0, count)
 	for n := range count {
 		offset := n * partSize
-		url, err := s.presignPart(ctx, b, key, uploadID, int32(n+1), nil, lifetime) //nolint:gosec // At most maxParts.
+		url, err := s.presignPart(ctx, b, key, uploadID, int(n+1), nil, lifetime)
 		if err != nil {
 			return "", nil, err
 		}
@@ -82,7 +89,11 @@ func (s *Storage) startMultipart(ctx context.Context, b bucketClient, key, conte
 func (s *Storage) completeMultipart(ctx context.Context, b bucketClient, key, uploadID string, parts []apitypes.CompletedPart) error {
 	completed := make([]s3types.CompletedPart, len(parts))
 	for n, p := range parts {
-		completed[n] = s3types.CompletedPart{PartNumber: aws.Int32(int32(p.Number)), ETag: aws.String(p.Etag)} //nolint:gosec // The schema caps part numbers.
+		number, err := partNumber(p.Number)
+		if err != nil {
+			return err
+		}
+		completed[n] = s3types.CompletedPart{PartNumber: aws.Int32(number), ETag: aws.String(p.Etag)}
 	}
 	_, err := b.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket: aws.String(b.name), Key: aws.String(key), UploadId: aws.String(uploadID),
@@ -94,7 +105,7 @@ func (s *Storage) completeMultipart(ctx context.Context, b bucketClient, key, up
 		case "NoSuchUpload":
 			return ErrNotFound
 		case "InvalidPart", "InvalidPartOrder", "EntityTooSmall", "MalformedXML":
-			return invalid("the upload cannot complete: %s", apiErr.ErrorMessage())
+			return apitypes.Invalid("the upload cannot complete: %s", apiErr.ErrorMessage())
 		}
 	}
 	if err != nil {
@@ -117,8 +128,6 @@ func (s *Storage) abortMultipart(ctx context.Context, b bucketClient, key, uploa
 	return nil
 }
 
-// objectInfo is a stored object. Listings leave ETag and SHA256, the
-// base64 SHA-256 checksum the store kept, if any, empty.
 type objectInfo struct {
 	Key      string
 	Size     int64
@@ -145,8 +154,6 @@ func head(ctx context.Context, b bucketClient, key string) (objectInfo, error) {
 	}, nil
 }
 
-// eachObject calls fn for every object under prefix, one listing page at a
-// time.
 func (s *Storage) eachObject(ctx context.Context, b bucketClient, prefix string, fn func([]objectInfo) error) error {
 	pages := s3.NewListObjectsV2Paginator(b.client, &s3.ListObjectsV2Input{Bucket: aws.String(b.name), Prefix: aws.String(prefix)})
 	for pages.HasMorePages() {
@@ -165,8 +172,6 @@ func (s *Storage) eachObject(ctx context.Context, b bucketClient, prefix string,
 	return nil
 }
 
-// deleteKeys removes keys in batches. A key that is already gone counts as
-// deleted.
 func (s *Storage) deleteKeys(ctx context.Context, b bucketClient, keys []string) error {
 	failed, err := s.tryDeleteKeys(ctx, b, keys)
 	if err != nil {
@@ -178,8 +183,6 @@ func (s *Storage) deleteKeys(ctx context.Context, b bucketClient, keys []string)
 	return nil
 }
 
-// tryDeleteKeys removes keys and returns those the store refused, with its
-// reason, so callers keep what succeeded.
 func (s *Storage) tryDeleteKeys(ctx context.Context, b bucketClient, keys []string) (map[string]string, error) {
 	failed := map[string]string{}
 	for start := 0; start < len(keys); start += deleteBatch {
@@ -207,9 +210,6 @@ func (s *Storage) tryDeleteKeys(ctx context.Context, b bucketClient, keys []stri
 // DefaultDeleteChunk is production's Config.DeleteChunk.
 const DefaultDeleteChunk = 1000
 
-// deletePrefixChunk aborts the prefix's multipart uploads and deletes up to
-// Config.DeleteChunk of its objects. It reports whether the prefix is now
-// empty.
 func (s *Storage) deletePrefixChunk(ctx context.Context, b bucketClient, prefix string) (bool, error) {
 	uploads, err := b.client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{
 		Bucket: aws.String(b.name), Prefix: aws.String(prefix), MaxUploads: aws.Int32(s.config.DeleteChunk),
@@ -238,8 +238,6 @@ func (s *Storage) deletePrefixChunk(ctx context.Context, b bucketClient, prefix 
 	return !aws.ToBool(out.IsTruncated) && !aws.ToBool(uploads.IsTruncated), nil
 }
 
-// copyObject copies one object within the bucket, in parts above
-// maxCopyBytes.
 func (s *Storage) copyObject(ctx context.Context, b bucketClient, from objectInfo, to string) error {
 	// CopySource is a URL path: each key segment is escaped, or a key
 	// holding "%20" would copy another object.
@@ -264,9 +262,13 @@ func (s *Storage) copyObject(ctx context.Context, b bucketClient, from objectInf
 	var parts []apitypes.CompletedPart
 	for offset, n := int64(0), 1; offset < from.Size; offset, n = offset+copyPartBytes, n+1 {
 		end := min(offset+copyPartBytes, from.Size) - 1
+		number, err := partNumber(n)
+		if err != nil {
+			return errors.Join(err, s.abortMultipart(context.WithoutCancel(ctx), b, to, uploadID))
+		}
 		out, err := b.client.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
 			Bucket: aws.String(b.name), Key: aws.String(to), UploadId: aws.String(uploadID),
-			PartNumber: aws.Int32(int32(n)), CopySource: aws.String(source), //nolint:gosec // 5 TiB / 1 GiB parts.
+			PartNumber: aws.Int32(number), CopySource: aws.String(source),
 			CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", offset, end)),
 		})
 		if err != nil {
@@ -277,7 +279,6 @@ func (s *Storage) copyObject(ctx context.Context, b bucketClient, from objectInf
 	return s.completeMultipart(ctx, b, to, uploadID, parts)
 }
 
-// presignLifetime clamps a requested lifetime to what SigV4 allows.
 func presignLifetime(seconds *int) time.Duration {
 	lifetime := time.Hour
 	if seconds != nil {

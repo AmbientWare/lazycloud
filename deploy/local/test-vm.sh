@@ -10,17 +10,17 @@
 # Usage: deploy/local/test-vm.sh up|test|acceptance|down|reset
 #   up                download Lima and the image into the main checkout's
 #                     .lazycloud/, create or start the VM, set it up once,
-#                     and install this tree's snapshotter while no
-#                     container runs
-#   test ARGS         go test ARGS as root in this tree, on a host freed
-#                     of what earlier runs left while no container runs
+#                     mark it a host-test machine and install this tree's
+#                     snapshotter while no container runs
+#   test ARGS         go test ARGS as root in this tree
 #   acceptance ARGS   acceptance.sh prepare here, then acceptance.sh run
 #                     ARGS as root in the VM
 #   down              stop the VM
 #   reset             delete the VM
 #
 # test and acceptance pass on this shell's LAZYCLOUD_TEST_* settings and
-# exit with go test's status.
+# exit with go test's status. The agent suite and acceptance reset the VM
+# before their first test, so they run one at a time.
 set -eu
 cd "$(dirname "$0")/../.."
 tree=$PWD
@@ -31,6 +31,7 @@ case $tree in
 esac
 state=$checkout/.lazycloud
 vm=lazycloud-test
+host_test_marker=/etc/lazycloud-host-test
 # shellcheck source=deploy/local/lima.sh
 . deploy/local/lima.sh
 
@@ -70,6 +71,7 @@ mount_checkout() {
 setup() {
   mount_checkout
   node_image
+  shell touch "$host_test_marker"
   # The node recipe removes the compiler, which -race needs, and the disk
   # engine's tests write through qemu-io, which the node recipe does not
   # build.
@@ -101,20 +103,6 @@ run() {
     PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOFLAGS=-buildvcs=false "$@"
 }
 
-# fresh gives the tests the host a CI runner starts from while no container
-# runs. Earlier runs here leave Docker's build cache, platform image
-# mirrors and dangling images holding layers tests expect to pull fresh,
-# and snapshotter grants naming test buckets since deleted.
-fresh() {
-  [ -z "$(shell docker ps --quiet)" ] || return 0
-  # BuildKit's leases outlive the build that took them and keep its
-  # snapshots, which may read layers through grants on deleted buckets.
-  shell sh -c "ctr -n moby leases ls -q | xargs -r ctr -n moby leases rm --sync >/dev/null"
-  shell docker builder prune --all --force >/dev/null
-  shell sh -c "ctr -n moby images ls -q | grep -E '/lazycloud/|^moby-dangling@' | xargs -r ctr -n moby images rm --sync >/dev/null"
-  shell systemctl restart lazycloud-snapshotter
-}
-
 ready() {
   [ "$("$limactl" list --format '{{.Status}}' "$vm" 2>/dev/null)" = Running ] && return 0
   echo "the test VM is not running; deploy/local/test-vm.sh up starts it" >&2
@@ -133,13 +121,13 @@ mountType: virtiofs"
   test)
     shift
     ready
-    fresh
+    shell touch "$host_test_marker"
     run go test "$@"
     ;;
   acceptance)
     shift
     ready
-    fresh
+    shell touch "$host_test_marker"
     deploy/local/acceptance.sh prepare
     run deploy/local/acceptance.sh run "$@"
     ;;

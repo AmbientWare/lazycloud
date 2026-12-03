@@ -16,42 +16,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/sys/unix"
+
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
 const (
-	// buildCacheBytes bounds the build caches of one host together.
-	buildCacheBytes = 20 << 30
-	// buildStateKeepMB is what BuildKit's prune leaves of one state when its
-	// build ends, in the megabytes buildctl takes.
+	buildCacheBytes  = 20 << 30
 	buildStateKeepMB = "10240"
 )
 
-// buildCaches owns the build caches under dir, one directory per workspace
-// that built on this host. A workspace's directory holds a BuildKit state
-// for each of its builds that ran at once, <dir>/<workspace>/<n>, so two
-// builds never share a BuildKit store. A builder mounts only the state it
-// holds, so a build reads no other workspace's layers or cache mounts. A
-// build that names no workspace gets an empty state of its own under
-// <dir>/unscoped, removed once its build ends. When a build ends, whole
-// workspaces that run no build are removed, least recently used first,
-// until the caches fit in limit.
 type buildCaches struct {
-	dir   string
-	limit int64
-	log   *slog.Logger
-	// passes holds a token while an eviction pass runs.
+	dir    string
+	limit  int64
+	log    *slog.Logger
 	passes chan struct{}
 
-	mu sync.Mutex
-	// held are the states builds use now.
-	held map[string]bool
-	// evicting has a channel for each workspace being removed, closed once
-	// it is gone.
+	mu       sync.Mutex
+	held     map[string]bool
 	evicting map[string]chan struct{}
-	// sizes are the bytes of each state, measured by the first eviction pass
-	// after the agent starts or the state's build ends.
-	sizes map[string]int64
+	sizes    map[string]int64
 }
 
 func newBuildCaches(dir string, limit int64, log *slog.Logger) *buildCaches {
@@ -61,12 +44,8 @@ func newBuildCaches(dir string, limit int64, log *slog.Logger) *buildCaches {
 	}
 }
 
-// unscopedDir holds the states of builds that name no workspace.
 const unscopedDir = "unscoped"
 
-// acquire holds a state of workspace's cache for one build and returns its
-// directory, which the builder's user can write. With no workspace it is a
-// new, empty state.
 func (b *buildCaches) acquire(ctx context.Context, workspace string) (string, error) {
 	if workspace == "" {
 		return b.acquireUnscoped()
@@ -111,7 +90,7 @@ func (b *buildCaches) acquireUnscoped() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create the build state: %w", err)
 	}
-	if err := os.Chmod(state, 0o777); err != nil { //nolint:gosec // The builder runs as its own unprivileged user.
+	if err := os.Chmod(state, 0o777); err != nil {
 		return "", fmt.Errorf("open the build state: %w", err)
 	}
 	b.mu.Lock()
@@ -120,7 +99,6 @@ func (b *buildCaches) acquireUnscoped() (string, error) {
 	return state, nil
 }
 
-// openState creates state and marks its workspace used now.
 func openState(workspace, state string) error {
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return fmt.Errorf("create the build cache: %w", err)
@@ -128,8 +106,7 @@ func openState(workspace, state string) error {
 	if err := os.Mkdir(state, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create the build cache: %w", err)
 	}
-	// The builder runs as its own unprivileged user; only it mounts state.
-	if err := os.Chmod(state, 0o777); err != nil { //nolint:gosec // As above.
+	if err := os.Chmod(state, 0o777); err != nil {
 		return fmt.Errorf("open the build cache: %w", err)
 	}
 	now := time.Now()
@@ -139,9 +116,6 @@ func openState(workspace, state string) error {
 	return nil
 }
 
-// release ends a build's hold on state, so the workspace's next build can
-// take it. evict then measures it, removes it if it names no workspace, and
-// brings the caches back within their limit.
 func (b *buildCaches) release(ctx context.Context, state string) {
 	now := time.Now()
 	if err := os.Chtimes(filepath.Dir(state), now, now); err != nil {
@@ -153,7 +127,6 @@ func (b *buildCaches) release(ctx context.Context, state string) {
 	b.mu.Unlock()
 }
 
-// workspaceCache is one workspace's directory on disk.
 type workspaceCache struct {
 	dir    string
 	used   time.Time
@@ -161,8 +134,6 @@ type workspaceCache struct {
 	states []string
 }
 
-// evict removes whole workspaces that run no build, least recently used
-// first, until the caches fit in the limit.
 func (b *buildCaches) evict(ctx context.Context) {
 	select {
 	case b.passes <- struct{}{}:
@@ -210,8 +181,6 @@ func (b *buildCaches) evict(ctx context.Context) {
 	}
 }
 
-// removeUnscoped removes the states of ended builds that named no
-// workspace.
 func (b *buildCaches) removeUnscoped(ctx context.Context) {
 	dir := filepath.Join(b.dir, unscopedDir)
 	entries, err := os.ReadDir(dir)
@@ -232,8 +201,6 @@ func (b *buildCaches) removeUnscoped(ctx context.Context) {
 	}
 }
 
-// measure lists the workspace caches with their sizes and the total. A
-// state a build holds counts what it took when last measured.
 func (b *buildCaches) measure() ([]workspaceCache, int64, error) {
 	entries, err := os.ReadDir(b.dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -262,9 +229,11 @@ func (b *buildCaches) measure() ([]workspaceCache, int64, error) {
 			held := b.held[state]
 			b.mu.Unlock()
 			if !known && !held {
-				if size, err = treeBytes(state); err != nil {
+				tree, err := rootdisk.MeasureTree(state, nil)
+				if err != nil {
 					return nil, 0, err
 				}
+				size = tree.Allocated
 				b.mu.Lock()
 				b.sizes[state] = size
 				b.mu.Unlock()
@@ -275,30 +244,4 @@ func (b *buildCaches) measure() ([]workspaceCache, int64, error) {
 		caches = append(caches, w)
 	}
 	return caches, total, nil
-}
-
-// treeBytes is the disk space the files under dir occupy.
-func treeBytes(dir string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var st unix.Stat_t
-		if err := unix.Lstat(path, &st); err != nil {
-			if errors.Is(err, unix.ENOENT) {
-				return nil
-			}
-			return fmt.Errorf("stat %s: %w", path, err)
-		}
-		total += st.Blocks * 512
-		return nil
-	})
-	if err != nil {
-		return 0, fmt.Errorf("measure %s: %w", dir, err)
-	}
-	return total, nil
 }

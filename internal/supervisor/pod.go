@@ -33,9 +33,6 @@ func (e *CommandExitedError) Error() string {
 	return fmt.Sprintf("the pod command exited with code %d", e.Code)
 }
 
-// runPod runs the pod's command instead of runner slots until it exits on
-// its own (CommandExitedError), the agent drains the container (nil) or ctx
-// ends. An empty command idles until drained.
 func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) error {
 	command := pod.GetCommand()
 	if len(command) == 0 {
@@ -73,7 +70,7 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		}
 		pipes = append(pipes, pipe)
 	}
-	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec,noctx // the workload's command; its group is signalled explicitly
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = pod.GetWorkingDirectory()
 	cmd.Env = containerEnvironment()
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
@@ -94,7 +91,7 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 	for _, pipe := range pipes {
 		readers.Go(func() { out.readOutput(ctx, pipe) })
 	}
-	exited := make(chan int, 1)
+	exited := make(chan uint8, 1)
 	var waiter sync.WaitGroup
 	waiter.Go(func() { exited <- exitCode(s.children.wait(cmd, leader.markExited)) })
 
@@ -117,9 +114,9 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		finish()
 		s.log.Info("pod command exited", "code", code)
 		s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_CommandExited{
-			CommandExited: &hostproto.CommandExited{ExitCode: int32(code)}, //nolint:gosec // exit codes are small
+			CommandExited: &hostproto.CommandExited{ExitCode: int32(code)},
 		}})
-		return &CommandExitedError{Code: code}
+		return &CommandExitedError{Code: int(code)}
 	case <-s.drain:
 		leader.signalGroup(unix.SIGTERM)
 		code := <-exited
@@ -141,8 +138,6 @@ func (s *Supervisor) podStartFailed(err error) error {
 	return ErrLoadFailed
 }
 
-// finishPodOutput lets output a descendant still writes drain briefly, then
-// closes the pipes and emits what remains.
 func (s *Supervisor) finishPodOutput(out *slot, pipes []*outputPipe, readers *sync.WaitGroup) {
 	drained := make(chan struct{})
 	go func() {
@@ -167,7 +162,6 @@ func (s *Supervisor) finishPodOutput(out *slot, pipes []*outputPipe, readers *sy
 	}
 }
 
-// podReady reports the pod's one slot ready, once.
 func (s *Supervisor) podReady() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,9 +173,6 @@ func (s *Supervisor) podReady() {
 	s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}})
 }
 
-// waitReady polls the pod's health check, or without one a TCP connection to
-// its first port, until it answers or ctx ends. With neither the pod is ready
-// once its command started.
 func waitReady(ctx context.Context, pod *hostproto.PodProcess) bool {
 	var check func(context.Context) bool
 	switch health, ports := pod.GetHealth(), pod.GetPorts(); {

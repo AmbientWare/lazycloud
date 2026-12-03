@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { formatCostNanos } from "@/lib/money";
+import { CENTS_PER_DOLLAR, dollarsToCents, formatCostNanos, NANOS_PER_DOLLAR } from "@/lib/money";
 import {
   billingAccountQueryOptions,
   resumeAutomaticReload,
@@ -21,9 +23,11 @@ export function BillingPreferences({ paymentMethodOnFile }: { paymentMethodOnFil
   if (query.isPending) return <Skeleton className="h-24 w-full" />;
   if (query.error)
     return (
-      <p role="alert" className="text-sm text-destructive">
-        {query.error.message}
-      </p>
+      <ApiErrorNotice
+        error={query.error}
+        title="Could not load spending controls"
+        className="p-0"
+      />
     );
   return <PreferencesForm account={query.data} paymentMethodOnFile={paymentMethodOnFile} />;
 }
@@ -46,20 +50,20 @@ function PreferencesForm({
     usageLimit?: string;
   }>({});
   const enabled = draft.enabled ?? preferences.reload_enabled;
-  const threshold = draft.threshold ?? String(preferences.reload_threshold_cents / 100);
-  const amount = draft.amount ?? String(preferences.reload_amount_cents / 100);
+  const threshold =
+    draft.threshold ?? String(preferences.reload_threshold_cents / CENTS_PER_DOLLAR);
+  const amount = draft.amount ?? String(preferences.reload_amount_cents / CENTS_PER_DOLLAR);
   const usageLimit =
     draft.usageLimit ??
     (preferences.monthly_usage_limit_nanos === undefined
       ? ""
-      : String(preferences.monthly_usage_limit_nanos / 1e9));
-  const toCents = (value: string) =>
-    /^\d+(\.\d{1,2})?$/.test(value) && Number.isSafeInteger(Math.round(Number(value) * 100))
-      ? Math.round(Number(value) * 100)
-      : NaN;
-  const thresholdCents = toCents(threshold);
-  const amountCents = toCents(amount);
-  const usageLimitNanos = usageLimit === "" ? undefined : toCents(usageLimit) * 1e7;
+      : String(preferences.monthly_usage_limit_nanos / NANOS_PER_DOLLAR));
+  const thresholdCents = dollarsToCents(threshold);
+  const amountCents = dollarsToCents(amount);
+  const usageLimitNanos =
+    usageLimit === ""
+      ? undefined
+      : (dollarsToCents(usageLimit) * NANOS_PER_DOLLAR) / CENTS_PER_DOLLAR;
   const terms = pricing.data?.credit_purchase;
   const valid =
     terms &&
@@ -129,7 +133,7 @@ function PreferencesForm({
                 label: "Add, USD",
                 value: amount,
                 presets: [5, 10, 20, 50, 100, 250, 500, 1000],
-                minimum: terms ? terms.minimum_cents / 100 : undefined,
+                minimum: terms ? terms.minimum_cents / CENTS_PER_DOLLAR : undefined,
               },
             ].map((field) => (
               <div key={field.name} className="flex min-w-0 flex-col gap-1">
@@ -145,7 +149,7 @@ function PreferencesForm({
                   value={field.value}
                   presets={field.presets}
                   minimum={field.minimum}
-                  maximum={terms ? terms.maximum_cents / 100 : undefined}
+                  maximum={terms ? terms.maximum_cents / CENTS_PER_DOLLAR : undefined}
                   disabled={busy || !paymentMethodOnFile}
                   onChange={(value) => {
                     setDraft({ ...draft, [field.name]: value });
@@ -168,9 +172,10 @@ function PreferencesForm({
                 variant="outline"
                 size="sm"
                 disabled={busy || !paymentMethodOnFile || !preferences.reload_enabled}
+                pending={resume.isPending}
                 onClick={() => resume.mutate()}
               >
-                {resume.isPending ? "Resuming…" : "Resume reload"}
+                Resume reload
               </Button>
             </div>
           ) : reload.pending_purchase_id ? (
@@ -203,18 +208,19 @@ function PreferencesForm({
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border pt-2">
-        {error ? (
-          <p role="alert" className="mr-auto text-sm text-destructive">
-            {error.message}
-          </p>
-        ) : null}
+        <ActionError error={error} className="mr-auto" />
         {save.isSuccess ? (
           <p role="status" className="text-sm text-muted-foreground">
             Changes saved.
           </p>
         ) : null}
-        <Button type="submit" size="sm" disabled={!valid || !dirty || busy}>
-          {save.isPending ? "Saving…" : "Save changes"}
+        <Button
+          type="submit"
+          size="sm"
+          disabled={!valid || !dirty || busy}
+          pending={save.isPending}
+        >
+          Save changes
         </Button>
       </div>
     </form>

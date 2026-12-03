@@ -13,12 +13,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
-// The platform's ECR login is minted from AWS credentials, reused while it
-// has more than ecrRefresh left and replaced before it expires.
 func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 	t.Parallel()
-	var calls atomic.Int64
-	var lifetime atomic.Int64
+	var minted, lifetime atomic.Int64
 	// The response shape of ECR GetAuthorizationToken in the AWS API
 	// reference: a base64 "AWS:<password>" token and its expiry in epoch
 	// seconds.
@@ -27,7 +24,7 @@ func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 			http.Error(w, "unexpected call", http.StatusBadRequest)
 			return
 		}
-		n := calls.Add(1)
+		n := minted.Add(1)
 		token := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "AWS:token-%d", n))
 		expires := time.Now().Add(time.Duration(lifetime.Load())).Unix()
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
@@ -51,14 +48,14 @@ func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 		}
 		return a.Password
 	}
-	// A token with less than ecrRefresh left is replaced on each use.
 	lifetime.Store(int64(ecrRefresh - time.Minute))
-	if first, second := auth(), auth(); first != "token-1" || second != "token-2" {
-		t.Fatalf("short-lived logins %s then %s, want a new token each time", first, second)
+	expiring, replaced := auth(), auth()
+	if expiring == replaced {
+		t.Fatalf("a login about to expire was handed out again: %s", expiring)
 	}
-	// A fresh one is reused.
 	lifetime.Store(int64(12 * time.Hour))
-	if first, second := auth(), auth(); first != "token-3" || second != "token-3" || calls.Load() != 3 {
-		t.Fatalf("fresh logins %s then %s after %d requests, want one new token reused", first, second, calls.Load())
+	fresh, again := auth(), auth()
+	if fresh == replaced || again != fresh {
+		t.Fatalf("logins %s then %s after %s, want one new long-lived login reused", fresh, again, replaced)
 	}
 }

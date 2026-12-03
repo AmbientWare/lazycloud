@@ -9,20 +9,20 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// Samples and start stages a host sends over its session are stored for its
-// own containers only, and never hold up the session's commands.
 func TestSessionStoresMetricsAndStartStagesOfTheHostsContainers(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
 	ws, container := h.startingContainer(host)
 	stream := open(t, ctx, h.client)
-	receive(t, stream) // start
+	receive(t, stream)
 
 	began := time.Now().Add(-2 * time.Second)
 	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
@@ -41,32 +41,23 @@ func TestSessionStoresMetricsAndStartStagesOfTheHostsContainers(t *testing.T) {
 					{Name: "NVIDIA L4", UtilizationPercent: 40, MemoryUsedBytes: 1 << 30, MemoryTotalBytes: 24 << 30},
 					{Name: "NVIDIA L4", UtilizationPercent: 60, MemoryUsedBytes: 1 << 30, MemoryTotalBytes: 24 << 30},
 				}},
-			// Another host's container, or none at all, is dropped.
 			{ContainerId: uuid.NewString(), IntervalMs: 5000, CpuUsageUsec: 1},
 		},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
 	var metrics observability.MetricsQuery
-	for {
+	got := testkit.Await(t, "a stored sample", func() (apitypes.ContainerMetrics, bool) {
 		got, err := h.obs.ContainerMetrics(t.Context(), ws, container, metrics)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got.Points) == 1 {
-			p := got.Points[0]
-			if p.CpuMillicores != 500 || p.MemoryRssBytes != 64<<20 || *p.GpuUtilizationPct != 50 ||
-				*p.GpuMemoryTotalBytes != 48<<30 || *p.GpuType != "NVIDIA L4" {
-				t.Fatalf("point %+v", p)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no stored sample: %+v", got)
-		}
-		time.Sleep(50 * time.Millisecond)
+		return got, len(got.Points) == 1
+	})
+	if p := got.Points[0]; p.CpuMillicores != 500 || p.MemoryRssBytes != 64<<20 || *p.GpuUtilizationPct != 50 ||
+		*p.GpuMemoryTotalBytes != 48<<30 || *p.GpuType != "NVIDIA L4" {
+		t.Fatalf("point %+v", p)
 	}
 	var stored int
 	if err := h.pool.QueryRow(t.Context(), "select count(*) from container_metric_samples").Scan(&stored); err != nil || stored != 1 {
@@ -80,7 +71,6 @@ func TestSessionStoresMetricsAndStartStagesOfTheHostsContainers(t *testing.T) {
 		t.Fatalf("lifecycle %+v", lifecycle)
 	}
 
-	// Metrics leave the session open, so the host closing it ends it cleanly.
 	if err := stream.CloseSend(); err != nil {
 		t.Fatal(err)
 	}

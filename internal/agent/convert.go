@@ -27,97 +27,61 @@ import (
 )
 
 const (
-	// maxConversions bounds the layers one build converts at once, since
-	// each conversion takes a core, and separately those it uploads.
-	maxConversions = 4
-	// maxPublishRounds bounds the times the server may name one layer and
-	// the agent act on it: once to convert and size it, once to upload it.
-	maxPublishRounds = 4
-	// publishCallTimeout bounds one CompleteImageBuild call, which reads the
-	// pushed image and checks every reported pair.
+	maxConversions     = 4
+	maxPublishRounds   = 4
 	publishCallTimeout = time.Minute
-	// transferAttempts bounds the tries of one layer read or object PUT
-	// that fails for the network or the store, with backoff from
-	// transferBackoff.
-	transferAttempts = 5
-	transferBackoff  = 500 * time.Millisecond
+	transferAttempts   = 5
+	transferBackoff    = 500 * time.Millisecond
 )
 
-// errLayerContent marks a layer whose content conversion refuses: a tar it
-// cannot index, or bytes that are not the layer the config names. Retrying
-// does not help.
 var errLayerContent = errors.New("the layer cannot be converted")
 
-// retryTransfer runs fn until it succeeds, fails for the layer's content or
-// the store's refusal, or uses its attempts.
 func retryTransfer(ctx context.Context, fn func() error) error {
 	content := func(err error) bool { return errors.Is(err, errLayerContent) }
-	return imagefs.Retry(ctx, transferAttempts, transferBackoff, content, fn) //nolint:wrapcheck // fn's error.
+	return imagefs.Retry(ctx, transferAttempts, transferBackoff, content, fn)
 }
 
-// layerPublish converts and uploads the layers the server names for one
-// build. Each conversion and upload runs on a goroutine of its own, so
-// layers upload while others convert, and hands its result to publish,
-// which alone reads and writes the layers' state. Layers are read from
-// the builder's content store, blobs, and from the registry only when a
-// blob is not there. ahead converts the layers the build made while the
-// image still pushes, so publish finds them converted.
 type layerPublish struct {
-	c       *container
-	build   *hostproto.ImageBuild
-	dir     string
-	blobs   string
-	logs    buildLogs
-	options []name.Option
-	auth    authn.Authenticator
-	// converting and uploading hold a token for each conversion and each
-	// upload that runs.
+	c                     *container
+	build                 *hostproto.ImageBuild
+	dir                   string
+	blobs                 string
+	logs                  buildLogs
+	options               []name.Option
+	auth                  authn.Authenticator
 	converting, uploading chan struct{}
 	running               sync.WaitGroup
 	results               chan layerResult
 	layers                map[string]*publishedLayer
 
-	// preparing tracks the conversions ahead starts, which run within
-	// aheadCtx until publish no longer needs them.
 	preparing sync.WaitGroup
-	aheadCtx  context.Context //nolint:containedctx // Bounds the conversions ahead starts.
+	aheadCtx  context.Context // Bounds the conversions ahead starts.
 	stopAhead context.CancelFunc
 
-	mu sync.Mutex
-	// prepared are the conversions ahead started, by blob digest.
+	mu       sync.Mutex
 	prepared map[string]*preparedLayer
 }
 
-// preparedLayer is a conversion ahead started; done closes when it ends.
 type preparedLayer struct {
 	done      chan struct{}
 	converted *imagefs.ConvertedFile
 	err       error
 }
 
-// publishedLayer is what the agent did with one layer and has yet to report.
 type publishedLayer struct {
-	// converted is the layer's data file under the build's directory and
-	// its index, kept until the pair is uploaded.
 	converted *imagefs.ConvertedFile
-	// rounds counts the times the server named the layer and the agent
-	// converted, sized or uploaded it.
-	rounds int
-	// busy is set while its conversion or upload runs.
-	busy     bool
-	sized    *hostproto.ConvertedLayer
-	uploaded *hostproto.UploadedLayer
+	rounds    int
+	busy      bool
+	sized     *hostproto.ConvertedLayer
+	uploaded  *hostproto.UploadedLayer
 }
 
-// layerResult is the end of a layer's conversion or upload; done records
-// what it produced.
 type layerResult struct {
 	layer *publishedLayer
 	done  func()
 	err   error
 }
 
-// newLayerPublish returns a publish whose conversions ahead run within ctx.
 func newLayerPublish(ctx context.Context, c *container, build *hostproto.ImageBuild, dir, blobs string, logs buildLogs) *layerPublish {
 	p := &layerPublish{
 		c: c, build: build, dir: dir, blobs: blobs, logs: logs, auth: authn.Anonymous,
@@ -135,10 +99,6 @@ func newLayerPublish(ctx context.Context, c *container, build *hostproto.ImageBu
 	return p
 }
 
-// publish completes the build with request, then acts on the layers each
-// answer names and sends what that produced, until an answer names none.
-// It returns once its conversions and uploads end, and stops the
-// conversions ahead started that no answer named.
 func (p *layerPublish) publish(ctx context.Context, request *hostproto.CompleteImageBuildRequest) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer p.stopAhead()
@@ -164,10 +124,6 @@ func (p *layerPublish) publish(ctx context.Context, request *hostproto.CompleteI
 	}
 }
 
-// start acts on each layer uploads names that is neither running nor
-// waiting to be reported: it converts a layer not yet converted, uploads a
-// converted one the server sent URLs for, and sizes the others again. A
-// layer named more than maxPublishRounds times is an error.
 func (p *layerPublish) start(ctx context.Context, uploads []*hostproto.LayerUpload) error {
 	conversions := 0
 	for _, u := range uploads {
@@ -208,8 +164,6 @@ func sizes(u *hostproto.LayerUpload, l *imagefs.ConvertedFile) *hostproto.Conver
 	return &hostproto.ConvertedLayer{BlobDigest: u.GetBlobDigest(), DataBytes: l.DataBytes, IndexBytes: int64(len(l.Index))}
 }
 
-// run runs l's conversion or upload on a goroutine publish waits for and
-// hands its result to next.
 func (p *layerPublish) run(ctx context.Context, l *publishedLayer, work func() (func(), error)) {
 	l.busy = true
 	p.running.Go(func() {
@@ -221,9 +175,6 @@ func (p *layerPublish) run(ctx context.Context, l *publishedLayer, work func() (
 	})
 }
 
-// next waits until a layer has something to report, or none runs, and
-// returns the sizes and uploads to report. A conversion or upload that
-// failed is the error.
 func (p *layerPublish) next(ctx context.Context) ([]*hostproto.ConvertedLayer, []*hostproto.UploadedLayer, error) {
 	for {
 		var sized []*hostproto.ConvertedLayer
@@ -250,7 +201,6 @@ func (p *layerPublish) next(ctx context.Context) ([]*hostproto.ConvertedLayer, [
 		case <-ctx.Done():
 			return nil, nil, fmt.Errorf("convert layers: %w", ctx.Err())
 		}
-		// Results that ended meanwhile report with it.
 		for drained := false; !drained; {
 			select {
 			case r := <-p.results:
@@ -264,7 +214,6 @@ func (p *layerPublish) next(ctx context.Context) ([]*hostproto.ConvertedLayer, [
 	}
 }
 
-// record applies r to its layer and returns its error.
 func (r layerResult) record() error {
 	r.layer.busy = false
 	if r.err == nil {
@@ -273,33 +222,24 @@ func (r layerResult) record() error {
 	return r.err
 }
 
-// acquire takes one of tokens, or fails when ctx ends first.
 func acquire(ctx context.Context, tokens chan struct{}) error {
 	select {
 	case tokens <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err() //nolint:wrapcheck // The caller names the step.
+		return ctx.Err()
 	}
 }
 
-// exportedManifest and exportedConfig match the builder's output lines that
-// name the image manifest and its config once each is in the builder's
-// content store. The config follows the manifest, and both come before the
-// push.
 var (
 	exportedManifest = regexp.MustCompile(`^#\d+ exporting manifest (sha256:[0-9a-f]{64}) .*done$`)
 	exportedConfig   = regexp.MustCompile(`^#\d+ exporting config sha256:[0-9a-f]{64} .*done$`)
 )
 
-// ahead starts converting the layers manifest names that the build made,
-// those its config dates from since on, while the image pushes. The others
-// are layers of the base or of earlier builds, which the server mostly
-// has already. It returns at once; publish waits for the conversions.
-func (p *layerPublish) ahead(manifest string, since time.Time) {
+func (p *layerPublish) convertBuiltSince(manifest string, buildStart time.Time) {
 	ctx := p.aheadCtx
 	p.preparing.Go(func() {
-		layers, err := p.madeLayers(manifest, since)
+		layers, err := p.layersBuiltSince(manifest, buildStart)
 		if err != nil {
 			p.c.log.Warn("reading the exported image failed", "error", err)
 			return
@@ -313,13 +253,10 @@ func (p *layerPublish) ahead(manifest string, since time.Time) {
 	})
 }
 
-// madeLayer is a layer the build made.
 type madeLayer struct{ blob, diffID string }
 
-// madeLayers reads manifest and its config from the content store and
-// returns the layers its history dates from since on.
-func (p *layerPublish) madeLayers(manifest string, since time.Time) ([]madeLayer, error) {
-	data, err := os.ReadFile(p.blobPath(manifest)) //nolint:gosec // A digest's path in the build's own store.
+func (p *layerPublish) layersBuiltSince(manifest string, buildStart time.Time) ([]madeLayer, error) {
+	data, err := os.ReadFile(p.blobPath(manifest))
 	if err != nil {
 		return nil, fmt.Errorf("read the manifest: %w", err)
 	}
@@ -327,7 +264,7 @@ func (p *layerPublish) madeLayers(manifest string, since time.Time) ([]madeLayer
 	if err != nil {
 		return nil, fmt.Errorf("decode the manifest: %w", err)
 	}
-	data, err = os.ReadFile(p.blobPath(m.Config.Digest.String())) //nolint:gosec // As above.
+	data, err = os.ReadFile(p.blobPath(m.Config.Digest.String()))
 	if err != nil {
 		return nil, fmt.Errorf("read the image config: %w", err)
 	}
@@ -346,14 +283,13 @@ func (p *layerPublish) madeLayers(manifest string, since time.Time) ([]madeLayer
 	}
 	var layers []madeLayer
 	for n, l := range m.Layers {
-		if !created[n].Before(since) {
+		if !created[n].Before(buildStart) {
 			layers = append(layers, madeLayer{blob: l.Digest.String(), diffID: config.RootFS.DiffIDs[n].String()})
 		}
 	}
 	return layers, nil
 }
 
-// prepare starts converting blob unless a conversion of it started.
 func (p *layerPublish) prepare(blob, diffID string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -368,7 +304,6 @@ func (p *layerPublish) prepare(blob, diffID string) {
 	})
 }
 
-// converted is blob converted: by ahead, or now.
 func (p *layerPublish) converted(ctx context.Context, blob, diffID string) (*imagefs.ConvertedFile, error) {
 	p.mu.Lock()
 	l := p.prepared[blob]
@@ -384,13 +319,10 @@ func (p *layerPublish) converted(ctx context.Context, blob, diffID string) (*ima
 	}
 }
 
-// blobPath is where the content store keeps digest.
 func (p *layerPublish) blobPath(digest string) string {
 	return filepath.Join(p.blobs, strings.TrimPrefix(digest, "sha256:"))
 }
 
-// convert converts one layer, read from the content store or the image
-// the build pushed.
 func (p *layerPublish) convert(ctx context.Context, blob, diffID string) (*imagefs.ConvertedFile, error) {
 	if err := acquire(ctx, p.converting); err != nil {
 		return nil, fmt.Errorf("convert layer %s: %w", blob, err)
@@ -420,9 +352,6 @@ func (p *layerPublish) convert(ctx context.Context, blob, diffID string) (*image
 	return l, nil
 }
 
-// convertLayer reads one layer and converts it into a data file under the
-// build's directory. The file lives only until its upload, and a host that
-// stops abandons the build, so it is not synced.
 func (p *layerPublish) convertLayer(ctx context.Context, ref name.Digest, diffID string) (*imagefs.ConvertedFile, error) {
 	tarball, err := p.openLayer(ctx, ref)
 	if err != nil {
@@ -439,11 +368,9 @@ func (p *layerPublish) convertLayer(ctx context.Context, ref name.Digest, diffID
 	if errors.Is(err, imagefs.ErrInvalidLayer) {
 		return nil, fmt.Errorf("%w: %w", errLayerContent, err)
 	}
-	return l, err //nolint:wrapcheck // The caller names the layer.
+	return l, err
 }
 
-// openLayer opens ref's layer uncompressed, from the content store when it
-// holds the blob and from the registry otherwise.
 func (p *layerPublish) openLayer(ctx context.Context, ref name.Digest) (io.ReadCloser, error) {
 	var layer v1.Layer
 	path := p.blobPath(ref.DigestStr())
@@ -464,8 +391,6 @@ func (p *layerPublish) openLayer(ctx context.Context, ref name.Digest) (io.ReadC
 	return uncompressed, nil
 }
 
-// close stops the conversions ahead started, waits for every conversion
-// and upload, and removes their files.
 func (p *layerPublish) close() {
 	p.stopAhead()
 	p.preparing.Wait()
@@ -473,7 +398,6 @@ func (p *layerPublish) close() {
 	_ = os.RemoveAll(p.dir)
 }
 
-// sourceRead reads r and keeps the first error other than io.EOF it gave.
 type sourceRead struct {
 	r   io.Reader
 	err error
@@ -484,11 +408,9 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 	if err != nil && !errors.Is(err, io.EOF) && s.err == nil {
 		s.err = err
 	}
-	return n, err //nolint:wrapcheck // A reader passes its source's errors.
+	return n, err
 }
 
-// upload stores l's data parts, then its index, and returns the parts'
-// ETags.
 func (p *layerPublish) upload(ctx context.Context, l *imagefs.ConvertedFile, u *hostproto.LayerUpload) (*hostproto.UploadedLayer, error) {
 	if err := acquire(ctx, p.uploading); err != nil {
 		return nil, fmt.Errorf("upload layer %s: %w", u.GetBlobDigest(), err)

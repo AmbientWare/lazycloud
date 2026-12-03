@@ -83,9 +83,6 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
-// grants converts every layer of img into a pair under prefix in bucket,
-// as the server converts images, and returns a grant of each until
-// expires, in the image's layer order.
 func grants(ctx context.Context, store *s3.Client, bucket, prefix string, img v1.Image, expires time.Time) ([]*imagefsproto.LayerGrant, error) {
 	layers, err := img.Layers()
 	if err != nil {

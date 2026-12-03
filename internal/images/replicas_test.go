@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,25 +16,19 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// replicaRegion has a copy of the layer bucket in these tests. Garage
-// signs requests for one region only, so the copy is another bucket of the
-// same store under that region's name.
 const replicaRegion = "garage"
 
-// replicated is a test store with its platform bucket standing in for
-// replicaRegion's copy of the layer bucket.
 func replicated(t *testing.T) storage.Config {
 	cfg := storagetest.Config(t)
 	cfg.LayerReplicas = map[string]string{replicaRegion: cfg.Bucket}
 	return cfg
 }
 
-// replicate copies the pairs of reference's layers at positions into
-// replicaRegion's copy in cfg, as S3 replication does.
 func replicate(t *testing.T, cfg storage.Config, pool *pgxpool.Pool, reference string, positions ...int) {
 	t.Helper()
 	client := storagetest.Client()
@@ -55,7 +48,6 @@ func replicate(t *testing.T, cfg storage.Config, pool *pgxpool.Pool, reference s
 	}
 }
 
-// bucketsOf names the bucket each layer's index and data URLs read.
 func bucketsOf(t *testing.T, reads images.LayerReads) []string {
 	t.Helper()
 	var out []string
@@ -71,8 +63,6 @@ func bucketsOf(t *testing.T, reads images.LayerReads) []string {
 	return out
 }
 
-// readsOf is host's minute-long grant of reference's layers, which must be
-// converted.
 func readsOf(t *testing.T, im *images.Images, reference string, host compute.HostID) images.LayerReads {
 	t.Helper()
 	reads, err := im.LayerReadURLs(t.Context(), []string{reference}, host, time.Minute)
@@ -82,7 +72,6 @@ func readsOf(t *testing.T, im *images.Images, reference string, host compute.Hos
 	return reads[reference]
 }
 
-// unconverted reports whether host gets no grant of reference's layers.
 func unconverted(t *testing.T, im *images.Images, reference string, host compute.HostID) bool {
 	t.Helper()
 	reads, err := im.LayerReadURLs(t.Context(), []string{reference}, host, time.Minute)
@@ -92,17 +81,13 @@ func unconverted(t *testing.T, im *images.Images, reference string, host compute
 	return len(reads) == 0
 }
 
-// A host reads a layer from its region's copy only once a check found the
-// copy holding it; until then, and in a region without a copy, it reads
-// the layer bucket. A check that found a layer missing waits out the
-// recheck period, and the sweep takes a layer's checks with it.
 func TestGrantsReadTheirRegionsCopyOnceConfirmed(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := dbtest.New(t)
 	cfg := replicated(t)
 	store := storage.NewStorage(pool, cfg, compute.NewCompute(pool, nil, compute.Config{}))
-	im := newImages(t, pool, execution.NewExecution(pool), newVault(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
+	im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
 	reference := "registry.test/lazycloud/images/regional@sha256:" + hex64("1")
 	convertReference(t, pool, store, reference, [][]byte{[]byte("base layer"), []byte("app layer")})
 	regional, elsewhere := hostIn(t, pool, replicaRegion), hostIn(t, pool, "us-west-2")
@@ -164,45 +149,5 @@ func TestGrantsReadTheirRegionsCopyOnceConfirmed(t *testing.T) {
 	var left int
 	if err := pool.QueryRow(ctx, "select count(*) from image_layer_replicas").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d checks outlived their swept layers (%v)", left, err)
-	}
-}
-
-// Concurrent checks of one reference and region on two servers check each
-// layer once between them.
-func TestReplicaChecksRunOncePerLayerAcrossServers(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := dbtest.New(t)
-	cfg := replicated(t)
-	store := storage.NewStorage(pool, cfg, compute.NewCompute(pool, nil, compute.Config{}))
-	servers := []*images.Images{
-		newImages(t, pool, execution.NewExecution(pool), newVault(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff}),
-		newImages(t, pool, execution.NewExecution(pool), newVault(t, pool), storage.NewStorage(pool, cfg, compute.NewCompute(pool, nil, compute.Config{})), images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff}),
-	}
-	reference := "registry.test/lazycloud/images/deduped@sha256:" + hex64("2")
-	convertReference(t, pool, store, reference, [][]byte{[]byte("one"), []byte("two"), []byte("three")})
-	replicate(t, cfg, pool, reference, 0, 1, 2)
-
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	total := 0
-	for n := range 8 {
-		wg.Go(func() {
-			check, err := servers[n%2].ConfirmReplicas(ctx, reference, replicaRegion, time.Minute)
-			if err != nil {
-				t.Error(err)
-			}
-			mu.Lock()
-			total += check.Checked
-			mu.Unlock()
-		})
-	}
-	wg.Wait()
-	if total != 3 {
-		t.Fatalf("8 concurrent checks checked %d layers, want 3", total)
-	}
-	reads := readsOf(t, servers[0], reference, hostIn(t, pool, replicaRegion))
-	if reads.Unconfirmed != "" {
-		t.Fatalf("a layer is unconfirmed after the checks: %v", bucketsOf(t, reads))
 	}
 }

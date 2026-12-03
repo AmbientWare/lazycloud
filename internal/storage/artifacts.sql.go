@@ -118,13 +118,10 @@ func (q *Queries) DeleteArtifacts(ctx context.Context, arg DeleteArtifactsParams
 }
 
 const deleteExpiredArtifactRows = `-- name: DeleteExpiredArtifactRows :exec
-delete from artifacts
-where id = any($1::uuid[])
-  and ((state = 'stored' and expires_at <= now())
-       or (state = 'uploading' and created_at < now() - interval '1 day'))
+delete from artifacts where id = any($1::uuid[])
 `
 
-// Rows whose bytes are gone; the condition matches ExpiredArtifacts.
+// Rows whose bytes are gone.
 func (q *Queries) DeleteExpiredArtifactRows(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteExpiredArtifactRows, ids)
 	return err

@@ -9,10 +9,10 @@ from lazycloud.contracts import ContractModel
 class ImageBuildStepKind(StringEnum):
     Shell = "shell"
     Pip = "pip"
-    UvProject = "uv-project"
-    PoetryProject = "poetry-project"
+    UvProject = "uv_project"
+    PoetryProject = "poetry_project"
     Pyproject = "pyproject"
-    MicromambaEnvironment = "micromamba-environment"
+    MicromambaEnvironment = "micromamba_environment"
     Micromamba = "micromamba"
 
 
@@ -22,6 +22,9 @@ class PythonVersion(StringEnum):
     Py312 = "3.12"
     Py313 = "3.13"
     Py314 = "3.14"
+
+
+DEFAULT_PYTHON_VERSION = PythonVersion.Py312.value
 
 
 PROJECT_BUILD_STEP_KINDS = frozenset(
@@ -46,16 +49,10 @@ class ImageBuildStep(ContractModel):
     groups: list[str] = Field(default_factory=list)
 
 
-class ImageFilesystemSource(ContractModel):
-    container_id: str
-    worker_id: str
-
-
 class ImageSpec(ContractModel):
     architecture: LinuxArchitecture = LinuxArchitecture.Amd64
-    # Empty means the platform's Python image for python_version.
     base: str = ""
-    python_version: str = "3.12"
+    python_version: str = DEFAULT_PYTHON_VERSION
     packages: list[str] = Field(default_factory=list)
     commands: list[str] = Field(default_factory=list)
     build_steps: list[ImageBuildStep] = Field(default_factory=list)
@@ -64,22 +61,19 @@ class ImageSpec(ContractModel):
     dockerfile: str | None = None
     context_path: str | None = None
     context_digest: str | None = None
-    context_object_id: str | None = None
     include_files_patterns: list[str] = Field(default_factory=list)
     credential_keys: list[str] = Field(default_factory=list)
     secrets: list[str] = Field(default_factory=list)
-    build_secret_versions: dict[str, str] = Field(default_factory=dict)
     gpu: str | None = None
     image_id: str | None = None
     ignore_python: bool = False
-    filesystem_source: ImageFilesystemSource | None = None
 
 
 __all__ = [
+    "DEFAULT_PYTHON_VERSION",
     "PROJECT_BUILD_STEP_KINDS",
     "ImageBuildStep",
     "ImageBuildStepKind",
-    "ImageFilesystemSource",
     "ImageSpec",
     "LinuxArchitecture",
     "PythonVersion",

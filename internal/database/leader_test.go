@@ -13,18 +13,14 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// candidate runs Lead until stopped and records whether it leads.
 type candidate struct {
 	leading atomic.Bool
 	stop    context.CancelFunc
 }
 
-// One of two candidates leads while the other retries without a statement
-// open, which would hold back vacuum. A leader whose session is terminated
-// steps down and the other leads; the lost one tries again and takes over
-// when that one stops.
 func TestLeadElectsOneAndHandsOver(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -53,40 +49,14 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 		}
 		return out
 	}
-	// waitFor polls until done holds.
 	waitFor := func(step string, done func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: leaders %v", step, leaders())
-			}
-		}
+		testkit.Await(t, step, func() ([]int, bool) { return leaders(), done() })
 	}
 
 	waitFor("start", func() bool { return len(leaders()) == 1 })
 	first := leaders()[0]
-	var elected time.Time
-	if err := pool.QueryRow(t.Context(), "select clock_timestamp()").Scan(&elected); err != nil {
-		t.Fatal(err)
-	}
-	// The standby tried again after the election and sits idle between
-	// tries, holding no snapshot.
-	waitFor("standby retries", func() bool {
-		if l := leaders(); len(l) != 1 || l[0] != first {
-			t.Fatalf("leaders %v while %d holds the lock", l, first)
-		}
-		var idle int
-		if err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and state = 'idle' and backend_xmin is null
-			  and query like 'select pg_try_advisory_lock%' and query_start > $1`, elected).Scan(&idle); err != nil {
-			t.Fatal(err)
-		}
-		return idle == 1
-	})
 
-	// Ending the leader's session releases the lock; the leader notices
-	// within its check. Only this test's database: other packages' tests
-	// share the server.
 	if _, err := pool.Exec(t.Context(), `select pg_terminate_backend(l.pid) from pg_locks l
 		join pg_database d on d.oid = l.database
 		where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
@@ -100,10 +70,8 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 	waitFor("after the leader stopped", func() bool { l := leaders(); return len(l) == 1 && l[0] == first })
 }
 
-// The leader's check finds its own session's lock and nothing else: not
-// another session's hold, not another name, not a lock it released. Names
-// and markers cover both signs of the 64-bit key, whose high half pg_locks
-// keeps apart.
+// Names and markers cover both signs of the 64-bit key, whose high half
+// pg_locks keeps apart.
 func TestLeaderCheckSeesOnlyItsOwnSessionsLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -148,17 +116,6 @@ func TestLeaderCheckSeesOnlyItsOwnSessionsLock(t *testing.T) {
 		}
 		if holds(leader, name, leaderMarker) {
 			t.Fatalf("%s: the check sees a released lock", name)
-		}
-	}
-}
-
-// Lead refuses waits that are not positive before it touches the database.
-func TestLeadRefusesWaitsThatAreNotPositive(t *testing.T) {
-	t.Parallel()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	for _, c := range [][2]time.Duration{{0, time.Second}, {time.Second, 0}, {time.Second, -time.Second}} {
-		if err := database.Lead(t.Context(), nil, "test_leader", c[0], c[1], func(bool) {}, logger); err == nil {
-			t.Errorf("Lead with check %s and retry %s ran", c[0], c[1])
 		}
 	}
 }

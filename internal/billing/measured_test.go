@@ -3,6 +3,8 @@ package billing
 import (
 	"testing"
 	"time"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 // CPU and memory bill at the greater of the reservation and measured use:
@@ -22,18 +24,18 @@ func TestMeteringBillsTheGreaterOfReservationAndMeasuredUse(t *testing.T) {
 	c := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 500, memoryBytes: 1 << 30})
 
 	// First period: two cores and 2 GiB, from the folded minutes.
-	f.exec(`insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 select $1, $2::timestamptz + interval '1 minute' * g, 12, 60000, 120000000, 2147483648, 0, 0, 0, 0, 0
 from generate_series(0, 14) g`, c, base)
 	// Second period: a tenth of a core, under the reservation.
-	f.exec(`insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 select $1, $2::timestamptz + interval '15 minutes' + interval '1 minute' * g, 12, 60000, 6000000, 104857600, 0, 0, 0, 0, 0
 from generate_series(0, 14) g`, c, base)
 	// The third reported nothing. A minute whose samples are still kept is
 	// read from the samples, so it does not count twice.
-	f.exec(`insert into container_metric_samples (container_id, sampled_at, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_samples (container_id, sampled_at, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 values ($1, $2::timestamptz + interval '20 minutes 5 seconds', 5000, 50000, 104857600, 0, 0, 0, 0, 0)`, c, base)
 
@@ -73,7 +75,7 @@ func TestMeteringWaitsForMeasuredUseBeforeClosingAPeriod(t *testing.T) {
 	host := f.host(time.Now())
 	reserved := Shape{Owner: OwnerPlatformFleet, Class: ClassAuto, CPUMillis: 500, MemoryBytes: 1 << 30}
 	c := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 500, memoryBytes: 1 << 30})
-	f.exec("update container_metric_rollup set rolled_through = $1", base.Add(10*time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(10*time.Minute))
 
 	f.meter()
 	if got := f.ledger(c); len(got) != 0 {
@@ -85,11 +87,11 @@ func TestMeteringWaitsForMeasuredUseBeforeClosingAPeriod(t *testing.T) {
 
 	// Two cores' worth of samples for the whole period land before the
 	// watermark passes it.
-	f.exec(`insert into container_metric_samples (container_id, sampled_at, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_samples (container_id, sampled_at, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 select $1, $2::timestamptz + interval '5 seconds' * g, 5000, 10000000, 1073741824, 0, 0, 0, 0, 0
 from generate_series(0, 179) g`, c, base)
-	f.exec("update container_metric_rollup set rolled_through = $1", base.Add(16*time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", base.Add(16*time.Minute))
 	f.meter()
 	used := reserved
 	used.CPUMillis = 2000

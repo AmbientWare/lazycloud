@@ -25,12 +25,12 @@ with recursive spaces as (
         from task_callbacks d
         where d.workspace_id = s.workspace_id and d.state = 'pending' and d.next_attempt_at <= now()
         order by d.next_attempt_at, d.id
-        limit @batch_size
+        limit sqlc.arg(batch_size)::bigint
     ) q
     where s.workspace_id is not null
 ), picked as (
     select p.id from task_callbacks p
-    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit @batch_size)
+    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit sqlc.arg(batch_size)::bigint)
       and p.state = 'pending' and p.next_attempt_at <= now()
     for update skip locked
 )
@@ -77,9 +77,8 @@ delete from task_callbacks
 where id in (
     select f.id from task_callbacks f
     where f.state <> 'pending' and f.finished_at < now() - make_interval(secs => @retain_seconds::float8)
-    limit @batch_size
+    limit sqlc.arg(batch_size)::bigint
 );
 
 -- name: NextCallbackAt :many
--- When the earliest pending callback is due; no row without one.
 select next_attempt_at from task_callbacks where state = 'pending' order by next_attempt_at limit 1;

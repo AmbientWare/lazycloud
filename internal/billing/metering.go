@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -16,12 +19,8 @@ const (
 	// container's or a stored source's usage reaches the ledger at most this
 	// late. The balance does not wait for compute: each pass writes live
 	// containers' open intervals as accrued cost.
-	MeteringPeriod = 15 * time.Minute
-	// stoppedLookBack is how far before the previous pass a pass looks for
-	// stopped containers. It covers stop transactions that committed after
-	// the previous pass read: a stop's stopped_at is its transaction's
-	// start, which precedes its commit by far less than this.
-	stoppedLookBack = 5 * time.Minute
+	MeteringPeriod   = 15 * time.Minute
+	maxStopCommitLag = 5 * time.Minute
 	// storageGone is how long a storage source's cursor outlives the source.
 	storageGone = 24 * time.Hour
 	// meteringWriteBatch bounds the sources one metering transaction
@@ -114,7 +113,6 @@ type meteredContainer struct {
 	kept                    []span
 }
 
-// span is an interval of time.
 type span struct{ start, end time.Time }
 
 // Meter advances every metered source's cursor: stopped containers get
@@ -149,9 +147,7 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		return MeterResult{}, fmt.Errorf("read metering clock: %w", err)
 	}
 	now, measured := clock.Now, clock.MeasuredThrough
-	// A container that stopped after the watermark still owes the entries
-	// its use is not complete for, so the look-back reaches it until then.
-	containers, err := b.meteredContainers(ctx, minTime(clock.StoppedSince, measured).Add(-stoppedLookBack))
+	containers, err := b.meteredContainers(ctx, pick.Earlier(clock.StoppedSince, measured).Add(-maxStopCommitLag))
 	if err != nil {
 		return MeterResult{}, err
 	}
@@ -243,12 +239,12 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	nanos := make([]int64, 0, len(accrued))
 	live := make([]int32, 0, len(accrued))
 	for user, a := range accrued {
-		users, nanos, live = append(users, user), append(nanos, a.nanos), append(live, int32(a.live)) //nolint:gosec // Live containers per account are far below 2^31.
+		users, nanos, live = append(users, user), append(nanos, a.nanos), append(live, arith.ClampInt32(a.live))
 	}
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		q := b.queries.WithTx(tx)
-		if err := q.EnsureAccounts(ctx, EnsureAccountsParams{UserIds: users, TrialNanos: TrialNanos, TrialDays: TrialDays}); err != nil {
-			return fmt.Errorf("ensure accounts: %w", err)
+		if err := ensureAccount(ctx, q, users...); err != nil {
+			return err
 		}
 		if err := q.SetAccrued(ctx, SetAccruedParams{UserIds: users, Accrued: nanos, Live: live}); err != nil {
 			return fmt.Errorf("set accrued cost: %w", err)
@@ -257,7 +253,7 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 			return fmt.Errorf("advance metering look-back: %w", err)
 		}
 		if _, err := q.PruneCursors(ctx, PruneCursorsParams{
-			CompleteBefore: now.Add(-2 * stoppedLookBack), GoneBefore: now.Add(-storageGone), RowLimit: cursorPruneBatch,
+			CompleteBefore: now.Add(-2 * maxStopCommitLag), GoneBefore: now.Add(-storageGone), RowLimit: cursorPruneBatch,
 		}); err != nil {
 			return fmt.Errorf("prune cursors: %w", err)
 		}
@@ -270,43 +266,16 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 }
 
 func (b *Billing) meteredContainers(ctx context.Context, since time.Time) ([]meteredContainer, error) {
-	live, err := b.queries.LiveMeteredContainers(ctx)
+	rows, err := b.queries.MeteredContainers(ctx, since)
 	if err != nil {
-		return nil, fmt.Errorf("read live containers: %w", err)
+		return nil, fmt.Errorf("read metered containers: %w", err)
 	}
-	stopped, err := b.queries.StoppedMeteredContainers(ctx, &since)
-	if err != nil {
-		return nil, fmt.Errorf("read stopped containers: %w", err)
-	}
-	// A container that stopped between the two reads is in both; its
-	// stopped row wins, so it is written once.
-	stoppedIDs := make(map[uuid.UUID]bool, len(stopped))
-	for _, r := range stopped {
-		stoppedIDs[r.ID] = true
-	}
-	out := make([]meteredContainer, 0, len(live)+len(stopped))
-	for _, r := range live {
-		if stoppedIDs[r.ID] || r.Complete {
-			continue
-		}
+	out := make([]meteredContainer, 0, len(rows))
+	for _, r := range rows {
 		out = append(out, meteredContainer{
 			id: r.ID, workspace: r.WorkspaceID, owner: r.OwnerID, app: r.AppID, workload: r.WorkloadID,
 			build: r.ImageBuildID != nil, readyAt: r.ReadyAt, stoppedAt: r.StoppedAt, stopReason: r.StopReason,
 			lastSeenAt: r.LastSeenAt, billedThrough: r.BilledThrough, replacedAt: r.ReplacedAt, heldFrom: r.HeldFrom,
-			shape: Shape{
-				Owner: BillingOwner(r.BillingOwner), Class: RateClass(r.RateClass), GPU: GPUType(r.GpuType),
-				GPUCount: int(r.GpuCount), CPUMillis: r.CpuMillis, MemoryBytes: r.MemoryBytes,
-			},
-		})
-	}
-	for _, r := range stopped {
-		if r.Complete {
-			continue
-		}
-		out = append(out, meteredContainer{
-			id: r.ID, workspace: r.WorkspaceID, owner: r.OwnerID, app: r.AppID, workload: r.WorkloadID,
-			build: r.ImageBuildID != nil, readyAt: r.ReadyAt, stoppedAt: r.StoppedAt, stopReason: r.StopReason,
-			lastSeenAt: r.LastSeenAt, billedThrough: r.BilledThrough, replacedAt: r.ReplacedAt,
 			preemptedFrom: r.PreemptedFrom, kept: spans(r.KeptStarts, r.KeptEnds),
 			shape: Shape{
 				Owner: BillingOwner(r.BillingOwner), Class: RateClass(r.RateClass), GPU: GPUType(r.GpuType),
@@ -350,13 +319,13 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 			end = *c.lastSeenAt
 		}
 	case c.lastSeenAt != nil:
-		end = maxTime(start, minTime(now, *c.lastSeenAt))
+		end = pick.Later(start, pick.Earlier(now, *c.lastSeenAt))
 	}
 	if c.replacedAt != nil && !c.replacedAt.After(end) {
 		end, ended = *c.replacedAt, true
 	}
 	if c.heldFrom != nil {
-		measured = minTime(measured, *c.heldFrom)
+		measured = pick.Earlier(measured, *c.heldFrom)
 	}
 	billed := billedSpans(start, end, c.preemptedFrom, c.kept)
 	if ended && !measured.Before(end) {
@@ -364,12 +333,11 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 		if err != nil {
 			return sourcePlan{}, err
 		}
-		return sourcePlan{src: src, entries: entries, through: maxTime(start, end), complete: true, advance: true}, nil
+		return sourcePlan{src: src, entries: entries, through: pick.Later(start, end), complete: true, advance: true}, nil
 	}
 	return b.planOpen(src, start, end, billed, measured)
 }
 
-// spanEntries are src's entries over spans.
 func (b *Billing) spanEntries(src source, spans []span) ([]entry, error) {
 	var out []entry
 	for _, s := range spans {
@@ -389,14 +357,14 @@ func billedSpans(start, end time.Time, preempted *time.Time, kept []span) []span
 	if preempted == nil {
 		return []span{{start, end}}
 	}
-	out := []span{{start, maxTime(start, minTime(*preempted, end))}}
+	out := []span{{start, pick.Later(start, pick.Earlier(*preempted, end))}}
 	for _, k := range kept {
 		last := &out[len(out)-1]
-		k = span{maxTime(k.start, last.start), minTime(k.end, end)}
+		k = span{pick.Later(k.start, last.start), pick.Earlier(k.end, end)}
 		switch {
 		case !k.start.Before(k.end):
 		case !k.start.After(last.end):
-			last.end = maxTime(last.end, k.end)
+			last.end = pick.Later(last.end, k.end)
 		default:
 			out = append(out, k)
 		}
@@ -404,7 +372,6 @@ func billedSpans(start, end time.Time, preempted *time.Time, kept []span) []span
 	return slices.DeleteFunc(out, func(s span) bool { return !s.start.Before(s.end) })
 }
 
-// spans pairs starts with ends.
 func spans(starts, ends []time.Time) []span {
 	out := make([]span, len(starts))
 	for n := range starts {
@@ -416,14 +383,14 @@ func spans(starts, ends []time.Time) []span {
 // planOpen writes what billed holds of the periods of [start, horizon)
 // whose use is complete at measured and accrues the rest.
 func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, measured time.Time) (sourcePlan, error) {
-	closed := minTime(horizon, measured).Truncate(MeteringPeriod)
+	closed := pick.Earlier(horizon, measured).Truncate(MeteringPeriod)
 	var written, open []span
 	for _, s := range billed {
 		if closed.After(s.start) {
-			written = append(written, span{s.start, minTime(s.end, closed)})
+			written = append(written, span{s.start, pick.Earlier(s.end, closed)})
 		}
 		if s.end.After(closed) {
-			open = append(open, span{maxTime(s.start, closed), s.end})
+			open = append(open, span{pick.Later(s.start, closed), s.end})
 		}
 	}
 	plan := sourcePlan{src: src, through: start}
@@ -549,7 +516,7 @@ func (b *Billing) entries(src source, start, end time.Time) ([]entry, error) {
 	var out []entry
 	cuts := b.rates.changesBetween(start, end)
 	for from := start; from.Before(end); {
-		to := minTime(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
+		to := pick.Earlier(from.Truncate(MeteringPeriod).Add(MeteringPeriod), end)
 		for len(cuts) > 0 && !cuts[0].After(from) {
 			cuts = cuts[1:]
 		}
@@ -612,7 +579,7 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			p.BillingOwners = append(p.BillingOwners, string(owner))
 			p.RateClasses = append(p.RateClasses, string(class))
 			p.GpuTypes = append(p.GpuTypes, string(shape.GPU))
-			p.GpuCounts = append(p.GpuCounts, int32(shape.GPUCount)) //nolint:gosec // GPU counts are small.
+			p.GpuCounts = append(p.GpuCounts, arith.ClampInt32(shape.GPUCount))
 			p.CpuMillis = append(p.CpuMillis, int64(shape.CPUMillis))
 			p.MemoryBytes = append(p.MemoryBytes, shape.MemoryBytes)
 			p.PricingVersions = append(p.PricingVersions, e.charge.Version)
@@ -644,8 +611,8 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 // writeLedger writes entries and cursors in the caller's transaction,
 // creating the accounts they charge first.
 func writeLedger(ctx context.Context, q *Queries, users []uuid.UUID, p InsertLedgerEntriesParams, cursors AdvanceCursorsParams) error {
-	if err := q.EnsureAccounts(ctx, EnsureAccountsParams{UserIds: users, TrialNanos: TrialNanos, TrialDays: TrialDays}); err != nil {
-		return fmt.Errorf("ensure accounts: %w", err)
+	if err := ensureAccount(ctx, q, users...); err != nil {
+		return err
 	}
 	if len(p.SourceIds) > 0 {
 		if err := q.InsertLedgerEntries(ctx, p); err != nil {
@@ -757,18 +724,4 @@ func orNil(id *uuid.UUID) uuid.UUID {
 		return uuid.Nil
 	}
 	return *id
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
-}
-
-func maxTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
 }

@@ -30,7 +30,7 @@ func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid
 	}
 	var retried []uuid.UUID
 	for _, row := range rows {
-		window := startRetryDelay(max(row.StartFailures, startFailureLimit))
+		window := startBackoff(max(row.StartFailures, startFailureLimit))
 		if row.StoppedAt == nil || time.Since(*row.StoppedAt) >= window {
 			retried = append(retried, row.ID)
 			continue

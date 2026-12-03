@@ -1,86 +1,40 @@
-"""Volumes, disks, artifacts, queues and maps against a running platform.
-
-Set LAZYCLOUD_ENDPOINT, LAZYCLOUD_WORKSPACE and LAZYCLOUD_TOKEN, for example
-to the stack `deploy/local/run.sh start` prints. The suite isolates the
-environment per test, so the settings are read once at import.
-"""
-
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import os
-import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx
-import lazycloud.config
 import pytest
 from lazycloud.abstractions.artifact import ArtifactNotFoundError, Stat
 from lazycloud.abstractions.disk import DiskOperationError
-from lazycloud.cli.main import build_public_cli
 from lazycloud.clients.api import ApiError
 from lazycloud.contracts.api import ErrorCode, WorkloadKind
 from lazycloud.control import api_client, resolve_control_client_config
-from typer.testing import CliRunner, Result
 
 from lazycloud import Artifact, Disk, Map, Queue, Volume
+from tests.cli import invoke_cli
+from tests.live import until_free
+from tests.project import deploy_project
 
-cli = build_public_cli()
-
-_SETTINGS = {
-    name: os.environ.get(name, "")
-    for name in ("LAZYCLOUD_ENDPOINT", "LAZYCLOUD_WORKSPACE", "LAZYCLOUD_TOKEN")
-}
-pytestmark = [
-    pytest.mark.skipif(
-        not _SETTINGS["LAZYCLOUD_ENDPOINT"],
-        reason="LAZYCLOUD_ENDPOINT is unset; these tests need a running platform",
-    ),
-    pytest.mark.usefixtures("live", "isolated_imports"),
-]
+pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 _APP = "storagelive"
 T = TypeVar("T")
-
-
-@pytest.fixture
-def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name, value in _SETTINGS.items():
-        monkeypatch.setenv(name, value)
-    lazycloud.config.reset_settings_cache()
-    yield
-    lazycloud.config.reset_settings_cache()
 
 
 def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
-def _cli(*args: str) -> Result:
-    return CliRunner().invoke(cli, list(args))
-
-
 def _json(*args: str) -> Any:
-    result = _cli("--json", *args)
+    result = invoke_cli("--json", *args)
     assert result.exit_code == 0, result.output
     return json.loads(result.stdout)
-
-
-def _until_free(action: Callable[[], T], *, seconds: float = 60.0) -> T:
-    """Retry while a stopping container still holds the resource."""
-    deadline = time.monotonic() + seconds
-    while True:
-        try:
-            return action()
-        except ApiError as exc:
-            if exc.code is not ErrorCode.conflict or time.monotonic() > deadline:
-                raise
-        time.sleep(0.5)
 
 
 def _sha256(path: Path) -> str:
@@ -100,23 +54,12 @@ def _large_file(path: Path, size: int) -> Path:
     return path
 
 
-def _deploy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> Any:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    module = f"storage_live_{uuid.uuid4().hex[:8]}"
-    (tmp_path / f"{module}.py").write_text(source, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    loaded = importlib.import_module(module)
-    loaded.app.deploy(prune=True, source_root=tmp_path)
-    return loaded
-
-
 @pytest.fixture
 def volume() -> Iterator[Volume]:
     created = Volume(_unique("live"))
     created.create()
     yield created
-    _until_free(created.delete)
+    until_free(created.delete)
 
 
 def test_volume_files_round_trip(volume: Volume, tmp_path: Path) -> None:
@@ -159,7 +102,6 @@ def test_volume_files_round_trip(volume: Volume, tmp_path: Path) -> None:
 
     assert volume.delete() is True
     assert volume.ready is False
-    # The name is free at once, and the new volume starts empty.
     volume.create()
     assert volume.list() == []
 
@@ -183,7 +125,7 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
     assert created["name"] == name
     try:
         assert name in [item["name"] for item in _json("volume", "list")]
-        human = _cli("volume", "list")
+        human = invoke_cli("volume", "list")
         assert human.exit_code == 0, human.output
         assert "Volumes" in human.stdout or name in human.stdout
 
@@ -197,7 +139,7 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
             ("docs/a.txt", 5),
             ("docs/b.txt", 5),
         ]
-        table = _cli("ls", f"{name}/docs")
+        table = invoke_cli("ls", f"{name}/docs")
         assert table.exit_code == 0, table.output
         assert f"{name}/docs, 2 items" in table.stdout
 
@@ -224,7 +166,7 @@ def test_disks_list_and_refuse_deleting_a_missing_disk() -> None:
 
     with pytest.raises(DiskOperationError, match="not found"):
         Disk(missing).delete()
-    result = _cli("--json", "disk", "delete", missing, "-y")
+    result = invoke_cli("--json", "disk", "delete", missing, "-y")
     assert result.exit_code != 0
 
 
@@ -299,7 +241,7 @@ def ping() -> str:
 
 
 def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _deploy(tmp_path / "project", monkeypatch, ARTIFACT_APP)
+    module = deploy_project(tmp_path / "project", monkeypatch, ARTIFACT_APP, prune=True)
     call = module.ping.spawn()
     assert call.get() == "pong"
     task_id = call.task_id
@@ -372,7 +314,7 @@ def record(text: str) -> str:
     target.write_text(text)
     return target.read_text()
 """
-    module = _deploy(tmp_path / "project", monkeypatch, source)
+    module = deploy_project(tmp_path / "project", monkeypatch, source, prune=True)
     volume = Volume(name)
     try:
         config = resolve_control_client_config()
@@ -386,7 +328,7 @@ def record(text: str) -> str:
         assert module.record.remote("written inside") == "written inside"
         assert volume.read_text("from-task.txt") == "written inside"
     finally:
-        _until_free(volume.delete)
+        until_free(volume.delete)
 
 
 def test_tasks_use_queues_maps_and_artifacts_through_the_container_api(
@@ -413,7 +355,7 @@ def work(n: int) -> str:
     saved = lazycloud.Artifact.file(report).save()
     return saved.artifact_id
 """
-    module = _deploy(tmp_path / "inside", monkeypatch, source)
+    module = deploy_project(tmp_path / "inside", monkeypatch, source, prune=True)
     try:
         artifact_id = module.work.remote(7)
         assert Queue(queue).pop() == {"n": 7}

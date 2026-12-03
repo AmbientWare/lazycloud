@@ -13,7 +13,7 @@ import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
-import { countLabel } from "@/lib/format";
+import { countLabel, workloadKindLabel } from "@/lib/format";
 import { containersQueryOptions, selectContainerList } from "@/lib/queries/containers";
 import {
   isWorkloadKind,
@@ -53,8 +53,6 @@ function WorkloadDetailRoute() {
 
 function WorkloadDetailPage() {
   const { app, kind, name } = Route.useParams();
-  // The API refuses a kind it does not define as an invalid request, so an
-  // unknown kind is answered here as the workload it cannot name.
   if (!isWorkloadKind(kind)) return <WorkloadNotFound name={name} />;
   return <WorkloadDetail address={{ app, kind, name }} />;
 }
@@ -71,7 +69,6 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
   const [podInstanceStatus, setPodInstanceStatus] = useState<PodInstanceStatusFilter>("active");
   const query = useQuery(workloadQueryOptions(workspace.name, address));
   const loaded = query.data?.workload;
-  // Only a Pod lists its containers; a devbox is one machine whose status names it.
   const containers = useInfiniteQuery(
     containersQueryOptions(
       workspace.name,
@@ -111,12 +108,12 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
   if (workload.role === "devbox") {
     return (
       <WorkspacePage
-        title={<span className="mono">{workload.name}</span>}
+        title={<span className="font-mono">{workload.name}</span>}
         description={
           <PageFacts
             items={[
               kindFact,
-              <span key="version" className="mono">
+              <span key="version" className="font-mono">
                 v{workload.version}
               </span>,
               isPublic ? "Public" : "Token required",
@@ -146,12 +143,12 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
 
   return (
     <WorkspacePage
-      title={<span className="mono">{workload.name}</span>}
+      title={<span className="font-mono">{workload.name}</span>}
       description={
         <PageFacts
           items={[
             kindFact,
-            <span key="version" className="mono">
+            <span key="version" className="font-mono">
               v{workload.version}
             </span>,
             isPublic ? "Public" : "Token required",
@@ -211,9 +208,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
               loading={containers.isPending}
               error={containers.isFetchNextPageError ? null : containers.error}
               nextCursor={containerList.nextCursor}
-              loadingMore={containers.isFetchingNextPage}
-              loadMoreError={containers.isFetchNextPageError}
-              onLoadMore={() => void containers.fetchNextPage()}
+              query={containers}
             />
           </TabsContent>
         ) : null}
@@ -269,16 +264,6 @@ function defaultInspectorTab(
 }
 
 function kindLabel({ workload, release }: Schemas["WorkloadDetail"]): string {
-  // A scheduled function still reads as a schedule here: it is what the person
-  // looking at the list is scanning for, even though it is a function.
   if (release.spec.cron) return "Schedule";
-  if (workload.role === "devbox") return "Devbox";
-  const labels: Record<Schemas["WorkloadKind"], string> = {
-    function: "Function",
-    endpoint: "Endpoint",
-    asgi: "ASGI",
-    pod: "Pod",
-    sandbox: "Sandbox",
-  };
-  return labels[workload.kind];
+  return workloadKindLabel(workload.kind, workload.role);
 }

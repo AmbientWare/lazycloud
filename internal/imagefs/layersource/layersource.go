@@ -40,6 +40,11 @@ const (
 	// Snapshotter is the snapshotter's name in containerd's proxy plugins
 	// and Docker's storage driver.
 	Snapshotter = "lazycloud"
+	// ContainerdSocket is the containerd Docker runs on, and
+	// DockerNamespace the containerd namespace Docker keeps its images,
+	// snapshots and leases in.
+	ContainerdSocket = "/run/containerd/containerd.sock"
+	DockerNamespace  = "moby"
 	// Binary is the snapshotter the host runs, a copy of the Executable of
 	// an agent release outside the releases, which updates prune; Unit is
 	// its systemd unit.
@@ -72,7 +77,7 @@ func Install(executable string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve the agent executable: %w", err)
 	}
-	release, err := os.ReadFile(filepath.Join(filepath.Dir(exe), Executable)) //nolint:gosec // The agent's own release.
+	release, err := os.ReadFile(filepath.Join(filepath.Dir(exe), Executable))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -82,10 +87,10 @@ func Install(executable string) (bool, error) {
 	if current, err := os.ReadFile(Binary); err == nil && bytes.Equal(current, release) {
 		return false, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(Binary), 0o755); err != nil { //nolint:gosec // Executables are world-readable.
+	if err := os.MkdirAll(filepath.Dir(Binary), 0o755); err != nil {
 		return false, fmt.Errorf("install the snapshotter: %w", err)
 	}
-	if err := os.WriteFile(Binary+".new", release, 0o755); err != nil { //nolint:gosec // An executable.
+	if err := os.WriteFile(Binary+".new", release, 0o755); err != nil {
 		return false, fmt.Errorf("install the snapshotter: %w", err)
 	}
 	if err := os.Rename(Binary+".new", Binary); err != nil {
@@ -94,7 +99,6 @@ func Install(executable string) (bool, error) {
 	return true, nil
 }
 
-// Client calls one snapshotter.
 type Client struct {
 	conn    *grpc.ClientConn
 	sources imagefsproto.LayerSourcesClient
@@ -171,8 +175,6 @@ func (c *Client) EndTrace(ctx context.Context, name string) ([]*imagefsproto.Fra
 	return ended.GetReads(), ended.GetComplete(), nil
 }
 
-// withTrace sends the trace of ctx's span, when sampled, so the
-// snapshotter's work for the call's layers joins it.
 func withTrace(ctx context.Context) context.Context {
 	if tp := telemetry.TraceParentOf(ctx); tp != "" {
 		return metadata.AppendToOutgoingContext(ctx, "traceparent", tp)
@@ -180,7 +182,6 @@ func withTrace(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Close closes the connection.
 func (c *Client) Close() error {
 	if err := c.conn.Close(); err != nil {
 		return fmt.Errorf("close snapshotter client: %w", err)

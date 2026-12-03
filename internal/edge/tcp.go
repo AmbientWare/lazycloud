@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,15 +22,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// TCP pods answer raw TCP at tls://<release or container>-<port>.<tcp host>:
-// the edge terminates TLS, reads the hostname the client sent as SNI and
-// tunnels the bytes to the port through the container's supervisor. TCP
-// pods are public; the workload authenticates its own clients.
-
 const (
-	// maxTCPConnections bounds the TCP connections one edge relays at once,
-	// and maxTCPPerTarget those to one release or container, so one pod
-	// cannot take every slot.
 	maxTCPConnections   = 1024
 	maxTCPPerTarget     = 128
 	tcpHandshakeTimeout = 10 * time.Second
@@ -148,23 +141,18 @@ func (e *Edge) relayTCP(ctx context.Context, conn *tls.Conn, tracer trace.Tracer
 	if err != nil {
 		return
 	}
-	tunnel, ok := resp.Body.(interface {
-		Read([]byte) (int, error)
-		Write([]byte) (int, error)
-		Close() error
-	})
+	tunnel, ok := resp.Body.(io.ReadWriteCloser)
 	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
 		_ = resp.Body.Close()
 		return
 	}
-	Splice(conn, conn, tunnel)
+	pipe(conn, conn, tunnel)
 }
 
 // TunnelProtocol is the Upgrade token the supervisor answers with a raw
 // tunnel to SSH or a port.
 const TunnelProtocol = "lazycloud-tunnel"
 
-// tcpTargets counts the TCP connections this edge relays per target.
 type tcpTargets struct {
 	mu     sync.Mutex
 	counts map[uuid.UUID]int

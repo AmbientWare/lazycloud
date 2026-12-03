@@ -1,7 +1,10 @@
 package execution
 
 import (
+	"fmt"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,34 +15,52 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// unwaive puts f's workspace owner on Free without a saved card: ten
-// concurrent containers and the balance given.
 func unwaive(t *testing.T, pool *pgxpool.Pool, f releaseFixture, balance int64) {
 	t.Helper()
-	exec(t, pool, `
+	dbtest.Exec(t, pool, `
 with owner as (select user_id from workspace_members where workspace_id = $1 and role = 'owner'),
      account as (update billing_accounts set complimentary_since = null where user_id in (select user_id from owner))
 update billing_balances set balance_nanos = $2, due = false, recheck_at = now() + interval '1 day'
 where user_id in (select user_id from owner)`, f.workspace, balance)
 }
 
+func noCardContainerLimit(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	catalog, err := billing.NewBilling(pool, billing.Config{}, slog.New(slog.DiscardHandler)).Catalog(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog.NoPaymentMethod.MaxConcurrentCpuContainers
+}
+
 func TestPlanningStartsWhatTheAccountMayRun(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"autoscaler": {"max_containers": 40}}`)
+	limit := noCardContainerLimit(t, pool)
+	f := deployedFunction(t, pool, fmt.Sprintf(`{"autoscaler": {"max_containers": %d}}`, 4*limit))
 	unwaive(t, pool, f, billing.NanosPerUSD)
-	queueTasks(t, pool, f, 40, 0)
+	queueTasks(t, pool, f, 4*limit, 0)
 
 	plan(t, e)
-	if got := containerStates(t, pool, f.release)[ContainerPending]; got != 10 {
-		t.Fatalf("planning started %d containers, want the no-card limit of 10", got)
+	if got := containerStates(t, pool, f.release)[ContainerPending]; got != limit {
+		t.Fatalf("planning started %d containers, want the no-card limit of %d", got, limit)
 	}
-	// With no credit left planning starts nothing more, and the tasks wait.
-	exec(t, pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where release_id = $1", f.release)
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where release_id = $1", f.release)
 	unwaive(t, pool, f, 0)
 	if result := plan(t, e); result.Created != 0 {
 		t.Fatalf("planning started %d containers without credit", result.Created)
+	}
+
+	pod := deployedPod(t, pool, "devbox", 600)
+	dbtest.Exec(t, pool, "update billing_accounts set status = 'past_due', complimentary_since = null")
+	if _, err := e.WakePod(t.Context(), pod.workspace, pod.workload); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	view, err := e.PodView(t.Context(), pod.workspace, pod.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+	if states := containerStates(t, pool, pod.release); err != nil || len(states) != 0 || view.Phase != apitypes.DevboxPhaseFailed {
+		t.Fatalf("a woken pod of a past-due account has containers %v in phase %s, %v; want none and failed", states, view.Phase, err)
 	}
 }
 
@@ -47,7 +68,7 @@ func TestPlanningRecordsWhatBillingPrices(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"resources": {"cpu_millis": 1000, "memory_mib": 512, "gpu": ["L4"]},
+	f := deployedFunction(t, pool, `{"resources": {"cpu_millis": 1000, "memory_mib": 512, "gpu": ["L4"]},
 		"placement": {"region": "us-east", "preemptible": false}}`)
 	queueTasks(t, pool, f, 1, 0)
 	plan(t, e)
@@ -67,21 +88,18 @@ func TestSubmitNeedsCreditAndRoomForColdWork(t *testing.T) {
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"handler": "reports:summarize", "max_pending_tasks": 100,
 		"resources": {"cpu_millis": 1000, "memory_mib": 512}}`)
-	rf := releaseFixture{workspace: uuid.UUID(f.workspace), release: f.release}
 	submit := func() error {
 		_, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize",
 			Inputs: []TaskInput{{Payload: Payload{Encoding: EncodingJSON, Data: []byte("[1]")}}}})
 		return err
 	}
-	unwaive(t, pool, rf, 0)
+	unwaive(t, pool, f, 0)
 	if err := submit(); apitypes.CodeOf(err) != apitypes.PaymentRequired {
 		t.Fatalf("submit without credit: %v", err)
 	}
-	// The account runs ten containers of another workspace: cold work here
-	// is refused with the limit named.
-	unwaive(t, pool, rf, billing.NanosPerUSD)
+	unwaive(t, pool, f, billing.NanosPerUSD)
 	other := identity.WorkspaceID(uuid.New())
-	exec(t, pool, `
+	dbtest.Exec(t, pool, `
 with ws as (insert into workspaces (id, name) values ($1, 'other') returning id),
      m as (insert into workspace_members (workspace_id, user_id, role)
            select ws.id, o.user_id, 'owner' from ws, workspace_members o where o.workspace_id = $2 and o.role = 'owner'),
@@ -90,11 +108,11 @@ with ws as (insert into workspaces (id, name) values ($1, 'other') returning id)
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select id, 1, '{}'::jsonb, sha256('busy'), sha256('src') from wl returning id, workload_id)
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, 10)`, uuid.UUID(other), uuid.UUID(f.workspace))
+select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, $3)`,
+		uuid.UUID(other), uuid.UUID(f.workspace), noCardContainerLimit(t, pool))
 	if err := submit(); apitypes.CodeOf(err) != apitypes.LimitReached {
 		t.Fatalf("cold submit at the limit: %v", err)
 	}
-	// Warm work queues behind its own containers.
 	placedContainer(t, pool, f, ContainerReady, 1)
 	if err := submit(); err != nil {
 		t.Fatalf("warm submit at the limit: %v", err)
@@ -108,20 +126,18 @@ func TestUnfundedAccountsStopTheirContainers(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{}`)
+	f := deployedFunction(t, pool, `{}`)
 	unwaive(t, pool, f, billing.NanosPerUSD)
 	host := newHost(t, pool)
 	container := readyContainer(t, pool, f, host, 0)
 	attempt := attemptOn(t, pool, f, container, 0)
-	exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
+	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 		select $1, $2, (select workload_id from releases where id = $2), case when n = 0 then 'draining' else 'ready' end, $3, 1, 1000, 1 << 29, now(), now()
 		from generate_series(0, $4) n`, f.workspace, f.release, host, unfundedBatch)
 
-	// Credit runs out while the containers run: the metering pass records
-	// them live, and the rollup leaves nothing to spend.
-	exec(t, pool, `update billing_balances set balance_nanos = 0, live_containers = 1
+	dbtest.Exec(t, pool, `update billing_balances set balance_nanos = 0, live_containers = 1
 		where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, f.workspace)
-	b := billing.NewBilling(pool, billing.Config{}, discardLogger())
+	b := billing.NewBilling(pool, billing.Config{}, slog.New(slog.DiscardHandler))
 	unfunded, err := b.UnfundedAccounts(t.Context())
 	if err != nil || len(unfunded) != 1 || len(unfunded[0].Workspaces) != 1 {
 		t.Fatalf("unfunded accounts %+v, %v", unfunded, err)

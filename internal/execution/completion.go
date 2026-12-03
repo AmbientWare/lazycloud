@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,12 +36,10 @@ type Completion struct {
 // before ctx ends, each completion retries in its own transaction, so a
 // failure stays with the completion that caused it.
 func (e *Execution) CompleteAttempts(ctx context.Context, host compute.HostID, completions []Completion) []error {
-	containers := make([]ContainerID, len(completions))
-	outcomes := make([]AttemptOutcome, len(completions))
+	completions = slices.Clone(completions)
 	for n, c := range completions {
-		containers[n], outcomes[n] = c.Container, c.Outcome
 		if o := c.Outcome; o.Result != nil && len(o.Result.Data) > MaxPayloadBytes {
-			outcomes[n] = AttemptOutcome{
+			completions[n].Outcome = AttemptOutcome{
 				Attempt: o.Attempt,
 				State:   AttemptFailed,
 				Failure: &Failure{Kind: FailureUserError, Type: "ResultTooLarge", Message: ErrPayloadTooLarge.Error()},
@@ -50,7 +49,7 @@ func (e *Execution) CompleteAttempts(ctx context.Context, host compute.HostID, c
 	var stale []bool
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		var err error
-		stale, err = e.finishAttempts(ctx, tx, &host, containers, outcomes)
+		stale, err = e.finishCompletions(ctx, tx, host, completions)
 		return err
 	})
 	errs := make([]error, len(completions))
@@ -58,12 +57,12 @@ func (e *Execution) CompleteAttempts(ctx context.Context, host compute.HostID, c
 	case err == nil:
 		for n, s := range stale {
 			if s {
-				errs[n] = fmt.Errorf("complete attempt %s: %w", outcomes[n].Attempt, ErrStaleAttempt)
+				errs[n] = fmt.Errorf("complete attempt %s: %w", completions[n].Outcome.Attempt, ErrStaleAttempt)
 			}
 		}
 	case len(completions) == 1 || ctx.Err() != nil:
 		for n := range errs {
-			errs[n] = fmt.Errorf("complete attempt %s: %w", outcomes[n].Attempt, err)
+			errs[n] = fmt.Errorf("complete attempt %s: %w", completions[n].Outcome.Attempt, err)
 		}
 	default:
 		for n := range completions {

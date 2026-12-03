@@ -26,30 +26,17 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// Memory snapshots are Docker checkpoints (CRIU under runc, runsc's own
-// under gVisor), archived as a tar of the checkpoint directory.
 const (
-	// defaultHostDeadline bounds a snapshot or filesystem publish whose
-	// command names no deadline.
 	defaultHostDeadline = 30 * time.Minute
-	// reportGrace is how long an outcome is offered to the server after
-	// the operation's own deadline.
-	reportGrace = 30 * time.Second
-	// maxSnapshots bounds checkpoints and their uploads at once.
-	maxSnapshots = 2
-	// maxSnapshotBytes and maxSnapshotEntries bound a restored archive.
-	maxSnapshotBytes   = 256 << 30
-	maxSnapshotEntries = 100_000
-	// readyAttempt bounds one readiness request.
-	readyAttempt = 5 * time.Second
+	reportGrace         = 30 * time.Second
+	maxSnapshots        = 2
+	maxSnapshotBytes    = 256 << 30
+	maxSnapshotEntries  = 100_000
+	readyAttempt        = 5 * time.Second
 )
 
-// errCannotCheckpoint marks a runtime that cannot checkpoint at all, such as
-// runc without CRIU.
 var errCannotCheckpoint = errors.New("this host cannot checkpoint containers")
 
-// restorePoint is a verified, unpacked snapshot a new container starts
-// from.
 type restorePoint struct {
 	snapshot  string
 	dir       string
@@ -91,8 +78,6 @@ func markRestore(dir, container string) error {
 	return nil
 }
 
-// moveDir renames src to dst, copying when they are on different
-// filesystems.
 func moveDir(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return fmt.Errorf("create checkpoint directory: %w", err)
@@ -107,10 +92,12 @@ func moveDir(src, dst string) error {
 	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
 		return fmt.Errorf("copy checkpoint: %w", err)
 	}
-	return os.RemoveAll(src) //nolint:wrapcheck // the copy is complete
+	if err := os.RemoveAll(src); err != nil {
+		return fmt.Errorf("remove the copied checkpoint: %w", err)
+	}
+	return nil
 }
 
-// coldStart records that the start could not restore snapshot.
 func (c *container) coldStart(snapshot string, err error) {
 	c.log.Warn("restoring a snapshot failed; starting cold", "snapshot_id", snapshot, "error", err)
 	c.mu.Lock()
@@ -118,9 +105,6 @@ func (c *container) coldStart(snapshot string, err error) {
 	c.mu.Unlock()
 }
 
-// prepareRestore downloads and unpacks the snapshot to start from. An
-// automatic snapshot that cannot be had starts the container cold; any
-// other failure fails the start.
 func (c *container) prepareRestore(ctx context.Context, restore *hostproto.SnapshotRestore) (*restorePoint, error) {
 	if restore == nil {
 		return nil, nil
@@ -145,7 +129,7 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 		return nil, fmt.Errorf("snapshot id %q is not a UUID", id)
 	}
 	want := restore.GetSha256()
-	if !sha256Hex.MatchString(want) {
+	if !hostproto.IsSHA256(want) {
 		return nil, fmt.Errorf("snapshot digest %q is not a lowercase SHA-256", want)
 	}
 	dir, err := filepath.Abs(filepath.Join(c.dir, "checkpoints"))
@@ -159,38 +143,13 @@ func (c *container) downloadRestore(ctx context.Context, restore *hostproto.Snap
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		return nil, fmt.Errorf("create checkpoint directory: %w", err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, restore.GetUrl(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("snapshot URL: %w", err)
-	}
-	response, err := c.a.http.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("download snapshot: %w", telemetry.RedactURL(err))
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download snapshot: HTTP %d", response.StatusCode)
-	}
-	// The archive unpacks as it downloads and counts only once its digest
-	// matches.
-	digest := sha256.New()
-	body := io.TeeReader(io.LimitReader(response.Body, maxSnapshotBytes+1), digest)
-	if err := untarDir(body, target); err != nil {
-		_ = os.RemoveAll(target)
-		return nil, err
-	}
-	if _, err := io.Copy(io.Discard, body); err != nil {
+	if err := fetchVerified(ctx, c.a.http, restore.GetUrl(), want, maxSnapshotBytes, func(body io.Reader) error { return untarDir(body, target) }); err != nil {
 		_ = os.RemoveAll(target)
 		return nil, fmt.Errorf("download snapshot: %w", err)
-	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
-		_ = os.RemoveAll(target)
-		return nil, fmt.Errorf("snapshot digest mismatch: got %s, want %s", got, want)
 	}
 	return &restorePoint{snapshot: id, dir: target, automatic: restore.GetAutomatic()}, nil
 }
 
-// snapshot starts a SnapshotContainer once per snapshot id.
 func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 	if !isUUID(request.GetSnapshotId()) {
 		a.log.Warn("ignoring a snapshot with an invalid id", "snapshot_id", request.GetSnapshotId())
@@ -219,13 +178,12 @@ func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 			a.log.Info("snapshot uploaded", "container_id", request.GetContainerId(), "snapshot_id", request.GetSnapshotId(), "bytes", size)
 		}
 		a.deliver(ctx, deadline, "snapshot", func(ctx context.Context) error {
-			_, err := a.host.CompleteSnapshot(ctx, result)
-			return err //nolint:wrapcheck // deliver inspects the status
+			_, err := a.payload.CompleteSnapshot(ctx, result)
+			return err
 		})
 	})
 }
 
-// hostDeadline is a command's deadline, or the default from now.
 func hostDeadline(deadline time.Time, set bool) time.Time {
 	if !set {
 		return time.Now().Add(defaultHostDeadline)
@@ -233,8 +191,6 @@ func hostDeadline(deadline time.Time, set bool) time.Time {
 	return deadline
 }
 
-// takeSnapshot checkpoints the container, leaving it running, and uploads
-// the archive. It returns the archive's size and digest.
 func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotContainer) (int64, string, error) {
 	c := a.lookup(request.GetContainerId())
 	if c == nil || !c.reachable() {
@@ -285,7 +241,6 @@ func (a *Agent) takeSnapshot(ctx context.Context, request *hostproto.SnapshotCon
 	return size, sum, err
 }
 
-// detachTimeout bounds the wait for the supervisor to close its sockets.
 const detachTimeout = 10 * time.Second
 
 // detachForCheckpoint has the supervisor close its sockets on the host and
@@ -322,8 +277,6 @@ func (c *container) detachForCheckpoint(ctx context.Context) func() {
 	}
 }
 
-// checkpoint checkpoints c, retrying briefly while the sandbox still
-// closes the sockets the supervisor released.
 func (a *Agent) checkpoint(ctx context.Context, c *container, options client.CheckpointCreateOptions) error {
 	for attempt := 1; ; attempt++ {
 		_, err := a.docker.CheckpointCreate(ctx, c.dockerName(), options)
@@ -338,8 +291,6 @@ func (a *Agent) checkpoint(ctx context.Context, c *container, options client.Che
 	}
 }
 
-// cannotCheckpoint recognizes runtimes that cannot checkpoint, as opposed
-// to a checkpoint that failed.
 func cannotCheckpoint(err error) bool {
 	message := strings.ToLower(err.Error())
 	for _, sign := range []string{"criu version check failed", `"criu": executable file not found`, "only supported in experimental", "experimental feature is disabled", "not supported", "not implemented"} {
@@ -350,8 +301,6 @@ func cannotCheckpoint(err error) bool {
 	return false
 }
 
-// waitReady polls the probe through the container's port tunnel until it
-// answers 2xx or 3xx.
 func (c *container) waitReady(ctx context.Context, probe *hostproto.ReadinessProbe) error {
 	timeout := time.Duration(probe.GetTimeoutSeconds()) * time.Second
 	if timeout <= 0 {
@@ -419,7 +368,6 @@ func (a *Agent) uploadDir(ctx context.Context, dir, url string) (int64, string, 
 	request.ContentLength = size
 	request.Header.Set("Content-Type", "application/x-tar")
 	response, err := a.http.Do(request)
-	// Unblock the writer if the request ended before reading everything.
 	_ = reader.CloseWithError(errors.New("upload ended"))
 	writeErr := <-written
 	if err != nil {
@@ -446,12 +394,9 @@ type countingWriter struct {
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n += int64(n)
-	return n, err //nolint:wrapcheck // hashes never fail
+	return n, err
 }
 
-// tarDir writes dir's directories and regular files as a tar in lexical
-// order, with nothing but the files' own metadata, so two passes over an
-// unchanged directory write the same bytes.
 func tarDir(w io.Writer, dir string) error {
 	archive := tar.NewWriter(w)
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -475,7 +420,7 @@ func tarDir(w io.Writer, dir string) error {
 		header := &tar.Header{Name: filepath.ToSlash(name), Mode: int64(info.Mode().Perm()), ModTime: info.ModTime().Truncate(time.Second), Format: tar.FormatPAX}
 		if info.IsDir() {
 			header.Typeflag, header.Name = tar.TypeDir, header.Name+"/"
-			return archive.WriteHeader(header) //nolint:wrapcheck // wrapped below
+			return archive.WriteHeader(header)
 		}
 		header.Typeflag, header.Size = tar.TypeReg, info.Size()
 		if err := archive.WriteHeader(header); err != nil {
@@ -498,8 +443,6 @@ func tarDir(w io.Writer, dir string) error {
 	return nil
 }
 
-// untarDir unpacks directories and regular files into dir. Entries open
-// through an os.Root, so none can leave it.
 func untarDir(r io.Reader, dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -542,7 +485,7 @@ func untarDir(r io.Reader, dir string) error {
 				return fmt.Errorf("unpack %s: %w", header.Name, err)
 			}
 		}
-		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(header.Mode).Perm()|0o600) //nolint:gosec // the mode is masked to permission bits
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, header.FileInfo().Mode().Perm()|0o600)
 		if err != nil {
 			return fmt.Errorf("unpack %s: %w", header.Name, err)
 		}
@@ -556,8 +499,6 @@ func untarDir(r io.Reader, dir string) error {
 	}
 }
 
-// claimOperation marks a host operation in flight, reporting false when it
-// already is, so a repeated command runs it once.
 func (a *Agent) claimOperation(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -574,8 +515,6 @@ func (a *Agent) releaseOperation(key string) {
 	delete(a.operations, key)
 }
 
-// deliver delivers an operation's outcome, retrying transient failures; no
-// call runs past reportGrace after deadline, when the server stops waiting.
 func (a *Agent) deliver(ctx context.Context, deadline time.Time, what string, report func(context.Context) error) {
 	ctx, cancel := context.WithDeadline(ctx, deadline.Add(reportGrace))
 	defer cancel()

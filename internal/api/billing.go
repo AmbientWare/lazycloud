@@ -11,11 +11,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// GetPricing returns the public pricing catalog.
 func (s *server) GetPricing(_ context.Context, req GetPricingRequestObject) (GetPricingResponseObject, error) {
-	catalog, err := s.owners.Billing.Catalog(valueOr(req.Params.At, time.Now()))
+	catalog, err := s.owners.Billing.Catalog(pick.Or(req.Params.At, time.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +23,6 @@ func (s *server) GetPricing(_ context.Context, req GetPricingRequestObject) (Get
 	return GetPricing200JSONResponse{Body: catalog, Headers: GetPricing200ResponseHeaders{CacheControl: &cache}}, nil
 }
 
-// GetBilling returns the caller's billing account.
 func (s *server) GetBilling(ctx context.Context, _ GetBillingRequestObject) (GetBillingResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -36,7 +35,6 @@ func (s *server) GetBilling(ctx context.Context, _ GetBillingRequestObject) (Get
 	return GetBilling200JSONResponse(account), nil
 }
 
-// SetBillingPreferences sets the monthly usage limit and automatic reload.
 func (s *server) SetBillingPreferences(ctx context.Context, req SetBillingPreferencesRequestObject) (SetBillingPreferencesResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -49,7 +47,6 @@ func (s *server) SetBillingPreferences(ctx context.Context, req SetBillingPrefer
 	return SetBillingPreferences200JSONResponse(account), nil
 }
 
-// ResumeAutomaticReload resumes reload after a failed payment.
 func (s *server) ResumeAutomaticReload(ctx context.Context, _ ResumeAutomaticReloadRequestObject) (ResumeAutomaticReloadResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -62,7 +59,6 @@ func (s *server) ResumeAutomaticReload(ctx context.Context, _ ResumeAutomaticRel
 	return ResumeAutomaticReload200JSONResponse(account), nil
 }
 
-// ChangePlan moves the account onto published plan terms.
 func (s *server) ChangePlan(ctx context.Context, req ChangePlanRequestObject) (ChangePlanResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -75,7 +71,6 @@ func (s *server) ChangePlan(ctx context.Context, req ChangePlanRequestObject) (C
 	return ChangePlan200JSONResponse(account), nil
 }
 
-// StartPaymentMethodSetup opens Stripe's card page.
 func (s *server) StartPaymentMethodSetup(ctx context.Context, req StartPaymentMethodSetupRequestObject) (StartPaymentMethodSetupResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -88,7 +83,6 @@ func (s *server) StartPaymentMethodSetup(ctx context.Context, req StartPaymentMe
 	return StartPaymentMethodSetup201JSONResponse{Url: url}, nil
 }
 
-// StartBillingPortal opens Stripe's invoices page.
 func (s *server) StartBillingPortal(ctx context.Context, req StartBillingPortalRequestObject) (StartBillingPortalResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -101,7 +95,6 @@ func (s *server) StartBillingPortal(ctx context.Context, req StartBillingPortalR
 	return StartBillingPortal201JSONResponse{Url: url}, nil
 }
 
-// CreateCreditPurchase starts a credit purchase through Checkout.
 func (s *server) CreateCreditPurchase(ctx context.Context, req CreateCreditPurchaseRequestObject) (CreateCreditPurchaseResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
@@ -114,16 +107,15 @@ func (s *server) CreateCreditPurchase(ctx context.Context, req CreateCreditPurch
 	return CreateCreditPurchase201JSONResponse(purchase), nil
 }
 
-// ListCosts pages through the account's usage cost.
 func (s *server) ListCosts(ctx context.Context, req ListCostsRequestObject) (ListCostsResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
 		return nil, err
 	}
 	q := billing.CostQuery{
-		Start: req.Params.Start, End: req.Params.End, GroupBy: valueOr(req.Params.GroupBy, apitypes.UsageCostGroupApp),
+		Start: req.Params.Start, End: req.Params.End, GroupBy: pick.Or(req.Params.GroupBy, apitypes.UsageCostGroupApp),
 		Workspace: req.Params.WorkspaceId, App: req.Params.AppId, Workload: req.Params.WorkloadId, Category: req.Params.Category,
-		Cursor: valueOr(req.Params.Cursor, ""), Limit: valueOr(req.Params.Limit, 50),
+		Cursor: pick.Value(req.Params.Cursor), Limit: pick.Or(req.Params.Limit, 50),
 	}
 	page, err := s.owners.Billing.Costs(ctx, uuid.UUID(p.User), q)
 	if err != nil {
@@ -132,27 +124,24 @@ func (s *server) ListCosts(ctx context.Context, req ListCostsRequestObject) (Lis
 	return ListCosts200JSONResponse(page), nil
 }
 
-// GetCostSeries returns the account's spend interval by interval.
 func (s *server) GetCostSeries(ctx context.Context, req GetCostSeriesRequestObject) (GetCostSeriesResponseObject, error) {
 	p, err := s.account(ctx, "manage billing")
 	if err != nil {
 		return nil, err
 	}
-	series, err := s.owners.Billing.CostSeries(ctx, uuid.UUID(p.User), req.Params.Start, req.Params.End, valueOr(req.Params.Bucket, apitypes.Day))
+	series, err := s.owners.Billing.CostSeries(ctx, uuid.UUID(p.User), req.Params.Start, req.Params.End, pick.Or(req.Params.Bucket, apitypes.Day))
 	if err != nil {
 		return nil, err
 	}
 	return GetCostSeries200JSONResponse(series), nil
 }
 
-// ListBillingAccounts lists every user's billing standing for
-// administrators.
 func (s *server) ListBillingAccounts(ctx context.Context, req ListBillingAccountsRequestObject) (ListBillingAccountsResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
 	}
 	f := billing.AccountFilter{
-		Status: req.Params.Status, Search: valueOr(req.Params.Search, ""), Cursor: valueOr(req.Params.Cursor, ""), Limit: valueOr(req.Params.Limit, 50),
+		Status: req.Params.Status, Search: pick.Value(req.Params.Search), Cursor: pick.Value(req.Params.Cursor), Limit: pick.Or(req.Params.Limit, 50),
 	}
 	if req.Params.Role != nil {
 		admin := *req.Params.Role == apitypes.PlatformRoleAdministrator
@@ -165,7 +154,6 @@ func (s *server) ListBillingAccounts(ctx context.Context, req ListBillingAccount
 	return ListBillingAccounts200JSONResponse(page), nil
 }
 
-// SetComplimentary waives a user's usage charges or stops waiving them.
 func (s *server) SetComplimentary(ctx context.Context, req SetComplimentaryRequestObject) (SetComplimentaryResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
@@ -177,22 +165,20 @@ func (s *server) SetComplimentary(ctx context.Context, req SetComplimentaryReque
 	return SetComplimentary200JSONResponse(account), nil
 }
 
-// receiveStripeWebhook stores a verified Stripe delivery; the scheduler
-// processes it. The caller is Stripe, which holds no token: the signature
-// stands in for one.
+// Stripe holds no token: its signature stands in for one.
 func (s *server) receiveStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
 	if err != nil {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
+		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the delivery is too large")
 		return
 	}
 	err = s.owners.Billing.ReceiveWebhook(r.Context(), body, r.Header.Get("Stripe-Signature"))
 	switch {
 	case errors.Is(err, billing.ErrBadSignature):
-		writeJSONError(w, http.StatusBadRequest, apitypes.InvalidRequest, "the delivery is not signed by Stripe")
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, "the delivery is not signed by Stripe")
 	case errors.Is(err, billing.ErrPaymentsUnavailable):
 		s.logger.ErrorContext(r.Context(), "a stripe delivery arrived but LAZYCLOUD_STRIPE_API_KEY or LAZYCLOUD_STRIPE_WEBHOOK_SECRET is not set")
-		writeJSONError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "payments are not configured")
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "payments are not configured")
 	case err != nil:
 		s.writeError(w, r, err)
 	default:

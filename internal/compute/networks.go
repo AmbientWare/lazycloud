@@ -16,27 +16,14 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// The fleet network of one account in one region: a VPC with a public
-// subnet per availability zone routed to an internet gateway, a node
-// security group that admits the volume peer port from itself, and an S3
-// gateway endpoint. Every account gets the same shape; a VPC that already
-// carries the fleet tag is adopted with its own CIDR block.
 const (
-	// networkCIDR is the block of a VPC the fleet creates.
 	networkCIDR = "10.86.0.0/16"
-	// peerPort is the volume peer port hosts of a region read cached
-	// volume frames from each other on.
-	peerPort = 12122
-	// tagStackID marks a VPC a CloudFormation stack owns; the stack would
-	// delete it, so the fleet never adopts one.
-	tagStackID = "aws:cloudformation:stack-id"
+	peerPort    = 12122
+	tagStackID  = "aws:cloudformation:stack-id"
 )
 
-// errNoSubnetRange means the VPC's block has no free subnet range left for
-// another zone.
 var errNoSubnetRange = errors.New("no free subnet range in the VPC")
 
-// ensureNetwork finds or makes the account's fleet network in region and returns it.
 func (c *Compute) ensureNetwork(ctx context.Context, scope awsScope, region string) (Network, error) {
 	client := c.aws().ec2(scope, region)
 	vpcs, err := c.fleetVPCs(ctx, client)
@@ -87,8 +74,6 @@ func (c *Compute) ensureNetwork(ctx context.Context, scope awsScope, region stri
 	return Network{VPCID: vpcID, SecurityGroupID: group, Subnets: subnets}, nil
 }
 
-// fleetVPCs lists the VPCs tagged for the fleet that no CloudFormation
-// stack owns, by id.
 func (c *Compute) fleetVPCs(ctx context.Context, client *ec2.Client) ([]ec2types.Vpc, error) {
 	out, err := client.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{Filters: []ec2types.Filter{c.fleetFilter()}})
 	if err != nil {
@@ -101,8 +86,6 @@ func (c *Compute) fleetVPCs(ctx context.Context, client *ec2.Client) ([]ec2types
 	return vpcs, nil
 }
 
-// ensureGateway returns the internet gateway attached to vpc, attaching a
-// detached fleet gateway or a new one.
 func (c *Compute) ensureGateway(ctx context.Context, client *ec2.Client, vpc string) (string, error) {
 	attached, err := client.DescribeInternetGateways(ctx, &ec2.DescribeInternetGatewaysInput{
 		Filters: []ec2types.Filter{{Name: aws.String("attachment.vpc-id"), Values: []string{vpc}}},
@@ -139,8 +122,6 @@ func (c *Compute) ensureGateway(ctx context.Context, client *ec2.Client, vpc str
 	return id, nil
 }
 
-// ensureRouteTable returns the route table of vpc that routes 0.0.0.0/0 to
-// gateway, adding the route to a fleet table without it or to a new table.
 func (c *Compute) ensureRouteTable(ctx context.Context, client *ec2.Client, vpc, gateway string) (ec2types.RouteTable, error) {
 	out, err := client.DescribeRouteTables(ctx, &ec2.DescribeRouteTablesInput{
 		Filters: []ec2types.Filter{{Name: aws.String("vpc-id"), Values: []string{vpc}}},
@@ -176,9 +157,6 @@ func (c *Compute) ensureRouteTable(ctx context.Context, client *ec2.Client, vpc,
 	return *unrouted, nil
 }
 
-// ensureSubnets returns one public subnet of vpc in every available zone,
-// each associated with table, creating the missing ones in the first free
-// /24-sized ranges of the VPC's block as cidrsubnet(cidr, 8, n) for n >= 1.
 func (c *Compute) ensureSubnets(ctx context.Context, client *ec2.Client, vpc ec2types.Vpc, table ec2types.RouteTable) ([]Subnet, error) {
 	vpcID := aws.ToString(vpc.VpcId)
 	zones, err := client.DescribeAvailabilityZones(ctx, &ec2.DescribeAvailabilityZonesInput{Filters: []ec2types.Filter{
@@ -249,8 +227,6 @@ func (c *Compute) ensureSubnets(ctx context.Context, client *ec2.Client, vpc ec2
 	return subnets, nil
 }
 
-// freeRange is the first cidrsubnet(block, 8, n), n >= 1, that overlaps no
-// used range.
 func freeRange(block netip.Prefix, used []netip.Prefix) (netip.Prefix, error) {
 	bits := block.Bits() + 8
 	if !block.Addr().Is4() || bits > 32 {
@@ -268,8 +244,6 @@ func freeRange(block netip.Prefix, used []netip.Prefix) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("%w: %s", errNoSubnetRange, block)
 }
 
-// ensureSecurityGroup returns the node security group of vpc, the one it
-// tags for the fleet, admitting the volume peer port from itself.
 func (c *Compute) ensureSecurityGroup(ctx context.Context, client *ec2.Client, vpc string) (string, error) {
 	name := c.fleet.Name + "-node"
 	out, err := client.DescribeSecurityGroups(ctx, &ec2.DescribeSecurityGroupsInput{Filters: []ec2types.Filter{
@@ -311,7 +285,6 @@ func (c *Compute) ensureSecurityGroup(ctx context.Context, client *ec2.Client, v
 	return id, nil
 }
 
-// ensureEndpoint gives vpc an S3 gateway endpoint on table.
 func (c *Compute) ensureEndpoint(ctx context.Context, client *ec2.Client, region, vpc, table string) error {
 	service := "com.amazonaws." + region + ".s3"
 	endpoints, err := c.liveEndpoints(ctx, client, vpc, service)
@@ -331,8 +304,6 @@ func (c *Compute) ensureEndpoint(ctx context.Context, client *ec2.Client, region
 	return nil
 }
 
-// liveEndpoints lists the gateway endpoints of vpc not being deleted, for
-// service or, with service empty, for any service.
 func (c *Compute) liveEndpoints(ctx context.Context, client *ec2.Client, vpc, service string) ([]ec2types.VpcEndpoint, error) {
 	filters := []ec2types.Filter{
 		{Name: aws.String("vpc-id"), Values: []string{vpc}},
@@ -351,8 +322,6 @@ func (c *Compute) liveEndpoints(ctx context.Context, client *ec2.Client, vpc, se
 	}), nil
 }
 
-// deleteNetwork deletes the account's fleet network in region; gone reports nothing of it is left.
-// A dependency AWS still holds (an ENI of a just-terminated instance) returns gone=false, nil error, so the caller retries later.
 func (c *Compute) deleteNetwork(ctx context.Context, scope awsScope, region string) (gone bool, err error) {
 	client := c.aws().ec2(scope, region)
 	vpcs, err := c.fleetVPCs(ctx, client)
@@ -370,7 +339,6 @@ func (c *Compute) deleteNetwork(ctx context.Context, scope awsScope, region stri
 	return true, nil
 }
 
-// deleteVPC deletes vpc after everything in it that blocks the deletion.
 func (c *Compute) deleteVPC(ctx context.Context, client *ec2.Client, vpc string) error {
 	inVPC := []ec2types.Filter{{Name: aws.String("vpc-id"), Values: []string{vpc}}}
 	endpoints, err := c.liveEndpoints(ctx, client, vpc, "")
@@ -446,8 +414,6 @@ func (c *Compute) deleteVPC(ctx context.Context, client *ec2.Client, vpc string)
 	return nil
 }
 
-// alreadyGone reports whether an EC2 error code says the resource is already
-// deleted or detached.
 func alreadyGone(code string) bool {
 	return strings.HasSuffix(code, ".NotFound") || code == "Gateway.NotAttached"
 }
@@ -456,7 +422,6 @@ func (c *Compute) fleetFilter() ec2types.Filter {
 	return ec2types.Filter{Name: aws.String("tag:" + tagFleet), Values: []string{c.fleet.Name}}
 }
 
-// networkTags tags a network resource at creation with the fleet and name.
 func (c *Compute) networkTags(kind ec2types.ResourceType, name string) []ec2types.TagSpecification {
 	return []ec2types.TagSpecification{{ResourceType: kind, Tags: []ec2types.Tag{
 		{Key: aws.String(tagFleet), Value: aws.String(c.fleet.Name)},

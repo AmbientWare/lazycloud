@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
 
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { PanelError } from "@/components/shared/PanelError";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { ContentTransition } from "@/components/shared/ContentTransition";
@@ -12,7 +12,6 @@ import {
   queuesQueryOptions,
   type CollectionKind,
 } from "@/lib/queries/collections";
-import { cn } from "@/lib/utils";
 
 import { MapInspector, QueueInspector } from "./CollectionInspectors";
 import { CollectionValueForm } from "./CollectionValueForm";
@@ -53,7 +52,7 @@ export function CollectionAccordion({
       >
         <div className="flex min-h-11 items-center gap-2 border-b border-border px-3 py-2">
           <h2 className="text-sm font-medium">{title}</h2>
-          <span className="mono text-xs text-muted-foreground">{rows.length}</span>
+          <span className="font-mono text-xs text-muted-foreground">{rows.length}</span>
         </div>
         {creating ? (
           <div className="p-4">
@@ -73,7 +72,11 @@ export function CollectionAccordion({
         ) : query.isError && !query.data ? (
           <PanelError message={query.error.message} />
         ) : rows.length === 0 ? (
-          <PanelEmpty message={`No ${kind}`} className="p-8" />
+          <PanelEmpty
+            message={`No ${kind}`}
+            detail={`Create a ${singular} here or from your code.`}
+            className="p-8"
+          />
         ) : (
           <div className="divide-y divide-border/70">
             {rows.map((row) => {
@@ -140,18 +143,13 @@ function CollectionRow({
       className="interactive-row group flex w-full min-w-0 items-center gap-3 px-3 py-3 text-left"
       onClick={(event) => onToggle(event.currentTarget.parentElement ?? event.currentTarget)}
     >
-      <ChevronRight
-        className={cn(
-          "interactive-row-indicator size-3.5 shrink-0 text-muted-foreground transition-transform",
-          open && "rotate-90 text-brand",
-        )}
-      />
-      <span className="mono min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+      <DisclosureChevron open={open} className="interactive-row-indicator" />
+      <span className="font-mono min-w-0 flex-1 truncate text-sm font-medium text-foreground">
         {name}
       </span>
       <span className="shrink-0 text-right">
         <span className="readout block text-sm text-foreground">{displayValue(amount)}</span>
-        <span className="block text-[10px] text-muted-foreground">{unit}</span>
+        <span className="block text-2xs text-muted-foreground">{unit}</span>
       </span>
     </button>
   );

@@ -1,6 +1,4 @@
 -- name: OverdueAttempts :many
--- Running attempts past their deadline in (deadline_at, id) order after the
--- cursor. Reads the attempts_running_deadline partial index.
 select a.id, a.deadline_at, c.host_id
 from attempts a
 join containers c on c.id = a.container_id
@@ -11,9 +9,7 @@ order by a.deadline_at, a.id
 limit @batch_size;
 
 -- name: StuckStartingContainers :many
--- Containers assigned longer ago than the start timeout without becoming
--- ready, in (assigned_at, id) order after the cursor.
-select c.id, c.assigned_at
+select c.id, c.assigned_at::timestamptz as assigned_at
 from containers c
 where c.state = 'starting'
   and c.assigned_at < now() - make_interval(secs => @timeout_seconds::float8)
@@ -22,8 +18,6 @@ order by c.assigned_at, c.id
 limit @batch_size;
 
 -- name: LockStuckStartingContainer :execrows
--- Rechecks the start timeout under the row lock: a container that became
--- ready after the scan keeps running.
 select id from containers
 where id = @id
   and state = 'starting'
@@ -31,20 +25,12 @@ where id = @id
 for update;
 
 -- name: LockLiveContainersOnHost :many
--- Locks the host's live containers in id order before host loss touches any
--- task, keeping the container, task, attempt lock order across containers.
 select id from containers
 where host_id = @host_id and state <> 'stopped'
 order by id
 for update;
 
 -- name: StalePendingContainers :many
--- Fleet containers, in any account, pending longer than the queue timeout
--- that the fleet cannot get a host for: no offer can host them, the offers
--- that could cool or lack quota or margin, or the host bought for them has
--- not launched. In (created_at, id) order after the cursor, with why the
--- planner says they wait. Work waiting on the host limit or arrivals waits
--- on; work pinned to a joined machine waits for it.
 select c.id, c.created_at, coalesce(c.capacity_wait, '')::text as wait,
        (w.connection_id is not null)::bool as connected
 from containers c
@@ -60,9 +46,6 @@ order by c.created_at, c.id
 limit @batch_size;
 
 -- name: LockStalePendingContainer :execrows
--- Rechecks the queue timeout under the row lock: a container placed, given
--- a launched host or a wait the fleet will end after the scan keeps
--- waiting.
 select c.id from containers c
 left join hosts h on h.id = c.capacity_host_id
 where c.id = @id and c.state = 'pending'

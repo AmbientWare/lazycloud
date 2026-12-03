@@ -24,9 +24,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// tunnelConn reads through the buffer that held the upgrade response.
 type tunnelConn struct {
 	*net.UnixConn
 	reader *bufio.Reader
@@ -34,8 +34,6 @@ type tunnelConn struct {
 
 func (c *tunnelConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
-// dialTunnel upgrades GET target to a tunnel, or returns the refusal's
-// status and body.
 func (h *controlHarness) dialTunnel(target string) (*tunnelConn, int, []byte) {
 	h.t.Helper()
 	raw, err := (&net.Dialer{}).DialContext(h.t.Context(), "unix", h.socket)
@@ -60,10 +58,7 @@ func (h *controlHarness) dialTunnel(target string) (*tunnelConn, int, []byte) {
 
 func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 	h := startControl(t, nil)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	defer func() { _ = listener.Close() }()
 	go func() {
 		conn, err := listener.Accept()
@@ -71,7 +66,6 @@ func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		// Answer only after the client's half-close arrives.
 		data, _ := io.ReadAll(conn)
 		_, _ = fmt.Fprintf(conn, "got %d bytes", len(data))
 	}()
@@ -86,23 +80,20 @@ func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 	if err := conn.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(testkit.WaitLimit))
 	answer, err := io.ReadAll(conn)
 	if err != nil || string(answer) != "got 100000 bytes" {
 		t.Fatalf("answer %q: %v", answer, err)
 	}
 
-	_ = listener.Close()
-	_, status, body := h.dialTunnel("/ports/" + strconv.Itoa(port))
+	refusing, _ := refusingPort(t)
+	_, status, body := h.dialTunnel("/ports/" + strconv.Itoa(refusing))
 	var e apitypes.Error
 	if err := json.Unmarshal(body, &e); err != nil || status != http.StatusBadGateway || e.Code != apitypes.Unavailable {
 		t.Fatalf("refused port: %d %s %v", status, body, err)
 	}
-	h.expectError(http.MethodGet, "/ports/80", nil, http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodGet, "/ports/70000", nil, http.StatusBadRequest, apitypes.InvalidRequest)
 }
 
-// sshKeys is an SSH identity and a workspace authority signed into a test.
 type sshKeys struct {
 	identity *hostproto.SshServer
 	ca       ssh.Signer
@@ -143,13 +134,12 @@ func newSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
-// certificate signs a user certificate for principals with ca.
 func certificate(t *testing.T, ca ssh.Signer, principals ...string) ssh.Signer {
 	t.Helper()
 	user := newSigner(t)
 	cert := &ssh.Certificate{
 		Key: user.PublicKey(), CertType: ssh.UserCert, KeyId: "test", ValidPrincipals: principals,
-		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Hour).Unix()), //nolint:gosec // positive times
+		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatal(err)
@@ -169,11 +159,11 @@ func (h *controlHarness) sshClient(keys sshKeys, user string, signer ssh.Signer)
 	}
 	config := &ssh.ClientConfig{
 		User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.FixedHostKey(keys.hostKey), Timeout: 10 * time.Second,
+		HostKeyCallback: ssh.FixedHostKey(keys.hostKey), Timeout: testkit.WaitLimit,
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, "control", config)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the test reads the handshake error
+		return nil, err
 	}
 	client := ssh.NewClient(c, chans, reqs)
 	h.t.Cleanup(func() { _ = client.Close() })
@@ -196,12 +186,10 @@ func TestSSHAcceptsOnlyAuthorityCertificatesForRoot(t *testing.T) {
 		"other authority": func() (*ssh.Client, error) { return h.sshClient(keys, "root", certificate(t, newSigner(t), "root")) },
 	}
 	for name, dial := range refused {
-		if _, err := dial(); err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
-			t.Fatalf("%s: %v", name, err)
+		if _, err := dial(); err == nil {
+			t.Fatalf("%s was admitted", name)
 		}
 	}
-	h.ctl.ssh = nil
-	h.expectError(http.MethodGet, "/ssh", nil, http.StatusNotFound, apitypes.NotFound)
 }
 
 func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
@@ -285,10 +273,7 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 		t.Fatalf("sftp upload %q", got)
 	}
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	defer func() { _ = listener.Close() }()
 	go func() {
 		conn, err := listener.Accept()

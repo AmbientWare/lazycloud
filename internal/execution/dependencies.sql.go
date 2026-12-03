@@ -26,7 +26,6 @@ type DependencyResultsRow struct {
 	Data      []byte
 }
 
-// The upstream results of claimed tasks, for the runner to resolve.
 func (q *Queries) DependencyResults(ctx context.Context, taskIds []uuid.UUID) ([]DependencyResultsRow, error) {
 	rows, err := q.db.Query(ctx, dependencyResults, taskIds)
 	if err != nil {
@@ -92,8 +91,6 @@ type LockDependentClosureRow struct {
 	ReleaseID uuid.UUID
 }
 
-// Queued tasks that depend on any upstream directly or through other tasks,
-// locked in id order and read by key, as LockQueuedDependents.
 func (q *Queries) LockDependentClosure(ctx context.Context, upstream []uuid.UUID) ([]LockDependentClosureRow, error) {
 	rows, err := q.db.Query(ctx, lockDependentClosure, upstream)
 	if err != nil {
@@ -114,7 +111,7 @@ func (q *Queries) LockDependentClosure(ctx context.Context, upstream []uuid.UUID
 	return items, nil
 }
 
-const lockOutcomeDependents = `-- name: LockOutcomeDependents :many
+const lockOutcomeDependentsInIDOrder = `-- name: LockOutcomeDependentsInIDOrder :many
 with recursive closure (id) as (
     select d.task_id from task_dependencies d where d.depends_on = any($2::uuid[])
     union
@@ -132,28 +129,25 @@ select l.id, l.after_failure from (
 where l.status = 'queued'
 `
 
-type LockOutcomeDependentsParams struct {
+type LockOutcomeDependentsInIDOrderParams struct {
 	Succeeded []uuid.UUID
 	Failed    []uuid.UUID
 }
 
-type LockOutcomeDependentsRow struct {
+type LockOutcomeDependentsInIDOrderRow struct {
 	ID           uuid.UUID
 	AfterFailure bool
 }
 
-// The queued direct dependents of succeeded and queued transitive
-// dependents of failed, locked together in id order and read by key, as
-// LockQueuedDependents. after_failure marks a dependent of failed.
-func (q *Queries) LockOutcomeDependents(ctx context.Context, arg LockOutcomeDependentsParams) ([]LockOutcomeDependentsRow, error) {
-	rows, err := q.db.Query(ctx, lockOutcomeDependents, arg.Succeeded, arg.Failed)
+func (q *Queries) LockOutcomeDependentsInIDOrder(ctx context.Context, arg LockOutcomeDependentsInIDOrderParams) ([]LockOutcomeDependentsInIDOrderRow, error) {
+	rows, err := q.db.Query(ctx, lockOutcomeDependentsInIDOrder, arg.Succeeded, arg.Failed)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []LockOutcomeDependentsRow
+	var items []LockOutcomeDependentsInIDOrderRow
 	for rows.Next() {
-		var i LockOutcomeDependentsRow
+		var i LockOutcomeDependentsInIDOrderRow
 		if err := rows.Scan(&i.ID, &i.AfterFailure); err != nil {
 			return nil, err
 		}
@@ -289,9 +283,6 @@ type SatisfyDependenciesRow struct {
 	InputBytes        int32
 }
 
-// Each upstream succeeds once, so each dependency row counts once. The
-// dependents are queued tasks the caller locked, read by key alone as
-// FailQueuedTasksOfRelease reads them.
 func (q *Queries) SatisfyDependencies(ctx context.Context, arg SatisfyDependenciesParams) ([]SatisfyDependenciesRow, error) {
 	rows, err := q.db.Query(ctx, satisfyDependencies, arg.Dependents, arg.Upstream)
 	if err != nil {

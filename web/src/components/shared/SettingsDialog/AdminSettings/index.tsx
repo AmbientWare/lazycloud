@@ -1,7 +1,7 @@
 import { Activity, DollarSign, MessageSquare, Server, Users } from "lucide-react";
-import { useSyncExternalStore } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useMediaQuery } from "@/hooks/use-media-query";
 
 import { FeedbackSettings } from "./FeedbackSettings";
 import { FleetSettings } from "./FleetSettings";
@@ -17,20 +17,8 @@ const sections = [
   { value: "feedback", label: "Feedback", icon: MessageSquare },
 ] as const;
 
-const desktopQuery = "(min-width: 640px)";
-
-function subscribeViewport(listener: () => void) {
-  const media = window.matchMedia(desktopQuery);
-  media.addEventListener("change", listener);
-  return () => media.removeEventListener("change", listener);
-}
-
-function isDesktop() {
-  return window.matchMedia(desktopQuery).matches;
-}
-
 export function AdminSettings() {
-  const desktop = useSyncExternalStore(subscribeViewport, isDesktop, () => false);
+  const desktop = useMediaQuery("(min-width: 640px)");
   return (
     <Tabs
       defaultValue="metrics"

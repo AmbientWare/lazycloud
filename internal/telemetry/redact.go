@@ -10,9 +10,6 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// redacting removes URL queries from every span it exports, whatever
-// instrumentation recorded them: in string attributes, in event
-// attributes such as an error's message, and in the status.
 type redacting struct{ sdktrace.SpanExporter }
 
 func (r redacting) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
@@ -45,7 +42,6 @@ func (s redactedSpan) Events() []sdktrace.Event {
 	return out
 }
 
-// redactAttrs is a copy of attrs with URL queries removed from string values.
 func redactAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	out := make([]attribute.KeyValue, len(attrs))
 	for n, a := range attrs {
@@ -57,11 +53,10 @@ func redactAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	return out
 }
 
-// urlQuery matches the query of a URL in a message.
-var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`) //nolint:gochecknoglobals // A compiled constant.
+var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`)
 
-// redact removes the query of every URL in message, where presigned URLs
-// carry their signature.
+// redact removes the query of every URL in message: an S3 presigned URL
+// carries its signature there.
 func redact(message string) string {
 	return urlQuery.ReplaceAllString(message, "$1?<redacted>")
 }

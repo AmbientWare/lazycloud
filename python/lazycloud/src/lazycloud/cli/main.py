@@ -113,7 +113,6 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
 
 
 def build_public_cli() -> typer.Typer:
-    """Build an isolated public command tree."""
     application = typer.Typer(
         help="Deploy, run, and manage workloads on lazycloud.",
         context_settings={"help_option_names": ["-h", "--help"]},

@@ -11,10 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -25,11 +23,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// frameWorkers bounds the frames one publish reads, compresses and uploads
-// at once, each holding one frame in memory.
 const frameWorkers = 16
 
 // Publish uploads, as the next generation, everything the sealed layers
@@ -51,14 +48,13 @@ func (e *Engine) Publish(ctx context.Context, diskID string, store Store, final 
 			return err
 		}
 		ctx, span := telemetry.Start(ctx, "diskengine.publish", trace.WithAttributes(attribute.Int("lazycloud.layers", len(state.sealed()))))
-		pending, err := e.publish(ctx, p, state, objects, final)
-		if pending != nil {
-			span.SetAttributes(attribute.Int64("lazycloud.bytes", pending.AddedBytes))
-		}
+		uploaded, err := e.publish(ctx, p, state, objects, final)
 		telemetry.Fail(span, err)
-		if err != nil || pending == nil {
+		if err != nil || !uploaded {
 			return err
 		}
+		pending := state.Pending
+		span.SetAttributes(attribute.Int64("lazycloud.bytes", pending.AddedBytes))
 		e.log.InfoContext(ctx, "disk generation uploaded", "disk_id", p.id, "generation", pending.Generation, "added_bytes", pending.AddedBytes)
 		out = pending.published()
 		return nil
@@ -66,21 +62,19 @@ func (e *Engine) Publish(ctx context.Context, diskID string, store Store, final 
 	return out, err
 }
 
-func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, objects imagefs.Bucket, final bool) (*pendingPublish, error) {
+func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, objects imagefs.Bucket, final bool) (uploaded bool, err error) {
 	base, err := loadBase(p, state)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	next := imagefs.DiskIndex{Size: state.SizeBytes, Frames: make([]imagefs.DiskFrame, imagefs.DiskFrames(state.SizeBytes)),
 		Start: base.Start, Recent: base.Recent}
 	copy(next.Frames, base.Frames)
-	// A disk the snapshotter does not serve, as after a detach or its
-	// restart, has no reads to report and keeps those recorded.
 	reads, err := e.bases.DiskReads(ctx, &imagefsproto.DiskReadsRequest{DiskId: p.id})
 	switch {
-	case status.Code(err) == codes.NotFound:
+	case notServed(err):
 	case err != nil:
-		return nil, fmt.Errorf("read the disk's reads: %w", err)
+		return false, fmt.Errorf("read the disk's reads: %w", err)
 	default:
 		if len(reads.GetStartFrames()) > 0 {
 			next.Start = reads.GetStartFrames()
@@ -92,38 +86,37 @@ func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, obj
 	sealed := state.sealed()
 	extents, dirty, err := dirtyFrames(ctx, p, sealed)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	grew := state.Base != nil && base.Size < next.Size
 	if len(dirty) == 0 && !grew && slices.Equal(next.Start, base.Start) && slices.Equal(next.Recent, base.Recent) {
-		return nil, nil // Nothing new to publish.
+		return false, nil
 	}
-	// A partial last frame of the base reads on into the grown disk.
-	if last := len(base.Frames) - 1; grew && !base.Frames[last].Zero() && !slices.Contains(dirty, uint32(last)) { //nolint:gosec // Frame counts fit a uint32.
-		dirty = append(dirty, uint32(last)) //nolint:gosec // Frame counts fit a uint32.
+	if last := len(base.Frames) - 1; grew && !base.Frames[last].Zero() && !slices.Contains(dirty, last) {
+		dirty = append(dirty, last)
 	}
 	basePath := ""
 	if state.Base != nil {
 		if basePath, err = e.serveBase(ctx, p.id, *state.Base, p.baseIndex(), ""); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
 	generation := generationOf(state.Base) + 1
 	added, err := storeFrames(ctx, p, objects, sealed, extents, base, basePath, dirty, &next)
 	if err != nil {
-		return nil, fmt.Errorf("publish generation %d of disk %s: %w", generation, p.id, err)
+		return false, fmt.Errorf("publish generation %d of disk %s: %w", generation, p.id, err)
 	}
 	raw, err := next.Marshal()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // The format names itself.
+		return false, err
 	}
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-	if err := objects.Put(ctx, imagefs.DiskIndexKey(p.id, generation, digest), raw); err != nil {
-		return nil, err
+	if err := objects.Put(ctx, hostproto.DiskIndexKey(p.id, generation, digest), raw); err != nil {
+		return false, err
 	}
 	if err := hostproto.WriteFile(p.pendingIndex(), raw, 0o600); err != nil {
-		return nil, err
+		return false, err
 	}
 	held := map[[sha256.Size]byte]bool{}
 	for _, f := range next.Frames {
@@ -134,19 +127,16 @@ func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, obj
 	for _, f := range base.Frames {
 		if !f.Zero() && !held[f.Digest] && !freed[f.Digest] {
 			freed[f.Digest] = true
-			collect = append(collect, collectKey{Key: imagefs.DiskPrefix(p.id) + f.Name(), Bytes: f.Size})
+			collect = append(collect, collectKey{Key: hostproto.DiskPrefix(p.id) + f.Name(), Bytes: f.Size})
 		}
 	}
 	if b := state.Base; b != nil {
-		collect = append(collect, collectKey{Key: imagefs.DiskIndexKey(p.id, b.Generation, b.IndexSHA256)})
+		collect = append(collect, collectKey{Key: hostproto.DiskIndexKey(p.id, b.Generation, b.IndexSHA256)})
 	}
-	// A frame an earlier collection would delete may be one this
-	// generation names again.
 	if state.Collect != nil {
 		state.Collect.Keys = slices.DeleteFunc(state.Collect.Keys, func(k collectKey) bool {
-			name, isFrame := strings.CutPrefix(k.Key, imagefs.DiskPrefix(p.id)+"frames/")
-			sum, err := hex.DecodeString(name)
-			return isFrame && err == nil && len(sum) == sha256.Size && held[[sha256.Size]byte(sum)]
+			digest, isFrame := hostproto.StoredDiskFrame(p.id, k.Key)
+			return isFrame && held[digest]
 		})
 	}
 	state.Pending = &pendingPublish{Generation: generation, IndexSHA256: digest, AddedBytes: added, Collect: collect}
@@ -154,14 +144,13 @@ func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, obj
 		state.Pending.Through = sealed[len(sealed)-1].Seq
 	}
 	if err := saveState(p, state); err != nil {
-		return nil, err
+		return false, err
 	}
-	return state.Pending, nil
+	return true, nil
 }
 
-// loadBase returns the index of the generation the stack is on, which the
-// snapshotter keeps beside the stack when it first serves it; a disk never
-// published has an empty one.
+func notServed(err error) bool { return status.Code(err) == codes.NotFound }
+
 func loadBase(p diskPaths, state *diskState) (imagefs.DiskIndex, error) {
 	if state.Base == nil {
 		return imagefs.DiskIndex{}, nil
@@ -170,12 +159,9 @@ func loadBase(p diskPaths, state *diskState) (imagefs.DiskIndex, error) {
 	if err != nil {
 		return imagefs.DiskIndex{}, fmt.Errorf("read the base index: %w", err)
 	}
-	return imagefs.UnmarshalDisk(raw) //nolint:wrapcheck // The format names itself.
+	return imagefs.UnmarshalDisk(raw)
 }
 
-// serveBase has the snapshotter serve generation g, whose index the engine
-// keeps at index, and returns its file, first moving into its cache the
-// frames in the frames directory, if any.
 func (e *Engine) serveBase(ctx context.Context, diskID string, g Generation, index, frames string) (string, error) {
 	served, err := e.bases.ServeDisk(ctx, &imagefsproto.ServeDiskRequest{
 		DiskId: diskID, Generation: g.Generation, IndexSha256: g.IndexSHA256, IndexPath: index, FramesDir: frames,
@@ -186,7 +172,6 @@ func (e *Engine) serveBase(ctx context.Context, diskID string, g Generation, ind
 	return served.GetPath(), nil
 }
 
-// mappedExtent is one range of `qemu-img map --output=json`.
 type mappedExtent struct {
 	Start   int64  `json:"start"`
 	Length  int64  `json:"length"`
@@ -197,10 +182,8 @@ type mappedExtent struct {
 	Offset  *int64 `json:"offset"`
 }
 
-// chainSpec opens layers, top first, as one image without the base, as
-// qemu-img's json: filename takes it.
 func chainSpec(p diskPaths, layers []layer) (string, error) {
-	var spec any // JSON null below the bottom layer
+	var spec any
 	for _, l := range layers {
 		spec = map[string]any{"driver": "qcow2", "file": map[string]any{"driver": "file", "filename": p.layerPath(l)}, "backing": spec}
 	}
@@ -211,14 +194,12 @@ func chainSpec(p diskPaths, layers []layer) (string, error) {
 	return "json:" + string(raw), nil
 }
 
-// mapLayers lists the ranges layers, base first, hold, sharing the files
-// with a running daemon.
 func mapLayers(ctx context.Context, p diskPaths, layers []layer) ([]mappedExtent, error) {
 	spec, err := chainSpec(p, layers)
 	if err != nil {
 		return nil, err
 	}
-	out, err := runTool(ctx, toolImage, "map", "-U", "--output=json", spec)
+	out, err := runTool(ctx, toolImage, "map", "--force-share", "--output=json", spec)
 	if err != nil {
 		return nil, err
 	}
@@ -229,9 +210,7 @@ func mapLayers(ctx context.Context, p diskPaths, layers []layer) ([]mappedExtent
 	return slices.DeleteFunc(extents, func(x mappedExtent) bool { return !x.Present }), nil
 }
 
-// dirtyFrames lists the ranges layers hold and the frames they write any
-// of, ascending.
-func dirtyFrames(ctx context.Context, p diskPaths, layers []layer) ([]mappedExtent, []uint32, error) {
+func dirtyFrames(ctx context.Context, p diskPaths, layers []layer) ([]mappedExtent, []int, error) {
 	if len(layers) == 0 {
 		return nil, nil, nil
 	}
@@ -239,24 +218,19 @@ func dirtyFrames(ctx context.Context, p diskPaths, layers []layer) ([]mappedExte
 	if err != nil {
 		return nil, nil, err
 	}
-	var dirty []uint32
+	var dirty []int
 	for _, x := range extents {
-		for i := x.Start / imagefs.FrameSize; i <= (x.Start+x.Length-1)/imagefs.FrameSize; i++ {
-			if n := len(dirty); n == 0 || dirty[n-1] < uint32(i) { //nolint:gosec // Frame counts fit a uint32.
-				dirty = append(dirty, uint32(i)) //nolint:gosec // Frame counts fit a uint32.
+		for i := int(x.Start / imagefs.FrameSize); i <= int((x.Start+x.Length-1)/imagefs.FrameSize); i++ {
+			if n := len(dirty); n == 0 || dirty[n-1] < i {
+				dirty = append(dirty, i)
 			}
 		}
 	}
 	return extents, dirty, nil
 }
 
-// storeFrames reads each dirty frame as the sealed stack shows it, the base
-// generation's bytes at basePath under the sealed layers' writes, stores
-// those the bucket lacks, filling their entries in next, and keeps each in
-// the disk's frames directory for the snapshotter's cache. It returns the
-// bytes stored.
 func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, sealed []layer, extents []mappedExtent,
-	base imagefs.DiskIndex, basePath string, dirty []uint32, next *imagefs.DiskIndex,
+	base imagefs.DiskIndex, basePath string, dirty []int, next *imagefs.DiskIndex,
 ) (int64, error) {
 	if err := os.RemoveAll(p.framesDir()); err != nil {
 		return 0, fmt.Errorf("clear the frames directory: %w", err)
@@ -269,7 +243,7 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 	defer func() {
 		for _, f := range files {
 			if f != nil {
-				_ = f.Close() // Read only.
+				_ = f.Close()
 			}
 		}
 	}()
@@ -280,12 +254,10 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 	}
 	var baseFile *os.File
 	if basePath != "" {
-		// O_NOATIME keeps these reads out of the disk's start trace and
-		// recent frames.
-		if baseFile, err = os.OpenFile(basePath, os.O_RDONLY|syscall.O_NOATIME, 0); err != nil { //nolint:gosec // The snapshotter's file.
+		if baseFile, err = os.OpenFile(basePath, os.O_RDONLY|layersource.UntracedOpen, 0); err != nil {
 			return 0, fmt.Errorf("open the base generation: %w", err)
 		}
-		defer func() { _ = baseFile.Close() }() // Read only.
+		defer func() { _ = baseFile.Close() }()
 	}
 	stored := map[[sha256.Size]byte]bool{}
 	for _, f := range base.Frames {
@@ -293,10 +265,9 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 	}
 	encoder, err := imagefs.NewDiskFrameEncoder(frameWorkers)
 	if err != nil {
-		return 0, err //nolint:wrapcheck // The encoder names itself.
+		return 0, err
 	}
 	var added atomic.Int64
-	// Frames of equal bytes are kept and upload once.
 	type upload struct {
 		once sync.Once
 		err  error
@@ -305,9 +276,8 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 	uploads := map[[sha256.Size]byte]*upload{}
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(frameWorkers)
-	for _, frame := range dirty {
+	for _, i := range dirty {
 		group.Go(func() error {
-			i := int(frame)
 			data := make([]byte, next.FrameLen(i))
 			if baseFile != nil && i < len(base.Frames) && !base.Frames[i].Zero() {
 				n := min(len(data), base.FrameLen(i))
@@ -334,7 +304,7 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 				if u.err = os.WriteFile(filepath.Join(p.dir(), f.Name()), data, 0o600); u.err != nil || stored[f.Digest] {
 					return
 				}
-				if u.err = objects.Put(groupCtx, imagefs.DiskPrefix(p.id)+f.Name(), packed); u.err == nil {
+				if u.err = objects.Put(groupCtx, hostproto.DiskPrefix(p.id)+f.Name(), packed); u.err == nil {
 					added.Add(f.Size)
 				}
 			})
@@ -342,13 +312,11 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return 0, err //nolint:wrapcheck // Each frame names itself.
+		return 0, err
 	}
 	return added.Load(), nil
 }
 
-// overlay copies into data, the frame at off, what extents hold of it from
-// the sealed layers' files, top first by depth.
 func overlay(data []byte, off int64, extents []mappedExtent, files []*os.File) error {
 	end := off + int64(len(data))
 	for _, x := range extents {
@@ -400,7 +368,8 @@ func (e *Engine) commit(ctx context.Context, p diskPaths, state *diskState, orph
 		if err := telemetry.Step(ctx, "diskengine.rebase", func(ctx context.Context) error { return rebase(ctx, p, state, path) }); err != nil {
 			return err
 		}
-		if a.BasePath, a.BaseDevice, err = served(path); err != nil {
+		a.BasePath = path
+		if a.BaseMount, err = servingMount(path); err != nil {
 			return err
 		}
 	}
@@ -467,9 +436,6 @@ func (e *Engine) Collect(ctx context.Context, diskID string, store Store, remove
 	})
 }
 
-// collectOrphans adds to the collection each orphan's index and the frames
-// it names that the base does not. Their bytes were never counted as the
-// disk's. An index gone or unreadable names no frames.
 func collectOrphans(ctx context.Context, p diskPaths, state *diskState, store Store) error {
 	objects, err := openStore(store)
 	if err != nil {
@@ -484,7 +450,7 @@ func collectOrphans(ctx context.Context, p diskPaths, state *diskState, store St
 		named[f.Name()] = true
 	}
 	for _, o := range state.Collect.Orphans {
-		key := imagefs.DiskIndexKey(p.id, o.Generation, o.IndexSHA256)
+		key := hostproto.DiskIndexKey(p.id, o.Generation, o.IndexSHA256)
 		raw, err := objects.Get(ctx, key, imagefs.MaxIndexSize)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -493,7 +459,7 @@ func collectOrphans(ctx context.Context, p diskPaths, state *diskState, store St
 			for _, f := range ix.Frames {
 				if !f.Zero() && !named[f.Name()] {
 					named[f.Name()] = true
-					state.Collect.Keys = append(state.Collect.Keys, collectKey{Key: imagefs.DiskPrefix(p.id) + f.Name()})
+					state.Collect.Keys = append(state.Collect.Keys, collectKey{Key: hostproto.DiskPrefix(p.id) + f.Name()})
 				}
 			}
 		}

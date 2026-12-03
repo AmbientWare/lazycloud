@@ -35,11 +35,9 @@ func addCredit(ctx context.Context, q *Queries, g creditGrant) (uuid.UUID, error
 	return id, nil
 }
 
-// ensureAccount creates user's account with its trial credit when it does
-// not exist yet.
-func ensureAccount(ctx context.Context, q *Queries, user uuid.UUID) error {
-	if err := q.EnsureAccounts(ctx, EnsureAccountsParams{UserIds: []uuid.UUID{user}, TrialNanos: TrialNanos, TrialDays: TrialDays}); err != nil {
-		return fmt.Errorf("ensure billing account: %w", err)
+func ensureAccount(ctx context.Context, q *Queries, users ...uuid.UUID) error {
+	if err := q.EnsureAccounts(ctx, EnsureAccountsParams{UserIds: users, TrialNanos: TrialNanos, TrialDays: TrialDays}); err != nil {
+		return fmt.Errorf("ensure billing accounts: %w", err)
 	}
 	return nil
 }

@@ -34,9 +34,10 @@ the stack, and `lazycloud machine join --name m1 --workspaces dev` enrolls
 another machine from the agent release run.sh published. A join runs as root
 and switches that machine's Docker to the snapshotter, restarting it
 (docs/platform/compute.mdx says how to revert), so the VM is the easier host.
-The end-to-end Python checks run with `LAZYCLOUD_TEST_ENDPOINT`,
-`LAZYCLOUD_TEST_TOKEN` and `LAZYCLOUD_TEST_WORKSPACE` set to the exported
-values: `uv run --group dev pytest -x -s python/tests/acceptance`.
+The Python tests that need a running platform read `LAZYCLOUD_TEST_ENDPOINT`,
+`LAZYCLOUD_TEST_TOKEN` and `LAZYCLOUD_TEST_WORKSPACE`, which run.sh prints on
+its second export line, and skip without them:
+`uv run --group dev pytest -x -s python/tests/acceptance python/lazycloud/tests/test_*_live.py`.
 
 ## Test VM
 
@@ -47,16 +48,36 @@ go.mod pins and installs the snapshotter with CI's script. It mounts the
 main checkout, worktrees included, at the same path, so edits need no copy,
 and reaches the compose test stack on this machine, which must be up.
 
-- `up` creates or starts the VM and installs this tree's snapshotter while
-  no container runs there. The first takes about three minutes after a
-  one-time 1.8 GB image download; later ones take seconds.
+- `up` creates or starts the VM, marks it a host-test machine and installs
+  this tree's snapshotter while no container runs there. The first takes
+  about three minutes after a one-time 1.8 GB image download; later ones
+  take seconds.
 - `test ARGS` runs `go test ARGS` as root in this tree, for example
-  `test -race -run TestVolumes ./internal/agent`. That package converts
-  its test images first, which takes two minutes under -race and 20
-  seconds without.
+  `test -race -tags hostruntime -run TestVolumes ./internal/agent`. Each
+  test image is converted the first time a test uses it.
 - `acceptance ARGS` runs `deploy/local/acceptance.sh`, as CI's acceptance
   job does, with ARGS added to its `go test`.
 - `down` stops the VM; `reset` deletes it.
+
+The agent suite (`./internal/agent` with the `hostruntime` tag) and
+acceptance each take the machine before their first test:
+
+- They run only on a machine that has `/etc/lazycloud-host-test`. `up`,
+  `test` and `acceptance` create it in the VM and CI's host jobs on their
+  runners. Anywhere else the suite fails with one line that says so and
+  changes nothing; `sudo touch /etc/lazycloud-host-test` marks a machine
+  whose images and build cache may be deleted.
+- They need `bin/geesefs`. Without it the whole agent suite fails before its
+  first test; `deploy/local/fetch-geesefs.sh` fetches it, and `acceptance`
+  does so itself.
+- One suite runs at a time. A suite locks the marker until its process
+  ends, and a second one started meanwhile fails at once.
+- The suite then resets the machine: it removes the containers the suites
+  started, the build cache, every lazily pulled layer and the images on one,
+  and restarts the snapshotter, so a run gets nothing from the one before
+  it. Other containers and their images stay. If one of them runs on a
+  lazily pulled layer, the suite names it and fails before it deletes
+  anything else.
 
 ## Services
 

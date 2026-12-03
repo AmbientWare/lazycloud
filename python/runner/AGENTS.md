@@ -1,12 +1,16 @@
 # Runner
 
-- Execute inside user containers with `lazycloud._shared`, `lazycloud.contracts`
-  and user code only. No backend dependencies. Serve the local runner protocol;
-  transport, heartbeats, result transfer and draining belong to the host
-  runtime. Keep module entrypoints importable.
-- Report guarded user imports as user failures. The runner ships in the
-  read-only managed runtime the agent mounts into each container.
-- Keep invocation identity/output in context variables, not process globals.
-  Install stdout routing once; overlapping redirects are unsafe.
-- Preserve process-slot isolation and shared-interpreter semantics. Failed
-  `on_start` stops the container rather than serving without initialized state.
+`runner` loads a user's handler and runs attempts inside the container,
+serving the local runner protocol to the supervisor. Transport, heartbeats,
+result transfer and draining belong to the host runtime.
+
+- From `lazycloud`, import only `_shared`. Startup loads no API client, API
+  models or terminal; `tests/test_startup_imports.py` holds the list.
+- The runner ships in the read-only managed runtime the agent mounts into
+  each container.
+- A failed handler import or `on_start` hook reports `load_failed` with the
+  user's error and exits. Never serve without initialized state.
+- Attempts above a load's declared concurrency are a protocol error.
+  Concurrent attempts share one interpreter as threads.
+- Keep an attempt's identity and output in context variables, never process
+  globals. Install stdout routing once.

@@ -26,20 +26,12 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, pool: pool, billing: NewBilling(pool, Config{PublicURL: "https://lazycloud.test", SessionPool: pool}, slog.New(slog.NewTextHandler(io.Discard, nil)))}
 	// Containers' measured use is complete through tomorrow unless a test
 	// holds the rollup watermark back.
-	f.exec("update container_metric_rollup set rolled_through = now() + interval '1 day'")
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = now() + interval '1 day'")
 	return f
 }
 
-var names atomic.Int64 //nolint:gochecknoglobals // Unique names across one test binary.
+var names atomic.Int64
 
-func (f *fixture) exec(sql string, args ...any) {
-	f.t.Helper()
-	if _, err := f.pool.Exec(f.t.Context(), sql, args...); err != nil {
-		f.t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-// user inserts a user.
 func (f *fixture) user() uuid.UUID {
 	f.t.Helper()
 	var id uuid.UUID

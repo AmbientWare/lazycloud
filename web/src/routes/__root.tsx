@@ -63,23 +63,14 @@ function RootComponent() {
   );
 }
 
-/**
- * Last-resort boundary for an uncaught render error anywhere in the tree. It
- * owns its own document shell because it replaces the entire root component,
- * and it must not depend on providers the failed tree may not have mounted.
- */
 function RootErrorComponent({ error, reset }: ErrorComponentProps) {
   return (
     <RootDocument>
       <PreShellScreen role="alert">
-        <div className="flex items-center gap-2.5">
-          <img src="/lazycloud.png" alt="" className="size-7" />
-          <span className="text-lg font-bold text-brand">LazyCloud</span>
-        </div>
-        <div className="mt-4 flex items-start gap-2.5">
+        <div className="flex items-start gap-2.5">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
           <div className="min-w-0">
-            <h1 className="text-base font-semibold">Something went wrong</h1>
+            <h1 className="text-xl font-semibold">Something went wrong</h1>
             <p className="mt-1 break-words text-sm text-muted-foreground">
               {error instanceof Error && error.message
                 ? error.message
@@ -103,7 +94,7 @@ function RootErrorComponent({ error, reset }: ErrorComponentProps) {
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html className="dark" lang="en">
+    <html lang="en">
       <head>
         <HeadContent />
       </head>

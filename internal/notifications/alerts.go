@@ -8,33 +8,33 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-)
 
-// AdminAlerts is where administrator alerts go and the fleet spend that
-// raises them. An empty Email sends none; a nil limit alerts on nothing.
-type AdminAlerts struct {
-	Email             string
-	HourlyLimitMicros *int64
-	DailyLimitMicros  *int64
-}
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+)
 
 // AdminAlerts returns the alert settings, empty before an administrator
 // sets them.
-func (n *Notifications) AdminAlerts(ctx context.Context) (AdminAlerts, error) {
-	row, err := n.queries.AdminAlerts(ctx)
+func (n *Notifications) AdminAlerts(ctx context.Context) (apitypes.AdminAlerts, error) {
+	return readAdminAlerts(ctx, n.queries)
+}
+
+func readAdminAlerts(ctx context.Context, q *Queries) (apitypes.AdminAlerts, error) {
+	row, err := q.AdminAlerts(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AdminAlerts{}, nil
+		return apitypes.AdminAlerts{}, nil
 	}
 	if err != nil {
-		return AdminAlerts{}, fmt.Errorf("read admin alerts: %w", err)
+		return apitypes.AdminAlerts{}, fmt.Errorf("read admin alerts: %w", err)
 	}
-	return AdminAlerts(row), nil
+	return apitypes.AdminAlerts{Email: row.Email, HourlyLimitMicros: row.HourlyLimitMicros, DailyLimitMicros: row.DailyLimitMicros}, nil
 }
 
 // SetAdminAlerts replaces the alert settings. Spend already over a changed
 // limit alerts on the next check.
-func (n *Notifications) SetAdminAlerts(ctx context.Context, a AdminAlerts) error {
-	if err := n.queries.SetAdminAlerts(ctx, SetAdminAlertsParams(a)); err != nil {
+func (n *Notifications) SetAdminAlerts(ctx context.Context, a apitypes.AdminAlerts) error {
+	if err := n.queries.SetAdminAlerts(ctx, SetAdminAlertsParams{
+		Email: a.Email, HourlyLimitMicros: a.HourlyLimitMicros, DailyLimitMicros: a.DailyLimitMicros,
+	}); err != nil {
 		return fmt.Errorf("set admin alerts: %w", err)
 	}
 	return nil
@@ -54,14 +54,11 @@ type Fact struct{ Label, Value, Link string }
 // EnqueueAdminAlert queues an alert to the administrators' address in tx;
 // nothing when no address is set.
 func EnqueueAdminAlert(ctx context.Context, tx pgx.Tx, alert Alert) error {
-	row, err := New(tx).AdminAlerts(ctx)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Email == "" {
-		return nil
+	settings, err := readAdminAlerts(ctx, New(tx))
+	if err != nil || settings.Email == "" {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("read admin alerts: %w", err)
-	}
-	return enqueueAlert(ctx, tx, row.Email, alert)
+	return enqueueAlert(ctx, tx, settings.Email, alert)
 }
 
 func enqueueAlert(ctx context.Context, tx pgx.Tx, to string, a Alert) error {
@@ -101,7 +98,6 @@ func (n *Notifications) AlertSpend(ctx context.Context, hourlyMicros, dailyMicro
 		if err != nil {
 			return err
 		}
-		// Without an address nothing is sent, so nothing counts as over.
 		over := func(limit *int64, spent int64) bool { return row.Email != "" && limit != nil && spent > *limit }
 		hourly, daily := over(row.HourlyLimitMicros, hourlyMicros), over(row.DailyLimitMicros, dailyMicros)
 		for _, c := range []struct {
@@ -138,7 +134,6 @@ func (n *Notifications) AlertSpend(ctx context.Context, hourlyMicros, dailyMicro
 	return nil
 }
 
-// dollars formats USD micros to the cent.
 func dollars(micros int64) string {
 	cents := (micros + 5_000) / 10_000
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)

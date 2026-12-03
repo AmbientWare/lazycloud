@@ -105,9 +105,8 @@ set state = 'discarded', settled_at = now(), lease_until = null
 where id = any($1::uuid[]) and state = 'queued'
 `
 
-// A message still waiting is never sent. One being delivered keeps its lease
-// and settles as sent or failed only while it is queued, so it stays
-// discarded.
+// A message still waiting is never sent. One a pass is delivering stays
+// discarded: sent, retry and failed settle only a queued message.
 func (q *Queries) DiscardQueued(ctx context.Context, ids []uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, discardQueued, ids)
 	if err != nil {

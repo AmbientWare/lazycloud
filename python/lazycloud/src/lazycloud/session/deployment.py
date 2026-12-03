@@ -1,5 +1,3 @@
-"""Deploy app functions, prepare working-tree releases and resolve deployment names."""
-
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +6,7 @@ import queue
 import re
 import threading
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -66,8 +64,6 @@ _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
 
 
 class WorkloadDefinition(Protocol):
-    """What a deployment needs of a function, endpoint, ASGI app, pod or sandbox."""
-
     _app_slug: str
     image: Image
 
@@ -80,9 +76,7 @@ class WorkloadDefinition(Protocol):
     @property
     def resource_name(self) -> str: ...
 
-    def handler_reference(self) -> str | None:
-        """The `module:qualname` the runner imports; None for a pod or sandbox."""
-        ...
+    def handler_reference(self) -> str | None: ...
 
     def workload_spec(
         self, *, handler: Any, source_sha256: str, image: ImageBuildResult
@@ -98,37 +92,28 @@ class ImageBuildError(DeploymentOperationError):
 
 
 class DeploymentRefusedError(DeploymentOperationError):
-    """A deploy refused before it changed anything, with every reason."""
-
     def __init__(self, refusals: Sequence[DeploymentRefusal]) -> None:
         self.refusals = list(refusals)
         super().__init__("\n".join(refusal_line(refusal) for refusal in self.refusals))
 
 
 def refusal_line(refusal: DeploymentRefusal) -> str:
-    """One refusal as a line naming the workload, the limit and how to lift it."""
     return f"{refusal.kind.value} {refusal.name}: {refusal.message}; {refusal.remedy}"
 
 
 @dataclass(frozen=True, slots=True)
 class AppFunctions:
-    """The functions of one app that a deployment makes current."""
-
     app: str
     functions: tuple[WorkloadDefinition, ...]
     prune: bool = False
 
 
-# A plan runs before any image builds or source uploads, so each definition
-# is built against these stand-ins and only the fields the plan checks are
-# sent.
 _PLANNED_SOURCE = "0" * 64
 _PLANNED_IMAGE = "img_" + "0" * 24
 _PLANNED_FIELDS = {"kind", "name", "resources", "autoscaler", "placement", "disks", "secrets"}
 
 
 def plan_request(target: AppFunctions, *, name: str | None = None) -> DeploymentPlanRequest:
-    """The plan request for a deployment of `target`; `name` overrides each workload's name."""
     return DeploymentPlanRequest(
         workloads=[plan_workload(function, name=name) for function in target.functions],
         prune=target.prune,
@@ -138,7 +123,6 @@ def plan_request(target: AppFunctions, *, name: str | None = None) -> Deployment
 def plan_workload(
     function: WorkloadDefinition, *, name: str | None = None
 ) -> DeploymentPlanWorkload:
-    """What the plan checks of a workload: its account's limits and the secrets it names."""
     from lazycloud.abstractions.image import ImageBuildResult
 
     spec = function.workload_spec(
@@ -153,7 +137,6 @@ def plan_workload(
 
 
 def refuse_planned(targets: Sequence[AppFunctions], *, client: ApiClient, workspace: str) -> None:
-    """Raise DeploymentRefusedError, before anything builds, when a plan of `targets` refuses."""
     refusals = [
         refusal
         for target in targets
@@ -167,16 +150,12 @@ def refuse_planned(targets: Sequence[AppFunctions], *, client: ApiClient, worksp
 
 @dataclass(frozen=True, slots=True)
 class DeploymentReference:
-    """A deployed workload and, for a `NAME-vN` reference, the version it names."""
-
     deployment: Workload
     version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class DeploymentSubmission:
-    """A task submitted to a deployment's active version."""
-
     task: Task
 
     @property
@@ -185,7 +164,6 @@ class DeploymentSubmission:
 
     @property
     def output(self) -> str:
-        """What the task printed so far."""
         return self.task.output()
 
     @property
@@ -194,11 +172,9 @@ class DeploymentSubmission:
 
     @property
     def exit_code(self) -> int | None:
-        """Always None: tasks fail with a typed failure rather than an exit code."""
         return None
 
     def result(self, *, wait: bool = False) -> object:
-        """The task's value; a task that did not succeed raises."""
         result = self.task.result(wait=wait)
         if not result.ok:
             detail = f": {result.error}" if result.error else ""
@@ -243,15 +219,12 @@ class Deployment:
 
 @dataclass(slots=True)
 class DeploymentClient:
-    """Find and manage deployments in one workspace with the active profile."""
-
     workspace: str | None = None
     client: ApiClient | None = None
 
     def list(
         self, *, app: str | None = None, name: str | None = None, limit: int = 100
     ) -> list[Workload]:
-        """Deployments by app and name, up to `limit`."""
         client, workspace = self._session()
         found = (
             item
@@ -272,13 +245,11 @@ class DeploymentClient:
         return Deployment(deployment=self.get(deployment_id_or_name), client=self)
 
     def stop(self, deployment_id_or_name: str, *, app: str | None = None) -> Workload:
-        """Stop a deployment; `NAME-vN` must name its active version."""
         client, workspace = self._session()
         deployment = self._active(client, workspace, deployment_id_or_name, app, "stop")
         return client.stop_workload(workspace, deployment.app, deployment.kind, deployment.name)
 
     def start(self, deployment_id_or_name: str, *, app: str | None = None) -> Workload:
-        """Start a deployment; `NAME-vN` makes version N active first."""
         client, workspace = self._session()
         reference = resolve_deployment(client, workspace, deployment_id_or_name, app=app)
         deployment = reference.deployment
@@ -289,7 +260,6 @@ class DeploymentClient:
     def scale(
         self, deployment_id_or_name: str, containers: int, *, app: str | None = None
     ) -> Workload:
-        """Hold a pod at `containers` containers; `NAME-vN` must name its active version."""
         client, workspace = self._session()
         deployment = self._active(client, workspace, deployment_id_or_name, app, "scale")
         return client.scale_workload(
@@ -297,7 +267,6 @@ class DeploymentClient:
         )
 
     def delete(self, deployment_id_or_name: str, *, app: str | None = None) -> Workload:
-        """Delete a deployment and every version of it; a single version cannot be deleted."""
         client, workspace = self._session()
         reference = resolve_deployment(client, workspace, deployment_id_or_name, app=app)
         if reference.version is not None:
@@ -328,7 +297,6 @@ class DeploymentClient:
         *args: object,
         kwargs: dict[str, object] | None = None,
     ) -> DeploymentSubmission:
-        """Submit one task with these arguments to the deployment's active version."""
         client, workspace = self._session()
         selected = self.get(deployment) if isinstance(deployment, str) else deployment
         parent = parent_task_id()
@@ -354,32 +322,56 @@ def deploy_functions(
     source_root: str | Path | None = None,
     terminal: Terminal | None = None,
 ) -> list[AppDeployment]:
-    """Upload the source the functions import from and deploy each app.
-
-    Every function's options are checked before any bytes move, so an
-    unsupported option never leaves a half-deployed app.
-    """
     terminal = terminal or Terminal(quiet=True)
     refuse_planned(targets, client=client, workspace=workspace)
     functions = [function for target in targets for function in target.functions]
     specs = _workload_specs(
         functions, client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )
-    # With several apps, every app takes its new workloads before any app
-    # loses an omitted one, so a refused later app leaves nothing pruned.
-    staged = len(targets) > 1 and any(target.prune for target in targets)
+    prune_after_every_app_adds = len(targets) > 1 and any(target.prune for target in targets)
+    deployments = _add_workloads(
+        targets,
+        specs,
+        client=client,
+        workspace=workspace,
+        terminal=terminal,
+        prune_after_every_app_adds=prune_after_every_app_adds,
+    )
+    _prune_omitted_workloads(
+        targets,
+        specs,
+        deployments,
+        client=client,
+        workspace=workspace,
+        terminal=terminal,
+        prune_after_every_app_adds=prune_after_every_app_adds,
+    )
+    return [deployment for deployment in deployments if deployment is not None]
 
-    def request(target: AppFunctions, *, prune: bool) -> DeploymentRequest:
-        return DeploymentRequest(
-            workloads=[specs[id(function)] for function in target.functions], prune=prune
-        )
 
+def _deployment_request(
+    target: AppFunctions, specs: Mapping[int, WorkloadSpec], *, prune: bool
+) -> DeploymentRequest:
+    return DeploymentRequest(
+        workloads=[specs[id(function)] for function in target.functions], prune=prune
+    )
+
+
+def _add_workloads(
+    targets: Sequence[AppFunctions],
+    specs: Mapping[int, WorkloadSpec],
+    *,
+    client: ApiClient,
+    workspace: str,
+    terminal: Terminal,
+    prune_after_every_app_adds: bool,
+) -> list[AppDeployment | None]:
     deployments: list[AppDeployment | None] = []
     for target in targets:
-        if staged and not target.functions:
-            # An app with no workloads only prunes, in the second pass.
+        if prune_after_every_app_adds and not target.functions:
             deployments.append(None)
             continue
+        prune = target.prune and not prune_after_every_app_adds
         with ExitStack() as stack:
             steps = [
                 stack.enter_context(terminal.step("Runtime", function.resource_name))
@@ -387,7 +379,7 @@ def deploy_functions(
             ]
             try:
                 deployment = client.deploy_app(
-                    workspace, target.app, request(target, prune=target.prune and not staged)
+                    workspace, target.app, _deployment_request(target, specs, prune=prune)
                 )
             except ApiError as exc:
                 if exc.refusals:
@@ -397,19 +389,30 @@ def deploy_functions(
             for function, step in zip(target.functions, steps, strict=True):
                 _runtime_done(step, function.resource_name, releases[function.resource_name])
         deployments.append(deployment)
+    return deployments
+
+
+def _prune_omitted_workloads(
+    targets: Sequence[AppFunctions],
+    specs: Mapping[int, WorkloadSpec],
+    deployments: list[AppDeployment | None],
+    *,
+    client: ApiClient,
+    workspace: str,
+    terminal: Terminal,
+    prune_after_every_app_adds: bool,
+) -> None:
     for n, target in enumerate(targets):
         if not target.prune:
             continue
         with terminal.step("Prune", target.app) as step:
-            if staged:
-                # The specs are unchanged, so this reuses the releases just made.
+            if prune_after_every_app_adds:
                 deployments[n] = client.deploy_app(
-                    workspace, target.app, request(target, prune=True)
+                    workspace, target.app, _deployment_request(target, specs, prune=True)
                 )
             done = deployments[n]
             assert done is not None
             step.done(f"{done.removed_versions} deployment versions removed")
-    return [deployment for deployment in deployments if deployment is not None]
 
 
 def prepare_release(
@@ -420,7 +423,6 @@ def prepare_release(
     source_root: str | Path | None = None,
     terminal: Terminal | None = None,
 ) -> Release:
-    """Upload the working tree and return the release that runs this definition of it."""
     terminal = terminal or Terminal(quiet=True)
     spec = _workload_specs(
         [function], client=client, workspace=workspace, source_root=source_root, terminal=terminal
@@ -444,11 +446,6 @@ def prepare_spec(
     source_root: str | Path | None = None,
     terminal: Terminal | None = None,
 ) -> tuple[WorkloadSpec, tuple[str, ...]]:
-    """Ready one workload's image and source, as a deploy does, without deploying it.
-
-    Returns the definition and the module prefix its files sit under in the
-    container's workspace.
-    """
     terminal = terminal or Terminal(quiet=True)
     spec = _workload_specs(
         [workload], client=client, workspace=workspace, source_root=source_root, terminal=terminal
@@ -460,10 +457,6 @@ def prepare_spec(
 def resolve_deployment(
     client: ApiClient, workspace: str, reference: str, *, app: str | None = None
 ) -> DeploymentReference:
-    """Find a deployment by id, by exact name, or as `NAME-vN` for version N of NAME.
-
-    `app` limits the names to one app's deployments.
-    """
     try:
         workload_id = UUID(reference)
     except ValueError:
@@ -498,7 +491,6 @@ def _workload_specs(
     source_root: str | Path | None,
     terminal: Terminal,
 ) -> dict[int, WorkloadSpec]:
-    """Each function's API definition after its image and source are in place."""
     root = Path(source_root or ".").expanduser().resolve()
     if not root.is_dir():
         raise DeploymentOperationError(f"deployment source root is not a directory: {root}")
@@ -532,10 +524,6 @@ def _prepare_images(
     workspace: str,
     terminal: Terminal,
 ) -> dict[int, ImageBuildResult]:
-    """Make each distinct image ready once, keyed by the function's id().
-
-    Up to `MAX_IMAGE_PREPARATIONS` distinct images build at once.
-    """
     distinct: dict[str, Image] = {}
     keys: dict[int, str] = {}
     for function in functions:
@@ -553,8 +541,6 @@ def _prepare_images(
             raise ImageBuildError(msg)
         return result
 
-    # Daemon threads, so a failed build or Ctrl+C returns at once instead of
-    # waiting for the other builds' remote polling to end.
     finished: queue.SimpleQueue[tuple[str, ImageBuildResult | None, BaseException | None]] = (
         queue.SimpleQueue()
     )
@@ -597,12 +583,6 @@ def _runtime_done(step: TerminalStep, name: str, release: Release) -> None:
 def _source_placement(
     function: WorkloadDefinition, root: Path
 ) -> tuple[str | None, tuple[str, ...] | None]:
-    """The handler reference inside the archive and the archive's module prefix.
-
-    A pod has no handler and gets the source root as its workspace. A sandbox
-    gets it only with `sync_local_dir`; otherwise its prefix is None and it
-    runs on an empty archive.
-    """
     handler = function.handler_reference()
     if handler is None:
         return None, () if getattr(function, "sync_local_dir", True) else None
@@ -658,7 +638,6 @@ def _store_source(
     *,
     progress: Callable[[int], None],
 ) -> None:
-    """Make the archive present by digest, sending its bytes only when missing."""
     request = SourceUploadRequest(sha256=archive.sha256, size_bytes=archive.size)
     state = client.create_source_upload(workspace, request)
     if state.present:

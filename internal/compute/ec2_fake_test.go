@@ -11,21 +11,12 @@ import (
 	"time"
 )
 
-// fakeEC2 is a small EC2 region, us-east-2, on the emulator: instances and Spot
-// requests that StopInstances, StartInstances, TerminateInstances,
-// CancelSpotInstanceRequests and RunInstances change, and the describe
-// calls with the filters compute sends. Each error it answers is one EC2
-// gave, named beside it with its record. A refuse hook answers a call with
-// an error instead.
 type fakeEC2 struct {
 	mu        sync.Mutex
 	instances map[string]*fakeInstance
 	requests  map[string]*fakeSpotRequest
 	refuse    func(call awsCall) (awsReply, bool)
 	launched  int
-	// lag is how long DescribeInstances keeps reporting an instance's state
-	// from before its last change, as EC2's eventually consistent reads do.
-	lag time.Duration
 }
 
 type fakeInstance struct {
@@ -37,13 +28,9 @@ type fakeInstance struct {
 	SpotRequest string
 	StateReason string
 	Tags        map[string]string
-	// Was is the state before the last change, at Changed.
-	Was     string
-	Changed time.Time
+	Was         string
 }
 
-// empty answers a call to a region the fake does not hold: describe calls
-// list nothing.
 func (f *fakeEC2) empty(call awsCall) awsReply {
 	switch call.Action {
 	case "DescribeInstances":
@@ -52,14 +39,6 @@ func (f *fakeEC2) empty(call awsCall) awsReply {
 		return ok(`<DescribeSpotInstanceRequestsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><spotInstanceRequestSet/></DescribeSpotInstanceRequestsResponse>`)
 	}
 	return ec2Error(http.StatusBadRequest, "InvalidInstanceID.NotFound", "no such instance in the region")
-}
-
-// shown is the state DescribeInstances reports for i.
-func (f *fakeEC2) shown(i *fakeInstance) string {
-	if f.lag > 0 && i.Was != "" && time.Since(i.Changed) < f.lag {
-		return i.Was
-	}
-	return i.State
 }
 
 type fakeSpotRequest struct {
@@ -84,7 +63,6 @@ func newFakeEC2(e *awsEmulator) *fakeEC2 {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
-				// Another region holds none of the fake's instances.
 				return f.empty(call)
 			}
 			if f.refuse != nil {
@@ -98,7 +76,6 @@ func newFakeEC2(e *awsEmulator) *fakeEC2 {
 	return f
 }
 
-// add puts an instance in the region, tagged for the test fleet and host.
 func (f *fakeEC2) add(i fakeInstance, host string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -150,7 +127,6 @@ func (f *fakeEC2) request(id string) fakeSpotRequest {
 	return *f.requests[id]
 }
 
-// filters reads Filter.N.Name and its values.
 func filters(form url.Values) map[string][]string {
 	out := map[string][]string{}
 	for n := 1; ; n++ {
@@ -195,7 +171,7 @@ func (f *fakeEC2) describeInstances(call awsCall) awsReply {
 		fmt.Fprintf(&b, `<item><reservationId>r-%s</reservationId><ownerId>111122223333</ownerId><instancesSet><item>`+
 			`<instanceId>%s</instanceId><instanceType>%s</instanceType><instanceState><code>%d</code><name>%s</name></instanceState>`+
 			`<launchTime>%s</launchTime><hibernationOptions><configured>%t</configured></hibernationOptions>`,
-			esc(strings.TrimPrefix(i.ID, "i-")), esc(i.ID), esc(i.Type), instanceStateCode(f.shown(i)), esc(f.shown(i)),
+			esc(strings.TrimPrefix(i.ID, "i-")), esc(i.ID), esc(i.Type), instanceStateCode(i.State), esc(i.State),
 			i.Launched.UTC().Format(time.RFC3339), i.Hibernation)
 		if i.SpotRequest != "" {
 			fmt.Fprintf(&b, `<spotInstanceRequestId>%s</spotInstanceRequestId><instanceLifecycle>spot</instanceLifecycle>`, esc(i.SpotRequest))
@@ -222,8 +198,6 @@ func writeTags(b *strings.Builder, tags map[string]string) {
 	}
 }
 
-// stateChanges answers a Stop, Start or Terminate call after moving each
-// named instance with move.
 func (f *fakeEC2) stateChanges(call awsCall, response string, move func(*fakeInstance)) awsReply {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?><%s xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><instancesSet>`, response)
@@ -232,7 +206,7 @@ func (f *fakeEC2) stateChanges(call awsCall, response string, move func(*fakeIns
 		before := i.State
 		move(i)
 		if i.State != before {
-			i.Was, i.Changed = before, time.Now()
+			i.Was = before
 		}
 		fmt.Fprintf(&b, `<item><instanceId>%s</instanceId><currentState><code>%d</code><name>%s</name></currentState>`+
 			`<previousState><code>%d</code><name>%s</name></previousState></item>`,
@@ -257,11 +231,6 @@ func (f *fakeEC2) stop(call awsCall) awsReply {
 	})
 }
 
-// start starts stopped instances. The actuator starts a stopped Spot
-// reserve only once DescribeSpotInstanceRequests no longer lists its
-// request active, so it never meets EC2's refusal to start one whose
-// request is still active; TestASpotReserveStartsOnlyOnceEC2DisablesItsRequest
-// holds it to that order.
 func (f *fakeEC2) start(call awsCall) awsReply {
 	return f.stateChanges(call, "StartInstancesResponse", func(i *fakeInstance) {
 		if i.State == "stopped" {
@@ -275,9 +244,6 @@ func (f *fakeEC2) terminate(call awsCall) awsReply {
 		if i.State != "terminated" {
 			i.State = "shutting-down"
 		}
-		// A live persistent request relaunches its instance, which is why
-		// the platform role may cancel its tagged requests
-		// (CancelTaggedSpotRequests in the platform deployment's iam.tf).
 		if r, ok := f.requests[i.SpotRequest]; ok && r.State == "active" {
 			f.launched++
 			id := fmt.Sprintf("i-%017x", 0xf0000+f.launched)
@@ -328,8 +294,6 @@ func (f *fakeEC2) cancel(call awsCall) awsReply {
 	for _, id := range list(call.Form, "SpotInstanceRequestId") {
 		r, ok := f.requests[id]
 		if ok && r.Tags["lazycloud:fleet"] == "" {
-			// The platform role cancels only tagged requests
-			// (CancelTaggedSpotRequests in the platform deployment's iam.tf).
 			return ec2Error(http.StatusForbidden, "UnauthorizedOperation", "You are not authorized to perform this operation.")
 		}
 		if ok {
@@ -341,7 +305,6 @@ func (f *fakeEC2) cancel(call awsCall) awsReply {
 	return ok(b.String())
 }
 
-// run launches one instance, on a persistent Spot request when asked.
 func (f *fakeEC2) run(call awsCall) awsReply {
 	f.launched++
 	id := fmt.Sprintf("i-%017x", 0xa0000+f.launched)
@@ -349,7 +312,6 @@ func (f *fakeEC2) run(call awsCall) awsReply {
 		ID: id, State: "pending", Type: call.Form.Get("InstanceType"), Launched: time.Now(),
 		Hibernation: call.Form.Get("HibernationOptions.Configured") == "true", Tags: instanceTags(call.Form),
 	}
-	// Every Spot launch has a request, tagged as the call specifies.
 	request := ""
 	if call.Form.Get("InstanceMarketOptions.MarketType") == "spot" {
 		request = fmt.Sprintf("sir-%08d", f.launched)

@@ -10,13 +10,6 @@ from lazycloud._shared.env import importing_user_code
 
 
 def load_handler(reference: str) -> Callable[..., Any]:
-    """Import `module:qualname` from the working directory.
-
-    The working directory goes first on the path so user modules win over
-    installed ones. The runner imports its own modules before this runs, so a
-    user module cannot replace them.
-    """
-
     module_name, separator, qualname = reference.partition(":")
     if not separator or not module_name or not qualname:
         raise ValueError(f"handler reference must be 'module:qualname', got {reference!r}")

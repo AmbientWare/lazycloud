@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, Loader2 } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import {
   FilePreviewBody,
@@ -9,6 +10,7 @@ import {
   ImagePreview,
   TextPreview,
 } from "@/components/shared/FilePreview";
+import { useBlobUrl } from "@/components/shared/FilePreview/useBlobUrl";
 import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
@@ -28,12 +30,10 @@ import {
   type FileContents,
 } from "./file-contents";
 
-/** How many leading bytes a file that is not text or an image shows. */
 const HEX_PREVIEW_BYTES = 512;
 
 export type PreviewTarget = { path: string; file: Schemas["ContainerFile"] };
 
-/** A container file in the shared preview dialog, drawn as an image, text, or its first bytes. */
 export function ContainerFilePreviewDialog({
   workspace,
   containerId,
@@ -100,7 +100,7 @@ export function ContainerFilePreviewDialog({
           onClick={() => download.mutate()}
         >
           {download.isPending ? (
-            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Loader2 className="animate-spin" aria-hidden="true" />
           ) : (
             <Download aria-hidden="true" />
           )}
@@ -108,11 +108,7 @@ export function ContainerFilePreviewDialog({
         </Button>
       }
     >
-      {download.isError ? (
-        <p role="alert" className="shrink-0 border-b px-4 py-2 text-xs text-destructive">
-          {download.error.message}
-        </p>
-      ) : null}
+      <ActionError error={download.error} className="shrink-0 border-b px-4 py-2" />
       <FilePreviewBody pending={pending}>
         {query.isError ? (
           <div className="m-auto p-4">
@@ -153,46 +149,21 @@ function BinaryPreview({ bytes, oversizedImage }: { bytes: Uint8Array; oversized
           ? `Images over ${formatBytes(CONTAINER_FILE_IMAGE_PREVIEW_BYTES)} are not drawn. First ${formatBytes(shown.length)}:`
           : `First ${formatBytes(shown.length)}:`}
       </p>
-      <pre className="mono text-xs leading-5 whitespace-pre text-foreground">{hexDump(shown)}</pre>
+      <pre className="font-mono text-xs leading-5 whitespace-pre text-foreground">
+        {hexDump(shown)}
+      </pre>
     </div>
   );
 }
 
-/**
- * An object URL for image contents once the browser has decoded it, or `failed`
- * when it could not, so a mislabeled file falls back to its bytes.
- */
 function useDecodedImage(
   contents: FileContents | undefined,
   bytes: Uint8Array<ArrayBuffer> | undefined,
 ): { url: string | undefined; failed: boolean } {
-  const [state, setState] = useState<{
-    bytes: Uint8Array;
-    url?: string;
-    failed: boolean;
-  } | null>(null);
   const mime = contents?.kind === "image" ? contents.mime : undefined;
-
-  useEffect(() => {
-    if (!mime || !bytes) return;
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    let cancelled = false;
-    const image = new Image();
-    image.src = url;
-    image.decode().then(
-      () => {
-        if (!cancelled) setState({ bytes, url, failed: false });
-      },
-      () => {
-        if (!cancelled) setState({ bytes, failed: true });
-      },
-    );
-    return () => {
-      cancelled = true;
-      URL.revokeObjectURL(url);
-    };
-  }, [mime, bytes]);
-
-  const current = state?.bytes === bytes ? state : null;
-  return { url: current?.url, failed: current?.failed ?? false };
+  const blob = useMemo(
+    () => (mime && bytes ? new Blob([bytes], { type: mime }) : undefined),
+    [mime, bytes],
+  );
+  return useBlobUrl(blob, true);
 }

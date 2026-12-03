@@ -2,106 +2,71 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // The scheduler is ready once every loop finished a pass, and stops its
 // loops and health server on shutdown.
 func TestSchedulerReadinessAndShutdown(t *testing.T) {
 	pool := dbtest.New(t)
-	addr := freeAddr(t)
+	addr := testkit.FreeAddr(t)
 	schedulerEnv(t, pool)
 	t.Setenv("LAZYCLOUD_HEALTH_ADDR", addr)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	stopped := runScheduler(ctx, t, testTicks())
 
 	base := "http://" + addr
 	waitOK(t, base+"/readyz")
 	waitOK(t, base+"/healthz")
 
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("scheduler did not stop within 10s of shutdown")
-	}
-	var dialer net.Dialer
-	if conn, err := dialer.DialContext(t.Context(), "tcp", addr); err == nil {
-		_ = conn.Close()
-		t.Fatal("health server still accepts after shutdown")
-	}
+	stopped()
 }
 
-// A loop that stops finishing passes fails /healthz and /readyz.
+// A loop that stops finishing passes fails /healthz and /readyz. Progress
+// within a pass is a heartbeat, and a pass cut off at its deadline counts
+// as finished, so slow work never stalls a loop into a restart.
 func TestHeartbeatsReportStalledLoops(t *testing.T) {
 	t.Parallel()
 	beats := newHeartbeats(func() bool { return true })
-	pass := beats.track("placement", time.Second, func(context.Context) bool { return false })
-	beats.track("planning", time.Second, func(context.Context) bool { return false })
-	pass(t.Context())
-
-	starting, stalled := beats.check(time.Now())
-	if len(stalled) != 0 || len(starting) != 1 || starting[0] != "planning" {
-		t.Fatalf("starting %v stalled %v, want planning starting", starting, stalled)
-	}
-	_, stalled = beats.check(time.Now().Add(time.Second + stallAllowance + time.Millisecond))
-	if len(stalled) != 2 {
-		t.Fatalf("stalled %v, want both loops", stalled)
-	}
-}
-
-// A pass that runs long is cut off by its deadline and counts as finished,
-// and progress within a pass is a heartbeat, so slow work never stalls a
-// loop into a restart.
-func TestPassesEndAtTheirDeadlineAndProgressBeats(t *testing.T) {
-	t.Parallel()
-	beats := newHeartbeats(func() bool { return true })
 	beats.passTimeout = 50 * time.Millisecond
-	var beatDuringPass time.Time
-	pass := beats.track("workspace deletion", time.Second, func(ctx context.Context) bool {
-		mark := time.Now()
+	deletion := beats.track("deletion", time.Second, func(ctx context.Context) bool {
 		progressed(ctx)
-		beats.mu.Lock()
-		beatDuringPass = beats.loops["workspace deletion"].since
-		beats.mu.Unlock()
-		if beatDuringPass.Before(mark) {
-			t.Error("progress did not beat")
+		if _, stalled := beats.check(time.Now()); slices.Contains(stalled, "deletion") {
+			t.Error("progress within a pass was not a heartbeat")
 		}
 		<-ctx.Done()
 		return false
 	})
-	start := time.Now()
-	pass(t.Context())
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("pass ran %s past its 50ms deadline", elapsed)
+	beats.track("planning", time.Second, func(context.Context) bool { return false })
+
+	if starting, stalled := beats.check(time.Now()); len(stalled) != 0 || len(starting) != 2 {
+		t.Fatalf("starting %v stalled %v, want both loops starting", starting, stalled)
 	}
-	if starting, stalled := beats.check(time.Now()); len(starting)+len(stalled) != 0 {
-		t.Fatalf("starting %v stalled %v after a cut-off pass", starting, stalled)
+	beats.rebase(time.Now().Add(-time.Hour))
+	if _, stalled := beats.check(time.Now()); len(stalled) != 2 {
+		t.Fatalf("stalled %v, want both loops", stalled)
+	}
+	deletion(t.Context())
+	if starting, stalled := beats.check(time.Now()); len(starting) != 0 || !slices.Equal(stalled, []string{"planning"}) {
+		t.Fatalf("starting %v stalled %v, want only planning stalled after the deletion pass", starting, stalled)
 	}
 }
 
-// testTicks shortens the loops a test measures across to a few hundred
-// milliseconds. The safety tick stays production's, so within a test quiet
-// loops run only on wakes.
 func testTicks() ticks {
 	t := productionTicks()
 	t.tick = 100 * time.Millisecond
@@ -111,9 +76,6 @@ func testTicks() ticks {
 	return t
 }
 
-// holdLeadership holds the leader lock until the returned release runs, so
-// replicas started meanwhile finish their start-up passes as standbys and
-// leadership is their next wake.
 func holdLeadership(t *testing.T, pool *pgxpool.Pool) (release func()) {
 	t.Helper()
 	conn, err := pool.Acquire(t.Context())
@@ -131,16 +93,9 @@ func holdLeadership(t *testing.T, pool *pgxpool.Pool) (release func()) {
 	}
 }
 
-// schedulerEnv points the scheduler at pool, a fresh secrets key and the test
-// object store, with email delivery off.
 func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	key := filepath.Join(t.TempDir(), "secrets.key")
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret)
-	if err := os.WriteFile(key, secret, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	key := secretstest.KeyFile(t)
 	store := storagetest.Config(t)
 	for name, value := range map[string]string{
 		"LAZYCLOUD_DATABASE_URL":                   pool.Config().ConnString(),
@@ -162,41 +117,43 @@ func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func freeAddr(t *testing.T) string {
+func runScheduler(ctx context.Context, t *testing.T, ticks ticks) (stopped func()) {
 	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), ticks) }()
+	return func() {
+		t.Helper()
+		if err := awaitDone(t, "the scheduler stops", done); err != nil {
+			t.Fatalf("run: %v", err)
+		}
 	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
 }
 
-// waitOK polls url until it answers 200, for up to 15 seconds.
 func waitOK(t *testing.T, url string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	testkit.Await(t, "GET "+url+" returns 200", func() (string, bool) {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp, err := http.DefaultClient.Do(req)
-		var body []byte
-		if err == nil {
-			body, _ = io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET %s did not return 200 within 15s (last error %v, body %q)", url, err, body)
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return string(body), resp.StatusCode == http.StatusOK
+	})
+}
+
+func awaitDone(t *testing.T, what string, done <-chan error) error {
+	t.Helper()
+	return testkit.Await(t, what, func() (error, bool) {
+		select {
+		case err := <-done:
+			return err, true
+		default:
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	})
 }

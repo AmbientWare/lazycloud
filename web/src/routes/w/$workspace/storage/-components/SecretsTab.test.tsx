@@ -1,6 +1,6 @@
-import { testQueryClient } from "@/test/query-client";
+import { deferred } from "@/test/deferred";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
@@ -26,37 +26,31 @@ const revealed = (value: string) =>
   });
 
 it("keeps a pending reveal masked during deletion and allows a fresh reveal after it fails", async () => {
-  let resolveReveal: ((response: Response) => void) | undefined;
-  let response = new Promise<Response>((resolve) => {
-    resolveReveal = resolve;
-  });
+  const reveal = deferred<Response>();
+  let response = reveal.promise;
   vi.stubGlobal("fetch", () => response);
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(workspaceQueryKeys.storage.secrets("workspace"), [secret]);
-  render(
-    <QueryClientProvider client={client}>
-      <SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />
-    </QueryClientProvider>,
-  );
+  render(<SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+    wrapper: queryClientWrapper(client),
+  });
 
   fireEvent.click(screen.getByRole("button", { name: "Reveal secret API_KEY" }));
   fireEvent.click(screen.getByRole("button", { name: "Delete secret API_KEY" }));
   await act(async () => {
-    resolveReveal?.(revealed("test-only-old-value"));
+    reveal.resolve(revealed("test-only-old-value"));
   });
   expect(screen.queryByText("test-only-old-value")).not.toBeInTheDocument();
 
-  let finishDelete: ((response: Response) => void) | undefined;
-  response = new Promise<Response>((resolve) => {
-    finishDelete = resolve;
-  });
+  const deletion = deferred<Response>();
+  response = deletion.promise;
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete secret API_KEY" }));
     await vi.advanceTimersByTimeAsync(1);
   });
   expect(screen.getByRole("button", { name: "Reveal secret API_KEY" })).toBeDisabled();
   await act(async () => {
-    finishDelete?.(
+    deletion.resolve(
       Response.json({ code: "unavailable", message: "Deletion failed" }, { status: 503 }),
     );
     await vi.advanceTimersByTimeAsync(1);
@@ -77,11 +71,9 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const queryKey = workspaceQueryKeys.storage.secrets("workspace");
   client.setQueryData(queryKey, [secret]);
-  render(
-    <QueryClientProvider client={client}>
-      <SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />
-    </QueryClientProvider>,
-  );
+  render(<SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+    wrapper: queryClientWrapper(client),
+  });
 
   await act(async () =>
     fireEvent.click(screen.getByRole("button", { name: "Reveal secret API_KEY" })),
@@ -93,17 +85,15 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   });
   expect(screen.queryByText("test-only-old-value")).not.toBeInTheDocument();
 
-  let resolveReveal: ((response: Response) => void) | undefined;
-  response = new Promise<Response>((resolve) => {
-    resolveReveal = resolve;
-  });
+  const reveal = deferred<Response>();
+  response = reveal.promise;
   fireEvent.click(screen.getByRole("button", { name: "Reveal secret API_KEY" }));
   await act(async () => {
     client.setQueryData(queryKey, [{ ...secret, updated_at: "2026-09-07T00:02:00Z" }]);
     await vi.advanceTimersByTimeAsync(1);
   });
   await act(async () => {
-    resolveReveal?.(revealed("test-only-stale-value"));
+    reveal.resolve(revealed("test-only-stale-value"));
   });
   expect(screen.queryByText("test-only-stale-value")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reveal secret API_KEY" })).toBeEnabled();

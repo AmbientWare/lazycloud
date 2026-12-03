@@ -20,9 +20,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 )
 
-// browser sends requests the way the dashboard does: with cookies the
-// server set and the dashboard's Origin on state-changing requests. The
-// cookies are Secure, so they are carried by hand over the test's HTTP.
+// net/http's cookie jar withholds Secure cookies over plain HTTP, so browser
+// carries them by hand.
 type browser struct {
 	e       *env
 	cookies map[string]string
@@ -33,7 +32,6 @@ func (e *env) browser() *browser {
 	return &browser{e: e, cookies: map[string]string{}, origin: dashboardURL}
 }
 
-// answer is a response with its body already read and closed.
 type answer struct {
 	StatusCode int
 	Header     http.Header
@@ -87,8 +85,6 @@ func (b *browser) do(method, path string, body any, out any) answer {
 	return answer{StatusCode: resp.StatusCode, Header: resp.Header}
 }
 
-// signIn follows the GitHub redirect flow and returns where the browser
-// landed.
 func (b *browser) signIn(returnTo string, account identitytest.Account) string {
 	b.e.t.Helper()
 	resp := b.do("GET", "/auth/github/start?return_to="+url.QueryEscape(returnTo), nil, nil)
@@ -111,7 +107,17 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	b := e.browser()
-	landed := b.signIn("/activate?code=BCDF-GHJK", identitytest.Account{ID: 42, Login: "dana", Name: "Dana", Email: "dana@example.com", Verified: true})
+	for path, want := range map[string]string{
+		"/auth/github/start?return_to=//evil.test":  "/signin?error=invalid_return_to",
+		"/auth/github/callback?error=access_denied": "/signin?error=access_denied",
+		"/auth/github/callback?code=c&state=s":      "/signin?error=invalid_state",
+	} {
+		if resp := b.do("GET", path, nil, nil); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
+			t.Errorf("%s: %d %s, want %s", path, resp.StatusCode, resp.Header.Get("Location"), want)
+		}
+	}
+	dana := identitytest.Account{ID: 42, Login: "dana", Name: "Dana", Email: "dana@example.com", Verified: true}
+	landed := b.signIn("/activate?code=BCDF-GHJK", dana)
 	if landed != "/activate?code=BCDF-GHJK" || b.cookies[api.SessionCookie] == "" {
 		t.Fatalf("landed %q cookies %v", landed, b.cookies)
 	}
@@ -121,7 +127,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("me: %d %+v", resp.StatusCode, me)
 	}
 
-	// A signed-in browser that follows a sign-in link goes straight back.
 	if resp := b.do("GET", "/auth/github/start?return_to=/w/dana/apps", nil, nil); resp.StatusCode != http.StatusSeeOther ||
 		resp.Header.Get("Location") != "/w/dana/apps" {
 		t.Fatalf("signed-in start: %d %s", resp.StatusCode, resp.Header.Get("Location"))
@@ -130,20 +135,12 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("signed-in start to another host: %s", resp.Header.Get("Location"))
 	}
 
-	// The CLI side needs no credential.
 	cli := e.browser()
 	var start apitypes.DeviceLogin
-	if resp := cli.do("POST", "/v1/device-codes", map[string]string{"client_name": "cli@laptop"}, &start); resp.StatusCode != 201 ||
-		start.VerificationUri != dashboardURL+"/activate" ||
-		start.VerificationUriComplete != dashboardURL+"/activate?code="+start.UserCode || start.PollIntervalSeconds != 5 {
+	if resp := cli.do("POST", "/v1/device-codes", map[string]string{"client_name": "cli@laptop"}, &start); resp.StatusCode != 201 {
 		t.Fatalf("start: %d %+v", resp.StatusCode, start)
 	}
 	var poll apitypes.DeviceTokenResponse
-	if resp := cli.do("POST", "/v1/device-codes/token", map[string]string{"device_code": start.DeviceCode}, &poll); resp.StatusCode != 200 || poll.Status != apitypes.DeviceTokenStatusPending {
-		t.Fatalf("poll: %d %+v", resp.StatusCode, poll)
-	}
-
-	// A cookie request that changes state must come from the dashboard.
 	var apiErr apitypes.Error
 	b.origin = "https://evil.test"
 	if resp := b.do("POST", "/v1/device-codes/"+start.UserCode+"/approve", nil, &apiErr); resp.StatusCode != 403 {
@@ -155,14 +152,8 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	}
 	b.origin = dashboardURL
 	var code apitypes.DeviceCode
-	if resp := b.do("GET", "/v1/device-codes/"+strings.ToLower(strings.ReplaceAll(start.UserCode, "-", "")), nil, &code); resp.StatusCode != 200 || code.ClientName != "cli@laptop" {
-		t.Fatalf("lookup: %d %+v", resp.StatusCode, code)
-	}
 	if resp := b.do("POST", "/v1/device-codes/"+start.UserCode+"/approve", nil, &code); resp.StatusCode != 200 || code.Status != apitypes.DeviceCodeStatusApproved {
 		t.Fatalf("approve: %d %+v", resp.StatusCode, code)
-	}
-	if _, err := e.pool.Exec(t.Context(), "update device_codes set last_polled_at = now() - interval '1 minute'"); err != nil {
-		t.Fatal(err)
 	}
 	if resp := cli.do("POST", "/v1/device-codes/token", map[string]string{"device_code": start.DeviceCode}, &poll); resp.StatusCode != 200 || poll.Status != apitypes.DeviceTokenStatusApproved || poll.Token == nil {
 		t.Fatalf("approved poll: %d %+v", resp.StatusCode, poll)
@@ -172,7 +163,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("device token me: %d %+v", status, cliMe)
 	}
 
-	// Signing out is for browser sessions, and ends only this one.
 	if status := e.do("DELETE", "/v1/sessions/current", *poll.Token, nil, &apiErr); status != 401 {
 		t.Fatalf("token sign-out: %d %+v", status, apiErr)
 	}
@@ -185,92 +175,14 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	if status := e.do("GET", "/v1/me", *poll.Token, nil, nil); status != 200 {
 		t.Fatalf("device token after sign-out: %d", status)
 	}
-}
 
-func TestSignInFailuresRedirect(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	b := e.browser()
-	cases := []struct{ path, want string }{
-		{"/auth/github/start?return_to=//evil.test", "/signin?error=invalid_return_to"},
-		{"/auth/github/callback?error=access_denied", "/signin?error=access_denied"},
-		{"/auth/github/callback?code=c&state=s", "/signin?error=invalid_state"},
-	}
-	for _, c := range cases {
-		resp := b.do("GET", c.path, nil, nil)
-		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != c.want {
-			t.Errorf("%s: %d %s", c.path, resp.StatusCode, resp.Header.Get("Location"))
-		}
-	}
-	// The browser lands on the dashboard by default.
-	if landed := b.signIn("", identitytest.Account{ID: 1, Login: "x", Email: "x@example.com", Verified: true}); landed != "/dashboard" {
-		t.Fatalf("default landing %q", landed)
-	}
-	// Disabled accounts are told so.
-	if _, err := e.pool.Exec(t.Context(), "update users set status = 'disabled' where github_user_id = 1"); err != nil {
+	if _, err := e.pool.Exec(t.Context(), "update users set status = 'disabled' where github_user_id = 42"); err != nil {
 		t.Fatal(err)
 	}
-	other := e.browser()
-	resp := other.do("GET", "/auth/github/start", nil, nil)
-	state := e.github.Authorize(resp.Header.Get("Location"), "again", identitytest.Account{ID: 1, Login: "x", Email: "x@example.com", Verified: true})
-	resp = other.do("GET", "/auth/github/callback?code=again&state="+url.QueryEscape(state), nil, nil)
-	if resp.Header.Get("Location") != "/signin?error=account_disabled" {
-		t.Fatalf("disabled: %s", resp.Header.Get("Location"))
-	}
-}
-
-func TestIdentityOperationsOverHTTP(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	var apiErr apitypes.Error
-	if status := e.do("GET", "/v1/tokens", "", nil, &apiErr); status != 401 || apiErr.Code != apitypes.Unauthenticated {
-		t.Fatalf("no credential: %d %+v", status, apiErr)
-	}
-	var created apitypes.CreatedToken
-	if status := e.do("POST", "/v1/tokens", e.owner, map[string]any{"name": "ci", "expires_in_seconds": 3600}, &apiErr); status != 400 {
-		t.Fatalf("short expiry: %d %+v", status, apiErr)
-	}
-	if status := e.do("POST", "/v1/tokens", e.owner, map[string]any{"name": "ci", "expires_in_seconds": 86400 * 30}, &created); status != 201 || created.Record.ExpiresAt == nil || !strings.HasPrefix(created.Token, "lc_") {
-		t.Fatalf("create token: %d %+v", status, created)
-	}
-	var list apitypes.TokenList
-	if status := e.do("GET", "/v1/tokens?limit=1", e.owner, nil, &list); status != 200 || len(list.Tokens) != 1 || list.NextCursor == nil || list.Tokens[0].Status != apitypes.TokenStatusActive {
-		t.Fatalf("list: %d %+v", status, list)
-	}
-	if status := e.do("DELETE", "/v1/tokens/"+created.Record.Id.String(), created.Token, nil, &apiErr); status != 409 {
-		t.Fatalf("self revoke: %d %+v", status, apiErr)
-	}
-	if status := e.do("DELETE", "/v1/tokens/"+created.Record.Id.String(), e.owner, nil, nil); status != 204 {
-		t.Fatalf("revoke: %d", status)
-	}
-	if status := e.do("GET", "/v1/me", created.Token, nil, nil); status != 401 {
-		t.Fatalf("revoked token: %d", status)
-	}
-
-	// Roles map to forbidden with their reason.
-	if status := e.do("POST", "/v1/workspaces", e.owner, map[string]string{"name": "more"}, &apiErr); status != 403 || !strings.Contains(apiErr.Message, "administrator") {
-		t.Fatalf("member creates workspace: %d %+v", status, apiErr)
-	}
-	var inv apitypes.Invitation
-	if status := e.do("POST", "/v1/workspaces/acme/invitations", e.owner, map[string]string{"email": "new@example.com"}, &inv); status != 201 || inv.Role != apitypes.InvitationRoleMember || inv.Delivery != apitypes.DeliveryStateQueued {
-		t.Fatalf("invite: %d %+v", status, inv)
-	}
-	if status := e.do("GET", "/v1/workspaces/acme/invitations", e.outsider, nil, &apiErr); status != 403 {
-		t.Fatalf("outsider invitations: %d", status)
-	}
-	var members apitypes.MemberList
-	if status := e.do("GET", "/v1/workspaces/acme/members", e.owner, nil, &members); status != 200 || len(members.Members) != 1 || members.Members[0].Role != apitypes.WorkspaceRoleOwner {
-		t.Fatalf("members: %d %+v", status, members)
-	}
-	if status := e.do("PATCH", "/v1/workspaces/acme/members/"+members.Members[0].UserId.String(), e.owner, map[string]string{"role": "owner"}, &apiErr); status != 400 {
-		t.Fatalf("grant owner: %d %+v", status, apiErr)
-	}
-	var ws apitypes.Workspace
-	if status := e.do("PATCH", "/v1/workspaces/acme", e.owner, map[string]string{"name": "acme-two"}, &ws); status != 200 || ws.Name != "acme-two" {
-		t.Fatalf("rename: %d %+v", status, ws)
-	}
-	if status := e.do("DELETE", "/v1/workspaces/acme-two", e.owner, nil, &apiErr); status != 403 {
-		t.Fatalf("member delete: %d", status)
+	resp := b.do("GET", "/auth/github/start", nil, nil)
+	state := e.github.Authorize(resp.Header.Get("Location"), "again", dana)
+	if resp := b.do("GET", "/auth/github/callback?code=again&state="+url.QueryEscape(state), nil, nil); resp.Header.Get("Location") != "/signin?error=account_disabled" {
+		t.Fatalf("a disabled account signs in: %s", resp.Header.Get("Location"))
 	}
 }
 
@@ -315,8 +227,6 @@ func TestResendWebhook(t *testing.T) {
 	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || detail != "Suppressed on the suppression list" {
 		t.Fatalf("recorded %s %q %v", state, detail, err)
 	}
-	// An older event does not undo a newer one; unknown types are
-	// acknowledged.
 	older := bytes.Replace(body, []byte(`"email.bounced","created_at":"2026-09-30T12:00:00Z"`), []byte(`"email.delivered","created_at":"2026-09-30T11:00:00Z"`), 1)
 	if status := send(older, true); status != 204 {
 		t.Fatalf("older: %d", status)

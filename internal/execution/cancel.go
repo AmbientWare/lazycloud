@@ -28,8 +28,6 @@ func (e *Execution) CancelTask(ctx context.Context, workspace identity.Workspace
 	return e.readTask(ctx, workspace, id)
 }
 
-// cancelTask cancels the task in tx and reports whether it was queued or
-// running. With workspace set the task must belong to it.
 func (e *Execution) cancelTask(ctx context.Context, tx pgx.Tx, workspace *identity.WorkspaceID, id TaskID) (bool, error) {
 	q := e.queries.WithTx(tx)
 	params := LockTaskForCancelParams{ID: uuid.UUID(id)}
@@ -51,28 +49,29 @@ func (e *Execution) cancelTask(ctx context.Context, tx pgx.Tx, workspace *identi
 	if err := q.CancelTask(ctx, task.ID); err != nil {
 		return false, fmt.Errorf("cancel task: %w", err)
 	}
+	var attempts []uuid.UUID
+	var host *uuid.UUID
 	if status == TaskRunning && task.CurrentAttemptID != nil {
-		attempt := *task.CurrentAttemptID
-		// The task is already cancelled, so this only records the
-		// attempt's outcome.
-		if _, err := e.finishAttempts(ctx, tx, nil, nil, []AttemptOutcome{{Attempt: AttemptID(attempt), State: AttemptCancelled}}); err != nil {
-			return false, err
-		}
-		host, err := q.AttemptHost(ctx, attempt)
-		if err != nil {
+		attempts = []uuid.UUID{*task.CurrentAttemptID}
+		if host, err = q.AttemptHost(ctx, *task.CurrentAttemptID); err != nil {
 			return false, fmt.Errorf("read attempt host: %w", err)
 		}
-		if host != nil {
-			if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
-				return false, err
-			}
-		}
 	}
-	// Dependents lock after the attempt, keeping task then attempt order.
-	if err := e.finishTasks(ctx, tx, CallbackCancelled, []uuid.UUID{task.ID}, true); err != nil {
+	if err := e.cancelAttemptsThenDependents(ctx, tx, attempts, []uuid.UUID{task.ID}); err != nil {
 		return false, err
 	}
-	return true, database.Notify(ctx, tx, database.ChannelExecution, task.ReleaseID.String())
+	return true, e.notifyStopped(ctx, tx, host, database.ChannelExecution, task.ReleaseID.String())
+}
+
+func (e *Execution) cancelAttemptsThenDependents(ctx context.Context, tx pgx.Tx, attempts, tasks []uuid.UUID) error {
+	outcomes := make([]AttemptOutcome, len(attempts))
+	for n, attempt := range attempts {
+		outcomes[n] = AttemptOutcome{Attempt: AttemptID(attempt), State: AttemptCancelled}
+	}
+	if _, err := e.finishAttempts(ctx, tx, outcomes); err != nil {
+		return err
+	}
+	return e.finishTasks(ctx, tx, CallbackCancelled, tasks, cascadeDependents)
 }
 
 // StopResult says which requested tasks a stop cancelled.

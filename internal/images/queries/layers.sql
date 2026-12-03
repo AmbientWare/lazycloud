@@ -24,8 +24,7 @@ order by r.reference, r.position;
 -- name: ClaimReplicaChecks :many
 -- Claims the check of every layer of a reference in region's copy that is
 -- not confirmed and was not claimed within the retry period, so one server
--- checks each layer and region at a time. Claims take the rows in layer
--- order, so concurrent claims of shared layers wait instead of deadlocking.
+-- checks each layer and region at a time.
 insert into image_layer_replicas (layer_id, region, checked_at)
 select r.layer_id, @region, now() from image_reference_layers r where r.reference = @reference
 order by r.layer_id
@@ -84,8 +83,7 @@ update image_layer_uploads set expires_at = now() + make_interval(secs => @url_s
 -- The pairs an image may use for these blobs: those platform hosts
 -- converted (shared), and with a workspace those its own hosts converted.
 -- The rows stay locked until the image's layers are recorded, so the sweep
--- cannot take them in between; locking in id order keeps concurrent
--- publishes from deadlocking.
+-- cannot take them in between.
 select id, blob_digest, diff_id, (workspace_id is null)::bool as shared from image_layers
 where blob_digest = any(@blobs::text[])
   and (workspace_id is null or workspace_id = sqlc.narg(workspace_id)::uuid)
@@ -125,8 +123,7 @@ on conflict (reference) do update set used_at = excluded.used_at;
 -- deleted, live previews, releases with containers or tasks under way),
 -- the images containers not stopped run, the newest converted managed
 -- image of each Python version and architecture, and references published
--- or started within the grace period. Each part reads live rows by an
--- index; image history is not read.
+-- or started within the grace period.
 with live_releases as (
     select w.active_release_id as id from workloads w
     join apps a on a.id = w.app_id

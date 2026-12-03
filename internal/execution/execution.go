@@ -6,9 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Execution is the execution owner. The server uses its admission, claim,
-// completion and report operations; the scheduler uses planning, draining and
-// recovery. Both share the transitions in this package.
+// Execution is the execution owner.
 type Execution struct {
 	// LogSettle bounds how long a log read without follow waits for lines
 	// in flight. A transaction that runs longer holds back every newer
@@ -24,8 +22,7 @@ type Execution struct {
 // flight.
 const DefaultLogSettle = 2 * time.Second
 
-// NewExecution returns the execution owner over pool. sqlc's generated New
-// constructs the package's Queries.
+// NewExecution returns the execution owner over pool.
 func NewExecution(pool *pgxpool.Pool) *Execution {
 	return &Execution{LogSettle: DefaultLogSettle, pool: pool, queries: New(pool)}
 }

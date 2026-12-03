@@ -1,15 +1,13 @@
 // Package platformimages names the images agents run on their own, outside
 // any workload: the image builder and the volume mount image. Agents name
 // them at session open, and the server converts them, as it does the
-// managed Python images, but no other image an agent names. It has no
-// database access, so host runtime code may import it.
+// managed Python images, but no other image an agent names.
 package platformimages
 
 import "slices"
 
 const (
-	// Builder runs image builds: BuildKit rootless, with buildkitd and
-	// buildctl in one container that exits when its build ends.
+	// Builder runs image builds.
 	Builder = "docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4"
 	// Mount runs volume mount containers, network holders and network
 	// policy helpers; GeeseFS needs only sh, cat, mkdir and umount beside

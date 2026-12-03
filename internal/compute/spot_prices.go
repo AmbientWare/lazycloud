@@ -22,33 +22,21 @@ import (
 
 const (
 	// SpotPriceInterval paces the Spot price refresh.
-	SpotPriceInterval = 5 * time.Minute
-	// spotPriceFresh is how long a Spot price stays good to buy on; a
-	// region that fails to refresh keeps its prices until then.
-	spotPriceFresh = time.Hour
-	spotProduct    = "Linux/UNIX"
-	// placementScoreFresh is how long a placement score ranks its pool: as
-	// long as the price read with it. A region whose score read fails keeps
-	// its scores until then.
+	SpotPriceInterval   = 5 * time.Minute
+	spotPriceFresh      = time.Hour
+	spotProduct         = "Linux/UNIX"
 	placementScoreFresh = spotPriceFresh
-	// placementShapeTypes is the fewest catalog types a scored shape has,
-	// the fewest AWS asks a placement score request to name.
 	placementShapeTypes = 3
-	// placementScoreCalls bounds a region's score reads in flight. AWS
-	// refills 20 a second and charges nothing.
 	placementScoreCalls = 4
 )
 
-// SpotQuote is the latest Spot price of a type in one availability zone.
 type SpotQuote struct {
-	Region       string
-	ZoneID       string
-	InstanceType string
-	HourlyMicros int64
-	EffectiveAt  time.Time
-	ObservedAt   time.Time
-	// PlacementScore is AWS's Spot placement score of the type's shape in
-	// the zone, 1 to 10; 0 when no fresh score was read.
+	Region         string
+	ZoneID         string
+	InstanceType   string
+	HourlyMicros   int64
+	EffectiveAt    time.Time
+	ObservedAt     time.Time
 	PlacementScore int
 }
 
@@ -79,9 +67,6 @@ func (c *Compute) RefreshSpotPrices(ctx context.Context, logger *slog.Logger) (i
 	return stored, failed
 }
 
-// refreshPrices reads every region's Spot prices, then stores them in one
-// transaction. It returns the fleet's zones by region and the reads that
-// failed apart from err, which stopped it.
 func (c *Compute) refreshPrices(ctx context.Context, logger *slog.Logger) (int, map[string]map[string]bool, error, error) {
 	zones, err := c.fleetZones(ctx)
 	if err != nil {
@@ -130,9 +115,6 @@ func (c *Compute) refreshPrices(ctx context.Context, logger *slog.Logger) (int, 
 	return stored, zones, failed, nil
 }
 
-// placementShape names what a type's pools are scored as: G and P types
-// alone, which AWS scores one by one; any other type as its shape, its
-// vCPUs, which AWS scores only as three or more types.
 func placementShape(t CatalogType) string {
 	if class, _ := QuotaClassOf(t.Name); class == QuotaG || class == QuotaP {
 		return t.Name
@@ -140,16 +122,6 @@ func placementShape(t CatalogType) string {
 	return fmt.Sprintf("%d vCPUs", t.VCPUs())
 }
 
-// placementScores reads AWS's Spot placement score of one instance in every
-// zone of zones, by region, for each shape of the catalog types those
-// regions sell: each G and P type alone, and every other shape of at least
-// placementShapeTypes types. Shapes of fewer types, which include the 2-
-// and 4-vCPU ones, are not read: padding them with types the catalog never
-// launches would score capacity it does not buy. One read covers every
-// fleet region whether or not its prices were read, so the reads are one
-// fixed configuration per shape, which AWS repeats freely; it limits new
-// configurations a day. A shape whose read fails is left out and the
-// others kept.
 func placementScores(ctx context.Context, client *ec2.Client, zones map[string]map[string]bool) (ScoreSpotPoolsParams, error) {
 	regions := slices.Sorted(maps.Keys(zones))
 	all := map[string]bool{}
@@ -180,7 +152,7 @@ func placementScores(ctx context.Context, client *ec2.Client, zones map[string]m
 			return nil
 		})
 	}
-	_ = group.Wait() // Each read records its own error.
+	_ = group.Wait()
 	var params ScoreSpotPoolsParams
 	for n, key := range keys {
 		for _, zone := range slices.Sorted(maps.Keys(scores[n])) {
@@ -197,15 +169,8 @@ func placementScores(ctx context.Context, client *ec2.Client, zones map[string]m
 	return params, errors.Join(errs...)
 }
 
-// placementScoreZones is the most zones AWS returns for one placement score
-// read, the best scored, without a next page.
-const placementScoreZones = 10
+const placementScoreMaxZones = 10
 
-// shapeScores reads the placement score of one Spot instance of any of
-// types in each of zones, which lie in regions. When AWS returns its most
-// zones, a zone it left out scores no higher than the lowest it returned,
-// which the zone gets; a zone that sells none of types has no price to
-// score.
 func shapeScores(ctx context.Context, client *ec2.Client, regions []string, zones map[string]bool, types []string) (map[string]int16, error) {
 	out, err := client.GetSpotPlacementScores(ctx, &ec2.GetSpotPlacementScoresInput{
 		InstanceTypes: types, TargetCapacity: aws.Int32(1), TargetCapacityUnitType: ec2types.TargetCapacityUnitTypeUnits,
@@ -215,32 +180,29 @@ func shapeScores(ctx context.Context, client *ec2.Client, regions []string, zone
 		return nil, fmt.Errorf("get spot placement scores for %s: %w", strings.Join(types, ","), err)
 	}
 	scores := map[string]int16{}
-	lowest := int16(10)
+	lowestReturned := int16(10)
 	for _, s := range out.SpotPlacementScores {
 		score := aws.ToInt32(s.Score)
 		if !slices.Contains(regions, aws.ToString(s.Region)) || aws.ToString(s.AvailabilityZoneId) == "" || score < 1 || score > 10 {
 			return nil, fmt.Errorf("placement score %d for %s %s outside the request", score, aws.ToString(s.Region), aws.ToString(s.AvailabilityZoneId))
 		}
 		scores[aws.ToString(s.AvailabilityZoneId)] = int16(score)
-		lowest = min(lowest, int16(score))
+		lowestReturned = min(lowestReturned, int16(score))
 	}
-	if len(out.SpotPlacementScores) < placementScoreZones {
-		return scores, nil
-	}
-	for zone := range zones {
-		if _, scored := scores[zone]; !scored {
-			scores[zone] = lowest
-		}
+	if pageFull := len(out.SpotPlacementScores) >= placementScoreMaxZones; pageFull {
+		scoreOmittedZonesAt(scores, zones, lowestReturned)
 	}
 	return scores, nil
 }
 
-// SpotPrices are the Spot prices fresh enough to buy on.
-func (c *Compute) SpotPrices(ctx context.Context) ([]SpotQuote, error) {
-	return readSpotPrices(ctx, c.queries)
+func scoreOmittedZonesAt(scores map[string]int16, zones map[string]bool, lowestReturned int16) {
+	for zone := range zones {
+		if _, scored := scores[zone]; !scored {
+			scores[zone] = lowestReturned
+		}
+	}
 }
 
-// readSpotPrices are the Spot prices fresh enough to buy on, read through q.
 func readSpotPrices(ctx context.Context, q *Queries) ([]SpotQuote, error) {
 	rows, err := q.FreshSpotPrices(ctx, FreshSpotPricesParams{
 		MaxAgeSeconds: spotPriceFresh.Seconds(), ScoreAgeSeconds: placementScoreFresh.Seconds(),
@@ -258,7 +220,6 @@ func readSpotPrices(ctx context.Context, q *Queries) ([]SpotQuote, error) {
 	return out, nil
 }
 
-// spotTypes are the catalog types sold in region.
 func spotTypes(region string) []string {
 	var out []string
 	for _, t := range FleetCatalog() {
@@ -269,9 +230,6 @@ func spotTypes(region string) []string {
 	return out
 }
 
-// spotQuotes reads the price in effect at now for types in each zone,
-// keeping the latest per zone and type. A quote outside what was asked
-// fails the region rather than storing a wrong price.
 func spotQuotes(ctx context.Context, client *ec2.Client, zones, types []string, now time.Time) ([]SpotQuote, error) {
 	instanceTypes := make([]ec2types.InstanceType, len(types))
 	for n, t := range types {
@@ -318,8 +276,6 @@ func spotQuotes(ctx context.Context, client *ec2.Client, zones, types []string, 
 	return out, nil
 }
 
-// dollarMicros reads a decimal dollar amount such as "0.033100" as USD
-// micros, rounding a finer fraction up.
 func dollarMicros(s string) (int64, error) {
 	whole, fraction, _ := strings.Cut(s, ".")
 	if whole == "" {

@@ -1,14 +1,11 @@
 import { z } from "zod";
 
+import type { Schemas } from "@/lib/api/client";
 import type { JsonValue } from "@/lib/json";
 import { jsonValueSchema } from "@/lib/json";
 
-/** Workload kinds the playground can invoke with a JSON payload. */
-export const PLAYGROUND_KINDS = new Set(["function", "endpoint"]);
+export const PLAYGROUND_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint"]);
 
-// The callable contract a deploy records. The API leaves `client_contract`
-// open; the SDK writes it as python/lazycloud/src/lazycloud/_shared/http/client_manifests.py
-// describes, and the playground and call examples read it.
 const clientParameterSchema = z
   .object({
     name: z.string(),
@@ -44,7 +41,6 @@ const clientContractSchema = z.object({
 
 export type ClientContract = z.infer<typeof clientContractSchema>;
 
-/** The release's callable contract, or null when it records none the dashboard can read. */
 export function clientContract(value: unknown): ClientContract | null {
   const parsed = clientContractSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
@@ -53,7 +49,6 @@ export function clientContract(value: unknown): ClientContract | null {
 const PRIMITIVE_TYPES = ["string", "integer", "number", "boolean"] as const;
 type PrimitiveType = (typeof PRIMITIVE_TYPES)[number];
 
-/** Why an HTTP caller cannot use this function: Python-only arguments or return. */
 export function pythonOnlyReason(contract: ClientContract | null): string | null {
   if (!contract) return null;
   const reasons = parameterPythonReasons(contract);
@@ -63,11 +58,6 @@ export function pythonOnlyReason(contract: ClientContract | null): string | null
   return reasons.length ? `Use the Python SDK. ${reasons.join("; ")}.` : null;
 }
 
-/**
- * Why the playground cannot build a call. Only the arguments matter here: a
- * Python-only return is requested as a stored Python result and shown from
- * the task, the same way `lazycloud run` shows it.
- */
 export function playgroundPythonOnlyReason(contract: ClientContract | null): string | null {
   const reasons = parameterPythonReasons(contract);
   return reasons.length ? `Use the Python SDK. ${reasons.join("; ")}.` : null;
@@ -90,7 +80,6 @@ export type PlaygroundField = {
   name: string;
   type: PrimitiveType;
   required: boolean;
-  /** Serialized default shown as the input placeholder ("" when none). */
   defaultText: string;
 };
 
@@ -102,12 +91,6 @@ function primitiveType(value: string | undefined): PrimitiveType | null {
 
 const VARIADIC = ["var_positional", "var_keyword"];
 
-/**
- * Typed per-field inputs are only offered when the recorded contract is a
- * flat list of primitives. Anything richer (arrays, objects, unknown shapes),
- * or no contract at all, falls back to the raw JSON editor instead of a fake
- * form.
- */
 export function playgroundFields(contract: ClientContract | null): PlaygroundField[] | null {
   if (!contract) return null;
   const fields: PlaygroundField[] = [];
@@ -129,10 +112,6 @@ export function playgroundFields(contract: ClientContract | null): PlaygroundFie
   return fields;
 }
 
-/**
- * Seed payload for the raw JSON editor: one key per known parameter with its
- * default (or a type-appropriate placeholder), `{}` when nothing is recorded.
- */
 export function exampleBody(contract: ClientContract | null): Record<string, JsonValue> {
   const body: Record<string, JsonValue> = {};
   for (const parameter of contract?.operation.parameters ?? []) {
@@ -169,10 +148,6 @@ function placeholderValue(type: string): JsonValue {
 export type BuildBodyResult =
   { body: Record<string, JsonValue>; error?: undefined } | { body?: undefined; error: string };
 
-/**
- * Parse typed field inputs into the kwargs JSON body. Empty optional fields
- * are omitted; empty required fields are an error.
- */
 export function buildBody(
   fields: PlaygroundField[],
   values: Record<string, string>,
@@ -216,10 +191,6 @@ export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/**
- * Working curl equivalent of the playground invoke. The bearer token is never
- * embedded; the snippet reads `$LAZYCLOUD_TOKEN` from the environment.
- */
 export function curlSnippet(url: string, body?: JsonValue, method = "POST"): string {
   return [
     `curl -X ${method} ${shellSingleQuote(url)}`,
@@ -252,17 +223,8 @@ export function pythonSnippet(url: string, body?: JsonValue, method = "POST"): s
   ].join("\n");
 }
 
-/**
- * Longest single-line Python literal the snippet renders inline. Past it the
- * literal is expanded one entry per line: a payload with a dozen arguments is
- * one unreadable line otherwise, and the snippet column is what has to hold it.
- */
 const PYTHON_LITERAL_WIDTH = 58;
 
-/**
- * Render a JSON value as a Python literal (True/False/None differ from JSON),
- * expanded across lines once the one-line form outruns the snippet column.
- */
 export function pythonLiteral(value: JsonValue, indent: number): string {
   const flat = flatPythonLiteral(value);
   if (value === null || typeof value !== "object") return flat;
@@ -278,7 +240,6 @@ export function pythonLiteral(value: JsonValue, indent: number): string {
   return `${open}\n${inner}\n${" ".repeat(indent)}${close}`;
 }
 
-/** The one-line form, which is what the width is measured against. */
 function flatPythonLiteral(value: JsonValue): string {
   if (value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";

@@ -8,6 +8,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -15,10 +16,8 @@ func machineConfig() compute.Config {
 	return compute.Config{InstallURL: "https://lazycloud.test", ServerAddress: "hosts.lazycloud.test:443"}
 }
 
-var machineCapacity = compute.Capacity{CPUMillis: 8000, MemoryBytes: 16 * gib} //nolint:gochecknoglobals // Test constant.
+var machineCapacity = compute.Capacity{CPUMillis: 8000, MemoryBytes: 16 * gib}
 
-// joinMachine mints a join command for gpu-1 and enrolls a host with it,
-// then opens its first session.
 func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...uuid.UUID) (compute.HostID, string) {
 	t.Helper()
 	ctx := t.Context()
@@ -36,7 +35,6 @@ func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...
 	return host, token
 }
 
-// gpu1 is the account's machine gpu-1, or nil.
 func gpu1(t *testing.T, o owners, account identity.UserID) *compute.Machine {
 	t.Helper()
 	machines, err := o.compute.AccountMachines(t.Context(), account, "", 100)
@@ -142,7 +140,6 @@ func TestMachineFailingAPreflightCheckNeverTakesWork(t *testing.T) {
 		t.Fatalf("pinned container assigned to %s", h)
 	}
 
-	// A failed machine takes a new join command under its name.
 	again, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
 	if err != nil {
 		t.Fatalf("rejoin a failed machine: %v", err)
@@ -159,7 +156,7 @@ func TestPinnedWorkRunsOnlyOnItsMachineAndUnpinnedWorkNever(t *testing.T) {
 	dev, prod := newWorkspace(t, o.pool, "dev", alice), newWorkspace(t, o.pool, "prod", alice)
 	publish(t, o.compute)
 	machine, _ := joinMachine(t, o, alice, dev)
-	platform := newHost(t, o.pool, hostSpec{CPU: 1000, Memory: 2 * gib})
+	platform := compute.NewTestHost(t, o.pool, compute.TestHost{CPU: 1000, Memory: 2 * gib})
 
 	pinned := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
 	elsewhere := pendingContainer(t, o.pool, prod, newRelease(t, o.pool, prod, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
@@ -203,6 +200,18 @@ func TestMachineKeepsWorkspacesWhoseDeploymentsPinIt(t *testing.T) {
 	if len(m.Workspaces) != 2 || m.Workspaces[0] != "dev" || m.Workspaces[1] != "lab" {
 		t.Fatalf("machine serves %v, want dev and lab", m.Workspaces)
 	}
+
+	pinned := pendingContainer(t, o.pool, lab, newRelease(t, o.pool, lab, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
+	if n := place(t, o); n != 1 {
+		t.Fatalf("placed %d, want the lab container on the machine", n)
+	}
+	dbtest.Exec(t, o.pool, "update workloads set desired_state = 'deleted' where app_id in (select id from apps where workspace_id = $1)", lab)
+	if _, err := o.compute.UpdateMachineWorkspaces(ctx, alice, "gpu-1", []uuid.UUID{dev}); err != nil {
+		t.Fatalf("drop lab once nothing deployed pins the machine: %v", err)
+	}
+	if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", pinned); state != "draining" {
+		t.Fatalf("container of the dropped workspace is %s, want draining", state)
+	}
 }
 
 func TestRemovingAMachineStopsItsWorkAndRevokesItsCredential(t *testing.T) {
@@ -235,7 +244,6 @@ func TestRemovingAMachineStopsItsWorkAndRevokesItsCredential(t *testing.T) {
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
 		t.Fatalf("removed machine is %s, want deleted", phase)
 	}
-	// The name is free again.
 	if again, _ := joinMachine(t, o, alice, dev); again == host {
 		t.Fatal("a new join reused the removed machine")
 	}

@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-
-import { useReducedMotion } from "./useReducedMotion";
-import { usePreviewActivity } from "./usePreviewActivity";
+import { noise } from "./previewNoise";
+import { usePreviewActivity, usePreviewClock } from "./usePreviewActivity";
 import { MarketingCard } from "./MarketingPrimitives";
 
 const POINTS = 32;
@@ -17,31 +15,26 @@ const REQUESTS_PER_CONTAINER = 12;
 const ENDPOINTS = [
   {
     route: "/review",
-    tone: "is-review",
+    tone: "is-brand",
     base: 16,
     swing: 4.2,
     period: 5.2,
   },
   {
     route: "/generate",
-    tone: "is-generate",
+    tone: "is-warning",
     base: 11,
     swing: 3.4,
     period: 6.7,
   },
   {
     route: "/status",
-    tone: "is-status",
+    tone: "is-positive",
     base: 7,
     swing: 2.5,
     period: 8.1,
   },
 ] as const;
-
-function noise(index: number, salt: number) {
-  const value = Math.sin(index * 12.9898 + salt * 78.233) * 43758.5453;
-  return value - Math.floor(value);
-}
 
 function boundedDrift(index: number, salt: number) {
   let value = 0;
@@ -67,8 +60,8 @@ function sampleAt(index: number): Sample {
   );
 }
 
-function initialSamples() {
-  return Array.from({ length: POINTS + 1 }, (_, offset) => sampleAt(START_INDEX + offset));
+function samplesAt(tick: number) {
+  return Array.from({ length: POINTS + 1 }, (_, offset) => sampleAt(START_INDEX + tick + offset));
 }
 
 function stepPath(values: number[], scale: number) {
@@ -85,21 +78,9 @@ function areaPath(values: number[], scale: number) {
 }
 
 export function LiveEndpointChart() {
-  const reducedMotion = useReducedMotion();
-  const { active, previewRef } = usePreviewActivity();
-  const [samples, setSamples] = useState<Sample[]>(initialSamples);
-  const [tick, setTick] = useState(0);
-  const nextIndex = useRef(START_INDEX + POINTS + 1);
-
-  useEffect(() => {
-    if (reducedMotion || !active) return;
-
-    const timer = window.setInterval(() => {
-      setSamples((current) => [...current.slice(1), sampleAt(nextIndex.current++)]);
-      setTick((current) => current + 1);
-    }, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, reducedMotion]);
+  const { active, previewRef, animationState } = usePreviewActivity();
+  const tick = usePreviewClock({ active, tickMs: TICK_MS, settled: 0 });
+  const samples = samplesAt(tick);
 
   const bands = ENDPOINTS.map((_, series) =>
     samples.map((sample) => sample.slice(0, series + 1).reduce((total, value) => total + value, 0)),
@@ -123,7 +104,7 @@ export function LiveEndpointChart() {
   return (
     <div
       className="marketing-endpoint-chart"
-      data-animation-state={reducedMotion ? "settled" : active ? "running" : "paused"}
+      data-animation-state={animationState}
       ref={previewRef}
     >
       <div className="marketing-stat-grid endpoint-overview-stats">

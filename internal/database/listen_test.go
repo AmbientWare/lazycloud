@@ -14,9 +14,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// run starts listener until the test ends.
 func run(t *testing.T, listener *database.Listener) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -32,7 +32,6 @@ func run(t *testing.T, listener *database.Listener) {
 	})
 }
 
-// woken waits for a wake on each channel.
 func woken(t *testing.T, step string, wakes ...<-chan struct{}) {
 	t.Helper()
 	for _, wake := range wakes {
@@ -53,9 +52,6 @@ func notifyAll(t *testing.T, pool *pgxpool.Pool, channel database.Channel, paylo
 	}
 }
 
-// A committed NotifyAll packs many keys into few notifications, and each key
-// still wakes its own subscribers, and the channel's, and no others, even a
-// queue key with a comma.
 func TestNotifyAllWakesEveryPackedID(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -78,7 +74,6 @@ func TestNotifyAllWakesEveryPackedID(t *testing.T) {
 	defer cancelAfter()
 
 	run(t, listener)
-	// Run wakes everyone once LISTEN is active.
 	woken(t, "after LISTEN", first, last, anyPayload, other, after)
 
 	notifyAll(t, pool, database.ChannelTask, append(ids, ids[0])...)
@@ -94,9 +89,6 @@ func TestNotifyAllWakesEveryPackedID(t *testing.T) {
 	}
 }
 
-// Notifications sent while the listener is disconnected are lost, so a lost
-// connection wakes every subscriber to re-read; the listener then connects
-// again and delivers later notifications.
 func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -123,14 +115,10 @@ func TestListenerWakesEveryoneWhenItsConnectionDrops(t *testing.T) {
 	}
 	woken(t, "after the connection dropped", wake)
 
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if pids := listening(); len(pids) == 1 && pids[0] != dropped[0] {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the listener did not connect again")
-		}
-	}
+	testkit.Await(t, "the listener connects again", func() ([]int32, bool) {
+		pids := listening()
+		return pids, len(pids) == 1 && pids[0] != dropped[0]
+	})
 	select {
 	case <-wake:
 	default:

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
-	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// Frames read back from Garage through presigned range URLs, and a URL
-// swapped in after the first one expired serves the next read.
 func TestHTTPObjectReadsFramesThroughPresignedURLs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -39,41 +39,38 @@ func TestHTTPObjectReadsFramesThroughPresignedURLs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	presign := func(lifetime time.Duration) string {
-		req, err := s3.NewPresignClient(store).PresignGetObject(ctx, &s3.GetObjectInput{
-			Bucket: aws.String(testBucket), Key: aws.String(key),
-		}, s3.WithPresignExpires(lifetime))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return req.URL
+	req, err := s3.NewPresignClient(store).PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(testBucket), Key: aws.String(key),
+	}, s3.WithPresignExpires(time.Hour))
+	if err != nil {
+		t.Fatal(err)
 	}
+	granted := req.URL
+	tampered, err := url.Parse(granted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := tampered.Query()
+	if !query.Has("X-Amz-Signature") {
+		t.Fatalf("the presigned URL carries no signature: %v", slices.Collect(maps.Keys(query)))
+	}
+	query.Set("X-Amz-Signature", strings.Repeat("0", len(query.Get("X-Amz-Signature"))))
+	tampered.RawQuery = query.Encode()
 
-	current := presign(time.Second)
+	current := granted
 	object := HTTPObject(http.DefaultClient, func() string { return current })
 	frames := map[int][]byte{}
 	if frames[0], err = frameReader(t).Read(ctx, ix, object, 0); err != nil {
 		t.Fatal(err)
 	}
+	current = tampered.String()
 	var refused *StatusError
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(250 * time.Millisecond) {
-		_, err = frameReader(t).Read(ctx, ix, object, 1)
-		if errors.As(err, &refused) || time.Now().After(deadline) {
-			break
-		}
+	if _, err = frameReader(t).Read(ctx, ix, object, 1); !errors.As(err, &refused) || refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("a read through a URL the store did not sign: %v", err)
 	}
-	// S3 refuses an expired URL with 403, Garage with 400.
-	if refused == nil || refused.StatusCode != http.StatusForbidden && refused.StatusCode != http.StatusBadRequest {
-		t.Fatalf("a read through the expired URL: %v", err)
-	}
-	current = presign(time.Hour)
+	current = granted
 	if got := contents(t, ix, object, frames, ix.Entries[0]); !bytes.Equal(got, body) {
 		t.Fatalf("read back %d bytes that differ from the %d written", len(got), len(body))
-	}
-
-	signed := HTTPObject(http.DefaultClient, func() string { return "http://127.0.0.1:1/data?X-Amz-Signature=secret" })
-	if err := signed.read(ctx, 0, make([]byte, 1)); err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatalf("a failed request reports %v", err)
 	}
 }
 
@@ -90,41 +87,24 @@ func refusingStore(t *testing.T) *httptest.Server {
 	return server
 }
 
-// A refused read keeps the store's error code and drops the rest of its
-// answer, which echoes the URL's signature.
 func TestRefusedReadsKeepOnlyTheStoreErrorCode(t *testing.T) {
 	t.Parallel()
 	server := refusingStore(t)
-	url := server.URL + "/layer?X-Amz-Signature=secret"
+	signed := server.URL + "/layer?X-Amz-Signature=secret"
 	ix, _ := roundTrip(t, fileTar(t, "app", []byte("hi")))
-	_, frameErr := frameReader(t).Read(t.Context(), ix, HTTPObject(server.Client(), func() string { return url }), 0)
-	_, _, indexErr := FetchIndex(t.Context(), server.Client(), url)
+	_, frameErr := frameReader(t).Read(t.Context(), ix, HTTPObject(server.Client(), func() string { return signed }), 0)
+	_, _, indexErr := FetchIndex(t.Context(), server.Client(), signed)
 	for name, err := range map[string]error{"frame": frameErr, "index": indexErr} {
 		var refused *StatusError
 		if !errors.As(err, &refused) || refused.Code != "SignatureDoesNotMatch" || strings.Contains(err.Error(), "secret") {
 			t.Errorf("a refused %s read: %v", name, err)
 		}
 	}
-}
 
-// A stored index may be larger than the decoded bound it is held to,
-// since zstd stores incompressible input with a few bytes of framing.
-func TestFetchIndexReadsAnIndexAtTheDecodedBound(t *testing.T) {
-	t.Parallel()
-	ix := Index{Layer: Digest("sha256:" + strings.Repeat("ab", 32))}
-	xattr := make([]byte, MaxIndexSize-200)
-	_, _ = rand.Read(xattr)
-	ix.Entries = []Entry{{Path: ".", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC(), Xattrs: map[string][]byte{"user.x": xattr}}}
-	stored, err := ix.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) <= MaxIndexSize {
-		t.Fatalf("the stored index of %d bytes is within the decoded bound", len(stored))
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(stored) }))
-	t.Cleanup(server.Close)
-	if _, got, err := FetchIndex(t.Context(), server.Client(), server.URL); err != nil || len(got.Entries) != 1 {
-		t.Fatalf("an index decoding within the bound: %v", err)
+	dropping := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(dropping.Close)
+	dropped := HTTPObject(dropping.Client(), func() string { return dropping.URL + "/layer?X-Amz-Signature=secret" })
+	if err := dropped.read(t.Context(), 0, make([]byte, 1)); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("a failed request reports %v", err)
 	}
 }

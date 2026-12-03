@@ -7,14 +7,8 @@ import { cn } from "@/lib/utils";
 
 type ConnectionState = "connecting" | "open" | "closed" | "error";
 
-/** A text message the shell sends; binary messages are terminal bytes. */
 type ShellMessage = { type: "exit"; code: number } | { type: "error"; message: string };
 
-/**
- * xterm.js terminal on a container's shell WebSocket. Binary messages carry
- * terminal bytes both ways; resizes go up and the exit or a start failure come
- * down as JSON text. The terminal renders exactly what the shell emits.
- */
 export function Terminal({
   workspace,
   containerId,
@@ -64,7 +58,6 @@ export function Terminal({
     socket.onopen = () => {
       setState("open");
       term.focus();
-      // The terminal may have been fitted again while the socket opened.
       sendResize();
     };
 
@@ -96,7 +89,6 @@ export function Terminal({
 
     socket.onclose = (event) => {
       if (disposed) return;
-      // A refused or failed shell names its cause in the close reason.
       if (event.code !== 1000 && event.reason) {
         setErrorMessage((current) => current ?? event.reason);
         setState("error");
@@ -131,7 +123,7 @@ export function Terminal({
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <div className="flex items-center gap-2 px-1 pb-1.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
         <span
           className={cn(
             "size-1.5 rounded-full",
@@ -155,10 +147,6 @@ export function Terminal({
   );
 }
 
-/**
- * The shell's WebSocket URL. The session cookie and the page's Origin
- * authenticate the upgrade, so the URL carries no credential.
- */
 function containerShellUrl(
   workspace: string,
   containerId: string,

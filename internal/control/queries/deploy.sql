@@ -23,7 +23,6 @@ returning id, active_release_id, desired_state, next_version;
 select id, version, spec_digest, created_at from releases where id = @id;
 
 -- name: InsertRelease :one
--- A preview's release takes the next negative version.
 insert into releases (workload_id, version, spec, spec_digest, source_sha256, traceparent)
 values (@workload_id, case when @preview::bool then -nextval('preview_versions') else sqlc.narg(version)::int end,
         @spec, @spec_digest, @source_sha256, sqlc.narg(traceparent)::text)
@@ -33,7 +32,6 @@ returning id, version, created_at;
 update workloads set active_release_id = @release_id::uuid, next_version = next_version + 1 where id = @id;
 
 -- name: PruneFunctions :many
--- Deletes the app's deployed functions that the deploy does not list.
 update workloads w
 set desired_state = 'deleted', deleted_at = now()
 where w.app_id = @app_id and w.desired_state <> 'deleted'

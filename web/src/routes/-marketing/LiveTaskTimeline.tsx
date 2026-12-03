@@ -1,12 +1,5 @@
-import { useEffect, useState } from "react";
-
-import { useReducedMotion } from "./useReducedMotion";
-import { usePreviewActivity } from "./usePreviewActivity";
+import { usePreviewActivity, usePreviewClock } from "./usePreviewActivity";
 import { MarketingCard } from "./MarketingPrimitives";
-
-/* Live task timeline: a dependency-aware run replayed on a loop, so the graph
-   shows Tasks starting as their upstream results land. The clock only advances
-   after mount, so prerendered markup matches the first client render. */
 
 const TOTAL_SECONDS = 30;
 const TICK_MS = 70;
@@ -76,7 +69,6 @@ function percent(value: number) {
   return `${(value / TOTAL_SECONDS) * 100}%`;
 }
 
-/* Elapsed readout: dash while queued, live seconds while running. */
 function formatElapsed(elapsed: number, duration: number) {
   if (elapsed <= 0) return "—";
   if (elapsed >= duration) return `${duration}s`;
@@ -89,22 +81,14 @@ function formatClock(seconds: number) {
 }
 
 export function LiveTaskTimeline() {
-  const reducedMotion = useReducedMotion();
-  const { active, previewRef } = usePreviewActivity();
-  const [clock, setClock] = useState(0);
-
-  useEffect(() => {
-    if (reducedMotion || !active) return;
-
-    /* A newly selected story starts at zero. The panel owner unmounts this
-       preview when it is inactive, so returning creates a fresh run. */
-    const timer = window.setInterval(() => {
-      setClock((current) => (current >= TOTAL_SECONDS + HOLD_SECONDS ? 0 : current + TICK_SECONDS));
-    }, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, reducedMotion]);
-
-  const visibleClock = reducedMotion ? TOTAL_SECONDS : clock;
+  const { active, previewRef, animationState } = usePreviewActivity();
+  const visibleClock = usePreviewClock({
+    active,
+    tickMs: TICK_MS,
+    step: TICK_SECONDS,
+    loopAfter: TOTAL_SECONDS + HOLD_SECONDS,
+    settled: TOTAL_SECONDS,
+  });
 
   const running = TASKS.filter(
     (task) => visibleClock > task.start && visibleClock < task.start + task.duration,
@@ -115,14 +99,10 @@ export function LiveTaskTimeline() {
     visibleClock >= TOTAL_SECONDS ? "Completed" : visibleClock > 0 ? "Running" : "Ready";
 
   return (
-    <div
-      className="marketing-timeline"
-      data-animation-state={reducedMotion ? "settled" : active ? "running" : "paused"}
-      ref={previewRef}
-    >
+    <div className="marketing-timeline" data-animation-state={animationState} ref={previewRef}>
       <div className="pipeline-run-summary">
         <code>Deployments / release_evals · production</code>
-        <strong data-state={runState.toLowerCase()}>
+        <strong>
           {runState} · {formatClock(visibleClock)}
         </strong>
       </div>
@@ -130,19 +110,16 @@ export function LiveTaskTimeline() {
         <MarketingCard surface="raised" className="pipeline-run-metric">
           <span>Run progress</span>
           <strong>{progress}%</strong>
-          <small>current execution</small>
         </MarketingCard>
         <MarketingCard surface="raised" className="pipeline-run-metric">
           <span>Completed</span>
           <strong>
             {completed}/{TASKS.length}
           </strong>
-          <small>dependency-aware</small>
         </MarketingCard>
         <MarketingCard surface="raised" className="pipeline-run-metric">
           <span>Elapsed</span>
           <strong>{formatClock(visibleClock)}</strong>
-          <small>30s expected</small>
         </MarketingCard>
       </div>
       <MarketingCard surface="inset" className="timeline-panel">
@@ -169,7 +146,6 @@ export function LiveTaskTimeline() {
                 <span className="timeline-name" style={{ paddingLeft: `${task.depth * 9}px` }}>
                   {task.depth > 0 ? <i className="timeline-branch">↳</i> : null}
                   {task.name}
-                  <small>{task.kind}</small>
                 </span>
                 <span className="timeline-resource">
                   {task.resource}

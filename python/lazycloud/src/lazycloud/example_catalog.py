@@ -1,5 +1,3 @@
-"""Read standalone example projects shipped with this client release."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -83,8 +81,6 @@ def _project_files(resource_path: str, prefix: str = "") -> dict[str, bytes]:
 
 
 def _pin_sdk(name: str, pyproject: bytes, sdk_version: str) -> bytes:
-    # Each project lists the unpinned SDK once, in its dev group, so downloads
-    # match the installed CLI and images built with Image.from_uv omit it.
     requirement = b'"lazycloud-client"'
     if pyproject.count(requirement) != 1:
         raise ValueError(f"example {name} must list {requirement.decode()} exactly once")

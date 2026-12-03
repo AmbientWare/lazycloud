@@ -3,43 +3,36 @@ import {
   useInfiniteQuery,
   useMutation,
   useQueryClient,
-  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 
+import type { NextPageQuery } from "@/components/shared/InfiniteScrollBoundary";
 import { ApiError, type Schemas } from "@/lib/api/client";
 import { billingAccountsQueryOptions, setComplimentary, updateUser } from "@/lib/queries/admin";
+import {
+  selectInfiniteList,
+  updateListItems,
+  type InfiniteListQueryData,
+} from "@/lib/queries/infinite-list";
 import { accountQueryKeys, EVERY_ACCOUNT, type AccountScope } from "@/lib/queries/workspace-keys";
 
 type BillingAccountAdmin = Schemas["BillingAccountAdmin"];
 type PlatformRole = Schemas["PlatformRole"];
 type User = Schemas["User"];
 
-type AccountPages = InfiniteData<Schemas["BillingAccountAdminPage"], string | undefined>;
+type AccountPages = InfiniteListQueryData<BillingAccountAdmin>;
 
-export const SEARCH_DEBOUNCE_MS = 250;
+const SEARCH_DEBOUNCE_MS = 250;
 
-/**
- * A value that settles before anything acts on it.
- *
- * A search runs against every row rather than the page in hand, so each
- * keystroke would otherwise be a round trip and the answers would arrive out of
- * order.
- */
-export function useDebounced<T>(value: T, delayMs: number): T {
+export function useDebounced<T>(value: T): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), delayMs);
+    const timer = setTimeout(() => setSettled(value), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [value, delayMs]);
+  }, [value]);
   return settled;
 }
 
-/**
- * The three things an administrator can do to an account that are worth a
- * second look before they happen. Each takes something away, and two of them
- * can lock a person out.
- */
 type ConfirmedAction = "demote" | "disable" | "revoke";
 
 export type PendingConfirmation = {
@@ -63,16 +56,12 @@ export type AdminSettingsController = {
   setRoleFilter: (role: PlatformRole | null) => void;
   setStatusFilter: (status: User["status"] | null) => void;
   clearFilters: () => void;
-  /** Whether anything is narrowing the list, which decides what an empty one means. */
   narrowed: boolean;
   isLoading: boolean;
   loadError: Error | null;
   forbidden: boolean;
   nextCursor: string | undefined;
-  loadingMore: boolean;
-  loadMoreError: boolean;
-  loadMore: () => void;
-  /** Whether the row is the signed-in administrator's own, which the UI may not demote or disable. */
+  nextPage: NextPageQuery;
   isSelf: (account: BillingAccountAdmin) => boolean;
   setRole: (account: BillingAccountAdmin, role: PlatformRole) => void;
   toggleStatus: (account: BillingAccountAdmin) => void;
@@ -80,18 +69,10 @@ export type AdminSettingsController = {
   confirming: PendingConfirmation | null;
   confirm: () => void;
   dismiss: () => void;
-  /** The account a request is in flight for, or null. */
   pendingUserId: string | null;
   error: Error | null;
 };
 
-/**
- * Every account on the platform, and what an administrator may change about one.
- *
- * `actingUserId` is a parameter rather than a read of the session so the rule
- * that keeps an administrator from locking themself out is checked here, where
- * it can be proven, and not in a rendered control.
- */
 export function useAdminSettingsController({
   actingUserId,
 }: {
@@ -99,9 +80,7 @@ export function useAdminSettingsController({
 }): AdminSettingsController {
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<AccountFilters>(EVERY_ACCOUNT);
-  // Typing should not fire a request per keystroke, and the search runs against
-  // every account rather than the page in hand, so each one is a round trip.
-  const search = useDebounced(filters.search, SEARCH_DEBOUNCE_MS);
+  const search = useDebounced(filters.search);
   const query = useInfiniteQuery(
     billingAccountsQueryOptions({ search, role: filters.role, status: filters.status }),
   );
@@ -110,8 +89,6 @@ export function useAdminSettingsController({
   const command = useMutation({
     mutationFn: runCommand,
     onSuccess: (result, sent) => {
-      // The answer is the row as it now stands, so it is written into the list
-      // the tab reads rather than refetching every page.
       patchAccount(queryClient, sent.userId, (row) =>
         "account" in result ? result.account : { ...row, user: result.user },
       );
@@ -173,8 +150,10 @@ export function useAdminSettingsController({
     }
   };
 
+  const { items: accounts, nextCursor } = selectInfiniteList(query.data, query.hasNextPage);
+
   return {
-    accounts: query.data?.pages.flatMap((page) => page.accounts) ?? [],
+    accounts,
     filters,
     setSearch: (search) => setFilters((current) => ({ ...current, search })),
     setRoleFilter: (role) => setFilters((current) => ({ ...current, role })),
@@ -184,10 +163,8 @@ export function useAdminSettingsController({
     isLoading: query.isPending,
     loadError: query.error,
     forbidden: query.error instanceof ApiError && query.error.status === 403,
-    nextCursor: query.hasNextPage ? query.data?.pages.at(-1)?.next_cursor : undefined,
-    loadingMore: query.isFetchingNextPage,
-    loadMoreError: query.isFetchNextPageError,
-    loadMore: () => void query.fetchNextPage(),
+    nextCursor,
+    nextPage: query,
     isSelf,
     setRole,
     toggleStatus,
@@ -223,20 +200,8 @@ function patchAccount(
   userId: string,
   patch: (row: BillingAccountAdmin) => BillingAccountAdmin,
 ): void {
-  // Every cached narrowing, not just the one on screen. The same account sits
-  // in each list it matches, and patching only the visible one leaves the
-  // others holding the row as it was before the change.
   queryClient.setQueriesData<AccountPages>(
     { queryKey: accountQueryKeys.admin.accounts.root() },
-    (current) =>
-      current
-        ? {
-            ...current,
-            pages: current.pages.map((page) => ({
-              ...page,
-              accounts: page.accounts.map((row) => (row.user.id === userId ? patch(row) : row)),
-            })),
-          }
-        : current,
+    (current) => updateListItems(current, (row) => (row.user.id === userId ? patch(row) : row)),
   );
 }

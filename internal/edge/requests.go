@@ -12,60 +12,42 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// Endpoint and ASGI requests run as no task; the edge keeps a record of
-// each instead, written in batches after the request ends, and the id it
-// gives every request, sent as X-Request-Id, ties the record to what the
-// workload wrote while serving it.
 const (
 	// RequestIDHeader carries a request's id to the workload and back.
-	RequestIDHeader = "X-Request-Id"
-	// requestQueue bounds finished requests waiting to be written; past it
-	// records are dropped rather than slow requests.
-	requestQueue = 8192
-	// maxPendingCallbacks bounds the callbacks of one release that wait at
-	// once; the edge records later ones as failed with the reason.
+	RequestIDHeader     = "X-Request-Id"
+	requestQueue        = 8192
 	maxPendingCallbacks = 1000
-	// requestBatch bounds one write.
-	requestBatch = 500
-	// callbackFlush is how soon a record owing a callback is written, so
-	// the callback leaves within about this much of the response.
-	callbackFlush = 50 * time.Millisecond
-	// requestRetention is how long records, and the output containers
-	// wrote, are kept.
-	requestRetention = 7 * 24 * time.Hour
-	// pruneInterval paces retention passes; each deletes batches of
-	// pruneBatch rows for at most pruneBudget.
-	pruneInterval = 10 * time.Minute
-	pruneBatch    = 10_000
-	pruneBudget   = time.Minute
-	// finalFlush bounds the write of the records held at shutdown.
-	finalFlush    = 5 * time.Second
-	maxPathLength = 1024
+	requestBatch        = 500
+	callbackFlush       = 50 * time.Millisecond
+	requestRetention    = 7 * 24 * time.Hour
+	pruneInterval       = 10 * time.Minute
+	pruneBatch          = 10_000
+	pruneBudget         = time.Minute
+	finalFlush          = 5 * time.Second
+	maxPathLength       = 1024
+	statusClientClosed  = 499
 )
 
-// requestRecord is one finished request.
 type requestRecord struct {
 	id, workspace, app, workload, release uuid.UUID
-	// container is the last container offered the request, or nil.
-	container    uuid.UUID
-	method, path string
-	status       int
-	// callback is set when the release names a callback_url.
-	callback                    bool
-	started                     time.Time
-	duration                    time.Duration
-	requestBytes, responseBytes int64
+	container                             uuid.UUID
+	method, path                          string
+	status                                int
+	callback                              bool
+	started                               time.Time
+	duration                              time.Duration
+	requestBytes, responseBytes           int64
 }
 
 // ErrRequestNotFound means no such request in the workspace.
 var ErrRequestNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "request not found"}
 
-// recordingWriter observes the status and bytes the caller receives.
 type recordingWriter struct {
 	http.ResponseWriter
 	status int
@@ -85,13 +67,12 @@ func (w *recordingWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
-	return n, err //nolint:wrapcheck // passed through
+	return n, err
 }
 
 // Unwrap lets http.ResponseController reach the connection.
 func (w *recordingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// countingBody counts the request body bytes read.
 type countingBody struct {
 	io.ReadCloser
 	n int64
@@ -100,12 +81,9 @@ type countingBody struct {
 func (b *countingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.n += int64(n)
-	return n, err //nolint:wrapcheck // a body's EOF must pass through unwrapped
+	return n, err
 }
 
-// serveRecorded serves an endpoint or ASGI request under a new request id
-// and queues its record when it ends, including when the response broke
-// off.
 func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -131,8 +109,7 @@ func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, s
 		rec.duration = time.Since(rec.started)
 		rec.status = rw.status
 		if rec.status == 0 {
-			// The client left before any answer.
-			rec.status = 499
+			rec.status = statusClientClosed
 		}
 		rec.responseBytes = rw.bytes
 		if body != nil {
@@ -151,16 +128,12 @@ func (e *Edge) queueRecord(rec requestRecord) {
 	}
 }
 
-// writeRequests writes queued records in batches and prunes old records
-// and request output until ctx ends, then writes what it still holds.
 func (e *Edge) writeRequests(ctx context.Context) {
 	flush := time.NewTicker(e.requestFlush)
 	defer flush.Stop()
 	prune := time.NewTicker(pruneInterval)
 	defer prune.Stop()
 	batch := make([]requestRecord, 0, requestBatch)
-	// soon fires callbackFlush after the first queued record that owes a
-	// callback; nil while none waits.
 	soonTimer := time.NewTimer(time.Hour)
 	soonTimer.Stop()
 	defer soonTimer.Stop()
@@ -174,8 +147,6 @@ func (e *Edge) writeRequests(ctx context.Context) {
 			if ctx.Err() == nil {
 				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(batch), "error", err)
 			}
-			// Kept for the next flush, the oldest dropped past the queue's
-			// bound.
 			retryAt = time.Now().Add(e.requestFlush)
 			if over := len(batch) - requestQueue; over > 0 {
 				batch = append(batch[:0], batch[over:]...)
@@ -191,7 +162,6 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			// The servers have stopped: write what is queued.
 			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalFlush)
 			defer cancel()
 			for {
@@ -226,9 +196,6 @@ func (e *Edge) writeRequests(ctx context.Context) {
 	}
 }
 
-// prune deletes records and request output past the retention in bounded
-// batches until none are left or pruneBudget passes; several edges share
-// the work.
 func (e *Edge) prune(ctx context.Context) {
 	before := time.Now().Add(-requestRetention)
 	stop := time.Now().Add(pruneBudget)
@@ -268,7 +235,7 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 		p.ContainerIds = append(p.ContainerIds, rec.container)
 		p.Methods = append(p.Methods, rec.method)
 		p.Paths = append(p.Paths, rec.path)
-		p.Statuses = append(p.Statuses, int32(rec.status)) //nolint:gosec // HTTP status codes fit
+		p.Statuses = append(p.Statuses, arith.ClampInt32(rec.status))
 		p.StartedAts = append(p.StartedAts, rec.started)
 		p.Durations = append(p.Durations, rec.duration.Milliseconds())
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
@@ -291,12 +258,12 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 		}
 		if callbacks.Queued > 0 {
 			if err := database.Notify(ctx, tx, database.ChannelCallback, ""); err != nil {
-				return err //nolint:wrapcheck // Notify names the channel
+				return err
 			}
 		}
 		for _, egress := range egressOf(batch) {
 			if err := billing.RecordEgress(ctx, tx, egress); err != nil {
-				return err //nolint:wrapcheck // billing names the failure
+				return err
 			}
 		}
 		return nil
@@ -310,16 +277,17 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 // ListRequests returns an app's requests, newest first, optionally of one
 // workload and older than before, and the cursor of the next page.
 func (e *Edge) ListRequests(ctx context.Context, workspace identity.WorkspaceID, app string, name *string, before *uuid.UUID, limit int) ([]apitypes.HttpRequest, *uuid.UUID, error) {
+	size := database.PageSize[int32](limit)
 	rows, err := e.queries.ListRequests(ctx, ListRequestsParams{
-		WorkspaceID: uuid.UUID(workspace), AppName: app, Name: name, Before: before, MaxRows: int32(limit + 1), //nolint:gosec // bounded by the API
+		WorkspaceID: uuid.UUID(workspace), AppName: app, Name: name, Before: before, MaxRows: size + 1,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list requests: %w", err)
 	}
 	var next *uuid.UUID
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = &rows[limit-1].ID
+	rows, more := database.Page(rows, size)
+	if more {
+		next = &rows[len(rows)-1].ID
 	}
 	out := make([]apitypes.HttpRequest, len(rows))
 	for n, row := range rows {
@@ -353,8 +321,6 @@ func requestOut(row ListRequestsRow) apitypes.HttpRequest {
 	return out
 }
 
-// egressOf totals the bytes the batch's responses sent per workload and
-// metering period.
 func egressOf(batch []requestRecord) []billing.Egress {
 	type key struct {
 		workspace, app, workload uuid.UUID

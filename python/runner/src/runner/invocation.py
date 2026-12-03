@@ -1,24 +1,13 @@
 from __future__ import annotations
 
 import inspect
-import io
-import pickle
 from collections.abc import Callable
 from typing import Any
 
-import cloudpickle
 from lazycloud._shared.callables import InvocationHandler, prepare_callable_arguments
 from lazycloud._shared.function_payloads import FunctionPayloadEncoding
 
 from runner.protocol_models import Encoding
-
-
-def cloudpickle_bytes(value: Any) -> bytes:
-    """Cloudpickle through the typed pickle entry point."""
-
-    stream = io.BytesIO()
-    pickle.Pickler.dump(cloudpickle.CloudPickler(stream), value)
-    return stream.getvalue()
 
 
 def invoke_handler(
@@ -28,18 +17,7 @@ def invoke_handler(
     *,
     encoding: Encoding,
 ) -> Any:
-    """Call the handler and run a returned awaitable to completion.
-
-    JSON arguments are coerced to the handler's annotations; cloudpickle
-    arguments are already Python objects and pass through.
-    """
-
-    result = call_handler(handler, args, kwargs, FunctionPayloadEncoding(encoding.value))
-    if inspect.isawaitable(result):
-        import asyncio
-
-        return asyncio.run(_await(result))
-    return result
+    return resolve(call_handler(handler, args, kwargs, FunctionPayloadEncoding(encoding.value)))
 
 
 def call_handler(
@@ -48,16 +26,22 @@ def call_handler(
     kwargs: dict[str, Any],
     encoding: FunctionPayloadEncoding,
 ) -> Any:
-    """Call the handler and return what it returned, awaitable or not."""
-
     if isinstance(handler, InvocationHandler):
         return handler.invoke_arguments(args, kwargs, encoding=encoding)
     args, kwargs = prepare_callable_arguments(handler, args, kwargs, encoding=encoding)
     return handler(*args, **kwargs)
 
 
+def resolve(result: Any) -> Any:
+    if not inspect.isawaitable(result):
+        return result
+    import asyncio
+
+    return asyncio.run(_await(result))
+
+
 async def _await(value: Any) -> Any:
     return await value
 
 
-__all__ = ["call_handler", "cloudpickle_bytes", "invoke_handler"]
+__all__ = ["call_handler", "invoke_handler", "resolve"]

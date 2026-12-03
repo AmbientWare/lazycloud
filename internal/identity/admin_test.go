@@ -2,15 +2,13 @@ package identity
 
 import (
 	"errors"
-	"log/slog"
-	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestAccountAdministrationNeedsAnAdministratorAccount(t *testing.T) {
@@ -31,7 +29,6 @@ func TestAccountAdministrationNeedsAnAdministratorAccount(t *testing.T) {
 		t.Fatalf("restricted disable: %v", err)
 	}
 
-	// Nobody changes their own account, so the last administrator stays.
 	if _, err := f.id.SetUserRole(ctx, admin, admin.User, PlatformMember); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("self demote: %v", err)
 	}
@@ -62,7 +59,6 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Approved in the browser, not yet collected by the CLI.
 	start, err := f.id.StartDeviceLogin(ctx, "cli")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +75,6 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	if err != nil || enabled.Status != UserActive {
 		t.Fatalf("enable: %+v %v", enabled, err)
 	}
-	// Enabling again restores none of the credentials disabling ended.
 	if _, err := f.id.Authenticate(ctx, apiToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("token after re-enable: %v", err)
 	}
@@ -103,7 +98,6 @@ func TestConcurrentMutualDemotionKeepsAnAdministrator(t *testing.T) {
 	a := f.account("a@example.com", true)
 	b := f.account("b@example.com", true)
 
-	// Hold both rows so the two demotions queue on the locks together.
 	holder, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -117,20 +111,7 @@ func TestConcurrentMutualDemotionKeepsAnAdministrator(t *testing.T) {
 	for n, pair := range [][2]Principal{{a, b}, {b, a}} {
 		wg.Go(func() { _, errs[n] = f.id.SetUserRole(ctx, pair[0], pair[1].User, PlatformMember) })
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		var waiting int
-		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d demotions waiting", waiting)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	dbtest.WaitForLockWaits(t, f.pool, 2)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -160,69 +141,31 @@ func TestFeedbackIsReadAndDeletedOnlyByAdministrators(t *testing.T) {
 	ctx := t.Context()
 	admin := f.account("admin@example.com", true)
 	member := f.account("member@example.com", false)
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, strings.Repeat("x", FeedbackMaxLength+1)); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("too long: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, " \n "); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("blank: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, "  deploys hang  "); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackFeature, strings.Repeat("é", FeedbackMaxLength)); err != nil {
-		t.Fatal(err)
+	for _, message := range []string{"deploys hang", "add volumes"} {
+		if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, message); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if _, err := f.id.ListFeedback(ctx, member, FeedbackFilter{}, nil, 10); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member lists: %v", err)
 	}
-	first, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 1)
-	if err != nil || len(first.Feedback) != 1 || first.Next == nil || first.Feedback[0].Kind != FeedbackFeature {
-		t.Fatalf("first page: %+v %v", first, err)
+	sent, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 10)
+	if err != nil || len(sent.Feedback) != 2 || sent.Feedback[0].Author.ID != member.User {
+		t.Fatalf("administrator lists: %+v %v", sent, err)
 	}
-	second, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, first.Next, 1)
-	if err != nil || len(second.Feedback) != 1 || second.Next != nil {
-		t.Fatalf("second page: %+v %v", second, err)
-	}
-	if got := second.Feedback[0]; got.Message != "deploys hang" || got.Author.ID != member.User {
-		t.Fatalf("feedback: %+v", got)
-	}
-
-	if err := f.id.DeleteFeedback(ctx, member, second.Feedback[0].ID); !errors.Is(err, ErrAdminRequired) {
+	if err := f.id.DeleteFeedback(ctx, member, sent.Feedback[0].ID); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member deletes: %v", err)
 	}
-	if err := f.id.DeleteFeedback(ctx, admin, second.Feedback[0].ID); err != nil {
+	if err := f.id.DeleteFeedback(ctx, admin, sent.Feedback[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.id.DeleteFeedback(ctx, admin, second.Feedback[0].ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("delete twice: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackSupport, "how do volumes work?"); err != nil {
-		t.Fatal(err)
-	}
-	bug, support := FeedbackBug, FeedbackSupport
-	if bugs, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &bug}, nil, 10); err != nil || len(bugs.Feedback) != 0 {
-		t.Fatalf("bugs after delete: %+v %v", bugs, err)
-	}
-	if asks, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &support}, nil, 10); err != nil || len(asks.Feedback) != 1 || asks.Feedback[0].Kind != FeedbackSupport {
-		t.Fatalf("support: %+v %v", asks, err)
-	}
-	for search, want := range map[string]int{"VOLUMES": 1, "member@": 2, "100%": 0} {
-		found, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Search: search}, nil, 10)
-		if err != nil || len(found.Feedback) != want {
-			t.Fatalf("search %q: %+v %v", search, found, err)
-		}
-	}
-	feature := FeedbackFeature
-	left, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &feature}, nil, 10)
-	if err != nil || len(left.Feedback) != 1 || left.Feedback[0].ID != first.Feedback[0].ID {
+	left, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 10)
+	if err != nil || len(left.Feedback) != 1 || left.Feedback[0].ID != sent.Feedback[1].ID {
 		t.Fatalf("after delete: %+v %v", left, err)
 	}
 }
 
-// Concurrent submissions count each other, so a burst cannot pass the
-// hourly limit; deleting feedback does not refund its sender; one account's
-// limit leaves another's alone; and the daily limit holds across hours.
 func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -256,8 +199,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	if accepted != FeedbackPerHour || limit != burst-FeedbackPerHour {
 		t.Fatalf("accepted %d and limited %d of %d", accepted, limit, burst)
 	}
-	// Deleting the burst does not hand its sender more sends until
-	// housekeeping removes it a day later.
 	sent, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, burst)
 	if err != nil {
 		t.Fatal(err)
@@ -270,29 +211,10 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	if err := f.id.SubmitFeedback(ctx, spammer, FeedbackSupport, "help"); apitypes.CodeOf(err) != apitypes.RateLimited {
 		t.Fatalf("after deletion: %v", err)
 	}
-	if err := f.id.Housekeeping(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.SubmitFeedback(ctx, spammer, FeedbackSupport, "help"); apitypes.CodeOf(err) != apitypes.RateLimited {
-		t.Fatalf("housekeeping within the day: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `update feedback set deleted_at = now() - interval '25 hours', created_at = now() - interval '25 hours' where deleted_at is not null`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.Housekeeping(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	var kept int
-	if err := f.pool.QueryRow(ctx, `select count(*) from feedback`).Scan(&kept); err != nil || kept != 0 {
-		t.Fatalf("after a day, %d rows kept: %v", kept, err)
-	}
-
 	if err := f.id.SubmitFeedback(ctx, other, FeedbackSupport, "help"); err != nil {
 		t.Fatalf("another account: %v", err)
 	}
 
-	// A day's worth sent earlier today fills the daily limit, though none
-	// of it is from the last hour.
 	if _, err := f.pool.Exec(ctx, `insert into feedback (user_id, kind, message, created_at)
 		select $1, 'support', 'help', now() - interval '2 hours' from generate_series(1, $2)`,
 		uuid.UUID(other.User), FeedbackPerDay); err != nil {

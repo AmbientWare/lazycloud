@@ -3,7 +3,6 @@ package compute
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -20,11 +19,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// HostIDHeader is the header an instance signs into its identity proof, so
-// the proof names one host.
 const HostIDHeader = "Lazycloud-Host-Id"
 
 // IdentityProof is an STS GetCallerIdentity request an instance signed with
@@ -36,7 +33,6 @@ type IdentityProof struct {
 	Body    []byte
 }
 
-// callerIdentity is what STS answered for a proof.
 type callerIdentity struct {
 	Account string `xml:"GetCallerIdentityResult>Account"`
 	Arn     string `xml:"GetCallerIdentityResult>Arn"`
@@ -49,7 +45,6 @@ var (
 	roleArn        = regexp.MustCompile(`^arn:aws:iam::([0-9]{12}):role/(?:[A-Za-z0-9+=,.@_/-]*/)?([A-Za-z0-9+=,.@_-]+)$`)
 )
 
-// maxProofResponse bounds what the server reads from STS.
 const maxProofResponse = 32 << 10
 
 // EnrollCloud issues a host token to the instance launched for host once
@@ -68,7 +63,7 @@ func (c *Compute) EnrollCloud(ctx context.Context, host HostID, proof IdentityPr
 	if row.InstanceID == nil {
 		return HostID{}, "", &IdentityError{Message: "the host has no instance yet"}
 	}
-	account, role := row.AwsAccountID, database.Value(row.NodeRoleArn)
+	account, role := row.AwsAccountID, pick.Value(row.NodeRoleArn)
 	caller, err := c.verifyProof(ctx, host, proof)
 	if err != nil {
 		return HostID{}, "", err
@@ -86,7 +81,6 @@ func (c *Compute) EnrollCloud(ctx context.Context, host HostID, proof IdentityPr
 		return HostID{}, "", &IdentityError{Message: "the proof does not match the host's instance and role"}
 	}
 	if failed := failedChecks(report.Preflight); len(failed) > 0 {
-		// The instance cannot serve; the actuator terminates it.
 		message := strings.Join(failed, "; ")
 		if err := transition(Phase(row.Phase), PhaseTerminating); err != nil {
 			return HostID{}, "", err
@@ -98,20 +92,15 @@ func (c *Compute) EnrollCloud(ctx context.Context, host HostID, proof IdentityPr
 		}
 		return HostID{}, "", &IdentityError{Message: "the host failed its preflight checks: " + message}
 	}
-	token, digest, err := identity.NewToken()
+	e, err := newEnrollment(report)
 	if err != nil {
-		return HostID{}, "", err
-	}
-	preflight, err := json.Marshal(nonNil(report.Preflight))
-	if err != nil {
-		return HostID{}, "", fmt.Errorf("encode preflight: %w", err)
+		return HostID{}, "", fmt.Errorf("enroll cloud host: %w", err)
 	}
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		_, err := c.queries.WithTx(tx).EnrollCloudHost(ctx, EnrollCloudHostParams{
-			ID: uuid.UUID(host), InstanceID: row.InstanceID, TokenHash: digest,
+			ID: uuid.UUID(host), InstanceID: row.InstanceID, TokenHash: e.tokenHash,
 			CpuMillis: report.Capacity.CPUMillis, MemoryBytes: report.Capacity.MemoryBytes,
-			GpuType: report.Capacity.GPUType, GpuCount: int32(report.Capacity.GPUCount), //nolint:gosec // GPU counts are small.
-			Architecture: report.architecture(), Preflight: preflight,
+			GpuType: report.Capacity.GPUType, GpuCount: e.gpuCount, Architecture: e.architecture, Preflight: e.preflight,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &IdentityError{Message: "the host already enrolled or stopped waiting for its instance"}
@@ -124,11 +113,9 @@ func (c *Compute) EnrollCloud(ctx context.Context, host HostID, proof IdentityPr
 	if err != nil {
 		return HostID{}, "", fmt.Errorf("enroll cloud host: %w", err)
 	}
-	return host, token, nil
+	return host, e.token, nil
 }
 
-// verifyProof checks that the proof is a GetCallerIdentity request to STS
-// that signs the host header, sends it and returns who STS says signed it.
 func (c *Compute) verifyProof(ctx context.Context, host HostID, proof IdentityProof) (callerIdentity, error) {
 	u, err := url.Parse(proof.URL)
 	if err != nil || u.Scheme != "https" || !stsHost.MatchString(u.Hostname()) || u.Port() != "" || u.User != nil {
@@ -204,7 +191,6 @@ func (c *Compute) verifyProof(ctx context.Context, host HostID, proof IdentityPr
 	return out, nil
 }
 
-// signedHeadersOf reads SignedHeaders from a SigV4 Authorization header.
 func signedHeadersOf(authorization string) string {
 	for _, part := range strings.Split(authorization, ",") {
 		part = strings.TrimSpace(part)

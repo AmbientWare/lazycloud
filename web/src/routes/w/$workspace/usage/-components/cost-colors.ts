@@ -2,7 +2,6 @@ import type { Schemas } from "@/lib/api/client";
 
 type BilledDimension = Schemas["BilledDimension"];
 
-/** Every invoice line, in the order the totals and the chart's stack read them. */
 export const BILLED_DIMENSIONS = [
   "compute_runtime",
   "network_egress",

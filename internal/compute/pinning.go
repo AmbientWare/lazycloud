@@ -60,8 +60,8 @@ func notServing(ctx context.Context, db DBTX, workspace uuid.UUID, machine strin
 	if err != nil {
 		return fmt.Errorf("read workspace name: %w", err)
 	}
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf(
-		"machine %q is not joined to this account or does not serve workspace %q", machine, name)}
+	return apitypes.Invalid(
+		"machine %q is not joined to this account or does not serve workspace %q", machine, name)
 }
 
 // CheckMachineServes is CheckMachineServes over the owner's pool.

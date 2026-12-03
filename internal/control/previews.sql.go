@@ -16,7 +16,7 @@ import (
 const insertPreview = `-- name: InsertPreview :one
 insert into previews (release_id, workspace_id, user_id, kind, lease_expires_at, deadline_at)
 values ($1, $2, $3, $4, now() + make_interval(secs => $5::float8),
-        case when $6::int > 0 then now() + make_interval(secs => $6::int) end)
+        case when $6::bigint > 0 then now() + make_interval(secs => $6::bigint) end)
 returning lease_expires_at, deadline_at, created_at
 `
 
@@ -26,7 +26,7 @@ type InsertPreviewParams struct {
 	UserID         uuid.UUID
 	Kind           string
 	LeaseSeconds   float64
-	TimeoutSeconds int32
+	TimeoutSeconds int64
 }
 
 type InsertPreviewRow struct {
@@ -108,7 +108,6 @@ type RenewPreviewParams struct {
 	ReleaseID    uuid.UUID
 }
 
-// Extends a live preview's lease; a stopped or lapsed one stays stopped.
 func (q *Queries) RenewPreview(ctx context.Context, arg RenewPreviewParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, renewPreview, arg.LeaseSeconds, arg.ReleaseID)
 	var lease_expires_at time.Time

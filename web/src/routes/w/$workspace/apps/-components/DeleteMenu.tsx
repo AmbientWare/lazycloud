@@ -2,15 +2,7 @@ import { useState, type MouseEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, Trash2 } from "lucide-react";
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,7 +12,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { invalidateAppLists } from "@/lib/queries/apps";
 
-/** An actions menu whose one item deletes an app or a workload after confirming. */
 export function DeleteMenu({
   workspace,
   name,
@@ -29,8 +20,6 @@ export function DeleteMenu({
   cancelLabel,
   remove: removeResource,
   triggerClassName,
-  iconClassName,
-  menuClassName,
   insideLink = false,
 }: {
   workspace: string;
@@ -39,10 +28,7 @@ export function DeleteMenu({
   description: string;
   cancelLabel: string;
   remove: () => Promise<unknown>;
-  triggerClassName: string;
-  iconClassName?: string;
-  menuClassName: string;
-  /** The menu sits inside a link and must not follow it. */
+  triggerClassName?: string;
   insideLink?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -68,47 +54,34 @@ export function DeleteMenu({
           <Button
             type="button"
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             className={triggerClassName}
             aria-label={`Open actions for ${name}`}
             title={noun === "app" ? "App actions" : "Workload actions"}
             onClick={stop}
           >
-            <MoreHorizontal className={iconClassName} />
+            <MoreHorizontal className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className={menuClassName} onClick={stop}>
+        <DropdownMenuContent align="end" className="w-48" onClick={stop}>
           <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>
             <Trash2 />
             {label}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent onClick={stop}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete {name}?</AlertDialogTitle>
-            <AlertDialogDescription>{description}</AlertDialogDescription>
-          </AlertDialogHeader>
-          {remove.error ? (
-            <p className="text-sm text-destructive" role="alert">
-              {remove.error.message}
-            </p>
-          ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={remove.isPending}>{cancelLabel}</AlertDialogCancel>
-            <Button
-              type="button"
-              variant="destructive"
-              pending={remove.isPending}
-              icon={<Trash2 />}
-              onClick={() => remove.mutate()}
-            >
-              {label}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={confirming}
+        onCancel={() => setConfirming(false)}
+        title={`Delete ${name}?`}
+        description={description}
+        cancelLabel={cancelLabel}
+        confirmLabel={label}
+        icon={<Trash2 />}
+        pending={remove.isPending}
+        error={remove.error}
+        onConfirm={() => remove.mutate()}
+      />
     </>
   );
 }

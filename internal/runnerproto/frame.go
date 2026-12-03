@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 )
 
 // Frame size limits from contracts/runner.yaml.
 const (
-	// A header holds a result's display: up to 1 MiB of PNG as base64
-	// beside its text, or HTML and text.
 	MaxHeaderBytes  = 4 << 20
 	MaxPayloadBytes = 64 << 20
 )
@@ -57,12 +56,14 @@ func WriteFrame(w io.Writer, header any, payload []byte) error {
 	if err != nil {
 		return fmt.Errorf("encode frame header: %w", err)
 	}
-	if len(encoded) > MaxHeaderBytes || len(payload) > MaxPayloadBytes {
-		return ErrFrameTooLarge
+	headerLength, err := sectionLength(len(encoded), MaxHeaderBytes)
+	if err != nil {
+		return err
 	}
-	var headerLength, payloadLength [4]byte
-	binary.BigEndian.PutUint32(headerLength[:], uint32(len(encoded)))  //nolint:gosec // bounded by MaxHeaderBytes
-	binary.BigEndian.PutUint32(payloadLength[:], uint32(len(payload))) //nolint:gosec // bounded by MaxPayloadBytes
+	payloadLength, err := sectionLength(len(payload), MaxPayloadBytes)
+	if err != nil {
+		return err
+	}
 	buffers := net.Buffers{headerLength[:], encoded, payloadLength[:], payload}
 	if _, err := buffers.WriteTo(w); err != nil {
 		return fmt.Errorf("write frame: %w", err)
@@ -91,6 +92,15 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		return Frame{}, errors.New("frame header has no type")
 	}
 	return Frame{Type: envelope.Type, Header: header, Payload: payload}, nil
+}
+
+func sectionLength(n int, limit uint32) ([4]byte, error) {
+	var length [4]byte
+	if n < 0 || n > math.MaxUint32 || uint32(n) > limit {
+		return length, ErrFrameTooLarge
+	}
+	binary.BigEndian.PutUint32(length[:], uint32(n))
+	return length, nil
 }
 
 func readSection(r io.Reader, limit uint32) ([]byte, error) {
