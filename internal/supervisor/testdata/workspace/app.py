@@ -16,7 +16,7 @@ def handle(action, *args):
         for i in range(args[0]):
             print(f"{i:08d}" + "x" * 1015)
         return args[0]
-    if action in ("big", "split"):
+    if action == "split":
         return action
     if action == "echo":
         print(args[0])
@@ -24,9 +24,22 @@ def handle(action, *args):
     if action == "sleep":
         print("sleeping", flush=True)
         time.sleep(args[0])
+        return "slept"
+    if action == "wait":
+        # Runs until the file at args[0] exists, then leaves args[1] behind.
+        print("waiting", flush=True)
+        while not os.path.exists(args[0]):
+            time.sleep(0.01)
         if len(args) > 1:
             open(args[1], "w").close()
-        return "slept"
+        return "released"
+    if action == "halves":
+        # Two writes of one value, the second once the file at args[1] exists.
+        print("token " + args[0][:5], end="", flush=True)
+        while not os.path.exists(args[1]):
+            time.sleep(0.01)
+        print(args[0][5:] + " end", flush=True)
+        return action
     if action == "hang":
         print("hanging", flush=True)
         time.sleep(3600)

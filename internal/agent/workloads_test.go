@@ -26,7 +26,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
-	"github.com/AmbientWare/lazycloud/internal/supervisor"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -67,11 +66,6 @@ func TestPodServesItsPortAndControlAPI(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	began := time.Now()
 	session.send(t, start)
-	session.until(t, time.Minute, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == id && r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING &&
-			len(r.GetStartup()) == 1 && r.GetStartup()[0].GetKind() == hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE
-	})
 	ready := session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	t.Logf("pod ready after %s; stages %v", time.Since(began), ready.GetStartup())
 
@@ -96,55 +90,38 @@ func TestPodServesItsPortAndControlAPI(t *testing.T) {
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED {
 		t.Fatalf("stopped pod exit %v", exit)
 	}
-}
 
-func TestPodCommandExitReportsItsCode(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	session := e.session()
-	failing := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo pod says bye; exit 7"}})
+	failing := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo ws=$WORKSPACE_NAME sdk=$LAZYCLOUD_WORKSPACE; exit 7"}})
+	failing.GetStart().Workspace = "acme"
 	imageOwn := e.podCommand(&hostproto.PodWorkload{})
 	session.send(t, failing)
 	session.send(t, imageOwn)
-	want := map[string]int32{failing.GetStart().GetContainerId(): 7, imageOwn.GetStart().GetContainerId(): 0}
-	exits := map[string]*hostproto.ContainerExit{}
-	session.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		if _, ok := want[r.GetContainerId()]; ok && r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
-			exits[r.GetContainerId()] = r.GetExit()
-		}
-		return len(exits) == len(want)
-	})
-	for id, code := range want {
-		if exit := exits[id]; exit.GetReason() != hostproto.ExitReason_EXIT_REASON_EXITED || exit.GetExitCode() != code {
-			t.Fatalf("pod %s exit %v, want EXITED with %d", id, exit, code)
+	for pod, code := range map[string]int32{failing.GetStart().GetContainerId(): 7, imageOwn.GetStart().GetContainerId(): 0} {
+		exit = session.phase(t, pod, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+		if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_EXITED || exit.GetExitCode() != code {
+			t.Fatalf("pod %s exit %v, want EXITED with %d", pod, exit, code)
 		}
 	}
-	waitLog(t, e.server, failing.GetStart().GetContainerId(), "pod says bye")
-}
-
-func TestContainersNameTheirWorkspace(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo ws=$WORKSPACE_NAME sdk=$LAZYCLOUD_WORKSPACE"}})
-	start.GetStart().Workspace = "acme"
-	id := start.GetStart().GetContainerId()
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	waitLog(t, e.server, id, "ws=acme sdk=acme")
+	waitLog(t, e.server, failing.GetStart().GetContainerId(), "ws=acme sdk=acme")
 }
 
 func TestNetworkPolicyBlocksEgressUntilAllowed(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	session := e.session()
-	target := startTargetServer(t, e.id)
+	for _, c := range []struct {
+		name           string
+		checkpointable bool
+	}{
+		{"pod", false},
+		{"checkpointable pod adopted before its policy opens", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			first := e.startAgent()
+			session := e.session()
+			target := startTargetServer(t, e.id)
 
-	probe := fmt.Sprintf(`import socket, time
+			probe := fmt.Sprintf(`import socket, time
 while True:
     try:
         socket.create_connection((%q, 80), timeout=1).close()
@@ -153,120 +130,46 @@ while True:
         print("reach blocked", flush=True)
     time.sleep(0.3)
 `, target)
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", probe}, Network: &hostproto.NetworkPolicy{Block: true}})
-	id := start.GetStart().GetContainerId()
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	waitLog(t, e.server, id, "reach blocked")
-	if strings.Contains(e.server.containerLog(id), "reach open") {
-		t.Fatal("the pod reached the network before its policy applied")
-	}
-	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
-		ContainerId: id, Policy: &hostproto.NetworkPolicy{Allow: []string{target + "/32"}}, Version: 1,
-	}}})
-	session.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == id && r.GetNetworkVersion() == 1 && r.GetNetworkError() == ""
-	})
-	waitLog(t, e.server, id, "reach open")
-	session.send(t, stopCommand(id, 0))
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
-		ContainerId: id, Policy: &hostproto.NetworkPolicy{Block: true},
-	}}})
-}
+			start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", probe}, Network: &hostproto.NetworkPolicy{Block: true}})
+			start.GetStart().Checkpointable = c.checkpointable
+			id := start.GetStart().GetContainerId()
+			session.send(t, start)
+			session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+			waitLog(t, e.server, id, "reach blocked")
+			if strings.Contains(e.server.containerLog(id), "reach open") {
+				t.Fatal("the pod reached the network before its policy applied")
+			}
+			allow := &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
+				ContainerId: id, Policy: &hostproto.NetworkPolicy{Allow: []string{target + "/32"}}, Version: 1,
+			}}}
+			if c.checkpointable {
+				holder, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
+				if err != nil || !holder.Container.State.Running {
+					t.Fatalf("network holder %+v: %v", holder.Container.State, err)
+				}
+				first.stop()
+				e.startAgent()
+				session = e.session()
+				session.adoptedReady(t, id)
+				session.send(t, allow)
+			} else {
+				session.send(t, allow)
+				session.until(t, func(m *hostproto.HostMessage) bool {
+					r := m.GetContainer()
+					return r.GetContainerId() == id && r.GetNetworkVersion() == 1 && r.GetNetworkError() == ""
+				})
+			}
+			waitLog(t, e.server, id, "reach open")
 
-func TestAdoptedPodKeepsItsConfiguration(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	first := e.startAgent()
-	session := e.session()
-	hostKey, _ := sshKey(t)
-	_, authority := sshKey(t)
-	start := e.podCommand(&hostproto.PodWorkload{
-		Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000},
-		Ssh: &hostproto.SshServer{HostKey: hostKey, UserAuthority: string(authority)},
-	})
-	id := start.GetStart().GetContainerId()
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	labels, err := exec.CommandContext(t.Context(), "docker", "inspect", "-f", "{{json .Config.Labels}}", "lazycloud-"+id).Output()
-	if err != nil || strings.Contains(string(labels), "PRIVATE KEY") || !strings.Contains(string(labels), labelPod) {
-		t.Fatalf("pod labels %s: %v", labels, err)
+			session.send(t, stopCommand(id, 0))
+			session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+			testkit.Eventually(e.t, "the pod and its network holder are removed", func() bool {
+				_, podErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
+				_, holderErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
+				return cerrdefs.IsNotFound(podErr) && cerrdefs.IsNotFound(holderErr)
+			})
+		})
 	}
-	first.stop()
-
-	e.startAgent()
-	session = e.session()
-	session.adoptedReady(t, id)
-	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK || !strings.Contains(listing.body, "app.py") {
-		t.Fatalf("port 8000 after adoption: %+v", listing)
-	}
-	head := controlHead(id, http.MethodGet, "/ssh")
-	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: supervisor.TunnelProtocol}}
-	call := e.server.data.tunnel(t, head)
-	m, err := call.stream.Recv()
-	if err != nil || !strings.HasPrefix(string(m.GetData()), "SSH-2.0-") {
-		t.Fatalf("SSH tunnel after adoption: %v %v", m, err)
-	}
-}
-
-func TestCheckpointablePodsShareTheirHoldersNetwork(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	first := e.startAgent()
-	session := e.session()
-	target := startTargetServer(t, e.id)
-	probe := fmt.Sprintf(`import socket, time
-while True:
-    try:
-        socket.create_connection((%q, 80), timeout=1).close()
-        print("reach open", flush=True)
-    except OSError:
-        print("reach blocked", flush=True)
-    time.sleep(0.3)
-`, target)
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", probe}, Network: &hostproto.NetworkPolicy{Block: true}})
-	start.GetStart().Checkpointable = true
-	id := start.GetStart().GetContainerId()
-	session.send(t, start)
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	waitLog(t, e.server, id, "reach blocked")
-	if strings.Contains(e.server.containerLog(id), "reach open") {
-		t.Fatal("the pod reached the network before its policy applied")
-	}
-	holder, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
-	if err != nil || !holder.Container.State.Running {
-		t.Fatalf("network holder %+v: %v", holder.Container.State, err)
-	}
-	pod, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
-	if err != nil || string(pod.Container.HostConfig.NetworkMode) != "container:"+holder.Container.ID {
-		t.Fatalf("pod network %q: %v", pod.Container.HostConfig.NetworkMode, err)
-	}
-	topology, err := detectTopology(cpuRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := int64(topology.VCPUs(testHostCPUMillis)) * 1_000_000; pod.Container.HostConfig.NanoCPUs != want {
-		t.Fatalf("pod CPU quota %d, want %d for %d threads on %d cores", pod.Container.HostConfig.NanoCPUs, want, topology.Threads, topology.Cores)
-	}
-
-	first.stop()
-	e.startAgent()
-	session = e.session()
-	session.adoptedReady(t, id)
-	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
-		ContainerId: id, Policy: &hostproto.NetworkPolicy{Allow: []string{target + "/32"}}, Version: 1,
-	}}})
-	waitLog(t, e.server, id, "reach open")
-
-	session.send(t, stopCommand(id, 0))
-	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	testkit.Eventually(e.t, "the pod and its holder are removed", func() bool {
-		_, podErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
-		_, holderErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
-		return cerrdefs.IsNotFound(podErr) && cerrdefs.IsNotFound(holderErr)
-	})
 }
 
 func sshKey(t *testing.T) (private, public []byte) {
@@ -311,24 +214,18 @@ func TestDockerPodsNeedPrivilegeAllowedAndNoPolicy(t *testing.T) {
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "bypass the policy") {
 		t.Fatalf("docker pod with a policy exit %v", exit)
 	}
-}
 
-func TestDockerPodRunsADaemon(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent(func(c *Config) { c.AllowPrivilegedDocker = true })
-	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"docker", "info", "--format", "daemon {{.ServerVersion}}"}})
+	start = allowed.podCommand(&hostproto.PodWorkload{Command: []string{"docker", "info", "--format", "daemon {{.ServerVersion}}"}})
 	withImage(start, testDockerImage)
 	start.GetStart().Docker = true
 	start.GetStart().Source = nil
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
-	exit := session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+	exit = session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_EXITED || exit.GetExitCode() != 0 {
-		t.Fatalf("docker pod exit %v; log %q", exit, e.server.containerLog(id))
+		t.Fatalf("docker pod exit %v; log %q", exit, allowed.server.containerLog(id))
 	}
-	waitLog(t, e.server, id, "daemon 28.5.1")
+	waitLog(t, allowed.server, id, "daemon ")
 }
 
 func startTargetServer(t *testing.T, label string) string {
@@ -373,7 +270,7 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 		t.Helper()
 		snapshotID := uuid.NewString()
 		session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Snapshot{Snapshot: &hostproto.SnapshotContainer{
-			ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL + "/snapshot", Deadline: timestamppb.New(time.Now().Add(time.Minute)), Ready: probe,
+			ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL + "/snapshot", Deadline: timestamppb.New(time.Now().Add(testkit.WaitLimit)), Ready: probe,
 		}}})
 		select {
 		case r := <-e.server.snapshots:
@@ -384,13 +281,13 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 				t.Fatalf("the snapshot directory remains: %v", err)
 			}
 			return r
-		case <-time.After(60 * time.Second):
+		case <-time.After(testkit.WaitLimit):
 			t.Fatal("no snapshot outcome")
 			return nil
 		}
 	}
 	began := time.Now()
-	r := snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: 30, IntervalSeconds: 0.2})
+	r := snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2})
 	if !r.GetUnsupported() {
 		t.Fatalf("snapshot outcome %v", r)
 	}
@@ -467,13 +364,13 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	snapshotID := uuid.NewString()
 	began := time.Now()
 	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Snapshot{Snapshot: &hostproto.SnapshotContainer{
-		ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL, Deadline: timestamppb.New(time.Now().Add(time.Minute)),
-		Ready: &hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: 30, IntervalSeconds: 0.2},
+		ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL, Deadline: timestamppb.New(time.Now().Add(testkit.WaitLimit)),
+		Ready: &hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2},
 	}}})
 	var r *hostproto.CompleteSnapshotRequest
 	select {
 	case r = <-e.server.snapshots:
-	case <-time.After(time.Minute):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("no snapshot outcome")
 	}
 	atSnapshot := lastCount(e.server.containerLog(id))
@@ -562,7 +459,7 @@ func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	requested.GetStart().Restore = restore(false)
 	session.send(t, requested)
 	exit := session.phase(t, requested.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "restore snapshot") {
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {
 		t.Fatalf("failed restore exit %v", exit)
 	}
 

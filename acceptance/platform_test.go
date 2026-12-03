@@ -465,8 +465,6 @@ func (p *platform) awaitHost() {
 	})
 }
 
-const settle = 3 * time.Minute
-
 // removeContainers removes the workloads and their binds before the mount
 // containers, so GeeseFS exits on SIGTERM and leaves no dead FUSE mount.
 func removeContainers(t *testing.T, dirs string) {

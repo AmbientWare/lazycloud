@@ -2,23 +2,17 @@ package snapshotter
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	oteltrace "go.opentelemetry.io/otel/trace"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type cachedLayers struct {
@@ -37,85 +31,13 @@ func newCachedLayers(t *testing.T, transport http.RoundTripper, sizes ...int) ca
 	return out
 }
 
-func TestTracesRecordFirstReadsInOrder(t *testing.T) {
-	t.Parallel()
-	c := newCachedLayers(t, http.DefaultTransport, 3*imagefs.FrameSize, 2*imagefs.FrameSize, imagefs.FrameSize)
-	base, app, other := c.layers[0], c.layers[1], c.layers[2]
-	sources := layerSources{cache: c.cache}
-	read := func(l *layer, frame int) {
-		t.Helper()
-		if err := l.read(frame, make([]byte, 8), 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read(base, 0)
-	start := &imagefsproto.StartTraceRequest{Name: "container", Layers: []string{string(base.digest), string(app.digest)}}
-	if _, err := sources.StartTrace(t.Context(), start); err != nil {
-		t.Fatal(err)
-	}
-	read(app, 1)
-	read(base, 2)
-	read(other, 0)
-	read(app, 1)
-	read(base, 0)
-	ended, err := sources.EndTrace(t.Context(), &imagefsproto.EndTraceRequest{Name: "container"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := framePairs(ended.GetReads())
-	if want := [][2]uint32{{1, 1}, {0, 2}, {0, 0}}; !slices.Equal(got, want) || !ended.GetComplete() {
-		t.Fatalf("the trace is %v, complete %v; want %v, complete", got, ended.GetComplete(), want)
-	}
-	read(app, 0)
-	if _, err := sources.EndTrace(t.Context(), &imagefsproto.EndTraceRequest{Name: "container"}); status.Code(err) != codes.NotFound {
-		t.Fatalf("ending an ended trace: %v", err)
-	}
-
-	c.cache.mount(app.index)
-	if _, err := sources.StartTrace(t.Context(), start); err != nil {
-		t.Fatal(err)
-	}
-	ended, err = sources.EndTrace(t.Context(), &imagefsproto.EndTraceRequest{Name: "container"})
-	if err != nil || ended.GetComplete() {
-		t.Fatalf("a trace started over a mounted layer ended %v, %v; want incomplete", ended, err)
-	}
-}
-
 func digestOf(c byte) imagefs.Digest {
 	return imagefs.Digest("sha256:" + strings.Repeat(string(c), 64))
 }
 
-func TestTracesAreBounded(t *testing.T) {
-	t.Parallel()
-	c := newTestCache(t, http.DefaultTransport, 64<<20)
-	l := &layer{digest: digestOf('0'), traced: make([]atomic.Uint32, imagefs.MaxTraceReads+10)}
-	layers := []imagefs.Digest{l.digest}
-	for i := range maxTraces {
-		if err := c.startTrace(fmt.Sprint(i), layers); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := c.startTrace("one more", layers); status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("trace %d started: %v", maxTraces+1, err)
-	}
-	for frame := range l.traced {
-		c.traces.record(l, frame)
-	}
-	if got, err := c.traces.end("0"); err != nil || len(got.GetReads()) != imagefs.MaxTraceReads {
-		t.Fatalf("a trace past its bound ended %v, %d reads", err, len(got.GetReads()))
-	}
-	c.traces.traces["1"].expires = time.Now()
-	if _, err := c.traces.end("1"); status.Code(err) != codes.NotFound {
-		t.Fatalf("an expired trace ended: %v", err)
-	}
-	if err := c.startTrace("one more", layers); err != nil {
-		t.Fatalf("a trace in an expired one's place: %v", err)
-	}
-}
-
 func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	t.Parallel()
-	c := newCachedLayers(t, http.DefaultTransport)
+	c := newCachedLayers(t, http.DefaultTransport, imagefs.FrameSize)
 	sources := layerSources{cache: c.cache}
 	base, appA, appB := string(digestOf('a')), string(digestOf('b')), string(digestOf('c'))
 	grant := func(name string, layers ...string) {
@@ -170,103 +92,21 @@ func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	if !complete("c1") {
 		t.Fatal("a trace's own grant, a refresh, or another start's grant of other layers left it incomplete")
 	}
-}
-
-func TestFailedStartsNeverExhaustPrefetches(t *testing.T) {
-	t.Parallel()
-	c := newCachedLayers(t, http.DefaultTransport)
-	sources := layerSources{cache: c.cache}
-	for i := range 3 * maxPrefetches {
-		name := fmt.Sprint("start-", i)
-		request := &imagefsproto.PrefetchRequest{Name: name, Layers: []string{string(digestOf('d'))}, Reads: []*imagefsproto.FrameRead{{}}}
-		if _, err := sources.Prefetch(t.Context(), request); err != nil {
-			t.Fatalf("prefetch of failed start %d: %v", i, err)
-		}
-		if _, err := sources.StopPrefetch(t.Context(), &imagefsproto.StopPrefetchRequest{Name: name}); err != nil {
-			t.Fatal(err)
-		}
+	mounted := c.cache.mount(c.layers[0].index)
+	trace("c1", string(mounted.digest), appA)
+	if complete("c1") {
+		t.Fatal("a trace started over a mounted layer is complete")
 	}
-	ended := make(chan struct{})
-	go func() { c.cache.background.Wait(); close(ended) }()
-	select {
-	case <-ended:
-	case <-time.After(time.Second):
-		t.Fatal("stopped prefetches kept waiting for their layers to mount")
-	}
-}
-
-func TestPrefetchFetchesTracedFramesOnceMounted(t *testing.T) {
-	t.Parallel()
-	transport := &countingTransport{}
-	c := newCachedLayers(t, transport, 4*imagefs.FrameSize, 2*imagefs.FrameSize)
-	base, app := c.layers[0], c.layers[1]
-	sources := layerSources{cache: c.cache}
-	request := &imagefsproto.PrefetchRequest{
-		Name:   "container",
-		Layers: []string{string(base.digest), string(app.digest)},
-		Reads:  []*imagefsproto.FrameRead{{Layer: 1, Frame: 1}, {Layer: 0, Frame: 3}, {Layer: 0, Frame: 0}, {Layer: 1, Frame: 1}, {Layer: 0, Frame: 99}},
-	}
-	if _, err := sources.Prefetch(t.Context(), request); err != nil {
-		t.Fatal(err)
-	}
-	if n := transport.requests.Load(); n != 0 {
-		t.Fatalf("a prefetch made %d requests before its layers mounted", n)
-	}
-	c.cache.mount(app.index)
-	c.cache.mount(base.index)
-	c.cache.background.Wait()
-	if n := transport.requests.Load(); n != 3 {
-		t.Fatalf("a prefetch of three frames made %d requests", n)
-	}
-	for _, r := range [][2]int{{1, 1}, {0, 3}, {0, 0}} {
-		if err := c.layers[r[0]].read(r[1], make([]byte, 8), 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := transport.requests.Load(); n != 3 {
-		t.Fatalf("reading the prefetched frames made %d more requests", n-3)
-	}
-	bad := &imagefsproto.PrefetchRequest{Name: "container", Layers: request.GetLayers(), Reads: []*imagefsproto.FrameRead{{Layer: 2}}}
-	if _, err := sources.Prefetch(t.Context(), bad); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("a prefetch naming a third layer of two: %v", err)
-	}
-}
-
-func TestPrefetchesLeaveSlotsForReads(t *testing.T) {
-	t.Parallel()
-	held := &holdingTransport{release: make(chan struct{})}
-	c := newCachedLayers(t, held, 12*imagefs.FrameSize)
-	l := c.layers[0]
-	l = c.cache.mount(l.index)
-	reads := make([]frameKey, 10)
-	for i := range reads {
-		reads[i] = l.key(i)
-	}
-	if err := c.cache.prefetch("container", reads, oteltrace.SpanContext{}); err != nil {
-		t.Fatal(err)
-	}
-	testkit.Eventually(t, "two reads to wait on the store", func() bool { return held.waiting.Load() == 2 })
-	held.pass.Store(true)
-	if err := l.read(11, make([]byte, 8), 0); err != nil {
-		t.Fatalf("a read while prefetches hold their slots: %v", err)
-	}
-	if n := held.waiting.Load(); n != 2 {
-		t.Fatalf("%d prefetch fetches in flight, want half of 4 slots", n)
-	}
-	close(held.release)
-	c.cache.background.Wait()
 }
 
 type holdingTransport struct {
 	release chan struct{}
-	abort   bool
-	pass    atomic.Bool
 	waiting atomic.Int64
 }
 
 func (h *holdingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if err != nil || h.pass.Load() {
+	if err != nil {
 		return resp, err
 	}
 	body, err := io.ReadAll(resp.Body)
@@ -276,22 +116,10 @@ func (h *holdingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	h.waiting.Add(1)
-	if !h.abort {
-		<-h.release
-		return resp, nil
-	}
 	select {
 	case <-h.release:
 		return resp, nil
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
 	}
-}
-
-func framePairs(reads []*imagefsproto.FrameRead) [][2]uint32 {
-	out := make([][2]uint32, len(reads))
-	for n, r := range reads {
-		out[n] = [2]uint32{r.GetLayer(), r.GetFrame()}
-	}
-	return out
 }

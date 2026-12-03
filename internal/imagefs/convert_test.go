@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -187,6 +186,11 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// git archive and some image builders write a global header; it
+	// describes no file.
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "build 7"}}); err != nil {
+		t.Fatal(err)
+	}
 	add(tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
 	add(tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o755, PAXRecords: map[string]string{
 		"SCHILY.xattr.user.color": "blue", "SCHILY.xattr.security.capability": "\x01\x00\x00\x02",
@@ -209,6 +213,18 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	add(tar.Header{Name: "gone/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
 	add(tar.Header{Name: "gone/child", Typeflag: tar.TypeReg}, []byte("child"))
 	add(tar.Header{Name: "gone", Typeflag: tar.TypeReg}, []byte("now a file"))
+	// A whiteout hides lower layers only, whichever side of its own layer's
+	// member it comes.
+	add(tar.Header{Name: "file-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.file-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "dir-first/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
+	add(tar.Header{Name: ".wh.dir-first", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.file-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "file-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: ".wh.dir-later", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "dir-later/", Typeflag: tar.TypeDir, Mode: 0o755}, nil)
+	add(tar.Header{Name: ".wh.parent", Typeflag: tar.TypeReg}, nil)
+	add(tar.Header{Name: "parent/child", Typeflag: tar.TypeReg}, nil)
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +256,12 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 		{Path: "big", Type: TypeRegular, Mode: 0o644, ModTime: mtime, Offset: bigOffset, Size: int64(len(big))},
 		{Path: "empty", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
 		{Path: "gone", Type: TypeRegular, Mode: 0o644, ModTime: mtime, Offset: gone, Size: int64(len("now a file"))},
+		{Path: "file-first", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
+		{Path: "dir-first", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
+		{Path: "file-later", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
+		{Path: "dir-later", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
+		{Path: "parent", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: epoch, Opaque: true},
+		{Path: "parent/child", Type: TypeRegular, Mode: 0o644, ModTime: mtime},
 	}
 	if !reflect.DeepEqual(ix.Entries, want) {
 		for i := range max(len(ix.Entries), len(want)) {
@@ -285,76 +307,6 @@ func TestConvertRefusesLayersItCannotIndex(t *testing.T) {
 	}
 }
 
-func TestWhiteoutsHideOnlyLowerLayers(t *testing.T) {
-	t.Parallel()
-	mtime := time.Date(2026, 10, 5, 12, 30, 0, 0, time.UTC)
-	headers := []tar.Header{
-		{Name: "file-first", Typeflag: tar.TypeReg},
-		{Name: ".wh.file-first", Typeflag: tar.TypeReg},
-		{Name: "dir-first/", Typeflag: tar.TypeDir},
-		{Name: ".wh.dir-first", Typeflag: tar.TypeReg},
-		{Name: ".wh.file-later", Typeflag: tar.TypeReg},
-		{Name: "file-later", Typeflag: tar.TypeReg},
-		{Name: ".wh.dir-later", Typeflag: tar.TypeReg},
-		{Name: "dir-later/", Typeflag: tar.TypeDir},
-		{Name: ".wh.parent", Typeflag: tar.TypeReg},
-		{Name: "parent/child", Typeflag: tar.TypeReg},
-	}
-	for i := range headers {
-		headers[i].Mode, headers[i].ModTime = 0o755, mtime
-	}
-	ix, _ := roundTrip(t, headersTar(t, headers...))
-	want := []Entry{
-		{Path: "file-first", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-		{Path: "dir-first", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
-		{Path: "file-later", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-		{Path: "dir-later", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: mtime, Opaque: true},
-		{Path: "parent", Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC(), Opaque: true},
-		{Path: "parent/child", Type: TypeRegular, Mode: 0o755, ModTime: mtime},
-	}
-	if !reflect.DeepEqual(ix.Entries, want) {
-		t.Fatalf("entries:\n got %+v\nwant %+v", ix.Entries, want)
-	}
-}
-
-// An old GNU sparse member reads back with its holes filled, as extraction
-// writes it.
-func TestConvertFillsSparseFiles(t *testing.T) {
-	t.Parallel()
-	data := bytes.Repeat([]byte("x"), 1000)
-	hdr := make([]byte, 512)
-	octal := func(off, n int, v int64) { copy(hdr[off:off+n-1], fmt.Sprintf("%0*o", n-1, v)) }
-	copy(hdr, "sparse")
-	octal(100, 8, 0o644)
-	octal(108, 8, 0)
-	octal(116, 8, 0)
-	octal(124, 12, int64(len(data)))
-	octal(136, 12, 0)
-	hdr[156] = tar.TypeGNUSparse
-	copy(hdr[257:], "ustar  \x00")
-	octal(386, 12, 8192)             // the one data region's offset
-	octal(398, 12, int64(len(data))) // and length
-	octal(483, 12, 8192+1000+808)    // the file's full size
-	copy(hdr[148:156], "        ")
-	var sum int64
-	for _, b := range hdr {
-		sum += int64(b)
-	}
-	copy(hdr[148:], fmt.Sprintf("%06o\x00 ", sum))
-	layer := append(hdr, data...)
-	layer = append(layer, make([]byte, 24+1024)...) // block padding and the end of archive
-
-	ix, object := roundTrip(t, layer)
-	want := append(make([]byte, 8192), data...)
-	want = append(want, make([]byte, 808)...)
-	if len(ix.Entries) != 1 || ix.Entries[0].Type != TypeRegular {
-		t.Fatalf("entries %+v", ix.Entries)
-	}
-	if got := contents(t, ix, serve(t, object), map[int][]byte{}, ix.Entries[0]); !bytes.Equal(got, want) {
-		t.Fatalf("read back %d bytes, want the %d of the filled file", len(got), len(want))
-	}
-}
-
 func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	t.Parallel()
 	body := make([]byte, FrameSize)
@@ -369,15 +321,10 @@ func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	}
 }
 
-func fileTar(t *testing.T, name string, body []byte, before ...tar.Header) []byte {
+func fileTar(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var layer bytes.Buffer
 	tw := tar.NewWriter(&layer)
-	for _, hdr := range before {
-		if err := tw.WriteHeader(&hdr); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))}); err != nil {
 		t.Fatal(err)
 	}
@@ -403,17 +350,6 @@ func headersTar(t *testing.T, hdrs ...tar.Header) []byte {
 		t.Fatal(err)
 	}
 	return layer.Bytes()
-}
-
-// A PAX global header, which git archive and some image builders write,
-// describes no file: conversion skips it as extraction does.
-func TestConvertSkipsPAXGlobalHeaders(t *testing.T) {
-	t.Parallel()
-	global := tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "build 7"}}
-	ix, _ := roundTrip(t, fileTar(t, "app", []byte("hi"), global))
-	if len(ix.Entries) != 1 || ix.Entries[0].Path != "app" {
-		t.Fatalf("entries %+v, want only app", ix.Entries)
-	}
 }
 
 func TestConvertFileLeavesNoFileOnFailure(t *testing.T) {

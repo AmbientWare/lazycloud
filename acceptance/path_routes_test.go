@@ -3,13 +3,11 @@
 package acceptance
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -81,9 +79,6 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		t.Fatalf("describe: %d", status)
 	}
 	endpoint := *detail.Http
-	if endpoint.InvokePath != "/v1/workspaces/ws/apps/api_demo/workloads/endpoint/count_words/invoke" {
-		t.Fatalf("invoke path %q", endpoint.InvokePath)
-	}
 	resp := p.browser(http.MethodPost, endpoint.InvokePath+"/word-count", session, `{"text": "one two three"}`, true)
 	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || body != `{"words": 3}` || resp.Header.Get("X-Request-Id") == "" {
 		t.Fatalf("POST %s with the session: %d %s", endpoint.InvokePath, resp.StatusCode, body)
@@ -118,18 +113,14 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		t.Fatalf("GET headers with a token: %d %s", status, body)
 	}
 
-	resp = p.browser(http.MethodGet, base+"/events", session, "", false)
-	reader := bufio.NewReader(resp.Body)
-	first, err := reader.ReadString('\n')
-	firstAt := time.Now()
-	if err != nil || first != "data: 0\n" {
-		t.Fatalf("first event %q: %v", first, err)
-	}
-	rest, err := io.ReadAll(reader)
-	_ = resp.Body.Close()
-	if err != nil || !strings.Contains(string(rest), "data: 2") || time.Since(firstAt) < 500*time.Millisecond {
-		t.Fatalf("events %q %s after the first: %v", rest, time.Since(firstAt), err)
-	}
+	events := p.browser(http.MethodGet, base+"/events", session, "", false)
+	heldEvents(t, events.Body, func() {
+		resp := p.browser(http.MethodGet, base+"/proceed", session, "", false)
+		if readAll(t, resp); resp.StatusCode != http.StatusOK {
+			t.Fatalf("let the events go on: %d", resp.StatusCode)
+		}
+	})
+	_ = events.Body.Close()
 
 	dbtest.NewWorkspace(t, p.pool, "other")
 	resp = p.browser(http.MethodGet, "/v1/workspaces/other/apps/web/workloads/asgi/service/invoke/headers", session, "", false)

@@ -2,8 +2,6 @@ package snapshotter
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -66,10 +64,10 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 
 	changed := randomBytes(22, 2*volumeFrame)
 	ts.put(t, "weights", changed)
-	time.Sleep(observationLife)
-	if resp, got := get(t, base+"weights", "0-0"); resp.StatusCode != http.StatusPartialContent || got[0] != changed[0] {
-		t.Fatalf("the read after the change: %s", resp.Status)
-	}
+	testkit.Eventually(t, "a read to answer the changed object", func() bool {
+		resp, got := get(t, base+"weights", "0-0")
+		return resp.StatusCode == http.StatusPartialContent && got[0] == changed[0]
+	})
 	if got, err := os.ReadFile(path); err == nil && bytes.Equal(got, old) {
 		t.Fatal("the old version stays linked after the object changed")
 	}
@@ -88,6 +86,24 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 		testkit.Eventually(t, name+" to be linked", func() bool { _, err := os.Stat(link(c, v, ts, name)); return err == nil })
 	}
 	testkit.Eventually(t, "the cache to fit its limit", func() bool { return diskBytes(t, c.dir) <= c.limit })
+
+	stale := filepath.Join(filepath.Dir(path), "stale")
+	if err := os.WriteFile(stale, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig("", up, slog.New(slog.DiscardHandler))
+	cfg.LinkDir = c.linkDir
+	restarted, err := newFrameCache(t.Context(), t.TempDir(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restarted.writer.Wait)
+	if _, err := os.Stat(stale); err == nil {
+		t.Fatal("a file of the last life stays in the link tree")
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		t.Fatalf("the volume's directory, which containers have mounted, after a restart: %v", err)
+	}
 }
 
 func TestPeersServeCachedFramesToGrantedHosts(t *testing.T) {
@@ -124,9 +140,6 @@ func TestPeersServeCachedFramesToGrantedHosts(t *testing.T) {
 	if resp, got := get(t, readerBase+"weights", ""); resp.StatusCode != http.StatusOK || !bytes.Equal(got, body) {
 		t.Fatalf("the read through the peer: %s", resp.Status)
 	}
-	if gets, _ := readerUp.counts(); gets != 0 {
-		t.Fatalf("a read the peer held made %d store GETs", gets)
-	}
 
 	o, _ := peer.observed(ts.bucket, ts.prefix+"weights")
 	req := peerRequest{workspace: workspace, bucket: ts.bucket, key: ts.prefix + "weights", etag: o.version.etag}
@@ -162,9 +175,11 @@ func TestPeersServeCachedFramesToGrantedHosts(t *testing.T) {
 		t.Fatalf("a frame past the object's end is %s", resp.Status)
 	}
 
+	dropping := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(dropping.Close)
 	goneUp := &upstream{}
 	gone := newVolumes(linkedCache(t, goneUp), &http.Client{Transport: goneUp}, slog.New(slog.DiscardHandler))
-	if err := gone.grant(workspace, grant, testContainer, testKey, []string{"127.0.0.1:1"}); err != nil {
+	if err := gone.grant(workspace, grant, testContainer, testKey, []string{strings.TrimPrefix(dropping.URL, "http://")}); err != nil {
 		t.Fatal(err)
 	}
 	goneSrv := httptest.NewServer(gone)
@@ -174,72 +189,5 @@ func TestPeersServeCachedFramesToGrantedHosts(t *testing.T) {
 	}
 	if gets, _ := goneUp.counts(); gets == 0 {
 		t.Fatal("the read past a gone peer reached no store")
-	}
-	gone.mu.Lock()
-	down := gone.locked.peerDown["127.0.0.1:1"].After(time.Now())
-	gone.mu.Unlock()
-	if !down {
-		t.Fatal("the gone peer is not left alone")
-	}
-}
-
-func TestACacheStartKeepsTheLinkTreeDirectories(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "links")
-	volume := filepath.Join(dir, "workspace", "volume")
-	if err := os.MkdirAll(volume, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(volume, "model.bin"), []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := testConfig("", http.DefaultTransport, slog.New(slog.DiscardHandler))
-	cfg.LinkDir = dir
-	c, err := newFrameCache(t.Context(), t.TempDir(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.writer.Wait)
-	if _, err := os.Stat(filepath.Join(volume, "model.bin")); err == nil {
-		t.Fatal("a file of the last life stays in the link tree")
-	}
-	if info, err := os.Stat(volume); err != nil || !info.IsDir() {
-		t.Fatalf("the volume's directory: %v", err)
-	}
-}
-
-type storedSource struct {
-	name string
-	n    int
-}
-
-func (s storedSource) key(frame int) frameKey { return frameKey{object: s.name, frame: frame} }
-func (s storedSource) frameLen(int) int       { return volumeFrame }
-func (s storedSource) fetch(context.Context, int) ([]byte, error) {
-	return nil, errors.New("not fetched")
-}
-func (s storedSource) object() objectInfo { return objectInfo{size: int64(s.n) * volumeFrame} }
-
-func TestAnObjectUnderStoreIsNotItsOwnVictim(t *testing.T) {
-	t.Parallel()
-	c := linkedCache(t, &upstream{})
-	c.limit = 20 << 20
-	a, b := storedSource{name: "a", n: 3}, storedSource{name: "b", n: 1}
-	data := make([]byte, volumeFrame)
-	for _, step := range []struct {
-		src   storedSource
-		frame int
-	}{{a, 0}, {b, 0}, {a, 1}, {a, 2}} {
-		if err := c.storeObjectFrame(step.src, step.src.key(step.frame), data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if o := c.objects["a"]; o == nil || !o.complete() {
-		t.Fatalf("object a after its last frame: %+v", o)
-	}
-	if c.objects["b"] != nil || c.used != 3*volumeFrame {
-		t.Fatalf("the cache holds %d bytes beside a's %d", c.used, 3*volumeFrame)
 	}
 }

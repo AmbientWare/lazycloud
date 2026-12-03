@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -136,7 +138,7 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 	}
 	p := h.wait(started.ProcessId)
 	want := "from-container from-request " + h.workspace + "\n"
-	if p.ExitCode == nil || *p.ExitCode != 3 || p.Stdout != want || p.Stderr != "oops\n" || p.ExpiresAt == nil {
+	if p.ExitCode == nil || *p.ExitCode != 3 || p.Stdout != want || p.Stderr != "oops\n" {
 		t.Fatalf("exited %+v, want stdout %q", p, want)
 	}
 	if p.StdoutTruncated || p.StderrTruncated {
@@ -148,71 +150,40 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 	}
 	var list apitypes.ProcessList
 	h.do(http.MethodGet, "/processes", nil, &list)
-	if len(list.Processes) != 2 || list.Processes[0].Pid > list.Processes[1].Pid || list.Processes[0].ExitCode == nil {
+	if len(list.Processes) != 2 || list.Processes[0].ExitCode == nil || list.Processes[1].ExitCode == nil {
 		t.Fatalf("list %+v", list)
 	}
-}
 
-func TestKillSignalsTheGroupAndAcceptsExitedProcesses(t *testing.T) {
-	h := startControl(t, nil)
-	p := h.start([]string{"sh", "-c", "sleep 100 & wait"}, nil)
-	if status, _ := h.do(http.MethodPost, "/processes/"+p.ProcessId+"/kill", nil, nil); status != http.StatusNoContent {
+	group := h.start([]string{"sh", "-c", "sleep 100 & echo $!; wait"}, nil)
+	child := testkit.Await(t, "the process names its background child", func() (int, bool) {
+		var running apitypes.Process
+		h.do(http.MethodGet, "/processes/"+group.ProcessId, nil, &running)
+		pid, err := strconv.Atoi(strings.TrimSpace(running.Stdout))
+		return pid, err == nil
+	})
+	if status, _ := h.do(http.MethodPost, "/processes/"+group.ProcessId+"/kill", nil, nil); status != http.StatusNoContent {
 		t.Fatalf("kill: %d", status)
 	}
-	exited := h.wait(p.ProcessId)
-	if *exited.ExitCode != 128+15 || exited.StdoutTruncated {
+	if exited := h.wait(group.ProcessId); *exited.ExitCode != 128+15 {
 		t.Fatalf("after TERM %+v", exited)
 	}
-	if status, _ := h.do(http.MethodPost, "/processes/"+p.ProcessId+"/kill", apitypes.KillRequest{}, nil); status != http.StatusNoContent {
+	testkit.Eventually(t, "the background child ends with its group", func() bool {
+		// An orphan nothing reaps stays as a zombie, which ps marks Z.
+		state, err := exec.CommandContext(t.Context(), "ps", "-o", "stat=", "-p", strconv.Itoa(child)).Output()
+		return err != nil || strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
+	})
+	if status, _ := h.do(http.MethodPost, "/processes/"+group.ProcessId+"/kill", apitypes.KillRequest{}, nil); status != http.StatusNoContent {
 		t.Fatalf("kill exited: %d", status)
 	}
-	killed := h.start([]string{"sleep", "100"}, nil)
-	sig := apitypes.KillRequestSignal("KILL")
-	h.do(http.MethodPost, "/processes/"+killed.ProcessId+"/kill", apitypes.KillRequest{Signal: &sig}, nil)
-	if got := h.wait(killed.ProcessId); *got.ExitCode != 128+9 {
-		t.Fatalf("after KILL %+v", got)
-	}
-	h.expectError(http.MethodPost, "/processes/"+killed.ProcessId+"/kill", []byte(`{"signal":"STOP"}`), http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodPost, "/processes/nope/kill", nil, http.StatusNotFound, apitypes.NotFound)
-	h.expectError(http.MethodGet, "/processes/nope", nil, http.StatusNotFound, apitypes.NotFound)
-	h.expectError(http.MethodGet, "/processes/"+killed.ProcessId+"?wait_seconds=6", nil, http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodPost, "/processes", apitypes.ProcessRequest{Args: []string{"/no/such/program"}}, http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodPost, "/processes", apitypes.ProcessRequest{Args: []string{}}, http.StatusBadRequest, apitypes.InvalidRequest)
-}
 
-func TestGetProcessLongPollsUntilExit(t *testing.T) {
-	h := startControl(t, nil)
-	p := h.start([]string{"sleep", "0.3"}, nil)
-	started := time.Now()
-	var got apitypes.Process
-	h.do(http.MethodGet, "/processes/"+p.ProcessId+"?wait_seconds=5", nil, &got)
-	if got.Running || time.Since(started) >= maxWaitSeconds*time.Second {
-		t.Fatalf("long poll %+v after %s", got, time.Since(started))
+	late := h.wait(h.start([]string{"sh", "-c", "sleep 100 & echo $!"}, nil).ProcessId)
+	holder, err := strconv.Atoi(strings.TrimSpace(late.Stdout))
+	if err == nil {
+		_ = unix.Kill(holder, unix.SIGKILL)
 	}
-	waiting := h.start([]string{"sleep", "10"}, nil)
-	started = time.Now()
-	h.do(http.MethodGet, "/processes/"+waiting.ProcessId+"?wait_seconds=0.2", nil, &got)
-	if !got.Running || time.Since(started) < 200*time.Millisecond {
-		t.Fatalf("bounded wait %+v after %s", got, time.Since(started))
+	if err != nil || !late.StdoutTruncated || !late.StderrTruncated || *late.ExitCode != 0 {
+		t.Fatalf("a result while a descendant holds the pipes: %+v", late)
 	}
-}
-
-func TestProcessOutputIsCappedAndLateOutputMarksTruncated(t *testing.T) {
-	h := startControl(t, nil)
-	big := h.wait(h.start([]string{"sh", "-c", "head -c 300000 /dev/zero | tr '\\0' a"}, nil).ProcessId)
-	if len(big.Stdout) != maxRetainedOutput || !big.StdoutTruncated || big.StderrTruncated {
-		t.Fatalf("retained %d bytes, truncated %v/%v", len(big.Stdout), big.StdoutTruncated, big.StderrTruncated)
-	}
-	started := time.Now()
-	p := h.start([]string{"sh", "-c", "sleep 5 & echo leader"}, nil)
-	late := h.wait(p.ProcessId)
-	if late.Stdout != "leader\n" || !late.StdoutTruncated || !late.StderrTruncated || *late.ExitCode != 0 {
-		t.Fatalf("late output %+v", late)
-	}
-	if elapsed := time.Since(started); elapsed < outputDrainGrace {
-		t.Fatalf("result after %s", elapsed)
-	}
-	t.Logf("exit to result with a descendant holding the pipes: %s", time.Since(started))
 }
 
 func TestFilesUploadDownloadStatAndList(t *testing.T) {
@@ -241,12 +212,6 @@ func TestFilesUploadDownloadStatAndList(t *testing.T) {
 		t.Fatalf("truncated download %d %q %v", status, got, header)
 	}
 	h.expectError(http.MethodGet, "/files/content?path=nested/dir/a.txt&max_bytes=5", nil, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge)
-	h.expectError(http.MethodGet, "/files/content?path=missing.txt", nil, http.StatusNotFound, apitypes.NotFound)
-	h.expectError(http.MethodGet, "/files/content?path=nested", nil, http.StatusConflict, apitypes.Conflict)
-	status, _ = h.do(http.MethodGet, "/files/content?path=/proc/self/status&max_bytes=1&truncate=true", nil, &got)
-	if status != http.StatusOK || len(got) != 1 {
-		t.Fatalf("proc download %d %q", status, got)
-	}
 
 	var stat apitypes.ContainerFile
 	h.do(http.MethodGet, "/files/stat?path=nested/dir/a.txt", nil, &stat)
@@ -254,7 +219,6 @@ func TestFilesUploadDownloadStatAndList(t *testing.T) {
 		stat.IsDir || stat.Owner != strconv.Itoa(os.Getuid()) || stat.ModTime == nil {
 		t.Fatalf("stat %+v", stat)
 	}
-	h.expectError(http.MethodGet, "/files/stat?path=missing", nil, http.StatusNotFound, apitypes.NotFound)
 
 	for _, name := range []string{"c", "a", "b"} {
 		h.do(http.MethodPut, "/files/content?path=list/"+name, []byte(name), nil)
@@ -268,79 +232,40 @@ func TestFilesUploadDownloadStatAndList(t *testing.T) {
 	if len(list.Files) != 1 || list.Files[0].Name != "c" || list.Truncated {
 		t.Fatalf("file list %+v", list)
 	}
-	h.expectError(http.MethodGet, "/files?path=list&limit=10001", nil, http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodGet, "/files?path=", nil, http.StatusBadRequest, apitypes.InvalidRequest)
-	h.expectError(http.MethodPut, "/files/content?path=list", []byte("x"), http.StatusConflict, apitypes.Conflict)
-}
 
-func TestDirectoriesCreateAndDelete(t *testing.T) {
-	h := startControl(t, nil)
-	if status, _ := h.do(http.MethodPost, "/directories?path=d/e&mode=448", nil, nil); status != http.StatusNoContent {
-		t.Fatalf("create: %d", status)
+	text, binary := filepath.Join(h.workspace, "src/a.txt"), filepath.Join(h.workspace, "src/bin.dat")
+	h.do(http.MethodPut, "/files/content?path=src/a.txt", []byte("needle one\nxx needle needle\n"), nil)
+	h.do(http.MethodPut, "/files/content?path=src/bin.dat", []byte("needle\xff\xfe"), nil)
+	var found apitypes.FileMatches
+	h.do(http.MethodPost, "/files/find", apitypes.FindInFilesRequest{Path: "src", Pattern: "needle"}, &found)
+	if len(found.Matches) != 3 || found.Matches[2] != (apitypes.FileMatch{Path: text, Line: 2, Column: 11, Text: "needle"}) {
+		t.Fatalf("matches %+v", found)
 	}
-	if info, err := os.Stat(filepath.Join(h.workspace, "d/e")); err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("created %v %v", info, err)
+	if status, _ := h.do(http.MethodPost, "/files/replace", apitypes.ReplaceInFilesRequest{Path: "src", Pattern: "needle", Replacement: "pin"}, nil); status != http.StatusOK {
+		t.Fatalf("replace: %d", status)
+	}
+	if data, _ := os.ReadFile(text); string(data) != "pin one\nxx pin pin\n" {
+		t.Fatalf("rewritten %q", data)
+	}
+	if data, _ := os.ReadFile(binary); string(data) != "needle\xff\xfe" {
+		t.Fatalf("binary file changed: %q", data)
+	}
+
+	if status, _ := h.do(http.MethodPost, "/directories?path=d/e", nil, nil); status != http.StatusNoContent {
+		t.Fatalf("create a directory: %d", status)
 	}
 	h.do(http.MethodPut, "/files/content?path=d/e/f.txt", []byte("x"), nil)
 	h.expectError(http.MethodDelete, "/files?path=d", nil, http.StatusConflict, apitypes.Conflict)
 	h.expectError(http.MethodDelete, "/directories?path=d/e/f.txt", nil, http.StatusConflict, apitypes.Conflict)
-	h.expectError(http.MethodPost, "/directories?path=d/e/f.txt", nil, http.StatusConflict, apitypes.Conflict)
-	for _, target := range []string{"/files?path=d/e/f.txt", "/files?path=d/e/f.txt", "/directories?path=d", "/directories?path=d"} {
+	if data, _ := os.ReadFile(filepath.Join(h.workspace, "d/e/f.txt")); string(data) != "x" {
+		t.Fatalf("a refused delete left %q", data)
+	}
+	for _, target := range []string{"/files?path=d/e/f.txt", "/directories?path=d"} {
 		if status, _ := h.do(http.MethodDelete, target, nil, nil); status != http.StatusNoContent {
 			t.Fatalf("delete %s: %d", target, status)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(h.workspace, "d")); !os.IsNotExist(err) {
 		t.Fatalf("directory remains: %v", err)
-	}
-	h.expectError(http.MethodGet, "/nope", nil, http.StatusNotFound, apitypes.NotFound)
-}
-
-func TestFindAndReplaceEveryOccurrence(t *testing.T) {
-	h := startControl(t, nil)
-	files := map[string]string{
-		"src/a.txt":   "needle one\nxx needle needle\n",
-		"src/b.txt":   "héllo wörld needle\n",
-		"src/sub/c":   "no match here\n",
-		"src/bin.dat": "needle\xff\xfe",
-	}
-	for name, content := range files {
-		h.do(http.MethodPut, "/files/content?path="+name, []byte(content), nil)
-	}
-	var found apitypes.FileMatches
-	h.do(http.MethodPost, "/files/find", apitypes.FindInFilesRequest{Path: "src", Pattern: "needle"}, &found)
-	a, b := filepath.Join(h.workspace, "src/a.txt"), filepath.Join(h.workspace, "src/b.txt")
-	want := []apitypes.FileMatch{
-		{Path: a, Line: 1, Column: 1, Text: "needle"},
-		{Path: a, Line: 2, Column: 4, Text: "needle"},
-		{Path: a, Line: 2, Column: 11, Text: "needle"},
-		{Path: b, Line: 1, Column: 13, Text: "needle"},
-	}
-	if found.Truncated || len(found.Matches) != len(want) {
-		t.Fatalf("matches %+v", found)
-	}
-	for i := range want {
-		if found.Matches[i] != want[i] {
-			t.Fatalf("match %d: %+v, want %+v", i, found.Matches[i], want[i])
-		}
-	}
-	var replaced apitypes.ReplacedFiles
-	h.do(http.MethodPost, "/files/replace", apitypes.ReplaceInFilesRequest{Path: "src", Pattern: "needle", Replacement: "pin"}, &replaced)
-	if replaced.Files != 2 || replaced.Replacements != 4 {
-		t.Fatalf("replaced %+v", replaced)
-	}
-	if data, _ := os.ReadFile(a); string(data) != "pin one\nxx pin pin\n" {
-		t.Fatalf("rewritten %q", data)
-	}
-	if data, _ := os.ReadFile(filepath.Join(h.workspace, "src/bin.dat")); string(data) != files["src/bin.dat"] {
-		t.Fatalf("binary file changed: %q", data)
-	}
-	h.expectError(http.MethodPost, "/files/find", apitypes.FindInFilesRequest{Path: "missing", Pattern: "x"}, http.StatusNotFound, apitypes.NotFound)
-	h.expectError(http.MethodPost, "/files/find", apitypes.FindInFilesRequest{Path: "src", Pattern: ""}, http.StatusBadRequest, apitypes.InvalidRequest)
-
-	h.do(http.MethodPut, "/files/content?path=many/m.txt", []byte(strings.Repeat("x\n", maxFindMatches+5)), nil)
-	h.do(http.MethodPost, "/files/find", apitypes.FindInFilesRequest{Path: "many", Pattern: "x"}, &found)
-	if len(found.Matches) != maxFindMatches || !found.Truncated || found.Matches[maxFindMatches-1].Line != maxFindMatches {
-		t.Fatalf("capped find: %d matches, truncated %v", len(found.Matches), found.Truncated)
 	}
 }

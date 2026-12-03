@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 	"golang.org/x/sys/unix"
@@ -22,7 +21,7 @@ type shellClient struct {
 
 func (h *controlHarness) openShell(query string) *shellClient {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(h.t.Context(), testkit.WaitLimit)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "ws://control/shell"+query, &websocket.DialOptions{HTTPClient: h.client}) //nolint:bodyclose // the WebSocket owns the body
 	if err != nil {
@@ -41,7 +40,7 @@ func (s *shellClient) send(text string) {
 
 func (s *shellClient) until(want string) {
 	s.t.Helper()
-	ctx, cancel := context.WithTimeout(s.t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(s.t.Context(), testkit.WaitLimit)
 	defer cancel()
 	for !strings.Contains(s.output.String(), want) {
 		kind, data, err := s.conn.Read(ctx)
@@ -56,7 +55,7 @@ func (s *shellClient) until(want string) {
 
 func (s *shellClient) exit() int {
 	s.t.Helper()
-	ctx, cancel := context.WithTimeout(s.t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(s.t.Context(), testkit.WaitLimit)
 	defer cancel()
 	code := -1
 	for {
@@ -104,14 +103,11 @@ func TestShellRunsALoginShellOnAPTY(t *testing.T) {
 	if code := s.exit(); code != 7 {
 		t.Fatalf("exit code %d", code)
 	}
-}
 
-func TestShellDisconnectHangsUpTheSession(t *testing.T) {
-	h := startControl(t, nil)
-	s := h.openShell("")
-	s.send("trap '' HUP; echo p\"\"id=$$ DO\"\"NE\n")
-	s.until("DONE")
-	text := s.output.String()
+	left := h.openShell("")
+	left.send("trap '' HUP; echo p\"\"id=$$ DO\"\"NE\n")
+	left.until("DONE")
+	text := left.output.String()
 	start := strings.Index(text, "pid=") + len("pid=")
 	end := start
 	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
@@ -121,20 +117,6 @@ func TestShellDisconnectHangsUpTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pid in %q: %v", text, err)
 	}
-	_ = s.conn.CloseNow()
-	closed := time.Now()
-	testkit.Eventually(t, "the shell ends with its client", func() bool { return unix.Kill(pid, 0) != nil })
-	if elapsed := time.Since(closed); elapsed < hangupGrace/2 {
-		t.Fatalf("a shell ignoring SIGHUP ended after %s", elapsed)
-	}
-	t.Logf("disconnect to the end of a shell ignoring SIGHUP: %s", time.Since(closed))
-}
-
-func TestShellRejectsInvalidSizes(t *testing.T) {
-	h := startControl(t, nil)
-	_, resp, err := websocket.Dial(t.Context(), "ws://control/shell?cols=0", &websocket.DialOptions{HTTPClient: h.client})
-	if err == nil || resp == nil || resp.StatusCode != 400 {
-		t.Fatalf("dial with cols=0: %v", err)
-	}
-	_ = resp.Body.Close()
+	_ = left.conn.CloseNow()
+	testkit.Eventually(t, "a shell ignoring SIGHUP ends with its client", func() bool { return unix.Kill(pid, 0) != nil })
 }

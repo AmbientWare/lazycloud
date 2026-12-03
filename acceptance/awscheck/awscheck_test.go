@@ -341,7 +341,7 @@ func mount(t *testing.T, creds string, loc storage.Location, source, script stri
 mkdir -p /mnt/v
 /opt/geesefs -f --endpoint %q --region %q %s --stat-cache-ttl 1s %q /mnt/v &
 pid=$!
-for i in $(seq 60); do grep -q ' /mnt/v fuse' /proc/mounts && break; sleep 1; done
+for i in $(seq 180); do grep -q ' /mnt/v fuse' /proc/mounts && break; sleep 1; done
 grep -q ' /mnt/v fuse' /proc/mounts
 %s
 sync

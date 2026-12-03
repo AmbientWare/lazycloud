@@ -82,8 +82,6 @@ def run(sock, handler, invoke, payload, threaded):
     call = json.loads(payload)
     if threaded:
         line = f"thread runs {invoke['attempt_id']}\n"
-        if call.get("args", [None])[0] == "big":
-            line = "x" * (2 << 20) + "\n"
         if call.get("args", [None])[0] == "split":
             # A value split across two frames.
             value = call["args"][1]

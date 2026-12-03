@@ -129,37 +129,29 @@ func TestAnOldAgentRestartingAfterTheTargetChangedTakesNoWorkUntilItUpdates(t *t
 	agent = p.startHostAgent(root, state)
 	defer agent.stop()
 
-	watched := make(chan error, 1)
-	go func() {
-		ctx := t.Context()
-		for {
-			var version string
-			var assigned int
-			if err := p.pool.QueryRow(ctx, `select h.agent_version, count(c.id)
+	hits := p.describe("resumed", apitypes.WorkloadKindEndpoint, "hits").Url
+	ctx, cancel := context.WithCancel(t.Context())
+	var first answered
+	var request sync.WaitGroup
+	defer request.Wait()
+	defer cancel()
+	request.Go(func() { first = p.get(ctx, hits) })
+	testkit.Eventually(t, "the restarted host to run "+head.version, func() bool {
+		var version string
+		var assigned int
+		if err := p.pool.QueryRow(ctx, `select h.agent_version, count(c.id)
 from hosts h left join containers c on c.host_id = h.id
-where h.state = 'online' group by h.agent_version`).Scan(&version, &assigned); err == nil {
-				if version == old.version && assigned > 0 {
-					watched <- fmt.Errorf("%d containers assigned to the host on the old release", assigned)
-					return
-				}
-				if version == head.version {
-					watched <- nil
-					return
-				}
-			}
-			select {
-			case <-ctx.Done():
-				watched <- ctx.Err()
-				return
-			case <-time.After(50 * time.Millisecond):
-			}
+where h.state = 'online' group by h.agent_version`).Scan(&version, &assigned); err != nil {
+			return false
 		}
-	}()
-	if status, _, body := p.call(http.MethodGet, p.describe("resumed", apitypes.WorkloadKindEndpoint, "hits").Url, ""); status != http.StatusOK || body != "1" {
-		t.Fatalf("request to the restarted host: %d %s", status, body)
-	}
-	if err := <-watched; err != nil {
-		t.Fatal(err)
+		if version == old.version && assigned > 0 {
+			t.Fatalf("%d containers assigned to the host on the old release", assigned)
+		}
+		return version == head.version
+	})
+	request.Wait()
+	if first.err != nil || first.status != http.StatusOK || first.body != "1" {
+		t.Fatalf("request to the restarted host: %d %s %v", first.status, first.body, first.err)
 	}
 }
 

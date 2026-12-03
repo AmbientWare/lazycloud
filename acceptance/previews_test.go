@@ -69,9 +69,12 @@ func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/demo/previews", apitypes.PreviewRequest{Spec: endpoint}, &preview); status != http.StatusCreated {
 		t.Fatalf("create preview: %d", status)
 	}
-	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/previews/"+preview.Id.String()+"?wait_seconds=60", nil, &preview); status != http.StatusOK || preview.State != apitypes.PreviewStateReady {
-		t.Fatalf("preview after waiting: %d %+v", status, preview)
-	}
+	testkit.Eventually(t, "the preview to be ready", func() bool {
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/previews/"+preview.Id.String()+"?wait_seconds=60", nil, &preview); status != http.StatusOK || preview.State == apitypes.PreviewStateStopped {
+			t.Fatalf("preview while it starts: %d %+v", status, preview)
+		}
+		return preview.State == apitypes.PreviewStateReady
+	})
 	if status, _, body := p.call(http.MethodPost, preview.Url, `{"name": "ada"}`); status != http.StatusOK || body != "hello ada v1" {
 		t.Fatalf("preview request: %d %s", status, body)
 	}
@@ -88,10 +91,11 @@ func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	var synced struct{ Removed, Written int }
+	err = json.NewDecoder(resp.Body).Decode(&synced)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "{\"removed\":1,\"written\":2}\n" {
-		t.Fatalf("sync: %d %s", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusOK || err != nil || synced.Removed != 1 || synced.Written != 2 {
+		t.Fatalf("sync: %d %+v %v", resp.StatusCode, synced, err)
 	}
 	testkit.Eventually(t, "the edited handler to answer", func() bool {
 		status, _, body := p.call(http.MethodPost, preview.Url, `{"name": "ada"}`)
@@ -141,8 +145,14 @@ func TestFunctionPreviewTakesTasksAndLapsesWithoutAFollower(t *testing.T) {
 		t.Fatalf("submit to the preview: %d", status)
 	}
 	var task apitypes.Task
-	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+submitted.Tasks[0].Id.String()+"?wait_seconds=60", nil, &task); status != http.StatusOK || task.Status != apitypes.TaskStatusSucceeded || task.ReleaseId != preview.Id {
-		t.Fatalf("preview task: %d %+v", status, task)
+	testkit.Eventually(t, "the preview's task to end", func() bool {
+		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+submitted.Tasks[0].Id.String()+"?wait_seconds=60", nil, &task); status != http.StatusOK {
+			t.Fatalf("preview task: %d", status)
+		}
+		return task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning
+	})
+	if task.Status != apitypes.TaskStatusSucceeded || task.ReleaseId != preview.Id {
+		t.Fatalf("preview task: %+v", task)
 	}
 	status, _, body := p.call(http.MethodPost, preview.Url, `{"a": 20, "b": 22}`)
 	if status != http.StatusOK || !strings.Contains(body, `"result":42`) {

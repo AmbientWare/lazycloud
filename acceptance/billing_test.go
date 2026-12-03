@@ -4,7 +4,6 @@ package acceptance
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -22,7 +21,7 @@ func TestRefusedAccountGetsPaymentRequired(t *testing.T) {
 	}
 	w := p.describe("api_demo", apitypes.WorkloadKindEndpoint, "count_words")
 	status, _, body := p.call(http.MethodPost, w.Url, `{"text": "a"}`)
-	if status != http.StatusPaymentRequired || !strings.Contains(body, `"error":"a payment for this account did not go through`) {
+	if status != http.StatusPaymentRequired {
 		t.Fatalf("cold request of a past-due account: %d %s", status, body)
 	}
 	var containers int

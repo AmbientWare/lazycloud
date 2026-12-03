@@ -106,11 +106,11 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	if err := sources.Grant(ctx, "tenant", grants); err != nil {
 		t.Fatal(err)
 	}
-	began := time.Now()
+	before := storedBlobs(t)
 	if _, err := (&imageCache{containerd: ctrd}).ensure(ctx, tenantRef, nil, "linux/amd64"); err != nil {
 		t.Fatal(err)
 	}
-	noLayerSince(t, tenantRef, began)
+	noLayerAdded(t, tenantRef, before)
 	if _, err := snapshots.Stat(ctx, shared); err != nil {
 		t.Fatalf("the tenant's pull committed no snapshot of the base: %v", err)
 	}
@@ -172,27 +172,6 @@ func (e *env) withPlatformAnswer(answer func(named []string) []*hostproto.Platfo
 	e.server.answerPlatform = answer
 }
 
-func TestAFailedStartDoesNotWaitForItsHoldersImage(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.withPlatformAnswer(func([]string) []*hostproto.PlatformImage {
-		return []*hostproto.PlatformImage{platformImage(platformimages.Builder)}
-	})
-	e.startAgent()
-	session := e.session()
-	start := e.startCommand("app:handle", 1)
-	start.GetStart().Checkpointable = true
-	start.GetStart().PythonVersion = "2.7"
-	session.send(t, start)
-	report := session.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == start.GetStart().GetContainerId() && r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
-	}).GetContainer()
-	if report.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {
-		t.Fatalf("the start ended %v", report.GetExit())
-	}
-}
-
 func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -212,21 +191,24 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	e.withPlatformAnswer(func([]string) []*hostproto.PlatformImage { return nil })
 	close(session.end)
 	session = e.session()
+	hopeless := e.startCommand("app:handle", 1)
+	hopeless.GetStart().Checkpointable = true
+	hopeless.GetStart().PythonVersion = "2.7"
+	session.send(t, hopeless)
+	exit = session.phase(t, hopeless.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {
+		t.Fatalf("a start that cannot run ended %v while its holder's image is missing", exit)
+	}
+
 	start := e.startCommand("app:handle", 1)
 	start.GetStart().Checkpointable = true
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
-	time.Sleep(time.Second)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING)
 	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_PlatformImages{
 		PlatformImages: &hostproto.PlatformImages{Images: []*hostproto.PlatformImage{platformImage(platformimages.Mount)}},
 	}})
-	report := session.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == id && (r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_READY || r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	}).GetContainer()
-	if report.GetPhase() != hostproto.ContainerPhase_CONTAINER_PHASE_READY {
-		t.Fatalf("the start failed on the earlier session's failure: %v", report.GetExit())
-	}
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	session.send(t, stopCommand(id, 0))
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 }

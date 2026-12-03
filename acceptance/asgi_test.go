@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const asgiApp = `
@@ -28,6 +29,7 @@ import json
 import lazycloud
 
 app = lazycloud.App("web")
+proceed = asyncio.Event()
 
 
 async def respond(send, status, body, content_type=b"application/json"):
@@ -57,10 +59,16 @@ async def service_app(scope, receive, send):
         return
     if path == "/events":
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
-        for n in range(3):
+        await send({"type": "http.response.body", "body": b"data: 0\n\n", "more_body": True})
+        await proceed.wait()
+        proceed.clear()
+        for n in (1, 2):
             await send({"type": "http.response.body", "body": f"data: {n}\n\n".encode(), "more_body": True})
-            await asyncio.sleep(0.3)
         await send({"type": "http.response.body", "body": b""})
+        return
+    if path == "/proceed":
+        proceed.set()
+        await respond(send, 200, b"{}")
         return
     if path == "/upload":
         total = 0
@@ -132,19 +140,12 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent := time.Now()
-	reader := bufio.NewReader(resp.Body)
-	first, err := reader.ReadString('\n')
-	firstAt := time.Since(sent)
-	if err != nil || first != "data: 0\n" {
-		t.Fatalf("first event %q: %v", first, err)
-	}
-	rest, err := io.ReadAll(reader)
+	heldEvents(t, resp.Body, func() {
+		if status, _, _ := p.call(http.MethodGet, service.Url+"/proceed", ""); status != http.StatusOK {
+			t.Fatalf("let the events go on: %d", status)
+		}
+	})
 	_ = resp.Body.Close()
-	total := time.Since(sent)
-	if err != nil || !strings.Contains(string(rest), "data: 2") || total-firstAt < 500*time.Millisecond {
-		t.Fatalf("events %q after %s, first after %s: %v", rest, total, firstAt, err)
-	}
 
 	payload := bytes.Repeat([]byte("x"), 5<<20)
 	upload, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.Url+"/upload", io.MultiReader(bytes.NewReader(payload)))
@@ -184,6 +185,24 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	rt.close()
 }
 
+// heldEvents reads the first event of asgiApp's stream, which the app sent
+// before it waits for /proceed, then calls proceed and reads the rest.
+func heldEvents(t *testing.T, body io.ReadCloser, proceed func()) {
+	t.Helper()
+	limit := time.AfterFunc(testkit.WaitLimit, func() { _ = body.Close() })
+	reader := bufio.NewReader(body)
+	first, err := reader.ReadString('\n')
+	var rest []byte
+	if err == nil && first == "data: 0\n" {
+		proceed()
+		rest, err = io.ReadAll(reader)
+	}
+	limit.Stop()
+	if err != nil || first != "data: 0\n" || !strings.Contains(string(rest), "data: 2") {
+		t.Fatalf("first event %q while the app held the rest, then %q: %v", first, rest, err)
+	}
+}
+
 // webSocket is a minimal RFC 6455 client for text frames.
 type webSocket struct {
 	t    *testing.T
@@ -221,7 +240,7 @@ func (p *platform) dialWebSocketVia(addr, rawURL, token string) *webSocket {
 		body, _ := io.ReadAll(resp.Body)
 		p.t.Fatalf("websocket upgrade: %s %s", resp.Status, body)
 	}
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(testkit.WaitLimit))
 	return &webSocket{t: p.t, conn: conn, r: r}
 }
 

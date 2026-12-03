@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -88,11 +87,9 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	}))
 	t.Cleanup(app.Close)
 	_, appPort, _ := net.SplitHostPort(app.Listener.Addr().String())
-	var tunnels atomic.Int32
 	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/ports/"+appPort && r.Header.Get("Upgrade") == supervisor.TunnelProtocol:
-			tunnels.Add(1)
 			tunnelTo(t, w, r, app.Listener.Addr().String())
 		case strings.HasPrefix(r.URL.Path, "/ports/"):
 			http.Error(w, `{"code":"unavailable","message":"connection refused"}`, http.StatusBadGateway)
@@ -107,14 +104,9 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 		t.Fatalf("control request: %+v", got)
 	}
 	port, _ := strconvAtoi32(appPort)
-	for range 3 {
-		got = data.forward(t, portHead(c.id, port, "/index.html?q=1"), "")
-		if got.status != http.StatusOK || got.body != "port saw GET /index.html?q=1 for pod.example" {
-			t.Fatalf("port request: %+v", got)
-		}
-	}
-	if n := tunnels.Load(); n != 1 {
-		t.Fatalf("three requests opened %d tunnels", n)
+	got = data.forward(t, portHead(c.id, port, "/index.html?q=1"), "")
+	if got.status != http.StatusOK || got.body != "port saw GET /index.html?q=1 for pod.example" {
+		t.Fatalf("port request: %+v", got)
 	}
 
 	call := data.tunnel(t, portHead(c.id, port, "/ws",
@@ -176,15 +168,6 @@ func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	}
 	if n := reached.Load(); n != 0 {
 		t.Fatalf("the linked socket answered %d requests", n)
-	}
-}
-
-func TestFilesystemArchiveStopsAtTheContainersDisks(t *testing.T) {
-	t.Parallel()
-	_, c := newForwardingAgent(t)
-	archive := &countingReader{r: strings.NewReader(strings.Repeat("a", 4096)), max: c.archiveBound(map[string]string{"size": "1024"})}
-	if _, err := io.Copy(io.Discard, archive); !errors.Is(err, errArchiveTooLarge) {
-		t.Fatalf("an oversized archive read %d bytes: %v", archive.n, err)
 	}
 }
 

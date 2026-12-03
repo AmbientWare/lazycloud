@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,17 +65,9 @@ func run(t *testing.T, name string, args ...string) {
 	}
 }
 
-type countingTransport struct{ requests atomic.Int64 }
-
-func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	c.requests.Add(1)
-	return http.DefaultTransport.RoundTrip(r)
-}
-
 type host struct {
 	engine *Engine
 	bases  imagefsproto.DiskSourcesClient
-	store  *countingTransport
 	stop   func()
 }
 
@@ -84,10 +75,9 @@ func newHost(t *testing.T, cacheBytes int64) *host {
 	t.Helper()
 	dir := testkit.ShortDir(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	counting := &countingTransport{}
 	cfg := snapshotter.Config{
 		Root: filepath.Join(dir, "sn"), CacheDir: filepath.Join(dir, "cache"), CacheBytes: cacheBytes, Fetches: 4, VolumeAddr: "127.0.0.1:0",
-		HTTP: &http.Client{Transport: counting}, Logger: logger, Tracer: noop.NewTracerProvider().Tracer(""),
+		HTTP: http.DefaultClient, Logger: logger, Tracer: noop.NewTracerProvider().Tracer(""),
 	}
 	socket := filepath.Join(dir, "sn.sock")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -117,7 +107,7 @@ func newHost(t *testing.T, cacheBytes int64) *host {
 		_ = unix.Unmount(filepath.Join(cfg.Root, "disks"), unix.MNT_DETACH)
 	}
 	t.Cleanup(stop)
-	return &host{engine: New(filepath.Join(dir, "d"), client.Disks, logger), bases: client.Disks, store: counting, stop: stop}
+	return &host{engine: New(filepath.Join(dir, "d"), client.Disks, logger), bases: client.Disks, stop: stop}
 }
 
 func (h *host) grant(t *testing.T, store Store, diskID string) {

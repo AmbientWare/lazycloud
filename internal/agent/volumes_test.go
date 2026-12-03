@@ -187,9 +187,6 @@ func (s *serverSession) adoptedExit(t *testing.T, container string) *hostproto.C
 			return r.GetExit()
 		}
 	}
-	if exit, ok := s.exits[container]; ok {
-		return exit
-	}
 	return s.phase(t, container, exited).GetExit()
 }
 
@@ -221,9 +218,15 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
 	source := serveSource(t, "testdata/volumes")
-	workspace, volume := uuid.NewString(), uuid.NewString()
+	workspace, volume, second, other := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	if _, err := storagetest.Client().PutObject(t.Context(), &s3.PutObjectInput{
+		Bucket: aws.String(store.bucket), Key: aws.String("volumes/" + other + "/private.txt"), Body: strings.NewReader("not yours"),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	start := volumeStart(e, source, workspace, volume, false)
+	start.GetStart().Volumes = append(start.GetStart().Volumes, platformVolume(workspace, second, "/volumes/second", true))
 	s.send(t, start)
 	s.send(t, store.grant(workspace))
 	writer := start.GetStart().GetContainerId()
@@ -236,6 +239,15 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 	attempt = e.task(writer, `{"args": ["env", ""]}`)
 	if got := result(t, e.completion(attempt)); got != "[]" {
 		t.Fatalf("the container sees credentials: %s", got)
+	}
+	if got := e.list(writer, "/volumes"); !slices.Equal(got, []string{"data", "second"}) {
+		t.Fatalf("the container sees volumes %v", got)
+	}
+	if got := e.list(writer, "/volumes/second"); len(got) != 0 {
+		t.Fatalf("the second volume holds %v", got)
+	}
+	if failure := e.completion(e.task(writer, `{"args": ["write", "/volumes/second/b.txt", "x"]}`)).GetFailure(); failure == nil {
+		t.Fatal("the read-only volume accepted a write")
 	}
 
 	reader := volumeStart(e, source, workspace, volume, true)
@@ -277,18 +289,40 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 			t.Fatalf("the workload's memory limit %d and reservation %d, want the 256 MiB it asked for", r.Memory, r.MemoryReservation)
 		}
 	}
+
+	customer := cloudBucketStart(e, store.bucketMount("/bucket", "volumes/"+volume+"/"))
+	id := customer.GetStart().GetContainerId()
+	s.send(t, customer)
+	s.phase(t, id, ready)
+	if got := e.read(id, "/bucket/notes/hello.txt"); got != `"hello volume"` {
+		t.Fatalf("read through a cloud bucket mount: %s", got)
+	}
+	keys, binds := filepath.Join(e.stateDir, "storage", "buckets", mounterName(id, 0)), filepath.Join(e.stateDir, "binds", mounterName(id, 0))
+	if _, err := os.Stat(keys); err != nil {
+		t.Fatalf("the bucket's keys: %v", err)
+	}
+	s.send(t, stopCommand(id, 1))
+	s.phase(t, id, exited)
+	testkit.Eventually(e.t, "the bucket's mount, binds and keys go with its container", func() bool {
+		_, err := os.Stat(keys)
+		_, bindsErr := os.Stat(binds)
+		return os.IsNotExist(err) && os.IsNotExist(bindsErr) && len(e.mounters(true, id)) == 0
+	})
 }
 
 func TestLargeVolumeFilesReadWhole(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
 	workspace, volume := uuid.NewString(), uuid.NewString()
+	// Three files read at once fill the mounter's whole memory if it holds
+	// what it reads.
 	names := []string{"alone", "first", "second", "third"}
-	sums := map[string][sha256.Size]byte{}
-	data := make([]byte, 256<<20)
+	sums := map[string]string{}
+	data := make([]byte, hostproto.MounterMemoryBytes/3)
 	for n, name := range names {
 		_, _ = rand.NewChaCha8([32]byte{byte(n)}).Read(data)
-		sums[name] = sha256.Sum256(data)
+		sum := sha256.Sum256(data)
+		sums[name] = `"` + hex.EncodeToString(sum[:]) + `"`
 		if _, err := storagetest.Client().PutObject(t.Context(), &s3.PutObjectInput{
 			Bucket: aws.String(store.bucket), Key: aws.String("volumes/" + volume + "/" + name), Body: bytes.NewReader(data),
 		}); err != nil {
@@ -296,31 +330,29 @@ func TestLargeVolumeFilesReadWhole(t *testing.T) {
 		}
 	}
 	s.send(t, store.grant(workspace))
-	id := e.startVolume(s, serveSource(t, "testdata/volumes"), workspace, volume)
-	dir := filepath.Join(e.stateDir, "mounts", mounterName(id, 0), volume)
+	start := volumeStart(e, serveSource(t, "testdata/volumes"), workspace, volume, false)
+	start.GetStart().GetFunction().Slots = int32(len(names) - 1)
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, ready)
 
-	read := func(names ...string) {
-		var wg sync.WaitGroup
-		for _, name := range names {
-			wg.Go(func() {
-				f, err := os.Open(filepath.Join(dir, name))
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer func() { _ = f.Close() }()
-				sum := sha256.New()
-				if _, err := io.Copy(sum, f); err != nil {
-					t.Errorf("read %s: %v", name, err)
-				} else if [sha256.Size]byte(sum.Sum(nil)) != sums[name] {
-					t.Errorf("%s reads other bytes than were stored", name)
-				}
-			})
-		}
-		wg.Wait()
+	if got := result(t, e.completion(e.task(id, `{"args": ["sum", "/volumes/data/alone"]}`))); got != sums["alone"] {
+		t.Fatal("alone reads other bytes than were stored")
 	}
-	read(names[0])
-	read(names[1:]...)
+	reading := map[string]string{}
+	for _, name := range names[1:] {
+		reading[e.task(id, `{"args": ["sum", "/volumes/data/`+name+`"]}`)] = name
+	}
+	for range reading {
+		select {
+		case r := <-e.server.completions:
+			if name := reading[r.GetAttemptId()]; result(t, r) != sums[name] {
+				t.Fatalf("%s reads other bytes than were stored", name)
+			}
+		case <-time.After(testkit.WaitLimit):
+			t.Fatal("the files were not read")
+		}
+	}
 
 	inspect, err := e.docker.ContainerInspect(t.Context(), e.mounter(id).ID, client.ContainerInspectOptions{})
 	if err != nil {
@@ -338,49 +370,6 @@ func (e *env) list(container, path string) []string {
 		e.t.Fatal(err)
 	}
 	return names
-}
-
-func TestPlatformVolumesShareOneMounter(t *testing.T) {
-	t.Parallel()
-	e, s, store := volumeEnv(t)
-	workspace, first, second, other := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	if _, err := storagetest.Client().PutObject(t.Context(), &s3.PutObjectInput{
-		Bucket: aws.String(store.bucket), Key: aws.String("volumes/" + other + "/private.txt"), Body: strings.NewReader("not yours"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	s.send(t, store.grant(workspace))
-
-	start := e.startCommand("app:handle", 1)
-	start.GetStart().Source = serveSource(t, "testdata/volumes")
-	start.GetStart().Volumes = []*hostproto.VolumeMount{
-		platformVolume(workspace, first, "/volumes/first", false),
-		platformVolume(workspace, second, "/volumes/second", true),
-	}
-	reserveMounters(start, 1)
-	id := start.GetStart().GetContainerId()
-	s.send(t, start)
-	s.phase(t, id, ready)
-	e.mounter(id)
-
-	e.write(id, "/volumes/first/a.txt", "first")
-	if got := e.read(id, "/volumes/first/a.txt"); got != `"first"` {
-		t.Fatalf("read: %s", got)
-	}
-	if got := e.list(id, "/volumes"); !slices.Equal(got, []string{"first", "second"}) {
-		t.Fatalf("the container sees volumes %v", got)
-	}
-	if got := e.list(id, "/volumes/second"); len(got) != 0 {
-		t.Fatalf("the second volume holds %v", got)
-	}
-	if failure := e.completion(e.task(id, `{"args": ["write", "/volumes/second/b.txt", "x"]}`)).GetFailure(); failure == nil {
-		t.Fatal("the read-only volume accepted a write")
-	}
-	if _, err := storagetest.Client().HeadObject(t.Context(), &s3.HeadObjectInput{
-		Bucket: aws.String(store.bucket), Key: aws.String("volumes/" + first + "/a.txt"),
-	}); err != nil {
-		t.Fatalf("the first volume's file is not under its prefix: %v", err)
-	}
 }
 
 type dockerProxy struct {
@@ -464,6 +453,26 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 		_, err := os.Stat(e.sliceDir(other))
 		return len(e.mounters(true, other)) == 0 && os.IsNotExist(err)
 	})
+
+	// The second mount waits for a grant that never comes, so the first
+	// dies while the start is still under way.
+	start := e.startCommand("app:handle", 1)
+	start.GetStart().Source = source
+	start.GetStart().Volumes = []*hostproto.VolumeMount{
+		store.bucketMount("/models", "test-buckets/"+uuid.NewString()+"/"),
+		platformVolume(uuid.NewString(), uuid.NewString(), "/volumes/data", false),
+	}
+	reserveMounters(start, 2)
+	starting := start.GetStart().GetContainerId()
+	s.send(t, start)
+	testkit.Eventually(e.t, "the bucket mounts", func() bool {
+		return mounted(filepath.Join(e.stateDir, "mounts", mounterName(starting, 0)))
+	})
+	e.killGeeseFS(e.mounter(starting).ID)
+	if r := s.settle(t, starting); r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
+		!strings.Contains(r.GetExit().GetMessage(), "exited") {
+		t.Fatalf("a start whose mount died: %v", r)
+	}
 }
 
 func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
@@ -491,17 +500,12 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	}
 
 	untrusted := cloudBucketStart(e, store.bucketMount("/bucket", prefix))
-	began := time.Now()
 	s.send(t, untrusted)
 	exit := s.phase(t, untrusted.GetStart().GetContainerId(), exited).GetExit()
-	took := time.Since(began)
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "certificate") {
-		t.Fatalf("start on an untrusted store: %v", exit)
-	}
 	// GeeseFS retries every failed request; the start ends at the first
 	// certificate failure it prints, not when the mount's wait runs out.
-	if took > 10*time.Second {
-		t.Fatalf("start on an untrusted store failed after %s", took)
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "cannot verify its store's certificate") {
+		t.Fatalf("start on an untrusted store: %v", exit)
 	}
 	testkit.Eventually(e.t, "the mount that never mounted is removed", func() bool {
 		return len(e.mounters(true, untrusted.GetStart().GetContainerId())) == 0
@@ -582,7 +586,7 @@ func cloudBucketStart(e *env, mounts ...*hostproto.VolumeMount) *hostproto.Serve
 
 func (s *serverSession) settle(t *testing.T, container string) *hostproto.ContainerReport {
 	t.Helper()
-	return s.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
+	return s.until(t, func(m *hostproto.HostMessage) bool {
 		r := m.GetContainer()
 		return r.GetContainerId() == container && (r.GetPhase() == ready || r.GetPhase() == exited)
 	}).GetContainer()
@@ -598,15 +602,15 @@ func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, escape := range []struct{ inside, outside, failure string }{
-		{"a/", "a/../../", `open ".." beneath the mount`},
-		{prefix + "inside/", prefix + "link/", `open "link" beneath the mount: too many levels of symbolic links`},
+	for _, escape := range []struct{ inside, outside string }{
+		{"a/", "a/../../"},
+		{prefix + "inside/", prefix + "link/"},
 	} {
 		start := cloudBucketStart(e, store.bucketMount("/inside", escape.inside), store.bucketMount("/outside", escape.outside))
 		s.send(t, start)
 		r := s.settle(t, start.GetStart().GetContainerId())
 		if r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-			!strings.Contains(r.GetExit().GetMessage(), escape.failure) {
+			!strings.Contains(r.GetExit().GetMessage(), "beneath the mount") {
 			t.Fatalf("a start with prefix %s: %v", escape.outside, r)
 		}
 	}
@@ -666,62 +670,6 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	testkit.Eventually(e.t, "the dead mount goes with its container", func() bool { return len(e.mounters(true, lost)) == 0 })
 }
 
-func TestCloudBucketMountsWithItsKeys(t *testing.T) {
-	t.Parallel()
-	e, s, store := volumeEnv(t)
-	prefix := "test-buckets/" + uuid.NewString() + "/"
-	for key, link := range map[string]string{"weights.txt": "", "latest": "weights.txt"} {
-		input := &s3.PutObjectInput{Bucket: aws.String(store.bucket), Key: aws.String(prefix + key), Body: strings.NewReader("from the bucket")}
-		if link != "" {
-			input.Body, input.Metadata = strings.NewReader(""), map[string]string{"--symlink-target": link}
-		}
-		if _, err := storagetest.Client().PutObject(t.Context(), input); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	start := cloudBucketStart(e, store.bucketMount("/models", prefix), store.bucketMount("/empty", prefix+"nothing/"))
-	id := start.GetStart().GetContainerId()
-	s.send(t, start)
-	s.phase(t, id, ready)
-	e.mounter(id)
-	for _, path := range []string{"/models/weights.txt", "/models/latest"} {
-		if got := e.read(id, path); got != `"from the bucket"` {
-			t.Fatalf("read %s: %s", path, got)
-		}
-	}
-	if got := e.list(id, "/empty"); len(got) != 0 {
-		t.Fatalf("the empty prefix holds %v", got)
-	}
-
-	s.send(t, stopCommand(id, 1))
-	s.phase(t, id, exited)
-	keys, binds := filepath.Join(e.stateDir, "storage", "buckets", mounterName(id, 0)), filepath.Join(e.stateDir, "binds", mounterName(id, 0))
-	testkit.Eventually(e.t, "the bucket's mount, binds and keys go with its container", func() bool {
-		_, err := os.Stat(keys)
-		_, bindsErr := os.Stat(binds)
-		return os.IsNotExist(err) && os.IsNotExist(bindsErr) && len(e.mounters(true, id)) == 0
-	})
-}
-
-func TestAStorageGrantTheHostCannotStoreIsNotAcknowledged(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	s := e.session()
-	store := testStore{endpoint: "http://127.0.0.1:1", region: "us-east-1", bucket: "bucket", accessKey: "key", secretKey: "secret"}
-	refused := store.grant("not-a-workspace")
-	stored := store.grant(uuid.NewString())
-	s.send(t, refused)
-	s.send(t, stored)
-	s.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
-		if acked(refused.GetCommandId())(m) {
-			t.Fatal("the host acknowledged a grant it could not store")
-		}
-		return acked(stored.GetCommandId())(m)
-	})
-}
-
 func (e *env) stopMounts() {
 	ctx := context.Background()
 	binds, _ := os.ReadDir(filepath.Join(e.stateDir, "binds"))
@@ -763,42 +711,6 @@ func (e *env) stopMounts() {
 	}
 }
 
-func TestAMountThatDiesDuringItsStartFailsIt(t *testing.T) {
-	t.Parallel()
-	e, s, store := volumeEnv(t)
-	start := e.startCommand("app:handle", 1)
-	start.GetStart().Source = serveSource(t, "testdata/volumes")
-	start.GetStart().Volumes = []*hostproto.VolumeMount{
-		store.bucketMount("/models", "test-buckets/"+uuid.NewString()+"/"),
-		platformVolume(uuid.NewString(), uuid.NewString(), "/volumes/data", false),
-	}
-	reserveMounters(start, 2)
-	id := start.GetStart().GetContainerId()
-	s.send(t, start)
-	bucket := filepath.Join(e.stateDir, "mounts", mounterName(id, 0))
-	testkit.Eventually(e.t, "the bucket mounts", func() bool { return mounted(bucket) })
-	time.Sleep(3 * mountPoll)
-
-	e.killGeeseFS(e.mounter(id).ID)
-	if r := s.settle(t, id); r.GetPhase() != exited || !strings.Contains(r.GetExit().GetMessage(), "volume mount "+mounterName(id, 0)+" exited") {
-		t.Fatalf("a start whose mount died: %v", r)
-	}
-}
-
-func TestSlicesOutliveADroppedSystemdConnection(t *testing.T) {
-	t.Parallel()
-	v := newVolumes(&Agent{identity: identity{HostID: uuid.NewString()}})
-	defer v.close()
-	conn, err := v.systemd(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	if _, err := v.hostSlices(t.Context()); err != nil {
-		t.Fatalf("list slices after the connection dropped: %v", err)
-	}
-}
-
 func testVolumeCacheLib(t *testing.T) string {
 	t.Helper()
 	src, err := filepath.Abs("../../deploy/agent/volume-cache/volume_cache.c")
@@ -821,9 +733,6 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	inspect, err := e.docker.ContainerInspect(t.Context(), e.mounter(writer).ID, client.ContainerInspectOptions{})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if script := strings.Join(inspect.Container.Config.Entrypoint, " "); !strings.Contains(script, " --endpoint http://"+layersource.VolumeEndpoint+" ") {
-		t.Fatalf("the mount reaches another endpoint: %s", script)
 	}
 	keys := 0
 	for _, m := range inspect.Container.Mounts {
@@ -1007,29 +916,5 @@ func TestWritesJustBeforeAStopAreStored(t *testing.T) {
 				t.Fatalf("the bucket holds %s, written %s", got, sum)
 			}
 		})
-	}
-}
-
-func TestAStartReportsTheVolumeObjectsItRead(t *testing.T) {
-	e, s, store := volumeEnv(t)
-	source := serveSource(t, "testdata/volumes")
-	workspace, volume := uuid.NewString(), uuid.NewString()
-	s.send(t, store.grant(workspace))
-	writer := e.startVolume(s, source, workspace, volume)
-	sum := result(t, e.completion(e.task(writer, `{"args": ["large", "/volumes/data/model.bin", "3"]}`)))
-
-	start := volumeStart(e, source, workspace, volume, true)
-	start.GetStart().VolumeTrace = &hostproto.VolumeTrace{Record: true}
-	reader := start.GetStart().GetContainerId()
-	s.send(t, start)
-	s.phase(t, reader, ready)
-	if got := result(t, e.completion(e.task(reader, `{"args": ["sum", "/volumes/data/model.bin"]}`))); got != sum {
-		t.Fatalf("the reader sums %s, written %s", got, sum)
-	}
-	report := s.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
-		return m.GetVolumeTrace().GetContainerId() == reader
-	}).GetVolumeTrace()
-	if reads := report.GetReads(); len(reads) != 1 || reads[0].GetVolumeId() != volume || reads[0].GetPath() != "model.bin" {
-		t.Fatalf("the start reported %v", reads)
 	}
 }

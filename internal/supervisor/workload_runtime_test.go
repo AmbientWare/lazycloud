@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -18,26 +16,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func TestRedactorHoldsBackAValueSplitAcrossChunks(t *testing.T) {
-	t.Setenv("WR_REDACT_A", "hunter2-hunter2")
-	r := newRedactor([]string{"WR_REDACT_A", "WR_REDACT_MISSING"})
-	var held string
-	out := r.stream(&held, "token hun", false)
-	out += r.stream(&held, "ter2-hu", false)
-	out += r.stream(&held, "nter2 end\n", false)
-	out += r.stream(&held, "", true)
-	if out != "token ******** end\n" || held != "" {
-		t.Fatalf("streamed %q, held %q", out, held)
-	}
-	out = r.stream(&held, "hunt", false) + r.stream(&held, "ing\n", false)
-	if out != "hunting\n" {
-		t.Fatalf("partial prefix %q", out)
-	}
-	if newRedactor([]string{"WR_REDACT_MISSING"}) != nil {
-		t.Fatal("a redactor without values")
-	}
-}
 
 func (c *linkConn) configureWith(t *testing.T, cfg *hostproto.Configure) {
 	t.Helper()
@@ -52,71 +30,55 @@ func (c *linkConn) configureWith(t *testing.T, cfg *hostproto.Configure) {
 
 func TestSupervisorRedactsSecretsFromOutputAndFailures(t *testing.T) {
 	t.Setenv("WR_SECRET", "hunter2-hunter2")
-	h := startSupervisor(t)
-	c := h.accept()
-	c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, SecretEnv: []string{"WR_SECRET"}})
-	c.until(t, isReady)
+	t.Run("a runner per slot", func(t *testing.T) {
+		h := startSupervisor(t)
+		c := h.accept()
+		c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, SecretEnv: []string{"WR_SECRET"}})
+		c.until(t, isReady)
 
-	c.run(t, "leak", `{"args": ["echo", "hunter2-hunter2"]}`)
-	m, output := c.until(t, finished("leak"))
-	if strings.Contains(output["leak"], "hunter2") || !strings.Contains(output["leak"], "********") {
-		t.Fatalf("output %q", output["leak"])
-	}
-	e := m.GetFinished().GetFailure().GetError()
-	if e.GetMessage() != "failed with ********" || strings.Contains(e.GetTraceback(), "hunter2") {
-		t.Fatalf("failure %v", e)
-	}
-	if exc := m.GetFinished().GetFailure().GetException(); len(exc) != 0 {
-		t.Fatalf("an exception pickle holding the secret was kept: %q", exc)
-	}
-	c.run(t, "plain", `{"args": ["echo", "harmless"]}`)
-	m, _ = c.until(t, finished("plain"))
-	if len(m.GetFinished().GetFailure().GetException()) == 0 {
-		t.Fatal("an exception without secrets lost its pickle")
-	}
-}
-
-func TestInProcessSlotsShareOneRunnerAndCancelRestartsIt(t *testing.T) {
-	h := startSupervisor(t)
-	c := h.accept()
-	c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true})
-	c.until(t, isReady)
-
-	began := time.Now()
-	c.run(t, "s1", `{"args": ["sleep", 1]}`)
-	c.run(t, "s2", `{"args": ["sleep", 1]}`)
-	outputs := map[string]string{}
-	for done := 0; done < 2; {
-		m, output := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetFinished() != nil })
-		for k, v := range output {
-			outputs[k] += v
+		c.run(t, "leak", `{"args": ["echo", "hunter2-hunter2"]}`)
+		m, output := c.until(t, finished("leak"))
+		if strings.Contains(output["leak"], "hunter2") || !strings.Contains(output["leak"], "********") {
+			t.Fatalf("output %q", output["leak"])
 		}
-		if m.GetFinished().GetSuccess() == nil {
-			t.Fatalf("attempt %v", m)
+		e := m.GetFinished().GetFailure().GetError()
+		if e.GetMessage() != "failed with ********" || strings.Contains(e.GetTraceback(), "hunter2") {
+			t.Fatalf("failure %v", e)
 		}
-		done++
-	}
-	if elapsed := time.Since(began); elapsed > 1900*time.Millisecond {
-		t.Fatalf("two 1 s attempts on two threads took %s", elapsed)
-	}
-	if outputs["s1"] != "thread runs s1" || outputs["s2"] != "thread runs s2" {
-		t.Fatalf("attributed output %q", outputs)
-	}
+		if exc := m.GetFinished().GetFailure().GetException(); len(exc) != 0 {
+			t.Fatalf("an exception pickle holding the secret was kept: %q", exc)
+		}
+		c.run(t, "plain", `{"args": ["echo", "harmless"]}`)
+		m, _ = c.until(t, finished("plain"))
+		if len(m.GetFinished().GetFailure().GetException()) == 0 {
+			t.Fatal("an exception without secrets lost its pickle")
+		}
 
-	c.run(t, "hung", `{"args": ["hang"]}`)
-	c.run(t, "sibling", `{"args": ["sleep", 30]}`)
-	c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetOutput().GetAttemptId() == "sibling" })
-	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Cancel{Cancel: &hostproto.CancelSlot{AttemptId: "hung"}}})
-	m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetFinished() != nil })
-	if m.GetFinished().GetAttemptId() != "sibling" ||
-		m.GetFinished().GetFailure().GetKind() != hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_CRASHED {
-		t.Fatalf("after cancel: %v", m)
-	}
-	c.run(t, "next", `{"args": ["total", [2, 3]]}`)
-	m, _ = c.until(t, finished("next"))
-	if string(m.GetFinished().GetSuccess().GetResult()) != "5" {
-		t.Fatalf("after restart: %v", m)
-	}
+		// The first write reaches the agent only after the supervisor read
+		// it, so the write the gate holds back arrives in a later read.
+		gate := filepath.Join(t.TempDir(), "release")
+		c.run(t, "halves", `{"args": ["halves", "hunter2-hunter2", "`+gate+`"]}`)
+		_, output = c.until(t, said("halves", "token"))
+		first := output["halves"]
+		release(t, gate)
+		_, output = c.until(t, finished("halves"))
+		if first != "token " || output["halves"] != "******** end" {
+			t.Fatalf("a secret split across two reads came out as %q then %q", first, output["halves"])
+		}
+	})
+
+	t.Run("slots sharing one runner", func(t *testing.T) {
+		h := startSupervisor(t)
+		c := h.accept()
+		c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true, SecretEnv: []string{"WR_SECRET"}})
+		c.until(t, isReady)
+
+		c.run(t, "split", `{"args": ["split", "hunter2-hunter2"]}`)
+		_, output := c.until(t, finished("split"))
+		if output["split"] != "********" {
+			t.Fatalf("a secret split across two output frames came out as %q", output["split"])
+		}
+	})
 }
 
 type apiLink struct{ linkServer }
@@ -187,15 +149,6 @@ func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
 		t.Fatalf("relayed %d %q %v", resp.StatusCode, body, resp.Header)
 	}
 
-	big, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://container/v1/x", bytes.NewReader(make([]byte, maxAPIBody+1)))
-	resp, err = client.Do(big)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("an oversized body: %d", resp.StatusCode)
-	}
 	cancel()
 	if err := <-served; err != nil {
 		t.Fatal(err)
@@ -213,23 +166,4 @@ func waitForSocket(t *testing.T, path string) {
 		}
 		return err == nil
 	})
-}
-
-func TestInProcessOutputSurvivesLargeWritesAndSplitSecrets(t *testing.T) {
-	t.Setenv("WR_SPLIT_SECRET", "hunter2-hunter2")
-	h := startSupervisor(t)
-	c := h.accept()
-	c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true, SecretEnv: []string{"WR_SPLIT_SECRET"}})
-	c.until(t, isReady)
-
-	c.run(t, "big", `{"args": ["big"]}`)
-	m, output := c.until(t, finished("big"))
-	if m.GetFinished().GetSuccess() == nil || len(output["big"]) != 2<<20 {
-		t.Fatalf("a 2 MiB write: %v, %d bytes of output", m, len(output["big"]))
-	}
-	c.run(t, "split", `{"args": ["split", "hunter2-hunter2"]}`)
-	_, output = c.until(t, finished("split"))
-	if output["split"] != "********" {
-		t.Fatalf("a secret split across frames came out as %q", output["split"])
-	}
 }

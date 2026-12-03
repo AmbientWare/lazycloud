@@ -3,9 +3,10 @@
 package agent
 
 import (
-	"context"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/supervisor"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -47,13 +49,17 @@ func (e *env) startReady(s *serverSession, slots int32) string {
 	began := time.Now()
 	s.send(e.t, start)
 	s.phase(e.t, id, preparing)
-	s.until(e.t, 10*time.Second, acked(start.GetCommandId()))
+	s.until(e.t, acked(start.GetCommandId()))
 	s.phase(e.t, id, starting)
 	startedAt := time.Now()
 	s.phase(e.t, id, ready)
 	e.t.Logf("start command to STARTING (image, source download and extract, docker create and start): %s; STARTING to READY (supervisor and %d runners loaded): %s",
 		startedAt.Sub(began), slots, time.Since(startedAt))
 	return id
+}
+
+func (e *env) workspace(container string) string {
+	return filepath.Join(e.stateDir, "containers", container, "workspace")
 }
 
 func TestAgentRunsTasksThenStops(t *testing.T) {
@@ -65,6 +71,17 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		t.Fatalf("hello %v", s.hello)
 	}
 	id := e.startReady(s, 2)
+	inspect, err := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topology, err := detectTopology(cpuRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := inspect.Container.HostConfig.NanoCPUs, int64(topology.VCPUs(testHostCPUMillis))*1_000_000; got != want {
+		t.Fatalf("container CPU quota %d, want %d for %d threads on %d cores", got, want, topology.Threads, topology.Cores)
+	}
 
 	claimed := time.Now()
 	attempt := e.task(id, `{"args": ["total", [1200, 3500, 800]]}`)
@@ -98,7 +115,7 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		return e.containers() == 0 && os.IsNotExist(err)
 	})
 	s.send(t, &hostproto.ServerMessage{CommandId: "again", Body: e.startCommand("app:handle", 2).GetBody()})
-	s.until(t, 10*time.Second, acked("again"))
+	s.until(t, acked("again"))
 }
 
 func TestAgentCancelsAndRecoversSlots(t *testing.T) {
@@ -126,39 +143,42 @@ func TestAgentCancelsAndRecoversSlots(t *testing.T) {
 	if got := result(t, e.completion(e.task(id, `{"args": ["total", [5]]}`))); got != "5" {
 		t.Fatalf("after crash %q", got)
 	}
-}
 
-func TestAgentDropsAttemptsCancelledBeforeTheirClaim(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	s := e.session()
-	id := e.startReady(s, 1)
-
-	cancelled := uuid.NewString()
-	cancel := cancelCommand(id, cancelled)
+	early := uuid.NewString()
+	cancel := cancelCommand(id, early)
 	s.send(t, cancel)
-	s.until(t, 10*time.Second, acked(cancel.GetCommandId()))
+	s.until(t, acked(cancel.GetCommandId()))
 	e.server.enqueue(id, &hostproto.ClaimedTask{
-		TaskId: uuid.NewString(), AttemptId: cancelled, AttemptNumber: 1,
+		TaskId: uuid.NewString(), AttemptId: early, AttemptNumber: 1,
 		InputEncoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Input: []byte(`{"args": ["total", [1]]}`),
 	})
 	if got := result(t, e.completion(e.task(id, `{"args": ["total", [2]]}`))); got != "2" {
-		t.Fatalf("after the cancelled attempt %q", got)
+		t.Fatalf("after an attempt cancelled before its claim %q", got)
 	}
 }
 
 func TestAgentAppliesLogBackpressure(t *testing.T) {
 	t.Parallel()
-	const lines = 8192
+	// Lines of 1 KiB: more than the supervisor and the agent hold together,
+	// and a backlog of twice the agent's buffer before the server takes any.
+	const lines, backlog = 8192, 2 * logBufferBytes >> 10
 	e := newEnv(t)
-	e.server.appendDelay = 10 * time.Millisecond
+	e.source = serveSource(t, "testdata/gated")
 	e.startAgent()
 	s := e.session()
 	id := e.startReady(s, 1)
 
+	gate := e.server.gateLogs()
 	began := time.Now()
-	attempt := e.task(id, fmt.Sprintf(`{"args": ["spam", %d]}`, lines))
+	attempt := e.task(id, fmt.Sprintf(`{"args": ["flood", %d, %d, "printed"]}`, lines, backlog))
+	testkit.Eventually(t, "the attempt prints its backlog", func() bool {
+		_, err := os.Stat(filepath.Join(e.workspace(id), "printed"))
+		return err == nil
+	})
+	if out := e.server.output(attempt); out != "" {
+		t.Fatalf("the server took %d bytes of output through a closed gate", len(out))
+	}
+	close(gate)
 	if got := result(t, e.completion(attempt)); got != strconv.Itoa(lines) {
 		t.Fatalf("result %q", got)
 	}
@@ -171,7 +191,7 @@ func TestAgentAppliesLogBackpressure(t *testing.T) {
 			t.Fatalf("line %d is %.20q (%d bytes)", i, line, len(line))
 		}
 	}
-	t.Logf("8 MiB of output through a 10 ms-per-batch consumer: %s", time.Since(began))
+	t.Logf("8 MiB of output behind a server that held the first batch: %s", time.Since(began))
 }
 
 func TestAgentReportsLoadAndStartFailures(t *testing.T) {
@@ -196,26 +216,60 @@ func TestAgentReportsLoadAndStartFailures(t *testing.T) {
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "digest mismatch") {
 		t.Fatalf("start failure exit %v", exit)
 	}
+
+	ungranted := e.startCommand("app:handle", 1)
+	ungranted.GetStart().Image = copies[ungrantedImage]
+	ungranted.GetStart().Layers = nil
+	if _, err := e.docker.ImageRemove(t.Context(), copies[ungrantedImage], client.ImageRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	s.send(t, ungranted)
+	exit = s.phase(t, ungranted.GetStart().GetContainerId(), exited).GetExit()
+	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED {
+		t.Fatalf("a start without layer grants exits %v", exit)
+	}
 	testkit.Eventually(e.t, "failed containers are removed", func() bool { return e.containers() == 0 })
 }
 
 func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.source = serveSource(t, "testdata/gated")
 	first := e.startAgent()
 	s := e.session()
 	id := e.startReady(s, 2)
-	attempt := e.task(id, `{"args": ["sleep", 3]}`)
-	testkit.Eventually(e.t, "the attempt runs", func() bool { return strings.Contains(e.server.output(attempt), "sleeping") })
+	hostKey, _ := sshKey(t)
+	_, authority := sshKey(t)
+	start := e.podCommand(&hostproto.PodWorkload{
+		Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000},
+		Ssh: &hostproto.SshServer{HostKey: hostKey, UserAuthority: string(authority)},
+	})
+	pod := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, pod, ready)
+	labels, err := exec.CommandContext(t.Context(), "docker", "inspect", "-f", "{{json .Config.Labels}}", "lazycloud-"+pod).Output()
+	if err != nil || strings.Contains(string(labels), "PRIVATE KEY") || !strings.Contains(string(labels), labelPod) {
+		t.Fatalf("pod labels %s: %v", labels, err)
+	}
+	attempt := e.task(id, `{"args": ["wait", "release"]}`)
+	testkit.Eventually(e.t, "the attempt runs", func() bool { return strings.Contains(e.server.output(attempt), "waiting") })
 	first.stop()
 
+	inHello := func(s *serverSession, container string) *hostproto.ContainerReport {
+		for _, r := range s.hello.GetContainers() {
+			if r.GetContainerId() == container {
+				return r
+			}
+		}
+		return nil
+	}
 	restarted := time.Now()
 	e.startAgent()
 	s = e.session()
-	if containers := s.hello.GetContainers(); len(containers) != 1 || containers[0].GetContainerId() != id || containers[0].GetPhase() == exited {
-		t.Fatalf("hello after restart %v", containers)
+	report := inHello(s, id)
+	if len(s.hello.GetContainers()) != 2 || report == nil || report.GetPhase() == exited {
+		t.Fatalf("hello after restart %v", s.hello.GetContainers())
 	}
-	report := s.hello.GetContainers()[0]
 	if report.GetPhase() != ready {
 		report = s.phase(t, id, ready)
 	}
@@ -223,71 +277,36 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 		t.Fatalf("running attempts after restart %v", running)
 	}
 	t.Logf("agent restart to adopted container ready: %s", time.Since(restarted))
-	if got := result(t, e.completion(attempt)); got != `"slept"` {
+	if err := os.WriteFile(filepath.Join(e.workspace(id), "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := result(t, e.completion(attempt)); got != `"released"` {
 		t.Fatalf("attempt that outlived the agent %q", got)
 	}
-	if got := result(t, e.completion(e.task(id, `{"args": ["total", [2, 2]]}`))); got != "4" {
+	if got := result(t, e.completion(e.task(id, `{"args": ["wait", "release"]}`))); got != `"released"` {
 		t.Fatalf("after adoption %q", got)
 	}
-}
 
-func TestAgentReconnectsAfterServerRestart(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	s := e.session()
-	id := e.startReady(s, 1)
+	s.adoptedReady(t, pod)
+	if listing := e.server.data.forward(t, portHead(pod, 8000, "/"), ""); listing.status != http.StatusOK || !strings.Contains(listing.body, "app.py") {
+		t.Fatalf("port 8000 after adoption: %+v", listing)
+	}
+	head := controlHead(pod, http.MethodGet, "/ssh")
+	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: supervisor.TunnelProtocol}}
+	m, err := e.server.data.tunnel(t, head).stream.Recv()
+	if err != nil || !strings.HasPrefix(string(m.GetData()), "SSH-2.0-") {
+		t.Fatalf("SSH tunnel after adoption: %v %v", m, err)
+	}
 
 	e.grpc.Stop()
 	stopped := time.Now()
 	e.grpc, _ = e.server.serve(t, e.address)
 	s = e.session()
 	t.Logf("server restart to new session: %s", time.Since(stopped))
-	if containers := s.hello.GetContainers(); len(containers) != 1 || containers[0].GetPhase() != ready {
-		t.Fatalf("hello after reconnect %v", containers)
+	if report := inHello(s, id); report.GetPhase() != ready {
+		t.Fatalf("hello after the server restarted %v", s.hello.GetContainers())
 	}
-	if got := result(t, e.completion(e.task(id, `{"args": ["total", [7]]}`))); got != "7" {
-		t.Fatalf("after reconnect %q", got)
-	}
-}
-
-func TestAgentPullsAMissingImage(t *testing.T) {
-	image := copies[alpineImage]
-	e := newEnv(t)
-	if _, err := e.docker.ImageRemove(t.Context(), image, client.ImageRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		e.removeContainers()
-		if _, err := e.docker.ImageRemove(context.Background(), image, client.ImageRemoveOptions{}); err != nil {
-			t.Errorf("remove pulled image: %v", err)
-		}
-	})
-	e.startAgent()
-	s := e.session()
-	start := withImage(e.startCommand("app:handle", 1), alpineImage)
-	began := time.Now()
-	s.send(t, start)
-	s.phase(t, start.GetStart().GetContainerId(), starting)
-	t.Logf("start command to STARTING with an image pull: %s", time.Since(began))
-	s.phase(t, start.GetStart().GetContainerId(), ready)
-	noLayerSince(t, image, began)
-}
-
-func TestAStartWithoutGrantsFails(t *testing.T) {
-	image := copies[ungrantedImage]
-	e := newEnv(t)
-	if _, err := e.docker.ImageRemove(t.Context(), image, client.ImageRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
-		t.Fatal(err)
-	}
-	e.startAgent()
-	s := e.session()
-	start := e.startCommand("app:handle", 1)
-	start.GetStart().Image = image
-	start.GetStart().Layers = nil
-	s.send(t, start)
-	exit := s.phase(t, start.GetStart().GetContainerId(), exited).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "no live grant") {
-		t.Fatalf("a start without grants exits %v", exit)
+	if got := result(t, e.completion(e.task(id, `{"args": ["wait", "release"]}`))); got != `"released"` {
+		t.Fatalf("after the server restarted %q", got)
 	}
 }

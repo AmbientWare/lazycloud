@@ -53,7 +53,9 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	if e.server.releases.count() != 1 {
 		t.Fatalf("released %d times, want once", e.server.releases.count())
 	}
+	e.server.releases.mu.Lock()
 	got := e.server.releases.released[0]
+	e.server.releases.mu.Unlock()
 	if got.GetContainerId() != container || got.GetDiskId() != disk || string(got.GetLeaseToken()) != "token" {
 		t.Fatalf("release %v", got)
 	}

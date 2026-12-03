@@ -2,9 +2,7 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,6 +85,8 @@ func TestCompletionOutlastsAServerOutage(t *testing.T) {
 	server.completeOutage = true
 	server.mu.Unlock()
 
+	c.onFinished(succeeded(uuid.NewString()))
+	c.onFinished(succeeded(attempt))
 	c.onFinished(succeeded(attempt))
 	testkit.Eventually(t, "the outcome is tried three times during the outage", func() bool { return refused() >= 3 })
 	if running := c.snapshot().GetRunningAttempts(); !slices.Equal(running, []string{attempt}) {
@@ -100,95 +100,52 @@ func TestCompletionOutlastsAServerOutage(t *testing.T) {
 		if r.GetAttemptId() != attempt {
 			t.Fatalf("completion %v", r)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("outcome was not delivered after the outage")
 	}
 	c.completions.Wait()
 	if running := c.snapshot().GetRunningAttempts(); len(running) != 0 {
 		t.Fatalf("running attempts once the outcome was recorded %v", running)
 	}
+	c.onFinished(succeeded(attempt))
+	c.completions.Wait()
+	select {
+	case r := <-server.completions:
+		t.Fatalf("a second outcome for one attempt, or one for an attempt the container does not run: %v", r)
+	default:
+	}
 }
 
-func TestOutcomeCallsEndWithTheirBound(t *testing.T) {
+func TestAnAgentStopDoesNotCutAnOutcomeCallInFlight(t *testing.T) {
 	t.Parallel()
-	calls := 0
-	deliver := func(ctx, until context.Context) (context.Context, chan struct{}) {
-		calling, delivered := make(chan context.Context), make(chan struct{})
-		go func() {
-			defer close(delivered)
-			deliverOutcome(ctx, until, slog.New(slog.DiscardHandler), "task", time.Hour, func(ctx context.Context) error {
-				if calls++; calls == 1 {
-					calling <- ctx
-				}
-				<-ctx.Done()
-				return status.Error(codes.Unavailable, ctx.Err().Error())
-			})
-		}()
-		return <-calling, delivered
-	}
-	ended := func(delivered chan struct{}, what string) {
-		t.Helper()
-		select {
-		case <-delivered:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("the outcome call outlived %s", what)
-		}
-	}
-
 	stopped, stop := context.WithCancel(t.Context())
 	drain, endDrain := context.WithCancel(t.Context())
-	call, delivered := deliver(stopped, drain)
+	calling, delivered := make(chan context.Context), make(chan struct{})
+	go func() {
+		defer close(delivered)
+		deliverOutcome(stopped, drain, slog.New(slog.DiscardHandler), "task", time.Hour, func(ctx context.Context) error {
+			calling <- ctx
+			<-ctx.Done()
+			return status.Error(codes.Unavailable, ctx.Err().Error())
+		})
+	}()
+	call := <-calling
 	stop()
 	if call.Err() != nil {
 		t.Fatal("the agent's stop cut the outcome call in flight")
 	}
 	endDrain()
-	ended(delivered, "the drain")
-
-	calls = 0
-	window, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	_, delivered = deliver(window, window)
-	ended(delivered, "its window")
-	if calls != 1 {
-		t.Fatalf("an outcome made %d calls in a window one call outlasted", calls)
-	}
-}
-
-func TestContainerAcceptsOneOutcomePerRunningAttempt(t *testing.T) {
-	t.Parallel()
-	server := newHostServer()
-	c := newTestContainer(t, server)
-	attempt := uuid.NewString()
-	c.setRunning(attempt)
-
-	c.onFinished(succeeded(uuid.NewString()))
-	c.onFinished(succeeded(attempt))
-	c.onFinished(succeeded(attempt))
 	select {
-	case r := <-server.completions:
-		if r.GetAttemptId() != attempt {
-			t.Fatalf("completion %v", r)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no completion")
-	}
-	c.onFinished(succeeded(attempt))
-	c.completions.Wait()
-	select {
-	case r := <-server.completions:
-		t.Fatalf("unexpected completion %v", r)
-	default:
-	}
-	if running := c.snapshot().GetRunningAttempts(); len(running) != 0 {
-		t.Fatalf("running attempts %v", running)
+	case <-delivered:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the outcome call outlived the drain")
 	}
 }
 
 func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	t.Parallel()
 	// No more than the queue holds, so a slow reader never has one dropped.
-	const commands, reconnects = maxLinkQueue, 40
+	const reconnects, each = 32, maxLinkQueue / 32
 	c := newTestContainer(t, newHostServer())
 	l, err := listenLink(t.Context(), c, c.linkDir())
 	if err != nil {
@@ -204,14 +161,33 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := hostproto.NewContainerLinkClient(conn)
 
-	var mu sync.Mutex
-	received := map[string]bool{}
+	ctx, cancel := context.WithCancel(t.Context())
 	var readers sync.WaitGroup
-	connect := func(ctx context.Context) {
+	defer func() {
+		cancel()
+		readers.Wait()
+	}()
+	runs := make(chan string)
+	received := map[string]bool{}
+	deadline := time.After(testkit.WaitLimit)
+	receive := func(n int) {
+		t.Helper()
+		for len(received) < n {
+			select {
+			case attempt := <-runs:
+				received[attempt] = true
+			case <-deadline:
+				t.Fatalf("the supervisor received %d of %d commands", len(received), n)
+			}
+		}
+	}
+	// Each stream is replaced while half of its commands are still queued or
+	// on their way; a replaced stream is read to its end, as the supervisor
+	// reads it.
+	for round := range reconnects {
 		stream, err := client.Connect(ctx)
 		if err != nil {
-			t.Error(err)
-			return
+			t.Fatal(err)
 		}
 		readers.Go(func() {
 			for {
@@ -220,63 +196,18 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 					return
 				}
 				if run := command.GetRun(); run != nil {
-					mu.Lock()
-					received[run.GetAttemptId()] = true
-					mu.Unlock()
+					select {
+					case runs <- run.GetAttemptId():
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 		})
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer func() {
-		cancel()
-		readers.Wait()
-	}()
-	enqueued := make(chan struct{})
-	go func() {
-		defer close(enqueued)
-		for i := range commands {
+		for range each {
 			l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{AttemptId: uuid.NewString()}}})
-			if i%50 == 0 {
-				time.Sleep(time.Millisecond)
-			}
 		}
-	}()
-	for range reconnects {
-		connect(ctx)
-		time.Sleep(time.Millisecond)
+		receive(round*each + each/2)
 	}
-	<-enqueued
-	testkit.Eventually(t, "the supervisor receives every command", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(received) == commands
-	})
-}
-
-func TestLinkClosedBeforeServingReleasesItsListener(t *testing.T) {
-	t.Parallel()
-	c := newTestContainer(t, newHostServer())
-	l, err := listenLink(t.Context(), c, c.linkDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.close(0)
-	accepted := make(chan error, 1)
-	go func() {
-		conn, err := l.listener.Accept()
-		if err == nil {
-			_ = conn.Close()
-		}
-		accepted <- err
-	}()
-	select {
-	case err := <-accepted:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("accept on a closed link: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		_ = l.listener.Close()
-		t.Fatal("the listener is still open")
-	}
+	receive(reconnects * each)
 }

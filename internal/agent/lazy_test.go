@@ -12,6 +12,7 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
@@ -21,6 +22,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 var lazyImages = []string{testImage, alpineImage, testDockerImage, platformimages.Builder, platformimages.Mount}
@@ -64,18 +66,37 @@ func withImage(start *hostproto.ServerMessage, image string) *hostproto.ServerMe
 	return start
 }
 
-// noLayerSince fails if any layer blob of image reached containerd's
-// content store since: a lazy pull downloads manifests and configs only.
-// containerd shares content across namespaces, so a blob an earlier pull
-// stored may be present.
-func noLayerSince(t *testing.T, image string, since time.Time) {
+func dialContainerd(t *testing.T) *containerd.Client {
 	t.Helper()
-	ctx := t.Context()
 	ctrd, err := containerd.New(ContainerdSocket, containerd.WithDefaultNamespace("moby"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ctrd.Close() }()
+	t.Cleanup(func() { _ = ctrd.Close() })
+	return ctrd
+}
+
+// storedBlobs lists the blobs in containerd's content store, which may hold
+// a layer an earlier pull stored.
+func storedBlobs(t *testing.T) map[string]bool {
+	t.Helper()
+	stored := map[string]bool{}
+	err := dialContainerd(t).ContentStore().Walk(t.Context(), func(info content.Info) error {
+		stored[info.Digest.String()] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+// noLayerAdded fails if the content store holds a layer blob of image that
+// was not there before: a lazy pull downloads manifests and configs only.
+func noLayerAdded(t *testing.T, image string, before map[string]bool) {
+	t.Helper()
+	ctx := t.Context()
+	ctrd := dialContainerd(t)
 	named, err := reference.ParseDockerRef(image)
 	if err != nil {
 		t.Fatal(err)
@@ -89,8 +110,8 @@ func noLayerSince(t *testing.T, image string, since time.Time) {
 		t.Fatal(err)
 	}
 	for _, layer := range manifest.Layers {
-		info, err := ctrd.ContentStore().Info(ctx, layer.Digest)
-		if err == nil && !info.CreatedAt.Before(since) {
+		_, err := ctrd.ContentStore().Info(ctx, layer.Digest)
+		if err == nil && !before[layer.Digest.String()] {
 			t.Fatalf("the pull of %s downloaded layer blob %s", image, layer.Digest)
 		}
 		if err != nil && !cerrdefs.IsNotFound(err) {
@@ -99,7 +120,7 @@ func noLayerSince(t *testing.T, image string, since time.Time) {
 	}
 }
 
-func TestStartupTracesEndWithTheFirstTask(t *testing.T) {
+func TestARecordedStartupTraceIsReportedAndPrefetched(t *testing.T) {
 	t.Parallel()
 	const image = alpineImage
 	e := newEnv(t)
@@ -112,13 +133,17 @@ func TestStartupTracesEndWithTheFirstTask(t *testing.T) {
 	start.GetStart().RecordTrace = true
 	s.send(t, start)
 	var reported *hostproto.StartupTrace
-	for deadline := time.After(120 * time.Second); reported == nil; {
+	ended := false
+	for deadline := time.After(testkit.WaitLimit); reported == nil; {
 		select {
 		case m, ok := <-s.msgs:
 			if !ok {
 				t.Fatal("session closed")
 			}
 			reported = m.GetStartupTrace()
+			if r := m.GetContainer(); r.GetContainerId() == id && r.GetPhase() == exited {
+				ended = true
+			}
 		case <-time.After(50 * time.Millisecond):
 			if dropped := e.logged("startup trace dropped", id); dropped != "" {
 				t.Fatal(dropped)
@@ -130,7 +155,9 @@ func TestStartupTracesEndWithTheFirstTask(t *testing.T) {
 	if reported.GetContainerId() != id || len(reported.GetTrace().GetReads()) == 0 {
 		t.Fatalf("the host reported %v", reported)
 	}
-	s.phase(t, id, exited)
+	if !ended {
+		s.phase(t, id, exited)
+	}
 
 	next := withImage(e.podCommand(command), image)
 	next.GetStart().Prefetch = reported.GetTrace()

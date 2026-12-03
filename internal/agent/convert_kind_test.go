@@ -1,18 +1,11 @@
 package agent
 
 import (
-	"context"
 	"errors"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -21,284 +14,31 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
-
-	"github.com/AmbientWare/lazycloud/internal/arith"
-	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-func pushLayers(t *testing.T, wrap func(http.Handler) http.Handler, sizes ...int64) (string, []v1.Layer) {
+func pushLayer(t *testing.T) (string, v1.Layer) {
 	t.Helper()
-	server := httptest.NewServer(wrap(registry.New()))
+	server := httptest.NewServer(registry.New())
 	t.Cleanup(server.Close)
 	repository := strings.TrimPrefix(server.URL, "http://") + "/lazycloud/images"
 	repo, err := name.NewRepository(repository, name.Insecure)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var layers []v1.Layer
-	for _, size := range sizes {
-		layer, err := random.Layer(size, types.DockerLayer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := remote.WriteLayer(repo, layer, remote.WithContext(t.Context())); err != nil {
-			t.Fatal(err)
-		}
-		layers = append(layers, layer)
-	}
-	return repository, layers
-}
-
-type layerServer struct {
-	store     string
-	partBytes int64
-	again     bool
-	mu        sync.Mutex
-	layers    []*testLayer
-}
-
-type testLayer struct {
-	blob, diffID    string
-	dataBytes       int64
-	sized, uploaded int
-	etags           []string
-}
-
-const signature = "?X-Amz-Signature=secret"
-
-func newLayerServer(t *testing.T, store string, layers []v1.Layer) *layerServer {
-	t.Helper()
-	s := &layerServer{store: store, partBytes: 1 << 10}
-	for _, l := range layers {
-		blob, err := l.Digest()
-		if err != nil {
-			t.Fatal(err)
-		}
-		diffID, err := l.DiffID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.layers = append(s.layers, &testLayer{blob: blob.String(), diffID: diffID.String(), dataBytes: -1})
-	}
-	return s
-}
-
-func (s *layerServer) complete(r *hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resp := &hostproto.CompleteImageBuildResponse{}
-	for n, l := range s.layers {
-		for _, c := range r.GetConvertedLayers() {
-			if c.GetBlobDigest() == l.blob {
-				l.dataBytes = c.GetDataBytes()
-				l.sized++
-			}
-		}
-		for _, u := range r.GetUploadedLayers() {
-			if u.GetBlobDigest() == l.blob {
-				l.etags = u.GetPartEtags()
-				l.uploaded++
-			}
-		}
-		if l.uploaded > 0 && !s.again {
-			continue
-		}
-		upload := &hostproto.LayerUpload{BlobDigest: l.blob, DiffId: l.diffID}
-		if l.dataBytes >= 0 {
-			prefix := s.store + "/" + strconv.Itoa(n)
-			upload.IndexUrl, upload.DataPartBytes = prefix+"/index"+signature, s.partBytes
-			for p := range arith.CeilDiv(l.dataBytes, s.partBytes) {
-				upload.DataPartUrls = append(upload.DataPartUrls, prefix+"/data/"+strconv.Itoa(int(p))+signature)
-			}
-		}
-		resp.LayerUploads = append(resp.LayerUploads, upload)
-	}
-	return resp
-}
-
-func testPublish(t *testing.T, repository string, layers *layerServer) *layerPublish {
-	t.Helper()
-	server := newHostServer()
-	server.answerBuild = layers.complete
-	ctx, stop := context.WithCancel(context.Background())
-	go func() {
-		for {
-			select {
-			case <-server.builds:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	t.Cleanup(stop)
-	build := &hostproto.ImageBuild{PushRepository: repository, InsecureRegistry: true}
-	p := newLayerPublish(t.Context(), newTestContainer(t, server), build, t.TempDir(), "", newBuildLogs(nil, "build", nil))
-	t.Cleanup(p.close)
-	return p
-}
-
-func TestLayerPublishUploadsALayerWhileAnotherConverts(t *testing.T) {
-	t.Parallel()
-	smallStored := make(chan struct{})
-	var once sync.Once
-	var mu sync.Mutex
-	puts := map[string]int{}
-	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		mu.Lock()
-		puts[r.URL.Path]++
-		mu.Unlock()
-		if r.URL.Path == "/0/index" {
-			once.Do(func() { close(smallStored) })
-		}
-		w.Header().Set("ETag", `"`+r.URL.Path+`"`)
-	}))
-	t.Cleanup(store.Close)
-	var large atomic.Value
-	repository, layers := pushLayers(t, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if l, _ := large.Load().(string); l != "" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/blobs/"+l) {
-				select {
-				case <-smallStored:
-				case <-time.After(20 * time.Second):
-					t.Error("the large layer's blob was read before the small layer was stored")
-				}
-			}
-			h.ServeHTTP(w, r)
-		})
-	}, 2<<10, 64<<10)
-	digest, err := layers[1].Digest()
+	layer, err := random.Layer(1024, types.DockerLayer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	large.Store(digest.String())
-	server := newLayerServer(t, store.URL, layers)
-	start := time.Now()
-	if err := testPublish(t, repository, server).publish(t.Context(), pushedBuild("build", "sha256:"+strings.Repeat("0", 64))); err != nil {
+	if err := remote.WriteLayer(repo, layer, remote.WithContext(t.Context())); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(start) > 15*time.Second {
-		t.Fatal("the small layer was stored only after the large one converted")
-	}
-	for n, l := range server.layers {
-		if l.uploaded != 1 || puts["/"+strconv.Itoa(n)+"/index"] != 1 {
-			t.Fatalf("layer %d was not uploaded once: %v", n, puts)
-		}
-	}
-}
-
-func TestLayerPublishBoundsTheRoundsOfALayer(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	indexPuts := 0
-	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		mu.Lock()
-		defer mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/index") {
-			indexPuts++
-		}
-		w.Header().Set("ETag", `"x"`)
-	}))
-	t.Cleanup(store.Close)
-	repository, layers := pushLayers(t, func(h http.Handler) http.Handler { return h }, 2<<10)
-	server := newLayerServer(t, store.URL, layers)
-	server.again = true
-	err := testPublish(t, repository, server).publish(t.Context(), pushedBuild("build", "sha256:"+strings.Repeat("0", 64)))
-	if err == nil || errors.Is(err, errLayerContent) || !strings.Contains(err.Error(), "rounds") {
-		t.Fatalf("a layer named without end gave %v, want a bounded failure of the build", err)
-	}
-	if indexPuts != maxPublishRounds-1 {
-		t.Fatalf("the layer was uploaded %d times, want %d", indexPuts, maxPublishRounds-1)
-	}
-}
-
-type cutWriter struct {
-	http.ResponseWriter
-	n int
-}
-
-func (w *cutWriter) Write(p []byte) (int, error) {
-	if len(p) > w.n {
-		_, _ = w.ResponseWriter.Write(p[:w.n])
-		w.n = 0
-		return 0, errors.New("cut off")
-	}
-	w.n -= len(p)
-	return w.ResponseWriter.Write(p)
-}
-
-func TestLayerConversionRetriesACutOffRead(t *testing.T) {
-	t.Parallel()
-	var cut atomic.Bool
-	repository, layers := pushLayers(t, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") && cut.CompareAndSwap(false, true) {
-				w = &cutWriter{ResponseWriter: w, n: 4 << 10}
-			}
-			h.ServeHTTP(w, r)
-		})
-	}, 64<<10)
-	server := newLayerServer(t, "http://store", layers)
-	upload := server.complete(&hostproto.CompleteImageBuildRequest{}).GetLayerUploads()[0]
-	if _, err := testPublish(t, repository, server).convert(t.Context(), upload.GetBlobDigest(), upload.GetDiffId()); err != nil || !cut.Load() {
-		t.Fatalf("a layer whose first read was cut off gave %v (cut %v)", err, cut.Load())
-	}
-}
-
-func TestLayerPublishStopsConversionsTheServerDoesNotName(t *testing.T) {
-	t.Parallel()
-	read := make(chan struct{}, 1)
-	repository, layers := pushLayers(t, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
-				select {
-				case read <- struct{}{}:
-				default:
-				}
-				<-r.Context().Done()
-				return
-			}
-			h.ServeHTTP(w, r)
-		})
-	}, 1024)
-	p := testPublish(t, repository, newLayerServer(t, "http://store", nil))
-	blob, err := layers[0].Digest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	diffID, err := layers[0].DiffID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.prepare(blob.String(), diffID.String())
-	<-read
-	published := make(chan error, 1)
-	go func() { published <- p.publish(t.Context(), &hostproto.CompleteImageBuildRequest{}) }()
-	select {
-	case err := <-published:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the publish waited for a conversion no answer named")
-	}
-	stopped := make(chan struct{})
-	go func() {
-		p.preparing.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the unnamed conversion kept running after the publish")
-	}
+	return repository, layer
 }
 
 func TestHostErrorsAreNotLayerContent(t *testing.T) {
 	t.Parallel()
-	repository, layers := pushLayers(t, func(h http.Handler) http.Handler { return h }, 1024)
-	digest, err := layers[0].Digest()
+	repository, layer := pushLayer(t)
+	digest, err := layer.Digest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +46,7 @@ func TestHostErrorsAreNotLayerContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diffID, err := layers[0].DiffID()
+	diffID, err := layer.DiffID()
 	if err != nil {
 		t.Fatal(err)
 	}

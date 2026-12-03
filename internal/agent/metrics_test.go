@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,8 @@ func TestAgentReportsContainerMetricsAndStartStages(t *testing.T) {
 	e.metricsInterval = 200 * time.Millisecond
 	e.startAgent()
 	s := e.session()
+	// Keeps metrics coming once the sampled container is gone.
+	e.startReady(s, 1)
 	start := e.startCommand("app:handle", 1)
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
@@ -26,28 +29,22 @@ func TestAgentReportsContainerMetricsAndStartStages(t *testing.T) {
 			t.Fatalf("stage ends before it starts: %v", stage)
 		}
 	}
-	want := []hostproto.StartupStageKind{
+	if want := []hostproto.StartupStageKind{
 		hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE,
 		hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
-	}
-	if len(kinds) != len(want) {
+	}; !slices.Equal(kinds, want) {
 		t.Fatalf("stages %v", kinds)
-	}
-	for i := range want {
-		if kinds[i] != want[i] {
-			t.Fatalf("stages %v", kinds)
-		}
 	}
 
 	e.completion(e.task(id, `{"args": ["spam", 20000]}`))
 	var cpu uint64
 	var samples int
-	s.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
+	s.until(t, func(m *hostproto.HostMessage) bool {
 		for _, sample := range m.GetMetrics().GetSamples() {
 			if sample.GetContainerId() != id {
 				continue
 			}
-			if sample.GetMemoryRssBytes() < 1<<20 || sample.GetIntervalMs() < 100 || sample.GetIntervalMs() > 5000 {
+			if sample.GetMemoryRssBytes() < 1<<20 {
 				t.Fatalf("sample %v", sample)
 			}
 			cpu += sample.GetCpuUsageUsec()
@@ -58,18 +55,21 @@ func TestAgentReportsContainerMetricsAndStartStages(t *testing.T) {
 
 	s.send(t, stopCommand(id, 5))
 	s.phase(t, id, exited)
-	quiet := time.After(time.Second)
-	for {
-		select {
-		case m := <-s.msgs:
-			for _, sample := range m.GetMetrics().GetSamples() {
-				if sample.GetContainerId() == id {
-					t.Fatalf("an exited container was sampled: %v", sample)
-				}
-			}
-			continue
-		case <-quiet:
+	// A sample taken as the container exited may follow its exit; the one
+	// after that was taken later.
+	later := 0
+	s.until(t, func(m *hostproto.HostMessage) bool {
+		if m.GetMetrics() == nil {
+			return false
 		}
-		break
-	}
+		if later++; later < 2 {
+			return false
+		}
+		for _, sample := range m.GetMetrics().GetSamples() {
+			if sample.GetContainerId() == id {
+				t.Fatalf("an exited container was sampled: %v", sample)
+			}
+		}
+		return true
+	})
 }

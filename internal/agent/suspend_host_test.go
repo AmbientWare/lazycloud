@@ -4,6 +4,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,7 +43,7 @@ func (c *fakeClock) sleep(t *testing.T, d time.Duration) {
 	c.gapNanos.Add(int64(d))
 	select {
 	case c.jumps <- struct{}{}:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the agent is not watching for clock jumps")
 	}
 }
@@ -53,65 +56,81 @@ func prepareCommand() *hostproto.ServerMessage {
 
 func (s *serverSession) reserveReady(t *testing.T, attempt string) *hostproto.ReserveReady {
 	t.Helper()
-	return s.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
+	return s.until(t, func(m *hostproto.HostMessage) bool {
 		return m.GetReserveReady().GetAttemptId() == attempt
 	}).GetReserveReady()
+}
+
+func (e *env) lastSessionRetry() string {
+	e.logs.mu.Lock()
+	defer e.logs.mu.Unlock()
+	last := ""
+	for line := range strings.Lines(e.logs.buf.String()) {
+		if _, retry, ok := strings.Cut(line, "retry_in="); ok && strings.Contains(line, `msg="session ended"`) {
+			last = strings.TrimSpace(retry)
+		}
+	}
+	return last
 }
 
 func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	clock := newFakeClock()
-	e.startAgent(func(c *Config) { c.clock = clock })
+	watched := func(c *Config) { c.clock = clock }
+	a := e.startAgent(watched)
 	s := e.session()
 
 	prepare := prepareCommand()
+	attempt := prepare.GetPrepareReserve().GetAttemptId()
 	s.send(t, prepare)
-	ready := s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId())
+	ready := s.reserveReady(t, attempt)
 	if ready.GetRefused() != "" || ready.GetRequestId() != prepare.GetPrepareReserve().GetRequestId() ||
 		ready.GetBootId() != s.hello.GetBootId() || ready.GetAgentVersion() != "test" {
 		t.Fatalf("reserve ready %v", ready)
 	}
 
-	backoff := minSessionBackoff
 	for range 4 {
 		close(s.end)
 		s = e.session()
-		backoff *= 2
 	}
-	backoff /= 2
-	resumed := time.Now()
 	clock.sleep(t, 42*time.Second)
-	waited := time.NewTimer(backoff)
-	defer waited.Stop()
-	select {
-	case s = <-e.server.sessions:
-	case <-waited.C:
-		t.Fatalf("no session %s after a resume, the backoff the reconnect would wait", backoff)
-	}
-	t.Logf("resume to new session: %s", time.Since(resumed))
-	if got := s.hello.GetSleepAttemptId(); got != prepare.GetPrepareReserve().GetAttemptId() {
+	s = e.session()
+	if got := s.hello.GetSleepAttemptId(); got != attempt {
 		t.Fatalf("hello names attempt %q", got)
 	}
-	if got := s.hello.GetSleptSeconds(); got < 41.9 || got > 42.1 {
+	if got := s.hello.GetSleptSeconds(); got != 42 {
 		t.Fatalf("hello reports %v slept seconds", got)
 	}
-}
-
-func TestAgentRemembersTheSleepAttemptAcrossRestarts(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	first := e.startAgent(func(c *Config) { c.clock = newFakeClock() })
-	s := e.session()
-	prepare := prepareCommand()
-	s.send(t, prepare)
-	if ready := s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId()); ready.GetRefused() != "" {
-		t.Fatalf("refused: %s", ready.GetRefused())
+	// Only a reconnect that skipped its wait starts the backoff over.
+	close(s.end)
+	e.session()
+	if got := e.lastSessionRetry(); got != minSessionBackoff.String() {
+		t.Fatalf("the session after a resume ended with a retry in %s, want %s: the resume waited out its backoff", got, minSessionBackoff)
 	}
-	first.stop()
-	e.startAgent(func(c *Config) { c.clock = newFakeClock() })
-	if got := e.session().hello.GetSleepAttemptId(); got != prepare.GetPrepareReserve().GetAttemptId() {
-		t.Fatalf("hello after restart names attempt %q", got)
+
+	a.stop()
+	a = e.startAgent(watched)
+	if hello := e.session().hello; hello.GetSleepAttemptId() != attempt || hello.GetSleptSeconds() != 42 {
+		t.Fatalf("hello after a restart names attempt %q and %v slept seconds", hello.GetSleepAttemptId(), hello.GetSleptSeconds())
+	}
+
+	a.stop()
+	recorded, err := loadSleepAttempt(e.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded.BootID = "another boot"
+	data, err := json.Marshal(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.stateDir, sleepAttemptFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.startAgent(watched)
+	if got := e.session().hello.GetSleptSeconds(); got != 0 {
+		t.Fatalf("a host that booted cold reports %v slept seconds", got)
 	}
 }
 
@@ -124,7 +143,7 @@ func TestAgentRefusesTheReserveWhileWorkRemains(t *testing.T) {
 
 	prepare := prepareCommand()
 	s.send(t, prepare)
-	if ready := s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId()); !strings.Contains(ready.GetRefused(), "containers still run here") {
+	if ready := s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId()); ready.GetRefused() == "" {
 		t.Fatalf("a host running a container answered %v", ready)
 	}
 

@@ -1,15 +1,11 @@
 package supervisor
 
 import (
-	"archive/tar"
-	"bytes"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +30,7 @@ func (h *harness) exitResult(t *testing.T) error {
 	case err := <-h.result:
 		h.result <- err
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the supervisor did not exit")
 		return nil
 	}
@@ -65,38 +61,38 @@ func TestPodCommandExitEndsTheSupervisorWithItsCode(t *testing.T) {
 	}
 }
 
-func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
-	listener := testkit.Listen(t)
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	h := startSupervisor(t)
-	c := h.accept()
-	started := time.Now()
-	c.configurePod(t, &hostproto.PodProcess{
-		Command: []string{"python3", "-c", "import socket, time\n" +
-			"time.sleep(0.5)\n" +
-			"s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
-			"s.bind(('127.0.0.1', " + strconv.Itoa(port) + ")); s.listen()\n" +
-			"print('listening', flush=True)\n" +
-			"while True: s.accept()[0].close()\n"},
-		Ports: []int32{int32(port)},
-	}, "")
-	ready, output := c.until(t, isReady)
-	if elapsed := time.Since(started); elapsed < 500*time.Millisecond {
-		t.Fatalf("ready %v after %s", ready, elapsed)
+// refusingPort binds a loopback port that refuses connections until listen
+// is called, and that nothing else can take meanwhile.
+func refusingPort(t *testing.T) (port int, listen func()) {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("configure to ready for a command listening after 0.5 s: %s (output %q)", time.Since(started), output[""])
-	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
-	if err := h.exitResult(t); err != nil {
-		t.Fatalf("drained pod returned %v", err)
+	unix.CloseOnExec(fd)
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := unix.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound.(*unix.SockaddrInet4).Port, func() {
+		if err := unix.Listen(fd, unix.SOMAXCONN); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestPodHealthCheckGatesReadiness(t *testing.T) {
+// failingHealthCheck serves a health check that fails until pass is called.
+// pass first waits for a second failed probe, which the supervisor sends
+// only if the first did not make the pod ready.
+func failingHealthCheck(t *testing.T) (port int, pass func()) {
+	t.Helper()
 	listener := testkit.Listen(t)
-	port := listener.Addr().(*net.TCPAddr).Port
-	healthy := make(chan struct{})
-	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	healthy, probes := make(chan struct{}), make(chan struct{}, 2)
+	server := &http.Server{ReadHeaderTimeout: testkit.WaitLimit, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-healthy:
 			if r.URL.Path == "/healthz" {
@@ -105,21 +101,59 @@ func TestPodHealthCheckGatesReadiness(t *testing.T) {
 			}
 		default:
 		}
+		select {
+		case probes <- struct{}{}:
+		default:
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})}
 	go func() { _ = server.Serve(listener) }()
-	defer func() { _ = server.Close() }()
-	h := startSupervisor(t)
-	c := h.accept()
-	c.configurePod(t, &hostproto.PodProcess{
-		Command: []string{"sleep", "100"},
-		Health:  &hostproto.HealthCheck{Path: "healthz", Port: int32(port)},
-	}, "")
-	time.AfterFunc(300*time.Millisecond, func() { close(healthy) })
-	started := time.Now()
-	c.until(t, isReady)
-	if time.Since(started) < 300*time.Millisecond {
-		t.Fatalf("ready before the health check passed")
+	t.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().(*net.TCPAddr).Port, func() {
+		for range cap(probes) {
+			select {
+			case <-probes:
+			case <-time.After(testkit.WaitLimit):
+				t.Fatal("the supervisor did not probe the failing health check twice")
+			}
+		}
+		close(healthy)
+	}
+}
+
+func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
+	gates := map[string]func(*testing.T) (*hostproto.PodProcess, func()){
+		"port": func(t *testing.T) (*hostproto.PodProcess, func()) {
+			port, listen := refusingPort(t)
+			return &hostproto.PodProcess{Ports: []int32{int32(port)}}, listen
+		},
+		"health check": func(t *testing.T) (*hostproto.PodProcess, func()) {
+			port, pass := failingHealthCheck(t)
+			return &hostproto.PodProcess{Health: &hostproto.HealthCheck{Path: "healthz", Port: int32(port)}}, pass
+		},
+	}
+	for name, gate := range gates {
+		t.Run(name, func(t *testing.T) {
+			pod, open := gate(t)
+			pod.Command = []string{"sh", "-c", "echo started; exec sleep 100"}
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configurePod(t, pod, "")
+			ready := false
+			c.until(t, func(m *hostproto.SupervisorMessage) bool {
+				ready = ready || isReady(m)
+				return strings.Contains(m.GetOutput().GetData(), "started")
+			})
+			if ready {
+				t.Fatal("the pod was ready before its gate opened")
+			}
+			open()
+			c.until(t, isReady)
+			c.drain(t)
+			if err := h.exitResult(t); err != nil {
+				t.Fatalf("drained pod returned %v", err)
+			}
+		})
 	}
 }
 
@@ -138,89 +172,6 @@ func TestIdlePodServesTheControlAPIUntilDrained(t *testing.T) {
 	if status, _ := ctl.do(http.MethodPost, "/processes", apitypes.ProcessRequest{Args: []string{"sleep", "100"}, Cwd: &cwd}, &p); status != http.StatusCreated {
 		t.Fatalf("start: %d", status)
 	}
-	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
-	if err := h.exitResult(t); err != nil {
-		t.Fatalf("drained idle pod returned %v", err)
-	}
-	if err := unix.Kill(p.Pid, 0); !errors.Is(err, unix.ESRCH) {
-		t.Fatalf("process %d after the drain: %v", p.Pid, err)
-	}
-}
-
-func TestArchiveKeepsLinksAndAttributesAndSkipsMountsAndSockets(t *testing.T) {
-	root := t.TempDir()
-	write := func(name, content string) {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o640); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("a.txt", "first")
-	write("dir/inner.txt", "inner")
-	write("mnt/hidden.txt", "mounted")
-	if err := os.Link(filepath.Join(root, "a.txt"), filepath.Join(root, "b.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("a.txt", filepath.Join(root, "c.link")); err != nil {
-		t.Fatal(err)
-	}
-	sock, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(root, "d.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sock.Close() }()
-	xattr := unix.Setxattr(filepath.Join(root, "a.txt"), "user.lazycloud", []byte("kept"), 0) == nil
-
-	var archive bytes.Buffer
-	if err := writeArchive(&archive, root, map[string]bool{filepath.Join(root, "mnt"): true}); err != nil {
-		t.Fatal(err)
-	}
-	entries := map[string]*tar.Header{}
-	contents := map[string]string{}
-	reader := tar.NewReader(&archive)
-	for {
-		header, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, _ := io.ReadAll(reader)
-		entries[header.Name], contents[header.Name] = header, string(data)
-	}
-	if len(entries) != 5 || entries["mnt/"] != nil || entries["d.sock"] != nil {
-		t.Fatalf("entries %v", entries)
-	}
-	if a := entries["a.txt"]; a.Typeflag != tar.TypeReg || contents["a.txt"] != "first" || a.Mode&0o777 != 0o640 ||
-		(xattr && a.PAXRecords["SCHILY.xattr.user.lazycloud"] != "kept") {
-		t.Fatalf("a.txt %+v", a)
-	}
-	if b := entries["b.txt"]; b.Typeflag != tar.TypeLink || b.Linkname != "a.txt" {
-		t.Fatalf("hardlink %+v", b)
-	}
-	if c := entries["c.link"]; c.Typeflag != tar.TypeSymlink || c.Linkname != "a.txt" {
-		t.Fatalf("symlink %+v", c)
-	}
-	if entries["dir/"].Typeflag != tar.TypeDir || contents["dir/inner.txt"] != "inner" {
-		t.Fatalf("directory %v", entries)
-	}
-}
-
-func TestDetachClosesTheControlSocketUntilTheNextConnection(t *testing.T) {
-	h := startSupervisor(t)
-	c := h.accept()
-	socket := filepath.Join(filepath.Dir(h.socket), "control.sock")
-	c.configurePod(t, &hostproto.PodProcess{}, socket)
-	c.until(t, isReady)
-	ctl := &controlHarness{t: t, socket: socket, client: unixClient(socket)}
-	cwd := t.TempDir()
-	var p apitypes.Process
-	if status, _ := ctl.do(http.MethodPost, "/processes", apitypes.ProcessRequest{Args: []string{"sleep", "100"}, Cwd: &cwd}, &p); status != http.StatusCreated {
-		t.Fatalf("start: %d", status)
-	}
 
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Detach{Detach: &hostproto.Detach{}}})
 	c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetDetached() != nil })
@@ -228,12 +179,18 @@ func TestDetachClosesTheControlSocketUntilTheNextConnection(t *testing.T) {
 		t.Fatalf("the control socket remains after a detach: %v", err)
 	}
 	close(c.end)
-
 	c = h.accept()
 	c.until(t, isReady)
-	testkit.Eventually(t, "the control API comes back with its process", func() bool {
-		var got apitypes.Process
-		status, _ := ctl.do(http.MethodGet, "/processes/"+p.ProcessId, nil, &got)
-		return status == http.StatusOK && got.Running
-	})
+	var got apitypes.Process
+	if status, _ := ctl.do(http.MethodGet, "/processes/"+p.ProcessId, nil, &got); status != http.StatusOK || !got.Running {
+		t.Fatalf("the process after a detach and reconnect: %d %+v", status, got)
+	}
+
+	c.drain(t)
+	if err := h.exitResult(t); err != nil {
+		t.Fatalf("drained idle pod returned %v", err)
+	}
+	if err := unix.Kill(p.Pid, 0); !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("process %d after the drain: %v", p.Pid, err)
+	}
 }

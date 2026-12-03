@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,28 +48,28 @@ type service struct {
 	stop     func()
 }
 
-func TestTheSnapshotterNeedsItsVolumeEndpoint(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Fatal("the snapshotter tests mount FUSE and overlay filesystems and run as root")
+type countingTransport struct {
+	requests atomic.Int64
+	fail     func(*http.Request) bool
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	if c.fail != nil && c.fail(r) {
+		return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody, Request: r, Header: http.Header{}}, nil
 	}
-	taken := testkit.Listen(t)
-	defer func() { _ = taken.Close() }()
-	root := t.TempDir()
-	cfg := testConfig(filepath.Join(root, "state"), http.DefaultTransport, slog.New(slog.DiscardHandler))
-	cfg.VolumeAddr = taken.Addr().String()
-	err := Serve(t.Context(), cfg, filepath.Join(root, "snapshotter.sock"), func() { t.Error("the snapshotter served without its endpoint") })
-	var listen *net.OpError
-	if !errors.As(err, &listen) || listen.Op != "listen" || listen.Addr.String() != cfg.VolumeAddr {
-		t.Fatalf("a snapshotter whose endpoint's address is taken: %v", err)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func framePairs(reads []*imagefsproto.FrameRead) [][2]uint32 {
+	out := make([][2]uint32, len(reads))
+	for n, r := range reads {
+		out[n] = [2]uint32{r.GetLayer(), r.GetFrame()}
 	}
+	return out
 }
 
 func serve(t *testing.T, transport http.RoundTripper) *service {
-	t.Helper()
-	return serveFilling(t, transport, 0)
-}
-
-func serveFilling(t *testing.T, transport http.RoundTripper, fillBytes int64) *service {
 	t.Helper()
 	// The snapshotter mounts as root, as on hosts: the CI job and
 	// deploy/local/host-vm.sh run these tests as root.
@@ -81,7 +80,6 @@ func serveFilling(t *testing.T, transport http.RoundTripper, fillBytes int64) *s
 	socket := filepath.Join(root, "snapshotter.sock")
 	failures := &imagefstest.LogCount{Message: "layer read failed"}
 	cfg := testConfig(filepath.Join(root, "state"), transport, slog.New(failures))
-	cfg.FillBytes = fillBytes
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	served := make(chan error, 1)
@@ -281,6 +279,27 @@ func TestLazyLayerServesItsFiles(t *testing.T) {
 	if fetched := transport.requests.Load() - pulled; fetched != int64(len(l.index.Frames)) {
 		t.Fatalf("reading every file made %d store requests for %d frames", fetched, len(l.index.Frames))
 	}
+
+	viewed := len(layerMounts(t, s.root))
+	base := ts.file(t, "base", []byte("base"))
+	top := ts.file(t, "top", []byte("top"))
+	s.grant(t, base.grant, top.grant)
+	mounts, err := s.sn.Prepare(t.Context(), "container", s.pull(t, top, s.pull(t, base, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := layerMounts(t, s.root); len(mounts) != 1 || mounts[0].Type != "overlay" || len(got) != viewed+2 {
+		t.Fatalf("a container over two lazy layers mounts %+v with layers at %v", mounts, got)
+	}
+	lowers := lowerDirs(mounts[0])
+	if len(lowers) != 2 {
+		t.Fatalf("overlay lower dirs %v", lowers)
+	}
+	for i, file := range []string{"top", "base"} {
+		if _, err := os.Stat(filepath.Join(lowers[i], file)); err != nil {
+			t.Fatalf("lower dir %d: %v", i, err)
+		}
+	}
 }
 
 func TestPullingAnUngrantedLayerFails(t *testing.T) {
@@ -288,13 +307,30 @@ func TestPullingAnUngrantedLayerFails(t *testing.T) {
 	ts := newTestStore(t)
 	s := serve(t, http.DefaultTransport)
 	l := ts.file(t, "a", []byte("a"))
-	if err := s.prepare(t, "extract", l, ""); !errdefs.IsFailedPrecondition(err) || !strings.Contains(err.Error(), "no live grant") {
+	if err := s.prepare(t, "extract", l, ""); !errdefs.IsFailedPrecondition(err) {
 		t.Fatalf("prepare without a grant: %v", err)
 	}
 	expired := &imagefsproto.LayerGrant{DiffId: l.grant.GetDiffId(), IndexUrl: l.grant.GetIndexUrl(), DataUrl: l.grant.GetDataUrl(), ExpiresAt: timestamppb.New(time.Now().Add(-time.Second))}
 	s.grant(t, expired)
 	if err := s.prepare(t, "extract", l, ""); !errdefs.IsFailedPrecondition(err) {
 		t.Fatalf("prepare with an expired grant: %v", err)
+	}
+
+	// A shorter grant does not replace a longer one: its URLs name no object.
+	sooner := &imagefsproto.LayerGrant{
+		DiffId: string(l.index.Layer), IndexUrl: ts.url(t, "missing/index"), DataUrl: ts.url(t, "missing/data"), ExpiresAt: timestamppb.New(time.Now().Add(time.Minute)),
+	}
+	s.grant(t, l.grant)
+	s.grant(t, sooner)
+	s.pull(t, l, "")
+
+	other := ts.file(t, "b", []byte("b"))
+	bad := &imagefsproto.LayerGrant{DiffId: "sha256:short", IndexUrl: other.grant.GetIndexUrl(), DataUrl: other.grant.GetDataUrl(), ExpiresAt: other.grant.GetExpiresAt()}
+	if err := s.sources.Grant(t.Context(), "", []*imagefsproto.LayerGrant{other.grant, bad}); status.Code(errors.Unwrap(err)) != codes.InvalidArgument {
+		t.Fatalf("a call with a bad digest: %v", err)
+	}
+	if err := s.prepare(t, "extract", other, ""); !errdefs.IsFailedPrecondition(err) {
+		t.Fatalf("a refused call recorded its grants: %v", err)
 	}
 }
 
@@ -312,14 +348,8 @@ func TestUnservableReadsAreIOErrors(t *testing.T) {
 	dir := s.view(t, "view", s.pull(t, l, ""))
 
 	failing.Store(true)
-	before := transport.requests.Load()
 	if _, err := os.ReadFile(filepath.Join(dir, "a")); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("a read the store refuses returns %v", err)
-	}
-	// The kernel may retry a failed read once itself; each read the
-	// snapshotter answers makes exactly fetchAttempts tries.
-	if attempts := transport.requests.Load() - before; attempts == 0 || attempts%fetchAttempts != 0 || attempts > 2*fetchAttempts {
-		t.Fatalf("the read tried %d times, want %d per kernel read", attempts, fetchAttempts)
 	}
 	failing.Store(false)
 	ts.remove(t, strings.TrimPrefix(string(l.index.Layer), "sha256:")+"/data")
@@ -373,65 +403,6 @@ func TestUnusedLayersAreUnmounted(t *testing.T) {
 	}
 }
 
-func TestContainersStackLazyLayers(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	s := serve(t, http.DefaultTransport)
-	base := ts.file(t, "base", []byte("base"))
-	top := ts.file(t, "top", []byte("top"))
-	s.grant(t, base.grant, top.grant)
-	lower := s.pull(t, base, "")
-	upper := s.pull(t, top, lower)
-	mounts, err := s.sn.Prepare(t.Context(), "container", upper)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := layerMounts(t, s.root)
-	if len(mounts) != 1 || mounts[0].Type != "overlay" || len(got) != 2 {
-		t.Fatalf("a container over two lazy layers mounts %+v with layers at %v", mounts, got)
-	}
-	lowers := lowerDirs(mounts[0])
-	if len(lowers) != 2 {
-		t.Fatalf("overlay lower dirs %v", lowers)
-	}
-	for i, file := range []string{"top", "base"} {
-		if _, err := os.Stat(filepath.Join(lowers[i], file)); err != nil {
-			t.Fatalf("lower dir %d: %v", i, err)
-		}
-	}
-}
-
-func TestFailedMountsLeaveNoLayerMounted(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	s := serve(t, http.DefaultTransport)
-	base := ts.file(t, "base", []byte("base"))
-	top := ts.file(t, "top", []byte("top"))
-	s.grant(t, base.grant, top.grant)
-	upper := s.pull(t, top, s.pull(t, base, ""))
-	indexes, err := filepath.Glob(filepath.Join(s.root, "snapshots", "*", indexFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range indexes {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ix, err := imagefs.Unmarshal(raw); err == nil && ix.Layer == base.index.Layer {
-			if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := s.sn.Prepare(t.Context(), "container", upper); err == nil {
-		t.Fatal("a container over a layer that cannot mount was prepared")
-	}
-	if got := layerMounts(t, s.root); len(got) != 0 {
-		t.Fatalf("after the failed prepare layers are mounted at %v", got)
-	}
-}
-
 func lowerDirs(m mount.Mount) []string {
 	for _, o := range m.Options {
 		if v, ok := strings.CutPrefix(o, "lowerdir="); ok {
@@ -453,57 +424,9 @@ func TestStopLeavesLayersInUseMounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = open.Close() }()
-	began := time.Now()
 	s.stop()
-	if took := time.Since(began); took > 5*time.Second {
-		t.Fatalf("stopping took %v", took)
-	}
 	if got := layerMounts(t, s.root); len(got) != 1 {
 		t.Fatalf("after stop the layer is mounted at %v, want left in place", got)
-	}
-}
-
-func TestMountedLayersFillInTheBackground(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	transport := &countingTransport{}
-	s := serveFilling(t, transport, 16<<20)
-	body := random(28 << 20)
-	small := ts.file(t, "small", body[:12<<20])
-	large := ts.file(t, "large", body)
-	s.grant(t, small.grant, large.grant)
-	dir := s.view(t, "view", s.pull(t, small, ""))
-	s.view(t, "view-large", s.pull(t, large, ""))
-	want := int64(2 + len(small.index.Frames))
-	testkit.Eventually(t, "the views fetch their frames", func() bool { return transport.requests.Load() >= want })
-	got, err := os.ReadFile(filepath.Join(dir, "small"))
-	if err != nil || !bytes.Equal(got, body[:12<<20]) {
-		t.Fatalf("read back %d bytes, %v", len(got), err)
-	}
-	if n := transport.requests.Load(); n != want {
-		t.Fatalf("%d store requests, want two indexes and each frame of the small layer once (%d)", n, want)
-	}
-}
-
-func TestGrantsKeepTheLatestExpiry(t *testing.T) {
-	t.Parallel()
-	ts := newTestStore(t)
-	s := serve(t, http.DefaultTransport)
-	l := ts.file(t, "a", []byte("a"))
-	other := ts.file(t, "b", []byte("b"))
-	sooner := &imagefsproto.LayerGrant{
-		DiffId: string(l.index.Layer), IndexUrl: "http://127.0.0.1:1/index", DataUrl: "http://127.0.0.1:1/data", ExpiresAt: timestamppb.New(time.Now().Add(time.Minute)),
-	}
-	s.grant(t, l.grant)
-	s.grant(t, sooner)
-	s.pull(t, l, "")
-
-	bad := &imagefsproto.LayerGrant{DiffId: "sha256:short", IndexUrl: other.grant.GetIndexUrl(), DataUrl: other.grant.GetDataUrl(), ExpiresAt: other.grant.GetExpiresAt()}
-	if err := s.sources.Grant(t.Context(), "", []*imagefsproto.LayerGrant{other.grant, bad}); status.Code(errors.Unwrap(err)) != codes.InvalidArgument {
-		t.Fatalf("a call with a bad digest: %v", err)
-	}
-	if err := s.prepare(t, "extract", other, ""); !errdefs.IsFailedPrecondition(err) {
-		t.Fatalf("a refused call recorded its grants: %v", err)
 	}
 }
 

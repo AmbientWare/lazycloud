@@ -206,6 +206,7 @@ func (e *env) containers() int {
 }
 
 type runningAgent struct {
+	t      *testing.T
 	cancel context.CancelFunc
 	done   chan error
 }
@@ -217,7 +218,7 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		e.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &runningAgent{cancel: cancel, done: make(chan error, 1)}
+	a := &runningAgent{t: e.t, cancel: cancel, done: make(chan error, 1)}
 	cfg := Config{
 		Server:          e.address,
 		ServerPlaintext: true,
@@ -247,11 +248,12 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 }
 
 func (a *runningAgent) stop() {
+	a.t.Helper()
 	a.cancel()
 	select {
 	case <-a.done:
-	case <-time.After(30 * time.Second):
-		panic("agent did not stop")
+	case <-time.After(testkit.WaitLimit):
+		a.t.Fatal("agent did not stop")
 	}
 	a.done <- nil
 }
@@ -262,7 +264,7 @@ func (a *runningAgent) exited(t *testing.T) error {
 	case err := <-a.done:
 		a.done <- nil
 		return err
-	case <-time.After(60 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("agent did not exit")
 		return nil
 	}
@@ -288,7 +290,7 @@ func (e *env) enrollment() *hostproto.EnrollRequest {
 	case err := <-e.agentExit():
 		e.failExited(err, "enrolling")
 		return nil
-	case <-time.After(30 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		e.t.Fatal("agent did not enroll")
 		return nil
 	}
@@ -302,18 +304,26 @@ func (e *env) session() *serverSession {
 	case err := <-e.agentExit():
 		e.failExited(err, "opening a session")
 		return nil
-	case <-time.After(30 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		e.t.Fatal("agent did not open a session")
 		return nil
 	}
 }
 
+// phase waits for container's report in phase. An exit an earlier wait took
+// off the session counts: phase answers from it, as a report holding only
+// the exit.
 func (s *serverSession) phase(t *testing.T, container string, phase hostproto.ContainerPhase) *hostproto.ContainerReport {
 	t.Helper()
-	report := s.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == container && (r.GetPhase() == phase || r.GetPhase() == exited)
-	}).GetContainer()
+	var report *hostproto.ContainerReport
+	if exit, ok := s.exits[container]; ok {
+		report = &hostproto.ContainerReport{ContainerId: container, Phase: exited, Exit: exit}
+	} else {
+		report = s.until(t, func(m *hostproto.HostMessage) bool {
+			r := m.GetContainer()
+			return r.GetContainerId() == container && (r.GetPhase() == phase || r.GetPhase() == exited)
+		}).GetContainer()
+	}
 	if report.GetPhase() != phase {
 		t.Fatalf("container %s exited before %v: %v", container, phase, report.GetExit())
 	}
@@ -365,7 +375,7 @@ func (e *env) task(container, input string) string {
 
 func (e *env) completion(attempt string) *hostproto.CompleteTaskRequest {
 	e.t.Helper()
-	deadline := time.After(60 * time.Second)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case r := <-e.server.completions:

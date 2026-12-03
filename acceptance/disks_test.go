@@ -107,23 +107,26 @@ func TestDevboxDiskSurvivesAnAgentUpdateAndMovesBetweenHosts(t *testing.T) {
 
 func (p *platform) readyDevbox(not uuid.UUID) (uuid.UUID, uuid.UUID) {
 	p.t.Helper()
-	for deadline := time.Now().Add(settle); ; time.Sleep(50 * time.Millisecond) {
-		var container, host uuid.UUID
-		err := p.pool.QueryRow(p.t.Context(), `
-select c.id, c.host_id from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id
-where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&container, &host)
-		if err == nil {
-			return container, host
+	defer func() {
+		if !p.t.Failed() {
+			return
 		}
-		if time.Now().After(deadline) {
-			var state string
-			_ = p.pool.QueryRow(p.t.Context(), `
+		var state string
+		_ = p.pool.QueryRow(p.t.Context(), `
 select coalesce(json_agg(json_build_object('state', c.state, 'stop', c.stop_reason, 'error', c.exit_message, 'wait', c.capacity_wait, 'host', c.host_id))::text, '[]')
        || (select json_agg(json_build_object('host', h.id, 'slots', h.disk_slots))::text from hosts h)
 from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id where w.name = 'box'`).Scan(&state)
-			p.t.Fatalf("the devbox was not ready after %s: %v; its containers and the hosts: %s", settle, err, state)
-		}
-	}
+		p.t.Logf("the devbox's containers and the hosts: %s", state)
+	}()
+	type placed struct{ container, host uuid.UUID }
+	box := testkit.Await(p.t, "the devbox to be ready", func() (placed, bool) {
+		var box placed
+		err := p.pool.QueryRow(p.t.Context(), `
+select c.id, c.host_id from containers c join releases r on r.id = c.release_id join workloads w on w.id = r.workload_id
+where w.name = 'box' and c.state = 'ready' and c.host_id <> $1`, not).Scan(&box.container, &box.host)
+		return box, err == nil
+	})
+	return box.container, box.host
 }
 
 var sha256Line = regexp.MustCompile(`\b([0-9a-f]{64})\s+/root/moved`)

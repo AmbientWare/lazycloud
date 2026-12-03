@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type hostServer struct {
@@ -36,7 +38,8 @@ type hostServer struct {
 	logs               []*hostproto.LogLine
 	containerLogs      map[string][]string
 	buildLogs          []string
-	appendDelay        time.Duration
+	appendGate         chan struct{}
+	held               map[string]*os.File
 	releases           *releases
 	completeOutage     bool
 	refusedCompletions int
@@ -64,6 +67,7 @@ func newHostServer() *hostServer {
 		data:          &dataServer{calls: make(chan *forwardCall, 64)},
 		queued:        map[string][]*hostproto.ClaimedTask{},
 		containerLogs: map[string][]string{},
+		held:          map[string]*os.File{},
 		changed:       make(chan struct{}),
 	}
 }
@@ -82,12 +86,12 @@ func (s *hostServer) authorize(ctx context.Context, method string) error {
 	return nil
 }
 
+// serve keeps every socket it opens until the test ends, so serving an
+// address again after a Stop takes the same socket, not a port another
+// process may have bound meanwhile.
 func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) {
 	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := s.listen(t, address)
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(maxMessageBytes),
 		grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -107,6 +111,33 @@ func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) 
 	hostproto.RegisterHostDataServer(server, s.data)
 	go func() { _ = server.Serve(listener) }()
 	return server, listener.Addr().String()
+}
+
+func (s *hostServer) listen(t *testing.T, address string) net.Listener {
+	t.Helper()
+	s.mu.Lock()
+	held := s.held[address]
+	s.mu.Unlock()
+	if held != nil {
+		listener, err := net.FileListener(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listener
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err = listener.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	s.mu.Lock()
+	s.held[listener.Addr().String()] = held
+	s.mu.Unlock()
+	return listener
 }
 
 func (s *hostServer) Enroll(_ context.Context, r *hostproto.EnrollRequest) (*hostproto.EnrollResponse, error) {
@@ -211,11 +242,27 @@ func (s *hostServer) CompleteTask(_ context.Context, r *hostproto.CompleteTaskRe
 	return &hostproto.CompleteTaskResponse{}, nil
 }
 
-func (s *hostServer) AppendLogs(_ context.Context, r *hostproto.AppendLogsRequest) (*hostproto.AppendLogsResponse, error) {
+// gateLogs makes every AppendLogs call wait until the returned channel is
+// closed or fed.
+func (s *hostServer) gateLogs() chan struct{} {
+	gate := make(chan struct{})
 	s.mu.Lock()
-	delay := s.appendDelay
+	s.appendGate = gate
 	s.mu.Unlock()
-	time.Sleep(delay)
+	return gate
+}
+
+func (s *hostServer) AppendLogs(ctx context.Context, r *hostproto.AppendLogsRequest) (*hostproto.AppendLogsResponse, error) {
+	s.mu.Lock()
+	gate := s.appendGate
+	s.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.logs = append(s.logs, r.GetLines()...)
@@ -244,20 +291,26 @@ func (s *serverSession) send(t *testing.T, m *hostproto.ServerMessage) {
 	}
 }
 
-func (s *serverSession) until(t *testing.T, timeout time.Duration, match func(*hostproto.HostMessage) bool) *hostproto.HostMessage {
+// record keeps what a later wait needs from a message taken off msgs: a
+// container's exit is reported once.
+func (s *serverSession) record(m *hostproto.HostMessage) {
+	if r := m.GetContainer(); r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
+		s.exits[r.GetContainerId()] = r.GetExit()
+	}
+}
+
+func (s *serverSession) until(t *testing.T, match func(*hostproto.HostMessage) bool) *hostproto.HostMessage {
 	t.Helper()
-	deadline := time.After(timeout)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case m, ok := <-s.msgs:
 			if !ok {
 				t.Fatal("session closed")
 			}
+			s.record(m)
 			if match(m) {
 				return m
-			}
-			if r := m.GetContainer(); r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
-				s.exits[r.GetContainerId()] = r.GetExit()
 			}
 		case <-deadline:
 			t.Fatal("timed out waiting for a host message")
@@ -338,7 +391,7 @@ func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body str
 
 func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardCall {
 	t.Helper()
-	deadline := time.After(30 * time.Second)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case call := <-d.calls:

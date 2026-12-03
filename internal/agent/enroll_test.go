@@ -4,76 +4,65 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func TestAgentEnrollsWithPreflightChecks(t *testing.T) {
+func TestAgentThatCannotJoinStopsAndKeepsNoIdentity(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	enroll := e.enrollment()
-	s := e.session()
-	if enroll.GetArchitecture() != runtime.GOARCH {
-		t.Fatalf("architecture %q", enroll.GetArchitecture())
-	}
-	checks := map[string]*hostproto.PreflightCheck{}
-	for _, check := range enroll.GetPreflight() {
-		checks[check.GetName()] = check
-	}
-	for name, message := range map[string]string{"docker": "Docker is reachable", "capacity.max_cpu": fmt.Sprintf("using %dm CPU", testHostCPUMillis), "capacity.max_memory": fmt.Sprintf("using %d MB memory", testHostMemoryBytes>>20)} {
-		if check := checks[name]; !check.GetOk() || check.GetMessage() != message {
-			t.Errorf("check %s = %v, want %q", name, check, message)
-		}
-	}
-	gpus := detectGPUs(t.Context())
-	if len(gpus) > 0 && nvidiaRuntimeInstalled() {
-		capacity := enroll.GetCapacity()
-		if capacity.GetGpuCount() != int32(len(gpus)) || capacity.GetGpuType() != gpus[0].Model {
-			t.Fatalf("enrolled with %d %q GPUs, detected %v", capacity.GetGpuCount(), capacity.GetGpuType(), gpus)
-		}
-		t.Logf("this host offers %d %s", capacity.GetGpuCount(), capacity.GetGpuType())
-	}
-	if hello := s.hello.GetCapacity(); hello.GetGpuCount() != enroll.GetCapacity().GetGpuCount() || hello.GetCpuMillis() != testHostCPUMillis {
-		t.Fatalf("hello capacity %v, enrolled %v", hello, enroll.GetCapacity())
-	}
-}
-
-func TestAgentWithAFailedPreflightEnrollsButDoesNotJoin(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	tokenFile := filepath.Join(e.stateDir, "join-token")
-	if err := os.WriteFile(tokenFile, []byte(e.server.joinToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a := e.startAgent(func(cfg *Config) {
-		cfg.JoinToken, cfg.JoinTokenFile = "", tokenFile
-		cfg.Limits.CPUMillis = 1 << 40
-	})
-	enroll := e.enrollment()
-	if enroll.GetJoinToken() != e.server.joinToken {
-		t.Fatalf("enrolled with token %q", enroll.GetJoinToken())
-	}
-	failed := false
-	for _, check := range enroll.GetPreflight() {
-		failed = failed || (check.GetName() == "capacity.max_cpu" && !check.GetOk() && check.GetMessage() == "requested CPU exceeds detected CPU")
-	}
-	if !failed {
-		t.Fatalf("enrollment did not report the failed CPU check: %v", enroll.GetPreflight())
-	}
-	if err := a.exited(t); !errors.Is(err, ErrPreflightFailed) {
-		t.Fatalf("Run returned %v", err)
-	}
-	for _, path := range []string{tokenFile, identityPath(e.stateDir)} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s remains after a failed join: %v", path, err)
-		}
+	for _, c := range []struct {
+		name         string
+		unknownToken bool
+		excessCPU    bool
+		want         error
+	}{
+		{name: "failed preflight", excessCPU: true, want: ErrPreflightFailed},
+		{name: "refused token", unknownToken: true, want: ErrEnrollmentRefused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			token := e.server.joinToken
+			if c.unknownToken {
+				token += "_unknown"
+			}
+			tokenFile := filepath.Join(e.stateDir, "join-token")
+			if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := e.startAgent(func(cfg *Config) {
+				cfg.JoinToken, cfg.JoinTokenFile = "", tokenFile
+				if c.excessCPU {
+					cfg.Limits.CPUMillis = 1 << 40
+				}
+			})
+			enroll := e.enrollment()
+			if enroll.GetJoinToken() != token || enroll.GetArchitecture() != runtime.GOARCH || enroll.GetCapacity().GetMemoryBytes() != testHostMemoryBytes {
+				t.Fatalf("enrolled with token %q, architecture %q and capacity %v", enroll.GetJoinToken(), enroll.GetArchitecture(), enroll.GetCapacity())
+			}
+			reported := slices.ContainsFunc(enroll.GetPreflight(), func(check *hostproto.PreflightCheck) bool {
+				return check.GetName() == "capacity.max_cpu" && !check.GetOk()
+			})
+			if reported != c.excessCPU {
+				t.Fatalf("enrollment reported a failed CPU check: %v, want %v: %v", reported, c.excessCPU, enroll.GetPreflight())
+			}
+			if err := a.exited(t); !errors.Is(err, c.want) {
+				t.Fatalf("Run returned %v", err)
+			}
+			if _, err := os.Stat(identityPath(e.stateDir)); !os.IsNotExist(err) {
+				t.Errorf("an identity remains after a failed join: %v", err)
+			}
+			if _, err := os.Stat(tokenFile); c.excessCPU && !os.IsNotExist(err) {
+				t.Errorf("the join token the enrollment spent remains: %v", err)
+			}
+		})
 	}
 }
 
@@ -81,8 +70,10 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	t.Parallel()
 	metadata := newIMDSEmulator(t)
 	e := newEnv(t)
+	clock := newFakeClock()
 	e.startAgent(func(cfg *Config) {
 		cfg.JoinToken, cfg.CloudHostID, cfg.IMDSEndpoint, cfg.InterruptionPoll = "", e.server.hostID, metadata.URL, 50*time.Millisecond
+		cfg.clock = clock
 	})
 	enroll := e.enrollment()
 	if enroll.GetJoinToken() != "" || enroll.GetCloudIdentity().GetHostId() != e.server.hostID || enroll.GetCloudIdentity().GetUrl() == "" {
@@ -91,22 +82,33 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	s := e.session()
 
 	metadata.expireTokens()
-	reclaimAt := time.Now().Add(2 * time.Minute).Truncate(time.Second)
+	reclaimAt := time.Now().Add(time.Hour).Truncate(time.Second)
 	metadata.setNotice("terminate", reclaimAt)
 	isInterruption := func(m *hostproto.HostMessage) bool { return m.GetInterruption() != nil }
-	notice := s.until(t, 20*time.Second, isInterruption).GetInterruption()
+	notice := s.until(t, isInterruption).GetInterruption()
 	if notice.GetReason() != "aws-ec2-spot-terminate" || !notice.GetReclaimAt().AsTime().Equal(reclaimAt) {
 		t.Fatalf("interruption %v", notice)
 	}
-	if metadata.refusals() == 0 {
-		t.Fatal("the emulator never refused an expired token")
+
+	close(s.end)
+	s = e.session()
+	if again := s.until(t, func(*hostproto.HostMessage) bool { return true }); again.GetInterruption().GetReason() != notice.GetReason() {
+		t.Fatalf("first message after reconnect %v", again)
 	}
 
-	e.grpc.Stop()
-	e.grpc, _ = e.server.serve(t, e.address)
+	metadata.setNotice("hibernate", time.Now().Add(-time.Minute))
+	s.until(t, func(m *hostproto.HostMessage) bool {
+		return m.GetInterruption().GetReason() == "aws-ec2-spot-hibernate"
+	})
+	metadata.clearNotice()
+	testkit.Eventually(t, "the host reads that the notice is gone", metadata.noticeReadGone)
+	clock.sleep(t, time.Minute)
 	s = e.session()
-	if again := s.until(t, 10*time.Second, func(*hostproto.HostMessage) bool { return true }); again.GetInterruption().GetReason() != notice.GetReason() {
-		t.Fatalf("first message after reconnect %v", again)
+	prepare := prepareCommand()
+	s.send(t, prepare)
+	answer := s.until(t, func(m *hostproto.HostMessage) bool { return isInterruption(m) || m.GetReserveReady() != nil })
+	if isInterruption(answer) {
+		t.Fatalf("a host back from sleep repeated its spent notice: %v", answer.GetInterruption())
 	}
 }
 
@@ -115,7 +117,7 @@ func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 	e := newEnv(t)
 	t.Cleanup(e.stopMounts)
 	a := e.startAgent()
-	e.session()
+	s := e.session()
 	slice := e.plantSlice()
 	keys := filepath.Join(e.stateDir, "storage", "buckets", "planted")
 	if err := os.MkdirAll(keys, 0o700); err != nil {
@@ -123,8 +125,7 @@ func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 	}
 
 	e.server.revoke()
-	e.grpc.Stop()
-	e.grpc, _ = e.server.serve(t, e.address)
+	close(s.end)
 	if err := a.exited(t); !errors.Is(err, ErrCredentialRevoked) {
 		t.Fatalf("Run returned %v", err)
 	}
@@ -132,14 +133,5 @@ func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 		if _, err := os.Stat(left); !os.IsNotExist(err) {
 			t.Fatalf("the revoked host left %s: %v", left, err)
 		}
-	}
-}
-
-func TestAgentStopsWhenItsJoinIsRefused(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	a := e.startAgent(func(cfg *Config) { cfg.JoinToken = "lc_join_unknown" })
-	if err := a.exited(t); !errors.Is(err, ErrEnrollmentRefused) {
-		t.Fatalf("Run returned %v", err)
 	}
 }

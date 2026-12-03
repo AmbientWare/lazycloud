@@ -99,7 +99,7 @@ func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 			return err
 		}
 		defer func() { _ = conn.Close() }()
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testkit.WaitLimit)
 		defer cancel()
 		_, err = hostproto.NewHostServiceClient(conn).Enroll(ctx, &hostproto.EnrollRequest{})
 		return err
