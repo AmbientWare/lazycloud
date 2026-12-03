@@ -13,7 +13,7 @@ import (
 )
 
 const adminAccount = `-- name: AdminAccount :one
-select u.id, u.email, u.display_name, u.avatar_url, u.github_login, u.is_admin, u.status as user_status, u.created_at,
+select u.id, u.email, u.display_name, u.avatar_url, u.is_admin, u.status as user_status, u.created_at,
        a.terms_version, a.status, a.payment_method_attached_at, a.complimentary_since,
        coalesce((select sum(h.cost_nanos) from billing_hours h where h.user_id = u.id and h.hour >= $1::timestamptz), 0)::bigint
            as recent_cost_nanos
@@ -32,7 +32,6 @@ type AdminAccountRow struct {
 	Email                   *string
 	DisplayName             string
 	AvatarUrl               string
-	GithubLogin             string
 	IsAdmin                 bool
 	UserStatus              string
 	CreatedAt               time.Time
@@ -51,7 +50,6 @@ func (q *Queries) AdminAccount(ctx context.Context, arg AdminAccountParams) (Adm
 		&i.Email,
 		&i.DisplayName,
 		&i.AvatarUrl,
-		&i.GithubLogin,
 		&i.IsAdmin,
 		&i.UserStatus,
 		&i.CreatedAt,
@@ -65,14 +63,14 @@ func (q *Queries) AdminAccount(ctx context.Context, arg AdminAccountParams) (Adm
 }
 
 const adminAccounts = `-- name: AdminAccounts :many
-select u.id, u.email, u.display_name, u.avatar_url, u.github_login, u.is_admin, u.status as user_status, u.created_at,
+select u.id, u.email, u.display_name, u.avatar_url, u.is_admin, u.status as user_status, u.created_at,
        a.terms_version, a.status, a.payment_method_attached_at, a.complimentary_since,
        coalesce((select sum(h.cost_nanos) from billing_hours h where h.user_id = u.id and h.hour >= $1::timestamptz), 0)::bigint
            as recent_cost_nanos
 from users u
 left join billing_accounts a on a.user_id = u.id
 where u.id > $2
-  and ($3::text = '' or u.email ilike $3::text or u.display_name ilike $3::text or u.github_login ilike $3::text)
+  and ($3::text = '' or u.email ilike $3::text or u.display_name ilike $3::text)
   and ($4::bool is null or u.is_admin = $4::bool)
   and ($5::text is null or u.status = $5::text)
 order by u.id
@@ -93,7 +91,6 @@ type AdminAccountsRow struct {
 	Email                   *string
 	DisplayName             string
 	AvatarUrl               string
-	GithubLogin             string
 	IsAdmin                 bool
 	UserStatus              string
 	CreatedAt               time.Time
@@ -127,7 +124,6 @@ func (q *Queries) AdminAccounts(ctx context.Context, arg AdminAccountsParams) ([
 			&i.Email,
 			&i.DisplayName,
 			&i.AvatarUrl,
-			&i.GithubLogin,
 			&i.IsAdmin,
 			&i.UserStatus,
 			&i.CreatedAt,

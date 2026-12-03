@@ -50,7 +50,7 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	admin := f.account("admin@example.com", true)
-	sessionToken := f.sessionToken(gitHubAccount{ID: 9, Login: "dev", Email: "dev@example.com", Verified: true}, "code-dev")
+	sessionToken := f.sessionToken(signInAccount{ID: "user_9", Email: "dev@example.com", Verified: true}, "code-dev")
 	person, err := f.id.AuthenticateSession(ctx, sessionToken)
 	if err != nil {
 		t.Fatal(err)

@@ -64,7 +64,7 @@ it.each([
     fetchMock.mockResolvedValueOnce(response());
     const router = await renderSession();
     if (offers === null) {
-      const link = await screen.findByRole("link", { name: "Continue with GitHub" });
+      const link = await screen.findByRole("link", { name: "Continue" });
       expect(getStoredAuthToken()).toBeNull();
       expect(
         new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
@@ -72,7 +72,7 @@ it.each([
       return;
     }
     const button = await screen.findByRole("button", { name: offers });
-    expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Continue" })).not.toBeInTheDocument();
     expect(getStoredAuthToken()).toBe("test-session");
     if (offers !== "Retry") return;
     fetchMock.mockResolvedValueOnce(Response.json(session));

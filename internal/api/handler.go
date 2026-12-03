@@ -90,7 +90,7 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+signInStartPath, s.startSignIn)
-	mux.HandleFunc("GET "+identity.GitHubCallbackPath, s.completeSignIn)
+	mux.HandleFunc("GET "+identity.SignInCallbackPath, s.completeSignIn)
 	mux.HandleFunc("POST /webhooks/resend", s.receiveResendWebhook)
 	mux.HandleFunc("POST /webhooks/stripe", s.receiveStripeWebhook)
 	s.installRoutes(mux)

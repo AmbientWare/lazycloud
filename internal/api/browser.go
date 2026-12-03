@@ -18,7 +18,7 @@ const (
 )
 
 const (
-	signInStartPath   = "/auth/github/start"
+	signInStartPath   = "/auth/start"
 	signInPagePath    = "/signin"
 	signInDefaultPath = "/dashboard"
 )
@@ -44,7 +44,7 @@ func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 		signInFailed(w, r, "invalid_return_to")
 		return
 	case errors.Is(err, identity.ErrSignInUnavailable):
-		s.logger.ErrorContext(r.Context(), "github sign-in is not configured: set LAZYCLOUD_GITHUB_CLIENT_ID and LAZYCLOUD_GITHUB_CLIENT_SECRET")
+		s.logger.ErrorContext(r.Context(), "sign-in is not configured: set LAZYCLOUD_WORKOS_CLIENT_ID and LAZYCLOUD_WORKOS_API_KEY")
 		signInFailed(w, r, "provider_unavailable")
 		return
 	case err != nil:
@@ -62,7 +62,8 @@ func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	http.SetCookie(w, expiredCookie(signInCookie))
-	if query.Get("error") != "" {
+	if reason := query.Get("error"); reason != "" {
+		s.logger.WarnContext(r.Context(), "workos returned a failed sign-in", "reason", reason, "description", query.Get("error_description"))
 		signInFailed(w, r, "access_denied")
 		return
 	}
@@ -72,7 +73,7 @@ func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := s.owners.Identity.CompleteSignIn(r.Context(), cookie.Value, query.Get("state"), query.Get("code"))
-	var ghErr *identity.GitHubError
+	var provider *identity.WorkOSError
 	switch {
 	case errors.Is(err, identity.ErrSignInState):
 		signInFailed(w, r, "invalid_state")
@@ -80,8 +81,8 @@ func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, identity.ErrAccountDisabled):
 		signInFailed(w, r, "account_disabled")
 		return
-	case errors.As(err, &ghErr) && ghErr.Refused:
-		s.logger.WarnContext(r.Context(), "github refused sign-in", "error", err)
+	case errors.As(err, &provider) && provider.Refused:
+		s.logger.WarnContext(r.Context(), "workos refused sign-in", "error", err)
 		signInFailed(w, r, "provider_refused")
 		return
 	case err != nil:

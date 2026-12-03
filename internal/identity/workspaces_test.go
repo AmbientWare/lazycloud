@@ -205,7 +205,7 @@ func TestInvitations(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	owner := f.signIn(gitHubAccount{ID: 1, Login: "owner", Name: "Olive Owner", Email: "owner@example.com", Verified: true})
+	owner := f.signIn(signInAccount{ID: "user_1", FirstName: "Olive", LastName: "Owner", Email: "owner@example.com", Verified: true})
 	workspaces, _ := f.id.Workspaces(ctx, owner)
 	ws := workspaces[0].Name
 	plain := f.account("plain@example.com", false)
@@ -258,7 +258,7 @@ func TestInvitations(t *testing.T) {
 	if _, err := f.id.ListInvitations(ctx, plain, ws); apitypes.CodeOf(err) != apitypes.Forbidden {
 		t.Fatalf("member lists invitations: %v", err)
 	}
-	other := f.signIn(gitHubAccount{ID: 2, Login: "other", Email: "other@example.com", Verified: true})
+	other := f.signIn(signInAccount{ID: "user_2", Email: "other@example.com", Verified: true})
 	otherWS, _ := f.id.Workspaces(ctx, other)
 	if err := f.id.RevokeInvitation(ctx, other, otherWS[0].Name, inv.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("revoke from other workspace: %v", err)

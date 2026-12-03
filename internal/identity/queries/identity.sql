@@ -18,7 +18,7 @@ where w.name = @name;
 insert into users (email, is_admin) values (@email, @is_admin) returning id;
 
 -- name: UserByEmail :one
-select id, email, is_admin from users where email = @email;
+select id, email, is_admin from users where lower(email) = lower(@email::text);
 
 -- name: InsertWorkspace :one
 insert into workspaces (name) values (@name) returning id, created_at;

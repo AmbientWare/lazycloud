@@ -5608,12 +5608,9 @@ type User struct {
 	CreatedAt   time.Time `json:"created_at"`
 	DisplayName string    `json:"display_name"`
 
-	// Email Empty when GitHub reported no verified primary address.
-	Email string `json:"email"`
-
-	// GithubLogin Empty for accounts that have not signed in with GitHub.
-	GithubLogin string             `json:"github_login"`
-	Id          openapi_types.UUID `json:"id"`
+	// Email Empty when sign-in reported no verified address.
+	Email string             `json:"email"`
+	Id    openapi_types.UUID `json:"id"`
 
 	// IsAdmin Platform administrators reach every workspace.
 	IsAdmin bool `json:"is_admin"`
@@ -6160,7 +6157,7 @@ type ListDomainsParams struct {
 type ListFeedbackParams struct {
 	Kind *FeedbackKind `form:"kind,omitempty" json:"kind,omitempty"`
 
-	// Search Matches the message and the author's email, display name or GitHub login.
+	// Search Matches the message and the author's email or display name.
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 

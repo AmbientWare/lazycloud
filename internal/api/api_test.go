@@ -55,7 +55,7 @@ type env struct {
 	execution    *execution.Execution
 	compute      *compute.Compute
 	identity     *identity.Identity
-	github       *identitytest.GitHub
+	workos       *identitytest.WorkOS
 	owner        string
 	outsider     string
 	distDir      string
@@ -97,9 +97,9 @@ func newEnv(t *testing.T) *env {
 		t.Fatal("the change hub did not start listening")
 	}
 
-	gh := identitytest.NewGitHub(t, dashboardURL+identity.GitHubCallbackPath)
-	id := identity.NewIdentity(pool, identity.Config{PublicURL: dashboardURL, GitHub: identity.GitHubConfig{
-		ClientID: identitytest.ClientID, ClientSecret: identitytest.ClientSecret, OAuthURL: gh.URL, APIURL: gh.URL,
+	wos := identitytest.NewWorkOS(t, dashboardURL+identity.SignInCallbackPath)
+	id := identity.NewIdentity(pool, identity.Config{PublicURL: dashboardURL, WorkOS: identity.WorkOSConfig{
+		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
 	}})
 	e := execution.NewExecution(pool)
 	comp := compute.NewCompute(pool, e, compute.Config{InstallURL: "https://install.test", ServerAddress: "hosts.test:443"})
@@ -158,7 +158,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	return &env{
-		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, github: gh, owner: owner, outsider: outsider,
+		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
 		distDir: dist, containerAPI: containerAPI,
 	}
 }

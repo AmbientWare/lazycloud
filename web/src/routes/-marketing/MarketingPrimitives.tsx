@@ -6,7 +6,7 @@ import { ArrowRight, ArrowUpRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useAuthToken } from "@/hooks/use-auth-token";
-import { githubSignInHref } from "@/lib/queries/auth";
+import { signInHref } from "@/lib/queries/auth";
 import { cn } from "@/lib/utils";
 import { MarketingReveal } from "./MarketingReveal";
 
@@ -165,7 +165,7 @@ export function GetStartedButton({
       {token ? (
         <Link to="/dashboard">{content}</Link>
       ) : (
-        <a href={githubSignInHref("/dashboard")}>{content}</a>
+        <a href={signInHref("/dashboard")}>{content}</a>
       )}
     </Button>
   );

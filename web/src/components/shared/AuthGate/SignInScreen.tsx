@@ -3,7 +3,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { Notice } from "@/components/shared/Notice";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
-import { githubSignInHref } from "@/lib/queries/auth";
+import { signInHref } from "@/lib/queries/auth";
 
 export function SignInScreen({ error }: { error?: string }) {
   const location = useRouterState({ select: (state) => state.location });
@@ -25,7 +25,7 @@ export function SignInScreen({ error }: { error?: string }) {
       ) : null}
 
       <Button asChild className="w-full">
-        <a href={githubSignInHref(returnTo)}>Continue with GitHub</a>
+        <a href={signInHref(returnTo)}>Continue</a>
       </Button>
     </PreShellScreen>
   );

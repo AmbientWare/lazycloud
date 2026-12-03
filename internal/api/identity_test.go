@@ -87,13 +87,13 @@ func (b *browser) do(method, path string, body any, out any) answer {
 
 func (b *browser) signIn(returnTo string, account identitytest.Account) string {
 	b.e.t.Helper()
-	resp := b.do("GET", "/auth/github/start?return_to="+url.QueryEscape(returnTo), nil, nil)
+	resp := b.do("GET", "/auth/start?return_to="+url.QueryEscape(returnTo), nil, nil)
 	if resp.StatusCode != http.StatusFound || b.cookies["__Host-lazycloud_sign_in"] == "" {
 		b.e.t.Fatalf("start: %d %v", resp.StatusCode, b.cookies)
 	}
-	code := "code-" + account.Login
-	state := b.e.github.Authorize(resp.Header.Get("Location"), code, account)
-	resp = b.do("GET", "/auth/github/callback?code="+code+"&state="+url.QueryEscape(state), nil, nil)
+	code := "code-" + account.ID
+	state := b.e.workos.Authorize(resp.Header.Get("Location"), code, account)
+	resp = b.do("GET", "/auth/callback?code="+code+"&state="+url.QueryEscape(state), nil, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		b.e.t.Fatalf("callback: %d", resp.StatusCode)
 	}
@@ -108,15 +108,15 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	e := newEnv(t)
 	b := e.browser()
 	for path, want := range map[string]string{
-		"/auth/github/start?return_to=//evil.test":  "/signin?error=invalid_return_to",
-		"/auth/github/callback?error=access_denied": "/signin?error=access_denied",
-		"/auth/github/callback?code=c&state=s":      "/signin?error=invalid_state",
+		"/auth/start?return_to=//evil.test":  "/signin?error=invalid_return_to",
+		"/auth/callback?error=access_denied": "/signin?error=access_denied",
+		"/auth/callback?code=c&state=s":      "/signin?error=invalid_state",
 	} {
 		if resp := b.do("GET", path, nil, nil); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
 			t.Errorf("%s: %d %s, want %s", path, resp.StatusCode, resp.Header.Get("Location"), want)
 		}
 	}
-	dana := identitytest.Account{ID: 42, Login: "dana", Name: "Dana", Email: "dana@example.com", Verified: true}
+	dana := identitytest.Account{ID: "user_42", FirstName: "Dana", Email: "dana@example.com", Verified: true}
 	landed := b.signIn("/activate?code=BCDF-GHJK", dana)
 	if landed != "/activate?code=BCDF-GHJK" || b.cookies[api.SessionCookie] == "" {
 		t.Fatalf("landed %q cookies %v", landed, b.cookies)
@@ -127,11 +127,11 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("me: %d %+v", resp.StatusCode, me)
 	}
 
-	if resp := b.do("GET", "/auth/github/start?return_to=/w/dana/apps", nil, nil); resp.StatusCode != http.StatusSeeOther ||
+	if resp := b.do("GET", "/auth/start?return_to=/w/dana/apps", nil, nil); resp.StatusCode != http.StatusSeeOther ||
 		resp.Header.Get("Location") != "/w/dana/apps" {
 		t.Fatalf("signed-in start: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	if resp := b.do("GET", "/auth/github/start?return_to=//evil.test", nil, nil); resp.Header.Get("Location") != "/signin?error=invalid_return_to" {
+	if resp := b.do("GET", "/auth/start?return_to=//evil.test", nil, nil); resp.Header.Get("Location") != "/signin?error=invalid_return_to" {
 		t.Fatalf("signed-in start to another host: %s", resp.Header.Get("Location"))
 	}
 
@@ -176,12 +176,12 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("device token after sign-out: %d", status)
 	}
 
-	if _, err := e.pool.Exec(t.Context(), "update users set status = 'disabled' where github_user_id = 42"); err != nil {
+	if _, err := e.pool.Exec(t.Context(), "update users set status = 'disabled' where workos_user_id = 'user_42'"); err != nil {
 		t.Fatal(err)
 	}
-	resp := b.do("GET", "/auth/github/start", nil, nil)
-	state := e.github.Authorize(resp.Header.Get("Location"), "again", dana)
-	if resp := b.do("GET", "/auth/github/callback?code=again&state="+url.QueryEscape(state), nil, nil); resp.Header.Get("Location") != "/signin?error=account_disabled" {
+	resp := b.do("GET", "/auth/start", nil, nil)
+	state := e.workos.Authorize(resp.Header.Get("Location"), "again", dana)
+	if resp := b.do("GET", "/auth/callback?code=again&state="+url.QueryEscape(state), nil, nil); resp.Header.Get("Location") != "/signin?error=account_disabled" {
 		t.Fatalf("a disabled account signs in: %s", resp.Header.Get("Location"))
 	}
 }

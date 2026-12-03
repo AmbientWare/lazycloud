@@ -149,6 +149,6 @@ func requireAccountAdmin(p Principal, action string) error {
 func userFrom(row UserProfileRow) User {
 	return User{
 		ID: UserID(row.ID), Email: pick.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
-		GitHubLogin: row.GithubLogin, IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.CreatedAt,
+		IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.CreatedAt,
 	}
 }

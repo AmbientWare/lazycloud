@@ -121,7 +121,7 @@ func (i *Identity) DeleteFeedback(ctx context.Context, p Principal, id FeedbackI
 }
 
 // FeedbackFilter narrows the feedback administrators list. Search matches
-// the message and the author's email, display name or GitHub login.
+// the message and the author's email or display name.
 type FeedbackFilter struct {
 	Kind   *FeedbackKind
 	Search string
@@ -159,7 +159,7 @@ func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilt
 			ID: FeedbackID(row.ID), Kind: FeedbackKind(row.Kind), Message: row.Message, CreatedAt: row.CreatedAt,
 			Author: User{
 				ID: UserID(row.UserID), Email: pick.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
-				GitHubLogin: row.GithubLogin, IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.UserCreatedAt,
+				IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.UserCreatedAt,
 			},
 		})
 	}

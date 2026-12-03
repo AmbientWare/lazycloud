@@ -19,8 +19,8 @@
 - Collections use cursor pagination and incremental scrolling. Scope
   subscriptions to the current selection.
 - Requests are same-origin and authenticated by the HttpOnly session cookie;
-  the page never holds a credential. GitHub sign-in navigates to
-  `/auth/github/start`, and the server's callback sets the cookie and
+  the page never holds a credential. Sign-in navigates to
+  `/auth/start`, and the server's callback sets the cookie and
   redirects.
 - Mask secrets, reveal them only on an explicit action and never persist a
   revealed value. Show a newly issued credential once. Never evaluate

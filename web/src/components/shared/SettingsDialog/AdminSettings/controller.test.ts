@@ -111,7 +111,6 @@ function account(
       display_name: id,
       email: `${id}@example.com`,
       avatar_url: "",
-      github_login: id,
       is_admin: false,
       status: "active",
       created_at: "2026-07-21T10:00:00Z",
