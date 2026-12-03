@@ -10,7 +10,7 @@ import { setStoredAuthToken } from "@/lib/auth";
 import {
   completeSignInMutationOptions,
   currentSessionQueryOptions,
-  githubSignInHref,
+  signInHref,
   SESSION_MARKER,
   signedInDestination,
 } from "@/lib/queries/auth";
@@ -60,7 +60,7 @@ function SignInCallbackPage() {
         <h1 className="text-xl font-semibold">Sign-in did not complete</h1>
         <p className="mt-1 text-sm text-muted-foreground">{failure}</p>
         <Button asChild className="mt-4 w-full">
-          <a href={githubSignInHref("/dashboard")}>Try again</a>
+          <a href={signInHref("/dashboard")}>Try again</a>
         </Button>
       </PreShellScreen>
     );

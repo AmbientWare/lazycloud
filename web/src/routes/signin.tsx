@@ -10,12 +10,12 @@ export const Route = createFileRoute("/signin")({
 });
 
 const SIGN_IN_ERRORS: Record<string, string> = {
-  access_denied: "GitHub did not authorize the sign-in.",
+  access_denied: "The sign-in was not authorized.",
   invalid_state: "That sign-in link expired or was already used. Try again.",
   invalid_return_to: "That sign-in link was malformed. Try again.",
   account_disabled: "This account is disabled. Ask an administrator to re-enable it.",
   provider_unavailable: "Signing in is unavailable right now. Try again shortly.",
-  provider_refused: "Signing in was refused for this account. Contact support.",
+  provider_refused: "Signing in was refused. Try again, and contact support if it keeps happening.",
 };
 
 function SignInPage() {

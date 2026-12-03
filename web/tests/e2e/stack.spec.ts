@@ -11,7 +11,7 @@ const guestSession = process.env.WEB_E2E_GUEST_SESSION ?? "";
 test.skip(!stack, "WEB_E2E_STACK=1 and a running platform are required");
 test.setTimeout(90_000);
 
-const startSignIn = `/auth/github/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`;
+const startSignIn = `/auth/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`;
 
 async function signIn(page: Page, baseURL: string, value = session) {
   const { hostname } = new URL(baseURL);
@@ -49,10 +49,10 @@ test("a signed-out visitor is sent to sign in, and a session opens the dashboard
   baseURL,
 }) => {
   await page.goto("/dashboard");
-  const signInLink = page.getByRole("link", { name: "Continue with GitHub" });
+  const signInLink = page.getByRole("link", { name: "Continue" });
   await expect(signInLink).toHaveAttribute(
     "href",
-    `/auth/github/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`,
+    `/auth/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`,
   );
   await signInLink.click();
   await expect(page).toHaveURL(/\/signin\?error=provider_unavailable$/);

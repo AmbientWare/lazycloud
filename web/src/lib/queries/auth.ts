@@ -4,9 +4,9 @@ import { api, ok, type Schemas } from "@/lib/api/client";
 
 export const SESSION_MARKER = "session";
 
-export function githubSignInHref(returnTo: string): string {
+export function signInHref(returnTo: string): string {
   const callback = `/callback#code=${encodeURIComponent(returnTo)}`;
-  return `/auth/github/start?return_to=${encodeURIComponent(callback)}`;
+  return `/auth/start?return_to=${encodeURIComponent(callback)}`;
 }
 
 const SIGNED_OUT_PATHS = new Set(["", "/", "/signin", "/callback"]);
