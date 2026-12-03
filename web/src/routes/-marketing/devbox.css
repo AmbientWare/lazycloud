@@ -1,5 +1,5 @@
 .devbox-section {
-  border-bottom: 1px solid var(--input);
+  border-top: 1px solid var(--input);
   padding-block: 64px 80px;
   overflow: clip;
 }
