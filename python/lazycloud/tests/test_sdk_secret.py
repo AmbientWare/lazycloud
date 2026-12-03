@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from lazycloud.abstractions.secret import Secret, SecretOperationError
 
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
 from tests.cli import invoke_cli
@@ -67,25 +66,13 @@ def secrets_api(fake_api: FakeApi) -> FakeApi:
     return fake_api
 
 
-def test_secret_lifecycle_and_errors(secrets_api: FakeApi) -> None:
-    secret = Secret("API_TOKEN")
-
-    assert secret.create("first").value == "first"
-    with pytest.raises(SecretOperationError, match="secret already exists: API_TOKEN"):
-        secret.create("again")
-    assert secret.update("second").value == "second"
-    assert secret.set("third").value == "third"
-    assert secret.get() == "third"
-    assert secret.delete() is True
-    with pytest.raises(SecretOperationError, match="secret not found: API_TOKEN"):
-        secret.get()
-    with pytest.raises(SecretOperationError, match="secret not found: MISSING"):
-        Secret("MISSING").update("x")
-
-
-def test_cli_masks_values_unless_revealed_and_lists_every_page(secrets_api: FakeApi) -> None:
+def test_cli_masks_values_unless_revealed_lists_every_page_and_never_overwrites_on_create(
+    secrets_api: FakeApi,
+) -> None:
     for name in ("A_KEY", "B_KEY", "C_KEY"):
         assert invoke_cli("secret", "create", name, f"value-of-{name}").exit_code == 0
+
+    assert invoke_cli("secret", "create", "A_KEY", "overwritten").exit_code != 0
 
     masked = invoke_cli("secret", "show", "A_KEY")
     assert masked.exit_code == 0

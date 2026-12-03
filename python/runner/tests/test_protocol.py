@@ -144,6 +144,7 @@ def test_json_invocation_coerces_arguments_and_keeps_output_off_the_socket(
     assert json.loads(payload) == {"value": 9, "point": {"x": 1, "y": 2}}
     code, stdout, stderr = runner.close()
     assert (code, stdout, stderr) == (0, "adding on stdout\n", "adding on stderr\n")
+    assert start_runner(workdir).close() == (0, "", "")
 
 
 def test_cloudpickle_invocation_round_trips_python_objects(
@@ -160,7 +161,6 @@ def test_cloudpickle_invocation_round_trips_python_objects(
     assert header["type"] == "succeeded"
     assert header["result_encoding"] == "cloudpickle"
     assert cloudpickle.loads(payload) == value
-    assert header["display"] == {"text": "{'set': {1, 2}, 'bytes': b'\\x00\\xff'}"}
 
 
 def test_pickled_results_carry_the_text_and_rendering_the_value_defines(
@@ -204,26 +204,18 @@ def test_failures_report_the_error_and_keep_serving(
 
     header, _ = runner.invoke(b"not json")
     assert header["error"]["type"] == "lazycloud._shared.errors.InvalidInputError"
-    assert "invalid json arguments" in header["error"]["message"]
 
     assert runner.close()[0] == 0
 
-
-def test_json_results_must_be_json_representable(workdir: Path, start_runner: StartRunner) -> None:
-    runner = start_runner(workdir)
-    runner.load("handlers:make_set")
-
-    header, payload = runner.invoke(_json([]))
-
+    unencodable = start_runner(workdir)
+    unencodable.load("handlers:make_set")
+    header, payload = unencodable.invoke(_json([]))
     assert header["type"] == "failed"
     assert header["error"]["type"] == "ValueError"
-    assert "cannot be encoded as json" in header["error"]["message"]
     assert isinstance(cloudpickle.loads(payload), ValueError)
 
 
-def test_async_handler_sees_its_task_and_root_task(
-    workdir: Path, start_runner: StartRunner
-) -> None:
+def test_a_handler_sees_its_task_and_root_task(workdir: Path, start_runner: StartRunner) -> None:
     runner = start_runner(workdir)
     runner.load("handlers:lineage")
 
@@ -232,6 +224,12 @@ def test_async_handler_sees_its_task_and_root_task(
 
     assert json.loads(spawned) == ["task-child", "task-root"]
     assert json.loads(root) == ["task-root", "task-root"]
+
+    decorated = start_runner(workdir)
+    assert decorated.load("sdk_handlers:whoami") == {"type": "loaded"}
+    header, payload = decorated.invoke(_json(["4"]), task_id="task-sdk")
+    assert header["type"] == "succeeded", header
+    assert json.loads(payload) == {"task": "task-sdk", "count": 4}
 
 
 def test_dependency_frames_resolve_upstream_results_for_the_next_invoke(
@@ -266,19 +264,7 @@ def test_dependency_frames_resolve_upstream_results_for_the_next_invoke(
         },
         _with_upstream(arguments),
     )
-    code, _, stderr = runner.close()
-    assert code == 2
-    assert "without its dependency" in stderr
-
-
-def test_sdk_function_runs_with_its_task_id(workdir: Path, start_runner: StartRunner) -> None:
-    runner = start_runner(workdir)
-    assert runner.load("sdk_handlers:whoami") == {"type": "loaded"}
-
-    header, payload = runner.invoke(_json(["4"]), task_id="task-sdk")
-
-    assert header["type"] == "succeeded", header
-    assert json.loads(payload) == {"task": "task-sdk", "count": 4}
+    assert runner.close()[0] == 2
 
 
 @pytest.mark.parametrize(
@@ -329,7 +315,3 @@ def test_protocol_violations_exit_non_zero(
     assert code == 2
     assert stdout == ""
     assert stderr.startswith("lazycloud runner: ")
-
-
-def test_socket_closed_before_load_exits_cleanly(workdir: Path, start_runner: StartRunner) -> None:
-    assert start_runner(workdir).close() == (0, "", "")

@@ -6,7 +6,6 @@ from collections.abc import Iterator
 
 import pytest
 import typer
-from lazycloud._terminal.streams import console
 from typer.main import get_command
 
 from tests.api_server import TOKEN, WORKSPACE, FakeApi, running_fake_api
@@ -41,8 +40,3 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
         del seconds
 
     monkeypatch.setattr(time, "sleep", skip)
-
-
-@pytest.fixture
-def wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(console, "width", 200)

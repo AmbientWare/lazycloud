@@ -4,9 +4,7 @@ from uuid import uuid4
 
 import pytest
 from lazycloud._shared.serialization import to_json_value
-from pydantic import BaseModel, JsonValue, SecretBytes, SecretStr, TypeAdapter, field_serializer
-
-_JSON_VALUE = TypeAdapter[JsonValue](JsonValue)
+from pydantic import BaseModel, SecretBytes, SecretStr, field_serializer
 
 
 class _SecretSerializerPayload(BaseModel):

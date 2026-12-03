@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,11 +24,16 @@ def job() -> int:
 """
 
 
-def test_every_app_takes_its_workloads_before_any_app_is_pruned(
+def test_every_app_takes_its_workloads_before_any_app_is_pruned_and_a_diff_deploys_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     import_project(tmp_path, monkeypatch, "apps", APPS)
     serve_deployment(fake_api, set())
+
+    preview = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--diff", "--prune")
+
+    assert preview.exit_code == 0, preview.output
+    assert fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployments") == []
 
     result = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--prune")
 
@@ -41,3 +47,53 @@ def test_every_app_takes_its_workloads_before_any_app_is_pruned(
         ("live", True, ["job"]),
         ("gone", True, []),
     ]
+
+
+SHARED_APP = {
+    "app_definition.py": 'from lazycloud import App\napp = App("example")\n'
+    'pod = app.pod(name="worker")\n',
+    "workloads.py": "from app_definition import app\nalias = app\n"
+    "@app.function()\ndef hello(): return 1\n",
+}
+SEVERAL_APPS = {
+    "several_apps.py": 'from lazycloud import App\nfirst = App("first")\nsecond = App("second")\n'
+    "@second.function()\ndef job(): return 1\n"
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "target", "planned"),
+    [
+        pytest.param(SHARED_APP, "workloads.py", ("example", ["worker", "hello"]), id="file"),
+        pytest.param(SHARED_APP, "workloads:app", ("example", ["worker", "hello"]), id="app"),
+        pytest.param(SEVERAL_APPS, "several_apps.py:second", ("second", ["job"]), id="one-of-two"),
+        pytest.param(SEVERAL_APPS, "several_apps.py", None, id="ambiguous"),
+        pytest.param({"empty.py": "def helper(): return 1\n"}, "empty.py", None, id="no-app"),
+    ],
+)
+def test_a_deploy_target_selects_exactly_one_app_or_plans_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_api: FakeApi,
+    files: dict[str, str],
+    target: str,
+    planned: tuple[str, list[str]] | None,
+) -> None:
+    for name, source in files.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    serve_deployment(fake_api, set())
+
+    result = invoke_cli("deploy", target, "--diff")
+
+    plans = [
+        (r.path.split("/")[5], [item["name"] for item in r.json()["workloads"]])
+        for r in fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployment-plan")
+    ]
+    if planned is None:
+        assert result.exit_code != 0
+        assert plans == []
+    else:
+        assert result.exit_code == 0, result.output
+        assert plans == [planned]

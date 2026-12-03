@@ -75,7 +75,5 @@ def test_a_devbox_installs_the_agents_released_at_deploy(registry: Registry) -> 
         "a newer release changes the build step, so the next build installs it"
     )
 
-
-def test_an_unreadable_registry_fails_the_deploy_with_its_reason(registry: Registry) -> None:
     with pytest.raises(AgentVersionError, match="@openai/codex"):
         agent_harness.agent_install_commands([AgentHarness.Codex], lazycloud.Image().architecture)

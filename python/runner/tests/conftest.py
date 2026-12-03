@@ -100,7 +100,7 @@ class RunnerClient:
 
 class HttpRunner(RunnerClient):
     def __init__(self, workdir: Path, handler: str, kind: str) -> None:
-        self.path = str(workdir / f"{kind}.sock")
+        self.path = str(workdir / f"{handler.rpartition(':')[2]}.sock")
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(self.path)
         listener.listen()
