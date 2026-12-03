@@ -5,7 +5,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
-from lazycloud.clients.api import ApiClient, _path, pages
+from lazycloud.clients.api import ApiClient, _path, _query, pages, workspace_path
 from lazycloud.contracts.api import (
     AwsConnection,
     AwsConnectionAuthorization,
@@ -35,12 +35,10 @@ class ComputeApi:
     api: ApiClient
 
     def summary(self, workspace: str) -> ComputeSummary:
-        return self.api._send(
-            ComputeSummary, "GET", _path("v1", "workspaces", workspace, "compute")
-        )
+        return self.api._send(ComputeSummary, "GET", workspace_path(workspace, "compute"))
 
     def workloads(self, workspace: str) -> list[ComputeWorkload]:
-        path = _path("v1", "workspaces", workspace, "compute", "workloads")
+        path = workspace_path(workspace, "compute", "workloads")
         return [
             item
             for page in pages(lambda cursor: self._page(ComputeWorkloadPage, path, cursor))
@@ -48,7 +46,7 @@ class ComputeApi:
         ]
 
     def machines(self, workspace: str) -> list[Machine]:
-        path = _path("v1", "workspaces", workspace, "machines")
+        path = workspace_path(workspace, "machines")
         return [
             item
             for page in pages(lambda cursor: self._page(MachinePage, path, cursor))
@@ -102,10 +100,7 @@ class ComputeApi:
         self.api._send(None, "DELETE", _path("v1", "machines", machine))
 
     def _page(self, model: type[PageT], path: str, cursor: str | None) -> PageT:
-        params: dict[str, str | int] = {"limit": _PAGE_LIMIT}
-        if cursor:
-            params["cursor"] = cursor
-        return self.api._send(model, "GET", path, params=params)
+        return self.api._send(model, "GET", path, params=_query(limit=_PAGE_LIMIT, cursor=cursor))
 
 
 __all__ = ["ComputeApi"]

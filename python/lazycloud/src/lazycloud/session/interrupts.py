@@ -8,7 +8,10 @@ from types import FrameType
 from typing import TYPE_CHECKING, TypeVar
 from uuid import UUID
 
+from typing_extensions import Never
+
 if TYPE_CHECKING:
+    from lazycloud.clients.workloads import WorkloadsClient
     from lazycloud.session.task import Task
 
 T = TypeVar("T")
@@ -65,6 +68,18 @@ def _hold_sigint() -> _HeldSigint | None:
     return held
 
 
+def stop_interrupted_container(
+    client: WorkloadsClient, container_id: str, interruption: BaseException
+) -> Never:
+    try:
+        _, again = uninterrupted(
+            lambda: client.api.stop_container(client.workspace, UUID(container_id))
+        )
+    except Exception as cleanup_error:
+        raise interruption from cleanup_error
+    raise again or interruption
+
+
 def cancel_tasks(tasks: Sequence[Task]) -> list[Exception]:
     failures: list[Exception] = []
     interrupted: KeyboardInterrupt | None = None
@@ -87,4 +102,4 @@ def cancel_tasks(tasks: Sequence[Task]) -> list[Exception]:
     return failures
 
 
-__all__ = ["cancel_tasks", "uninterrupted"]
+__all__ = ["cancel_tasks", "stop_interrupted_container", "uninterrupted"]

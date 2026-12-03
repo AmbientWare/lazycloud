@@ -11,25 +11,18 @@ import uuid
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from lazycloud.clients.api import ApiClient
 from lazycloud.contracts.api import Schedule, WorkloadKind
 
 from lazycloud import Secret
-from tests.live import eventually
-from tests.project import import_project
+from tests.live import ENDPOINT, TOKEN, WORKSPACE, eventually
+from tests.project import deploy_project
 
-ENDPOINT = os.environ.get("LAZYCLOUD_TEST_ENDPOINT", "")
-TOKEN = os.environ.get("LAZYCLOUD_TEST_TOKEN", "")
-WORKSPACE = os.environ.get("LAZYCLOUD_TEST_WORKSPACE", "")
 OTHER_WORKSPACE = os.environ.get("LAZYCLOUD_TEST_OTHER_WORKSPACE", "other")
 
-pytestmark = [
-    pytest.mark.skipif(not (ENDPOINT and TOKEN and WORKSPACE), reason="needs a running platform"),
-    pytest.mark.usefixtures("isolated_imports"),
-]
+pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 
 APP = """\
 import os
@@ -129,21 +122,8 @@ def callbacks() -> Iterator[tuple[str, list[tuple[dict[str, str], bytes]]]]:
 
 
 @pytest.fixture
-def platform(monkeypatch: pytest.MonkeyPatch) -> ApiClient:
-    monkeypatch.setenv("LAZYCLOUD_ENDPOINT", ENDPOINT)
-    monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
-    monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
+def platform() -> ApiClient:
     return ApiClient(endpoint=ENDPOINT, token=TOKEN, timeout_seconds=60)
-
-
-def _deploy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, callback: str
-) -> tuple[str, ModuleType]:
-    app = f"wr{uuid.uuid4().hex[:10]}"
-    source = APP.format(app=app, callback=callback, other=OTHER_WORKSPACE)
-    loaded = import_project(tmp_path, monkeypatch, f"{app}_mod", source)
-    loaded.app.deploy(source_root=tmp_path)
-    return app, loaded
 
 
 def _logs(client: ApiClient, task_id: str) -> list[str]:
@@ -165,7 +145,10 @@ def test_workload_runtime_end_to_end(
     url, received = callbacks
     value = f"s3cr3t-{uuid.uuid4().hex}"
     Secret("E2E_TOKEN").set(value)
-    app, module = _deploy(tmp_path, monkeypatch, url)
+    app = f"wr{uuid.uuid4().hex[:10]}"
+    module = deploy_project(
+        tmp_path, monkeypatch, APP.format(app=app, callback=url, other=OTHER_WORKSPACE)
+    )
 
     began = time.monotonic()
     call = module.parent.spawn(3)

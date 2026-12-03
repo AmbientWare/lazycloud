@@ -5,7 +5,6 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from typing import Any
 
 import pytest
 from lazycloud.abstractions import sandbox as sandbox_module
@@ -21,6 +20,7 @@ from lazycloud.clients.workloads import WorkloadsClient
 import lazycloud
 from lazycloud import exceptions
 from tests.api_server import (
+    TEAM,
     TOKEN,
     ApiRequest,
     FakeApi,
@@ -28,22 +28,18 @@ from tests.api_server import (
     error_reply,
     json_reply,
     press_ctrl_c,
-    serve_sources,
+    serve_deployment,
 )
 from tests.cli import invoke_cli
 from tests.project import import_project
-from tests.records import container_record
+from tests.records import IMAGE_ID, NOW, RELEASE_ID, container_record, workload_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-NOW = "2026-10-01T12:00:00Z"
-IMAGE_ID = "img_0123456789abcdef01234567"
-RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
 DEPLOYMENT = "0192f0a0-0000-7000-8000-0000000000d1"
 SNAPSHOT = "0192f0a0-0000-7000-8000-0000000000e1"
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-TEAM = "/v1/workspaces/team"
 BOX = f"{TEAM}/containers/{CONTAINER}"
 WEB = f"{TEAM}/apps/tools/workloads/pod/web"
 
@@ -78,14 +74,10 @@ scratch = app.sandbox(name="scratch", ports=[8000], block_network=True)
 """
 
 
-def _release(spec: dict[str, Any], **extra: object) -> dict[str, object]:
-    return {"id": RELEASE, "name": spec["name"], "created_at": NOW, "spec": spec, **extra}
-
-
 def _instance(state: str = "pending", **extra: object) -> dict[str, object]:
     return {
         "id": CONTAINER,
-        "release_id": RELEASE,
+        "release_id": RELEASE_ID,
         "app": "tools",
         "name": "scratch",
         "kind": "sandbox",
@@ -95,83 +87,15 @@ def _instance(state: str = "pending", **extra: object) -> dict[str, object]:
     }
 
 
-def _deployed(name: str = "web", **extra: object) -> dict[str, object]:
-    return {
-        "id": DEPLOYMENT,
-        "app": "tools",
-        "name": name,
-        "kind": "pod",
-        "state": "active",
-        "version": 2,
-        "release_id": RELEASE,
-        "running_containers": 0,
-        "created_at": NOW,
-        **extra,
-    }
-
-
 def _no_content(_: ApiRequest) -> Reply:
     return 204, {}, b""
-
-
-def _serve_releases(api: FakeApi, stored: set[str]) -> None:
-    api.route("POST", f"{TEAM}/images/resolve")(
-        lambda request: json_reply(
-            {
-                "image": {
-                    "id": IMAGE_ID,
-                    "python_version": request.json()["python_version"],
-                    "architecture": "amd64",
-                    "ready": True,
-                    "created_at": NOW,
-                }
-            }
-        )
-    )
-
-    serve_sources(api, stored)
-
-    @api.route("POST", f"{TEAM}/apps/tools/deployment-plan")
-    def plan(request: ApiRequest) -> Reply:
-        listed: list[dict[str, Any]] = request.json()["workloads"]
-        items: list[dict[str, object]] = [
-            {"kind": item["kind"], "name": item["name"], "action": "add", "versions": 0}
-            for item in listed
-        ]
-        return json_reply({"app": "tools", "prune": False, "items": items})
-
-    @api.route("POST", f"{TEAM}/apps/tools/deployments")
-    def deploy(request: ApiRequest) -> Reply:
-        workloads: list[dict[str, Any]] = request.json()["workloads"]
-        return json_reply(
-            {
-                "app": {
-                    "id": DEPLOYMENT,
-                    "name": "tools",
-                    "state": "active",
-                    "workloads": len(workloads),
-                    "running_containers": 0,
-                    "created_at": NOW,
-                },
-                "releases": [
-                    _release(spec, version=1, url=f"https://{spec['name']}.example.test")
-                    for spec in workloads
-                ],
-                "pruned": [],
-                "removed_versions": 0,
-            }
-        )
-
-    api.route("POST", f"{TEAM}/apps/tools/releases")(
-        lambda request: json_reply(_release(request.json()))
-    )
 
 
 def test_app_deploy_sends_pods_and_devboxes_with_their_defaults_and_never_sandboxes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    _serve_releases(fake_api, set())
+    serve_deployment(fake_api, set())
 
     result = invoke_cli("deploy", "tools.py")
 
@@ -218,7 +142,7 @@ def test_a_deploy_refused_after_its_builds_prints_each_refusal(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    _serve_releases(fake_api, set())
+    serve_deployment(fake_api, set())
     refusal = {
         "kind": "pod",
         "name": "box",
@@ -257,7 +181,7 @@ def test_single_pod_deploy_card_shows_role_keep_warm_and_preemptible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    _serve_releases(fake_api, set())
+    serve_deployment(fake_api, set())
 
     result = invoke_cli("--json", "deploy", "tools:web")
     card = invoke_cli("deploy", "tools:web")
@@ -273,7 +197,7 @@ def test_pod_instances_start_from_the_prepared_release_and_terminate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    _serve_releases(fake_api, set())
+    serve_deployment(fake_api, set())
     fake_api.route("POST", f"{TEAM}/instances")(
         lambda request: json_reply(
             _instance(
@@ -287,20 +211,20 @@ def test_pod_instances_start_from_the_prepared_release_and_terminate(
         )
     )
     fake_api.route("POST", f"{BOX}/stop")(
-        lambda request: json_reply(container_record(CONTAINER, RELEASE, stop_reason="stopped"))
+        lambda request: json_reply(container_record(CONTAINER, RELEASE_ID, stop_reason="stopped"))
     )
 
     instance = tools.web.create(timeout_seconds=60)
     stopped = instance.terminate()
     run = invoke_cli("run", "tools:web", "echo", "hi")
 
-    assert (instance.container_id, instance.stub_id) == (CONTAINER, RELEASE)
+    assert (instance.container_id, instance.stub_id) == (CONTAINER, RELEASE_ID)
     assert (instance.url, instance.timeout_seconds) == ("https://instance.example.test", 60)
     assert stopped is True
     first, second = fake_api.calls("POST", f"{TEAM}/instances")
-    assert first.json() == {"release_id": RELEASE, "timeout_seconds": 60}
+    assert first.json() == {"release_id": RELEASE_ID, "timeout_seconds": 60}
     assert second.json() == {
-        "release_id": RELEASE,
+        "release_id": RELEASE_ID,
         "command": ["echo", "hi"],
         "timeout_seconds": -1,
     }
@@ -317,15 +241,31 @@ def test_pod_lifecycle_resolves_its_deployment_by_app_and_name(
     @fake_api.route("GET", f"{TEAM}/workloads")
     def workloads(request: ApiRequest) -> Reply:
         named = request.query.get("name") == ["web"]
-        return json_reply({"workloads": [_deployed()] if named else []})
+        return json_reply(
+            {
+                "workloads": [workload_record(DEPLOYMENT, "web", app="tools", kind="pod")]
+                if named
+                else []
+            }
+        )
 
     for action in ("stop", "start", "scale"):
         fake_api.route("POST", f"{WEB}/{action}")(
             lambda request: json_reply(
-                _deployed(scaling={"min_containers": 2, "max_containers": 2})
+                workload_record(
+                    DEPLOYMENT,
+                    "web",
+                    app="tools",
+                    kind="pod",
+                    scaling={"min_containers": 2, "max_containers": 2},
+                )
             )
         )
-    fake_api.route("DELETE", WEB)(lambda request: json_reply(_deployed(state="deleted")))
+    fake_api.route("DELETE", WEB)(
+        lambda request: json_reply(
+            workload_record(DEPLOYMENT, "web", app="tools", kind="pod", state="deleted")
+        )
+    )
 
     tools.web.scale(2)
     tools.web.pause()
@@ -352,7 +292,7 @@ def test_sandbox_create_prepares_an_empty_workspace_waits_and_exposes_its_ports(
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
     monkeypatch.setattr(sandbox_module, "SANDBOX_WAIT_POLL_INTERVAL_SECONDS", 0)
     stored: set[str] = set()
-    _serve_releases(fake_api, stored)
+    serve_deployment(fake_api, stored)
     fake_api.route("POST", f"{TEAM}/instances")(lambda request: json_reply(_instance(), 201))
     connects: list[int] = []
 
@@ -382,23 +322,23 @@ def test_sandbox_create_prepares_an_empty_workspace_waits_and_exposes_its_ports(
         "block_network": True,
     }
     assert spec["keep_warm_seconds"] == 600
-    assert fake_api.calls("POST", f"{TEAM}/instances")[0].json() == {"release_id": RELEASE}
+    assert fake_api.calls("POST", f"{TEAM}/instances")[0].json() == {"release_id": RELEASE_ID}
     assert len(connects) == 2
     assert fake_api.calls("POST", f"{BOX}/ports")[0].json() == {"port": 8000}
-    assert (instance.id, instance.stub_id) == (CONTAINER, RELEASE)
+    assert (instance.id, instance.stub_id) == (CONTAINER, RELEASE_ID)
 
 
 def test_a_sandbox_that_stops_while_starting_is_terminated_and_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    tools.scratch.stub_id = RELEASE
+    tools.scratch.stub_id = RELEASE_ID
     fake_api.route("POST", f"{TEAM}/instances")(lambda request: json_reply(_instance(), 201))
     fake_api.route("POST", f"{BOX}/connect")(
         lambda request: error_reply("conflict", "the container stopped: start_failed", 409)
     )
     fake_api.route("POST", f"{BOX}/stop")(
-        lambda request: json_reply(container_record(CONTAINER, RELEASE))
+        lambda request: json_reply(container_record(CONTAINER, RELEASE_ID))
     )
 
     with pytest.raises(SandboxConnectionError, match="readiness failed") as failure:
@@ -407,7 +347,7 @@ def test_a_sandbox_that_stops_while_starting_is_terminated_and_reported(
 
     assert failure.value.state == "the container stopped: start_failed"
     assert len(fake_api.calls("POST", f"{BOX}/stop")) == 1
-    assert restored[0].json() == {"release_id": RELEASE}
+    assert restored[0].json() == {"release_id": RELEASE_ID}
 
     with pytest.raises(SandboxConnectionError):
         tools.scratch.create_from_memory_snapshot(SNAPSHOT)
@@ -418,7 +358,7 @@ def test_ctrl_c_while_a_sandbox_is_created_terminates_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    tools.scratch.stub_id = RELEASE
+    tools.scratch.stub_id = RELEASE_ID
 
     @fake_api.route("POST", f"{TEAM}/instances")
     def create(request: ApiRequest) -> Reply:
@@ -426,7 +366,7 @@ def test_ctrl_c_while_a_sandbox_is_created_terminates_it(
         return json_reply(_instance(), 201)
 
     fake_api.route("POST", f"{BOX}/stop")(
-        lambda request: json_reply(container_record(CONTAINER, RELEASE))
+        lambda request: json_reply(container_record(CONTAINER, RELEASE_ID))
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -441,7 +381,7 @@ def test_a_ctrl_c_during_sandbox_cleanup_waits_for_the_termination(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi, ending: str
 ) -> None:
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
-    tools.scratch.stub_id = RELEASE
+    tools.scratch.stub_id = RELEASE_ID
 
     @fake_api.route("POST", f"{TEAM}/instances")
     def create(request: ApiRequest) -> Reply:
@@ -458,7 +398,7 @@ def test_a_ctrl_c_during_sandbox_cleanup_waits_for_the_termination(
         press_ctrl_c()
         if ending == "interrupted":
             return error_reply("internal", "termination failed", 500)
-        return json_reply(container_record(CONTAINER, RELEASE))
+        return json_reply(container_record(CONTAINER, RELEASE_ID))
 
     with pytest.raises(KeyboardInterrupt) as raised:
         tools.scratch.create()
@@ -470,7 +410,7 @@ def test_a_ctrl_c_during_sandbox_cleanup_waits_for_the_termination(
 
 def _sandbox(fake_api: FakeApi) -> SandboxInstance:
     client = WorkloadsClient(ApiClient(endpoint=fake_api.url, token=TOKEN), "team")
-    return SandboxInstance(container_id=CONTAINER, stub_id=RELEASE, client=client)
+    return SandboxInstance(container_id=CONTAINER, stub_id=RELEASE_ID, client=client)
 
 
 def _process(running: bool, **extra: object) -> dict[str, object]:
@@ -627,7 +567,7 @@ def test_sandbox_ports_network_lifetime_snapshots_and_termination(fake_api: Fake
             {
                 "id": SNAPSHOT,
                 "container_id": CONTAINER,
-                "release_id": RELEASE,
+                "release_id": RELEASE_ID,
                 "state": "available",
                 "created_at": NOW,
             },
@@ -638,7 +578,7 @@ def test_sandbox_ports_network_lifetime_snapshots_and_termination(fake_api: Fake
         lambda request: json_reply({"image_id": IMAGE_ID}, 201)
     )
     fake_api.route("POST", f"{BOX}/stop")(
-        lambda request: json_reply(container_record(CONTAINER, RELEASE))
+        lambda request: json_reply(container_record(CONTAINER, RELEASE_ID))
     )
 
     url = sandbox.expose_port(3000)
@@ -668,7 +608,7 @@ def test_sandbox_listing_and_stats(
     tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
     row: dict[str, object] = {
         "id": CONTAINER,
-        "release_id": RELEASE,
+        "release_id": RELEASE_ID,
         "app": "tools",
         "name": "scratch",
         "status": "running",
@@ -705,7 +645,7 @@ def test_container_attach_follows_a_pod_command_to_its_exit_code(fake_api: FakeA
         lambda request: json_reply(
             container_record(
                 CONTAINER,
-                RELEASE,
+                RELEASE_ID,
                 (state := next(states, "stopped")),
                 kind="pod",
                 exit_code=3 if state else None,
@@ -737,7 +677,7 @@ def test_container_checkpoint_snapshots_the_container(fake_api: FakeApi) -> None
             {
                 "id": request.json()["snapshot_id"],
                 "container_id": CONTAINER,
-                "release_id": RELEASE,
+                "release_id": RELEASE_ID,
                 "state": "available",
                 "created_at": NOW,
             },
@@ -867,7 +807,7 @@ def test_devbox_start_reports_a_new_failure(
     failed = _devbox(
         "stopped",
         "failed",
-        failed_container_id=RELEASE,
+        failed_container_id=RELEASE_ID,
         phase_reason="exit code 3: seed the devbox root: no space left on device",
     )
     _serve_devbox(fake_api, _devbox("starting", "starting"), failed)
@@ -953,7 +893,13 @@ def test_ssh_names_why_a_pod_cannot_be_reached(fake_api: FakeApi) -> None:
     @fake_api.route("GET", f"{TEAM}/workloads")
     def workloads(request: ApiRequest) -> Reply:
         if request.query.get("name") == ["web"]:
-            return json_reply({"workloads": [_deployed(state="stopped")]})
+            return json_reply(
+                {
+                    "workloads": [
+                        workload_record(DEPLOYMENT, "web", app="tools", kind="pod", state="stopped")
+                    ]
+                }
+            )
         return json_reply({"workloads": []})
 
     missing = invoke_cli("ssh", "nothing")

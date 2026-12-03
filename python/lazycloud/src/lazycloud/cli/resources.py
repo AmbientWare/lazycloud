@@ -11,6 +11,7 @@ import typer
 from pydantic import JsonValue
 from rich.text import Text
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import duration
 from lazycloud._terminal.streams import console
@@ -19,7 +20,6 @@ from lazycloud.abstractions.pod import PodOperationError, attach_container
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import (
     emit,
-    json_default,
     json_output_enabled,
     print_payload,
     table,
@@ -210,7 +210,7 @@ def cloud_validate(
         ctx,
         payload=response.model_dump(mode="json"),
         view=result_card(
-            json_default(summary),
+            to_json_value(summary),
             title="AWS authorization validated" if failure is None else "AWS validation failed",
             tone="success" if failure is None else "warning",
         ),
@@ -267,7 +267,7 @@ def cloud_status(
     emit(
         ctx,
         payload=response.model_dump(mode="json"),
-        view=result_card(json_default(_connection_summary(response))),
+        view=result_card(to_json_value(_connection_summary(response))),
     )
 
 
@@ -325,7 +325,7 @@ def cloud_disconnect(
             ctx,
             payload=payload,
             view=result_card(
-                json_default(_connection_summary(connection)),
+                to_json_value(_connection_summary(connection)),
                 title="AWS disconnect started",
                 tone="info",
                 message="`lazycloud cloud disconnect --wait` waits for the outcome.",
@@ -336,7 +336,7 @@ def cloud_disconnect(
         ctx,
         payload=payload,
         view=result_card(
-            json_default(_connection_summary(connection)),
+            to_json_value(_connection_summary(connection)),
             title="AWS disconnect needs your action",
             tone="warning",
             message=(
@@ -395,7 +395,7 @@ def cloud_cancel_reconnect(
         ctx,
         payload=response.model_dump(mode="json"),
         view=result_card(
-            json_default(_connection_summary(response)),
+            to_json_value(_connection_summary(response)),
             title="Reconnect cancelled",
             tone="success",
         ),
@@ -412,7 +412,7 @@ def cloud_retry(
         ctx,
         payload=response.model_dump(mode="json"),
         view=result_card(
-            json_default(_connection_summary(response)),
+            to_json_value(_connection_summary(response)),
             title="Cloud action retried",
             tone="info",
         ),

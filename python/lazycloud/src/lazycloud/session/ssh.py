@@ -12,8 +12,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from secrets import token_hex
 
+from lazycloud._shared.durable_files import write_atomic
 from lazycloud._shared.ssh import SSH_LOGIN_USER, ssh_host_label
 from lazycloud.clients.api import pages
 from lazycloud.clients.workloads import WorkloadsClient
@@ -139,7 +139,7 @@ class SshAccess:
             return False
         response = self.client.create_ssh_certificate(public_key)
         _private_directory(certificate.parent)
-        _write_atomic(certificate, response.certificate.strip() + "\n", _PUBLIC_FILE_MODE)
+        write_atomic(certificate, f"{response.certificate.strip()}\n".encode(), _PUBLIC_FILE_MODE)
         return True
 
     def write_hosts(self, hosts: list[SshPodHost]) -> None:
@@ -148,11 +148,13 @@ class SshAccess:
         _private_directory(self.paths.hosts)
         self._write_known_hosts(hosts)
         for host in hosts:
-            _write_atomic(
-                self.paths.host_config(host.alias), self._host_block(host), _PRIVATE_FILE_MODE
+            write_atomic(
+                self.paths.host_config(host.alias),
+                self._host_block(host).encode(),
+                _PRIVATE_FILE_MODE,
             )
         include = f"Include {_config_path(self.paths.hosts)}/*.conf\n"
-        _write_atomic(self.paths.config, include, _PRIVATE_FILE_MODE)
+        write_atomic(self.paths.config, include.encode(), _PRIVATE_FILE_MODE)
 
     def sync_hosts(self, hosts: list[SshPodHost], *, app: str | None = None) -> list[str]:
         self.write_hosts(hosts)
@@ -170,9 +172,9 @@ class SshAccess:
                 for line in self.paths.known_hosts.read_text(encoding="utf-8").splitlines()
                 if line.split(" ", 1)[0] not in removed
             ]
-            _write_atomic(
+            write_atomic(
                 self.paths.known_hosts,
-                "\n".join(kept) + "\n" if kept else "",
+                ("\n".join(kept) + "\n" if kept else "").encode(),
                 _PUBLIC_FILE_MODE,
             )
         return removed
@@ -245,7 +247,8 @@ class SshAccess:
         )
         kept = [line for line in existing if line.split(" ", 1)[0] not in aliases]
         pinned = [f"{host.alias} {_key_type_and_blob(host.host_public_key)}" for host in hosts]
-        _write_atomic(self.paths.known_hosts, "\n".join([*kept, *pinned]) + "\n", _PUBLIC_FILE_MODE)
+        pins = "\n".join([*kept, *pinned]) + "\n"
+        write_atomic(self.paths.known_hosts, pins.encode(), _PUBLIC_FILE_MODE)
 
     def _certificate_current(self, certificate: Path, public_key: str) -> bool:
         try:
@@ -271,7 +274,8 @@ def install_ssh_include(paths: SshPaths, *, user_config: Path | None = None) -> 
             return False
     _private_directory(target.parent)
     mode = target.stat().st_mode & 0o777 if target.exists() else _PRIVATE_FILE_MODE
-    _write_atomic(target, f"{include}\n\n{existing}" if existing else f"{include}\n", mode)
+    content = f"{include}\n\n{existing}" if existing else f"{include}\n"
+    write_atomic(target, content.encode(), mode)
     return True
 
 
@@ -425,24 +429,6 @@ def _quoted_exec(command: str) -> str:
 
 def _private_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True, mode=_DIRECTORY_MODE)
-
-
-def _write_atomic(path: Path, content: str, mode: int) -> None:
-    staged = path.with_name(f".{path.name}.{os.getpid()}.{token_hex(4)}")
-    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.fchmod(descriptor, mode)
-        view = memoryview(content.encode("utf-8"))
-        while view:
-            view = view[os.write(descriptor, view) :]
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    try:
-        os.replace(staged, path)
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
 
 
 __all__ = [

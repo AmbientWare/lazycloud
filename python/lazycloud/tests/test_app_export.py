@@ -20,7 +20,7 @@ from typer.testing import Result
 
 from tests.api_server import TOKEN, ApiRequest, FakeApi, Reply, json_reply, press_ctrl_c
 from tests.cli import invoke_cli
-from tests.records import NOW, ndjson, task_record
+from tests.records import NOW, ndjson, record_id, task_record, workload_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -47,24 +47,8 @@ def build_summary(sales: list[Sale]) -> Summary:
     return Summary(total=sum(s.amount for s in sales), regions=[s.region_name for s in sales])
 
 
-def _uuid(index: int) -> str:
-    return f"0192f0a0-0000-7000-8000-{index:012d}"
-
-
-def _workload(
-    index: int, name: str, state: str = "active", kind: str = "function"
-) -> dict[str, object]:
-    return {
-        "id": _uuid(index),
-        "app": "reports",
-        "name": name,
-        "kind": kind,
-        "state": state,
-        "running_containers": 0,
-        "version": 1,
-        "release_id": _uuid(100 + index),
-        "created_at": NOW,
-    }
+def _workload(index: int, name: str, **extra: object) -> dict[str, object]:
+    return workload_record(record_id(index), name, release_id=record_id(100 + index), **extra)
 
 
 def _function(name: str, release_id: str, contract: dict[str, Any] | None) -> dict[str, object]:
@@ -95,11 +79,11 @@ def _contract(func: Callable[..., Any]) -> dict[str, Any]:
 
 
 def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) -> dict[str, str]:
-    releases = {name: _uuid(100 + index) for index, name in enumerate(contracts, start=1)}
+    releases = {name: record_id(100 + index) for index, name in enumerate(contracts, start=1)}
     workloads = [_workload(index, name) for index, name in enumerate(contracts, start=1)]
     pages: dict[str | None, dict[str, object]] = {
         None: {"workloads": workloads[:1], "next_cursor": "page-2"},
-        "page-2": {"workloads": [*workloads[1:], _workload(9, "retired", "deleted")]},
+        "page-2": {"workloads": [*workloads[1:], _workload(9, "retired", state="deleted")]},
     }
 
     @api.route("GET", WORKLOADS)
@@ -172,14 +156,14 @@ def test_export_writes_a_typed_package_whose_functions_run_remotely(
     signature = inspect.signature(clients.summarize_sales.remote)
     assert str(signature) == "(values: 'list[int]', *, scale: 'int' = 1) -> 'int'"
 
-    _serve_task(fake_api, "summarize_sales", _uuid(201), result=12)
+    _serve_task(fake_api, "summarize_sales", record_id(201), result=12)
     assert clients.summarize_sales.remote([1, 2, 3], scale=2) == 12
     assert _submitted(fake_api, "summarize_sales") == [
         {"input": {"encoding": "json", "value": {"args": [[1, 2, 3]], "kwargs": {"scale": 2}}}}
     ]
 
     _serve_task(
-        fake_api, "build_summary", _uuid(202), result={"total": 7, "regions": ["east", "west"]}
+        fake_api, "build_summary", record_id(202), result={"total": 7, "regions": ["east", "west"]}
     )
     sale = clients.build_summary.Sale
     summary = clients.build_summary.remote(
@@ -201,7 +185,7 @@ def test_generated_function_raises_the_remote_failure(tmp_path: Path, fake_api: 
     exception = base64.b64encode(cloudpickle_bytes(ValueError("no sales"))).decode()
     failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
     _serve_task(
-        fake_api, "summarize_sales", _uuid(203), failure={**failure, "exception": exception}
+        fake_api, "summarize_sales", record_id(203), failure={**failure, "exception": exception}
     )
 
     with pytest.raises(ValueError, match="no sales"):
@@ -216,7 +200,7 @@ def test_ctrl_c_cancels_the_task_a_generated_function_started(
     assert _export("reports", "-o", str(tmp_path / "lazycloud_clients")).exit_code == 0
     sys.path.insert(0, str(tmp_path))
     clients = importlib.import_module("lazycloud_clients.reports")
-    task_id = _uuid(204)
+    task_id = record_id(204)
     tasks = "/v1/workspaces/team/tasks"
 
     @fake_api.route("POST", f"{FUNCTIONS}/summarize_sales/run")
@@ -247,7 +231,7 @@ def test_a_new_release_needs_a_new_export(tmp_path: Path, fake_api: FakeApi) -> 
 
     @fake_api.route("GET", f"{FUNCTIONS}/summarize_sales")
     def redeployed(_: ApiRequest) -> Reply:
-        return json_reply(_function("summarize_sales", _uuid(300), _contract(summarize_sales)))
+        return json_reply(_function("summarize_sales", record_id(300), _contract(summarize_sales)))
 
     second = json.loads(_export("reports", "-o", str(output)).stdout)["version"]
 
@@ -385,7 +369,7 @@ def _http_detail(
     return {
         "workload": _workload(index, name, kind=kind),
         "release": {
-            "id": _uuid(100 + index),
+            "id": record_id(100 + index),
             "name": name,
             "version": 1,
             "created_at": NOW,

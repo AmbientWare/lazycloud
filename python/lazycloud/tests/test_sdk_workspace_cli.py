@@ -19,6 +19,7 @@ from tests.api_server import (
     json_reply,
 )
 from tests.cli import invoke_cli
+from tests.records import record_id
 
 
 class _Terminal(io.StringIO):
@@ -39,7 +40,7 @@ class _Workspaces:
 
     def _add(self, name: str) -> dict[str, object]:
         item: dict[str, object] = {
-            "id": f"0192f0a0-0000-7000-8000-{len(self.items):012d}",
+            "id": record_id(len(self.items)),
             "name": name,
             "state": "active",
             "role": "owner",

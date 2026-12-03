@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import os
 import sys
 from collections.abc import Callable
@@ -13,21 +12,14 @@ from lazycloud._shared.lifecycle import (
 )
 
 from runner.handler_loading import load_handler
+from runner.invocation import resolve
 from runner.protocol_models import LifecycleHooks
 
 
 def _call(reference: str, context: object) -> None:
     hook: Callable[..., Any] = load_handler(reference)
     target = getattr(hook, "func", hook)
-    result = target(context)
-    if inspect.isawaitable(result):
-        import asyncio
-
-        asyncio.run(_await(result))
-
-
-async def _await(value: Any) -> Any:
-    return await value
+    resolve(target(context))
 
 
 def startup_context(handler: str) -> LifecycleStartupContext:

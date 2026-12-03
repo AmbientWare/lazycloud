@@ -6,13 +6,12 @@ import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from secrets import token_hex
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lazycloud._shared.app_identity import ENV_PREFIX
-from lazycloud._shared.durable_files import fsync_directory
+from lazycloud._shared.durable_files import write_atomic
 from lazycloud._shared.paths import state_home
 from lazycloud.json_contracts import validate_json_object
 
@@ -270,9 +269,9 @@ def _write_config_document(
     import yaml
 
     path = settings().config_path
-    directory = _prepared_config_directory(path.parent)
+    _prepared_config_directory(path.parent)
     _refuse_if_changed_since_read(path, expected)
-    _replace_atomically(path, directory, yaml.safe_dump(data, sort_keys=True).encode("utf-8"))
+    write_atomic(path, yaml.safe_dump(data, sort_keys=True).encode("utf-8"), CONFIG_FILE_MODE)
 
 
 def _refuse_if_changed_since_read(path: Path, expected: _ConfigFileIdentity | None) -> None:
@@ -281,39 +280,7 @@ def _refuse_if_changed_since_read(path: Path, expected: _ConfigFileIdentity | No
         raise ConfigError(msg)
 
 
-def _replace_atomically(path: Path, directory: Path, payload: bytes) -> None:
-    staged = directory / f".{path.name}.{os.getpid()}.{token_hex(8)}"
-    try:
-        descriptor = _create_owner_only_file(staged)
-        try:
-            written = 0
-            while written < len(payload):
-                written += os.write(descriptor, payload[written:])
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        os.replace(staged, path)
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
-    fsync_directory(directory)
-
-
-def _create_owner_only_file(path: Path) -> int:
-    descriptor = os.open(
-        path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-        CONFIG_FILE_MODE,
-    )
-    try:
-        os.fchmod(descriptor, CONFIG_FILE_MODE)
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
-
-
-def _prepared_config_directory(directory: Path) -> Path:
+def _prepared_config_directory(directory: Path) -> None:
     try:
         status = directory.stat()
     except FileNotFoundError:
@@ -330,7 +297,6 @@ def _prepared_config_directory(directory: Path) -> Path:
     if mode & stat.S_IWOTH and not mode & stat.S_ISVTX:
         msg = f"profile config directory is writable by every user: {directory}"
         raise ConfigError(msg)
-    return directory
 
 
 def _validated_profile(name: str, raw: Mapping[str, JsonValue]) -> ClientProfile:

@@ -7,7 +7,7 @@ import pytest
 from lazycloud.cli.handler_workflows import HandlerLoadError
 from typer.testing import Result
 
-from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
+from tests.api_server import FakeApi, serve_deployment
 from tests.cli import invoke_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
@@ -18,14 +18,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi) 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
 
-    @fake_api.route("POST", "/v1/workspaces/team/apps/[^/]+/deployment-plan")
-    def plan(request: ApiRequest) -> Reply:
-        items: list[dict[str, object]] = [
-            {"kind": item["kind"], "name": item["name"], "action": "add", "versions": 0}
-            for item in request.json()["workloads"]
-        ]
-        return json_reply({"app": request.path.split("/")[5], "prune": False, "items": items})
-
+    serve_deployment(fake_api, set())
     return fake_api
 
 

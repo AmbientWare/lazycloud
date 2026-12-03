@@ -1,8 +1,10 @@
-# HTTP contracts
+# HTTP models
 
-- Use one precise `HttpModel` per wire payload: `datetime`, closed enums,
-  `{data, next}` lists, explicit byte encoding and validators for invariants.
-- Failures use HTTP status and the shared error response; per-event stream status
-  is domain data.
-- Update producers and all SDK/CLI, runner and web consumers together. Delete
-  unconsumed models.
+`_shared.http` owns `HttpModel`, the shared error response and the client
+manifest models. API models are generated, not written here.
+
+- A wire payload is one `HttpModel` with `datetime`, closed enums, explicit
+  byte encoding and validators for its invariants.
+- A failure is an HTTP status with the shared error response. Status inside
+  a stream event is domain data.
+- Delete a model nothing consumes.

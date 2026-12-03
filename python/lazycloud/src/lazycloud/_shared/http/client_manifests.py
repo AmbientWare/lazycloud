@@ -9,7 +9,6 @@ from lazycloud._shared.http.base import HttpModel
 class ClientOperationName(StringEnum):
     Remote = "remote"
     Request = "request"
-    Put = "put"
 
 
 class ClientParameter(HttpModel):

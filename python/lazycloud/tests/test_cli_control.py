@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,18 +10,25 @@ from lazycloud.cli.main import start
 from lazycloud.session.deployment import DeploymentClient
 
 import lazycloud
-from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, error_reply, json_reply
 from tests.cli import invoke_cli
-from tests.records import NOW, app_record, container_record, log_record, ndjson, task_record
+from tests.project import import_project
+from tests.records import (
+    RELEASE_ID,
+    app_record,
+    container_record,
+    log_record,
+    ndjson,
+    task_record,
+    workload_record,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-TEAM = "/v1/workspaces/team"
 APP_ID = "0192f0a0-0000-7000-8000-0000000000a1"
 WORKLOAD_ID = "0192f0a0-0000-7000-8000-0000000000b1"
 TASK_ID = "0192f0a0-0000-7000-8000-0000000000c1"
 CONTAINER_ID = "0192f0a0-0000-7000-8000-0000000000d1"
-RELEASE_ID = "0192f0a0-0000-7000-8000-0000000000e1"
 
 REPORTS = """\
 import lazycloud
@@ -39,21 +45,6 @@ def summarize_sales(values: list[int]) -> int:
 def forecast(months: int) -> int:
     return months
 """
-
-
-def _deployment(name: str = "summarize_sales", **extra: object) -> dict[str, object]:
-    return {
-        "id": WORKLOAD_ID,
-        "app": "reports",
-        "name": name,
-        "kind": "function",
-        "state": "active",
-        "running_containers": 0,
-        "version": 3,
-        "release_id": RELEASE_ID,
-        "created_at": NOW,
-        **extra,
-    }
 
 
 def test_app_commands_accept_a_name_and_report_each_outcome(fake_api: FakeApi) -> None:
@@ -103,17 +94,26 @@ def test_deployment_references_resolve_names_and_versions(fake_api: FakeApi) -> 
     def workloads(request: ApiRequest) -> Reply:
         key = request.query.get("name", request.query.get("id", [""]))[0]
         matches = {
-            "summarize_sales": [_deployment()],
-            WORKLOAD_ID: [_deployment()],
-            "shared": [_deployment("shared", app="reports"), _deployment("shared", app="billing")],
+            "summarize_sales": [workload_record(WORKLOAD_ID, "summarize_sales")],
+            WORKLOAD_ID: [workload_record(WORKLOAD_ID, "summarize_sales")],
+            "shared": [
+                workload_record(WORKLOAD_ID, "shared"),
+                workload_record(WORKLOAD_ID, "shared", app="billing"),
+            ],
         }
         return json_reply({"workloads": matches.get(key, [])})
 
     workload = f"{TEAM}/apps/reports/workloads/function/summarize_sales"
     started = f"{workload}/start"
-    fake_api.route("POST", started)(lambda _: json_reply(_deployment()))
-    fake_api.route("POST", f"{workload}/stop")(lambda _: json_reply(_deployment(state="stopped")))
-    fake_api.route("DELETE", workload)(lambda _: json_reply(_deployment(state="deleted")))
+    fake_api.route("POST", started)(
+        lambda _: json_reply(workload_record(WORKLOAD_ID, "summarize_sales"))
+    )
+    fake_api.route("POST", f"{workload}/stop")(
+        lambda _: json_reply(workload_record(WORKLOAD_ID, "summarize_sales", state="stopped"))
+    )
+    fake_api.route("DELETE", workload)(
+        lambda _: json_reply(workload_record(WORKLOAD_ID, "summarize_sales", state="deleted"))
+    )
 
     start = invoke_cli("deployment", "start", "summarize_sales-v2")
     by_id = invoke_cli("deployment", "stop", WORKLOAD_ID)
@@ -137,9 +137,7 @@ def test_deployment_references_resolve_names_and_versions(fake_api: FakeApi) -> 
 def test_deploy_diff_previews_the_plan_without_deploying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
 ) -> None:
-    (tmp_path / "reports.py").write_text(REPORTS, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    import_project(tmp_path, monkeypatch, "reports", REPORTS)
 
     @fake_api.route("POST", f"{TEAM}/apps/reports/deployment-plan")
     def plan(request: ApiRequest) -> Reply:
@@ -226,9 +224,7 @@ def test_a_refused_deploy_fails_before_any_build_with_one_line_per_refusal(
     fake_api: FakeApi,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    (tmp_path / "reports.py").write_text(REPORTS, encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    import_project(tmp_path, monkeypatch, "reports", REPORTS)
     _refusing_plan(fake_api)
 
     for args in (("deploy", "reports.py"), ("deploy", "reports.py", "--diff")):
@@ -369,7 +365,9 @@ def test_unknown_task_ids_are_not_found(fake_api: FakeApi) -> None:
 
 
 def test_deployment_handles_submit_to_the_active_version(fake_api: FakeApi) -> None:
-    fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": [_deployment()]}))
+    fake_api.route("GET", f"{TEAM}/workloads")(
+        lambda _: json_reply({"workloads": [workload_record(WORKLOAD_ID, "summarize_sales")]})
+    )
     submitted = f"{TEAM}/apps/reports/workloads/function/summarize_sales/tasks"
     fake_api.route("POST", submitted)(
         lambda _: json_reply({"tasks": [task_record(TASK_ID, "queued")]}, 201)

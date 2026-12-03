@@ -177,7 +177,7 @@ class ApiClient:
         )
 
     def get_workspace(self, name: str) -> Workspace:
-        return self._send(Workspace, "GET", _path("v1", "workspaces", name))
+        return self._send(Workspace, "GET", workspace_path(name))
 
     def create_workspace(self, name: str, *, cloud: Literal["aws"] | None = None) -> Workspace:
         request = WorkspaceRequest(name=name, cloud=cloud) if cloud else WorkspaceRequest(name=name)
@@ -187,18 +187,18 @@ class ApiClient:
         return self._send(
             Workspace,
             "PATCH",
-            _path("v1", "workspaces", name),
+            workspace_path(name),
             body=WorkspaceRequest(name=new_name),
         )
 
     def delete_workspace(self, name: str) -> Workspace:
-        return self._send(Workspace, "DELETE", _path("v1", "workspaces", name))
+        return self._send(Workspace, "DELETE", workspace_path(name))
 
     def create_source_upload(self, workspace: str, request: SourceUploadRequest) -> SourceUpload:
         return self._send(
             SourceUpload,
             "POST",
-            _path("v1", "workspaces", workspace, "sources"),
+            workspace_path(workspace, "sources"),
             body=request,
         )
 
@@ -265,7 +265,7 @@ class ApiClient:
         return self._send(
             Deployment,
             "POST",
-            _path("v1", "workspaces", workspace, "apps", app, "deployments"),
+            workspace_path(workspace, "apps", app, "deployments"),
             body=request,
         )
 
@@ -301,7 +301,7 @@ class ApiClient:
         return self._send(
             Task,
             "GET",
-            _path("v1", "workspaces", workspace, "tasks", str(task_id)),
+            workspace_path(workspace, "tasks", str(task_id)),
             params={"wait_seconds": wait_seconds} if wait_seconds else None,
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
@@ -310,7 +310,7 @@ class ApiClient:
         return self._send(
             Payload,
             "GET",
-            _path("v1", "workspaces", workspace, "tasks", str(task_id), "result"),
+            workspace_path(workspace, "tasks", str(task_id), "result"),
         )
 
     def wait_tasks(
@@ -319,7 +319,7 @@ class ApiClient:
         return self._send(
             WaitTasksResponse,
             "POST",
-            _path("v1", "workspaces", workspace, "tasks", "wait"),
+            workspace_path(workspace, "tasks", "wait"),
             body=WaitTasksRequest(task_ids=list(task_ids), wait_seconds=wait_seconds),
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
@@ -328,7 +328,7 @@ class ApiClient:
         return self._send(
             Task,
             "POST",
-            _path("v1", "workspaces", workspace, "tasks", str(task_id), "cancel"),
+            workspace_path(workspace, "tasks", str(task_id), "cancel"),
         )
 
     def list_tasks(
@@ -348,22 +348,18 @@ class ApiClient:
             limit=limit,
             cursor=cursor,
         )
-        return self._send(
-            TaskPage, "GET", _path("v1", "workspaces", workspace, "tasks"), params=params
-        )
+        return self._send(TaskPage, "GET", workspace_path(workspace, "tasks"), params=params)
 
     def stop_tasks(self, workspace: str, task_ids: Sequence[UUID]) -> StopTasksResponse:
         return self._send(
             StopTasksResponse,
             "POST",
-            _path("v1", "workspaces", workspace, "tasks", "stop"),
+            workspace_path(workspace, "tasks", "stop"),
             body=StopTasksRequest(task_ids=list(task_ids)),
         )
 
     def rerun_task(self, workspace: str, task_id: UUID) -> Task:
-        return self._send(
-            Task, "POST", _path("v1", "workspaces", workspace, "tasks", str(task_id), "rerun")
-        )
+        return self._send(Task, "POST", workspace_path(workspace, "tasks", str(task_id), "rerun"))
 
     def list_apps(
         self,
@@ -376,23 +372,21 @@ class ApiClient:
         params = _query(
             state=state.value if state is not None else None, limit=limit, cursor=cursor
         )
-        return self._send(
-            AppPage, "GET", _path("v1", "workspaces", workspace, "apps"), params=params
-        )
+        return self._send(AppPage, "GET", workspace_path(workspace, "apps"), params=params)
 
     def get_app(self, workspace: str, app: str) -> App:
-        return self._send(App, "GET", _path("v1", "workspaces", workspace, "apps", app))
+        return self._send(App, "GET", workspace_path(workspace, "apps", app))
 
     def update_app(self, workspace: str, app: str, *, paused: bool) -> App:
         return self._send(
             App,
             "PATCH",
-            _path("v1", "workspaces", workspace, "apps", app),
+            workspace_path(workspace, "apps", app),
             body=AppUpdate(paused=paused),
         )
 
     def delete_app(self, workspace: str, app: str) -> App:
-        return self._send(App, "DELETE", _path("v1", "workspaces", workspace, "apps", app))
+        return self._send(App, "DELETE", workspace_path(workspace, "apps", app))
 
     def plan_deployment(
         self, workspace: str, app: str, request: DeploymentPlanRequest
@@ -400,7 +394,7 @@ class ApiClient:
         return self._send(
             DeploymentPlan,
             "POST",
-            _path("v1", "workspaces", workspace, "apps", app, "deployment-plan"),
+            workspace_path(workspace, "apps", app, "deployment-plan"),
             body=request,
         )
 
@@ -408,7 +402,7 @@ class ApiClient:
         return self._send(
             Release,
             "POST",
-            _path("v1", "workspaces", workspace, "apps", app, "releases"),
+            workspace_path(workspace, "apps", app, "releases"),
             body=spec,
         )
 
@@ -432,7 +426,7 @@ class ApiClient:
             cursor=cursor,
         )
         return self._send(
-            WorkloadPage, "GET", _path("v1", "workspaces", workspace, "workloads"), params=params
+            WorkloadPage, "GET", workspace_path(workspace, "workloads"), params=params
         )
 
     def get_workload(
@@ -482,21 +476,21 @@ class ApiClient:
     ) -> ContainerPage:
         params = _query(live="true" if live else None, app=app, limit=limit, cursor=cursor)
         return self._send(
-            ContainerPage, "GET", _path("v1", "workspaces", workspace, "containers"), params=params
+            ContainerPage, "GET", workspace_path(workspace, "containers"), params=params
         )
 
     def get_container(self, workspace: str, container_id: UUID) -> Container:
         return self._send(
             Container,
             "GET",
-            _path("v1", "workspaces", workspace, "containers", str(container_id)),
+            workspace_path(workspace, "containers", str(container_id)),
         )
 
     def stop_container(self, workspace: str, container_id: UUID) -> Container:
         return self._send(
             Container,
             "POST",
-            _path("v1", "workspaces", workspace, "containers", str(container_id), "stop"),
+            workspace_path(workspace, "containers", str(container_id), "stop"),
         )
 
     def stream_task_logs(
@@ -509,7 +503,7 @@ class ApiClient:
         follow: bool = False,
     ) -> Iterator[LogEntry]:
         return self._stream_logs(
-            _path("v1", "workspaces", workspace, "tasks", str(task_id), "logs"),
+            workspace_path(workspace, "tasks", str(task_id), "logs"),
             after=after,
             tail=tail,
             follow=follow,
@@ -543,7 +537,7 @@ class ApiClient:
         follow: bool = False,
     ) -> Iterator[LogEntry]:
         return self._stream_logs(
-            _path("v1", "workspaces", workspace, "containers", str(container_id), "logs"),
+            workspace_path(workspace, "containers", str(container_id), "logs"),
             after=after,
             tail=tail,
             follow=follow,
@@ -553,7 +547,7 @@ class ApiClient:
         return self._send(
             ImageResolution,
             "POST",
-            _path("v1", "workspaces", workspace, "images", "resolve"),
+            workspace_path(workspace, "images", "resolve"),
             body=definition,
         )
 
@@ -563,7 +557,7 @@ class ApiClient:
         return self._send(
             ImageResolution,
             "POST",
-            _path("v1", "workspaces", workspace, "images"),
+            workspace_path(workspace, "images"),
             body=definition,
             params={"force": "true"} if force else None,
         )
@@ -572,11 +566,11 @@ class ApiClient:
         return self._send(
             ImageResolution,
             "POST",
-            _path("v1", "workspaces", workspace, "images", image_id, "prepare"),
+            workspace_path(workspace, "images", image_id, "prepare"),
         )
 
     def get_image(self, workspace: str, image_id: str) -> Image:
-        return self._send(Image, "GET", _path("v1", "workspaces", workspace, "images", image_id))
+        return self._send(Image, "GET", workspace_path(workspace, "images", image_id))
 
     def get_image_build(
         self, workspace: str, build_id: UUID, *, wait_seconds: int = 0
@@ -584,7 +578,7 @@ class ApiClient:
         return self._send(
             ImageBuild,
             "GET",
-            _path("v1", "workspaces", workspace, "image-builds", str(build_id)),
+            workspace_path(workspace, "image-builds", str(build_id)),
             params={"wait_seconds": wait_seconds} if wait_seconds else None,
             read_timeout=wait_seconds + _WAIT_READ_MARGIN_SECONDS if wait_seconds else None,
         )
@@ -597,7 +591,7 @@ class ApiClient:
         after: int = 0,
         follow: bool = False,
     ) -> Iterator[ImageBuildLogEntry]:
-        path = _path("v1", "workspaces", workspace, "image-builds", str(build_id), "logs")
+        path = workspace_path(workspace, "image-builds", str(build_id), "logs")
         return self._stream_lines(ImageBuildLogEntry, path, after=after, tail=None, follow=follow)
 
     def _stream_logs(
@@ -660,17 +654,15 @@ class ApiClient:
     def list_secrets(
         self, workspace: str, *, cursor: str | None = None, limit: int | None = None
     ) -> SecretPage:
-        params: dict[str, str | int] = {}
-        if cursor:
-            params["cursor"] = cursor
-        if limit is not None:
-            params["limit"] = limit
         return self._send(
-            SecretPage, "GET", _path("v1", "workspaces", workspace, "secrets"), params=params
+            SecretPage,
+            "GET",
+            workspace_path(workspace, "secrets"),
+            params=_query(cursor=cursor, limit=limit),
         )
 
     def get_secret(self, workspace: str, name: str) -> Secret:
-        return self._send(Secret, "GET", _path("v1", "workspaces", workspace, "secrets", name))
+        return self._send(Secret, "GET", workspace_path(workspace, "secrets", name))
 
     def set_secret(
         self, workspace: str, name: str, value: str, *, exists: bool | None = None
@@ -679,32 +671,25 @@ class ApiClient:
         return self._send(
             Secret,
             "PUT",
-            _path("v1", "workspaces", workspace, "secrets", name),
+            workspace_path(workspace, "secrets", name),
             body=SecretValueUpdate(value=value),
             headers=headers,
         )
 
     def delete_secret(self, workspace: str, name: str) -> None:
-        self._send(None, "DELETE", _path("v1", "workspaces", workspace, "secrets", name))
+        self._send(None, "DELETE", workspace_path(workspace, "secrets", name))
 
     def get_secret_value(self, workspace: str, name: str) -> SecretValue:
-        return self._send(
-            SecretValue, "GET", _path("v1", "workspaces", workspace, "secrets", name, "value")
-        )
+        return self._send(SecretValue, "GET", workspace_path(workspace, "secrets", name, "value"))
 
     def list_webhooks(
         self, workspace: str, *, cursor: str | None = None, limit: int | None = None
     ) -> WebhookPage:
-        params: dict[str, str | int] = {}
-        if cursor:
-            params["cursor"] = cursor
-        if limit is not None:
-            params["limit"] = limit
         return self._send(
             WebhookPage,
             "GET",
-            _path("v1", "workspaces", workspace, "webhooks"),
-            params=params,
+            workspace_path(workspace, "webhooks"),
+            params=_query(cursor=cursor, limit=limit),
         )
 
     def create_webhook(
@@ -727,7 +712,7 @@ class ApiClient:
         return self._send(
             Webhook,
             "POST",
-            _path("v1", "workspaces", workspace, "webhooks"),
+            workspace_path(workspace, "webhooks"),
             body=WebhookCreate.model_validate(fields),
         )
 
@@ -756,18 +741,18 @@ class ApiClient:
         return self._send(
             Webhook,
             "PATCH",
-            _path("v1", "workspaces", workspace, "webhooks", str(webhook)),
+            workspace_path(workspace, "webhooks", str(webhook)),
             body=WebhookUpdate.model_validate(fields),
         )
 
     def delete_webhook(self, workspace: str, webhook: UUID) -> None:
-        self._send(None, "DELETE", _path("v1", "workspaces", workspace, "webhooks", str(webhook)))
+        self._send(None, "DELETE", workspace_path(workspace, "webhooks", str(webhook)))
 
     def test_webhook(self, workspace: str, webhook: UUID) -> WebhookDelivery:
         return self._send(
             WebhookDelivery,
             "POST",
-            _path("v1", "workspaces", workspace, "webhooks", str(webhook), "test"),
+            workspace_path(workspace, "webhooks", str(webhook), "test"),
         )
 
     def list_webhook_deliveries(
@@ -778,16 +763,11 @@ class ApiClient:
         cursor: str | None = None,
         limit: int | None = None,
     ) -> WebhookDeliveryPage:
-        params: dict[str, str | int] = {}
-        if cursor:
-            params["cursor"] = cursor
-        if limit is not None:
-            params["limit"] = limit
         return self._send(
             WebhookDeliveryPage,
             "GET",
-            _path("v1", "workspaces", workspace, "webhooks", str(webhook), "deliveries"),
-            params=params,
+            workspace_path(workspace, "webhooks", str(webhook), "deliveries"),
+            params=_query(cursor=cursor, limit=limit),
         )
 
     def _client(self) -> httpx.Client:
@@ -919,17 +899,19 @@ def _api_error(response: httpx.Response) -> ApiError:
 
 
 def _query(**values: str | int | None) -> dict[str, str | int]:
-    return {name: value for name, value in values.items() if value is not None}
+    return {name: value for name, value in values.items() if value not in (None, "")}
 
 
 def _path(*segments: str) -> str:
     return "/" + "/".join(quote(segment, safe="") for segment in segments)
 
 
+def workspace_path(workspace: str, *segments: str) -> str:
+    return _path("v1", "workspaces", workspace, *segments)
+
+
 def workload_path(workspace: str, app: str, kind: WorkloadKind, name: str, *segments: str) -> str:
-    return _path(
-        "v1", "workspaces", workspace, "apps", app, "workloads", kind.value, name, *segments
-    )
+    return workspace_path(workspace, "apps", app, "workloads", kind.value, name, *segments)
 
 
 __all__ = [

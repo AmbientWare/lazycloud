@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import IO, Any
 
 import typer
-from pydantic import JsonValue
 from rich.console import RenderableType
 
 from lazycloud._shared.serialization import to_json_value
@@ -22,10 +21,6 @@ class CliContextState:
     debug: bool = False
 
 
-def json_default(value: object) -> JsonValue:
-    return to_json_value(value)
-
-
 def parse_json_argument(raw: str) -> object:
     try:
         return parse_json_value(raw)
@@ -38,7 +33,7 @@ def json_output_enabled(ctx: typer.Context) -> bool:
 
 
 def print_json_line(payload: Any, *, file: IO[str]) -> None:
-    file.write(json.dumps(json_default(payload), sort_keys=True) + "\n")
+    file.write(json.dumps(to_json_value(payload), sort_keys=True) + "\n")
     file.flush()
 
 
@@ -53,7 +48,7 @@ def print_payload(
     ctx: typer.Context,
     payload: Any,
 ) -> None:
-    normalized = json_default(payload)
+    normalized = to_json_value(payload)
     emit(
         ctx,
         payload=normalized,
@@ -85,7 +80,6 @@ def table(
 
 __all__ = [
     "emit",
-    "json_default",
     "json_output_enabled",
     "parse_json_argument",
     "print_json_line",

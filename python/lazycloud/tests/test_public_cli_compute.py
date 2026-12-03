@@ -9,7 +9,7 @@ from lazycloud.cli.main import start
 
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
 from tests.cli import invoke_cli
-from tests.records import NOW
+from tests.records import NOW, record_id
 
 MACHINE_ID = "0192f0a0-0000-7000-8000-0000000000aa"
 
@@ -19,10 +19,10 @@ pytestmark = pytest.mark.usefixtures("wide_console")
 
 def _machine(name: str, *, index: int = 0, **extra: object) -> dict[str, object]:
     return {
-        "id": f"0192f0a0-0000-7000-8000-{index:012d}",
+        "id": record_id(index),
         "name": name,
         "workspaces": ["team"],
-        "placement": f"machine:0192f0a0-0000-7000-8000-{index:012d}",
+        "placement": f"machine:{record_id(index)}",
         "provider": "agent",
         "lifecycle": "ready",
         "lifecycle_message": "",
@@ -46,7 +46,7 @@ def _machine(name: str, *, index: int = 0, **extra: object) -> dict[str, object]
 
 def _instance(index: int, **extra: object) -> dict[str, object]:
     return {
-        "id": f"0192f0a0-0000-7000-8000-{index:012d}",
+        "id": record_id(index),
         "placement": "connection:0192f0a0-0000-7000-8000-0000000000c1",
         "provider": "aws",
         "region": "us-east-2",
@@ -119,7 +119,7 @@ def test_compute_instances_and_workloads_follow_every_page(fake_api: FakeApi) ->
     fake_api.route("GET", "/v1/compute/instances")(_paged("instances", instances))
     workloads: list[dict[str, object]] = [
         {
-            "deployment_id": f"0192f0a0-0000-7000-8000-{index:012d}",
+            "deployment_id": record_id(index),
             "app": "reports",
             "name": name,
             "kind": "function",

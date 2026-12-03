@@ -19,6 +19,7 @@ from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.http.errors import HttpApiError
 from lazycloud._terminal import theme
 from lazycloud._terminal.cards import card
+from lazycloud._terminal.formatting import label
 from lazycloud._terminal.streams import error_console
 from lazycloud.abstractions.function import FunctionOperationError
 from lazycloud.cli.components.output import print_json_line
@@ -217,14 +218,10 @@ def _details_from_error_code(
             continue
         return ClientErrorDetails(
             type=code,
-            title=_CODE_TITLES.get(code, _titleize(code)),
+            title=_CODE_TITLES.get(code, label(code)),
             message=message,
         )
     return None
-
-
-def _titleize(code: str) -> str:
-    return code.replace("_", " ").capitalize()
 
 
 def render_exception(

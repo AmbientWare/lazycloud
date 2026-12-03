@@ -20,7 +20,7 @@ from lazycloud.control import api_client, resolve_control_client_config
 from lazycloud import Artifact, Disk, Map, Queue, Volume
 from tests.cli import invoke_cli
 from tests.live import until_free
-from tests.project import import_project
+from tests.project import deploy_project
 
 pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 _APP = "storagelive"
@@ -52,13 +52,6 @@ def _large_file(path: Path, size: int) -> Path:
             target.write(block)
         target.write(block[: size % len(block)])
     return path
-
-
-def _deploy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> Any:
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    loaded = import_project(tmp_path, monkeypatch, f"storage_live_{uuid.uuid4().hex[:8]}", source)
-    loaded.app.deploy(prune=True, source_root=tmp_path)
-    return loaded
 
 
 @pytest.fixture
@@ -248,7 +241,7 @@ def ping() -> str:
 
 
 def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _deploy(tmp_path / "project", monkeypatch, ARTIFACT_APP)
+    module = deploy_project(tmp_path / "project", monkeypatch, ARTIFACT_APP, prune=True)
     call = module.ping.spawn()
     assert call.get() == "pong"
     task_id = call.task_id
@@ -321,7 +314,7 @@ def record(text: str) -> str:
     target.write_text(text)
     return target.read_text()
 """
-    module = _deploy(tmp_path / "project", monkeypatch, source)
+    module = deploy_project(tmp_path / "project", monkeypatch, source, prune=True)
     volume = Volume(name)
     try:
         config = resolve_control_client_config()
@@ -362,7 +355,7 @@ def work(n: int) -> str:
     saved = lazycloud.Artifact.file(report).save()
     return saved.artifact_id
 """
-    module = _deploy(tmp_path / "inside", monkeypatch, source)
+    module = deploy_project(tmp_path / "inside", monkeypatch, source, prune=True)
     try:
         artifact_id = module.work.remote(7)
         assert Queue(queue).pop() == {"n": 7}

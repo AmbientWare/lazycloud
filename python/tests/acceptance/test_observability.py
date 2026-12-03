@@ -1,28 +1,20 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import httpx
 import pytest
 
-from tests.project import import_project
+from tests.live import ENDPOINT, TOKEN, WORKSPACE, eventually
+from tests.project import deploy_project
 
-ENDPOINT = os.environ.get("LAZYCLOUD_TEST_ENDPOINT", "")
-TOKEN = os.environ.get("LAZYCLOUD_TEST_TOKEN", "")
-WORKSPACE = os.environ.get("LAZYCLOUD_TEST_WORKSPACE", "")
-
-pytestmark = [
-    pytest.mark.skipif(not (ENDPOINT and TOKEN and WORKSPACE), reason="needs a running platform"),
-    pytest.mark.usefixtures("isolated_imports"),
-]
+pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
 
 APP = """\
 import time
@@ -88,14 +80,15 @@ class Stream:
             return
 
     def wait(self, match: Any, timeout: float = 30) -> tuple[str, str, dict[str, Any], float]:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        matched: list[tuple[str, str, dict[str, Any], float]] = []
+
+        def seen() -> bool:
             with self._lock:
-                for event in self.events:
-                    if match(event):
-                        return event
-            time.sleep(0.05)
-        raise AssertionError(f"no matching change among {len(self.events)} events")
+                matched[:] = [event for event in self.events if match(event)]
+            return bool(matched)
+
+        eventually(seen, seconds=timeout)
+        return matched[0]
 
     def close(self) -> None:
         self._response.close()
@@ -113,10 +106,7 @@ def task_change(task_id: str, status: str) -> Any:
 
 
 @pytest.fixture
-def api(monkeypatch: pytest.MonkeyPatch) -> Iterator[httpx.Client]:
-    monkeypatch.setenv("LAZYCLOUD_ENDPOINT", ENDPOINT)
-    monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
-    monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
+def api() -> Iterator[httpx.Client]:
     with httpx.Client(
         base_url=ENDPOINT, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30
     ) as client:
@@ -133,19 +123,13 @@ def _container_starts(api: httpx.Client) -> int:
     return get(api, "/v1/me/activity", measure="containers", window_seconds=900)["total"]
 
 
-def _deploy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ModuleType]:
-    app = f"ob{uuid.uuid4().hex[:10]}"
-    loaded = import_project(tmp_path, monkeypatch, f"{app}_mod", APP.format(app=app))
-    loaded.app.deploy(source_root=tmp_path)
-    return app, loaded
-
-
 def test_observability_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: httpx.Client
 ) -> None:
     ws = f"/v1/workspaces/{WORKSPACE}"
     stream = Stream()
-    app, module = _deploy(tmp_path, monkeypatch)
+    app = f"ob{uuid.uuid4().hex[:10]}"
+    module = deploy_project(tmp_path, monkeypatch, APP.format(app=app))
     starts_before = _container_starts(api)
 
     call = module.burn.spawn(8)

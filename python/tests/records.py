@@ -5,6 +5,11 @@ import json
 NOW = "2026-09-30T12:00:00Z"
 IMAGE_ID = "img_0123456789abcdef01234567"
 RELEASE_ID = "0192f0a0-0000-7000-8000-000000000002"
+APP_ID = "0192f0a0-0000-7000-8000-000000000001"
+
+
+def record_id(index: int) -> str:
+    return f"0192f0a0-0000-7000-8000-{index:012d}"
 
 
 def image_record(*, ready: bool, python_version: str = "3.12") -> dict[str, object]:
@@ -17,14 +22,31 @@ def image_record(*, ready: bool, python_version: str = "3.12") -> dict[str, obje
     }
 
 
-def app_record(app_id: str, *, state: str = "active", workloads: int = 1) -> dict[str, object]:
+def app_record(
+    app_id: str, *, name: str = "reports", state: str = "active", workloads: int = 1
+) -> dict[str, object]:
     return {
         "id": app_id,
-        "name": "reports",
+        "name": name,
         "state": state,
         "workloads": workloads,
         "running_containers": 0,
         "created_at": NOW,
+    }
+
+
+def workload_record(workload_id: str, name: str, **extra: object) -> dict[str, object]:
+    return {
+        "id": workload_id,
+        "app": "reports",
+        "name": name,
+        "kind": "function",
+        "state": "active",
+        "running_containers": 0,
+        "version": 1,
+        "release_id": RELEASE_ID,
+        "created_at": NOW,
+        **extra,
     }
 
 

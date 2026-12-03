@@ -200,16 +200,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.UvProject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.UvProject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -227,16 +223,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.PoetryProject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.PoetryProject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -254,16 +246,12 @@ class Image:
         base_image_creds: ImageCredentialInput = None,
         architecture: LinuxArchitecture | str = LinuxArchitecture.Amd64,
     ) -> Self:
-        from lazycloud.abstractions.image_project import load_python_project
-
-        return cls._from_project(
-            load_python_project(
-                path,
-                kind=ImageBuildStepKind.Pyproject,
-                python_version=python_version,
-                extras=extras,
-                groups=groups,
-            ),
+        return cls._from_python_project(
+            ImageBuildStepKind.Pyproject,
+            path,
+            python_version=python_version,
+            extras=extras,
+            groups=groups,
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,
@@ -283,6 +271,30 @@ class Image:
 
         return cls._from_project(
             load_conda_environment(path, python_version=python_version),
+            base_image=base_image,
+            base_image_creds=base_image_creds,
+            architecture=architecture,
+        )
+
+    @classmethod
+    def _from_python_project(
+        cls,
+        kind: ImageBuildStepKind,
+        path: str | Path,
+        *,
+        python_version: str | None,
+        extras: Sequence[str],
+        groups: Sequence[str],
+        base_image: str | None,
+        base_image_creds: ImageCredentialInput,
+        architecture: LinuxArchitecture | str,
+    ) -> Self:
+        from lazycloud.abstractions.image_project import load_python_project
+
+        return cls._from_project(
+            load_python_project(
+                path, kind=kind, python_version=python_version, extras=extras, groups=groups
+            ),
             base_image=base_image,
             base_image_creds=base_image_creds,
             architecture=architecture,

@@ -4,11 +4,11 @@ from typing import Annotated
 
 import typer
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud.cli.components.output import (
     emit,
-    json_default,
     table,
 )
 from lazycloud.cli.control import api_session
@@ -108,7 +108,7 @@ def secret_show(
         ctx,
         payload=payload,
         view=result_card(
-            json_default(
+            to_json_value(
                 {
                     "name": secret.name,
                     "value": payload["value"],

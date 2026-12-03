@@ -58,7 +58,7 @@ from lazycloud.exceptions import (
     SdkError,
 )
 from lazycloud.json_contracts import validate_json_object
-from lazycloud.session.interrupts import uninterrupted
+from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.session.task import retry_transient
 from lazycloud.terminal import Terminal
 
@@ -510,18 +510,13 @@ class SandboxFileSystem:
         target.write_bytes(self._download_bytes(sandbox_path))
 
     def create_directory(self, sandbox_path: str | Path, *, mode: int = 0o755) -> None:
-        self._create_directory(sandbox_path, mode=mode)
-
-    def _create_directory(self, path: str | Path, *, mode: int = 0o755) -> str:
-        path_text = _path_text(path)
         self._call(
             "create_directory",
-            path_text,
+            _path_text(sandbox_path),
             lambda container, selected: self.client.create_directory(
                 container, selected, mode=mode
             ),
         )
-        return path_text
 
     def delete_directory(self, sandbox_path: str | Path) -> None:
         self._call("delete_directory", _path_text(sandbox_path), self.client.delete_directory)
@@ -1590,7 +1585,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         except SdkError as exc:
             raise SandboxConnectionError(f"failed to create sandbox: {exc}") from exc
         if interrupted is not None:
-            self._raise_interrupted_create(str(response.id), interrupted)
+            stop_interrupted_container(self.control_client, str(response.id), interrupted)
         return self._instance_from_create_response(response, timeout_seconds=timeout_seconds)
 
     def _instance_from_create_response(
@@ -1605,7 +1600,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         except SandboxConnectionError as exc:
             self._raise_failed_create(container_id, exc)
         except (KeyboardInterrupt, SystemExit) as exc:
-            self._raise_interrupted_create(container_id, exc)
+            stop_interrupted_container(self.control_client, container_id, exc)
         instance = SandboxInstance(
             container_id=container_id,
             stub_id=ready_stub_id or str(response.release_id),
@@ -1624,7 +1619,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
                 ),
             )
         except (KeyboardInterrupt, SystemExit) as exc:
-            self._raise_interrupted_create(container_id, exc)
+            stop_interrupted_container(self.control_client, container_id, exc)
         return instance
 
     def _ready_stub_id(
@@ -1676,13 +1671,6 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     def _terminate(self, container_id: str) -> None:
         client = self.control_client
         client.api.stop_container(client.workspace, UUID(container_id))
-
-    def _raise_interrupted_create(self, container_id: str, interruption: BaseException) -> Never:
-        try:
-            _, again = uninterrupted(lambda: self._terminate(container_id))
-        except Exception as cleanup_error:
-            raise interruption from cleanup_error
-        raise again or interruption
 
     def _raise_failed_create(
         self,

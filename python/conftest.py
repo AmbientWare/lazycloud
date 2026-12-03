@@ -8,6 +8,8 @@ from types import ModuleType
 
 import pytest
 
+pytest_plugins = ["tests.live"]
+
 TEST_ENVIRONMENT_FILE = Path(__file__).parent / "tests" / "env.test"
 
 _INHERITED_PREFIXES = ("LAZYCLOUD_", "AWS_")

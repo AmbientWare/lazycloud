@@ -7,6 +7,7 @@ from typing import Annotated
 import typer
 from pydantic import JsonValue
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import empty_state, notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
@@ -15,7 +16,6 @@ from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import (
     emit,
-    json_default,
     json_output_enabled,
     print_payload,
     table,
@@ -115,7 +115,7 @@ def task_show(
     if task.failure is not None:
         failure = task.failure
         summary["error"] = f"{failure.type}: {failure.message}" if failure.type else failure.message
-    emit(ctx, payload=task.model_dump(mode="json"), view=result_card(json_default(summary)))
+    emit(ctx, payload=task.model_dump(mode="json"), view=result_card(to_json_value(summary)))
 
 
 @task_app.command("result", help="Wait for and display a task result.")

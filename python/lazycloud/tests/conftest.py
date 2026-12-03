@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import time
 import weakref
 from collections.abc import Iterator
@@ -34,21 +33,6 @@ def fake_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeApi]:
         monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
         monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
         yield api
-
-
-_LIVE_SETTINGS = {
-    name: os.environ.get(name, "")
-    for name in ("LAZYCLOUD_ENDPOINT", "LAZYCLOUD_WORKSPACE", "LAZYCLOUD_TOKEN")
-}
-
-
-@pytest.fixture
-def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    if not _LIVE_SETTINGS["LAZYCLOUD_ENDPOINT"]:
-        pytest.skip("LAZYCLOUD_ENDPOINT is unset; these tests need a running platform")
-    for name, value in _LIVE_SETTINGS.items():
-        monkeypatch.setenv(name, value)
-    yield
 
 
 @pytest.fixture

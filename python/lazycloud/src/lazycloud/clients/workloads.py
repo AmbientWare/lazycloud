@@ -10,9 +10,9 @@ from lazycloud.clients.api import (
     ApiClient,
     ApiConnectionError,
     _api_error,
-    _path,
     _query,
     workload_path,
+    workspace_path,
 )
 from lazycloud.contracts.api import (
     ContainerFile,
@@ -67,7 +67,9 @@ class WorkloadsClient:
     workspace: str
 
     def create_instance(self, request: CreateInstanceRequest) -> Instance:
-        return self.api._send(Instance, "POST", self._path("instances"), body=request)
+        return self.api._send(
+            Instance, "POST", workspace_path(self.workspace, "instances"), body=request
+        )
 
     def connect(self, container_id: UUID, *, wait_seconds: int = 0) -> Instance:
         return self.api._send(
@@ -229,13 +231,16 @@ class WorkloadsClient:
         return self.api._send(
             SandboxPage,
             "GET",
-            self._path("sandboxes"),
+            workspace_path(self.workspace, "sandboxes"),
             params=_query(app=app, limit=limit, cursor=cursor),
         )
 
     def sandbox_stats(self, *, app: str | None = None) -> SandboxStats:
         return self.api._send(
-            SandboxStats, "GET", self._path("sandboxes", "stats"), params=_query(app=app)
+            SandboxStats,
+            "GET",
+            workspace_path(self.workspace, "sandboxes", "stats"),
+            params=_query(app=app),
         )
 
     def devbox(self, app: str, name: str) -> Devbox:
@@ -254,7 +259,7 @@ class WorkloadsClient:
         return self.api._send(
             SshCertificate,
             "POST",
-            self._path("ssh", "certificates"),
+            workspace_path(self.workspace, "ssh", "certificates"),
             body=SshCertificateRequest(public_key=public_key),
         )
 
@@ -270,7 +275,7 @@ class WorkloadsClient:
         return self.api._send(
             SshHostPage,
             "GET",
-            self._path("ssh", "hosts"),
+            workspace_path(self.workspace, "ssh", "hosts"),
             params=_query(
                 app=app,
                 pod=pod,
@@ -315,10 +320,7 @@ class WorkloadsClient:
         return response
 
     def _container(self, container_id: UUID, *segments: str) -> str:
-        return self._path("containers", str(container_id), *segments)
-
-    def _path(self, *segments: str) -> str:
-        return _path("v1", "workspaces", self.workspace, *segments)
+        return workspace_path(self.workspace, "containers", str(container_id), *segments)
 
 
 def websocket_url(endpoint: str, path: str) -> str:

@@ -4,11 +4,11 @@ from typing import Annotated
 
 import typer
 
+from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.output import (
     emit,
-    json_default,
     json_output_enabled,
     table,
 )
@@ -46,7 +46,7 @@ def _print(ctx: typer.Context, domain: CustomDomainResponse) -> None:
     emit(
         ctx,
         payload=_payload(domain),
-        view=result_card(json_default(summary)),
+        view=result_card(to_json_value(summary)),
     )
     if json_output_enabled(ctx):
         return

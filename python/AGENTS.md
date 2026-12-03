@@ -1,9 +1,10 @@
 # Python
 
-- `lazycloud` is the public SDK and CLI and `runner` executes user code inside
-  containers. `lazycloud.contracts` and `lazycloud._shared` hold the wire
-  contracts and helpers they share. None imports backend code.
-- Give reusable behavior one owner and one copy. Keep single-consumer helpers
-  private; no catch-all utilities, forwarders or compatibility aliases.
-- Boundary moves update metadata, callers, tests, docs, entrypoints and lockfiles
-  together.
+`lazycloud` is the public SDK and CLI. `runner` executes user code inside
+containers. `lazycloud.contracts` and `lazycloud._shared` hold the wire
+models and helpers both load. `tests` holds their shared test helpers.
+
+- Keep a helper with one consumer private to it. No catch-all utility
+  modules.
+- Moving a module between packages updates metadata, entry points, callers,
+  tests, docs and `uv.lock` in the same change.

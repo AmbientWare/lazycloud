@@ -12,8 +12,11 @@ from threading import Thread
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
+from tests.records import APP_ID, NOW, RELEASE_ID, app_record, image_record
+
 TOKEN = "lc_test-token-0123456789"
 WORKSPACE = "team"
+TEAM = f"/v1/workspaces/{WORKSPACE}"
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def serve_sources(api: FakeApi, stored: set[str]) -> None:
-    @api.route("POST", f"/v1/workspaces/{WORKSPACE}/sources")
+    @api.route("POST", f"{TEAM}/sources")
     def sources(request: ApiRequest) -> Reply:
         sha: str = request.json()["sha256"]
         state: dict[str, object] = {"sha256": sha, "present": sha in stored}
@@ -143,6 +146,50 @@ def serve_sources(api: FakeApi, stored: set[str]) -> None:
     def upload(request: ApiRequest) -> Reply:
         stored.add(request.path.rsplit("/", 1)[1])
         return 200, {}, b""
+
+
+def serve_deployment(api: FakeApi, stored: set[str]) -> None:
+    apps = f"{TEAM}/apps/[^/]+"
+
+    def release(spec: dict[str, Any], **extra: object) -> dict[str, object]:
+        return {"id": RELEASE_ID, "name": spec["name"], "created_at": NOW, "spec": spec, **extra}
+
+    api.route("POST", f"{TEAM}/images/resolve")(
+        lambda request: json_reply(
+            {"image": image_record(ready=True, python_version=request.json()["python_version"])}
+        )
+    )
+
+    serve_sources(api, stored)
+
+    @api.route("POST", f"{apps}/deployment-plan")
+    def plan(request: ApiRequest) -> Reply:
+        body: dict[str, Any] = request.json()
+        items: list[dict[str, object]] = [
+            {"kind": item["kind"], "name": item["name"], "action": "add", "versions": 0}
+            for item in body["workloads"]
+        ]
+        return json_reply(
+            {"app": request.path.split("/")[5], "prune": body.get("prune", False), "items": items}
+        )
+
+    @api.route("POST", f"{apps}/deployments")
+    def deploy(request: ApiRequest) -> Reply:
+        workloads: list[dict[str, Any]] = request.json()["workloads"]
+        releases: list[dict[str, object]] = []
+        for spec in workloads:
+            url = {"url": f"https://{spec['name']}.example.test"} if spec["kind"] == "pod" else {}
+            releases.append(release(spec, version=1, **url))
+        return json_reply(
+            {
+                "app": app_record(APP_ID, name=request.path.split("/")[5], workloads=len(releases)),
+                "releases": releases,
+                "pruned": [],
+                "removed_versions": 0,
+            }
+        )
+
+    api.route("POST", f"{apps}/releases")(lambda request: json_reply(release(request.json())))
 
 
 def press_ctrl_c() -> None:

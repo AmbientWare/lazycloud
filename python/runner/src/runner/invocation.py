@@ -17,12 +17,7 @@ def invoke_handler(
     *,
     encoding: Encoding,
 ) -> Any:
-    result = call_handler(handler, args, kwargs, FunctionPayloadEncoding(encoding.value))
-    if inspect.isawaitable(result):
-        import asyncio
-
-        return asyncio.run(_await(result))
-    return result
+    return resolve(call_handler(handler, args, kwargs, FunctionPayloadEncoding(encoding.value)))
 
 
 def call_handler(
@@ -37,8 +32,16 @@ def call_handler(
     return handler(*args, **kwargs)
 
 
+def resolve(result: Any) -> Any:
+    if not inspect.isawaitable(result):
+        return result
+    import asyncio
+
+    return asyncio.run(_await(result))
+
+
 async def _await(value: Any) -> Any:
     return await value
 
 
-__all__ = ["call_handler", "invoke_handler"]
+__all__ = ["call_handler", "invoke_handler", "resolve"]

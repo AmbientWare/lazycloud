@@ -4,14 +4,12 @@ import time
 from dataclasses import dataclass
 from uuid import UUID
 
-from typing_extensions import Never
-
 from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
 from lazycloud.clients.api import ApiError
 from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import CreateInstanceRequest, ErrorCode
 from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
-from lazycloud.session.interrupts import uninterrupted
+from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
 from lazycloud.terminal_shell import InteractiveShell, ShellConnectionError
 
 SHELL_READY_TIMEOUT_SECONDS = 600.0
@@ -58,7 +56,7 @@ class Shell(ControlClientBinding[WorkloadsClient]):
                 raise interrupted
             self._sync_directory(session)
         except KeyboardInterrupt as exc:
-            self._stop_interrupted(session, exc)
+            stop_interrupted_container(self.control_client, session.container_id, exc)
         return session
 
     def create_existing(self, container_id: str, *, sync_dir: str | None = None) -> ShellSession:
@@ -82,7 +80,7 @@ class Shell(ControlClientBinding[WorkloadsClient]):
             )
         except KeyboardInterrupt as exc:
             if session.standalone:
-                self._stop_interrupted(session, exc)
+                stop_interrupted_container(self.control_client, session.container_id, exc)
             raise
         terminal = self.interactive_shell or InteractiveShell()
         syncer = (
@@ -122,16 +120,6 @@ class Shell(ControlClientBinding[WorkloadsClient]):
             ContainerWorkspaceSyncer(
                 container_id=session.container_id, local_dir=session.sync_dir, client=client
             ).sync_once()
-
-    def _stop_interrupted(self, session: ShellSession, interruption: KeyboardInterrupt) -> Never:
-        client = self.control_client
-        try:
-            _, again = uninterrupted(
-                lambda: client.api.stop_container(client.workspace, UUID(session.container_id))
-            )
-        except Exception as cleanup_error:
-            raise interruption from cleanup_error
-        raise again or interruption
 
 
 def wait_until_ready(
