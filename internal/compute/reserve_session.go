@@ -17,33 +17,23 @@ import (
 // before a fresh attempt supersedes it.
 const ReserveAttemptTimeout = 2 * time.Minute
 
-// ResumeOutcome is how a reserve came back from its last stop.
 type ResumeOutcome string
 
 const (
-	// ResumeMemoryRestored: the same boot, after a sleep.
 	ResumeMemoryRestored ResumeOutcome = "memory_restored"
-	// ResumeColdBoot: a new boot.
-	ResumeColdBoot ResumeOutcome = "cold_boot"
+	ResumeColdBoot       ResumeOutcome = "cold_boot"
 )
 
-// ReserveRequest is what a session asks of a host the planner is returning
-// to the reserve.
 type ReserveRequest struct {
-	// ID names this return; a later one has another.
 	ID   string
 	Mode ReserveMode
-	// GPUs the host must still find through its driver.
 	GPUs int
 }
 
-// reserveRequestID names a return to the reserve by when the host entered
-// preparing, which no heartbeat moves.
 func reserveRequestID(phaseAt time.Time) string {
 	return strconv.FormatInt(phaseAt.UnixMicro(), 10)
 }
 
-// ReserveStep is what an open session does for its host's reserve phase.
 type ReserveStep string
 
 const (
@@ -107,19 +97,13 @@ type ReserveAnswer struct {
 	Updating bool
 }
 
-// ReserveVerdict is what an answer did to the host.
 type ReserveVerdict string
 
 const (
-	// ReserveStopping: the host proved it may stop and the actuator stops
-	// it.
 	ReserveStopping ReserveVerdict = "stopping"
-	// ReserveReturned: the host could not prove it and serves again.
 	ReserveReturned ReserveVerdict = "returned"
 	// ReserveStale: the answer is for a request or boot no longer current.
-	ReserveStale ReserveVerdict = "stale"
-	// ReserveDeferred: the agent is updating; the host keeps preparing and
-	// is asked again after the update.
+	ReserveStale    ReserveVerdict = "stale"
 	ReserveDeferred ReserveVerdict = "deferred"
 )
 
@@ -185,7 +169,6 @@ func (c *Compute) AnswerReserve(ctx context.Context, host HostID, answer Reserve
 	return verdict, nil
 }
 
-// unproven says why an answer does not let the host stop, or is empty.
 func unproven(answer ReserveAnswer, row ReserveProofHostRow, live int64) string {
 	var checks []PreflightCheck
 	if err := json.Unmarshal(row.Preflight, &checks); err != nil {
@@ -206,15 +189,6 @@ func unproven(answer ReserveAnswer, row ReserveProofHostRow, live int64) string 
 	return ""
 }
 
-// settleSession moves a host whose session is opening out of the reserve
-// phases, in the session's transaction and before it records the new boot.
-//
-// Only the planner moves a stopped host to resuming, so a resuming host is
-// a requested resume. A stopping or stopped host that comes
-// back with a sleep or a new boot was not asked to: it is kept out of
-// placement and goes back through preparing, since the planner still holds
-// it as a reserve. A host joining with a reserve mode, bought for the
-// reserve, prepares to stop instead of serving.
 func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open SessionOpen) error {
 	h, err := q.ResumeHost(ctx, host)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -225,26 +199,16 @@ func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open Session
 	}
 	phase := Phase(h.Phase)
 	outcome := resumeOutcome(h, open)
-	if phase == PhaseResuming || (outcome != nil && (phase == PhaseStopping || phase == PhaseStopped)) {
-		if outcome != nil {
-			if err := q.RecordResumeOutcome(ctx, RecordResumeOutcomeParams{ID: host, Outcome: (*string)(outcome)}); err != nil {
-				return fmt.Errorf("record resume outcome: %w", err)
-			}
-		}
-		if phase != PhaseResuming {
-			if err := movePhase(ctx, q, host, phase, PhaseResuming); err != nil {
-				return err
-			}
-		}
-		if err := movePhase(ctx, q, host, PhaseResuming, PhaseJoining); err != nil {
+	requestedResume := phase == PhaseResuming
+	wokeUnasked := outcome != nil && (phase == PhaseStopping || phase == PhaseStopped)
+	if requestedResume || wokeUnasked {
+		if err := rejoinFromReserve(ctx, q, host, phase, outcome); err != nil {
 			return err
-		}
-		if err := q.EndLastStop(ctx, host); err != nil {
-			return fmt.Errorf("end the last stop: %w", err)
 		}
 		phase = PhaseJoining
 	}
-	if phase == PhaseJoining && h.ReserveMode != nil {
+	boughtForReserve := h.ReserveMode != nil
+	if phase == PhaseJoining && boughtForReserve {
 		if err := movePhase(ctx, q, host, PhaseJoining, PhasePreparing); err != nil {
 			return err
 		}
@@ -252,8 +216,26 @@ func settleSession(ctx context.Context, q *Queries, host uuid.UUID, open Session
 	return nil
 }
 
-// movePhase moves a host whose row the caller holds locked, so it cannot
-// have left from.
+func rejoinFromReserve(ctx context.Context, q *Queries, host uuid.UUID, phase Phase, outcome *ResumeOutcome) error {
+	if outcome != nil {
+		if err := q.RecordResumeOutcome(ctx, RecordResumeOutcomeParams{ID: host, Outcome: (*string)(outcome)}); err != nil {
+			return fmt.Errorf("record resume outcome: %w", err)
+		}
+	}
+	if phase != PhaseResuming {
+		if err := movePhase(ctx, q, host, phase, PhaseResuming); err != nil {
+			return err
+		}
+	}
+	if err := movePhase(ctx, q, host, PhaseResuming, PhaseJoining); err != nil {
+		return err
+	}
+	if err := q.EndLastStop(ctx, host); err != nil {
+		return fmt.Errorf("end the last stop: %w", err)
+	}
+	return nil
+}
+
 func movePhase(ctx context.Context, q *Queries, host uuid.UUID, from, to Phase) error {
 	moved, err := changePhase(ctx, q, host, from, to)
 	if err != nil {
@@ -265,9 +247,6 @@ func movePhase(ctx context.Context, q *Queries, host uuid.UUID, from, to Phase) 
 	return nil
 }
 
-// resumeOutcome is how the host came back from the stop it last proved,
-// when its Hello names that stop: a new boot, or a sleep in the same boot.
-// Nil when the Hello names another attempt or the host has not slept.
 func resumeOutcome(h ResumeHostRow, open SessionOpen) *ResumeOutcome {
 	if h.SleepAttemptID == nil || open.SleepAttempt == nil || *h.SleepAttemptID != *open.SleepAttempt || h.SleepBootID == nil {
 		return nil

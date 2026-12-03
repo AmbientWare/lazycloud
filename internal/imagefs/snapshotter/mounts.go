@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,10 +24,7 @@ import (
 )
 
 const (
-	// maxRead is the largest read the kernel sends.
-	maxRead = 1 << 20
-	// attrTimeout is how long the kernel trusts names and attributes;
-	// layers never change.
+	maxRead     = 1 << 20
 	attrTimeout = 24 * time.Hour
 )
 
@@ -37,29 +36,33 @@ type mountedLayer struct {
 	server *fuse.Server
 }
 
-// run serves the requests that decide and change mounts until ctx ends. A
-// lazy layer stays mounted while a snapshot that is not a lazy layer
-// descends from it, or a call holds it. One goroutine changes every mount,
-// so a container's Prepare and the unmount of a layer no container uses
-// never interleave. Mounts stay in place at exit.
-func (s *snapshotter) run(ctx context.Context) {
+type mounts struct {
+	root      string
+	ms        *storage.MetaStore
+	cache     *frameCache
+	log       *slog.Logger
+	teardowns *sync.WaitGroup
+	mounted   map[string]*mountedLayer
+	holds     map[string]int
+	dirty     bool
+}
+
+func (s *snapshotter) run(ctx context.Context, m *mounts) {
 	defer close(s.done)
 	for {
 		select {
 		case fn := <-s.requests:
-			fn()
+			fn(m)
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-// do runs fn on the mount goroutine and returns its result. Once accepted,
-// fn runs to completion.
-func (s *snapshotter) do(ctx context.Context, fn func() error) error {
+func (s *snapshotter) do(ctx context.Context, fn func(m *mounts) error) error {
 	reply := make(chan error, 1)
 	select {
-	case s.requests <- func() { reply <- fn() }:
+	case s.requests <- func(m *mounts) { reply <- fn(m) }:
 		return <-reply
 	case <-s.done:
 		return errClosed
@@ -68,25 +71,22 @@ func (s *snapshotter) do(ctx context.Context, fn func() error) error {
 	}
 }
 
-// hold mounts refs and keeps them mounted until release, which also drops
-// mounts nothing needs any more.
 func (s *snapshotter) hold(ctx context.Context, refs []lazyRef) (func(), error) {
 	if len(refs) == 0 {
 		return func() {}, nil
 	}
-	// The release and its reconcile may run after the call's context ended.
 	detached := context.WithoutCancel(ctx)
-	err := s.do(ctx, func() error {
+	err := s.do(ctx, func(m *mounts) error {
 		for i, r := range refs {
-			if _, ok := s.mounted[r.id]; !ok {
-				s.dirty = true
+			if _, ok := m.mounted[r.id]; !ok {
+				m.dirty = true
 			}
-			if err := s.mount(r); err != nil { //nolint:contextcheck // a layer's mount and fill outlive the call
-				s.unhold(refs[:i])
-				s.tidy(detached)
+			if err := m.mount(r); err != nil { //nolint:contextcheck // a layer's mount and fill outlive the call
+				m.unhold(refs[:i])
+				m.tidy(detached)
 				return err
 			}
-			s.holds[r.id]++
+			m.holds[r.id]++
 		}
 		return nil
 	})
@@ -94,90 +94,85 @@ func (s *snapshotter) hold(ctx context.Context, refs []lazyRef) (func(), error) 
 		return nil, err
 	}
 	return func() {
-		_ = s.do(detached, func() error {
-			s.unhold(refs)
-			s.tidy(detached)
+		_ = s.do(detached, func(m *mounts) error {
+			m.unhold(refs)
+			m.tidy(detached)
 			return nil
 		})
 	}, nil
 }
 
-func (s *snapshotter) unhold(refs []lazyRef) {
+func (m *mounts) unhold(refs []lazyRef) {
 	for _, r := range refs {
-		if s.holds[r.id]--; s.holds[r.id] <= 0 {
-			delete(s.holds, r.id)
+		if m.holds[r.id]--; m.holds[r.id] <= 0 {
+			delete(m.holds, r.id)
 		}
 	}
 }
 
-// tidy reconciles when a mounted layer may be one no snapshot needs.
-func (s *snapshotter) tidy(ctx context.Context) {
-	if s.dirty {
-		s.reconcile(ctx)
+func (m *mounts) tidy(ctx context.Context) {
+	if m.dirty {
+		m.reconcile(ctx)
 	}
 }
 
-// reconcileNow mounts every layer a snapshot needs and unmounts the rest.
-// An unmount the kernel refuses as busy is retried on the next pass.
 func (s *snapshotter) reconcileNow(ctx context.Context) error {
-	return s.do(ctx, func() error {
-		s.reconcile(ctx)
+	return s.do(ctx, func(m *mounts) error {
+		m.reconcile(ctx)
 		return nil
 	})
 }
 
-func (s *snapshotter) reconcile(ctx context.Context) {
-	needed, err := s.needed(ctx)
+func (m *mounts) reconcile(ctx context.Context) {
+	needed, err := m.needed(ctx)
 	if err != nil {
-		s.log.ErrorContext(ctx, "listing the layers snapshots need failed", "error", err)
+		m.log.ErrorContext(ctx, "listing the layers snapshots need failed", "error", err)
 		return
 	}
-	s.dirty = false
+	m.dirty = false
 	for _, r := range needed {
-		if err := s.mount(r); err != nil { //nolint:contextcheck // a layer's background fetch lives with its mount, not the call
-			s.log.ErrorContext(ctx, "mounting a layer failed", "snapshot", r.id, "layer", r.digest, "error", err)
+		if err := m.mount(r); err != nil { //nolint:contextcheck // a layer's background fetch lives with its mount, not the call
+			m.log.ErrorContext(ctx, "mounting a layer failed", "snapshot", r.id, "layer", r.digest, "error", err)
 		}
 	}
-	for id := range s.mounted {
+	for id := range m.mounted {
 		if _, ok := needed[id]; ok {
 			continue
 		}
-		if s.holds[id] > 0 {
-			s.dirty = true
+		if m.holds[id] > 0 {
+			m.dirty = true
 			continue
 		}
-		if err := s.unmount(id); err != nil {
-			s.dirty = true
-			s.log.WarnContext(ctx, "unmounting an unused layer failed", "snapshot", id, "error", err)
+		if err := m.unmount(id); err != nil {
+			m.dirty = true
+			m.log.WarnContext(ctx, "unmounting an unused layer failed", "snapshot", id, "error", err)
 		}
 	}
 }
 
-// removeLazy unmounts a lazy layer snapshot and runs remove, which deletes
-// it, with no mount change in between.
 func (s *snapshotter) removeLazy(ctx context.Context, id string, remove func() error) error {
-	return s.do(ctx, func() error {
-		if s.holds[id] > 0 {
+	return s.do(ctx, func(m *mounts) error {
+		if m.holds[id] > 0 {
 			return fmt.Errorf("layer snapshot %s is being mounted: %w", id, errdefs.ErrFailedPrecondition)
 		}
-		if _, ok := s.mounted[id]; ok {
-			if err := s.unmount(id); err != nil {
+		if _, ok := m.mounted[id]; ok {
+			if err := m.unmount(id); err != nil {
 				return fmt.Errorf("layer snapshot %s is in use: %w: %w", id, errdefs.ErrFailedPrecondition, err)
 			}
 		}
 		if err := remove(); err != nil {
-			s.reconcile(ctx)
+			m.reconcile(ctx)
 			return err
 		}
 		return nil
 	})
 }
 
-func (s *snapshotter) mount(r lazyRef) error {
-	if _, ok := s.mounted[r.id]; ok {
+func (m *mounts) mount(r lazyRef) error {
+	if _, ok := m.mounted[r.id]; ok {
 		return nil
 	}
-	dir := filepath.Join(s.root, "snapshots", r.id)
+	dir := filepath.Join(m.root, "snapshots", r.id)
 	raw, err := os.ReadFile(filepath.Join(dir, indexFile)) //nolint:gosec // a path under the snapshotter root
 	if err != nil {
 		return fmt.Errorf("read index of layer %s: %w", r.digest, err)
@@ -189,10 +184,10 @@ func (s *snapshotter) mount(r lazyRef) error {
 	if ix.Layer != r.digest {
 		return fmt.Errorf("%w: snapshot %s holds layer %s, labelled %s", imagefs.ErrInvalidIndex, r.id, ix.Layer, r.digest)
 	}
-	if span, traced := s.cache.starts.start(r.digest, "snapshotter.mount"); traced {
+	if span, traced := m.cache.starts.start(r.digest, "snapshotter.mount"); traced {
 		defer span.End()
 	}
-	l := s.cache.mount(ix)
+	l := m.cache.mount(ix)
 	root := newRoot(l)
 	timeout := attrTimeout
 	fsDir := filepath.Join(dir, "fs")
@@ -217,33 +212,28 @@ func (s *snapshotter) mount(r lazyRef) error {
 		OnAdd:           root.build,
 	})
 	if err != nil {
-		s.cache.unmount(l)
+		m.cache.unmount(l)
 		return fmt.Errorf("mount layer %s: %w", r.digest, err)
 	}
-	s.mounted[r.id] = &mountedLayer{layer: l, dir: fsDir, server: server}
+	m.mounted[r.id] = &mountedLayer{layer: l, dir: fsDir, server: server}
 	return nil
 }
 
-// unmount detaches a layer no snapshot uses. It never waits on the FUSE
-// connection: a busy mount fails at once and stays, and the server of one
-// that went stops in the background.
-func (s *snapshotter) unmount(id string) error {
-	ml := s.mounted[id]
+func (m *mounts) unmount(id string) error {
+	ml := m.mounted[id]
 	if err := unix.Unmount(ml.dir, 0); err != nil {
 		return fmt.Errorf("unmount layer %s: %w", ml.layer.digest, err)
 	}
-	delete(s.mounted, id)
-	s.cache.unmount(ml.layer)
-	s.teardowns.Go(ml.server.Wait)
+	delete(m.mounted, id)
+	m.cache.unmount(ml.layer)
+	m.teardowns.Go(ml.server.Wait)
 	return nil
 }
 
-// needed returns the lazy layers some snapshot that is not a lazy layer
-// descends from.
-func (s *snapshotter) needed(ctx context.Context) (map[string]lazyRef, error) {
+func (m *mounts) needed(ctx context.Context) (map[string]lazyRef, error) {
 	ids := make(map[string]string)
 	infos := make(map[string]snapshots.Info)
-	err := s.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
+	err := m.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
 		names, err := storage.IDMap(ctx)
 		if err != nil {
 			return err //nolint:wrapcheck // wrapped below
@@ -276,9 +266,8 @@ func (s *snapshotter) needed(ctx context.Context) (map[string]lazyRef, error) {
 	return needed, nil
 }
 
-// clearStale detaches the layer and disk mounts a previous process left
-// under root. Their FUSE connections died with it, so containers and disks
-// still using them get I/O errors, never another layer's or disk's bytes.
+// The FUSE connections of mounts a previous process left died with it, so
+// containers and disks still using them get I/O errors.
 func clearStale(root string) error {
 	if err := mount.UnmountRecursive(filepath.Join(root, "snapshots"), unix.MNT_DETACH); err != nil {
 		return fmt.Errorf("detach stale layer mounts: %w", err)

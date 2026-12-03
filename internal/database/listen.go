@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,11 +14,9 @@ import (
 )
 
 // Channel names a NOTIFY channel. A payload is one or more keys, usually
-// resource ids, joined by payloadSeparator.
+// resource ids, joined by a newline, which no key may contain.
 type Channel string
 
-// payloadSeparator joins the keys of one payload. No key contains it: ids
-// are UUIDs and collection names exclude control characters.
 const payloadSeparator = "\n"
 
 const (
@@ -62,16 +61,12 @@ type Listener struct {
 	logger   *slog.Logger
 
 	mu   sync.Mutex
-	subs map[subKey]map[*subscription]struct{}
+	subs map[subKey]map[chan struct{}]struct{}
 }
 
 type subKey struct {
 	channel Channel
 	payload string
-}
-
-type subscription struct {
-	wake chan struct{}
 }
 
 // DefaultReconnect is the wait between a failed listener connection and the
@@ -86,8 +81,23 @@ func NewListener(pool *pgxpool.Pool, logger *slog.Logger, channels ...Channel) *
 		pool:      pool,
 		channels:  channels,
 		logger:    logger,
-		subs:      map[subKey]map[*subscription]struct{}{},
+		subs:      map[subKey]map[chan struct{}]struct{}{},
 	}
+}
+
+// Require returns an error naming those of channels the listener does not
+// listen on.
+func (l *Listener) Require(channels ...Channel) error {
+	var missing []string
+	for _, c := range channels {
+		if !slices.Contains(l.channels, c) {
+			missing = append(missing, string(c))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the listener does not listen on %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // Subscribe returns a channel that receives a value after a notification on
@@ -95,19 +105,19 @@ func NewListener(pool *pgxpool.Pool, logger *slog.Logger, channels ...Channel) *
 // Wakes coalesce: the channel holds at most one pending value. Call cancel to
 // stop.
 func (l *Listener) Subscribe(channel Channel, payloads ...string) (wake <-chan struct{}, cancel func()) {
-	sub := &subscription{wake: make(chan struct{}, 1)}
+	sub := make(chan struct{}, 1)
 	l.mu.Lock()
 	for _, payload := range payloads {
 		key := subKey{channel: channel, payload: payload}
 		set, ok := l.subs[key]
 		if !ok {
-			set = map[*subscription]struct{}{}
+			set = map[chan struct{}]struct{}{}
 			l.subs[key] = set
 		}
 		set[sub] = struct{}{}
 	}
 	l.mu.Unlock()
-	return sub.wake, func() {
+	return sub, func() {
 		l.mu.Lock()
 		for _, payload := range payloads {
 			key := subKey{channel: channel, payload: payload}
@@ -122,46 +132,69 @@ func (l *Listener) Subscribe(channel Channel, payloads ...string) (wake <-chan s
 
 // Run listens until ctx ends, reconnecting after connection failures.
 func (l *Listener) Run(ctx context.Context) error {
+	return Listen(ctx, ListenLoop{
+		Pool: l.pool, Logger: l.logger, Name: "database", Channels: l.channels, Reconnect: l.Reconnect,
+		Lost: l.wakeAll,
+		Serve: func(ctx context.Context, conn *pgx.Conn) error {
+			l.wakeAll()
+			for {
+				notification, err := conn.WaitForNotification(ctx)
+				if err != nil {
+					return fmt.Errorf("wait for notification: %w", err)
+				}
+				l.wake(Channel(notification.Channel), notification.Payload)
+			}
+		},
+	})
+}
+
+// ListenLoop is one LISTEN session that reconnects. PostgreSQL drops
+// notifications sent while no session listens, so Serve first re-reads what
+// they announce, and Lost runs after each connection ends.
+type ListenLoop struct {
+	Pool      *pgxpool.Pool
+	Logger    *slog.Logger
+	Name      string
+	Channels  []Channel
+	Reconnect time.Duration
+	Lost      func()
+	Serve     func(ctx context.Context, conn *pgx.Conn) error
+}
+
+func Listen(ctx context.Context, loop ListenLoop) error {
 	for {
-		err := l.listen(ctx)
+		err := loop.session(ctx)
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // Cancellation is the normal stop.
 		}
-		l.logger.WarnContext(ctx, "database listener disconnected", "error", err)
-		l.wakeAll()
+		loop.Logger.WarnContext(ctx, "listener disconnected", "listener", loop.Name, "error", err)
+		if loop.Lost != nil {
+			loop.Lost()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(l.Reconnect):
+		case <-time.After(loop.Reconnect):
 		}
 	}
 }
 
-func (l *Listener) listen(ctx context.Context) error {
-	pooled, err := l.pool.Acquire(ctx)
+func (loop ListenLoop) session(ctx context.Context) error {
+	pooled, err := loop.Pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire listener connection: %w", err)
 	}
 	// A listening connection must not return to the pool with LISTEN active.
 	conn := pooled.Hijack()
 	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // Closing a dead listener connection has no recovery.
-	for _, channel := range l.channels {
+	for _, channel := range loop.Channels {
 		if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{string(channel)}.Sanitize()); err != nil {
 			return fmt.Errorf("listen %s: %w", channel, err)
 		}
 	}
-	// Anything committed before LISTEN took effect must be re-read.
-	l.wakeAll()
-	for {
-		notification, err := conn.WaitForNotification(ctx)
-		if err != nil {
-			return fmt.Errorf("wait for notification: %w", err)
-		}
-		l.wake(Channel(notification.Channel), notification.Payload)
-	}
+	return loop.Serve(ctx, conn)
 }
 
-// wake wakes the subscribers of each key in payload and of the channel.
 func (l *Listener) wake(channel Channel, payload string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -176,7 +209,7 @@ func (l *Listener) wake(channel Channel, payload string) {
 func (l *Listener) wakeKey(key subKey) {
 	for sub := range l.subs[key] {
 		select {
-		case sub.wake <- struct{}{}:
+		case sub <- struct{}{}:
 		default:
 		}
 	}
@@ -185,12 +218,7 @@ func (l *Listener) wakeKey(key subKey) {
 func (l *Listener) wakeAll() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, set := range l.subs {
-		for sub := range set {
-			select {
-			case sub.wake <- struct{}{}:
-			default:
-			}
-		}
+	for key := range l.subs {
+		l.wakeKey(key)
 	}
 }

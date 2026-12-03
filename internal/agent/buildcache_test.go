@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// fillState writes bytes of data into state, as a build would.
 func fillState(t *testing.T, state string, bytes int) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(state, uuid.NewString()), make([]byte, bytes), 0o600); err != nil {
@@ -17,8 +16,6 @@ func fillState(t *testing.T, state string, bytes int) {
 	}
 }
 
-// Builds of one workspace that run at once each hold a state of their own,
-// and a state is held again once its build ends.
 func TestBuildCachesGiveConcurrentBuildsTheirOwnState(t *testing.T) {
 	t.Parallel()
 	caches := newBuildCaches(t.TempDir(), 1<<30, slog.Default())
@@ -47,8 +44,6 @@ func TestBuildCachesGiveConcurrentBuildsTheirOwnState(t *testing.T) {
 	}
 }
 
-// A build that names no workspace gets an empty state no other build holds,
-// and the state goes once its build ends.
 func TestBuildCachesGiveUnscopedBuildsAnEmptyStateOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	caches := newBuildCaches(t.TempDir(), 1<<30, slog.Default())
@@ -74,8 +69,6 @@ func TestBuildCachesGiveUnscopedBuildsAnEmptyStateOfTheirOwn(t *testing.T) {
 	}
 }
 
-// The caches stay within their limit: when a build ends, the least recently
-// used workspaces are removed whole, and never one whose build still runs.
 func TestBuildCachesEvictLeastRecentlyUsedWorkspacesToTheLimit(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20
@@ -108,10 +101,8 @@ func TestBuildCachesEvictLeastRecentlyUsedWorkspacesToTheLimit(t *testing.T) {
 			}
 		}
 	}
-	// Past the limit, the oldest goes and the running build's stays.
 	release(use(recent, 300<<10))
 	kept(map[string]bool{oldest: false, running: true, recent: true})
-	// The build that ran ends last, so the other workspace is now the oldest.
 	release(held)
 	kept(map[string]bool{running: true, recent: false})
 	_, total, err := caches.measure()

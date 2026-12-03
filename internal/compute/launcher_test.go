@@ -17,9 +17,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// launchFleet is a platform fleet on the emulator with a published agent.
 func launchFleet(t *testing.T, f compute.Fleet) (owners, *awsEmulator, compute.AgentRelease) {
 	t.Helper()
 	emulator := newAWS(t)
@@ -27,7 +27,6 @@ func launchFleet(t *testing.T, f compute.Fleet) (owners, *awsEmulator, compute.A
 	return o, emulator, publish(t, o.compute)
 }
 
-// launched answers RunInstances with a new instance in the subnet's zone.
 func launched(t *testing.T) awsHandler {
 	t.Helper()
 	zones := map[string]string{}
@@ -52,7 +51,6 @@ func launch(t *testing.T, o owners) int {
 	return n
 }
 
-// requestedHost buys a host for one pending container of spec.
 func requestedHost(t *testing.T, o owners, workspace uuid.UUID, spec string) compute.HostID {
 	t.Helper()
 	pendingContainer(t, o.pool, workspace, newRelease(t, o.pool, workspace, spec), 1000, gib)
@@ -100,8 +98,8 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, arg := range []string{
-			"--cloud-host-id '" + host.String() + "'", "--agent-version '1.0.0'",
-			"--agent-sha256 '" + release.SHA256["amd64"] + "'", "--server 'hosts.lazycloud.test:443'",
+			"--cloud-host-id " + host.String(), "--agent-version 1.0.0",
+			"--agent-sha256 " + release.SHA256["amd64"], "--server hosts.lazycloud.test:443",
 		} {
 			if !strings.Contains(string(data), arg) {
 				t.Errorf("user data lacks %s:\n%s", arg, data)
@@ -110,7 +108,6 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 		if call.AccessKey != platformAccessKey {
 			t.Errorf("platform launch signed by %q", call.AccessKey)
 		}
-		// Disk copies live on an encrypted data volume of their own.
 		typ, _ := compute.CatalogTypeNamed(form.Get("InstanceType"))
 		if form.Get("BlockDeviceMapping.2.DeviceName") != "/dev/sdf" || form.Get("BlockDeviceMapping.2.Ebs.Encrypted") != "true" ||
 			form.Get("BlockDeviceMapping.2.Ebs.VolumeSize") != strconv.FormatInt(typ.DataVolumeGiB(), 10) || typ.DataVolumeGiB() == 0 {
@@ -133,7 +130,6 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 	}
 }
 
-// launchAll runs launch passes until no host waits for one.
 func launchAll(t *testing.T, o owners) {
 	t.Helper()
 	for range 20 {
@@ -145,15 +141,10 @@ func launchAll(t *testing.T, o owners) {
 	t.Fatal("hosts still requested after 20 launch passes")
 }
 
-// refuseCapacity refuses every launch for capacity.
 func refuseCapacity(awsCall) awsReply {
 	return ec2Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "There is no Spot capacity available that matches your request.")
 }
 
-// A host every pool refuses stays requested while it walks its pools a few
-// a pass, so no pass buys it a replacement; once it has tried each pool
-// that holds what it was bought for, cooling each, it fails, and the next
-// pass buys in none of them while they cool.
 func TestCapacityRefusalCoolsEveryPoolAndTheNextPassWaits(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -188,11 +179,6 @@ func TestCapacityRefusalCoolsEveryPoolAndTheNextPassWaits(t *testing.T) {
 	}
 }
 
-// The pools one launch walk refuses, over as many passes as it takes, come
-// out of cooldown together, so the planner buys for them once when they
-// end rather than as each one's ends. That holds when each refusal
-// doubles a cooldown that ended, as when the walk after a refused one
-// meets the same pools again.
 func TestThePoolsOneWalkRefusesCoolUntilOneEnd(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -206,11 +192,10 @@ func TestThePoolsOneWalkRefusesCoolUntilOneEnd(t *testing.T) {
 		if tried := len(emulator.calls("RunInstances")); tried <= 8*(walk+1) || ends != 1 {
 			t.Fatalf("walk %d: %d pools refused, whose cooldowns end at %d times; want more than a pass's 8, ending at one", walk+1, tried, ends)
 		}
-		run(t, o.pool, "update capacity_cooldowns set until = now()")
+		dbtest.Exec(t, o.pool, "update capacity_cooldowns set until = now()")
 	}
 }
 
-// requestedSmall inserts a requested on-demand m7i.large host.
 func requestedSmall(t *testing.T, o owners) compute.HostID {
 	t.Helper()
 	small, _ := compute.CatalogTypeNamed("m7i.large")
@@ -220,13 +205,10 @@ values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2
 returning id`, int64(small.Usable(0).CPUMillis), small.Usable(0).MemoryBytes))
 }
 
-// callPool names the pool a RunInstances call tries.
 func callPool(call awsCall) string {
 	return call.Form.Get("InstanceType") + " " + call.Form.Get("SubnetId") + " " + call.Form.Get("InstanceMarketOptions.MarketType")
 }
 
-// A walk's pools keep their one end when another walk is refused in one of
-// them while it cools.
 func TestAWalkKeepsItsEndWhenAnotherWalkIsRefusedInItsPools(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -243,35 +225,38 @@ where region || '/' || availability_zone_id || '/' || instance_type || '/' || ma
 	}
 }
 
-// Walks that run at once skip the pools each other refused: a walk that
-// read its offers before another walk refused four pools tries none of
-// them after.
 func TestConcurrentWalksSkipEachOthersRefusedPools(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	first, second := requestedSmall(t, o), requestedSmall(t, o)
 	var mu sync.Mutex
 	tried := map[string][]string{}
+	secondRefusedTwice, firstMovedFourTimes := make(chan struct{}), make(chan struct{})
 	emulator.on("RunInstances", func(call awsCall) awsReply {
 		host := call.Form.Get("ClientToken")[:36]
 		mu.Lock()
 		tried[host] = append(tried[host], callPool(call))
 		n := len(tried[host])
 		mu.Unlock()
-		// The first walk starts once the second has read its offers and
-		// moved on, and the second goes on once the first refused four
-		// pools.
-		wait := func(done func() bool) {
-			for deadline := time.Now().Add(10 * time.Second); !done() && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		wait := func(event <-chan struct{}) {
+			select {
+			case <-event:
+			case <-time.After(time.Minute):
+				t.Error("the other walk never reached its pool")
 			}
 		}
+		isFirst, isSecond := host == uuid.UUID(first).String(), host == uuid.UUID(second).String()
 		switch {
-		case host == uuid.UUID(first).String() && n == 1:
-			wait(func() bool { mu.Lock(); defer mu.Unlock(); return len(tried[uuid.UUID(second).String()]) >= 2 })
-		case host == uuid.UUID(second).String() && n == 2:
-			wait(func() bool {
-				return scan[int](t, o.pool, "select launch_pools from hosts where id = $1", uuid.UUID(first)) >= 4
-			})
+		case isFirst && n == 5:
+			close(firstMovedFourTimes)
+		case isSecond && n == 2:
+			close(secondRefusedTwice)
+		}
+		switch {
+		case isFirst && n == 1:
+			wait(secondRefusedTwice)
+		case isSecond && n == 2:
+			wait(firstMovedFourTimes)
 		}
 		return refuseCapacity(call)
 	})
@@ -289,15 +274,13 @@ func TestConcurrentWalksSkipEachOthersRefusedPools(t *testing.T) {
 	}
 }
 
-// Refusals of a pool while it cools keep its cooldown: two hosts refused in
-// one pass leave each pool they tried cooling ten minutes.
 func TestRefusalsWhileAPoolCoolsDoNotLengthenIt(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseCapacity)
 	small, _ := compute.CatalogTypeNamed("m7i.large")
 	for range 2 {
-		run(t, o.pool, `
+		dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market)
 values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'm7i.large', 'on_demand')`,
 			int64(small.Usable(0).CPUMillis), small.Usable(0).MemoryBytes)
@@ -308,8 +291,6 @@ values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2
 	}
 }
 
-// A pool EC2 refuses again on the retry after its cooldown ends cools twice
-// as long, and a launch there ends the run.
 func TestARepeatedRefusalCoolsThePoolLongerUntilALaunchThere(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -323,7 +304,7 @@ where region || '/' || availability_zone_id || '/' || instance_type = $1`, pool)
 	}
 	retry := func() {
 		t.Helper()
-		run(t, o.pool, "update capacity_cooldowns set until = now()")
+		dbtest.Exec(t, o.pool, "update capacity_cooldowns set until = now()")
 		if result := planCapacity(t, o); result.Requested != 1 {
 			t.Fatalf("pass after the cooldowns %+v, want a host", result)
 		}
@@ -344,8 +325,6 @@ where region || '/' || availability_zone_id || '/' || instance_type = $1`, pool)
 	}
 }
 
-// A host claimed beside a reserve that EC2 refuses everywhere launches
-// without waiting for the reserve's walk through its pools.
 func TestALaunchDoesNotWaitForAnotherHostsRefusedPools(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -361,18 +340,18 @@ func TestALaunchDoesNotWaitForAnotherHostsRefusedPools(t *testing.T) {
 		}
 		select {
 		case <-served:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			waited.Store(true)
 		}
 		return ec2Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "There is no Spot capacity available that matches your request.")
 	})
 	gpu, _ := compute.CatalogTypeNamed("g4dn.xlarge")
 	cpu, _ := compute.CatalogTypeNamed("m7i.large")
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market, reserve_mode, gpu_type, gpu_count)
 values ('reserve', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'g4dn.xlarge', 'spot', 'stop', 'T4', 1)`,
 		int64(gpu.Usable(0).CPUMillis), gpu.Usable(0).MemoryBytes)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market)
 values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'm7i.large', 'on_demand')`,
 		int64(cpu.Usable(0).CPUMillis), cpu.Usable(0).MemoryBytes)
@@ -385,8 +364,6 @@ values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2
 	}
 }
 
-// refuseFirstPool refuses each host's launch in the pool it was bought
-// from, whose client token is the host id, and launches it elsewhere.
 func refuseFirstPool(t *testing.T, code string) awsHandler {
 	t.Helper()
 	succeed := launched(t)
@@ -398,14 +375,10 @@ func refuseFirstPool(t *testing.T, code string) awsHandler {
 	}
 }
 
-// pool is a RunInstances call's type, subnet and market.
 func pool(call awsCall) string {
 	return call.Form.Get("InstanceType") + " " + call.Form.Get("SubnetId") + " " + call.Form.Get("InstanceMarketOptions.MarketType")
 }
 
-// A launch EC2 refuses for capacity, quota or price moves on in the same
-// pass to the next ranked pool that holds what the host was bought for,
-// and only the pool it tried cools.
 func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 	t.Parallel()
 	for _, code := range []string{"InsufficientInstanceCapacity", "MaxSpotInstanceCountExceeded", "SpotMaxPriceTooLow"} {
@@ -444,8 +417,6 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 	}
 }
 
-// A hibernating Spot reserve keeps its persistent request and hibernation
-// in the pool it moves to.
 func TestARefusedSpotReserveMovesOnHibernatingOnAPersistentRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -472,21 +443,17 @@ values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 	}
 }
 
-// A refused reserve moves to the pool that is cheapest to keep stopped, as
-// the planner bought it, not the one cheapest to run: m7i.large runs for
-// less in us-west-1, but its hibernating root costs more there each hour
-// it stays stopped.
 func TestARefusedReserveMovesToTheCheapestPoolToKeepStopped(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
 values ('us-east-2', 'use2-az1', 'm7i.large', 40000, now(), now()), ('us-east-2', 'use2-az2', 'm7i.large', 40000, now(), now()),
        ('us-west-1', 'usw1-az3', 'm7i.large', 20000, now(), now())`)
 	small, _ := compute.CatalogTypeNamed("m7i.large")
 	usable := small.Usable(0)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, reserve_mode)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'm7i.large', 'spot', 'hibernate')`,
@@ -500,14 +467,11 @@ values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 	}
 }
 
-// A refused reserve's walk never steps up a size: with only m7i.large's
-// pool refused and m7i.xlarge quoted, the reserve fails rather than buying
-// the larger type, which a market refusing the smaller fails the same way.
 func TestARefusedReserveDoesNotStepUpASize(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
 values ('us-east-2', 'use2-az1', 'm7i.large', 40000, now(), now()), ('us-east-2', 'use2-az2', 'm7i.xlarge', 50000, now(), now())`)
 	small, _ := compute.CatalogTypeNamed("m7i.large")
@@ -528,18 +492,16 @@ values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 	}
 }
 
-// A refused reserve that holds disks walks among the types with slots for
-// them, which are larger than its CPU and memory need.
 func TestARefusedReserveWithDisksStillWalks(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
 values ('us-east-2', 'use2-az1', 'm7i.2xlarge', 140000, now(), now()), ('us-east-2', 'use2-az2', 'm7i.2xlarge', 140000, now(), now())`)
 	big, _ := compute.CatalogTypeNamed("m7i.2xlarge")
 	usable := big.Usable(0)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, reserve_mode, holds_cpu_millis, holds_memory_bytes, holds_disks)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'm7i.2xlarge', 'spot', 'hibernate',
@@ -550,15 +512,11 @@ values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 	}
 }
 
-// A refused launch moves to the cheapest pool that holds what the planner
-// bought the host to hold, a smaller type among them: an r7i.2xlarge bought
-// for a 4 CPU slot moves to a c6a.2xlarge, not to another type with its
-// memory.
 func TestARefusedLaunchMovesToAPoolThatHoldsWhatItWasBoughtFor(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
 values ('us-east-2', 'use2-az1', 'r7i.2xlarge', 100000, now(), now()), ('us-east-2', 'use2-az2', 'r7i.2xlarge', 150000, now(), now()),
        ('us-east-2', 'use2-az2', 'c6a.2xlarge', 120000, now(), now())`)
@@ -586,13 +544,11 @@ returning id`, int64(usable.CPUMillis), usable.MemoryBytes, 8*gib)
 	}
 }
 
-// A refused launch moves only to a pool with a disk slot for each disk the
-// containers waiting for it attach, however much cheaper a smaller type is.
 func TestARefusedLaunchMovesToAPoolWithSlotsForItsWaitersDisks(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
 values ('us-east-2', 'use2-az1', 'c6a.4xlarge', 100000, now(), now()), ('us-east-2', 'use2-az2', 'c6a.2xlarge', 120000, now(), now()),
        ('us-east-2', 'use2-az2', 'c6a.4xlarge', 200000, now(), now())`)
@@ -605,7 +561,7 @@ values ('w', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 returning id`, int64(usable.CPUMillis), usable.MemoryBytes, 4*gib)
 	ws := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 	release := newRelease(t, o.pool, ws, `{"disks": [{}, {}, {}, {}, {}, {}]}`)
-	run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, rate_class, capacity_host_id)
+	dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, rate_class, capacity_host_id)
 values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 2000, 4 << 30, 'auto', $3)`, ws, release, host)
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d, want the host in its next pool", n)
@@ -620,8 +576,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	}
 }
 
-// A refused rightsize tries no other pool: the launch fails, the host it
-// would replace stays, and rightsize leaves that host for a while.
 func TestARefusedRightsizeKeepsTheHostItWouldReplace(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -634,7 +588,7 @@ insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes,
     instance_type, market, hourly_micros)
 values ('old', 'online', 'platform', 'aws', 'ready', 16000, $1, 'us-west-1', 'us-west-1b', 'usw1-az1', 'c6i.8xlarge', 'spot', 200000)
 returning id`, 64*gib)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, replaces, holds_cpu_millis, holds_memory_bytes)
 values ('new', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'c6a.2xlarge', 'spot', $3, 4000, $4)`,
@@ -650,8 +604,6 @@ values ('new', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', '
 	}
 }
 
-// A capacity refusal cools only the zone it tried: the launch moves to the
-// same type in the region's next zone.
 func TestACapacityRefusalMovesToTheSameTypeInTheNextZone(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
@@ -674,22 +626,19 @@ func TestACapacityRefusalMovesToTheSameTypeInTheNextZone(t *testing.T) {
 	}
 }
 
-// A move counts the vCPUs live hosts hold against each quota: with 60 of
-// 64 us-east-2 Spot vCPUs held elsewhere, an 8-vCPU host refused in one
-// zone does not try another us-east-2 pool EC2 would refuse for quota.
 func TestAMoveSkipsPoolsWhoseQuotaIsFull(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 	spotPrices(t, o)
 	for _, typ := range []string{"m7i.8xlarge", "m7i.4xlarge", "m7i.2xlarge", "m7i.xlarge"} {
-		run(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market)
+		dbtest.Exec(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market)
 values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us-east-2', $1, 'spot')`, typ)
 	}
-	run(t, o.pool, "insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'spot', 64, now())")
+	dbtest.Exec(t, o.pool, "insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'spot', 64, now())")
 	typ, _ := compute.CatalogTypeNamed("c6a.2xlarge")
 	usable := typ.Usable(0)
-	run(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone,
+	dbtest.Exec(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone,
     availability_zone_id, instance_type, market)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'c6a.2xlarge', 'spot')`,
 		int64(usable.CPUMillis), usable.MemoryBytes)
@@ -701,9 +650,6 @@ values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us
 	}
 }
 
-// A launch whose claim passed to another actuator in the meantime neither
-// records its instance, moves the host nor ends the instance: reconcile
-// ends it once the host records another.
 func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 	t.Parallel()
 	for _, refuse := range []bool{false, true} {
@@ -740,8 +686,6 @@ func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 	}
 }
 
-// A refused pool answers at once: the next pool is the retry, not the
-// SDK's.
 func TestAPoolRefusalIsNotRetriedBeforeTheNextPool(t *testing.T) {
 	t.Parallel()
 	emulator := newAWS(t)
@@ -779,8 +723,6 @@ func TestPlatformHostsLaunchFromTheBakedNodeImageOfTheirRegion(t *testing.T) {
 	}
 }
 
-// A region the bake did not reach launches nothing rather than a stock
-// image without gVisor.
 func TestPlatformHostsWithoutANodeImageForTheirRegionFail(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{Images: &compute.NodeImages{CPU: map[string]string{"us-west-2": "ami-0west"}}})
@@ -798,8 +740,6 @@ func TestPlatformHostsWithoutANodeImageForTheirRegionFail(t *testing.T) {
 	}
 }
 
-// A connected account launches the platform's baked image, which the
-// platform shares with that account first.
 func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) {
 	t.Parallel()
 	emulator := newAWS(t)
@@ -811,7 +751,7 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 	ws := newWorkspace(t, o.pool, "prod", alice)
-	run(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
+	dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
 	emulator.on("ModifyImageAttribute", func(awsCall) awsReply { return modifyImageAttributeReply() })
 	emulator.on("RunInstances", launched(t))
 	host := requestedHost(t, o, ws, `{}`)
@@ -830,9 +770,6 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 	}
 }
 
-// A refused connection launch walks the connection's own networks, and the
-// walk leaves the platform's networks as they were: the platform's next
-// launch in the region still goes to the platform's subnets.
 func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 	t.Parallel()
 	emulator := newAWS(t)
@@ -844,7 +781,7 @@ func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 	ws := newWorkspace(t, o.pool, "prod", alice)
-	run(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
+	dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
 	emulator.on("ModifyImageAttribute", func(awsCall) awsReply { return modifyImageAttributeReply() })
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 	requestedHost(t, o, ws, `{"placement": {"preemptible": false}}`)
@@ -881,7 +818,7 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	host := requestedHost(t, o, dev, `{}`)
 	expireLeases := func() {
-		run(t, o.pool, "update hosts set launch_lease_until = now() - interval '1 second' where launch_lease_until is not null")
+		dbtest.Exec(t, o.pool, "update hosts set launch_lease_until = now() - interval '1 second' where launch_lease_until is not null")
 	}
 
 	launch(t, o)
@@ -906,8 +843,6 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 		t.Fatalf("host is %s, want provisioning", phase)
 	}
 
-	// A host whose launches keep failing without an answer fails on its
-	// fifth attempt and cools nothing down.
 	failing.Store(true)
 	stuck := requestedHost(t, o, dev, `{"placement": {"preemptible": false}}`)
 	for attempt := 1; attempt <= 5; attempt++ {
@@ -923,9 +858,6 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	}
 }
 
-// Between a deploy's rollout and its publish job the target still names the
-// last release, whose archive the new server no longer serves; a host
-// launched then fails its bootstrap. Launches wait for the served release.
 func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 	t.Parallel()
 	emulator := newAWS(t)
@@ -953,20 +885,18 @@ func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 		t.Fatalf("launched %d once the served release is the target, want 1", n)
 	}
 	data, err := base64.StdEncoding.DecodeString(emulator.calls("RunInstances")[0].Form.Get("UserData"))
-	if err != nil || !strings.Contains(string(data), "--agent-version '1.1.0'") {
+	if err != nil || !strings.Contains(string(data), "--agent-version 1.1.0") {
 		t.Fatalf("the launch did not install the served release: %v", err)
 	}
 }
 
-// A purchase whose container stopped before EC2 launched it is removed at
-// the next pass and never launched: an L4 host no headroom holds either.
 func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{"resources": {"gpu": ["L4"]}}`)
-	run(t, o.pool, "update containers set state = 'stopped', stopped_at = now(), capacity_host_id = null where capacity_host_id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now(), capacity_host_id = null where capacity_host_id = $1", uuid.UUID(host))
 	plan(t, o)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
 		t.Fatalf("purchase whose container stopped is %s, want deleted", phase)
@@ -979,8 +909,6 @@ func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 	}
 }
 
-// An on-demand GPU host bought at a loss for Spot-tolerant work keeps the
-// margin set aside when EC2 refuses its pool, and moves to the next one.
 func TestARefusedPurchaseAtALossMovesToTheNextPool(t *testing.T) {
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
@@ -994,7 +922,7 @@ returning id`, int64(usable.CPUMillis), usable.MemoryBytes)
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	waiting := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["T4"]}}`), 1000, 4*gib)
-	run(t, o.pool, "update containers set capacity_host_id = $2, capacity_wait = 'provisioning' where id = $1", waiting, host)
+	dbtest.Exec(t, o.pool, "update containers set capacity_host_id = $2, capacity_wait = 'provisioning' where id = $1", waiting, host)
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d, want the host in its next pool", n)
 	}

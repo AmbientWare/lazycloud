@@ -10,12 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// account puts the workspace owner on terms, with or without a saved card,
-// and not complimentary.
 func account(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID, terms string, card bool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `
@@ -34,8 +33,6 @@ func devbox(name string, sizeBytes int64) apitypes.WorkloadSpec {
 	return spec
 }
 
-// refusedBy is the gates and remedies a deploy of specs is refused with, by
-// workload name; nil when it deploys.
 func refusedBy(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apitypes.WorkloadSpec) []string {
 	t.Helper()
 	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: specs})
@@ -73,8 +70,6 @@ func TestDeployRefusesDisksPastThePlansAllowance(t *testing.T) {
 	}
 }
 
-// A paid or complimentary account deploys within its allowance, and a
-// redeploy counts each disk once against the disk it already has.
 func TestDeployCountsEachDiskOnce(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
@@ -97,9 +92,6 @@ func TestDeployCountsEachDiskOnce(t *testing.T) {
 	}
 }
 
-// Every plan rule a start would refuse is refused at deploy, all at once
-// and before anything changes; the same specs deploy on a complimentary
-// account.
 func TestDeployRefusesWhatThePlanCannotRun(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
@@ -165,12 +157,11 @@ values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UU
 	}
 }
 
-// A devbox's root disk must hold its image's unpacked root.
 func TestDeployRefusesARootDiskSmallerThanItsImage(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
 	c := NewControl(pool)
-	// 2,560 frames of 4 MiB: a 10 GiB unpacked root.
+	const imageBytes = 10 << 30
 	if _, err := pool.Exec(t.Context(), `
 with image as (
     insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
@@ -179,13 +170,13 @@ with image as (
 ), ws as (insert into workspace_images (workspace_id, image_digest) select $1, digest from image),
 layer as (
     insert into image_layers (id, blob_digest, diff_id, frames)
-    values (gen_random_uuid(), 'sha256:' || repeat('a', 64), 'sha256:' || repeat('b', 64), 2560)
+    values (gen_random_uuid(), 'sha256:' || repeat('a', 64), 'sha256:' || repeat('b', 64), $2)
     returning id
 )
-insert into image_reference_layers (reference, position, layer_id) select 'registry/repo@sha256:1', 0, id from layer`, uuid.UUID(ws)); err != nil {
+insert into image_reference_layers (reference, position, layer_id) select 'registry/repo@sha256:1', 0, id from layer`, uuid.UUID(ws), imageBytes/imagefs.FrameSize); err != nil {
 		t.Fatal(err)
 	}
-	box := devbox("box", 10<<30)
+	box := devbox("box", imageBytes)
 	box.Image.ImageId = new("img_000000000000000000000001")
 	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{box}})
 	var refused *RefusedError
@@ -196,8 +187,6 @@ insert into image_reference_layers (reference, position, layer_id) select 'regis
 		r.Message != "the root disk box of 10 GiB is too small for its image's unpacked root of up to 10 GiB" {
 		t.Fatalf("refusal %+v", r)
 	}
-	// A root disk that exists at the size was seeded by an earlier start,
-	// so its redeploy copies nothing.
 	if _, err := pool.Exec(t.Context(), "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), int64(10<<30)); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +199,6 @@ insert into image_reference_layers (reference, position, layer_id) select 'regis
 	}
 }
 
-// The plan reports each listed workload's refusals before anything builds.
-// Only a devbox's root disk has a minimum.
 func TestPlanReportsRefusalsByWorkload(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
@@ -229,7 +216,7 @@ func TestPlanReportsRefusalsByWorkload(t *testing.T) {
 	}
 	gates := map[string][]apitypes.DeploymentGate{}
 	for _, item := range plan.Items {
-		for _, r := range database.Value(item.Refusals) {
+		for _, r := range pick.Value(item.Refusals) {
 			gates[item.Name] = append(gates[item.Name], r.Gate)
 		}
 	}
@@ -238,8 +225,6 @@ func TestPlanReportsRefusalsByWorkload(t *testing.T) {
 	}
 }
 
-// A devbox root below the minimum is refused with the deploy's other
-// refusals; any other workload's disk at / takes any size.
 func TestDeployHoldsOnlyDevboxRootsToTheMinimum(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)

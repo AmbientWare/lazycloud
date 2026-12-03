@@ -24,17 +24,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// queryCounter records when a pool runs each statement of the sampled
-// session a test opened, and counts the completion transactions among all
-// of them: each sets its attempts' states in one statement.
 type queryCounter struct {
-	writes atomic.Int64
-	// spans records the session's spans.
-	spans *tracetest.SpanRecorder
-	mu    sync.Mutex
-	// started is when each of the session's statements started.
+	writes  atomic.Int64
+	spans   *tracetest.SpanRecorder
+	mu      sync.Mutex
 	started []time.Time
 }
 
@@ -54,36 +50,28 @@ func (c *queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 
 func (c *queryCounter) completions() int64 { return c.writes.Load() }
 
-// sync waits until the first sync the session began at or after since
-// ended, and returns the statements it ran.
 func (c *queryCounter) sync(t *testing.T, since time.Time) int64 {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	first := testkit.Await(t, "a sync begins", func() (sdktrace.ReadOnlySpan, bool) {
 		var first sdktrace.ReadOnlySpan
 		for _, s := range c.spans.Ended() {
 			if s.Name() == "hostsession.sync" && !s.StartTime().Before(since) && (first == nil || s.StartTime().Before(first.StartTime())) {
 				first = s
 			}
 		}
-		if first != nil {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			n := int64(0)
-			for _, at := range c.started {
-				if !at.Before(first.StartTime()) && !at.After(first.EndTime()) {
-					n++
-				}
-			}
-			return n
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no sync began within 5s")
+		return first, first != nil
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := int64(0)
+	for _, at := range c.started {
+		if !at.Before(first.StartTime()) && !at.After(first.EndTime()) {
+			n++
 		}
 	}
+	return n
 }
 
-// sampled marks ctx as part of a sampled trace, so the server records the
-// spans and queries counts the statements of a session opened with it.
 func sampled(ctx context.Context) context.Context {
 	var id trace.TraceID
 	_, _ = rand.Read(id[:])
@@ -92,8 +80,6 @@ func sampled(ctx context.Context) context.Context {
 	}))
 }
 
-// countedHarness serves the host service, configured by configure, over a
-// pool traced by queries; base is the same database untraced.
 func countedHarness(t *testing.T, configure ...func(*hostsession.Config)) (h *harness, base *pgxpool.Pool, queries *queryCounter) {
 	t.Helper()
 	base = dbtest.New(t)
@@ -110,7 +96,6 @@ func countedHarness(t *testing.T, configure ...func(*hostsession.Config)) (h *ha
 	return h, base, queries
 }
 
-// runningAttempts makes host's container ready with n running attempts.
 func (h *harness) runningAttempts(host compute.HostID, n int) (execution.ContainerID, []string) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -148,8 +133,6 @@ func completeRequest(container execution.ContainerID, attempt string) *hostproto
 	}
 }
 
-// Completions that arrive while a write runs share the next transaction
-// and its notifications. A stale attempt among them is rejected alone.
 func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 	t.Parallel()
 	h, base, writes := countedHarness(t)
@@ -167,8 +150,6 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 		}
 	}
 
-	// The first write waits on a lock on its task, so the rest arrive
-	// while it runs.
 	hold, err := base.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +161,7 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 	errs := make([]error, n+1)
 	var calls sync.WaitGroup
 	calls.Go(func() { _, errs[0] = h.client.CompleteTask(ctx, completeRequest(container, attempts[0])) })
-	waitForLockWait(t, base)
+	dbtest.WaitForLockWaits(t, base, 1)
 	for i := 1; i <= n; i++ {
 		attempt := uuid.NewString()
 		if i < n {
@@ -230,24 +211,6 @@ where a.container_id = $1 and a.state = 'succeeded' and t.status = 'succeeded'`,
 	}
 }
 
-// waitForLockWait waits until a statement in the test's database waits on
-// a lock the test holds.
-func waitForLockWait(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	for blocked, deadline := 0, time.Now().Add(5*time.Second); blocked == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no statement waited on the lock within 5s")
-		}
-		if err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-where datname = current_database() and wait_event_type = 'Lock'`).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// A completion that arrives alone is written at once, in its own
-// transaction: its write reaches PostgreSQL without waiting for company,
-// and the call returns once that transaction commits.
 func TestALoneCompletionIsWrittenWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	h, base, writes := countedHarness(t)
@@ -266,8 +229,7 @@ func TestALoneCompletionIsWrittenWithoutWaiting(t *testing.T) {
 		_, err := h.client.CompleteTask(ctx, completeRequest(container, attempts[0]))
 		done <- err
 	}()
-	// The lone completion's write is in PostgreSQL, held only by the lock.
-	waitForLockWait(t, base)
+	dbtest.WaitForLockWaits(t, base, 1)
 	if err := hold.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}

@@ -54,7 +54,6 @@ type AccountMachinesRow struct {
 	Workspaces     []string
 }
 
-// The account's machines that still exist, by name after the cursor.
 func (q *Queries) AccountMachines(ctx context.Context, arg AccountMachinesParams) ([]AccountMachinesRow, error) {
 	rows, err := q.db.Query(ctx, accountMachines, arg.AccountID, arg.AfterName, arg.MaxRows)
 	if err != nil {
@@ -137,7 +136,6 @@ type LockAccountMachineRow struct {
 	Enrolled bool
 }
 
-// A machine of the account by id or name.
 func (q *Queries) LockAccountMachine(ctx context.Context, arg LockAccountMachineParams) (LockAccountMachineRow, error) {
 	row := q.db.QueryRow(ctx, lockAccountMachine, arg.AccountID, arg.Machine)
 	var i LockAccountMachineRow
@@ -258,8 +256,6 @@ type MachineNameConflictParams struct {
 	WorkspaceIds []uuid.UUID
 }
 
-// Another account's machine of this name already serves one of the
-// workspaces, so a pin would be ambiguous.
 func (q *Queries) MachineNameConflict(ctx context.Context, arg MachineNameConflictParams) (string, error) {
 	row := q.db.QueryRow(ctx, machineNameConflict, arg.Name, arg.AccountID, arg.WorkspaceIds)
 	var name string
@@ -308,7 +304,6 @@ type PinnedDeploymentsParams struct {
 	Name         string
 }
 
-// Active workloads in these workspaces whose release pins the machine name.
 func (q *Queries) PinnedDeployments(ctx context.Context, arg PinnedDeploymentsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, pinnedDeployments, arg.WorkspaceIds, arg.Name)
 	if err != nil {
@@ -350,8 +345,6 @@ type PinnedMachineRow struct {
 	LastSeenAt    *time.Time
 }
 
-// The machine of this name that serves the workspace, with whether it takes
-// work now.
 func (q *Queries) PinnedMachine(ctx context.Context, arg PinnedMachineParams) (PinnedMachineRow, error) {
 	row := q.db.QueryRow(ctx, pinnedMachine, arg.WorkspaceID, arg.Name)
 	var i PinnedMachineRow
@@ -397,7 +390,6 @@ type ResetMachineParams struct {
 	ID      uuid.UUID
 }
 
-// A machine that never joined, or failed its checks, takes a new join.
 func (q *Queries) ResetMachine(ctx context.Context, arg ResetMachineParams) error {
 	_, err := q.db.Exec(ctx, resetMachine, arg.GpuType, arg.ID)
 	return err
@@ -471,7 +463,6 @@ type WorkspaceMachinesRow struct {
 	Workspaces     []string
 }
 
-// Machines that serve the workspace, by name after the cursor.
 func (q *Queries) WorkspaceMachines(ctx context.Context, arg WorkspaceMachinesParams) ([]WorkspaceMachinesRow, error) {
 	rows, err := q.db.Query(ctx, workspaceMachines, arg.WorkspaceID, arg.AfterName, arg.MaxRows)
 	if err != nil {

@@ -60,7 +60,7 @@ type FinishedTasksRow struct {
 	AppName      string
 	FunctionName string
 	ReleaseID    uuid.UUID
-	Version      *int32
+	Version      *int
 	Status       string
 	AttemptCount int32
 	MaxAttempts  int32
@@ -137,14 +137,14 @@ const listingWorkloads = `-- name: ListingWorkloads :many
 select w.id, w.name, r.id as release_id
 from workloads w
 join apps a on a.id = w.app_id
-left join releases r on r.workload_id = w.id and r.version = $1::int
+left join releases r on r.workload_id = w.id and r.version = $1
 where a.workspace_id = $2
   and ($3::text is null or a.name = $3::text and a.state <> 'deleted')
   and ($4::text is null or w.name = $4::text)
 `
 
 type ListingWorkloadsParams struct {
-	Version     *int32
+	Version     *int
 	WorkspaceID uuid.UUID
 	App         *string
 	Function    *string
@@ -156,8 +156,6 @@ type ListingWorkloadsRow struct {
 	ReleaseID *uuid.UUID
 }
 
-// The workspace's workloads, narrowed to its live app of a name and to a
-// function name; with a version, each one's release of that version.
 func (q *Queries) ListingWorkloads(ctx context.Context, arg ListingWorkloadsParams) ([]ListingWorkloadsRow, error) {
 	rows, err := q.db.Query(ctx, listingWorkloads,
 		arg.Version,
@@ -195,7 +193,6 @@ type MissingTasksParams struct {
 	WorkspaceID uuid.UUID
 }
 
-// The ids, in order, that name no task in the workspace.
 func (q *Queries) MissingTasks(ctx context.Context, arg MissingTasksParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, missingTasks, arg.Ids, arg.WorkspaceID)
 	if err != nil {
@@ -257,9 +254,6 @@ type PendingFactsRow struct {
 	ObservedAt        time.Time
 }
 
-// What a queued task waits for, from the release's live containers: the
-// earliest starting and unplaced containers and whether any is ready.
-// Reads the containers_live_release partial index once per release.
 func (q *Queries) PendingFacts(ctx context.Context, ids []uuid.UUID) ([]PendingFactsRow, error) {
 	rows, err := q.db.Query(ctx, pendingFacts, ids)
 	if err != nil {
@@ -316,7 +310,6 @@ type ReleaseTaskIDsParams struct {
 	MaxRows    int32
 }
 
-// One range per release, status and spawned flag.
 func (q *Queries) ReleaseTaskIDs(ctx context.Context, arg ReleaseTaskIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, releaseTaskIDs,
 		arg.ReleaseIds,
@@ -439,7 +432,7 @@ type TaskViewsRow struct {
 	AppName      string
 	FunctionName string
 	ReleaseID    uuid.UUID
-	Version      *int32
+	Version      *int
 	Status       string
 	AttemptCount int32
 	MaxAttempts  int32
@@ -455,7 +448,6 @@ type TaskViewsRow struct {
 	ContainerIds []uuid.UUID
 }
 
-// The workspace's tasks of ids, newest first.
 func (q *Queries) TaskViews(ctx context.Context, arg TaskViewsParams) ([]TaskViewsRow, error) {
 	rows, err := q.db.Query(ctx, taskViews, arg.Ids, arg.WorkspaceID)
 	if err != nil {
@@ -514,7 +506,6 @@ type WorkloadTaskIDsParams struct {
 	MaxRows     int32
 }
 
-// One range per workload.
 func (q *Queries) WorkloadTaskIDs(ctx context.Context, arg WorkloadTaskIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workloadTaskIDs, arg.WorkloadIds, arg.Before, arg.MaxRows)
 	if err != nil {
@@ -558,7 +549,6 @@ type WorkloadTaskIDsByStatusParams struct {
 	MaxRows     int32
 }
 
-// One range per workload, status and spawned flag.
 func (q *Queries) WorkloadTaskIDsByStatus(ctx context.Context, arg WorkloadTaskIDsByStatusParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workloadTaskIDsByStatus,
 		arg.WorkloadIds,
@@ -613,8 +603,6 @@ type WorkloadTaskIDsInRangeParams struct {
 	MaxRows     int32
 }
 
-// One range per workload, status and spawned flag, of the ids from id_low to
-// id_high that a search's id prefix spans; with releases, only theirs.
 func (q *Queries) WorkloadTaskIDsInRange(ctx context.Context, arg WorkloadTaskIDsInRangeParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workloadTaskIDsInRange,
 		arg.WorkloadIds,
@@ -645,7 +633,6 @@ func (q *Queries) WorkloadTaskIDsInRange(ctx context.Context, arg WorkloadTaskID
 }
 
 const workspaceTaskIDs = `-- name: WorkspaceTaskIDs :many
-
 select id from tasks
 where workspace_id = $1 and id < $2
 order by id desc
@@ -658,8 +645,6 @@ type WorkspaceTaskIDsParams struct {
 	MaxRows     int32
 }
 
-// Listings take the ids of a page below the cursor, newest first, from one
-// index range per key, and TaskViews loads them.
 func (q *Queries) WorkspaceTaskIDs(ctx context.Context, arg WorkspaceTaskIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workspaceTaskIDs, arg.WorkspaceID, arg.Before, arg.MaxRows)
 	if err != nil {
@@ -702,7 +687,6 @@ type WorkspaceTaskIDsByStatusParams struct {
 	MaxRows     int32
 }
 
-// One range per status and spawned flag.
 func (q *Queries) WorkspaceTaskIDsByStatus(ctx context.Context, arg WorkspaceTaskIDsByStatusParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, workspaceTaskIDsByStatus,
 		arg.Statuses,

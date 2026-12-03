@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestRedactorHoldsBackAValueSplitAcrossChunks(t *testing.T) {
@@ -30,7 +31,6 @@ func TestRedactorHoldsBackAValueSplitAcrossChunks(t *testing.T) {
 	if out != "token ******** end\n" || held != "" {
 		t.Fatalf("streamed %q, held %q", out, held)
 	}
-	// A prefix that never completes is emitted unchanged.
 	out = r.stream(&held, "hunt", false) + r.stream(&held, "ing\n", false)
 	if out != "hunting\n" {
 		t.Fatalf("partial prefix %q", out)
@@ -100,14 +100,10 @@ func TestInProcessSlotsShareOneRunnerAndCancelRestartsIt(t *testing.T) {
 	if elapsed := time.Since(began); elapsed > 1900*time.Millisecond {
 		t.Fatalf("two 1 s attempts on two threads took %s", elapsed)
 	}
-	// Each output message is a line without its newline, as from a slot's
-	// own pipes.
 	if outputs["s1"] != "thread runs s1" || outputs["s2"] != "thread runs s2" {
 		t.Fatalf("attributed output %q", outputs)
 	}
 
-	// Cancelling one attempt kills the shared process: its sibling reports a
-	// crash, and the runner comes back for the next attempt.
 	c.run(t, "hung", `{"args": ["hang"]}`)
 	c.run(t, "sibling", `{"args": ["sleep", 30]}`)
 	c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetOutput().GetAttemptId() == "sibling" })
@@ -124,7 +120,6 @@ func TestInProcessSlotsShareOneRunnerAndCancelRestartsIt(t *testing.T) {
 	}
 }
 
-// apiLink answers API calls by echoing the request.
 type apiLink struct{ linkServer }
 
 func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
@@ -216,15 +211,13 @@ func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
 // file exists from bind, before the server listens.
 func waitForSocket(t *testing.T, path string) {
 	t.Helper()
-	for range 100 {
+	testkit.Eventually(t, "the API socket accepts a connection", func() bool {
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
 		if err == nil {
 			_ = conn.Close()
-			return
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("the API socket never accepted a connection")
+		return err == nil
+	})
 }
 
 func TestInProcessOutputSurvivesLargeWritesAndSplitSecrets(t *testing.T) {

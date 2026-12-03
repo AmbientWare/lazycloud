@@ -8,8 +8,6 @@ where w.id = r.workload_id and a.id = w.app_id
   and (r.subdomain = @subdomain or r.hostname = sqlc.narg(hostname));
 
 -- name: ClaimRoute :exec
--- The unique subdomain and hostname columns reject a claim another workload
--- already holds; the caller maps the violation to a conflict.
 insert into http_routes (workload_id, subdomain, hostname)
 values (@workload_id, @subdomain, sqlc.narg(hostname))
 on conflict (workload_id) do update set subdomain = excluded.subdomain, hostname = excluded.hostname;

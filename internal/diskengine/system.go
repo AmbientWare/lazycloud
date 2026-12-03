@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -34,8 +33,6 @@ func runTool(ctx context.Context, name string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// createLayer creates an empty qcow2 layer of size bytes. It names no
-// backing file: the daemon and qemu-img are always given the layer below.
 func createLayer(ctx context.Context, path string, size int64) error {
 	_, err := runTool(ctx, toolImage, "create", "-q", "-f", "qcow2", path, strconv.FormatInt(size, 10))
 	return err
@@ -59,24 +56,19 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// served returns the path of a file the snapshotter serves and the device
-// of the mount serving it, which a restarted snapshotter changes.
-func served(path string) (string, uint64, error) {
+func servingMount(path string) (uint64, error) {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
-		return "", 0, fmt.Errorf("stat %s: %w", path, err)
+		return 0, fmt.Errorf("stat %s: %w", path, err)
 	}
-	return path, st.Dev, nil
+	return st.Dev, nil
 }
 
-// processArgs is pid's command line, nil when no such process runs.
 func processArgs(pid int) []string {
 	if pid <= 0 {
 		return nil
 	}
-	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline")) //nolint:gosec // A /proc entry.
+	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 	if err != nil || len(cmdline) == 0 {
 		return nil
 	}

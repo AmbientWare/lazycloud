@@ -19,8 +19,6 @@ order by id
 for update
 `
 
-// Locks the host's live containers in id order before host loss touches any
-// task, keeping the container, task, attempt lock order across containers.
 func (q *Queries) LockLiveContainersOnHost(ctx context.Context, hostID *uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, lockLiveContainersOnHost, hostID)
 	if err != nil {
@@ -55,9 +53,6 @@ type LockStalePendingContainerParams struct {
 	TimeoutSeconds float64
 }
 
-// Rechecks the queue timeout under the row lock: a container placed, given
-// a launched host or a wait the fleet will end after the scan keeps
-// waiting.
 func (q *Queries) LockStalePendingContainer(ctx context.Context, arg LockStalePendingContainerParams) (int64, error) {
 	result, err := q.db.Exec(ctx, lockStalePendingContainer, arg.ID, arg.TimeoutSeconds)
 	if err != nil {
@@ -79,8 +74,6 @@ type LockStuckStartingContainerParams struct {
 	TimeoutSeconds float64
 }
 
-// Rechecks the start timeout under the row lock: a container that became
-// ready after the scan keeps running.
 func (q *Queries) LockStuckStartingContainer(ctx context.Context, arg LockStuckStartingContainerParams) (int64, error) {
 	result, err := q.db.Exec(ctx, lockStuckStartingContainer, arg.ID, arg.TimeoutSeconds)
 	if err != nil {
@@ -112,8 +105,6 @@ type OverdueAttemptsRow struct {
 	HostID     *uuid.UUID
 }
 
-// Running attempts past their deadline in (deadline_at, id) order after the
-// cursor. Reads the attempts_running_deadline partial index.
 func (q *Queries) OverdueAttempts(ctx context.Context, arg OverdueAttemptsParams) ([]OverdueAttemptsRow, error) {
 	rows, err := q.db.Query(ctx, overdueAttempts, arg.AfterDeadlineAt, arg.AfterID, arg.BatchSize)
 	if err != nil {
@@ -164,12 +155,6 @@ type StalePendingContainersRow struct {
 	Connected bool
 }
 
-// Fleet containers, in any account, pending longer than the queue timeout
-// that the fleet cannot get a host for: no offer can host them, the offers
-// that could cool or lack quota or margin, or the host bought for them has
-// not launched. In (created_at, id) order after the cursor, with why the
-// planner says they wait. Work waiting on the host limit or arrivals waits
-// on; work pinned to a joined machine waits for it.
 func (q *Queries) StalePendingContainers(ctx context.Context, arg StalePendingContainersParams) ([]StalePendingContainersRow, error) {
 	rows, err := q.db.Query(ctx, stalePendingContainers,
 		arg.TimeoutSeconds,
@@ -201,7 +186,7 @@ func (q *Queries) StalePendingContainers(ctx context.Context, arg StalePendingCo
 }
 
 const stuckStartingContainers = `-- name: StuckStartingContainers :many
-select c.id, c.assigned_at
+select c.id, c.assigned_at::timestamptz as assigned_at
 from containers c
 where c.state = 'starting'
   and c.assigned_at < now() - make_interval(secs => $1::float8)
@@ -219,11 +204,9 @@ type StuckStartingContainersParams struct {
 
 type StuckStartingContainersRow struct {
 	ID         uuid.UUID
-	AssignedAt *time.Time
+	AssignedAt time.Time
 }
 
-// Containers assigned longer ago than the start timeout without becoming
-// ready, in (assigned_at, id) order after the cursor.
 func (q *Queries) StuckStartingContainers(ctx context.Context, arg StuckStartingContainersParams) ([]StuckStartingContainersRow, error) {
 	rows, err := q.db.Query(ctx, stuckStartingContainers,
 		arg.TimeoutSeconds,

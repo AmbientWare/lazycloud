@@ -18,10 +18,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// cachedLayers is a frame cache over layers in the test store, without
-// mounts.
 type cachedLayers struct {
 	cache  *frameCache
 	layers []*layer
@@ -38,9 +37,6 @@ func newCachedLayers(t *testing.T, transport http.RoundTripper, sizes ...int) ca
 	return out
 }
 
-// A trace lists the frames of its layers read since it started, each the
-// first time, by the layer's position; a trace started while one of its
-// layers was mounted is not complete.
 func TestTracesRecordFirstReadsInOrder(t *testing.T) {
 	t.Parallel()
 	c := newCachedLayers(t, http.DefaultTransport, 3*imagefs.FrameSize, 2*imagefs.FrameSize, imagefs.FrameSize)
@@ -89,7 +85,6 @@ func digestOf(c byte) imagefs.Digest {
 	return imagefs.Digest("sha256:" + strings.Repeat(string(c), 64))
 }
 
-// Traces are bounded in number and size, and ones nobody ends expire.
 func TestTracesAreBounded(t *testing.T) {
 	t.Parallel()
 	c := newTestCache(t, http.DefaultTransport, 64<<20)
@@ -118,10 +113,6 @@ func TestTracesAreBounded(t *testing.T) {
 	}
 }
 
-// A FUSE read cannot be told apart by container, so another start naming
-// one of a trace's layers, by its grant, prefetch or own trace, leaves no
-// complete trace; a trace's own start's grant and a refresh naming no start
-// keep it complete.
 func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	t.Parallel()
 	c := newCachedLayers(t, http.DefaultTransport)
@@ -181,9 +172,6 @@ func TestSharedLayersLeaveNoCompleteTrace(t *testing.T) {
 	}
 }
 
-// A prefetch stopped when its start fails frees its place, so failed starts
-// never use up the prefetches a host runs; one whose layers never mount
-// would otherwise hold its place for its whole life.
 func TestFailedStartsNeverExhaustPrefetches(t *testing.T) {
 	t.Parallel()
 	c := newCachedLayers(t, http.DefaultTransport)
@@ -207,8 +195,6 @@ func TestFailedStartsNeverExhaustPrefetches(t *testing.T) {
 	}
 }
 
-// A prefetch fetches exactly its frames once their layer mounts, and the
-// reads that follow wait for no store.
 func TestPrefetchFetchesTracedFramesOnceMounted(t *testing.T) {
 	t.Parallel()
 	transport := &countingTransport{}
@@ -246,8 +232,6 @@ func TestPrefetchFetchesTracedFramesOnceMounted(t *testing.T) {
 	}
 }
 
-// Prefetches hold at most half the fetch slots, so a container's read of
-// another frame is fetched while every prefetch fetch waits on the store.
 func TestPrefetchesLeaveSlotsForReads(t *testing.T) {
 	t.Parallel()
 	held := &holdingTransport{release: make(chan struct{})}
@@ -261,7 +245,7 @@ func TestPrefetchesLeaveSlotsForReads(t *testing.T) {
 	if err := c.cache.prefetch("container", reads, oteltrace.SpanContext{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return held.waiting.Load() == 2 })
+	testkit.Eventually(t, "two reads to wait on the store", func() bool { return held.waiting.Load() == 2 })
 	held.pass.Store(true)
 	if err := l.read(11, make([]byte, 8), 0); err != nil {
 		t.Fatalf("a read while prefetches hold their slots: %v", err)
@@ -273,13 +257,8 @@ func TestPrefetchesLeaveSlotsForReads(t *testing.T) {
 	c.cache.background.Wait()
 }
 
-// holdingTransport answers each request from the store at once but holds
-// the answer until release closes, and lets answers through once pass is
-// set.
 type holdingTransport struct {
 	release chan struct{}
-	// abort ends a held answer once its request's context ends, as a
-	// store connection does.
 	abort   bool
 	pass    atomic.Bool
 	waiting atomic.Int64
@@ -306,16 +285,6 @@ func (h *holdingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, nil
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
-	}
-}
-
-func waitFor(t *testing.T, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !done(); {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 

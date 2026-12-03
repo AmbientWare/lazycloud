@@ -11,8 +11,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
-// The snapshotter's settings join the host's containerd and Docker
-// configuration without dropping what is there, once.
 func TestSnapshotterSettingsKeepTheHostsConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	containerd := filepath.Join(dir, "config.toml")

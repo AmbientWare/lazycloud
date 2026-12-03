@@ -47,8 +47,6 @@ func TestKernelClockWaitsForAJumpUntilCancelled(t *testing.T) {
 	}
 }
 
-// After a resume a Spot notice whose reclaim time passed in the sleep no
-// longer stands, a later one does, and the watcher reads IMDS at once.
 func TestResumeRearmsTheSpotNoticeFromTheWallClock(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

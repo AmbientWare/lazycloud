@@ -11,10 +11,11 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// maxDiskFrames bounds a disk's frame table.
 const maxDiskFrames = hostproto.MaxDiskBytes / FrameSize
 
 // DiskIndex is one published generation of a durable disk: frame i holds
@@ -36,7 +37,6 @@ type DiskFrame struct {
 	Size   int64
 }
 
-// Zero reports whether the frame holds only zeros.
 func (f DiskFrame) Zero() bool { return f.Size == 0 }
 
 // Name is where the frame is stored under its disk's prefix.
@@ -53,14 +53,13 @@ func DiskPrefix(id string) string { return "disks/" + id + "/" }
 
 // DiskIndexKey is where generation's index of disk id is stored, named by
 // the sha256 of its bytes, so an upload never replaces a different index of
-// the same generation, such as one a stale holder wrote after the disk
-// changed hands.
+// the same generation.
 func DiskIndexKey(id string, generation int64, sha256 string) string {
 	return fmt.Sprintf("%smanifests/%012d-%s", DiskPrefix(id), generation, sha256)
 }
 
 // DiskFrames is how many frames a disk of size bytes has.
-func DiskFrames(size int64) int { return int(ceilDiv(size, FrameSize)) }
+func DiskFrames(size int64) int { return int(pick.CeilDiv(size, FrameSize)) }
 
 // FrameLen is the length of frame i.
 func (d DiskIndex) FrameLen(i int) int {

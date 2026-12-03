@@ -16,10 +16,6 @@ func newNetworkOwner(t *testing.T) (*compute.Compute, *fakeVPCs) {
 	return compute.NewCompute(nil, nil, compute.Config{Fleet: e.fleet(compute.Fleet{Name: networkFleet})}), f
 }
 
-// checkNetwork checks the fake holds exactly one fleet network, the one n
-// names: a VPC with DNS on, one attached gateway, one route table routing
-// 0.0.0.0/0 to it, one public subnet per zone on that table, the node group
-// admitting the peer port from itself and the S3 endpoint on the table.
 func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {
 	t.Helper()
 	f.with(func() {
@@ -81,9 +77,6 @@ func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {
 	})
 }
 
-// TestNetworkMadeInAFreshAccountAndDeleted makes the network beside a VPC an
-// old connection stack tagged for the fleet, which the network neither
-// adopts nor deletes, and deletes it once AWS releases a held subnet.
 func TestNetworkMadeInAFreshAccountAndDeleted(t *testing.T) {
 	t.Parallel()
 	c, f := newNetworkOwner(t)
@@ -144,11 +137,6 @@ func TestNetworkMadeInAFreshAccountAndDeleted(t *testing.T) {
 	})
 }
 
-// TestNetworkFillsInWhatAnExistingNetworkLacks completes an existing fleet
-// network, whose gateway and route table carry only a Name tag, without
-// replacing any of it: a zone AWS opened since gets the first free range of
-// the VPC's own block, and an unassociated subnet and a missing peer rule
-// are added.
 func TestNetworkFillsInWhatAnExistingNetworkLacks(t *testing.T) {
 	t.Parallel()
 	c, f := newNetworkOwner(t)
@@ -188,9 +176,6 @@ func TestNetworkFillsInWhatAnExistingNetworkLacks(t *testing.T) {
 	})
 }
 
-// TestNetworkCompletesAfterALostAnswer loses the answer to each call that
-// creates something, after EC2 applied it; the next ensure finds what the
-// lost call made and completes the network without a duplicate.
 func TestNetworkCompletesAfterALostAnswer(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{

@@ -36,7 +36,6 @@ func (c Cron) String() string { return c.expression }
 
 var intervalPattern = regexp.MustCompile(`^every\s+([1-9][0-9]*)([mhd])$`) //nolint:gochecknoglobals // compiled once
 
-// alias expands a lowercase @alias.
 func alias(name string) (string, bool) {
 	switch name {
 	case "@annually", "@yearly":
@@ -53,7 +52,6 @@ func alias(name string) (string, bool) {
 	return "", false
 }
 
-// intervalLimit is the largest `every N` for a unit.
 func intervalLimit(unit string) int {
 	switch unit {
 	case "m":
@@ -64,7 +62,6 @@ func intervalLimit(unit string) int {
 	return 31
 }
 
-// monthName and weekdayName read three-letter lowercase names.
 func monthName(name string) (int, bool) {
 	n := strings.Index("janfebmaraprmayjunjulaugsepoctnovdec", name)
 	if len(name) != 3 || n < 0 || n%3 != 0 {
@@ -184,7 +181,6 @@ func setRange(set []bool, field string, low, high int, names func(string) (int, 
 	return nil
 }
 
-// parseItem parses one list item into a range, possibly reversed, and a step.
 func parseItem(item string, low, high int, names func(string) (int, bool)) (from, to, step int, err error) {
 	base, stepText, hasStep := strings.Cut(item, "/")
 	step = 1

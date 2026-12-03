@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -23,16 +22,24 @@ const (
 	MaxMapTTL = 7 * 24 * time.Hour
 )
 
-// ChannelQueue wakes pops waiting on a queue; the payload is the queue id.
+// ChannelQueue wakes pops waiting on a queue; its payload is a queueWake.
 const ChannelQueue database.Channel = "lc_queue"
 
-func isForeignKeyViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+type queueWake struct {
+	workspace identity.WorkspaceID
+	name      string
 }
 
-// queueID returns the queue's id, creating the queue when create is set. A
-// missing queue without create is ErrNotFound.
+func (w queueWake) payload() string { return w.workspace.String() + ":" + w.name }
+
+func recreatingDeleted(write func() error) error {
+	err := write()
+	if database.IsForeignKeyViolation(err) {
+		err = write()
+	}
+	return err
+}
+
 func (s *Storage) queueID(ctx context.Context, workspace identity.WorkspaceID, name string, create bool) (uuid.UUID, error) {
 	id, err := s.queries.QueueID(ctx, QueueIDParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if err == nil {
@@ -58,27 +65,22 @@ func (s *Storage) PutQueueMessages(ctx context.Context, workspace identity.Works
 			return ErrTooLarge
 		}
 	}
-	// A delete between reading the id and inserting fails the insert's
-	// foreign key; the queue is then created again once.
-	for attempt := 0; ; attempt++ {
+	err := recreatingDeleted(func() error {
 		id, err := s.queueID(ctx, workspace, name, true)
 		if err != nil {
 			return err
 		}
-		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if err := s.queries.WithTx(tx).InsertQueueMessages(ctx, InsertQueueMessagesParams{QueueID: id, Messages: messages}); err != nil {
 				return fmt.Errorf("insert messages: %w", err)
 			}
-			return database.Notify(ctx, tx, ChannelQueue, queueWake(workspace, name))
+			return database.Notify(ctx, tx, ChannelQueue, queueWake{workspace, name}.payload())
 		})
-		if isForeignKeyViolation(err) && attempt == 0 {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("put queue messages: %w", err)
-		}
-		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("put queue messages: %w", err)
 	}
+	return nil
 }
 
 func (s *Storage) queueInfo(ctx context.Context, name string, id uuid.UUID) (apitypes.QueueInfo, error) {
@@ -112,7 +114,7 @@ func (s *Storage) PopQueueMessage(ctx context.Context, listener *database.Listen
 		if wait > 0 {
 			// Subscribe by name before reading, so a put after the read
 			// wakes us even into a queue deleted and created again.
-			woken, unsubscribe = listener.Subscribe(ChannelQueue, queueWake(workspace, name))
+			woken, unsubscribe = listener.Subscribe(ChannelQueue, queueWake{workspace, name}.payload())
 		}
 		data, err := s.popOnce(ctx, workspace, name)
 		if err == nil {
@@ -142,12 +144,6 @@ func (s *Storage) PopQueueMessage(ctx context.Context, listener *database.Listen
 	}
 }
 
-// queueWake is the NOTIFY payload of a queue: its workspace and name.
-func queueWake(workspace identity.WorkspaceID, name string) string {
-	return workspace.String() + ":" + name
-}
-
-// popOnce pops the oldest message; ErrNotFound means none is there.
 func (s *Storage) popOnce(ctx context.Context, workspace identity.WorkspaceID, name string) ([]byte, error) {
 	id, err := s.queueID(ctx, workspace, name, false)
 	if err != nil {
@@ -184,7 +180,15 @@ func (s *Storage) PeekQueueMessage(ctx context.Context, workspace identity.Works
 
 // ListQueues returns a page of queues by name.
 func (s *Storage) ListQueues(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) (apitypes.QueuePage, error) {
-	rows, err := s.queries.ListQueues(ctx, ListQueuesParams{WorkspaceID: uuid.UUID(workspace), After: cursor, MaxRows: int32(limit)}) //nolint:gosec // The schema caps limit.
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.QueuePage{}, err
+	}
+	maxRows, err := pageLimit(limit)
+	if err != nil {
+		return apitypes.QueuePage{}, err
+	}
+	rows, err := s.queries.ListQueues(ctx, ListQueuesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
 	if err != nil {
 		return apitypes.QueuePage{}, fmt.Errorf("list queues: %w", err)
 	}
@@ -193,7 +197,7 @@ func (s *Storage) ListQueues(ctx context.Context, workspace identity.WorkspaceID
 		page.Queues[n] = apitypes.QueueInfo{Name: row.Name, Size: row.Size, OldestMessageAt: optionalTime(row.Oldest)}
 	}
 	if len(rows) == limit {
-		page.NextCursor = &rows[len(rows)-1].Name
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
 }
@@ -233,12 +237,11 @@ func parseRevision(r *string) (*int64, error) {
 	}
 	v, err := strconv.ParseInt(*r, 10, 64)
 	if err != nil {
-		return nil, invalid("revision %q is not one this map returned", *r)
+		return nil, apitypes.Invalid("revision %q is not one this map returned", *r)
 	}
 	return &v, nil
 }
 
-// SetMapEntry is a map write.
 type SetMapEntry struct {
 	Value []byte
 	// TTL is the time to live; zero never expires; nil keeps an existing
@@ -255,18 +258,18 @@ func (s *Storage) SetMapEntry(ctx context.Context, workspace identity.WorkspaceI
 		return apitypes.MapEntryWrite{}, ErrTooLarge
 	}
 	if w.TTL != nil && (*w.TTL < 0 || *w.TTL > MaxMapTTL) {
-		return apitypes.MapEntryWrite{}, invalid("ttl must be between 0 and %d seconds", int(MaxMapTTL.Seconds()))
+		return apitypes.MapEntryWrite{}, apitypes.Invalid("ttl must be between 0 and %d seconds", int(MaxMapTTL.Seconds()))
 	}
 	if w.IfAbsent && w.IfRevision != nil {
-		return apitypes.MapEntryWrite{}, invalid("if_absent and if_revision cannot both be set")
+		return apitypes.MapEntryWrite{}, apitypes.Invalid("if_absent and if_revision cannot both be set")
 	}
 	want, err := parseRevision(w.IfRevision)
 	if err != nil {
 		return apitypes.MapEntryWrite{}, err
 	}
 	var out apitypes.MapEntryWrite
-	for attempt := 0; ; attempt++ {
-		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = recreatingDeleted(func() error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			q := s.queries.WithTx(tx)
 			id, err := s.mapID(ctx, q, workspace, name, true)
 			if err != nil {
@@ -294,7 +297,6 @@ func (s *Storage) SetMapEntry(ctx context.Context, workspace identity.WorkspaceI
 			params := UpsertMapEntryParams{MapID: id, Key: key, Data: w.Value, ExpiresAt: expires}
 			var row UpsertMapEntryRow
 			if w.IfAbsent {
-				// No row was there to lock, so the insert itself decides.
 				var inserted InsertMapEntryIfAbsentRow
 				inserted, err = q.InsertMapEntryIfAbsent(ctx, InsertMapEntryIfAbsentParams(params))
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -310,16 +312,11 @@ func (s *Storage) SetMapEntry(ctx context.Context, workspace identity.WorkspaceI
 			out = apitypes.MapEntryWrite{Revision: revisionOut(row.Revision), ExpiresAt: row.ExpiresAt}
 			return nil
 		})
-		// A delete of the map between reading its id and writing fails the
-		// foreign key; the map is created again once.
-		if isForeignKeyViolation(err) && attempt == 0 {
-			continue
-		}
-		if err != nil {
-			return apitypes.MapEntryWrite{}, fmt.Errorf("set map entry: %w", err)
-		}
-		return out, nil
+	})
+	if err != nil {
+		return apitypes.MapEntryWrite{}, fmt.Errorf("set map entry: %w", err)
 	}
+	return out, nil
 }
 
 // GetMapEntry returns a live key.
@@ -371,6 +368,10 @@ func (s *Storage) DeleteMapEntry(ctx context.Context, workspace identity.Workspa
 
 // ListMapKeys returns live keys in byte order.
 func (s *Storage) ListMapKeys(ctx context.Context, workspace identity.WorkspaceID, name, prefix, cursor string, limit int) (apitypes.MapKeyPage, error) {
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.MapKeyPage{}, err
+	}
 	id, err := s.mapID(ctx, s.queries, workspace, name, false)
 	if errors.Is(err, ErrNotFound) {
 		return apitypes.MapKeyPage{Keys: []string{}}, nil
@@ -378,7 +379,11 @@ func (s *Storage) ListMapKeys(ctx context.Context, workspace identity.WorkspaceI
 	if err != nil {
 		return apitypes.MapKeyPage{}, err
 	}
-	keys, err := s.queries.ListMapKeys(ctx, ListMapKeysParams{MapID: id, After: cursor, Prefix: prefix, MaxRows: int32(limit)}) //nolint:gosec // The schema caps limit.
+	maxRows, err := pageLimit(limit)
+	if err != nil {
+		return apitypes.MapKeyPage{}, err
+	}
+	keys, err := s.queries.ListMapKeys(ctx, ListMapKeysParams{MapID: id, After: after, Prefix: prefix, MaxRows: maxRows})
 	if err != nil {
 		return apitypes.MapKeyPage{}, fmt.Errorf("list map keys: %w", err)
 	}
@@ -387,7 +392,7 @@ func (s *Storage) ListMapKeys(ctx context.Context, workspace identity.WorkspaceI
 		page.Keys = []string{}
 	}
 	if len(keys) == limit {
-		page.NextCursor = &keys[len(keys)-1]
+		page.NextCursor = new(apitypes.EncodeCursor(keys[len(keys)-1]))
 	}
 	return page, nil
 }
@@ -414,7 +419,15 @@ func (s *Storage) GetMap(ctx context.Context, workspace identity.WorkspaceID, na
 
 // ListMaps returns a page of maps with live keys, by name.
 func (s *Storage) ListMaps(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) (apitypes.MapPage, error) {
-	rows, err := s.queries.ListMaps(ctx, ListMapsParams{WorkspaceID: uuid.UUID(workspace), After: cursor, MaxRows: int32(limit)}) //nolint:gosec // The schema caps limit.
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.MapPage{}, err
+	}
+	maxRows, err := pageLimit(limit)
+	if err != nil {
+		return apitypes.MapPage{}, err
+	}
+	rows, err := s.queries.ListMaps(ctx, ListMapsParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
 	if err != nil {
 		return apitypes.MapPage{}, fmt.Errorf("list maps: %w", err)
 	}
@@ -426,7 +439,7 @@ func (s *Storage) ListMaps(ctx context.Context, workspace identity.WorkspaceID, 
 		}
 	}
 	if len(rows) == limit {
-		page.NextCursor = &rows[len(rows)-1].Name
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
 }

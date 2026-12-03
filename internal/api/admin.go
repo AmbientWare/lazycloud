@@ -8,11 +8,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/notifications"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// UpdateUser changes an account's platform role or status; the schema
-// admits exactly one.
 func (s *server) UpdateUser(ctx context.Context, req UpdateUserRequestObject) (UpdateUserResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -33,14 +31,13 @@ func (s *server) UpdateUser(ctx context.Context, req UpdateUserRequestObject) (U
 	return UpdateUser200JSONResponse(userOut(u)), nil
 }
 
-// ListFeedback pages through every account's feedback for administrators.
 func (s *server) ListFeedback(ctx context.Context, req ListFeedbackRequestObject) (ListFeedbackResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	f := identity.FeedbackFilter{Kind: (*identity.FeedbackKind)(req.Params.Kind), Search: valueOr(req.Params.Search, "")}
-	page, err := s.owners.Identity.ListFeedback(ctx, p, f, (*identity.FeedbackID)(req.Params.Cursor), valueOr(req.Params.Limit, 50))
+	f := identity.FeedbackFilter{Kind: (*identity.FeedbackKind)(req.Params.Kind), Search: pick.Value(req.Params.Search)}
+	page, err := s.owners.Identity.ListFeedback(ctx, p, f, (*identity.FeedbackID)(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +50,6 @@ func (s *server) ListFeedback(ctx context.Context, req ListFeedbackRequestObject
 	return out, nil
 }
 
-// DeleteFeedback removes a piece of feedback for administrators.
 func (s *server) DeleteFeedback(ctx context.Context, req DeleteFeedbackRequestObject) (DeleteFeedbackResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -65,7 +61,6 @@ func (s *server) DeleteFeedback(ctx context.Context, req DeleteFeedbackRequestOb
 	return DeleteFeedback204Response{}, nil
 }
 
-// SubmitFeedback records the caller's feedback.
 func (s *server) SubmitFeedback(ctx context.Context, req SubmitFeedbackRequestObject) (SubmitFeedbackResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -77,8 +72,6 @@ func (s *server) SubmitFeedback(ctx context.Context, req SubmitFeedbackRequestOb
 	return SubmitFeedback204Response{}, nil
 }
 
-// GetAdminAlerts returns where administrator alerts go and the spend
-// limits that raise them.
 func (s *server) GetAdminAlerts(ctx context.Context, _ GetAdminAlertsRequestObject) (GetAdminAlertsResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
@@ -87,35 +80,25 @@ func (s *server) GetAdminAlerts(ctx context.Context, _ GetAdminAlertsRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return GetAdminAlerts200JSONResponse(adminAlertsOut(a)), nil
+	return GetAdminAlerts200JSONResponse(a), nil
 }
 
-// SetAdminAlerts replaces the alert settings.
 func (s *server) SetAdminAlerts(ctx context.Context, req SetAdminAlertsRequestObject) (SetAdminAlertsResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
 	}
-	a := notifications.AdminAlerts{
-		Email: req.Body.Email, HourlyLimitMicros: req.Body.HourlyLimitMicros, DailyLimitMicros: req.Body.DailyLimitMicros,
-	}
-	if err := s.owners.Notifications.SetAdminAlerts(ctx, a); err != nil {
+	if err := s.owners.Notifications.SetAdminAlerts(ctx, *req.Body); err != nil {
 		return nil, err
 	}
-	return SetAdminAlerts200JSONResponse(adminAlertsOut(a)), nil
+	return SetAdminAlerts200JSONResponse(*req.Body), nil
 }
 
-func adminAlertsOut(a notifications.AdminAlerts) apitypes.AdminAlerts {
-	return apitypes.AdminAlerts{Email: a.Email, HourlyLimitMicros: a.HourlyLimitMicros, DailyLimitMicros: a.DailyLimitMicros}
-}
-
-// GetAdminMetrics returns the platform's accounts and activity over a
-// range for administrators.
 func (s *server) GetAdminMetrics(ctx context.Context, req GetAdminMetricsRequestObject) (GetAdminMetricsResponseObject, error) {
 	if err := s.admin(ctx); err != nil {
 		return nil, err
 	}
 	width, buckets := 24*time.Hour, 7
-	switch valueOr(req.Params.Range, apitypes.N7d) {
+	switch pick.Or(req.Params.Range, apitypes.N7d) {
 	case apitypes.N24h:
 		width, buckets = time.Hour, 24
 	case apitypes.N7d:

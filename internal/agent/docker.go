@@ -20,26 +20,20 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
-// Docker labels on every container the agent creates. The host label scopes
-// adoption to this host's containers.
 const (
-	labelContainer = "lazycloud.container-id"
-	labelHost      = "lazycloud.host-id"
-	labelHandler   = "lazycloud.handler"
-	labelSlots     = "lazycloud.slots"
-	// An HTTP workload's kind and per-worker concurrency, so an adopted
-	// container is configured the same way again.
+	labelContainer       = "lazycloud.container-id"
+	labelHost            = "lazycloud.host-id"
+	labelHandler         = "lazycloud.handler"
+	labelSlots           = "lazycloud.slots"
 	labelHTTPKind        = "lazycloud.http-kind"
 	labelHTTPConcurrency = "lazycloud.http-concurrency"
-	// labelRuntime holds the containerRuntime as JSON, so an agent that
-	// adopts a container can configure a supervisor that has not connected.
-	labelRuntime = "lazycloud.runtime"
+	labelRuntime         = "lazycloud.runtime"
 )
 
-// hostLabels are the configured labels with this host's.
 func (a *Agent) hostLabels() map[string]string {
 	labels := map[string]string{}
 	maps.Copy(labels, a.cfg.Labels)
@@ -47,7 +41,6 @@ func (a *Agent) hostLabels() map[string]string {
 	return labels
 }
 
-// httpLabels records an HTTP workload's serving configuration.
 func httpLabels(labels map[string]string, h *hostproto.HttpServing) {
 	if h == nil {
 		return
@@ -56,25 +49,20 @@ func httpLabels(labels map[string]string, h *hostproto.HttpServing) {
 	labels[labelHTTPConcurrency] = strconv.Itoa(int(h.GetConcurrency()))
 }
 
-// httpFromLabels restores what httpLabels recorded, or nil for a task
-// workload.
 func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 	kind, ok := hostproto.HttpKind_value[labels[labelHTTPKind]]
 	if !ok {
 		return nil
 	}
-	concurrency, _ := strconv.Atoi(labels[labelHTTPConcurrency])
+	concurrency, _ := strconv.ParseInt(labels[labelHTTPConcurrency], 10, 32)
 	return &hostproto.HttpServing{
 		Kind:        hostproto.HttpKind(kind),
-		Concurrency: int32(max(1, concurrency)), //nolint:gosec // the server caps concurrency at 256
+		Concurrency: int32(max(1, concurrency)),
 	}
 }
 
-// pidsLimit bounds processes per container.
 const pidsLimit = 4096
 
-// runtimeRunsc is gVisor's runtime, which confines a privileged container to
-// its sandbox kernel.
 const runtimeRunsc = "runsc"
 
 func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostproto.StartContainer, runtime, slice string, binds []mount.Mount, gpus []string, restore *restorePoint) error {
@@ -82,11 +70,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	for _, key := range slices.Sorted(maps.Keys(spec.GetEnvironment())) {
 		env = append(env, key+"="+spec.GetEnvironment()[key])
 	}
-	// Secrets override user values of the same name.
 	for _, key := range slices.Sorted(maps.Keys(spec.GetSecrets())) {
 		env = append(env, key+"="+spec.GetSecrets()[key])
 	}
-	// Platform variables come last so they win over user values.
 	if runtime != "" {
 		env = append(env, "PYTHONPATH="+containerRuntimeDir)
 	}
@@ -95,7 +81,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		supervisor.SocketEnv+"="+containerLinkDir+"/"+linkSocketName,
 		supervisor.APISocketEnv+"="+containerAPISocket,
 		"LAZYCLOUD_WORKSPACE="+spec.GetWorkspace(),
-		// lazycloud.env reads the workspace as SdkEnvVar.WorkspaceName.
 		"WORKSPACE_NAME="+spec.GetWorkspace(),
 		"CONTAINER_ID="+c.id,
 	)
@@ -121,14 +106,12 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	mounts := []mount.Mount{
 		{Type: mount.TypeBind, Source: a.cfg.SupervisorPath, Target: containerSupervisor, ReadOnly: true},
 		{Type: mount.TypeBind, Source: c.linkDir(), Target: containerLinkDir},
-		// Any container user may create the API socket here.
 		{Type: mount.TypeTmpfs, Target: containerAPIDir, TmpfsOptions: &mount.TmpfsOptions{SizeBytes: 1 << 20, Mode: 0o1777}},
 	}
 	if runtime != "" {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: runtime, Target: containerRuntimeDir, ReadOnly: true})
 	}
 	mounts = append(mounts, cacheMounts...)
-	// Workloads run as the image's user.
 	workingDir, user := containerWorkspace, ""
 	var capAdd, securityOpt []string
 	if spec.GetPod().GetDevbox() {
@@ -193,8 +176,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		if !restore.automatic {
 			return fmt.Errorf("restore snapshot %s: %w", restore.snapshot, err)
 		}
-		// A failed restore can leave the container half started; a cold
-		// start begins from a new one.
 		c.coldStart(restore.snapshot, err)
 		if err := a.removeContainer(ctx, c.dockerName()); err != nil {
 			return err
@@ -206,8 +187,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	return a.startDocker(ctx, c.dockerName(), client.ContainerStartOptions{})
 }
 
-// createContainer creates a container, replacing one of the same name left
-// behind by an earlier failed start.
 func (a *Agent) createContainer(ctx context.Context, name string, options client.ContainerCreateOptions) (string, error) {
 	created, err := a.docker.ContainerCreate(ctx, options)
 	if cerrdefs.IsConflict(err) {
@@ -229,18 +208,16 @@ func (a *Agent) startDocker(ctx context.Context, name string, options client.Con
 	return nil
 }
 
-// waitExit blocks until the container is not running. It reports false
-// when the wait itself failed.
-func (a *Agent) waitExit(ctx context.Context, name string) (bool, error) {
+func (a *Agent) waitNotRunning(ctx context.Context, name string) error {
 	wait := a.docker.ContainerWait(ctx, name, client.ContainerWaitOptions{Condition: containertypes.WaitConditionNotRunning})
 	select {
 	case <-wait.Result:
-		return true, nil
+		return nil
 	case err := <-wait.Error:
 		if cerrdefs.IsNotFound(err) {
-			return true, nil
+			return nil
 		}
-		return false, fmt.Errorf("wait for container: %w", err)
+		return fmt.Errorf("wait for container: %w", err)
 	}
 }
 
@@ -269,10 +246,6 @@ func (a *Agent) removeContainer(ctx context.Context, name string) error {
 	return nil
 }
 
-// adopt takes over this host's containers from a previous agent. Running
-// ones are served again and watched; the supervisor reconnects and restates
-// its slots. Exited ones are reported in the next Hello, then removed.
-// Directories without a container are leftovers and are deleted.
 func (a *Agent) adopt(ctx context.Context) error {
 	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
@@ -290,8 +263,6 @@ func (a *Agent) adopt(ctx context.Context) error {
 			holders = append(holders, summary)
 			continue
 		case kindNetfilter:
-			// A policy helper the previous agent left; the container's
-			// pending policy is applied again below.
 			if err := a.removeContainer(ctx, summary.ID); err != nil {
 				return err
 			}
@@ -315,7 +286,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 				return err
 			}
 			c.link, c.started = l, true
-			c.gpus = parseGPULabel(summary.Labels[labelGPUs])
+			a.holdGPUs(c, parseGPULabel(summary.Labels[labelGPUs]))
 			disks, err := a.loadLeases(c.id)
 			if err != nil {
 				c.log.Error("reading disk leases failed", "error", err)
@@ -338,15 +309,13 @@ func (a *Agent) adopt(ctx context.Context) error {
 		if summary.State == containertypes.StateCreated {
 			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the agent restarted before the container started"}
 		} else if state, err := a.exitState(ctx, c.dockerName()); err == nil {
-			c.exit.ExitCode = int32(state.ExitCode) //nolint:gosec // exit codes fit
+			c.exit.ExitCode = pick.ClampInt32(state.ExitCode)
 			if state.OOMKilled {
 				c.exit.Reason = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY
 			}
 		}
 		a.track(c)
 	}
-	// A holder goes with its container; one whose container is gone was
-	// left by a start or cleanup cut short.
 	for _, h := range holders {
 		if a.lookup(h.Labels[labelContainer]) == nil {
 			if err := a.removeContainer(ctx, h.ID); err != nil {
@@ -354,8 +323,6 @@ func (a *Agent) adopt(ctx context.Context) error {
 			}
 		}
 	}
-	// Mounts are adopted once their users are tracked, so the users of a
-	// mount that died can fail.
 	if err := a.volumes.adopt(ctx, list.Items); err != nil {
 		return err
 	}
@@ -371,8 +338,6 @@ func (a *Agent) adopt(ctx context.Context) error {
 	return nil
 }
 
-// networkMode joins a checkpointable container to its holder's namespace;
-// any other gets Docker's default network.
 func networkMode(c *container) containertypes.NetworkMode {
 	if c.checkpointable {
 		return containertypes.NetworkMode("container:" + c.holderName())
@@ -380,12 +345,6 @@ func networkMode(c *container) containertypes.NetworkMode {
 	return ""
 }
 
-// containerResources turns reservations into cgroup settings, which count
-// hardware threads. CPU shares are proportional to the reservation, so under
-// contention a container keeps what it reserved; the CPU quota is the burst
-// ceiling, capped at the host. Memory reserves the request (memory.low) and
-// kills at the limit, with swap the size of the reservation so reclaim can
-// slow a container before the wall.
 func containerResources(r *hostproto.Resources, host *hostproto.Capacity, topology cpu.Topology, pids int64, gpus []string) containertypes.Resources {
 	cpuLimit := cpu.Millis(r.GetCpuLimitMillis())
 	if hostCPU := cpu.Millis(host.GetCpuMillis()); cpuLimit <= 0 || cpuLimit > hostCPU {
@@ -393,7 +352,6 @@ func containerResources(r *hostproto.Resources, host *hostproto.Capacity, topolo
 	}
 	reservation := cpu.Millis(r.GetCpuMillis())
 	reserved, ceiling := topology.VCPUs(reservation), topology.VCPUs(max(cpuLimit, reservation))
-	// The container's volume mounters take the reserve of its memory.
 	memory := r.GetMemoryBytes() - r.GetMountReserveBytes()
 	memoryLimit := max(r.GetMemoryLimitBytes(), memory)
 	return containertypes.Resources{

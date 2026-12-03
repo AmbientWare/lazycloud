@@ -11,7 +11,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
 )
 
-// replicate adds n starting containers of container's release on its host.
 func (h *harness) replicate(container uuid.UUID, n int) {
 	h.t.Helper()
 	h.exec(`
@@ -20,10 +19,6 @@ select workspace_id, release_id, (select workload_id from releases where id = re
 from containers, generate_series(1, $2) where id = $1`, container, n)
 }
 
-// TestImageQueriesPerSyncDoNotGrowWithReplicas: a sync that waits for an
-// image's conversion runs as many statements for four replicas of each
-// image as for one, their secrets among them, and sending the starts
-// adds only a fixed cost per container.
 func TestImageQueriesPerSyncDoNotGrowWithReplicas(t *testing.T) {
 	t.Parallel()
 	sending1, waiting1 := syncStatements(t, 1)
@@ -38,13 +33,8 @@ func TestImageQueriesPerSyncDoNotGrowWithReplicas(t *testing.T) {
 	}
 }
 
-// syncStatements opens a session on a host starting replicas of each of
-// three images, a converted one, the managed one and one that waits for its
-// conversion, and returns the statements the sync that sends the starts
-// ran and those of a later sync while the waiting replicas wait.
 func syncStatements(t *testing.T, replicas int) (sending, waiting int64) {
 	t.Helper()
-	// Syncs run only on the session's open and the waits' wake-ups.
 	h, base, counter := countedHarness(t, func(c *hostsession.Config) { c.TouchInterval = time.Hour })
 	host, ctx := h.enroll()
 	ref := reference("a")
@@ -76,7 +66,6 @@ func syncStatements(t *testing.T, replicas int) (sending, waiting int64) {
 	if _, err := base.Exec(t.Context(), "select pg_notify($1, $2)", string(database.ChannelImageBuild), build.String()); err != nil {
 		t.Fatal(err)
 	}
-	// The waiting replicas' build wakes a sync.
 	waiting = counter.sync(t, notified)
 	return sending, waiting
 }

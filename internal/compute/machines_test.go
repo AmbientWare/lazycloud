@@ -17,8 +17,6 @@ func machineConfig() compute.Config {
 
 var machineCapacity = compute.Capacity{CPUMillis: 8000, MemoryBytes: 16 * gib} //nolint:gochecknoglobals // Test constant.
 
-// joinMachine mints a join command for gpu-1 and enrolls a host with it,
-// then opens its first session.
 func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...uuid.UUID) (compute.HostID, string) {
 	t.Helper()
 	ctx := t.Context()
@@ -36,7 +34,6 @@ func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...
 	return host, token
 }
 
-// gpu1 is the account's machine gpu-1, or nil.
 func gpu1(t *testing.T, o owners, account identity.UserID) *compute.Machine {
 	t.Helper()
 	machines, err := o.compute.AccountMachines(t.Context(), account, "", 100)
@@ -142,7 +139,6 @@ func TestMachineFailingAPreflightCheckNeverTakesWork(t *testing.T) {
 		t.Fatalf("pinned container assigned to %s", h)
 	}
 
-	// A failed machine takes a new join command under its name.
 	again, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
 	if err != nil {
 		t.Fatalf("rejoin a failed machine: %v", err)
@@ -159,7 +155,7 @@ func TestPinnedWorkRunsOnlyOnItsMachineAndUnpinnedWorkNever(t *testing.T) {
 	dev, prod := newWorkspace(t, o.pool, "dev", alice), newWorkspace(t, o.pool, "prod", alice)
 	publish(t, o.compute)
 	machine, _ := joinMachine(t, o, alice, dev)
-	platform := newHost(t, o.pool, hostSpec{CPU: 1000, Memory: 2 * gib})
+	platform := compute.NewTestHost(t, o.pool, compute.TestHost{CPU: 1000, Memory: 2 * gib})
 
 	pinned := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
 	elsewhere := pendingContainer(t, o.pool, prod, newRelease(t, o.pool, prod, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
@@ -235,7 +231,6 @@ func TestRemovingAMachineStopsItsWorkAndRevokesItsCredential(t *testing.T) {
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
 		t.Fatalf("removed machine is %s, want deleted", phase)
 	}
-	// The name is free again.
 	if again, _ := joinMachine(t, o, alice, dev); again == host {
 		t.Fatal("a new join reused the removed machine")
 	}

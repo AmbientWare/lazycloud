@@ -37,10 +37,7 @@ import (
 )
 
 const (
-	// maxRecvBytes admits a 16 MiB result with generous envelope room.
-	maxRecvBytes = 64 << 20
-	// maxSendBytes admits a claim of execution.MaxClaimInputBytes of inputs
-	// with generous envelope room, well under the agent's receive limit.
+	maxRecvBytes  = 64 << 20
 	maxSendBytes  = execution.MaxClaimInputBytes + 16<<20
 	maxClaimWait  = 60 * time.Second
 	maxClaimTasks = 256
@@ -100,11 +97,8 @@ type Server struct {
 	logger    *slog.Logger
 	tracer    trace.Tracer
 
-	// lifetime ends sessions and long polls when the server shuts down.
-	lifetime context.Context //nolint:containedctx // The server's own lifetime, cancelled by Shutdown.
-	shutdown context.CancelFunc
-	// receivers are the per-session goroutines reading host messages. Each
-	// ends when its RPC ends.
+	lifetime    context.Context //nolint:containedctx // The server's own lifetime, cancelled by Shutdown.
+	shutdown    context.CancelFunc
 	receivers   sync.WaitGroup
 	completions completions
 	platform    platformConversions
@@ -174,7 +168,6 @@ func HostFrom(ctx context.Context) (compute.HostID, bool) {
 	return host, ok
 }
 
-// hostFrom is the host of a call that passed authentication.
 func hostFrom(ctx context.Context) compute.HostID {
 	host, _ := HostFrom(ctx)
 	return host
@@ -194,7 +187,6 @@ func (s *Server) authenticate(ctx context.Context) (context.Context, error) {
 	if err != nil {
 		return nil, s.grpcError(ctx, err)
 	}
-	// Logs of the host's calls carry its id.
 	ctx = telemetry.With(ctx, slog.String(telemetry.KeyHost, host.String()))
 	return context.WithValue(ctx, hostKey{}, host), nil
 }
@@ -225,8 +217,6 @@ func (s *Server) authenticateStream(srv any, ss grpc.ServerStream, _ *grpc.Strea
 	return handler(srv, authenticatedStream{ServerStream: ss, ctx: ctx})
 }
 
-// grpcError maps owner errors to status codes, and nil to nil. Unexpected
-// errors are logged and reported without detail.
 func (s *Server) grpcError(ctx context.Context, err error) error {
 	var refused *compute.IdentityError
 	switch {
@@ -253,7 +243,6 @@ func (s *Server) grpcError(ctx context.Context, err error) error {
 	return status.Error(codes.Internal, "internal error")
 }
 
-// withLifetime ends ctx when the server shuts down.
 func (s *Server) withLifetime(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(s.lifetime, cancel)
@@ -351,7 +340,6 @@ func (s *Server) CompleteTask(ctx context.Context, req *hostproto.CompleteTaskRe
 		if raw := o.Success.GetDisplay(); len(raw) > 0 && encoding == execution.EncodingCloudpickle {
 			display, err := resultDisplay(raw)
 			if err != nil {
-				// The result stands; only its view is lost.
 				s.logger.WarnContext(ctx, "dropping a result display", "error", err)
 			}
 			outcome.Result.Display = display

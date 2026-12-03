@@ -1,8 +1,4 @@
 -- name: AvailableCapacity :many
--- Hosts that take new containers, with their capacity minus the resources of
--- their live containers, and what packed CPU work holds, which GPU work
--- evicts. A host whose agent must move to the target release takes none
--- until it runs it. Reads the live-container partial index per host.
 select h.id,
        h.kind,
        h.provider,

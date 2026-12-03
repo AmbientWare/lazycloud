@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// coverOffer is an offer of a usable shape at an hourly price.
 func coverOffer(name string, usable FleetCapacity, hourly int64) FleetOffer {
 	return FleetOffer{Type: CatalogType{Name: name}, Region: "us-east-2", ZoneID: "use2-az1", Market: MarketOnDemand, Usable: usable, HourlyMicros: hourly, StoppedMicros: hourly / 10}
 }
@@ -92,8 +91,6 @@ func TestCoverStopsAtItsNodeBoundAndReturnsTheBestPartial(t *testing.T) {
 
 func TestCoverPacksTwoThreeCPURequestsOntoOneLargerHost(t *testing.T) {
 	t.Parallel()
-	// A 3 CPU request takes a 4 CPU host alone; two share an 8 CPU host,
-	// which costs no more and keeps one host.
 	eight := mustType(t, "c6a.2xlarge")
 	sixteen := mustType(t, "c6a.4xlarge")
 	offers := []FleetOffer{
@@ -114,8 +111,6 @@ func TestCoverPacksTwoThreeCPURequestsOntoOneLargerHost(t *testing.T) {
 	}
 }
 
-// Items take a node's disk slots as well as its room: three containers of
-// two disks each need two nodes of four slots, however much room one has.
 func TestCoverPlacesNoMoreDisksOnANodeThanItHasSlots(t *testing.T) {
 	t.Parallel()
 	slots := coverOffer("slots", cpuGiB(32_000, 64), 300_000)

@@ -18,14 +18,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// fixture is a workspace with one app, function, release and host.
 type fixture struct {
 	t       testing.TB
 	pool    *pgxpool.Pool
 	storage *Storage
-	// cfg is storage's configuration.
-	cfg Config
-	// bucket is the platform bucket.
+	cfg     Config
 	bucket  string
 	ws      identity.WorkspaceID
 	release uuid.UUID
@@ -64,13 +61,11 @@ func (f *fixture) exec(sql string, into *uuid.UUID, args ...any) {
 
 func (f *fixture) workspace(name string) identity.WorkspaceID {
 	f.t.Helper()
-	var id uuid.UUID
-	f.exec(`insert into workspaces (name) values ($1) returning id`, &id, name)
+	id := dbtest.NewWorkspace(f.t, f.pool, name)
 	dbtest.OwnWorkspaces(f.t, f.pool)
 	return identity.WorkspaceID(id)
 }
 
-// container is a live container of the release on the fixture's host.
 func (f *fixture) container() uuid.UUID {
 	f.t.Helper()
 	var id uuid.UUID
@@ -94,7 +89,6 @@ func (f *fixture) task() uuid.UUID {
 	return id
 }
 
-// send makes a presigned PUT with body and returns the status and ETag.
 func send(t *testing.T, url string, body []byte) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, url, bytes.NewReader(body))
@@ -111,8 +105,6 @@ func send(t *testing.T, url string, body []byte) (int, string) {
 	return resp.StatusCode, resp.Header.Get("ETag")
 }
 
-// withLinks is a test store with download links served the way
-// the API serves them, by the storage that store returns.
 func withLinks(t testing.TB, store func() *Storage) Config {
 	t.Helper()
 	links := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

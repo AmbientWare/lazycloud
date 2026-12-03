@@ -10,24 +10,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// administrator returns a token of a platform administrator.
-func (e *env) administrator() string {
-	e.t.Helper()
-	if _, err := e.identity.CreateUser(e.t.Context(), "admin@example.com", true); err != nil {
-		e.t.Fatal(err)
-	}
-	token, err := e.identity.CreateToken(e.t.Context(), "admin@example.com", "", "test")
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return token
-}
-
-// fleetHost is a platform cloud host row; an empty instance is a launch the
-// provider refused.
 type fleetHost struct {
 	instance, phase, evidence string
 	reserve, prepared         *string
@@ -71,12 +56,10 @@ func TestFleetReturnsThePublishedPlanUntilItExpires(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	e := newEnv(t)
-	admin := e.administrator()
+	admin := e.token("admin@example.com", true, "")
 	e.fleetHost(fleetHost{instance: "i-0serving", phase: "ready", online: true})
 	e.fleetHost(fleetHost{instance: "i-0saved", phase: "stopped", reserve: new("hibernate"), evidence: "saved"})
 
-	// A pending container too large for the serving host is Spot load but
-	// allocated nowhere.
 	if _, err := e.pool.Exec(ctx, `
 with ws as (insert into workspaces (name) values ('fleet-pending') returning id),
      app as (insert into apps (workspace_id, name, state) select id, 'app', 'active' from ws returning id, workspace_id),
@@ -156,14 +139,11 @@ select app.workspace_id, rel.id, rel.workload_id, 'pending', 1, 8000, 1 << 30 fr
 	}
 }
 
-// The fleet is for administrators. Nodes lists live platform hosts in their
-// fleet state; a failed host, a launch the provider refused and a
-// customer's machine are left out.
 func TestFleetNodesListLiveHostsInTheirStates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	e := newEnv(t)
-	admin := e.administrator()
+	admin := e.token("admin@example.com", true, "")
 	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{
 		Version: "2.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}, RolloutPercent: 100,
 	}); err != nil {
@@ -250,7 +230,7 @@ returning id`).Scan(&machine); err != nil {
 		case !ok:
 			t.Errorf("host %s missing", id)
 		case n.State != w.state || n.Ready != w.ready || n.InstanceId == nil || *n.InstanceId == "":
-			t.Errorf("node %v: state %s ready %v, want %s ready %v", database.Value(n.InstanceId), n.State, n.Ready, w.state, w.ready)
+			t.Errorf("node %v: state %s ready %v, want %s ready %v", pick.Value(n.InstanceId), n.State, n.Ready, w.state, w.ready)
 		}
 	}
 }

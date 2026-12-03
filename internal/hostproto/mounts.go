@@ -11,9 +11,8 @@ import (
 // runs; the agent caps each mounter at it.
 const MounterMemoryBytes = 768 << 20
 
-// MaxVolumeReads bounds the objects one volume trace records: a loader
-// reads a model's weights from a few dozen files. The server stores traces
-// under the same bound.
+// MaxVolumeReads bounds the objects one volume trace records. The server
+// stores traces under the same bound.
 const MaxVolumeReads = 256
 
 // Mount is one line of /proc/self/mountinfo.

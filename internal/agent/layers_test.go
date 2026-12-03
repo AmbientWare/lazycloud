@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,12 +17,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/snapshotter"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// serveSnapshotter runs the host's snapshotter on socket until the test
-// ends.
 func serveSnapshotter(t *testing.T, socket string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -46,11 +45,9 @@ func serveSnapshotter(t *testing.T, socket string) {
 	})
 }
 
-// dialSnapshotter returns a socket for a snapshotter and a client of it,
-// which connects on first use.
 func dialSnapshotter(t *testing.T) (string, *layersource.Client) {
 	t.Helper()
-	socket := filepath.Join(shortDir(t), "s.sock")
+	socket := filepath.Join(testkit.ShortDir(t), "s.sock")
 	client, err := layersource.Dial(socket)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +56,6 @@ func dialSnapshotter(t *testing.T) (string, *layersource.Client) {
 	return socket, client
 }
 
-// testLayerSources is the agent's side of a snapshotter the test runs.
 func testLayerSources(t *testing.T) (*layerSources, *layersource.Client) {
 	t.Helper()
 	socket, client := dialSnapshotter(t)
@@ -78,8 +74,6 @@ func testDigest() string {
 	return "sha256:" + strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")
 }
 
-// startingWith is a start of a container recording its trace, with a
-// prefetch and grants for layers.
 func startingWith(layers ...string) *hostproto.StartContainer {
 	spec := &hostproto.StartContainer{RecordTrace: true, Prefetch: &hostproto.ImageTrace{Reads: []*imagefsproto.FrameRead{{}}}}
 	for _, l := range layers {
@@ -88,8 +82,6 @@ func startingWith(layers ...string) *hostproto.StartContainer {
 	return spec
 }
 
-// traceRunning reports whether the snapshotter still records name's trace,
-// ending it if so, and whether the trace was complete.
 func traceRunning(t *testing.T, client *layersource.Client, name string) (running, complete bool) {
 	t.Helper()
 	_, complete, err := client.EndTrace(t.Context(), name)
@@ -102,26 +94,20 @@ func traceRunning(t *testing.T, client *layersource.Client, name string) (runnin
 	return true, complete
 }
 
-// TestSharedStartsReportNoTrace: the snapshotter cannot tell apart the
-// reads of two starts sharing a layer. A start sharing one with a live start
-// records no trace, the earlier start's trace is left incomplete or marked
-// shared, a start that ends stops its trace, and a start alone on its
-// layers traces.
 func TestSharedStartsReportNoTrace(t *testing.T) {
 	t.Parallel()
 	l, client := testLayerSources(t)
 	log := slog.New(slog.DiscardHandler)
 	base := testDigest()
-	// A traced start ends as its container's waiter ends it once it exits.
 	exit := func(container string) {
 		l.release(t.Context(), log, container)
 		l.await(t.Context(), log, container, make(chan struct{}))
 	}
 
-	if tracing, err := l.start(t.Context(), log, "c1", startingWith(base, testDigest())); err != nil || !tracing {
+	if tracing, err := l.start(t.Context(), log, "c1", startingWith(base, testDigest())); err != nil || tracing != startupTraced {
 		t.Fatalf("the first start traces %v: %v", tracing, err)
 	}
-	if tracing, err := l.start(t.Context(), log, "c2", startingWith(base, testDigest())); err != nil || tracing {
+	if tracing, err := l.start(t.Context(), log, "c2", startingWith(base, testDigest())); err != nil || tracing != startupUntraced {
 		t.Fatalf("a start sharing a live start's layer traces %v: %v", tracing, err)
 	}
 	if running, complete := traceRunning(t, client, "c1"); !running || complete {
@@ -129,7 +115,7 @@ func TestSharedStartsReportNoTrace(t *testing.T) {
 	}
 	l.release(t.Context(), log, "c2")
 
-	if tracing, err := l.start(t.Context(), log, "ends", startingWith(testDigest())); err != nil || !tracing {
+	if tracing, err := l.start(t.Context(), log, "ends", startingWith(testDigest())); err != nil || tracing != startupTraced {
 		t.Fatalf("a start alone on its layers traces %v: %v", tracing, err)
 	}
 	exit("ends")
@@ -144,8 +130,6 @@ func TestSharedStartsReportNoTrace(t *testing.T) {
 		t.Fatalf("a start alone on its layers traced %v, complete %v", running, complete)
 	}
 
-	// The snapshotter leaves complete a trace whose layers another start or
-	// a platform image was granted, unmounted, before it began.
 	exit("c1")
 	traced := startingWith(base, testDigest())
 
@@ -182,16 +166,13 @@ func TestSharedStartsReportNoTrace(t *testing.T) {
 	}
 }
 
-// TestStartupTracesEndWithinTheWindow: a container that serves nothing
-// ends its trace traceWindow after it began, and one that exits first ends
-// the wait at once.
 func TestStartupTracesEndWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	l, client := testLayerSources(t)
 	log := slog.New(slog.DiscardHandler)
 	never := make(chan struct{})
 
-	if tracing, err := l.start(t.Context(), log, "idle", startingWith(testDigest())); err != nil || !tracing {
+	if tracing, err := l.start(t.Context(), log, "idle", startingWith(testDigest())); err != nil || tracing != startupTraced {
 		t.Fatalf("the start traces %v: %v", tracing, err)
 	}
 	const left = 300 * time.Millisecond
@@ -231,30 +212,13 @@ func TestStartupTracesEndWithinTheWindow(t *testing.T) {
 	}
 }
 
-// failedRefreshes counts the refreshes the agent logs as failed.
-type failedRefreshes struct{ n atomic.Int64 }
-
-func (f *failedRefreshes) Enabled(context.Context, slog.Level) bool { return true }
-func (f *failedRefreshes) WithAttrs([]slog.Attr) slog.Handler       { return f }
-func (f *failedRefreshes) WithGroup(string) slog.Handler            { return f }
-
-func (f *failedRefreshes) Handle(_ context.Context, r slog.Record) error {
-	if r.Message == "refreshing layer grants failed; retrying" {
-		f.n.Add(1)
-	}
-	return nil
-}
-
-// TestRefreshesOutlastTheSnapshotter: a refresh the snapshotter does not
-// take is kept and retried until it does, and a start whose grants it
-// refuses fails.
 func TestRefreshesOutlastTheSnapshotter(t *testing.T) {
 	t.Parallel()
 	socket, client := dialSnapshotter(t)
 	l := newLayerSources(client)
 	ctx, cancel := context.WithCancel(t.Context())
 	looped := make(chan struct{})
-	failed := &failedRefreshes{}
+	failed := &imagefstest.LogCount{Message: "refreshing layer grants failed; retrying"}
 	go func() {
 		defer close(looped)
 		l.refreshLoop(ctx, slog.New(failed))
@@ -267,20 +231,12 @@ func TestRefreshesOutlastTheSnapshotter(t *testing.T) {
 	}
 
 	l.refresh([]*imagefsproto.LayerGrant{layerGrant(testDigest(), time.Now().Add(time.Hour))})
-	for deadline := time.Now().Add(10 * time.Second); failed.n.Load() == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the refresh was never tried")
-		}
-	}
+	testkit.Eventually(t, "the refresh is tried", func() bool { return failed.N() > 0 })
 	if pending() != 1 {
 		t.Fatal("a refresh the snapshotter could not take was dropped")
 	}
 	serveSnapshotter(t, socket)
-	for deadline := time.Now().Add(30 * time.Second); pending() != 0; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the refresh never reached the snapshotter once it served")
-		}
-	}
+	testkit.Eventually(t, "the refresh reaches the snapshotter once it serves", func() bool { return pending() == 0 })
 
 	refused := startingWith(testDigest())
 	refused.Layers[0].IndexUrl = "ftp://store/index"

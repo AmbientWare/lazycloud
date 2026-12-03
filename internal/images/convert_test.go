@@ -17,15 +17,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 )
 
-// Concurrent first starts that need the managed image pin its template
-// once and wait for the server's conversion, which no host runs; once it
-// is converted every start pulls the copy from the platform registry, and
-// it stays live with no release pinning it.
 func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -67,7 +64,6 @@ func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 		t.Fatalf("%d builds started for the managed image", n)
 	}
 
-	// The template moves on; the recorded image stays.
 	pushRandom(t, f.registry+"/library/python:3.12-slim")
 	if err := f.images.ConvertPlatformImage(t.Context(), source, "amd64"); err != nil {
 		t.Fatal(err)
@@ -88,8 +84,6 @@ func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 	}
 }
 
-// A server that pins the managed image while another server's pin of it
-// commits gets the other's source.
 func TestConcurrentPinsOfTheManagedImageAgree(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -113,7 +107,7 @@ func TestConcurrentPinsOfTheManagedImageAgree(t *testing.T) {
 		source, err := f.images.ManagedSource(ctx, "3.12")
 		done <- pinned{source, err}
 	}()
-	waitForLockWait(t, f)
+	dbtest.WaitForLockWaits(t, f.pool, 1)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +125,6 @@ func mustRef(t *testing.T, ref string) name.Reference {
 	return parsed
 }
 
-// pullImage reads the image ref names.
 func pullImage(t *testing.T, ref string) v1.Image {
 	t.Helper()
 	img, err := remote.Image(mustRef(t, ref), remote.WithContext(t.Context()))
@@ -165,7 +158,6 @@ func TestDeployConvertsAStoredReferenceWithoutLayers(t *testing.T) {
 		}
 		waits = append(waits, waiting.Build)
 	}
-	// Preparing the image by id follows the same build.
 	if prepared, err := f.images.Prepare(t.Context(), ws, r.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != waits[0] {
 		t.Fatalf("preparing the image returns its conversion build: %+v %v", prepared, err)
 	}
@@ -189,9 +181,6 @@ func TestDeployConvertsAStoredReferenceWithoutLayers(t *testing.T) {
 	readsOf(t, f.images, old, host)
 }
 
-// pinned resolves numpy for ws and pushes a random image for it under the
-// shared images repository, as a release would have pinned it before its
-// layers were converted. It returns the image's id and the reference.
 func (f fixture) pinned(t *testing.T, ws identity.WorkspaceID, tag string) (string, string) {
 	t.Helper()
 	r, err := f.images.Resolve(t.Context(), ws, numpy())
@@ -201,7 +190,6 @@ func (f fixture) pinned(t *testing.T, ws identity.WorkspaceID, tag string) (stri
 	return r.Image.ID, f.registry + "/lazycloud/images/old@" + pushRandom(t, f.registry+"/lazycloud/images/old:"+tag)
 }
 
-// conversion is the mirror build a start of reference waits on.
 func (f fixture) conversion(t *testing.T, ws identity.WorkspaceID, id, reference string) uuid.UUID {
 	t.Helper()
 	_, err := f.images.ConvertedPull(t.Context(), ws, id, reference)
@@ -212,7 +200,6 @@ func (f fixture) conversion(t *testing.T, ws identity.WorkspaceID, id, reference
 	return waiting.Build
 }
 
-// conversionFailure is the ConversionError a start of reference ends with.
 func (f fixture) conversionFailure(t *testing.T, ws identity.WorkspaceID, id, reference string) string {
 	t.Helper()
 	_, err := f.images.ConvertedPull(t.Context(), ws, id, reference)
@@ -223,7 +210,6 @@ func (f fixture) conversionFailure(t *testing.T, ws identity.WorkspaceID, id, re
 	return failed.Reason
 }
 
-// recover settles lost and late builds.
 func (f fixture) recover(t *testing.T) {
 	t.Helper()
 	if err := f.images.Recover(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
@@ -231,8 +217,6 @@ func (f fixture) recover(t *testing.T) {
 	}
 }
 
-// A mirror build whose failure says nothing of the image is built again by
-// the next request, while a failure of its content holds requests off.
 func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -253,8 +237,6 @@ func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	f.conversionFailure(t, ws, id, reference)
 }
 
-// A connected account's workspace converts a mirror on a platform host,
-// into pairs every workspace may use.
 func TestMirrorBuildsRunOnPlatformHosts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -274,7 +256,6 @@ update workspaces set connection_id = (select id from conn) where id = $1`, uuid
 	if forced || !mirror {
 		t.Fatalf("a mirror build is forced %v, mirror %v", forced, mirror)
 	}
-	// Placement puts it on the platform host, not the account's.
 	host := f.host(t)
 	repository := f.imageRepository(t, mirrorOf(t, f))
 	f.publish(t, host, placeAndStart(t, f, host), repository, pushRandom(t, repository+":m"))
@@ -283,7 +264,6 @@ update workspaces set connection_id = (select id from conn) where id = $1`, uuid
 	}
 }
 
-// mirrorOf is the image of the only mirror build.
 func mirrorOf(t *testing.T, f fixture) string {
 	t.Helper()
 	var id string
@@ -293,8 +273,6 @@ func mirrorOf(t *testing.T, f fixture) string {
 	return id
 }
 
-// A filesystem image a host pushed is ready only once the build that
-// converts it publishes.
 func TestFilesystemImagesPublishConverted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -313,7 +291,6 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 		t.Fatalf("registering again joins the one build: %s %v", again, err)
 	}
 	host := f.host(t)
-	// A filesystem is the workspace's own: it converts into its repository.
 	repository := f.workspaceImageRepository(t, ws, id)
 	digest := pushImage(t, repository+":mirror", pullImage(t, pushed))
 	f.publish(t, host, placeAndStart(t, f, host), repository, digest)
@@ -325,11 +302,6 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 	}
 }
 
-// A reference a release pinned without layer rows converts on its first
-// start: concurrent starts join one build that mirrors exactly that image,
-// whose layers then become the reference's and leave any grace period in
-// the same transaction, so a sweep that marked them before cannot retire
-// them after. A failed conversion ends the wait with a typed error.
 func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -361,7 +333,6 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 		t.Fatalf("concurrent starts waited on %d builds", len(seen))
 	}
 
-	// The build mirrors the reference: its push holds the same layers.
 	original := pullImage(t, reference)
 	repository := f.imageRepository(t, mirrorOf(t, f))
 	f.publish(t, host, placeAndStart(t, f, host), repository, pushImage(t, repository+":mirror", original))
@@ -389,7 +360,6 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	}
 }
 
-// connect binds ws to a connected AWS account and returns a host of it.
 func (f fixture) connect(t *testing.T, ws identity.WorkspaceID) compute.HostID {
 	t.Helper()
 	var host uuid.UUID
@@ -405,8 +375,6 @@ returning id`, uuid.UUID(ws)).Scan(&host); err != nil {
 	return compute.HostID(host)
 }
 
-// A connected workspace's own reference converts on its own hosts, into
-// its own repository, in pairs only it may use.
 func TestAWorkspacesOwnReferenceConvertsOnItsOwnHosts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -455,8 +423,6 @@ func TestAWorkspacesOwnReferenceConvertsOnItsOwnHosts(t *testing.T) {
 	}
 }
 
-// An image whose layers were swept while it kept its reference converts
-// again by mirroring that reference, never by running its steps again.
 func TestASweptImageReconvertsByMirroringItsReference(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -492,8 +458,6 @@ func TestASweptImageReconvertsByMirroringItsReference(t *testing.T) {
 	}
 }
 
-// A mirror build that lost its containers every attempt fails for the
-// image, not as a transient failure.
 func TestAMirrorThatExhaustsItsAttemptsFailsTheImage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -516,8 +480,6 @@ func TestAMirrorThatExhaustsItsAttemptsFailsTheImage(t *testing.T) {
 	}
 }
 
-// Preparing an image waits only on a build that publishes for the
-// workspace: another workspace's connected-account build does not.
 func TestPrepareWaitsOnlyOnBuildsForTheWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -538,9 +500,6 @@ func TestPrepareWaitsOnlyOnBuildsForTheWorkspace(t *testing.T) {
 	}
 }
 
-// A mirror that timed out waiting for a host failed for want of capacity:
-// the next request builds it again. One that ran and timed out failed for
-// the image.
 func TestADeadlineFailsTheImageOnlyIfTheBuildRan(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -564,11 +523,6 @@ func TestADeadlineFailsTheImageOnlyIfTheBuildRan(t *testing.T) {
 	f.conversionFailure(t, ws, id, reference)
 }
 
-// A shared mirror converts an image for every workspace, so it is the
-// platform's work: an account that may start nothing of its own still gets
-// a public image it stored mirrored, the retry after its container was
-// lost runs whatever that account's standing, and the container is neither
-// counted nor charged to the workspace that asked.
 func TestSharedMirrorsAreThePlatformsWork(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

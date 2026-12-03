@@ -15,7 +15,6 @@ func TestArtifactSummaryShowsTheMeteredCost(t *testing.T) {
 	saveArtifact(t, f, f.task(), "report.bin", "application/octet-stream", make([]byte, 1<<20))
 	now := time.Now().UTC()
 	since := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	// Stored three hours ago, so closed quarter-hours have been held.
 	if _, err := f.pool.Exec(ctx, "update artifacts set stored_at = now() - interval '3 hours'"); err != nil {
 		t.Fatal(err)
 	}

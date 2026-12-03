@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -57,7 +56,6 @@ func ConfigFromEnv(publicURL string, session *pgxpool.Pool) Config {
 	}}
 }
 
-// Billing is the billing owner.
 type Billing struct {
 	pool    *pgxpool.Pool
 	session *pgxpool.Pool
@@ -72,7 +70,6 @@ type Billing struct {
 // account, credit, metering and admission work and every payment operation
 // answers ErrPaymentsUnavailable.
 func NewBilling(pool *pgxpool.Pool, cfg Config, logger *slog.Logger) *Billing {
-	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
 	b := &Billing{pool: pool, session: cfg.SessionPool, queries: New(pool), rates: newRates(), cfg: cfg, logger: logger}
 	if cfg.Stripe.SecretKey != "" {
 		b.stripe = newStripeProvider(cfg.Stripe)

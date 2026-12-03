@@ -17,8 +17,6 @@ select id from attempts where container_id = @container_id and state = 'running'
 update releases set load_error = @load_error where id = @id returning (old.load_error is null)::bool as first;
 
 -- name: ReleaseHasPlacedContainer :one
--- Whether a container of the release other than this one holds a host, and
--- so takes the release's queued work.
 select exists (
     select 1 from containers where release_id = @release_id::uuid and id <> @id and state not in ('pending', 'stopped')
 )::bool;
@@ -27,9 +25,6 @@ select exists (
 update releases set start_failures = start_failures + 1 where id = @id returning start_failures;
 
 -- name: LockStoppedReleases :many
--- The releases among the ids that stopped starting, on a load error or
--- the start failure limit, locked, with when and why their newest serve
--- container stopped.
 select r.id, r.start_failures, r.load_error, last_stop.stopped_at, coalesce(last_stop.reason, '')::text as reason
 from releases r
 left join lateral (

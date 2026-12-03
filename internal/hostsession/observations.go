@@ -12,8 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
 
-// offerMetrics hands a host's samples to observability without waiting, so
-// a slow metrics store never delays the session's commands.
 func (s *Server) offerMetrics(host compute.HostID, m *hostproto.ContainerMetrics) {
 	if s.config.Observability == nil {
 		return
@@ -48,8 +46,6 @@ func (s *Server) offerMetrics(host compute.HostID, m *hostproto.ContainerMetrics
 	}
 }
 
-// recordStartup stores the start stages a report carries. They are
-// observations: a failure is logged and the session continues.
 func (s *Server) recordStartup(ctx context.Context, host compute.HostID, report *hostproto.ContainerReport) {
 	if s.config.Observability == nil || len(report.GetStartup()) == 0 {
 		return

@@ -13,24 +13,17 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// sseEvent is one parsed text/event-stream event.
 type sseEvent struct {
 	id, event, data string
 }
 
-// openStream opens the workspace change stream; lastEventID may be empty.
-// It returns the response head; the body closes when the test ends.
 func (e *env) openStream(token, lastEventID string) (streamHead, <-chan sseEvent) {
 	e.t.Helper()
-	req, err := http.NewRequestWithContext(e.t.Context(), "GET", e.url+"/v1/workspaces/acme/changes/stream", nil)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	header := http.Header{}
 	if lastEventID != "" {
-		req.Header.Set("Last-Event-ID", lastEventID)
+		header.Set("Last-Event-ID", lastEventID)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("GET", "/v1/workspaces/acme/changes/stream", token, nil, header)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -70,7 +63,6 @@ type streamHead struct {
 	contentType string
 }
 
-// nextChange returns the next change event that has a change of topic.
 func (e *env) nextChange(events <-chan sseEvent, topic apitypes.ChangeTopic) (sseEvent, apitypes.ChangeEvent) {
 	e.t.Helper()
 	deadline := time.After(10 * time.Second)
@@ -98,9 +90,6 @@ func (e *env) nextChange(events <-chan sseEvent, topic apitypes.ChangeTopic) (ss
 	}
 }
 
-// The change stream is authorized like every workspace operation, carries
-// the workspace's committed changes as server-sent events, and resumes after
-// Last-Event-ID.
 func TestChangeStreamOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -149,8 +138,6 @@ func TestChangeStreamOverHTTP(t *testing.T) {
 	}
 }
 
-// Every observability read authorizes the workspace, validates its range
-// and reports unknown resources as not found.
 func TestObservabilityRoutesAuthorizeAndValidate(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

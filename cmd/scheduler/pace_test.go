@@ -14,7 +14,6 @@ func TestAPassThatAsksToRunAgainRerunsOnAnyReplica(t *testing.T) {
 	p := newPace(testTicks())
 	ctx, cancel := context.WithCancel(t.Context())
 	runs := make(chan struct{}, 3)
-	// The loop's goroutine alone reads and writes them.
 	var at time.Time
 	passes := 0
 	var wg sync.WaitGroup

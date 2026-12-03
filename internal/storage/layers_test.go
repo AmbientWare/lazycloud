@@ -17,7 +17,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// putPart PUTs body to a presigned URL and returns the status and ETag.
 func putPart(t *testing.T, url string, body []byte) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, url, bytes.NewReader(body))
@@ -33,9 +32,6 @@ func putPart(t *testing.T, url string, body []byte) (int, string) {
 	return resp.StatusCode, resp.Header.Get("ETag")
 }
 
-// A layer's data goes up in signed parts of LayerPartBytes and reads back
-// whole; a part or index of any other length than signed is refused, and an
-// aborted upload stores nothing.
 func TestLayerDataUploadsInSignedParts(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -125,7 +121,6 @@ func TestLayerDataUploadsInSignedParts(t *testing.T) {
 		t.Fatalf("an aborted upload stored data: %v", err)
 	}
 
-	// An empty data object takes no parts and is stored at once.
 	empty := uuid.New()
 	uploadID, err = store.CreateLayerUpload(ctx, empty, 0)
 	if err != nil {

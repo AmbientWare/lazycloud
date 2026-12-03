@@ -10,9 +10,6 @@ func cpuGiB(millis cpu.Millis, memGiB int64) FleetCapacity {
 	return FleetCapacity{CPUMillis: millis, MemoryBytes: memGiB * gib}
 }
 
-// A CPU market's large-shape reserve fits at least the default, so small
-// recent work can't shrink it below what an 8 CPU request needs; recent
-// work only raises it, and the disks it holds, up to the cap.
 func TestLargeShapeReserveFitsAtLeastTheDefault(t *testing.T) {
 	t.Parallel()
 	s := DefaultPolicy().LargestShape

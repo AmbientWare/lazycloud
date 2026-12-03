@@ -22,21 +22,11 @@ import (
 )
 
 const (
-	// demandBatch bounds the pending containers one pass considers.
-	demandBatch = 2000
-	// planExpiry is how long a published plan stays current; an expired
-	// plan is no plan.
-	planExpiry = 5 * time.Minute
-	// planRefresh is how often a pass that acted on nothing publishes the
-	// plan again.
-	planRefresh = time.Minute
-	// preparingLimit bounds a return to the reserve whose agent never
-	// answers. The session asks again every ReserveAttemptTimeout, and an
-	// agent update in flight is waited out.
+	demandBatch    = 2000
+	planExpiry     = 5 * time.Minute
+	planRefresh    = time.Minute
 	preparingLimit = 15 * time.Minute
-	// ownerPlatform keys the platform account; a connected account is keyed
-	// by its connection id.
-	ownerPlatform = string(KindPlatform)
+	ownerPlatform  = string(KindPlatform)
 )
 
 // CapacityWait says why a pending container waits for compute, or why a
@@ -44,32 +34,18 @@ const (
 type CapacityWait string
 
 const (
-	// WaitNone means nothing falls short.
-	WaitNone CapacityWait = ""
-	// WaitProvisioning means a host being bought or resumed will take it.
+	WaitNone         CapacityWait = ""
 	WaitProvisioning CapacityWait = "provisioning"
-	// WaitLimit means the fleet limit holds the purchase back.
-	WaitLimit CapacityWait = "limit"
-	// WaitBatch means purchases wait for arrivals to settle.
-	WaitBatch CapacityWait = "batch"
-	// WaitDeferred means the market's growth continues next pass.
-	WaitDeferred CapacityWait = "deferred"
-	// WaitDemand means a market's headroom and reserve purchases wait while
-	// its work waits for a host no purchase could bring.
-	WaitDemand CapacityWait = "demand"
-	// WaitKeep means headroom that work took is replaced once the shortfall
-	// has lasted the keep window.
-	WaitKeep CapacityWait = "keep"
-	// WaitReturning means reserve purchases wait while hosts that may return
-	// to the reserve cover what it lacks.
-	WaitReturning CapacityWait = "returning"
-	// WaitCooldown means the offers that could host it cool after refusals.
-	WaitCooldown CapacityWait = "cooldown"
+	WaitLimit        CapacityWait = "limit"
+	WaitBatch        CapacityWait = "batch"
+	WaitDeferred     CapacityWait = "deferred"
+	WaitDemand       CapacityWait = "demand"
+	WaitKeep         CapacityWait = "keep"
+	WaitReturning    CapacityWait = "returning"
+	WaitCooldown     CapacityWait = "cooldown"
 	// WaitQuota means the vCPU quotas leave no room for an offer that could.
-	WaitQuota CapacityWait = "quota"
-	// WaitMargin means no offer that could host it keeps the purchase margin.
-	WaitMargin CapacityWait = "margin"
-	// WaitNoOffer means no offer can host it.
+	WaitQuota   CapacityWait = "quota"
+	WaitMargin  CapacityWait = "margin"
 	WaitNoOffer CapacityWait = "no_offer"
 )
 
@@ -107,14 +83,9 @@ func (w CapacityWait) Message() string {
 // PlanResult summarizes one planning pass.
 type PlanResult struct {
 	// Skipped means another planner held the capacity lock.
-	Skipped bool
-	// Requested counts hosts inserted for launch, Resumed reserves asked
-	// to start, Returned hosts sent to prepare for the reserve, Drained
-	// hosts draining, Retired reserves terminating or removed and Failed
-	// reserves whose agent never answered.
+	Skipped                                                bool
 	Requested, Resumed, Returned, Drained, Retired, Failed int
-	// Limited counts containers the fleet limit holds back.
-	Limited int
+	Limited                                                int
 	// BatchWait is how long the purchases the pass held wait for arrivals
 	// to settle; the planner runs again once it passes.
 	BatchWait time.Duration
@@ -127,20 +98,11 @@ type PlanResult struct {
 // launcher, the reserve actuator and host sessions carry out, the container
 // waits and the published plan. EC2 calls run outside it.
 func (c *Compute) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
-	// After the scheduler was down past their age, Spot prices are refreshed
-	// before the pass prices a purchase from them, at most once a refresh
-	// interval while EC2 fails to answer.
-	stale, err := c.queries.SpotPricesStale(ctx, spotPriceFresh.Seconds())
-	if err != nil {
-		return PlanResult{}, fmt.Errorf("read spot price freshness: %w", err)
-	}
-	if last := c.staleRefresh.Load(); stale && time.Since(time.Unix(0, last)) >= SpotPriceInterval && c.staleRefresh.CompareAndSwap(last, time.Now().UnixNano()) {
-		if _, _, failed, err := c.refreshPrices(ctx, logger); err != nil || failed != nil {
-			logger.WarnContext(ctx, "spot prices stale for planning", "error", errors.Join(err, failed))
-		}
+	if err := c.refreshStaleSpotPrices(ctx, logger); err != nil {
+		return PlanResult{}, err
 	}
 	var pass *fleetPass
-	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		pass = nil
 		q := c.queries.WithTx(tx)
 		lock, err := q.LockFleet(ctx)
@@ -175,7 +137,25 @@ func (c *Compute) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, er
 	return pass.result, nil
 }
 
-// trace records each decision in its container's trace.
+func (c *Compute) refreshStaleSpotPrices(ctx context.Context, logger *slog.Logger) error {
+	stale, err := c.queries.SpotPricesStale(ctx, spotPriceFresh.Seconds())
+	if err != nil {
+		return fmt.Errorf("read spot price freshness: %w", err)
+	}
+	if !stale || !c.claimStaleRefresh() {
+		return nil
+	}
+	if _, _, failed, err := c.refreshPrices(ctx, logger); err != nil || failed != nil {
+		logger.WarnContext(ctx, "spot prices stale for planning", "error", errors.Join(err, failed))
+	}
+	return nil
+}
+
+func (c *Compute) claimStaleRefresh() bool {
+	last := c.staleRefresh.Load()
+	return time.Since(time.Unix(0, last)) >= SpotPriceInterval && c.staleRefresh.CompareAndSwap(last, time.Now().UnixNano())
+}
+
 func (ps *fleetPass) trace(ctx context.Context) {
 	for _, d := range ps.decisions {
 		_, span := telemetry.StartFor(ctx, d.traceparent, "compute.capacity", trace.WithAttributes(telemetry.Container(d.container.String()), attribute.String("lazycloud.wait", d.wait.wait)))
@@ -186,42 +166,29 @@ func (ps *fleetPass) trace(ctx context.Context) {
 	}
 }
 
-// policy is the fleet policy every account plans under.
 func (c *Compute) policy() Policy {
 	return DefaultPolicy()
 }
 
-// unusedPolicy is the policy of an account no active workspace runs in: it
-// keeps no reserves and no headroom and holds no target, so an idle host
-// leaves at once.
 func unusedPolicy(p Policy) Policy {
 	p.Spot, p.OnDemand, p.GPU, p.Keep = MarketReserve{}, MarketReserve{}, nil, 0
 	return p
 }
 
-// fleetPass is one planning pass: its snapshot, its decisions and the
-// writes they make.
 type fleetPass struct {
-	c     *Compute
-	p     Policy
-	r     fleetRead
-	rows  map[HostID]PlannerHostsRow
-	waits map[uuid.UUID]waitRow
-	// traces holds the pending containers' traces and earlier waits.
-	traces map[uuid.UUID]pendingTrace
-	w      fleetWrites
-	// reasons are why the pass acts on each host it names or buys.
-	reasons map[uuid.UUID]ActionReason
-	result  PlanResult
-	// notes are what the pass logs once it commits.
-	notes []note
-	// decisions are the hosts the pass newly gave waiting containers, which
-	// it traces once it commits.
+	c         *Compute
+	p         Policy
+	r         fleetRead
+	rows      map[HostID]PlannerHostsRow
+	waits     map[uuid.UUID]waitRow
+	traces    map[uuid.UUID]pendingTrace
+	w         fleetWrites
+	reasons   map[uuid.UUID]ActionReason
+	result    PlanResult
+	notes     []note
 	decisions []capacityDecision
 }
 
-// capacityDecision is a host a pass bought or resumed for a container, or
-// the fleet limit it found, in the container's trace.
 type capacityDecision struct {
 	traceparent string
 	container   uuid.UUID
@@ -244,7 +211,6 @@ type pendingTrace struct {
 	wait        string
 }
 
-// fleetWrites are a pass's intents, each written by one statement.
 type fleetWrites struct {
 	stuck, drains, retirePreparing, retires, returns, hibernate []uuid.UUID
 	handBacks, lends                                            []uuid.UUID
@@ -254,7 +220,6 @@ type fleetWrites struct {
 	markets                                                     []marketRow
 }
 
-// requestedHost is a host to buy as InsertRequestedHosts takes it.
 type requestedHost struct {
 	ID                 uuid.UUID    `json:"id"`
 	Kind               HostKind     `json:"kind"`
@@ -274,12 +239,9 @@ type requestedHost struct {
 	HoldsCPUMillis     *cpu.Millis  `json:"holds_cpu_millis"`
 	HoldsMemoryBytes   *int64       `json:"holds_memory_bytes"`
 	HoldsDisks         *int         `json:"holds_disks"`
-	// MarginWaived is set on a purchase made at a loss, which its launch
-	// walk keeps.
-	MarginWaived bool `json:"margin_waived"`
+	MarginWaived       bool         `json:"margin_waived"`
 }
 
-// coolRow is an offer a pass cools in every zone of its region, and why.
 type coolRow struct {
 	connectionKey, region, instanceType, reason string
 	market                                      Market
@@ -295,10 +257,12 @@ func newFleetPass(c *Compute, p Policy, r fleetRead) *fleetPass {
 			ps.waits[id] = waitRow{}
 		}
 	}
+	for _, err := range r.unreadable {
+		ps.note("stored market plan skipped", "error", err)
+	}
 	return ps
 }
 
-// decide plans each account that takes new hosts.
 func (ps *fleetPass) decide() error {
 	groups, err := pendingGroups(ps.r.pending)
 	if err != nil {
@@ -323,13 +287,9 @@ func (ps *fleetPass) decide() error {
 	return nil
 }
 
-// account plans one account and publishes its plan: its pending
-// containers on its hosts or new ones within its networks, its reserves
-// while an active workspace runs in it, and its idle hosts' departure.
 func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 	now := ps.r.now
 	var hosts []FleetHost
-	// failed are hosts that could not prove a stop into the reserve.
 	var failed []PlannerHostsRow
 	for _, row := range ps.r.hosts {
 		if !a.owns(row.ConnectionID) {
@@ -340,7 +300,7 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 			failed = append(failed, row)
 			continue
 		}
-		if refusedReserve(row) && row.Containers == 0 && now.Sub(row.PhaseAt) < ps.c.fleet.CapacityCooldown {
+		if agentRefusedStop(row) && row.Containers == 0 && now.Sub(row.PhaseAt) < ps.c.fleet.CapacityCooldown {
 			failed = append(failed, row)
 		}
 		hosts = append(hosts, fleetHostOf(row, now))
@@ -359,8 +319,6 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 		p, holds = unusedPolicy(p), nil
 	}
 	in := ps.r.inputs(ps.c.fleet.StorageRegion, a, hosts)
-	// The offer of a host that could not prove a stop cools, so this pass
-	// does not buy its replacement from it.
 	var unproven []OfferCooldown
 	for _, row := range failed {
 		unproven = append(unproven, OfferCooldown{
@@ -369,8 +327,6 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 	}
 	in.Cooldowns = append(in.Cooldowns, unproven...)
 	ps.cool(a.key(), unproven, "its host could not prove a stop into the reserve")
-	// A reserve being prepared or stopping runs, so it holds host room as
-	// well as reserve room.
 	held, reserves := 0, 0
 	for _, h := range hosts {
 		if h.reserve() {
@@ -397,9 +353,6 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 	return ps.publish(plan, a)
 }
 
-// planOwner runs PlanFleet with the offers cooled whose bought host serves
-// and is too small ever to take the container bought for it: the offer did
-// not hold what it predicted, so buying it again would not help.
 func planOwner(p Policy, s FleetSnapshot, cooldown time.Duration) (FleetPlan, []OfferCooldown) {
 	var cools []OfferCooldown
 	for _, g := range s.Pending {
@@ -419,7 +372,6 @@ func planOwner(p Policy, s FleetSnapshot, cooldown time.Duration) (FleetPlan, []
 	return PlanFleet(p, s), cools
 }
 
-// cool writes the pass's own cooldowns.
 func (ps *fleetPass) cool(owner string, cools []OfferCooldown, why string) {
 	for _, c := range cools {
 		ps.w.cools = append(ps.w.cools, coolRow{connectionKey: owner, region: c.Region, instanceType: c.InstanceType, market: c.Market, reason: why})
@@ -427,8 +379,6 @@ func (ps *fleetPass) cool(owner string, cools []OfferCooldown, why string) {
 	}
 }
 
-// apply turns one account's plan into writes. It returns, by action index,
-// the host each resume names or each purchase buys.
 func (ps *fleetPass) apply(plan FleetPlan, acct account) (map[int]uuid.UUID, error) {
 	hosts := map[int]uuid.UUID{}
 	for i, a := range plan.Actions {
@@ -468,15 +418,12 @@ func (ps *fleetPass) apply(plan FleetPlan, acct account) (map[int]uuid.UUID, err
 				ps.w.retirePreparing = append(ps.w.retirePreparing, uuid.UUID(*a.Host))
 			case PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseReady, PhaseDraining, PhaseStopping, PhaseResuming,
 				PhaseTerminating, PhaseDeleted, PhaseFailed:
-				// It is launching or moving; the next pass decides again.
 			}
 		}
 	}
 	return hosts, nil
 }
 
-// requested is the host a purchase inserts: the offer's usable capacity,
-// as the launcher and placement expect until the host reports its own.
 func requested(id uuid.UUID, acct account, o FleetOffer, a FleetAction) requestedHost {
 	h := requestedHost{
 		ID: id, Kind: acct.kind(), ConnectionID: acct.connection, CPUMillis: o.Usable.CPUMillis, MemoryBytes: o.Usable.MemoryBytes,
@@ -496,8 +443,6 @@ func requested(id uuid.UUID, acct account, o FleetOffer, a FleetAction) requeste
 	return h
 }
 
-// settleWaits records why each planned container waits: the host it waits
-// for, or the fleet limit.
 func (ps *fleetPass) settleWaits(plan FleetPlan, bought map[int]uuid.UUID) {
 	for _, w := range plan.Waits {
 		row := waitRow{}
@@ -524,14 +469,11 @@ func (ps *fleetPass) settleWaits(plan FleetPlan, bought map[int]uuid.UUID) {
 	}
 }
 
-// carried are the published plans of an account's markets from the last
-// passes, which carry its held targets to the next pass. An unreadable plan
-// is left out.
 func (ps *fleetPass) carried(a account) map[ReserveMarket]PublishedMarket {
 	stored := map[ReserveMarket]PublishedMarket{}
 	for _, m := range ps.r.markets {
-		var plan PublishedMarket
-		if json.Unmarshal(m.Plan, &plan) != nil || !a.owns(plan.ConnectionID) {
+		plan := m.plan
+		if !a.owns(plan.ConnectionID) {
 			continue
 		}
 		stored[ReserveMarket{Preemptible: plan.Preemptible, GPU: plan.GPUType}] = plan
@@ -539,12 +481,10 @@ func (ps *fleetPass) carried(a account) map[ReserveMarket]PublishedMarket {
 	return stored
 }
 
-// sameOwner reports two owners alike: the platform, or one connection.
 func sameOwner(a, b *uuid.UUID) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-// marketKey is the fleet_markets key of an account's market.
 func marketKey(a account, m ReserveMarket) string {
 	if a.connection == nil {
 		return m.String()
@@ -552,7 +492,6 @@ func marketKey(a account, m ReserveMarket) string {
 	return a.key() + "/" + m.String()
 }
 
-// holds are each market's held targets from the account's published plans.
 func (ps *fleetPass) holds(a account) map[ReserveMarket]MarketHolds {
 	holds := map[ReserveMarket]MarketHolds{}
 	for m, plan := range ps.carried(a) {
@@ -561,15 +500,12 @@ func (ps *fleetPass) holds(a account) map[ReserveMarket]MarketHolds {
 	return holds
 }
 
-// publish writes every market plan of an account when the pass acted, a
-// market's held targets or reason changed, or its last plan is planRefresh
-// old, and logs each decision that changed.
 func (ps *fleetPass) publish(plan FleetPlan, a account) error {
 	stored := ps.carried(a)
 	var last time.Time
 	for _, m := range plan.Markets {
-		if row, ok := ps.r.markets[marketKey(a, m.Market)]; ok && row.GeneratedAt.After(last) {
-			last = row.GeneratedAt
+		if row, ok := ps.r.markets[marketKey(a, m.Market)]; ok && row.generatedAt.After(last) {
+			last = row.generatedAt
 		}
 	}
 	moved := slices.ContainsFunc(plan.Markets, func(mp MarketPlan) bool {
@@ -588,13 +524,7 @@ func (ps *fleetPass) publish(plan FleetPlan, a account) error {
 		if err != nil {
 			return fmt.Errorf("encode the plan of market %s: %w", key, err)
 		}
-		var before struct {
-			Decision string `json:"decision"`
-		}
-		if stored, ok := ps.r.markets[key]; ok {
-			_ = json.Unmarshal(stored.Plan, &before) //nolint:errcheck // An unreadable old plan logs the new decision.
-		}
-		if before.Decision != published.Decision {
+		if ps.r.markets[key].plan.Decision != published.Decision {
 			ps.note("fleet market plan", "market", key, "decision", published.Decision)
 		}
 		ps.w.markets = append(ps.w.markets, marketRow{Market: key, Plan: raw, GeneratedAt: ps.r.now, ExpiresAt: ps.r.now.Add(planExpiry)})
@@ -611,9 +541,6 @@ func (ps *fleetPass) note(msg string, attrs ...any) {
 	ps.notes = append(ps.notes, note{msg: msg, attrs: attrs})
 }
 
-// write applies the pass's intents in its transaction, one statement each,
-// and wakes the fleet loops and the sessions of moved hosts once it
-// commits. Each move is guarded by the phase the snapshot saw.
 func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	for _, t := range [][2]Phase{
 		{PhasePreparing, PhaseTerminating}, {PhaseStopped, PhaseResuming}, {PhaseStopping, PhaseResuming}, {PhaseReady, PhasePreparing},
@@ -747,7 +674,6 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 			return fmt.Errorf("publish fleet markets: %w", err)
 		}
 	}
-	// Wakes the sessions of hosts the pass moved, once it commits.
 	if err := database.NotifyAll(ctx, tx, database.ChannelHost, wake); err != nil {
 		return err
 	}
@@ -757,8 +683,6 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	return nil
 }
 
-// evictPacked evicts the CPU work packed on GPU hosts that leave, which
-// never keeps one up.
 func (ps *fleetPass) evictPacked(ctx context.Context, tx pgx.Tx, hosts []uuid.UUID) error {
 	var ids []uuid.UUID
 	for _, id := range hosts {
@@ -770,8 +694,6 @@ func (ps *fleetPass) evictPacked(ctx context.Context, tx pgx.Tx, hosts []uuid.UU
 	return ps.c.containers.EvictContainers(ctx, tx, ids)
 }
 
-// writeWaits records every batch container's wait in one statement, in id
-// order.
 func (ps *fleetPass) writeWaits(ctx context.Context, q *Queries) error {
 	if len(ps.waits) == 0 {
 		return nil
@@ -787,7 +709,6 @@ func (ps *fleetPass) writeWaits(ctx context.Context, q *Queries) error {
 	return nil
 }
 
-// log reports what the pass changed once it committed.
 func (ps *fleetPass) log(ctx context.Context, logger *slog.Logger) {
 	for _, n := range ps.notes {
 		logger.InfoContext(ctx, n.msg, n.attrs...)

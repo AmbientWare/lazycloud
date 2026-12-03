@@ -30,7 +30,6 @@ type ContainerLogTailRow struct {
 	ID     int64
 }
 
-// The position of the oldest of the last @tail lines.
 func (q *Queries) ContainerLogTail(ctx context.Context, arg ContainerLogTailParams) (ContainerLogTailRow, error) {
 	row := q.db.QueryRow(ctx, containerLogTail, arg.Key, arg.Tail)
 	var i ContainerLogTailRow
@@ -148,8 +147,6 @@ type InsertLogsRow struct {
 	WorkloadID uuid.UUID
 }
 
-// Lines keep their order. Lines for attempts outside the container or host
-// are dropped. Returns the tasks and the workload that received lines.
 func (q *Queries) InsertLogs(ctx context.Context, arg InsertLogsParams) ([]InsertLogsRow, error) {
 	rows, err := q.db.Query(ctx, insertLogs,
 		arg.AttemptIds,
@@ -185,7 +182,6 @@ select writer::text::bigint as writer from task_logs where id = $1
 // Readers page by (writer, id) and stop at the first unsettled line: one
 // whose writer is not below the oldest running transaction, so an earlier
 // line may still commit.
-// The (writer, id) position of an entry id a client resumes after.
 func (q *Queries) LogCursor(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRow(ctx, logCursor, id)
 	var writer int64
@@ -211,7 +207,6 @@ type TaskLogTailRow struct {
 	ID     int64
 }
 
-// The position of the oldest of the last @tail lines.
 func (q *Queries) TaskLogTail(ctx context.Context, arg TaskLogTailParams) (TaskLogTailRow, error) {
 	row := q.db.QueryRow(ctx, taskLogTail, arg.Key, arg.Tail)
 	var i TaskLogTailRow
@@ -331,7 +326,6 @@ type WorkloadLogTailRow struct {
 	ID     int64
 }
 
-// The position of the oldest of the last @tail lines.
 func (q *Queries) WorkloadLogTail(ctx context.Context, arg WorkloadLogTailParams) (WorkloadLogTailRow, error) {
 	row := q.db.QueryRow(ctx, workloadLogTail, arg.Key, arg.Tail)
 	var i WorkloadLogTailRow

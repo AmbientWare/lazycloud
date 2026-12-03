@@ -17,7 +17,6 @@ func TestRefusedAccountGetsPaymentRequired(t *testing.T) {
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": endpointApp})
 	d := p.deploy("api_demo", endpointSpec(source, "count_words", "app:count_words", "/word-count", apitypes.HttpMethodPOST))
-	// The deploy's admission opened the account.
 	if tag, err := p.pool.Exec(t.Context(), `update billing_accounts set status = 'past_due', complimentary_since = null`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the account past due: %d rows, %v", tag.RowsAffected(), err)
 	}

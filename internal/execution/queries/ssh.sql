@@ -2,7 +2,6 @@
 select public_key, sealed_key from ssh_authorities where workspace_id = @workspace_id;
 
 -- name: InsertSSHAuthority :exec
--- Concurrent first uses race; the first insert wins and the others read it.
 insert into ssh_authorities (workspace_id, public_key, sealed_key) values (@workspace_id, @public_key, @sealed_key)
 on conflict (workspace_id) do nothing;
 
@@ -14,8 +13,6 @@ insert into ssh_host_keys (workload_id, public_key, sealed_key) values (@workloa
 on conflict (workload_id) do nothing;
 
 -- name: SSHHosts :many
--- Active pods of the workspace that serve SSH, by app then name, after the
--- cursor, with their host key when one exists.
 select w.id as workload_id, a.name as app_name, w.name as pod_name,
        coalesce(r.spec -> 'pod' ->> 'kind', 'pod')::text as pod_kind, k.public_key
 from workloads w
@@ -32,7 +29,6 @@ order by a.name, w.name
 limit @max_rows;
 
 -- name: PodByName :one
--- A pod of an app by name, live or stopped, for a tunnel.
 select w.id, w.desired_state, a.state as app_state, (r.id is not null)::bool as released, coalesce(r.spec, 'null')::jsonb as spec
 from workloads w
 join apps a on a.id = w.app_id

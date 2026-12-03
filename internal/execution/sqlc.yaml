@@ -21,6 +21,8 @@ sql:
             go_type: github.com/AmbientWare/lazycloud/internal/cpu.Millis
           - column: "releases.spec"
             go_type: github.com/AmbientWare/lazycloud/internal/apitypes.WorkloadSpec
+          - column: "releases.version"
+            go_type: { type: int, pointer: true }
           - column: "release_shapes.cpu_millis"
             go_type: github.com/AmbientWare/lazycloud/internal/cpu.Millis
           - column: "release_shapes.last_stopped_at"

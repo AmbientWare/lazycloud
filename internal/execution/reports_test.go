@@ -17,7 +17,6 @@ func TestReportsDriveContainerLifecycle(t *testing.T) {
 	host, container := placedContainer(t, pool, f, ContainerStarting, 1)
 	other, _ := placedContainer(t, pool, f, ContainerStarting, 1)
 
-	// Another host's report neither readies the container nor keeps it.
 	actions, err := e.ApplyReport(t.Context(), other, ContainerReport{Container: container, Phase: ReportReady})
 	if err != nil || len(actions.Stop) != 1 || containerState(t, pool, uuid.UUID(container)) != ContainerStarting {
 		t.Fatalf("foreign ready report: %+v, %v", actions, err)
@@ -47,7 +46,6 @@ func TestReportsDriveContainerLifecycle(t *testing.T) {
 	if containerState(t, pool, uuid.UUID(container)) != ContainerStopped || status(t, pool, tasks[0].ID) != TaskFailed {
 		t.Fatal("a load error must stop the container and fail queued tasks")
 	}
-	// A stopped container the host still reports must stop.
 	actions, err = e.ApplyReport(t.Context(), host, ContainerReport{Container: container, Phase: ReportReady})
 	if err != nil || len(actions.Stop) != 1 || actions.Stop[0] != container {
 		t.Fatalf("report of stopped container: %+v, %v", actions, err)
@@ -89,7 +87,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 	if containerState(t, pool, uuid.UUID(missing)) != ContainerStopped {
 		t.Fatal("a ready container the host no longer runs must stop")
 	}
-	// Its attempt was lost and the task waits for a retry.
 	if status(t, pool, tasks[0].ID) != TaskQueued {
 		t.Fatalf("task %s, want queued for retry", status(t, pool, tasks[0].ID))
 	}
@@ -143,7 +140,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1
 		t.Fatal(err)
 	}
 	exited := ContainerID(exitedID)
-	for range 2 { // A repeated Hello changes nothing further.
+	for range 2 {
 		actions, err := e.ReconcileHost(t.Context(), host, []ContainerReport{
 			{Container: adopted, Phase: ReportStarting},
 			{Container: exited, Phase: ReportExited, Exit: &ContainerExit{Reason: StopOutOfMemory}},
@@ -188,7 +185,6 @@ func TestReadyReportLosesOmittedAttempts(t *testing.T) {
 		}
 	}
 
-	// A claim response may still be in flight right after the claim commits.
 	if _, err := e.ApplyReport(t.Context(), host, ContainerReport{
 		Container: container, Phase: ReportReady, Running: []AttemptID{kept.Attempt}, ObservedAt: time.Now(),
 	}); err != nil {

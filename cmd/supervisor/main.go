@@ -19,9 +19,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
-// Exit codes the agent can observe with docker inspect. A pod's supervisor
-// exits with its command's code.
 const (
+	exitOK         = 0
 	exitFailed     = 1
 	exitUsage      = 2
 	exitLoadFailed = 3
@@ -41,7 +40,7 @@ func run() int {
 			fmt.Fprintln(os.Stderr, err)
 			return exitFailed
 		}
-		return 0
+		return exitOK
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "supervisor")
 	socket := os.Getenv(supervisor.SocketEnv)
@@ -57,13 +56,13 @@ func run() int {
 	var exited *supervisor.CommandExitedError
 	switch {
 	case err == nil:
-		return 0
+		return exitOK
 	case errors.As(err, &exited):
 		return exited.Code
 	case errors.Is(err, supervisor.ErrLoadFailed):
 		return exitLoadFailed
 	case ctx.Err() != nil:
-		return 128 + int(syscall.SIGTERM)
+		return supervisor.SignalExitCode(syscall.SIGTERM)
 	default:
 		logger.Error("supervisor failed", "error", err)
 		return exitFailed

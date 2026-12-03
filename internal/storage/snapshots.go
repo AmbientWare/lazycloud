@@ -15,8 +15,6 @@ import (
 // A memory snapshot's archive is workspaces/<workspace>/snapshots/<id>.tar
 // in the platform bucket; execution owns the row that says it exists.
 
-// snapshotURLLifetime covers a host checkpointing and uploading a large
-// container, or downloading one to restore.
 const snapshotURLLifetime = time.Hour
 
 func snapshotKey(workspace identity.WorkspaceID, id uuid.UUID) string {

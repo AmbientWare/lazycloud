@@ -125,12 +125,12 @@ with recursive spaces as (
         from task_callbacks d
         where d.workspace_id = s.workspace_id and d.state = 'pending' and d.next_attempt_at <= now()
         order by d.next_attempt_at, d.id
-        limit $2
+        limit $2::bigint
     ) q
     where s.workspace_id is not null
 ), picked as (
     select p.id from task_callbacks p
-    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit $2)
+    where p.id in (select t.id from turns t order by t.turn, t.next_attempt_at, t.id limit $2::bigint)
       and p.state = 'pending' and p.next_attempt_at <= now()
     for update skip locked
 )
@@ -144,7 +144,7 @@ returning c.id, c.deliveries
 
 type ClaimDueCallbacksParams struct {
 	LeaseSeconds float64
-	BatchSize    int32
+	BatchSize    int64
 }
 
 type ClaimDueCallbacksRow struct {
@@ -205,7 +205,6 @@ const nextCallbackAt = `-- name: NextCallbackAt :many
 select next_attempt_at from task_callbacks where state = 'pending' order by next_attempt_at limit 1
 `
 
-// When the earliest pending callback is due; no row without one.
 func (q *Queries) NextCallbackAt(ctx context.Context) ([]time.Time, error) {
 	rows, err := q.db.Query(ctx, nextCallbackAt)
 	if err != nil {
@@ -231,13 +230,13 @@ delete from task_callbacks
 where id in (
     select f.id from task_callbacks f
     where f.state <> 'pending' and f.finished_at < now() - make_interval(secs => $1::float8)
-    limit $2
+    limit $2::bigint
 )
 `
 
 type PurgeFinishedCallbacksParams struct {
 	RetainSeconds float64
-	BatchSize     int32
+	BatchSize     int64
 }
 
 func (q *Queries) PurgeFinishedCallbacks(ctx context.Context, arg PurgeFinishedCallbacksParams) (int64, error) {

@@ -8,12 +8,11 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 const enrollingInstance = "i-0abc1234def567890"
 
-// instanceProof is the presigned GetCallerIdentity request the agent sends,
-// signed by accessKey over the given headers.
 func instanceProof(host compute.HostID, accessKey, signedHeaders string) compute.IdentityProof {
 	q := url.Values{
 		"Action": {"GetCallerIdentity"}, "Version": {"2011-06-15"},
@@ -34,12 +33,11 @@ func TestCloudHostEnrollsOnceWithItsInstanceIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	host := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2",
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2",
 		InstanceID: enrollingInstance, Unenrolled: true})
-	run(t, o.pool, "update hosts set node_role_arn = 'arn:aws:iam::111122223333:role/lazycloud-node' where id = $1", host.String())
-	other := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2",
+	dbtest.Exec(t, o.pool, "update hosts set node_role_arn = 'arn:aws:iam::111122223333:role/lazycloud-node' where id = $1", host.String())
+	other := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2",
 		InstanceID: "i-0fff0000aaaa11112", Unenrolled: true})
-	// STS names the signer of each instance-profile credential.
 	signers := map[string][2]string{
 		"ASIAINSTANCE": {"111122223333", "arn:aws:sts::111122223333:assumed-role/lazycloud-node/" + enrollingInstance},
 		"ASIAROLE":     {"111122223333", "arn:aws:sts::111122223333:assumed-role/lazycloud-builder/" + enrollingInstance},

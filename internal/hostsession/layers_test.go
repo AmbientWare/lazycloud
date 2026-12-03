@@ -31,14 +31,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// storedLayer is a converted layer pair in the store and its row.
 type storedLayer struct {
 	id     uuid.UUID
 	diffID imagefs.Digest
 	index  []byte
 }
 
-// storeLayer converts a one-file layer, uploads its pair and records it.
 func (h *harness) storeLayer(contents string) storedLayer {
 	h.t.Helper()
 	var layer bytes.Buffer
@@ -107,7 +105,6 @@ func randomDigest() string {
 	return "sha256:" + hex.EncodeToString(b)
 }
 
-// publish records reference as an image published with layers, base first.
 func (h *harness) publish(reference string, layers ...storedLayer) {
 	h.t.Helper()
 	for n, l := range layers {
@@ -118,8 +115,6 @@ func (h *harness) publish(reference string, layers ...storedLayer) {
 	}
 }
 
-// startingImage inserts an image and a starting container on host of a
-// release that pinned reference for it.
 func (h *harness) startingImage(host compute.HostID, reference string) uuid.UUID {
 	h.t.Helper()
 	sum := sha256.Sum256([]byte(reference))
@@ -137,7 +132,6 @@ func reference(name string) string {
 	return "registry.test/lazycloud/images/" + name + "@sha256:" + hex.EncodeToString(sum[:])
 }
 
-// commands forwards every command on stream for the test's lifetime.
 func commands(t *testing.T, stream hostStream) <-chan *hostproto.ServerMessage {
 	t.Helper()
 	out := make(chan *hostproto.ServerMessage, 64)
@@ -154,7 +148,6 @@ func commands(t *testing.T, stream hostStream) <-chan *hostproto.ServerMessage {
 	return out
 }
 
-// next returns the first command match accepts, failing after timeout.
 func next(t *testing.T, in <-chan *hostproto.ServerMessage, timeout time.Duration, match func(*hostproto.ServerMessage) bool) *hostproto.ServerMessage {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -203,12 +196,6 @@ func get(t *testing.T, target string, header http.Header) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// TestStartCarriesOnlyItsImageLayers: a start carries reads of exactly the
-// layers of the image its release pinned, base first; the host learns
-// nothing of another image's layers, even one sharing its base; replicas
-// of one image share one signing; the managed Python image carries its own
-// layers; a start whose image has no converted layers waits for the build
-// that converts it.
 func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -236,7 +223,6 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 		starts[msg.GetStart().GetContainerId()] = msg.GetStart()
 	}
 	got := starts[mine.String()]
-	// Replicas of one image share one signing of its layers.
 	if r := starts[replica.String()]; r == nil || len(r.GetLayers()) != 2 ||
 		!r.GetLayers()[0].GetExpiresAt().AsTime().Equal(got.GetLayers()[0].GetExpiresAt().AsTime()) {
 		t.Fatalf("replica start %v", r.GetLayers())
@@ -265,10 +251,6 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	}
 }
 
-// TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed: a granted URL reads
-// its own object and no other, stops working at expiry, and the host gets
-// fresh grants before then for as long as a container uses the image, then
-// no more.
 func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	t.Parallel()
 	const lifetime = 2 * time.Second
@@ -290,8 +272,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	if status, _ := get(t, first.GetDataUrl(), http.Header{"Range": {"bytes=0-3"}}); status != http.StatusPartialContent {
 		t.Fatalf("range read of granted data: %d", status)
 	}
-	// The signature covers the key: the same query on another object's key,
-	// or on the pair's other object, is refused.
 	swapped := map[string]string{
 		"another layer's index": strings.Replace(first.GetIndexUrl(), layer.id.String(), other.id.String(), 1),
 		"another layer's data":  strings.Replace(first.GetDataUrl(), layer.id.String(), other.id.String(), 1),
@@ -309,7 +289,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 		t.Fatalf("index URL is not presigned: %s", first.GetIndexUrl())
 	}
 
-	// A fresh grant arrives at half life, before the first expires.
 	refresh := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
 	if !slices.Equal(diffIDs(refresh), []string{string(layer.diffID)}) {
 		t.Fatalf("refresh names %v", diffIDs(refresh))
@@ -317,7 +296,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	if !refresh[0].GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) || !time.Now().Before(first.GetExpiresAt().AsTime()) {
 		t.Fatalf("refresh expires %s, first %s", refresh[0].GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
 	}
-	// The store refuses the first URL soon after it expires.
 	for refused := false; !refused; {
 		status, _ := get(t, first.GetIndexUrl(), nil)
 		refused = status != http.StatusOK
@@ -326,7 +304,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	// The host keeps reading past the first expiry with what it was sent.
 	latest := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool {
 		layers := m.GetLayerGrants().GetLayers()
 		return len(layers) > 0 && time.Until(layers[0].GetExpiresAt().AsTime()) > time.Second
@@ -335,8 +312,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 		t.Fatalf("refreshed index after the first expired: %d", status)
 	}
 
-	// Once the container stops, grants stop: none comes within the next
-	// renewal, a third of a lifetime away.
 	if _, err := h.pool.Exec(t.Context(), `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, container); err != nil {
 		t.Fatal(err)
 	}
@@ -354,10 +329,6 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	}
 }
 
-// TestReconnectedSessionGrantsRunningImages: a session that opens on a host
-// already running a container sends grants for the image it was started
-// with, the managed Python image included, and none for an image only a
-// stopped container used.
 func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -395,7 +366,6 @@ func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
 	}
 }
 
-// bucketOf is the bucket a path-style presigned URL reads.
 func bucketOf(t *testing.T, raw string) string {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -405,11 +375,8 @@ func bucketOf(t *testing.T, raw string) string {
 	return strings.SplitN(strings.TrimPrefix(u.Path, "/"), "/", 2)[0]
 }
 
-// A start on a host in a region with a copy of the layer bucket reads the
-// layer bucket while the copy is unconfirmed. A layer replicated after the
-// server's first check is found by its next one, and the host gets grants
-// from the copy then, not when its hour-long grant is due. Garage signs one
-// region, so the platform bucket stands in for that region's copy.
+// Garage signs one region, so the platform bucket stands in for that
+// region's copy.
 func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	t.Parallel()
 	cfg := storagetest.Config(t)
@@ -431,7 +398,6 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	for h.count("select count(*) from image_layer_replicas where confirmed_at is null") == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Watching the region's confirmations does not sign the grant again.
 	quiet := time.After(2 * recheck)
 	for waiting := true; waiting; {
 		select {
@@ -467,9 +433,6 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	}
 }
 
-// A running image whose grants cannot be issued when the session opens,
-// here because its layers are not recorded yet, gets them at a later sync,
-// though no other grant is due.
 func TestAFailedLayerGrantIsIssuedAtALaterSync(t *testing.T) {
 	t.Parallel()
 	h := start(t)

@@ -6,10 +6,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// constrained places one pending container per spec and returns where each
-// went, nil for still pending.
 func constrained(t *testing.T, o owners, workspace uuid.UUID, specs ...string) []*uuid.UUID {
 	t.Helper()
 	ids := make([]uuid.UUID, len(specs))
@@ -31,11 +30,10 @@ func TestGPUWorkTakesAnAcceptedModelAndCountsReservedGPUs(t *testing.T) {
 	o := newOwners(t, compute.Config{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	a10 := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "A10G", GPUCount: 1})
-	t4 := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "T4", GPUCount: 4})
-	// A live container naming a model without a count reserves one T4.
+	a10 := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "A10G", GPUCount: 1})
+	t4 := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "T4", GPUCount: 4})
 	held := newRelease(t, o.pool, dev, `{"resources": {"gpu": ["T4"]}}`)
-	run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, assigned_at)
+	dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, assigned_at)
 select $1, $2, workload_id, 'ready', $3, 1, 1000, 1 << 30, release_gpus(spec), now() from releases where id = $2`, dev, held, uuid.UUID(t4))
 
 	got := constrained(t, o, dev,
@@ -52,8 +50,6 @@ select $1, $2, workload_id, 'ready', $3, 1, 1000, 1 << 30, release_gpus(spec), n
 	if !on(got[2], a10) {
 		t.Errorf("A10G work went to %v, want the A10G host", got[2])
 	}
-	// One T4 is left: two more GPUs do not fit, one does, and the A10G host
-	// is full.
 	got = constrained(t, o, dev,
 		`{"resources": {"gpu": ["T4"], "gpu_count": 2}}`,
 		`{"resources": {"gpu": ["any"]}}`,
@@ -72,7 +68,7 @@ func TestCPUWorkStaysOffFleetGPUInstancesButRunsOnGPUMachines(t *testing.T) {
 	o := newOwners(t, machineConfig())
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "L4", GPUCount: 1})
+	compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "L4", GPUCount: 1})
 	publish(t, o.compute)
 	cmd, err := o.compute.CreateMachineJoin(t.Context(), compute.MachineJoin{Account: alice, Name: "gpu-box", Workspaces: []uuid.UUID{dev}})
 	if err != nil {
@@ -94,22 +90,19 @@ func TestCPUWorkStaysOffFleetGPUInstancesButRunsOnGPUMachines(t *testing.T) {
 	if !on(got[1], machine) {
 		t.Errorf("CPU work pinned to a GPU machine went to %v, want the machine", got[1])
 	}
-	operator := newHost(t, o.pool, hostSpec{GPUType: "T4", GPUCount: 1})
+	operator := compute.NewTestHost(t, o.pool, compute.TestHost{GPUType: "T4", GPUCount: 1})
 	if got := constrained(t, o, dev, `{}`); !on(got[0], operator) {
 		t.Errorf("CPU work went to %v, want the operator's GPU host, which runs what it is sent", got[0])
 	}
 }
 
-// CPU work that can move fills the spare room of a fleet GPU instance
-// running GPU work ahead of a CPU host, and none of one running none. Work
-// that cannot move stays off it.
 func TestMovableCPUWorkFillsAFleetGPUInstanceOnlyWhileItRunsGPUWork(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, compute.Config{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	gpuHost := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, CPU: 8000, Memory: 32 * gib, GPUType: "T4", GPUCount: 1})
-	cpuHost := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, CPU: 8000, Memory: 32 * gib})
+	gpuHost := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, CPU: 8000, Memory: 32 * gib, GPUType: "T4", GPUCount: 1})
+	cpuHost := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, CPU: 8000, Memory: 32 * gib})
 	const moves, stays = `{"kind": "function"}`, `{"kind": "pod"}`
 	if got := constrained(t, o, dev, moves); !on(got[0], cpuHost) {
 		t.Fatalf("CPU work went to %v, want the CPU host while the GPU instance runs no GPU work", got[0])
@@ -127,7 +120,7 @@ func TestAssignmentRecordsWhoseMachineAndWhichGPUBillingPrices(t *testing.T) {
 	o := newOwners(t, machineConfig())
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	fleet := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "L4", GPUCount: 1})
+	fleet := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, CPU: 16000, Memory: 64 * gib, GPUType: "L4", GPUCount: 1})
 	publish(t, o.compute)
 	cmd, err := o.compute.CreateMachineJoin(t.Context(), compute.MachineJoin{Account: alice, Name: "gpu-box", Workspaces: []uuid.UUID{dev}})
 	if err != nil {
@@ -144,7 +137,7 @@ func TestAssignmentRecordsWhoseMachineAndWhichGPUBillingPrices(t *testing.T) {
 	onFleet := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["L4"]}}`), 1000, gib)
 	onMachine := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["L40S"]}, "placement": {"machine": "gpu-box"}}`), 1000, gib)
 	cpuOnMachine := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"machine": "gpu-box"}}`), 1000, gib)
-	run(t, o.pool, "update containers set gpu_count = 1 where id = any($1)", []uuid.UUID{onFleet, onMachine})
+	dbtest.Exec(t, o.pool, "update containers set gpu_count = 1 where id = any($1)", []uuid.UUID{onFleet, onMachine})
 	place(t, o)
 	for _, want := range []struct {
 		container uuid.UUID
@@ -171,7 +164,7 @@ func TestNonPreemptibleWorkNeverRunsOnSpot(t *testing.T) {
 	o := newOwners(t, compute.Config{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	spot := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2"})
+	spot := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2"})
 	strict := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, gib)
 	loose := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
 
@@ -182,22 +175,20 @@ func TestNonPreemptibleWorkNeverRunsOnSpot(t *testing.T) {
 	if h := containerHost(t, o.pool, loose); !on(h, spot) {
 		t.Fatalf("preemptible work went to %v, want the spot host", h)
 	}
-	onDemand := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, Region: "us-east-2"})
+	onDemand := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, Region: "us-east-2"})
 	place(t, o)
 	if h := containerHost(t, o.pool, strict); !on(h, onDemand) {
 		t.Fatalf("non-preemptible work went to %v, want the on-demand host", h)
 	}
 }
 
-// An on-demand host handing Spot-tolerant work back lends that work no room
-// and still takes work that cannot run on Spot.
 func TestAHostHandingWorkBackTakesOnlyWorkThatCannotRunOnSpot(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, compute.Config{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	onDemand := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, Region: "us-east-2"})
-	run(t, o.pool, "update hosts set hands_back_at = now() where id = $1", uuid.UUID(onDemand))
+	onDemand := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, Region: "us-east-2"})
+	dbtest.Exec(t, o.pool, "update hosts set hands_back_at = now() where id = $1", uuid.UUID(onDemand))
 	got := constrained(t, o, dev, `{"placement": {"preemptible": false}}`, `{}`)
 	if !on(got[0], onDemand) || got[1] != nil {
 		t.Fatalf("work that cannot run on Spot went to %v, Spot-tolerant work to %v; want the host, and none", got[0], got[1])
@@ -209,9 +200,9 @@ func TestRegionAndZonePinsChooseTheHost(t *testing.T) {
 	o := newOwners(t, compute.Config{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	east := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, CPU: 16000, Memory: 64 * gib,
+	east := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, CPU: 16000, Memory: 64 * gib,
 		Region: "us-east-2", Zone: "us-east-2a", ZoneID: "use2-az1"})
-	west := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, CPU: 16000, Memory: 64 * gib,
+	west := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketOnDemand, CPU: 16000, Memory: 64 * gib,
 		Region: "us-west-1", Zone: "us-west-1b", ZoneID: "usw1-az3"})
 
 	got := constrained(t, o, dev,

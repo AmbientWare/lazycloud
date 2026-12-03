@@ -83,8 +83,6 @@ func describeZoneOfferings(ctx context.Context, client *ec2.Client, region strin
 	return params, nil
 }
 
-// readZoneOfferings are the types each zone offers, by region and zone
-// id, read through q. A region never read is absent, which limits nothing.
 func readZoneOfferings(ctx context.Context, q *Queries) (map[string]map[string][]string, error) {
 	rows, err := q.ZoneOfferings(ctx)
 	if err != nil {

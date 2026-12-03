@@ -23,22 +23,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
-// lazyImages are the workload and platform images the tests start from a
-// registry. Every host reads images through its snapshotter, so TestMain
-// converts their layers into layerBucket, as the server does, and start
-// commands and sessions carry the grants it would send.
 var lazyImages = []string{testImage, alpineImage, testDockerImage, platformimages.Builder, platformimages.Mount}
 
-// imageLayers holds the layer grants of each of lazyImages.
 var imageLayers = map[string][]*imagefsproto.LayerGrant{}
 
-// layerBucket is the test store's bucket the test pairs go to, made and
-// removed by TestMain.
 var layerBucket string //nolint:gochecknoglobals // Set once in TestMain.
 
-// convertLazyImages fills imageLayers with grants for twelve hours. The
-// conversion runs in imagefstest's command, outside this binary's race
-// instrumentation, which makes it many times slower.
 func convertLazyImages(ctx context.Context, endpoint, region, bucket, accessKeyID, secretAccessKey string) error {
 	convert := exec.CommandContext(ctx, "go", "run", "../imagefs/imagefstest/convert",
 		"-endpoint", endpoint, "-region", region, "-bucket", bucket, "-prefix", "agent-test/layers/", "-expires", "12h")
@@ -68,7 +58,6 @@ func convertLazyImages(ctx context.Context, endpoint, region, bucket, accessKeyI
 	return nil
 }
 
-// withImage points a start at image's copy and carries its grants.
 func withImage(start *hostproto.ServerMessage, image string) *hostproto.ServerMessage {
 	start.GetStart().Image = copies[image]
 	start.GetStart().Layers = imageLayers[image]
@@ -110,11 +99,6 @@ func noLayerSince(t *testing.T, image string, since time.Time) {
 	}
 }
 
-// TestStartupTracesEndWithTheFirstTask: the host's snapshotter traces a
-// start until its first task, request or command ends, the agent reports
-// the frames read, and a later start prefetches them. No other package
-// unpacks this image without the snapshotter, so its layers mount lazily
-// and reads reach FUSE.
 func TestStartupTracesEndWithTheFirstTask(t *testing.T) {
 	t.Parallel()
 	const image = alpineImage
@@ -127,8 +111,6 @@ func TestStartupTracesEndWithTheFirstTask(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	start.GetStart().RecordTrace = true
 	s.send(t, start)
-	// The agent decides at the container's exit whether it reports the
-	// trace, and logs why it drops one.
 	var reported *hostproto.StartupTrace
 	for deadline := time.After(120 * time.Second); reported == nil; {
 		select {

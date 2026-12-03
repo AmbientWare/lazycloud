@@ -28,8 +28,7 @@ const (
 	// maxPrefix is the longest bucket name prefix: with a hyphen, a
 	// 12-digit account id, a hyphen and workspaceDigits, a name fills S3's
 	// 63 characters.
-	maxPrefix = 24
-	// workspaceDigits is how many base-36 digits hold a 128-bit id.
+	maxPrefix       = 24
 	workspaceDigits = 25
 )
 
@@ -42,9 +41,6 @@ func bucketName(prefix, account string, workspace identity.WorkspaceID) string {
 	return prefix + "-" + account + "-" + strings.Repeat("0", workspaceDigits-len(digits)) + digits
 }
 
-// bucketClient is a bucket, the region it is in, the connected account
-// that holds it, nil for the platform's, and the client and presigner
-// signed for that account and region.
 type bucketClient struct {
 	name       string
 	region     string
@@ -53,12 +49,6 @@ type bucketClient struct {
 	presign    *s3.PresignClient
 }
 
-// storeOf is the bucket named name in region of the platform's account, or
-// connection's. Clients outside the platform store's own account and region
-// are made on first use and kept by account and region. A connection's
-// client names the connected account as the owner of every bucket it
-// reaches, and assumes the connection's active role whenever its
-// credentials renew, so a reconnect's new role takes over within the hour.
 func (s *Storage) storeOf(ctx context.Context, name, region string, connection *uuid.UUID) (bucketClient, error) {
 	if connection == nil && region == s.platform.region {
 		b := s.platform
@@ -124,10 +114,6 @@ func expectOwner(account string) func(*s3.Options) {
 	}
 }
 
-// connectedAccount is the account connection reaches and its active role.
-// Without an active authorization the platform cannot act there, which is
-// a Conflict: it fails what needs the account's storage rather than
-// being retried.
 func (s *Storage) connectedAccount(ctx context.Context, connection uuid.UUID) (compute.ConnectedAccount, error) {
 	account, err := s.connections.ConnectedAccount(ctx, connection)
 	var refused *apitypes.Error
@@ -140,9 +126,6 @@ func (s *Storage) connectedAccount(ctx context.Context, connection uuid.UUID) (c
 	return account, nil
 }
 
-// connectionCredentials are the connection role's, for storage's own
-// requests on the account's buckets in every region, renewed
-// credentialWindow before they expire.
 func (s *Storage) connectionCredentials(connection uuid.UUID) aws.CredentialsProvider {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,9 +147,6 @@ func (s *Storage) connectionCredentials(connection uuid.UUID) aws.CredentialsPro
 	return credentials
 }
 
-// providerOf is the provider that creates store's bucket and issues host
-// credentials for it: the platform's own, or for a connected account's
-// bucket, its connection role.
 func (s *Storage) providerOf(ctx context.Context, store bucketClient) (bucketProvider, error) {
 	if store.connection == nil {
 		if s.buckets == nil {
@@ -187,9 +167,6 @@ func (s *Storage) providerOf(ctx context.Context, store bucketClient) (bucketPro
 	}}, nil
 }
 
-// workspaceStore returns the workspace's bucket, creating it on first use.
-// The object store's refusal is a *StoreRefusedError, and a connection the
-// platform cannot act through a Conflict.
 func (s *Storage) workspaceStore(ctx context.Context, workspace identity.WorkspaceID) (bucketClient, error) {
 	row, err := s.queries.WorkspaceBucket(ctx, uuid.UUID(workspace))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -204,11 +181,6 @@ func (s *Storage) workspaceStore(ctx context.Context, workspace identity.Workspa
 	return s.createWorkspaceBucket(ctx, workspace, row.ConnectionID)
 }
 
-// createWorkspaceBucket creates the workspace's bucket: in the platform's
-// store, or in connection's account, in the region of its authorization.
-// The row is written after the provider created the bucket, so a recorded
-// bucket always exists. When another server recorded the workspace's
-// bucket first, that one is the workspace's.
 func (s *Storage) createWorkspaceBucket(ctx context.Context, workspace identity.WorkspaceID, connection *uuid.UUID) (bucketClient, error) {
 	account, region := s.config.Workspaces.AccountID, s.config.Region
 	if connection != nil {
@@ -232,8 +204,6 @@ func (s *Storage) createWorkspaceBucket(ctx context.Context, workspace identity.
 	if err := provider.ensureBucket(ctx, store); err != nil {
 		return bucketClient{}, storeError(fmt.Errorf("create workspace bucket: %w", err))
 	}
-	// Hosts and clients upload volume files in parts; the store discards
-	// parts of uploads nobody completed.
 	if _, err := store.client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
 		Bucket: aws.String(store.name),
 		LifecycleConfiguration: &s3types.BucketLifecycleConfiguration{Rules: []s3types.LifecycleRule{{
@@ -273,7 +243,7 @@ func (s *Storage) allowBrowser(ctx context.Context, bucket bucketClient) error {
 	if _, err := bucket.client.PutBucketCors(ctx, &s3.PutBucketCorsInput{
 		Bucket: aws.String(bucket.name),
 		CORSConfiguration: &s3types.CORSConfiguration{CORSRules: []s3types.CORSRule{{
-			AllowedOrigins: []string{strings.TrimRight(s.config.BrowserOrigin, "/")},
+			AllowedOrigins: []string{s.config.BrowserOrigin},
 			AllowedMethods: []string{http.MethodGet, http.MethodHead, http.MethodPut},
 			AllowedHeaders: []string{"*"},
 			ExposeHeaders:  []string{"ETag"},

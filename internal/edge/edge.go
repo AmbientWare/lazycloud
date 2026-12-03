@@ -18,7 +18,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// Config tunes the edge.
 type Config struct {
 	// URL is the public base URL workloads answer under, such as
 	// https://lazycloud.run.
@@ -33,7 +32,7 @@ type Config struct {
 	// none.
 	TCPURL string
 	// SessionPool holds the route listener's LISTEN connection
-	// (database.OpenSession).
+	// (database.OpenMigrated).
 	SessionPool *pgxpool.Pool
 	// FailureCheckInterval bounds how often waiting requests of one
 	// release ask whether it can start; FailureCheckInterval in production.
@@ -41,6 +40,10 @@ type Config struct {
 	// RequestFlush bounds how long a request record waits to be written
 	// with others; RequestFlush in production.
 	RequestFlush time.Duration
+	// MissReloadInterval is the least time between route reloads that
+	// hosts missing from the route table start; MissReloadInterval in
+	// production.
+	MissReloadInterval time.Duration
 }
 
 // FailureCheckInterval is Config.FailureCheckInterval in production.
@@ -49,7 +52,9 @@ const FailureCheckInterval = time.Second
 // RequestFlush is Config.RequestFlush in production.
 const RequestFlush = time.Second
 
-// validate refuses settings the edge cannot run with.
+// MissReloadInterval is Config.MissReloadInterval in production.
+const MissReloadInterval = 250 * time.Millisecond
+
 func (c Config) validate() error {
 	if c.FailureCheckInterval <= 0 {
 		return fmt.Errorf("edge: the failure check interval must be positive, not %s", c.FailureCheckInterval)
@@ -57,62 +62,59 @@ func (c Config) validate() error {
 	if c.RequestFlush <= 0 {
 		return fmt.Errorf("edge: the request flush must be positive, not %s", c.RequestFlush)
 	}
+	if c.MissReloadInterval <= 0 {
+		return fmt.Errorf("edge: the miss reload interval must be positive, not %s", c.MissReloadInterval)
+	}
 	return nil
 }
 
 // Edge routes workload traffic. One edge runs in each server process; each
 // publishes its own demand under its own id.
 type Edge struct {
-	id        uuid.UUID
-	pool      *pgxpool.Pool
-	session   *pgxpool.Pool
-	queries   *Queries
-	identity  *identity.Identity
-	execution *execution.Execution
-	listener  *database.Listener
-	urls      URLs
-	domains   Provider
-	logger    *slog.Logger
-	// failureCheck is Config.FailureCheckInterval.
+	id           uuid.UUID
+	pool         *pgxpool.Pool
+	session      *pgxpool.Pool
+	queries      *Queries
+	identity     *identity.Identity
+	execution    *execution.Execution
+	listener     *database.Listener
+	urls         URLs
+	domains      Provider
+	logger       *slog.Logger
 	failureCheck time.Duration
-	// requestFlush is Config.RequestFlush.
 	requestFlush time.Duration
+	missReload   time.Duration
 
 	routes atomic.Pointer[routeTable]
-	// reloading serializes route reloads; reloadStarted is when the last
-	// finished one began.
-	reloading     sync.Mutex
-	reloadStarted time.Time
-	auth          authCache
-	hosts         hostStreams
-	bodies        bodyBudget
-	relay         *relaying
-	tcp           tcpURLs
-	tcpTargets    tcpTargets
-	podWaits      podWaits
-	holds         containerHolds
-	// records queues finished requests for writeRequests; droppedRecords
-	// counts those a full queue refused.
+	// reloading serializes route reloads and guards reloadStarted.
+	reloading      sync.Mutex
+	reloadStarted  time.Time
+	auth           authCache
+	hosts          hostStreams
+	bodies         bodyBudget
+	relay          *relaying
+	tcp            tcpURLs
+	tcpTargets     tcpTargets
+	podWaits       podWaits
+	holds          containerHolds
 	records        chan requestRecord
 	droppedRecords atomic.Int64
 
-	// mu guards releases, versions, workloads and loads. It is held only for
-	// map and counter updates, never across I/O.
+	// mu guards releases, versions, workloads, loads and misses, and is held
+	// only for map and counter updates, never across I/O.
 	mu        sync.Mutex
 	releases  map[uuid.UUID]*release
 	versions  map[versionKey]uuid.UUID
 	workloads map[uuid.UUID]*workloadState
 	loads     map[uuid.UUID]*releaseLoad
 	misses    map[uuid.UUID]time.Time
-	// refresh holds workloads whose container set changed; publish kicks
-	// the demand publisher.
-	refresh chan uuid.UUID
-	publish chan struct{}
+	refresh   chan uuid.UUID
+	publish   chan struct{}
 }
 
 type versionKey struct {
 	workload uuid.UUID
-	version  int
+	version  int32
 }
 
 // NewEdge returns the edge. listener must listen on database.ChannelTask
@@ -127,7 +129,7 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	}
 	e := &Edge{
 		id: uuid.New(), pool: pool, session: cfg.SessionPool, queries: New(pool), identity: id, execution: exec, listener: listener,
-		urls: urls, domains: cfg.Domains, logger: logger, failureCheck: cfg.FailureCheckInterval, requestFlush: cfg.RequestFlush,
+		urls: urls, domains: cfg.Domains, logger: logger, failureCheck: cfg.FailureCheckInterval, requestFlush: cfg.RequestFlush, missReload: cfg.MissReloadInterval,
 		releases:  map[uuid.UUID]*release{},
 		versions:  map[versionKey]uuid.UUID{},
 		workloads: map[uuid.UUID]*workloadState{},
@@ -157,8 +159,6 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	return e, nil
 }
 
-// refreshQueue bounds workloads waiting for their container set to reload;
-// a full queue drops the wake and the next wait reloads instead.
 const refreshQueue = 1024
 
 // Run keeps the route table and container sets current from NOTIFY, and

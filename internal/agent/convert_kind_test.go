@@ -25,8 +25,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// pushLayers writes random layers of sizes to a registry for the test and
-// returns its push repository and the layers.
 func pushLayers(t *testing.T, wrap func(http.Handler) http.Handler, sizes ...int64) (string, []v1.Layer) {
 	t.Helper()
 	server := httptest.NewServer(wrap(registry.New()))
@@ -50,9 +48,6 @@ func pushLayers(t *testing.T, wrap func(http.Handler) http.Handler, sizes ...int
 	return repository, layers
 }
 
-// layerServer answers completions as the images owner does: it names every
-// layer not yet uploaded, with URLs on store in parts of partBytes once its
-// sizes arrived. With again set it names uploaded layers again too.
 type layerServer struct {
 	store     string
 	partBytes int64
@@ -61,8 +56,6 @@ type layerServer struct {
 	layers    []*testLayer
 }
 
-// testLayer is one layer and what the host reported of it: how often it
-// sent the layer's sizes and its upload, and the upload's ETags.
 type testLayer struct {
 	blob, diffID    string
 	dataBytes       int64
@@ -70,8 +63,6 @@ type testLayer struct {
 	etags           []string
 }
 
-// signature is the query of every URL the server signs, which no error or
-// output may show.
 const signature = "?X-Amz-Signature=secret"
 
 func newLayerServer(t *testing.T, store string, layers []v1.Layer) *layerServer {
@@ -124,8 +115,6 @@ func (s *layerServer) complete(r *hostproto.CompleteImageBuildRequest) *hostprot
 	return resp
 }
 
-// testPublish is a publish of a build pushed to repository, completed on a
-// test server that answers as layers does. Its output is never sent.
 func testPublish(t *testing.T, repository string, layers *layerServer) *layerPublish {
 	t.Helper()
 	server := newHostServer()
@@ -147,8 +136,6 @@ func testPublish(t *testing.T, repository string, layers *layerServer) *layerPub
 	return p
 }
 
-// A converted layer uploads while another still converts: here the large
-// layer's blob is only served once the small layer's index is stored.
 func TestLayerPublishUploadsALayerWhileAnotherConverts(t *testing.T) {
 	t.Parallel()
 	smallStored := make(chan struct{})
@@ -199,8 +186,6 @@ func TestLayerPublishUploadsALayerWhileAnotherConverts(t *testing.T) {
 	}
 }
 
-// A layer the server keeps naming after its upload fails the build for
-// itself once it has taken maxPublishRounds.
 func TestLayerPublishBoundsTheRoundsOfALayer(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -227,7 +212,6 @@ func TestLayerPublishBoundsTheRoundsOfALayer(t *testing.T) {
 	}
 }
 
-// cutWriter passes on the first n bytes of a response and drops the rest.
 type cutWriter struct {
 	http.ResponseWriter
 	n int
@@ -243,9 +227,6 @@ func (w *cutWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-// A registry that cuts a layer's stream off once only delays its
-// conversion: the cut reads as a truncated tar, which is the read's
-// failure, not the layer's.
 func TestLayerConversionRetriesACutOffRead(t *testing.T) {
 	t.Parallel()
 	var cut atomic.Bool
@@ -264,8 +245,6 @@ func TestLayerConversionRetriesACutOffRead(t *testing.T) {
 	}
 }
 
-// A publish the server names no layers for ends at once, and stops the
-// conversion of a layer started while the image pushed.
 func TestLayerPublishStopsConversionsTheServerDoesNotName(t *testing.T) {
 	t.Parallel()
 	read := make(chan struct{}, 1)
@@ -315,8 +294,6 @@ func TestLayerPublishStopsConversionsTheServerDoesNotName(t *testing.T) {
 	}
 }
 
-// A host that cannot write its data file fails the build for itself; only
-// a layer's own content fails the image.
 func TestHostErrorsAreNotLayerContent(t *testing.T) {
 	t.Parallel()
 	repository, layers := pushLayers(t, func(h http.Handler) http.Handler { return h }, 1024)

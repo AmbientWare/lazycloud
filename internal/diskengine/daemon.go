@@ -15,19 +15,16 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
-	exportID   = "disk"
-	exportName = "disk"
-	// qmpTimeout bounds one monitor command when ctx sets no earlier deadline.
-	qmpTimeout = 60 * time.Second
-	// daemonStopTimeout bounds waiting for a daemon to exit after quit.
+	exportID          = "disk"
+	exportName        = "disk"
+	qmpTimeout        = 60 * time.Second
 	daemonStopTimeout = 30 * time.Second
 )
 
-// qmpClient speaks to one daemon's monitor. The monitor serves one client at
-// a time; the disk lock keeps callers from competing for it.
 type qmpClient struct {
 	conn    net.Conn
 	scanner *bufio.Scanner
@@ -47,7 +44,7 @@ func dialQMP(ctx context.Context, socket string) (*qmpClient, error) {
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	client := &qmpClient{conn: conn, scanner: scanner}
-	if err := client.roundTrip(ctx, "greeting", nil, nil); err != nil {
+	if err := client.readGreeting(ctx); err != nil {
 		return nil, errors.Join(err, client.close())
 	}
 	if err := client.execute(ctx, "qmp_capabilities", nil, nil); err != nil {
@@ -75,67 +72,80 @@ func (c *qmpClient) execute(ctx context.Context, name string, args, out any) err
 	return c.roundTrip(ctx, name, append(payload, '\n'), out)
 }
 
-// roundTrip writes payload, when there is one, and reads the reply, skipping
-// events. ctx's end interrupts the connection's reads and writes.
+func (c *qmpClient) readGreeting(ctx context.Context) error {
+	return c.converse(ctx, "greeting", func() error {
+		_, err := c.readMessage()
+		return err
+	})
+}
+
 func (c *qmpClient) roundTrip(ctx context.Context, name string, payload []byte, out any) error {
+	return c.converse(ctx, name, func() error {
+		if _, err := c.conn.Write(payload); err != nil {
+			return fmt.Errorf("send: %w", err)
+		}
+		for {
+			message, err := c.readMessage()
+			if err != nil {
+				return err
+			}
+			if _, isEvent := message["event"]; isEvent {
+				continue
+			}
+			if raw, failed := message["error"]; failed {
+				var qerr qmpError
+				if err := json.Unmarshal(raw, &qerr); err != nil {
+					return fmt.Errorf("parse error reply: %w", err)
+				}
+				return fmt.Errorf("%s: %s", qerr.Class, qerr.Desc)
+			}
+			raw, ok := message["return"]
+			if !ok {
+				return fmt.Errorf("unexpected reply %s", c.scanner.Bytes())
+			}
+			if out != nil {
+				if err := json.Unmarshal(raw, out); err != nil {
+					return fmt.Errorf("parse reply: %w", err)
+				}
+			}
+			return nil
+		}
+	})
+}
+
+func (c *qmpClient) converse(ctx context.Context, name string, exchange func() error) error {
 	deadline := time.Now().Add(qmpTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	if d, ok := ctx.Deadline(); ok {
+		deadline = pick.Earlier(d, deadline)
 	}
 	if err := c.conn.SetDeadline(deadline); err != nil {
 		return fmt.Errorf("monitor %s: %w", name, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
-	fail := func(err error) error {
+	if err := exchange(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("monitor %s: %w", name, ctx.Err())
 		}
 		return fmt.Errorf("monitor %s: %w", name, err)
 	}
-	if payload != nil {
-		if _, err := c.conn.Write(payload); err != nil {
-			return fail(err)
-		}
-	}
-	for {
-		if !c.scanner.Scan() {
-			if err := c.scanner.Err(); err != nil {
-				return fail(err)
-			}
-			return fail(errors.New("monitor closed the connection"))
-		}
-		var message map[string]json.RawMessage
-		if err := json.Unmarshal(c.scanner.Bytes(), &message); err != nil {
-			return fail(fmt.Errorf("parse monitor message: %w", err))
-		}
-		if payload == nil {
-			return nil // The greeting.
-		}
-		if _, isEvent := message["event"]; isEvent {
-			continue
-		}
-		if raw, failed := message["error"]; failed {
-			var qerr qmpError
-			if err := json.Unmarshal(raw, &qerr); err != nil {
-				return fail(fmt.Errorf("parse error reply: %w", err))
-			}
-			return fmt.Errorf("monitor %s: %s: %s", name, qerr.Class, qerr.Desc)
-		}
-		raw, ok := message["return"]
-		if !ok {
-			return fail(fmt.Errorf("unexpected reply %s", c.scanner.Bytes()))
-		}
-		if out != nil {
-			if err := json.Unmarshal(raw, out); err != nil {
-				return fail(fmt.Errorf("parse reply: %w", err))
-			}
-		}
-		return nil
-	}
+	return nil
 }
 
-// baseBlockdev is the read-only node of the served generation's file.
+func (c *qmpClient) readMessage() (map[string]json.RawMessage, error) {
+	if !c.scanner.Scan() {
+		if err := c.scanner.Err(); err != nil {
+			return nil, fmt.Errorf("read: %w", err)
+		}
+		return nil, errors.New("monitor closed the connection")
+	}
+	var message map[string]json.RawMessage
+	if err := json.Unmarshal(c.scanner.Bytes(), &message); err != nil {
+		return nil, fmt.Errorf("parse monitor message: %w", err)
+	}
+	return message, nil
+}
+
 func baseBlockdev(generation int64, path string) map[string]any {
 	return map[string]any{
 		"driver": "raw", "node-name": baseNode(generation), "read-only": true,
@@ -143,8 +153,6 @@ func baseBlockdev(generation int64, path string) map[string]any {
 	}
 }
 
-// layerBlockdev is layer l of the stack over the node below, or none, as
-// blockdev-add takes it.
 func layerBlockdev(p diskPaths, l layer, below any, head bool) map[string]any {
 	node := map[string]any{
 		"driver":    "qcow2",
@@ -160,12 +168,9 @@ func layerBlockdev(p diskPaths, l layer, below any, head bool) map[string]any {
 	return node
 }
 
-// stackBlockdevs describes the stack as one blockdev per node, base first,
-// each naming the node below by name, so seal and rebase address layers
-// directly.
 func stackBlockdevs(p diskPaths, state *diskState, basePath string) []map[string]any {
 	var nodes []map[string]any
-	var below any // JSON null: the bottom layer of a disk never published
+	var below any
 	if state.Base != nil {
 		nodes = append(nodes, baseBlockdev(state.Base.Generation, basePath))
 		below = baseNode(state.Base.Generation)
@@ -177,11 +182,6 @@ func stackBlockdevs(p diskPaths, state *diskState, basePath string) []map[string
 	return nodes
 }
 
-// startDaemon starts the disk's qemu-storage-daemon in a transient systemd
-// scope, outside the caller's cgroup, so stopping or restarting the caller's
-// service leaves the disk served. The daemon detaches once its sockets
-// listen and exports the head over NBD on the disk's unix socket. A caller
-// other than root gets a scope of its user manager.
 func startDaemon(ctx context.Context, p diskPaths, state *diskState, basePath string) (int, error) {
 	if err := p.checkSocketPaths(); err != nil {
 		return 0, err
@@ -194,10 +194,7 @@ func startDaemon(ctx context.Context, p diskPaths, state *diskState, basePath st
 			return 0, err
 		}
 	}
-	// Scope names are unique per start: systemd forgets a scope only some
-	// time after its last process exits.
-	args := []string{"--scope", "--collect", "--quiet", fmt.Sprintf("--unit=lazycloud-disk-%s-%d", p.id, time.Now().UnixNano())}
-	args = append(args, "--", toolDaemon,
+	args := append(outsideCallerCgroup(p), "--", toolDaemon,
 		"--daemonize",
 		"--pidfile", p.pidFile(),
 		"--chardev", "socket,id=monitor,path="+p.qmpSocket()+",server=on,wait=off",
@@ -224,8 +221,11 @@ func startDaemon(ctx context.Context, p diskPaths, state *diskState, basePath st
 	return pid, nil
 }
 
-// stopUnrecordedDaemon stops a daemon of this disk that an attach
-// interrupted between starting it and recording it.
+func outsideCallerCgroup(p diskPaths) []string {
+	uniquePerStart := fmt.Sprintf("lazycloud-disk-%s-%d", p.id, time.Now().UnixNano())
+	return []string{"--scope", "--collect", "--quiet", "--unit=" + uniquePerStart}
+}
+
 func stopUnrecordedDaemon(ctx context.Context, p diskPaths) error {
 	pid, err := readPID(p.pidFile())
 	if errors.Is(err, os.ErrNotExist) {
@@ -305,7 +305,6 @@ func headWritten(ctx context.Context, client *qmpClient, node string) (bool, err
 	}
 	for _, entry := range stats {
 		if entry.NodeName == node {
-			// Block 0 holds the superblock and nothing else a workload writes.
 			return entry.Stats.WrHighestOffset > hostproto.DiskBlockBytes, nil
 		}
 	}
@@ -328,9 +327,6 @@ func exportedNode(ctx context.Context, client *qmpClient) (string, error) {
 	return "", errors.New("qemu-storage-daemon has no disk export")
 }
 
-// reconcileHead makes the recorded head match the node the daemon exports.
-// They differ only when a seal stopped between recording a new head and
-// switching to it.
 func reconcileHead(ctx context.Context, p diskPaths, state *diskState, client *qmpClient) error {
 	exported, err := exportedNode(ctx, client)
 	if err != nil {
@@ -344,23 +340,26 @@ func reconcileHead(ctx context.Context, p diskPaths, state *diskState, client *q
 		return fmt.Errorf("qemu-storage-daemon exports %s but disk %s records head %s", exported, p.id, head.node())
 	}
 	state.Layers = state.Layers[:len(state.Layers)-1]
-	state.HeadFresh = false
+	state.Head = headMayHoldWrites
 	if err := saveState(p, state); err != nil {
 		return err
 	}
 	return removeIfExists(p.layerPath(head))
 }
 
-func daemonHeadWritten(ctx context.Context, p diskPaths, state *diskState) (written bool, err error) {
-	err = withMonitor(ctx, p, state, func(client *qmpClient) error {
-		written, err = headWritten(ctx, client, state.head().node())
+func recordHeadWrites(ctx context.Context, p diskPaths, state *diskState) error {
+	if state.Head == headMayHoldWrites {
+		return nil
+	}
+	return withMonitor(ctx, p, state, func(client *qmpClient) error {
+		written, err := headWritten(ctx, client, state.head().node())
+		if written {
+			state.Head = headMayHoldWrites
+		}
 		return err
 	})
-	return written, err
 }
 
-// withMonitor runs fn on a connection to the disk's daemon monitor once the
-// recorded head is the one the daemon exports.
 func withMonitor(ctx context.Context, p diskPaths, state *diskState, fn func(*qmpClient) error) error {
 	client, err := dialQMP(ctx, p.qmpSocket())
 	if err != nil {
@@ -372,7 +371,6 @@ func withMonitor(ctx context.Context, p diskPaths, state *diskState, fn func(*qm
 	return errors.Join(err, client.close())
 }
 
-// namedNodes lists the nodes the daemon holds by name.
 func namedNodes(ctx context.Context, client *qmpClient) (map[string]bool, error) {
 	var nodes []struct {
 		NodeName string `json:"node-name"`
@@ -387,11 +385,6 @@ func namedNodes(ctx context.Context, client *qmpClient) (map[string]bool, error)
 	return names, nil
 }
 
-// rebase moves the running stack onto the pending generation's file at
-// path: the lowest layer the generation does not hold takes its node as
-// backing, and the nodes of the layers it holds and of the old base go,
-// newest first. blockdev-reopen drains that one layer, so writes pause for
-// the switch alone. A rebase interrupted part way finishes when run again.
 func rebase(ctx context.Context, p diskPaths, state *diskState, path string) error {
 	pending := state.Pending
 	return withMonitor(ctx, p, state, func(client *qmpClient) error {

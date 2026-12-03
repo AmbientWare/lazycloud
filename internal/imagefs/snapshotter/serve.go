@@ -21,10 +21,7 @@ import (
 )
 
 const (
-	// stopGrace bounds how long Serve waits for calls in flight at shutdown.
-	stopGrace = 10 * time.Second
-	// memoryHeadroom is what the heap holds besides frames: the HTTP
-	// buffers, the index and metadata of layers and disks.
+	stopGrace      = 10 * time.Second
 	memoryHeadroom = 64 << 20
 )
 
@@ -62,7 +59,6 @@ func Serve(ctx context.Context, cfg Config, socket string, ready func()) error {
 	imagefsproto.RegisterLayerSourcesServer(server, layerSources{cache: s.cache})
 	imagefsproto.RegisterDiskSourcesServer(server, diskSources{disks: s.disks})
 	imagefsproto.RegisterVolumeSourcesServer(server, volumeSources{volumes: s.volumes})
-	// Forwarded writes and reads run as long as they take.
 	volumes := &http.Server{Handler: s.volumes, ReadHeaderTimeout: stopGrace}
 	endpoint, err := lc.Listen(ctx, "tcp", cfg.VolumeAddr)
 	if err != nil {

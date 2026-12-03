@@ -13,7 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/images"
 )
 
-// queryCounter counts the statements a pool sends.
 type queryCounter struct{ n atomic.Int64 }
 
 func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -23,10 +22,6 @@ func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 
 func (*queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// The image reads of a container start cost as many statements for a large
-// image as for a small one: the pull of a pinned reference of one layer or
-// of four, the grants of one reference or of four, and the record of a
-// startup trace of one frame or of four.
 func TestStartReadsDoNotGrowWithTheImage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -95,7 +90,6 @@ func TestStartReadsDoNotGrowWithTheImage(t *testing.T) {
 			func() error { return im.RecordTrace(ctx, ws, large, reads(4)) },
 		},
 	}
-	// The first pull logs in to the registry.
 	statements(costs[0].one)
 	for _, c := range costs {
 		one, four := statements(c.one), statements(c.four)

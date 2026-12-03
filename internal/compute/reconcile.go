@@ -12,22 +12,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
-	// serviceLostAfter is how long a ready cloud host may stay lost before
-	// its instance is replaced.
 	serviceLostAfter = 5 * time.Minute
 	// launchGrace is how long EC2 may take to list a launched instance.
 	launchGrace = 2 * time.Minute
 )
 
-// stopStuck is how long after its first request a stop EC2 took may still
-// be stopping: two forced stops, each given providerDeadline.
 const stopStuck = 3 * providerDeadline
 
-// hostHistory is how long host phase changes are kept.
 const hostHistory = 30 * 24 * time.Hour
 
 // Reconcile compares cloud hosts with what EC2 reports for the fleet tag in
@@ -62,10 +57,6 @@ type accountRegion struct {
 	region  string
 }
 
-// reconcileRegions are every region the fleet may hold instances in: each
-// managed account's networks, and any region a cloud host of an account
-// with an active role still records, so an orphan is found where no host
-// lives.
 func (c *Compute) reconcileRegions(ctx context.Context) ([]accountRegion, error) {
 	accounts, err := c.accounts(ctx, c.queries)
 	if err != nil {
@@ -101,41 +92,37 @@ func (c *Compute) reconcileRegions(ctx context.Context) ([]accountRegion, error)
 }
 
 type observedInstance struct {
-	state ec2types.InstanceStateName
-	host  string
-	// started is when EC2 last started the instance.
+	state   ec2types.InstanceStateName
+	host    string
 	started time.Time
 }
 
-func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct account, region string) error {
-	// Hosts first: an instance launched after this read is not in it, so
-	// it cannot look like an orphan, and one launched just before may not
-	// be listed by EC2 yet, which launchGrace covers.
+func (c *Compute) hostsThenInstances(ctx context.Context, client *ec2.Client, acct account, region string) ([]FleetHostsInRegionRow, map[string]observedInstance, error) {
 	hosts, err := c.queries.FleetHostsInRegion(ctx, FleetHostsInRegionParams{Region: region, ConnectionID: acct.connection})
 	if err != nil {
-		return fmt.Errorf("list region hosts: %w", err)
+		return nil, nil, fmt.Errorf("list region hosts: %w", err)
 	}
-	client := c.aws().ec2(acct.scope, region)
 	observed := map[string]observedInstance{}
-	pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{
-		Filters: []ec2types.Filter{{Name: aws.String("tag:" + tagFleet), Values: []string{c.fleet.Name}}},
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	for i, err := range instancesWhere(ctx, client, c.fleetFilter()) {
 		if err != nil {
-			return fmt.Errorf("describe instances: %w", err)
+			return nil, nil, fmt.Errorf("describe instances: %w", err)
 		}
-		for _, r := range page.Reservations {
-			for _, i := range r.Instances {
-				o := observedInstance{state: i.State.Name, started: aws.ToTime(i.LaunchTime)}
-				for _, t := range i.Tags {
-					if aws.ToString(t.Key) == tagHost {
-						o.host = aws.ToString(t.Value)
-					}
-				}
-				observed[aws.ToString(i.InstanceId)] = o
+		o := observedInstance{state: i.State.Name, started: aws.ToTime(i.LaunchTime)}
+		for _, t := range i.Tags {
+			if aws.ToString(t.Key) == tagHost {
+				o.host = aws.ToString(t.Value)
 			}
 		}
+		observed[aws.ToString(i.InstanceId)] = o
+	}
+	return hosts, observed, nil
+}
+
+func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct account, region string) error {
+	client := c.aws().ec2(acct.scope, region)
+	hosts, observed, err := c.hostsThenInstances(ctx, client, acct, region)
+	if err != nil {
+		return err
 	}
 	wanted := map[string]bool{}
 	for _, h := range hosts {
@@ -145,6 +132,7 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		instance := *h.InstanceID
 		wanted[instance] = true
 		o, seen := observed[instance]
+		var err error
 		if !seen && Phase(h.Phase) != PhaseTerminating && h.LaunchedAt != nil && time.Since(*h.LaunchedAt) < launchGrace {
 			// EC2 lists new instances eventually.
 			continue
@@ -153,50 +141,22 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		stopped := seen && (o.state == ec2types.InstanceStateNameStopped || o.state == ec2types.InstanceStateNameStopping)
 		updating := h.UpdatingUntil != nil && time.Now().Before(*h.UpdatingUntil)
 		phase := Phase(h.Phase)
-		// A reserve's instance stops because the fleet asked: stopping and
-		// stopped are expected, and the actuator completes the stop.
 		reserve := phase == PhaseStopping || phase == PhaseStopped || phase == PhaseResuming
-		// Every write is from the phase read above: a host the session or
-		// actuator moved since keeps its new phase.
 		end := func(failure Failure, message string) error {
 			return c.endHost(ctx, h.ID, phase, failure, message)
 		}
 		switch {
 		case phase == PhaseTerminating && gone:
-			// The termination the fleet asked for, with the failure that
-			// asked for it when one did.
-			err = c.hostGone(ctx, h.ID, phase, Failure(database.Value(h.Failure)), h.PhaseMessage)
+			err = c.hostGone(ctx, h.ID, phase, Failure(pick.Value(h.Failure)), h.PhaseMessage)
 		case phase == PhaseTerminating:
-			// The actuator terminates it.
 		case gone && h.InterruptionAt != nil:
-			// The reclaim its notice announced.
 			err = c.hostGone(ctx, h.ID, phase, "", "")
 		case gone:
 			err = c.hostGone(ctx, h.ID, phase, FailureProviderGone, "The provider terminated the instance")
-		// A stop EC2 took is the actuator's to finish, so time the scheduler
-		// was down never ends it: an instance EC2 reports stopped is
-		// recorded by the actuator, and one still stopping ends only after
-		// the actuator's forced stops ran out, stopStuck from the first
-		// request. A stop EC2 never took ends after the window from the
-		// request. A resume whose instance runs ends once it ran
-		// BootTimeout without the agent returning.
-		case phase == PhaseStopping && o.state == ec2types.InstanceStateNameStopped:
-		case phase == PhaseStopping && stopped:
-			if h.StopRequestedAt != nil && time.Since(*h.StopRequestedAt) > stopStuck {
-				err = end(FailureUnknown, "The reserve did not stop in time")
-			}
-		case phase == PhaseStopping && time.Since(h.PhaseAt) > c.fleet.BootTimeout+providerDeadline:
-			err = end(FailureUnknown, "The reserve did not stop in time")
-		case phase == PhaseResuming && seen && !stopped:
-			if time.Since(o.started) > c.fleet.BootTimeout {
-				err = end(FailureBootstrapTimedOut, "The reserve did not resume in time")
-			}
-		case phase == PhaseResuming && time.Since(h.PhaseAt) > c.fleet.BootTimeout+providerDeadline:
-			err = end(FailureBootstrapTimedOut, "The reserve did not resume in time")
-		case phase == PhaseStopped && !stopped && time.Since(o.started) > c.fleet.BootTimeout:
-			// Started without a resume and never put back.
-			err = end(FailureUnknown, "The reserve started without a resume")
 		case reserve:
+			if failure, message, stuck := c.reserveStuck(h, o, seen, stopped); stuck {
+				err = end(failure, message)
+			}
 		case stopped:
 			err = end(FailureProviderStopped, "The provider stopped the instance")
 		case (phase == PhaseProvisioning || phase == PhaseBooting) && h.LaunchedAt != nil &&
@@ -231,10 +191,6 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 	if len(orphans) == 0 {
 		return nil
 	}
-	// A live host keeps the instance it records, read after EC2 listed it
-	// so a launch recorded meanwhile keeps its own, or any while it records
-	// none, as when its launch's answer was lost. One a stale claim made
-	// for a host that has recorded another ends.
 	live, err := c.queries.LiveHosts(ctx, tagged)
 	if err != nil {
 		return fmt.Errorf("read live hosts: %w", err)
@@ -244,7 +200,7 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		keeps[h.ID.String()] = h.InstanceID
 	}
 	for _, instance := range orphans {
-		if recorded, alive := keeps[observed[instance].host]; alive && (recorded == nil || *recorded == instance) {
+		if recorded, alive := keeps[observed[instance].host]; alive && keepsResource(recorded, instance) {
 			continue
 		}
 		if err := c.terminate(ctx, acct.scope, region, instance); err != nil {
@@ -256,10 +212,28 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 	return nil
 }
 
-// endHost moves a cloud host in phase from whose instance must end to
-// terminating with its failure recorded; a host that left from since it
-// was read is left alone. Its containers stop through execution in the
-// same transaction.
+func (c *Compute) reserveStuck(h FleetHostsInRegionRow, o observedInstance, seen, stopped bool) (Failure, string, bool) {
+	untakenRequestExpired := time.Since(h.PhaseAt) > c.fleet.BootTimeout+providerDeadline
+	phase := Phase(h.Phase)
+	if phase == PhaseStopped {
+		return FailureUnknown, "The reserve started without a resume", !stopped && time.Since(o.started) > c.fleet.BootTimeout
+	}
+	if phase == PhaseResuming {
+		if seen && !stopped {
+			return FailureBootstrapTimedOut, "The reserve did not resume in time", time.Since(o.started) > c.fleet.BootTimeout
+		}
+		return FailureBootstrapTimedOut, "The reserve did not resume in time", untakenRequestExpired
+	}
+	switch {
+	case o.state == ec2types.InstanceStateNameStopped:
+		return "", "", false
+	case stopped:
+		takenStopExpired := h.StopRequestedAt != nil && time.Since(*h.StopRequestedAt) > stopStuck
+		return FailureUnknown, "The reserve did not stop in time", takenStopExpired
+	}
+	return FailureUnknown, "The reserve did not stop in time", untakenRequestExpired
+}
+
 func (c *Compute) endHost(ctx context.Context, host uuid.UUID, from Phase, failure Failure, message string) error {
 	if err := transition(from, PhaseTerminating); err != nil {
 		return err
@@ -279,10 +253,6 @@ func (c *Compute) endHost(ctx context.Context, host uuid.UUID, from Phase, failu
 	})
 }
 
-// hostGone ends a cloud host in phase from whose instance is gone; a host
-// that left from since it was read is left alone. Its containers stop
-// through execution in the same transaction. An empty failure marks a
-// termination the fleet asked for.
 func (c *Compute) hostGone(ctx context.Context, host uuid.UUID, from Phase, failure Failure, message string) error {
 	to := PhaseFailed
 	if failure == "" {
@@ -313,9 +283,10 @@ func (c *Compute) hostGone(ctx context.Context, host uuid.UUID, from Phase, fail
 	})
 }
 
-// cancelOrphanSpotRequests ends the fleet's persistent Spot requests whose
-// host is gone, with every instance they launched. A request whose launch
-// answer was lost still has a live host and is spared.
+func keepsResource(recorded *string, id string) bool {
+	return recorded == nil || *recorded == id
+}
+
 func (c *Compute) cancelOrphanSpotRequests(ctx context.Context, logger *slog.Logger, client *ec2.Client) error {
 	requests, err := c.liveSpotRequests(ctx, client)
 	if err != nil {
@@ -336,8 +307,6 @@ func (c *Compute) cancelOrphanSpotRequests(ctx context.Context, logger *slog.Log
 	if err != nil {
 		return fmt.Errorf("read live hosts: %w", err)
 	}
-	// A live host keeps the request it records, or any while it records
-	// none, as when its launch's answer was lost.
 	keeps := map[uuid.UUID]*string{}
 	for _, h := range live {
 		keeps[h.ID] = h.SpotRequestID
@@ -345,7 +314,7 @@ func (c *Compute) cancelOrphanSpotRequests(ctx context.Context, logger *slog.Log
 	for _, r := range requests {
 		request := aws.ToString(r.SpotInstanceRequestId)
 		if host, ok := hosts[request]; ok {
-			if recorded, alive := keeps[host]; alive && (recorded == nil || *recorded == request) {
+			if recorded, alive := keeps[host]; alive && keepsResource(recorded, request) {
 				continue
 			}
 		}
@@ -358,12 +327,10 @@ func (c *Compute) cancelOrphanSpotRequests(ctx context.Context, logger *slog.Log
 	return nil
 }
 
-// liveSpotRequests are the fleet's tagged Spot requests that can still
-// launch an instance.
 func (c *Compute) liveSpotRequests(ctx context.Context, client *ec2.Client) ([]ec2types.SpotInstanceRequest, error) {
 	pages := ec2.NewDescribeSpotInstanceRequestsPaginator(client, &ec2.DescribeSpotInstanceRequestsInput{
 		Filters: []ec2types.Filter{
-			{Name: aws.String("tag:" + tagFleet), Values: []string{c.fleet.Name}},
+			c.fleetFilter(),
 			{Name: aws.String("state"), Values: []string{"open", "active", "disabled"}},
 		},
 	})

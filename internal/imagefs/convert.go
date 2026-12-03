@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 const (
@@ -121,10 +123,10 @@ func Convert(ctx context.Context, layer io.Reader, data io.Writer) (Index, error
 	if _, err := io.Copy(io.Discard, in); err != nil {
 		return Index{}, tarError(err)
 	}
-	entries := c.entries[:0]
+	entries := make([]Entry, 0, len(c.entries))
 	for _, e := range c.entries {
-		if e.Path != "" {
-			entries = append(entries, e)
+		if !e.removed {
+			entries = append(entries, e.Entry)
 		}
 	}
 	ix := Index{
@@ -140,8 +142,6 @@ func Convert(ctx context.Context, layer io.Reader, data io.Writer) (Index, error
 	return ix, nil
 }
 
-// tarError is a failure reading the layer: ErrInvalidLayer when the tar
-// stream is truncated or malformed, which reading it again does not change.
 func tarError(err error) error {
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, tar.ErrHeader) || errors.Is(err, tar.ErrFieldTooLong) {
 		return fmt.Errorf("%w: %w", ErrInvalidLayer, err)
@@ -153,16 +153,19 @@ type converter struct {
 	ctx        context.Context
 	enc        *zstd.Encoder
 	out        io.Writer
-	frame      []byte // the current frame's uncompressed bytes
-	packed     []byte // the last compressed frame, reused
+	frame      []byte
+	packed     []byte
 	streamSize int64
 	dataSize   int64
 	frames     []Frame
-	// entries holds removed entries with an empty Path until Convert
-	// compacts it, so byPath indexes stay valid.
-	entries []Entry
-	byPath  map[string]int
-	links   map[string]int // hard links naming each path
+	entries    []convertedEntry
+	byPath     map[string]int
+	links      map[string]int
+}
+
+type convertedEntry struct {
+	Entry
+	removed bool
 }
 
 func (c *converter) add(hdr *tar.Header, r io.Reader) error {
@@ -238,9 +241,8 @@ func (c *converter) add(hdr *tar.Header, r io.Reader) error {
 	return c.put(e)
 }
 
-// put records e, replacing an earlier entry of the same path. A whiteout
-// hides only the lower layers: it never replaces an entry of this layer, and
-// a directory that replaces a whiteout is opaque.
+// A whiteout hides only the lower layers: it never replaces an entry of
+// this layer, and a directory that replaces a whiteout is opaque.
 func (c *converter) put(e Entry) error {
 	if parent := path.Dir(e.Path); e.Path != "." && parent != "." {
 		if _, err := c.dir(parent, false); err != nil {
@@ -250,7 +252,7 @@ func (c *converter) put(e Entry) error {
 	i, ok := c.byPath[e.Path]
 	if !ok {
 		c.byPath[e.Path] = len(c.entries)
-		c.entries = append(c.entries, e)
+		c.entries = append(c.entries, convertedEntry{Entry: e})
 		return nil
 	}
 	old := c.entries[i]
@@ -262,35 +264,33 @@ func (c *converter) put(e Entry) error {
 	}
 	if old.Whiteout {
 		e.Opaque = e.Type == TypeDirectory
-		c.entries[i] = e
+		c.entries[i] = convertedEntry{Entry: e}
 		return nil
 	}
 	if old.Type == TypeDirectory && e.Type == TypeDirectory {
 		e.Opaque = e.Opaque || old.Opaque
-		c.entries[i] = e
+		c.entries[i] = convertedEntry{Entry: e}
 		return nil
 	}
-	if err := c.drop(old); err != nil {
+	if err := c.drop(old.Entry); err != nil {
 		return err
 	}
 	if old.Type == TypeDirectory {
 		prefix := e.Path + "/"
 		for j, below := range c.entries {
-			if strings.HasPrefix(below.Path, prefix) {
-				if err := c.drop(below); err != nil {
+			if !below.removed && strings.HasPrefix(below.Path, prefix) {
+				if err := c.drop(below.Entry); err != nil {
 					return err
 				}
 				delete(c.byPath, below.Path)
-				c.entries[j].Path = ""
+				c.entries[j].removed = true
 			}
 		}
 	}
-	c.entries[i] = e
+	c.entries[i] = convertedEntry{Entry: e}
 	return nil
 }
 
-// drop accounts for an entry that is replaced or removed. Hard links keep
-// naming their target, so a target cannot go.
 func (c *converter) drop(e Entry) error {
 	if c.links[e.Path] > 0 {
 		return fmt.Errorf("%w: %s is replaced or removed while hard links name it", ErrInvalidLayer, e.Path)
@@ -301,15 +301,12 @@ func (c *converter) drop(e Entry) error {
 	return nil
 }
 
-// dir returns the index of directory d, adding it and its missing parents.
-// The root is added only when root is set. A directory added over a
-// whiteout of this layer is opaque.
 func (c *converter) dir(d string, root bool) (int, error) {
 	i, ok := c.byPath[d]
 	if ok && c.entries[i].Whiteout {
-		c.entries[i] = Entry{
+		c.entries[i] = convertedEntry{Entry: Entry{
 			Path: d, Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC(), Opaque: true,
-		}
+		}}
 		return i, nil
 	}
 	if ok {
@@ -324,15 +321,12 @@ func (c *converter) dir(d string, root bool) (int, error) {
 		}
 	}
 	c.byPath[d] = len(c.entries)
-	c.entries = append(c.entries, Entry{
+	c.entries = append(c.entries, convertedEntry{Entry: Entry{
 		Path: d, Type: TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC(),
-	})
+	}})
 	return len(c.entries) - 1, nil
 }
 
-// write appends n bytes of r to the data stream and returns their offset. A
-// file of at most one frame starts a new frame when it would span two, so
-// one frame read serves it.
 func (c *converter) write(r io.Reader, n int64) (int64, error) {
 	if n <= FrameSize && len(c.frame) > 0 && int64(len(c.frame))+n > FrameSize {
 		pad := FrameSize - len(c.frame)
@@ -362,7 +356,6 @@ func (c *converter) write(r io.Reader, n int64) (int64, error) {
 	return off, nil
 }
 
-// flush compresses the current frame as one zstd frame and writes it out.
 func (c *converter) flush() error {
 	if len(c.frame) == 0 {
 		return nil
@@ -416,19 +409,8 @@ func headerEntry(p string, hdr *tar.Header) (Entry, error) {
 	return e, nil
 }
 
-// fileMode builds a Go file mode from an entry type and the POSIX
-// permission, setuid, setgid and sticky bits.
 func fileMode(t EntryType, posix uint32) fs.FileMode {
-	m := fs.FileMode(posix & 0o777)
-	if posix&0o4000 != 0 {
-		m |= fs.ModeSetuid
-	}
-	if posix&0o2000 != 0 {
-		m |= fs.ModeSetgid
-	}
-	if posix&0o1000 != 0 {
-		m |= fs.ModeSticky
-	}
+	m := hostproto.FileMode(posix)
 	switch t {
 	case TypeDirectory:
 		m |= fs.ModeDir
@@ -443,20 +425,4 @@ func fileMode(t EntryType, posix uint32) fs.FileMode {
 	case TypeRegular, TypeHardLink:
 	}
 	return m
-}
-
-// PosixMode is fileMode's inverse for the bits the index stores: the POSIX
-// permission, setuid, setgid and sticky bits of m.
-func PosixMode(m fs.FileMode) uint32 {
-	posix := uint32(m.Perm())
-	if m&fs.ModeSetuid != 0 {
-		posix |= 0o4000
-	}
-	if m&fs.ModeSetgid != 0 {
-		posix |= 0o2000
-	}
-	if m&fs.ModeSticky != 0 {
-		posix |= 0o1000
-	}
-	return posix
 }

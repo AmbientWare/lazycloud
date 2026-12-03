@@ -51,8 +51,6 @@ func putObjects(t *testing.T, bucket, prefix string, n int) {
 	wg.Wait()
 }
 
-// TestSweepDeletesLargePrefixesInChunks: a deleted volume with more files
-// than one step removes keeps its row until its prefix is empty.
 func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -89,9 +87,6 @@ func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
 	}
 }
 
-// TestSweepRemovesObjectsWithoutOwners covers bytes written after their
-// owner's delete, through an upload URL or a host key: objects under ids
-// with no row go, owned ones stay.
 func TestSweepRemovesObjectsWithoutOwners(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

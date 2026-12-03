@@ -3,24 +3,20 @@ package main
 import (
 	"bufio"
 	"context"
-	"log/slog"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// idlePassLimit bounds the passes the leader runs over two of its slow
-// ticks while idle: four metered loops run on the slow tick, up to three
-// times each as their phases differ, and running the seven quiet loops on
-// every tick would add seventy.
 const idlePassLimit = 16
 
 // An idle scheduler runs few passes, and a second replica adds none: only
@@ -35,15 +31,13 @@ func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	release := holdLeadership(t, pool)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 2)
 	var metrics []string
+	var stops []func()
 	for range 2 {
 		health, scrape := freeAddr(t), freeAddr(t)
 		t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
 		t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
-		go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
-		// Ready means the replica read its settings and finished a first
-		// pass of every loop.
+		stops = append(stops, runScheduler(ctx, t))
 		waitOK(t, "http://"+health+"/readyz")
 		metrics = append(metrics, "http://"+scrape+"/metrics")
 	}
@@ -56,27 +50,16 @@ func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	if ran > idlePassLimit {
 		t.Errorf("an idle leader ran %v passes over two slow ticks, over %d", ran, idlePassLimit)
 	}
-	// Only the leader runs timed passes; a wake alone runs one elsewhere.
 	if n := total(passes(t, metrics[1-leader])) - standby; n > 1 {
 		t.Errorf("the standby ran %v idle passes", n)
 	}
 
 	cancel()
-	for range 2 {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("a scheduler did not stop within 10s of shutdown")
-		}
+	for _, stopped := range stops {
+		stopped()
 	}
 }
 
-// rollupCurrent moves the metric rollup's watermark to the present, as an
-// idle deployment's is; a watermark behind reruns the rollup pass on every
-// replica until it catches up.
 func rollupCurrent(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), "update container_metric_rollup set rolled_through = date_trunc('minute', now() - interval '2 minutes')"); err != nil {
@@ -84,36 +67,29 @@ func rollupCurrent(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// led waits until a replica behind urls ran the pass every loop runs on
-// taking the lead, and returns which and its finished passes by loop.
 func led(t *testing.T, urls []string) (int, map[string]float64) {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	var leader int
+	var counts map[string]float64
+	testkit.Eventually(t, "a replica runs every loop's lead pass", func() bool {
 		for i, url := range urls {
-			counts := passes(t, url)
+			counts = passes(t, url)
 			if !slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(n float64) bool { return n < 2 }) {
-				return i, counts
+				leader = i
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("no replica ran every loop's lead pass within 15s")
-		}
-	}
+		return false
+	})
+	return leader, counts
 }
 
-// passesUntil waits until the replica behind url finished n passes of loop
-// and returns its finished passes by loop.
 func passesUntil(t *testing.T, url, loop string, n float64) map[string]float64 {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	return testkit.Await(t, fmt.Sprintf("%s finishes %v passes", loop, n), func() (map[string]float64, bool) {
 		counts := passes(t, url)
-		if counts[loop] >= n {
-			return counts
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s finished %v passes within 15s, want %v", loop, counts[loop], n)
-		}
-	}
+		return counts, counts[loop] >= n
+	})
 }
 
 func total(counts map[string]float64) float64 {
@@ -124,7 +100,6 @@ func total(counts map[string]float64) float64 {
 	return n
 }
 
-// passes is the finished passes by loop the replica behind url reports.
 func passes(t *testing.T, url string) map[string]float64 {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -13,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // A converted image layer is the pair layers/<id>/index and layers/<id>/data
@@ -64,7 +64,7 @@ func (s *Storage) CreateLayerUpload(ctx context.Context, id uuid.UUID, dataBytes
 }
 
 // LayerDataParts is how many parts a data object of size bytes takes.
-func LayerDataParts(size int64) int64 { return ceilDiv(size, LayerPartBytes) }
+func LayerDataParts(size int64) int64 { return pick.CeilDiv(size, LayerPartBytes) }
 
 // PresignLayerUpload signs, for up to lifetime, the index PUT of indexBytes
 // and every data part of the multipart upload uploadID for dataBytes. A
@@ -72,7 +72,7 @@ func LayerDataParts(size int64) int64 { return ceilDiv(size, LayerPartBytes) }
 func (s *Storage) PresignLayerUpload(ctx context.Context, id uuid.UUID, uploadID string, dataBytes, indexBytes int64, lifetime time.Duration) (LayerUpload, error) {
 	parts := LayerDataParts(dataBytes)
 	if parts > maxParts {
-		return LayerUpload{}, invalid("a %d byte layer needs more than %d parts", dataBytes, maxParts)
+		return LayerUpload{}, apitypes.Invalid("a %d byte layer needs more than %d parts", dataBytes, maxParts)
 	}
 	lifetime, err := s.signedLifetime(ctx, s.layers.client, lifetime)
 	if err != nil {
@@ -87,7 +87,7 @@ func (s *Storage) PresignLayerUpload(ctx context.Context, id uuid.UUID, uploadID
 	out := LayerUpload{Index: index.URL, DataParts: make([]string, parts)}
 	for n := range parts {
 		size := min(LayerPartBytes, dataBytes-n*LayerPartBytes)
-		if out.DataParts[n], err = s.presignPart(ctx, s.layers, layerKey(id, LayerData), uploadID, int32(n+1), &size, lifetime); err != nil { //nolint:gosec // At most maxParts.
+		if out.DataParts[n], err = s.presignPart(ctx, s.layers, layerKey(id, LayerData), uploadID, int(n+1), &size, lifetime); err != nil {
 			return LayerUpload{}, fmt.Errorf("presign layer upload: %w", err)
 		}
 	}
@@ -188,12 +188,9 @@ func (s *Storage) ReadLayer(ctx context.Context, id uuid.UUID, object LayerObjec
 		return nil, fmt.Errorf("read layer %s: %w", object, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(out.Body, limit+1))
+	b, err := pick.ReadAtMost(out.Body, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read layer %s: %w", object, err)
-	}
-	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("layer %s %s is larger than %d bytes", id, object, limit)
+		return nil, fmt.Errorf("read layer %s %s: %w", id, object, err)
 	}
 	return b, nil
 }

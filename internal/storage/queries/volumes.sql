@@ -141,8 +141,7 @@ limit @max_rows;
 delete from storage_grants where access_key_id = @access_key_id;
 
 -- name: ClaimOrphanCheck :one
--- A workspace bucket whose orphaned prefixes were not checked for an hour;
--- the claim lasts an hour, so schedulers check different buckets.
+-- A workspace bucket whose orphaned prefixes were not checked for an hour.
 update workspace_buckets b
 set orphans_checked_at = now()
 from workspaces w

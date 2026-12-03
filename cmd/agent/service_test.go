@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// serviceRoot lays out an install root with releases 1 and 2, current on 2
-// and previous on 1, and release 2 on trial. Each release's agent records
-// that it ran; release 2 runs body.
 func serviceRoot(t *testing.T, body string) (root, state string) {
 	t.Helper()
 	root = t.TempDir()
@@ -42,7 +39,6 @@ func serviceRoot(t *testing.T, body string) (root, state string) {
 	return root, state
 }
 
-// start runs the wrapper once, as systemd does on each (re)start.
 func start(t *testing.T, root, state string) {
 	t.Helper()
 	cmd := exec.CommandContext(context.Background(), "sh", "agent-service.sh", "join", "--server=x")
@@ -80,7 +76,6 @@ func TestServiceWrapperRollsBackAReleaseThatNeverConnects(t *testing.T) {
 }
 
 func TestServiceWrapperKeepsAReleaseThatCommits(t *testing.T) {
-	// Release 2 crashes once, then connects and commits on its second start.
 	root, state := serviceRoot(t, `
 if [ "$(wc -l <"$LAZYCLOUD_AGENT_STATE_DIR/ran")" -ge 2 ]; then rm -f "$LAZYCLOUD_AGENT_STATE_DIR/update-trial"; exit 0; fi
 exit 1

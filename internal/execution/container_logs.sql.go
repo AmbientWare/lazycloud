@@ -13,7 +13,7 @@ import (
 )
 
 const containerOutputAfter = `-- name: ContainerOutputAfter :many
-select l.id, l.stream, l.data, l.logged_at
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id
 from container_logs l
 where l.container_id = $1 and l.id > $2
 order by l.id
@@ -26,27 +26,22 @@ type ContainerOutputAfterParams struct {
 	MaxEntries  int32
 }
 
-type ContainerOutputAfterRow struct {
-	ID       int64
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-}
-
-func (q *Queries) ContainerOutputAfter(ctx context.Context, arg ContainerOutputAfterParams) ([]ContainerOutputAfterRow, error) {
+func (q *Queries) ContainerOutputAfter(ctx context.Context, arg ContainerOutputAfterParams) ([]ContainerLog, error) {
 	rows, err := q.db.Query(ctx, containerOutputAfter, arg.ContainerID, arg.After, arg.MaxEntries)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ContainerOutputAfterRow
+	var items []ContainerLog
 	for rows.Next() {
-		var i ContainerOutputAfterRow
+		var i ContainerLog
 		if err := rows.Scan(
 			&i.ID,
+			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -84,9 +79,6 @@ type InsertContainerLogsParams struct {
 	HostID      *uuid.UUID
 }
 
-// Lines in order, only for a container assigned to the calling host.
-// Returns the container's release when lines were stored.
-// A nil request id means the line belongs to no request.
 func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLogsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, insertContainerLogs,
 		arg.Streams,
@@ -128,7 +120,6 @@ type PruneContainerLogsParams struct {
 	MaxRows int32
 }
 
-// The oldest lines past the retention, a bounded batch at a time.
 func (q *Queries) PruneContainerLogs(ctx context.Context, arg PruneContainerLogsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneContainerLogs, arg.Before, arg.MaxRows)
 	if err != nil {
@@ -150,7 +141,6 @@ type ReleaseContainerRow struct {
 	HostID *uuid.UUID
 }
 
-// The newest live container of the release.
 func (q *Queries) ReleaseContainer(ctx context.Context, releaseID uuid.UUID) (ReleaseContainerRow, error) {
 	row := q.db.QueryRow(ctx, releaseContainer, releaseID)
 	var i ReleaseContainerRow
@@ -159,7 +149,7 @@ func (q *Queries) ReleaseContainer(ctx context.Context, releaseID uuid.UUID) (Re
 }
 
 const releaseLogsAfter = `-- name: ReleaseLogsAfter :many
-select l.id, l.stream, l.data, l.logged_at
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id
 from containers c
 join container_logs l on l.container_id = c.id
 where c.release_id = $1::uuid and l.id > $2
@@ -173,29 +163,22 @@ type ReleaseLogsAfterParams struct {
 	MaxEntries int32
 }
 
-type ReleaseLogsAfterRow struct {
-	ID       int64
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-}
-
-// Output of every container of the release, which is how a preview's
-// output continues across a replaced container.
-func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterParams) ([]ReleaseLogsAfterRow, error) {
+func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterParams) ([]ContainerLog, error) {
 	rows, err := q.db.Query(ctx, releaseLogsAfter, arg.ReleaseID, arg.After, arg.MaxEntries)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReleaseLogsAfterRow
+	var items []ContainerLog
 	for rows.Next() {
-		var i ReleaseLogsAfterRow
+		var i ContainerLog
 		if err := rows.Scan(
 			&i.ID,
+			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}
@@ -208,7 +191,7 @@ func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterPara
 }
 
 const requestLogsAfter = `-- name: RequestLogsAfter :many
-select l.id, l.stream, l.data, l.logged_at
+select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id
 from container_logs l
 join containers c on c.id = l.container_id
 where l.request_id = $1 and c.workspace_id = $2 and l.id > $3
@@ -223,15 +206,7 @@ type RequestLogsAfterParams struct {
 	MaxEntries  int32
 }
 
-type RequestLogsAfterRow struct {
-	ID       int64
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-}
-
-// What a workspace's container wrote while serving one request.
-func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterParams) ([]RequestLogsAfterRow, error) {
+func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterParams) ([]ContainerLog, error) {
 	rows, err := q.db.Query(ctx, requestLogsAfter,
 		arg.RequestID,
 		arg.WorkspaceID,
@@ -242,14 +217,16 @@ func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterPara
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RequestLogsAfterRow
+	var items []ContainerLog
 	for rows.Next() {
-		var i RequestLogsAfterRow
+		var i ContainerLog
 		if err := rows.Scan(
 			&i.ID,
+			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,
+			&i.RequestID,
 		); err != nil {
 			return nil, err
 		}

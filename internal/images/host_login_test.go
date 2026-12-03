@@ -21,10 +21,6 @@ type policyStatement struct {
 	Resource []string
 }
 
-// A host login comes from a session of the host role whose policy grants
-// exactly the command's repositories: pulls where it reads, pushes only
-// where it writes. Logins are reused per access while they outlast the
-// command, and never past the session.
 func TestHostLoginsAreScopedToTheCommandsRepositories(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -75,7 +71,6 @@ func TestHostLoginsAreScopedToTheCommandsRepositories(t *testing.T) {
 		if err := json.Unmarshal([]byte(policies[n-1]), &doc); err != nil {
 			t.Fatal(err)
 		}
-		// Resources by action.
 		grants := map[string][]string{}
 		for _, s := range doc.Statement {
 			if s.Effect != "Allow" {

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // TaskID identifies a task.
@@ -40,7 +41,6 @@ const (
 	TaskCancelled TaskStatus = "cancelled"
 )
 
-// taskStatuses is every TaskStatus.
 func taskStatuses() []TaskStatus {
 	return []TaskStatus{TaskQueued, TaskRunning, TaskSucceeded, TaskFailed, TaskCancelled}
 }
@@ -197,14 +197,15 @@ func RetryPolicyOf(spec apitypes.WorkloadSpec) RetryPolicy {
 
 // NextAttemptDelay is the wait before attempt number next (2 or more).
 func (p RetryPolicy) NextAttemptDelay(next int) time.Duration {
-	delay := p.Delay
-	if p.Exponential && next > 2 {
-		delay = time.Duration(float64(delay) * math.Pow(2, float64(next-2)))
+	limit := time.Duration(math.MaxInt64)
+	if p.MaxDelay > 0 {
+		limit = p.MaxDelay
 	}
-	if p.MaxDelay > 0 && delay > p.MaxDelay {
-		delay = p.MaxDelay
+	doublings := 0
+	if p.Exponential {
+		doublings = next - 2
 	}
-	return delay
+	return pick.Doubled(p.Delay, limit, doublings)
 }
 
 func seconds(s float64) time.Duration {

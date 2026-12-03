@@ -36,11 +36,11 @@ const (
 func (b *Billing) ownURL(candidate string) (string, error) {
 	u, err := url.Parse(candidate)
 	if err != nil {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a billing return address must be a valid URL"}
+		return "", apitypes.Invalid("a billing return address must be a valid URL")
 	}
 	own, err := url.Parse(b.cfg.PublicURL)
 	if err != nil || u.Scheme != own.Scheme || u.Host != own.Host {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a billing return address must be on this platform"}
+		return "", apitypes.Invalid("a billing return address must be on this platform")
 	}
 	return candidate, nil
 }
@@ -154,12 +154,9 @@ func (b *Billing) BuyCredit(ctx context.Context, user uuid.UUID, req apitypes.Cr
 	var customer string
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		q := b.queries.WithTx(tx)
-		if err := ensureAccount(ctx, q, user); err != nil {
-			return err
-		}
-		account, err := q.LockAccount(ctx, user)
+		account, err := lockedAccount(ctx, q, user)
 		if err != nil {
-			return fmt.Errorf("lock account: %w", err)
+			return err
 		}
 		if account.PaymentMethodAttachedAt == nil || account.StripeCustomerID == nil {
 			return &apitypes.Error{Code: apitypes.PaymentRequired, Message: "add a payment method before buying credit"}
@@ -185,22 +182,28 @@ func (b *Billing) BuyCredit(ctx context.Context, user uuid.UUID, req apitypes.Cr
 		return apitypes.CreditPurchase{}, fmt.Errorf("buy credit: %w", err)
 	}
 	if purchase.CheckoutSessionID == nil && purchase.Status == paymentPending {
-		session, err := s.creditCheckout(ctx, customer, purchase.ID, purchase.AmountNanos/nanosPerCent, success, cancel)
-		if err != nil {
+		if err := b.openCheckout(ctx, s, customer, purchase); err != nil {
 			return apitypes.CreditPurchase{}, err
 		}
-		if err := b.queries.SetCheckout(ctx, SetCheckoutParams{
-			ID: purchase.ID, CheckoutSessionID: &session.id, CheckoutUrl: &session.url, CheckoutExpiresAt: &session.expires,
-			NextAttemptAt: session.expires.Add(time.Minute),
-		}); err != nil {
-			return apitypes.CreditPurchase{}, fmt.Errorf("record checkout: %w", err)
-		}
 	}
-	return b.CreditPurchase(ctx, user, purchase.ID)
+	return b.creditPurchase(ctx, user, purchase.ID)
 }
 
-// CreditPurchase returns one of the account's purchases.
-func (b *Billing) CreditPurchase(ctx context.Context, user, id uuid.UUID) (apitypes.CreditPurchase, error) {
+func (b *Billing) openCheckout(ctx context.Context, s *stripeProvider, customer string, purchase CreditPurchase) error {
+	session, err := s.creditCheckout(ctx, customer, purchase.ID, purchase.AmountNanos/nanosPerCent, purchase.SuccessUrl, purchase.CancelUrl)
+	if err != nil {
+		return err
+	}
+	if err := b.queries.SetCheckout(ctx, SetCheckoutParams{
+		ID: purchase.ID, CheckoutSessionID: &session.id, CheckoutUrl: &session.url, CheckoutExpiresAt: &session.expires,
+		NextAttemptAt: session.expires.Add(time.Minute),
+	}); err != nil {
+		return fmt.Errorf("record checkout: %w", err)
+	}
+	return nil
+}
+
+func (b *Billing) creditPurchase(ctx context.Context, user, id uuid.UUID) (apitypes.CreditPurchase, error) {
 	p, err := b.queries.Purchase(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && p.UserID != user) {
 		return apitypes.CreditPurchase{}, ErrNotFound
@@ -276,14 +279,7 @@ func (b *Billing) settlePurchase(ctx context.Context, id uuid.UUID) error {
 	case time.Since(row.CreatedAt) > purchaseRetryWindow:
 		p = payment{purchase: id.String(), status: paymentCancelled}
 	case row.Kind == purchaseManual:
-		session, err := s.creditCheckout(ctx, *customer.StripeCustomerID, row.ID, row.AmountNanos/nanosPerCent, row.SuccessUrl, row.CancelUrl)
-		if err != nil {
-			return err
-		}
-		return b.queries.SetCheckout(ctx, SetCheckoutParams{
-			ID: row.ID, CheckoutSessionID: &session.id, CheckoutUrl: &session.url, CheckoutExpiresAt: &session.expires,
-			NextAttemptAt: session.expires.Add(time.Minute),
-		})
+		return b.openCheckout(ctx, s, *customer.StripeCustomerID, row)
 	}
 	if err != nil {
 		return err

@@ -1,9 +1,4 @@
 -- name: PlanningReleases :many
--- Releases after @after_id that need a planning decision: queued or running
--- tasks, live containers, or a warm minimum on an active release. Each source
--- reads a partial index of live rows, so retained history costs nothing. The
--- queued releases are found by skipping through tasks_queued one release at
--- a time, so a deep backlog costs one probe per release, not per task.
 with recursive queued (release_id) as (
     (select t.release_id from tasks t
      where t.status = 'queued' and t.release_id > @after_id
@@ -32,8 +27,6 @@ with recursive queued (release_id) as (
       and (r.spec -> 'autoscaler' ->> 'min_containers')::int > 0
 ),
 batch as (
-    -- HTTP workloads and previews follow traffic instead; ServingReleases
-    -- plans them.
     select c.release_id
     from candidates c
     join releases cr on cr.id = c.release_id
@@ -45,12 +38,8 @@ batch as (
 select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
-       -- A deleted app or workload and a deleting workspace wind down; a
-       -- paused app's or stopped workload's deployed versions do too, while
-       -- their working-tree releases keep running.
        (a.state = 'deleted' or w.desired_state = 'deleted' or ws.state = 'deleting'
         or (r.version is not null and (a.state <> 'active' or w.desired_state = 'stopped')))::bool as stopping,
-       -- Deletion also cancels running tasks.
        (a.state = 'deleted' or w.desired_state = 'deleted')::bool as retiring,
        sqlc.embed(shape),
        coalesce((r.spec -> 'autoscaler' ->> 'min_containers')::int, 0)::int as min_containers,
@@ -72,8 +61,6 @@ join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
 join release_shapes shape on shape.id = r.id
--- Demand past max_containers * tasks_per_container changes no decision, so
--- the count stops there and a deep backlog reads a bounded prefix.
 cross join lateral (
     select count(*) as available from (
         select 1 from tasks t
@@ -83,8 +70,6 @@ cross join lateral (
               * greatest(coalesce((r.spec -> 'autoscaler' ->> 'tasks_per_container')::int, 1), 1)::bigint
     ) capped
 ) q
--- A task running on a container that drains as it leaves its host
--- finishes there; it asks for no other container.
 cross join lateral (
     select count(*) as running from tasks t
     where t.release_id = r.id and t.status = 'running'
@@ -105,8 +90,6 @@ cross join lateral (
 order by r.id;
 
 -- name: CreatePendingContainers :many
--- Placement records the GPU model and whose machine a container got. The
--- first containers replace those @replaces names, one each.
 insert into containers (
     workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, gpu_count, rate_class,
     keep_warm_seconds, block_network, allow_list, traceparent, replaces
@@ -119,9 +102,6 @@ where r.id = @release_id
 returning id;
 
 -- name: LeavingContainers :many
--- The release's starting and ready serve containers that leave their host,
--- oldest first, with the attempts each runs, and whether a replacement of
--- it starts or is ready.
 select c.id,
        (select count(*) from attempts a where a.container_id = c.id and a.state = 'running')::int as running,
        coalesce(rc.replaced, false)::bool as replaced, coalesce(rc.ready, false)::bool as replacement_ready
@@ -136,7 +116,6 @@ where c.release_id = @release_id::uuid and c.state in ('starting', 'ready') and 
 order by c.created_at, c.id;
 
 -- name: DrainLeavingContainers :many
--- Leaving containers stop claiming; attempts running on them finish there.
 -- SKIP LOCKED passes over one a claim holds; the next pass drains it.
 update containers
 set state = 'draining', drain_started_at = now()
@@ -149,10 +128,6 @@ where id in (
 returning id, host_id;
 
 -- name: ScaleUpTrace :one
--- The trace a scale-up of the release joins: the queued task that has
--- waited longest, read through tasks_queued. Else, when @rollout says only
--- the warm minimum asks for containers, the deploy's, for a release created
--- within rollout_seconds.
 select coalesce(
     (select t.traceparent from tasks t
      where t.release_id = @release_id::uuid and t.status = 'queued' and t.available_at <= now()
@@ -163,9 +138,7 @@ select coalesce(
     ''
 )::text as traceparent;
 
--- name: StopPendingContainers :many
--- Newest first, because the oldest are closest to placement. The state check
--- loses to a concurrent assignment.
+-- name: StopNewestPendingContainers :many
 update containers
 set state = 'stopped', stop_reason = 'stopped', exit_message = 'demand ended', stopped_at = now()
 where id in (
@@ -179,7 +152,6 @@ where id in (
 returning id;
 
 -- name: LockIdleContainers :many
--- Ready containers idle for longer than keep_warm_seconds, most idle first.
 -- SKIP LOCKED passes over containers a claim holds FOR SHARE: they are about
 -- to run a task. DrainIdleContainers rechecks idleness after these locks.
 select c.id
@@ -213,23 +185,18 @@ where release_id = @release_id::uuid and state = 'pending'
 returning id;
 
 -- name: DrainAllContainers :many
--- Starting and ready containers stop claiming; hosts stop them once their
--- running attempts finish.
 update containers
 set state = 'draining', drain_started_at = now()
 where release_id = @release_id::uuid and state in ('starting', 'ready')
 returning id, host_id;
 
 -- name: CancelQueuedTasks :many
--- The caller holds the rows from LockQueuedWithDependents.
 update tasks
 set status = 'cancelled', finished_at = now()
 where id = any(@ids::uuid[]) and status = 'queued'
 returning id;
 
 -- name: CancelRunningTasksOfRelease :many
--- Up to batch_size running tasks of the release, locked in id order and
--- cancelled, with their current attempts and the hosts that run them.
 update tasks t
 set status = 'cancelled', finished_at = now()
 where t.id in (
@@ -243,9 +210,7 @@ returning t.id, t.current_attempt_id,
           (select c.host_id from attempts a join containers c on c.id = a.container_id where a.id = t.current_attempt_id) as host_id;
 
 -- name: TryPlanningLock :one
--- Serializes planners for the rest of the transaction, so container creation
--- respects max_containers across scheduler replicas.
-select pg_try_advisory_xact_lock(hashtextextended('execution-planning', 0))::bool;
+select pg_try_advisory_xact_lock(hashtextextended(@lock_name::text, 0))::bool;
 
 -- name: HasLiveWork :one
 -- Whether anything exists that time alone can advance: a queued or running

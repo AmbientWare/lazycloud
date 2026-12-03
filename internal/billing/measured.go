@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// periodKey is one container's metering period.
 type periodKey struct {
 	container uuid.UUID
 	period    time.Time
@@ -70,7 +70,7 @@ func (b *Billing) applyMeasuredUse(p *sourcePlan, used map[periodKey]MeasuredCon
 	covered := map[time.Time]time.Duration{}
 	for _, e := range p.entries {
 		period := e.start.UTC().Truncate(MeteringPeriod)
-		covered[period] = minTime(period.Add(MeteringPeriod), to).Sub(maxTime(period, from))
+		covered[period] = pick.Earlier(period.Add(MeteringPeriod), to).Sub(pick.Later(period, from))
 	}
 	for n := range p.entries {
 		e := &p.entries[n]

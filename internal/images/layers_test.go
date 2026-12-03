@@ -30,11 +30,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// layerTar is an uncompressed layer holding one file.
 func layerTar(t *testing.T, name string, contents []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -51,7 +51,6 @@ func layerTar(t *testing.T, name string, contents []byte) []byte {
 	return buf.Bytes()
 }
 
-// putURL uploads body to a presigned PUT URL and returns the ETag.
 func putURL(ctx context.Context, t *testing.T, target string, body []byte) string {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(body))
@@ -74,8 +73,6 @@ func putURL(ctx context.Context, t *testing.T, target string, body []byte) strin
 	return resp.Header.Get("ETag")
 }
 
-// putPair uploads a pair to the URLs of upload, data in parts of partBytes,
-// and returns the parts' ETags.
 func putPair(ctx context.Context, t *testing.T, index string, parts []string, partBytes int64, data, encoded []byte) []string {
 	t.Helper()
 	etags := make([]string, len(parts))
@@ -87,8 +84,6 @@ func putPair(ctx context.Context, t *testing.T, index string, parts []string, pa
 	return etags
 }
 
-// convertLayer converts the uncompressed layer into its pair's data and
-// encoded index. It reports a failure without stopping the goroutine.
 func convertLayer(t *testing.T, layer io.Reader) (imagefs.Index, []byte, []byte) {
 	t.Helper()
 	var data bytes.Buffer
@@ -100,8 +95,6 @@ func convertLayer(t *testing.T, layer io.Reader) (imagefs.Index, []byte, []byte)
 	return ix, data.Bytes(), encoded
 }
 
-// storeLayer converts layer and stores its pair under id through the
-// presigned uploads a host gets, and returns its index.
 func storeLayer(t *testing.T, store *storage.Storage, id uuid.UUID, layer []byte) imagefs.Index {
 	t.Helper()
 	ix, data, encoded := convertLayer(t, bytes.NewReader(layer))
@@ -109,7 +102,6 @@ func storeLayer(t *testing.T, store *storage.Storage, id uuid.UUID, layer []byte
 	return ix
 }
 
-// storePair stores data and index as pair id.
 func storePair(ctx context.Context, t *testing.T, store *storage.Storage, id uuid.UUID, data, index []byte) {
 	t.Helper()
 	uploadID, err := store.CreateLayerUpload(ctx, id, int64(len(data)))
@@ -126,21 +118,16 @@ func storePair(ctx context.Context, t *testing.T, store *storage.Storage, id uui
 	}
 }
 
-// fakeHost does a host's part of publishing an image in repository: it
-// converts the layers the server names, reports their sizes and uploads
-// them once it has URLs.
 type fakeHost struct {
 	repository string
-	// convert replaces a layer's conversion when set.
-	convert func(u images.LayerUpload) (data, index []byte)
-	done    map[string][2][]byte
+	convert    func(u images.LayerUpload) (data, index []byte)
+	done       map[string][2][]byte
 }
 
 func newFakeHost(repository string) *fakeHost {
 	return &fakeHost{repository: repository, done: map[string][2][]byte{}}
 }
 
-// answer returns the next report's converted and uploaded layers.
 func (h *fakeHost) answer(t *testing.T, uploads []images.LayerUpload) ([]images.ConvertedLayer, []images.UploadedLayer) {
 	t.Helper()
 	var converted []images.ConvertedLayer
@@ -190,7 +177,6 @@ func (h *fakeHost) convertLayer(t *testing.T, u images.LayerUpload) [2][]byte {
 	return [2][]byte{data, encoded}
 }
 
-// report sends one completion with what the host answered to uploads.
 func (h *fakeHost) report(t *testing.T, f fixture, host compute.HostID, container execution.ContainerID, digest string, uploads []images.LayerUpload) ([]images.LayerUpload, error) {
 	t.Helper()
 	outcome := images.BuildOutcome{Digest: digest}
@@ -198,9 +184,6 @@ func (h *fakeHost) report(t *testing.T, f fixture, host compute.HostID, containe
 	return f.images.CompleteBuild(context.WithoutCancel(t.Context()), host, container, outcome)
 }
 
-// publish completes a build that pushed digest to repository, converting
-// the layers the server asks for as a host would, and returns how many it
-// converted.
 func (f fixture) publish(t *testing.T, host compute.HostID, container execution.ContainerID, repository, digest string) int {
 	t.Helper()
 	h := newFakeHost(repository)
@@ -220,7 +203,6 @@ func (f fixture) publish(t *testing.T, host compute.HostID, container execution.
 	return len(h.done)
 }
 
-// pushImage writes img to ref and returns its digest.
 func pushImage(t *testing.T, ref string, img v1.Image) string {
 	t.Helper()
 	parsed, err := name.ParseReference(ref, name.Insecure)
@@ -237,7 +219,6 @@ func pushImage(t *testing.T, ref string, img v1.Image) string {
 	return digest.String()
 }
 
-// onBase is base with one random layer on top.
 func onBase(t *testing.T, base v1.Image) v1.Image {
 	t.Helper()
 	layer, err := random.Layer(4096, types.DockerLayer)
@@ -264,8 +245,6 @@ func diffIDs(t *testing.T, img v1.Image) []imagefs.Digest {
 	return out
 }
 
-// startBuild requests a build of def for ws and places its container on
-// host.
 func (f fixture) startBuild(t *testing.T, ws identity.WorkspaceID, def apitypes.ImageDefinition, host compute.HostID) (images.Resolution, execution.ContainerID) {
 	t.Helper()
 	r, err := f.images.Build(t.Context(), ws, def, false)
@@ -290,7 +269,6 @@ func (f fixture) count(t *testing.T, query string, args ...any) int {
 	return n
 }
 
-// queryValue is one query parameter of a URL.
 func queryValue(t *testing.T, raw, key string) string {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -300,7 +278,6 @@ func queryValue(t *testing.T, raw, key string) string {
 	return u.Query().Get(key)
 }
 
-// withoutQuery is a presigned URL without its signature.
 func withoutQuery(t *testing.T, raw string) string {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -311,8 +288,6 @@ func withoutQuery(t *testing.T, raw string) string {
 	return u.String()
 }
 
-// convertReference stores a converted pair for each of contents and
-// records them as reference's layers, in order. It returns their diff_ids.
 func convertReference(t *testing.T, pool *pgxpool.Pool, store *storage.Storage, reference string, contents [][]byte) []imagefs.Digest {
 	t.Helper()
 	var out []imagefs.Digest
@@ -331,7 +306,6 @@ func convertReference(t *testing.T, pool *pgxpool.Pool, store *storage.Storage, 
 	return out
 }
 
-// hostIn inserts a host in region.
 func hostIn(t *testing.T, pool *pgxpool.Pool, region string) compute.HostID {
 	t.Helper()
 	var id uuid.UUID
@@ -342,14 +316,12 @@ func hostIn(t *testing.T, pool *pgxpool.Pool, region string) compute.HostID {
 	return compute.HostID(id)
 }
 
-// The read URLs of a converted reference list its layers in order and read
-// them by range; a reference without converted layers is a typed error.
 func TestLayerReadURLs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := dbtest.New(t)
 	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
-	im := newImages(t, pool, execution.NewExecution(pool), newVault(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
+	im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
 
 	reference := "registry.test/lazycloud/images/abc@sha256:" + hex64("1")
 	contents := [][]byte{bytes.Repeat([]byte("base "), 1<<20), []byte("app layer")}
@@ -390,9 +362,6 @@ func TestLayerReadURLs(t *testing.T) {
 	}
 }
 
-// An image publishes only once every layer has a pair; a second image on
-// the same base converts only its own layer; repeated reports are answered
-// with the same uploads.
 func TestImagePublishesOnceEveryLayerIsConverted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -429,8 +398,6 @@ func TestImagePublishesOnceEveryLayerIsConverted(t *testing.T) {
 		}
 	}
 
-	// Two of three layers uploaded: still unpublished, and only the third
-	// is offered again.
 	rest, err := h.report(t, f, host, container, digest, uploads[:2])
 	if err != nil || len(rest) != 1 || rest[0].Blob != uploads[2].Blob || len(rest[0].DataParts) != 1 {
 		t.Fatalf("want the third layer offered, got %+v %v", rest, err)
@@ -472,8 +439,6 @@ func TestImagePublishesOnceEveryLayerIsConverted(t *testing.T) {
 	}
 }
 
-// Two builds converting the same base layer at once end with one pair; the
-// other is deleted by the sweep.
 func TestConcurrentConversionsOfOneLayerEndWithOneRecord(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -526,7 +491,6 @@ func TestConcurrentConversionsOfOneLayerEndWithOneRecord(t *testing.T) {
 	if err := f.pool.QueryRow(t.Context(), "select id from image_layer_uploads where blob_digest = $1 and expires_at <= now() + interval '1 hour'", baseBlob).Scan(&loser); err != nil {
 		t.Fatalf("the losing upload waits for the sweep: %v", err)
 	}
-	// Its URLs lapse before the sweep may delete what they stored.
 	if _, err := f.pool.Exec(t.Context(), "update image_layer_uploads set expires_at = now() - interval '1 second' where id = $1", loser); err != nil {
 		t.Fatal(err)
 	}
@@ -548,8 +512,6 @@ func TestConcurrentConversionsOfOneLayerEndWithOneRecord(t *testing.T) {
 	}
 }
 
-// What a customer's host converts serves only its workspace, and a pair
-// that does not hold the layer its config names fails the build.
 func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -580,7 +542,6 @@ func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 	if err != nil || len(named) != 2 {
 		t.Fatalf("a platform build converts the base again rather than use a customer's pair: %d %v", len(named), err)
 	}
-	// The host converts another layer for the base blob.
 	h := newFakeHost(repository)
 	h.convert = func(images.LayerUpload) ([]byte, []byte) {
 		_, data, encoded := convertLayer(t, bytes.NewReader(layerTar(t, "other", []byte("not the base"))))
@@ -602,8 +563,6 @@ func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 	}
 }
 
-// A host cannot claim more storage than a layer needs, and a failed build
-// aborts the data uploads it started.
 func TestLayerUploadsAreBoundedAndAbortedWithTheirBuild(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -624,8 +583,6 @@ func TestLayerUploadsAreBoundedAndAbortedWithTheirBuild(t *testing.T) {
 	if _, err := f.images.CompleteBuild(t.Context(), host, container, images.BuildOutcome{Failure: "the upload failed"}); err != nil {
 		t.Fatal(err)
 	}
-	// The objects stay until the index URL lapses, so a late PUT of it is
-	// deleted too.
 	if n := f.count(t, "select count(*) from image_layer_uploads where expires_at > now() + interval '50 minutes' and expires_at <= now() + interval '1 hour'"); n != 1 {
 		t.Fatalf("%d uploads end when their URLs lapse", n)
 	}
@@ -662,8 +619,6 @@ func TestLayerUploadsAreBoundedAndAbortedWithTheirBuild(t *testing.T) {
 	}
 }
 
-// The sweep retires a pair only after no live image used it through the
-// grace period. A replaced reference a running release still pins is live.
 func TestSweepRetiresOnlyPairsNoLiveImageUses(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -706,7 +661,6 @@ func TestSweepRetiresOnlyPairsNoLiveImageUses(t *testing.T) {
 	gone := "registry.test/lazycloud/workspace-images/gone@sha256:" + hex64("2")
 	live := pair(pinned)
 	stale := pair(gone)
-	// gone shares its second layer with the pinned reference.
 	shared := pair("registry.test/lazycloud/workspace-images/shared@sha256:" + hex64("6"))
 	use(gone, 1, shared)
 	use(pinned, 1, shared)
@@ -719,8 +673,6 @@ func TestSweepRetiresOnlyPairsNoLiveImageUses(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, "insert into image_reference_uses (reference, used_at) values ('old', now() - interval '25 hours')"); err != nil {
 		t.Fatal(err)
 	}
-	// A published image no live release pins and no host started is not
-	// live: image history is not read.
 	published := "registry.test/lazycloud/images/published@sha256:" + hex64("5")
 	idle := pair(published)
 	if _, err := f.pool.Exec(ctx, `insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
@@ -728,9 +680,6 @@ func TestSweepRetiresOnlyPairsNoLiveImageUses(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Without a release, the newest converted managed image of each Python
-	// version and architecture is live, and an older one while a container
-	// runs it.
 	if _, err := f.pool.Exec(ctx, `
 insert into managed_images (python_version, template, source, created_at)
 values ('3.12', 'oldest/{version}', 'oldest-source', now() - interval '2 hours'),
@@ -759,7 +708,6 @@ values ('oldest-source', 'amd64', 'oldest-amd64'), ('old-source', 'amd64', 'old-
 	if f.count(t, "select count(*) from image_layers where id = any($1) and unreferenced_since is null", []uuid.UUID{live, shared, started, newest, onlyArm, running}) != 6 {
 		t.Fatal("a pinned, shared or started pair started its grace period")
 	}
-	// stale has been unused past the grace period; recent only just.
 	if _, err := f.pool.Exec(ctx, "update image_layers set unreferenced_since = now() - interval '25 hours' where id = $1", stale); err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +730,6 @@ values ('oldest-source', 'amd64', 'oldest-amd64'), ('old-source', 'amd64', 'old-
 		t.Fatalf("the pinned reference has %d layers, want 2", n)
 	}
 
-	// A deploy that pins recent's reference again ends its grace period.
 	if _, err := f.pool.Exec(ctx, `update releases set spec = jsonb_build_object('image', jsonb_build_object('reference',
 		'registry.test/lazycloud/workspace-images/recent@sha256:' || $2::text)) where id = $1`, release, hex64("3")); err != nil {
 		t.Fatal(err)
@@ -817,7 +764,6 @@ func readIndex(t *testing.T, target string) imagefs.Index {
 	return ix
 }
 
-// hex64 is a 64-character hex string made of seed repeated.
 func hex64(seed string) string {
 	return strings.Repeat(seed, 64)[:64]
 }

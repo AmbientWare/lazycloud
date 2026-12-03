@@ -30,7 +30,6 @@ type ContainerAuthorityRow struct {
 	WorkspaceState string
 }
 
-// The container and its workspace, when it is assigned to the host.
 func (q *Queries) ContainerAuthority(ctx context.Context, arg ContainerAuthorityParams) (ContainerAuthorityRow, error) {
 	row := q.db.QueryRow(ctx, containerAuthority, arg.ID, arg.HostID)
 	var i ContainerAuthorityRow
@@ -59,9 +58,6 @@ type EnqueueCallbacksParams struct {
 	Failures [][]byte
 }
 
-// One outbox row per task whose release names a callback_url, with the
-// failure at the task's position; tasks past the end of failures get none.
-// A repeated transition for the same attempt adds nothing.
 func (q *Queries) EnqueueCallbacks(ctx context.Context, arg EnqueueCallbacksParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enqueueCallbacks, arg.Event, arg.TaskIds, arg.Failures)
 	if err != nil {
@@ -89,9 +85,6 @@ type EnqueueTaskWebhooksParams struct {
 	TaskIds []uuid.UUID
 }
 
-// One event per task for the workspace's webhooks that take it, after the
-// task reached its terminal status. The exists test skips building data for
-// a workspace without webhooks.
 func (q *Queries) EnqueueTaskWebhooks(ctx context.Context, arg EnqueueTaskWebhooksParams) error {
 	_, err := q.db.Exec(ctx, enqueueTaskWebhooks, arg.Event, arg.TaskIds)
 	return err
@@ -113,7 +106,6 @@ type EnqueueWorkloadFailedWebhookParams struct {
 	ReleaseID uuid.UUID
 }
 
-// The workload.failed event of a release that stopped starting.
 func (q *Queries) EnqueueWorkloadFailedWebhook(ctx context.Context, arg EnqueueWorkloadFailedWebhookParams) error {
 	_, err := q.db.Exec(ctx, enqueueWorkloadFailedWebhook, arg.Reason, arg.Message, arg.ReleaseID)
 	return err
@@ -152,7 +144,6 @@ type RunningTaskOnContainerRow struct {
 	RootTaskID uuid.UUID
 }
 
-// The task's current attempt, when it runs on the container.
 func (q *Queries) RunningTaskOnContainer(ctx context.Context, arg RunningTaskOnContainerParams) (RunningTaskOnContainerRow, error) {
 	row := q.db.QueryRow(ctx, runningTaskOnContainer, arg.TaskID, arg.ContainerID)
 	var i RunningTaskOnContainerRow

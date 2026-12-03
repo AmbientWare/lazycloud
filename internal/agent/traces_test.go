@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
-	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -16,11 +15,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// A container API call that names a running attempt's task runs under the
-// attempt's span, so the server's handling of it joins the attempt's
-// trace; one naming another task runs under none.
 func TestContainerAPICallsRunUnderTheirAttempt(t *testing.T) {
 	t.Parallel()
 	_, span := sdktrace.NewTracerProvider().Tracer("").Start(context.Background(), "attempt")
@@ -37,11 +34,9 @@ func TestContainerAPICallsRunUnderTheirAttempt(t *testing.T) {
 	}
 }
 
-// An OTLP export to the host's trace socket reaches the session as the
-// batch the exporter sent.
 func TestHostSpansReachTheSession(t *testing.T) {
 	t.Parallel()
-	socket := filepath.Join(shortDir(t), "t.sock")
+	socket := filepath.Join(testkit.ShortDir(t), "t.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	out := &sessionOut{ch: make(chan *hostproto.HostMessage, 8), cancel: func() {}}
 	a := &Agent{cfg: Config{TraceSocket: socket}, log: slog.New(slog.DiscardHandler), session: out}
@@ -60,15 +55,10 @@ func TestHostSpansReachTheSession(t *testing.T) {
 	request := &collector.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{
 		Spans: []*tracepb.Span{{TraceId: make([]byte, 16), SpanId: make([]byte, 8), Name: "agent.start"}},
 	}}}}}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testkit.Eventually(t, "the trace endpoint takes the batch", func() bool {
 		_, err := collector.NewTraceServiceClient(conn).Export(t.Context(), request)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-	}
+		return err == nil
+	})
 	var got collector.ExportTraceServiceRequest
 	if err := proto.Unmarshal((<-out.ch).GetTraces().GetOtlp(), &got); err != nil || !proto.Equal(&got, request) {
 		t.Fatalf("the session carried %v (%v), want the exported batch", &got, err)

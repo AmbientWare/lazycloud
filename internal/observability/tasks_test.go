@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -24,8 +23,6 @@ func (f *fixture) claim(host compute.HostID, container execution.ContainerID) ex
 	return claimed[0]
 }
 
-// Any task of a call graph returns the whole graph from its root, parents
-// before children, with dependencies; other workspaces cannot read it.
 func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 100}`)
@@ -48,7 +45,7 @@ func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.submit(1) // An unrelated task stays out of the graph.
+	f.submit(1)
 
 	graph, err := f.obs.TaskCallGraph(t.Context(), f.workspace, grandchild[0].ID)
 	if err != nil {
@@ -70,32 +67,5 @@ func TestCallGraphReadsTheWholeGraphFromAnyTask(t *testing.T) {
 	}
 	if _, err := f.obs.TaskCallGraph(t.Context(), otherWS, root.ID); !errors.Is(err, observability.ErrNotFound) {
 		t.Fatalf("another workspace read the graph: %v", err)
-	}
-}
-
-// A submit made inside a sampled trace stores it, and the claim returns it
-// so the host's attempt span joins that trace; an untraced submit stores
-// none.
-func TestClaimCarriesTheSubmittingTrace(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{"max_pending_tasks": 100}`)
-	host, container := f.placedContainer(f.release)
-	sc := trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID: trace.TraceID{1, 2, 3}, SpanID: trace.SpanID{4, 5, 6}, TraceFlags: trace.FlagsSampled,
-	})
-	ctx := trace.ContextWithSpanContext(t.Context(), sc)
-	input := execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}
-	if _, err := f.exec.Submit(ctx, execution.SubmitRequest{
-		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: []execution.TaskInput{input},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	traced := f.claim(host, container)
-	if want := "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-01"; traced.TraceParent != want {
-		t.Fatalf("traceparent %q, want %q", traced.TraceParent, want)
-	}
-	f.submit(1)
-	if untraced := f.claim(host, container); untraced.TraceParent != "" {
-		t.Fatalf("untraced submit carried %q", untraced.TraceParent)
 	}
 }

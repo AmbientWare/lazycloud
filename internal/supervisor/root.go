@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,17 +19,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
-// seededMarker, inside a devbox root, records that seeding finished; a seed
-// cut short is redone at the next start.
 const seededMarker = "var/lib/lazycloud/root-seeded"
 
-// rootBinds are bound into a devbox root even when they are not mount
-// points; every other mount point is bound too.
 var rootBinds = []string{"/proc", "/dev", "/sys", "/run/lazycloud", "/etc/hosts", "/etc/resolv.conf"} //nolint:gochecknoglobals // constant list
 
-// enterRoot makes root the supervisor's /: it seeds root from the image on
-// first use, binds the container's mounts into it, then chroots there, so
-// the command and every process, shell and SSH session run in it.
 func enterRoot(root string) error {
 	root = filepath.Clean(root)
 	if !filepath.IsAbs(root) || root == "/" {
@@ -48,7 +42,8 @@ func enterRoot(root string) error {
 				if statErr := unix.Statfs(root, &st); statErr != nil {
 					return fmt.Errorf("%w; read the devbox root's size: %w", err, statErr)
 				}
-				return rootTooSmall(int64(st.Blocks)*st.Bsize, treeBytes("/", skip)) //nolint:gosec // a filesystem's size fits
+				image, measureErr := rootdisk.MeasureTree("/", skip)
+				return errors.Join(rootTooSmall(int64(st.Blocks)*st.Bsize, image.Bytes), measureErr) //nolint:gosec // a filesystem's size fits
 			}
 			return err
 		}
@@ -107,8 +102,6 @@ func dropMountPrivilege() error {
 	return nil
 }
 
-// rootMounts are the mount points to bind into root: the top-level ones,
-// whose submounts a recursive bind carries, and rootBinds, outside root.
 func rootMounts(mounts []hostproto.Mount, root string) []hostproto.Mount {
 	under := func(path, dir string) bool { return path != dir && strings.HasPrefix(path, dir+"/") }
 	candidates := slices.Clone(mounts)
@@ -134,8 +127,6 @@ func rootMounts(mounts []hostproto.Mount, root string) []hostproto.Mount {
 	return out
 }
 
-// bindInto binds m recursively at the same path under root, with its
-// read-only and nosuid, nodev and noexec flags.
 func bindInto(root string, m hostproto.Mount) error {
 	target := filepath.Join(root, m.Path)
 	info, err := os.Stat(m.Path)
@@ -177,37 +168,11 @@ func bindInto(root string, m hostproto.Mount) error {
 	return nil
 }
 
-// rootTooSmall describes a seed that ran out of space by the sizes the
-// devbox's owner changes: its root disk's and its image's.
 func rootTooSmall(diskBytes, imageBytes int64) error {
 	return fmt.Errorf("the root disk of %s GiB is too small for its image of %s GiB; set disk to at least %s GiB",
 		rootdisk.GiB(diskBytes), rootdisk.GiB(imageBytes), rootdisk.GiB(rootdisk.Needed(imageBytes)))
 }
 
-// treeBytes is the size of the regular files under base, except skip and
-// what cannot be read.
-func treeBytes(base string, skip map[string]bool) int64 {
-	var total int64
-	_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return nil //nolint:nilerr // an unreadable entry adds nothing
-		case skip[path] && entry.IsDir():
-			return filepath.SkipDir
-		case skip[path] || !entry.Type().IsRegular():
-			return nil
-		}
-		if info, err := entry.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
-// seedRoot copies the image's root filesystem into root, except mount
-// points and root itself, keeping modes, owners, links, extended attributes
-// and modification times.
 func seedRoot(root string, skip map[string]bool) error {
 	hardlinks := make(map[[2]uint64]string)
 	type dirTimes struct {
@@ -302,8 +267,10 @@ func copyEntry(path, target string, info fs.FileInfo, hardlinks map[[2]uint64]st
 	case mode&os.ModeSocket != 0:
 		return nil
 	default:
-		// Devices and FIFOs.
-		if err := unix.Mknod(target, st.Mode, int(st.Rdev)); err != nil { //nolint:gosec // device numbers fit
+		if st.Rdev > math.MaxInt {
+			return fmt.Errorf("create %s: device number %d does not fit", target, st.Rdev)
+		}
+		if err := unix.Mknod(target, st.Mode, int(st.Rdev)); err != nil {
 			return fmt.Errorf("create %s: %w", target, err)
 		}
 	}
@@ -311,7 +278,7 @@ func copyEntry(path, target string, info fs.FileInfo, hardlinks map[[2]uint64]st
 	if err := os.Lchown(target, int(st.Uid), int(st.Gid)); err != nil {
 		return fmt.Errorf("chown %s: %w", target, err)
 	}
-	if err := os.Chmod(target, fileMode(int64(st.Mode&0o7777))); err != nil {
+	if err := os.Chmod(target, hostproto.FileMode(st.Mode)); err != nil {
 		return fmt.Errorf("chmod %s: %w", target, err)
 	}
 	attrs, err := extendedAttributes(path)

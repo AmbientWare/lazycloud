@@ -12,23 +12,21 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// cloudHost is a ready platform instance in us-east-2.
 func cloudHost(t *testing.T, o owners, market compute.Market, instance string) compute.HostID {
 	t.Helper()
-	return newHost(t, o.pool, hostSpec{
+	return compute.NewTestHost(t, o.pool, compute.TestHost{
 		Provider: compute.ProviderAWS, Market: market, Region: "us-east-2", Zone: "us-east-2a", InstanceID: instance,
 	})
 }
 
-// idleFor makes a host idle for ago.
 func idleFor(t *testing.T, o owners, host compute.HostID, ago time.Duration) {
 	t.Helper()
-	run(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), ago.Seconds())
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), ago.Seconds())
 }
 
-// terminated lists the instance ids every TerminateInstances call named.
 func terminated(e *awsEmulator) []string {
 	var out []string
 	for _, c := range e.calls("TerminateInstances") {
@@ -38,9 +36,6 @@ func terminated(e *awsEmulator) []string {
 	return out
 }
 
-// Idle hosts leave while the market's free room beyond its warm target
-// covers them; a one-time Spot host cannot stop, so it drains, and the
-// actuator terminates it once.
 func TestIdleHostsLeaveOnlyBeyondTheWarmTargetAndTerminate(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
@@ -57,8 +52,7 @@ func TestIdleHostsLeaveOnlyBeyondTheWarmTargetAndTerminate(t *testing.T) {
 	idleFor(t, o, idle, 20*time.Minute)
 	idleFor(t, o, busy, time.Hour)
 	idleFor(t, o, other, time.Hour)
-	// A container runs on it, so it is not idle.
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 values (uuidv7(interval '-1 hour'), $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1500, 1 << 28, now(), now())`, dev, newRelease(t, o.pool, dev, `{}`), uuid.UUID(busy))
 
@@ -85,21 +79,18 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	gone := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000b001"})
+	gone := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000b001"})
 	vanished := cloudHost(t, o, compute.MarketSpot, "i-0000000000000b002")
-	// Past the grace EC2 gets to list a new instance.
-	run(t, o.pool, "update hosts set launched_at = now() - interval '10 minutes' where id = $1", uuid.UUID(vanished))
-	slow := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2", InstanceID: "i-0000000000000b003"})
-	run(t, o.pool, "update hosts set launched_at = now() - interval '20 minutes' where id = $1", uuid.UUID(slow))
-	starting := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2", InstanceID: "i-0000000000000b004"})
+	dbtest.Exec(t, o.pool, "update hosts set launched_at = now() - interval '10 minutes' where id = $1", uuid.UUID(vanished))
+	slow := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2", InstanceID: "i-0000000000000b003"})
+	dbtest.Exec(t, o.pool, "update hosts set launched_at = now() - interval '20 minutes' where id = $1", uuid.UUID(slow))
+	starting := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2", InstanceID: "i-0000000000000b004"})
 	stopped := cloudHost(t, o, compute.MarketOnDemand, "i-0000000000000b007")
-	// A Spot host EC2 reclaimed as its notice announced.
 	reclaimed := cloudHost(t, o, compute.MarketSpot, "i-0000000000000b009")
 	if err := o.compute.ReportInterruption(t.Context(), reclaimed, "spot", time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// A launch whose answer was lost: the host is still requested.
-	unanswered := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
+	unanswered := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
 	w := runningAttempt(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), vanished)
 	tags := func(host string) map[string]string {
 		return map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": host, "Name": "lazycloud"}
@@ -126,8 +117,6 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			ec2Instance{ID: "i-0000000000000b007", State: state("i-0000000000000b007", "stopped"), Tags: tags(stopped.String())},
 			ec2Instance{ID: "i-0000000000000b008", State: "terminated", Tags: tags(uuid.NewString())},
 			ec2Instance{ID: "i-0000000000000b009", State: "terminated", Tags: tags(reclaimed.String())},
-			// A launch a stale claim made for a host that has since
-			// recorded another instance.
 			ec2Instance{ID: "i-0000000000000b00a", State: state("i-0000000000000b00a", "running"), Tags: tags(starting.String())},
 		)
 	})
@@ -143,7 +132,6 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 		t.Fatal(err)
 	}
-	// Every configured region is read, each by the fleet tag.
 	describe := emulator.calls("DescribeInstances")
 	if len(describe) != len(fleetNetworks()) {
 		t.Fatalf("DescribeInstances %d times, want once per configured region", len(describe))
@@ -153,8 +141,6 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			t.Fatalf("DescribeInstances call %v, want it filtered by the fleet tag", call.Form)
 		}
 	}
-	// Reconcile ends only the orphan; the hosts whose instance must end
-	// terminate with their failure, for the actuator.
 	if got, want := terminated(emulator), []string{"i-0000000000000b005", "i-0000000000000b00a"}; !slices.Equal(got, want) {
 		t.Fatalf("reconcile terminated %v, want the orphans %v", got, want)
 	}
@@ -189,12 +175,9 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 	expect(map[compute.HostID]compute.Phase{slow: compute.PhaseFailed, stopped: compute.PhaseFailed}, failures)
 }
 
-// A launch recorded while reconcile lists EC2 keeps its instance: reconcile
-// read the host before it recorded one, and reads it again before it ends
-// an instance as an orphan.
 func TestReconcileSparesALaunchRecordedWhileItListsEC2(t *testing.T) {
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	host := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
 	const instance = "i-0000000000000b101"
 	emulator.on("DescribeInstances", func(call awsCall) awsReply {
 		if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {

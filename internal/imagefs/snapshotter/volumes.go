@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -32,27 +31,19 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
-	// volumesPrefix holds every key the endpoint reaches; a workspace's
-	// grant reaches its disks too.
-	volumesPrefix = "volumes/"
-	volumeFrame   = 8 << 20
-	// minCachedObject is the smallest object reads take from the cache.
-	minCachedObject = 1 << 20
-	// readAheadFrames is how many frames past a sequential read are fetched
-	// for it. readAheadFetches bounds those fetches across the host, with
-	// the parallel fetches of the frames one read spans: a few fetches in
-	// parallel bring a reader to the store's full speed, which a fill paced
-	// by the disk may not.
+	volumesPrefix    = "volumes/"
+	volumeFrame      = 8 << 20
+	minCachedObject  = 1 << 20
 	readAheadFrames  = 4
 	readAheadFetches = 16
-	// yieldPoll is how often a warm checks for the reads it yields
-	// to having ended.
-	yieldPoll = 100 * time.Millisecond
+	yieldPoll        = 100 * time.Millisecond
 	// observationLife is how long a HEAD's answer names an object's
 	// version, as GeeseFS's --stat-cache-ttl.
 	observationLife = time.Second
@@ -61,46 +52,30 @@ const (
 	unsignedPayload = "UNSIGNED-PAYLOAD"
 )
 
-// volumes serves the S3 endpoint of the host's platform volumes: it
-// forwards requests for keys under volumes/ to each bucket's store, signed
-// with the bucket's grant, and answers plain GETs of large objects from the
-// frame cache. The store is the cache's durable source.
+// The store is the frame cache's durable source.
 type volumes struct {
-	cache  *frameCache
-	http   *http.Client
-	log    *slog.Logger
-	proxy  *httputil.ReverseProxy
-	signer *v4.Signer
-	// heads makes concurrent reads of one object share one HEAD.
-	heads   singleflight.Group
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	// mounts are the containers' mounts by container.
-	mounts map[string]*volumeMount
-	// filling names the versions being fetched whole, and warming counts
-	// the bytes of the warms running, which half the cache bounds.
-	filling map[string]bool
-	warming int64
-	// ahead holds a token per read-ahead fetch running.
-	ahead chan struct{}
-	// reading counts the mounts' reads in flight, which warms yield to: on
-	// a small host the disk's writes slow its reads. A fill serves the read
-	// of its own object and runs through.
-	reading atomic.Int64
-	// peers are each workspace's peer addresses, as last granted, and
-	// peerDown when a failed peer is asked again. Guarded by mu.
-	peers    map[string][]string
-	peerDown map[string]time.Time
-	// peerServes holds a token per frame being read for a peer.
+	cache      *frameCache
+	http       *http.Client
+	log        *slog.Logger
+	proxy      *httputil.ReverseProxy
+	signer     *v4.Signer
+	heads      singleflight.Group
+	ahead      chan struct{}
+	reading    atomic.Int64
 	peerServes chan struct{}
+	mu         sync.Mutex
+	locked     volumesLocked
 }
 
-// bucket is one workspace's granted bucket: its grant, the key requests
-// for it name, and the versions HEADs reported, each kept only while no
-// write of its key, or of the bucket, ended after the HEAD was sent, and
-// no listing of its prefix sent after the HEAD named another version.
-// listed holds when each prefix was last listed, so a HEAD sent before a
-// listing and answered after it records nothing. Guarded by volumes.mu.
+type volumesLocked struct {
+	buckets  map[string]*bucket
+	mounts   map[string]*volumeMount
+	filling  map[string]bool
+	warming  int64
+	peers    map[string][]string
+	peerDown map[string]time.Time
+}
+
 type bucket struct {
 	grant   volumeGrant
 	seen    map[string]observation
@@ -109,10 +84,6 @@ type bucket struct {
 	cleared time.Time
 }
 
-// volumeMount is a container's mount of its workspace's volumes: the key
-// it signs with, the bucket the key reaches, the objects of minCachedObject
-// or more it read, each once in first-read order, until VolumeReads ends
-// the record, and the last frame it read of each. Guarded by volumes.mu.
 type volumeMount struct {
 	key, bucket string
 	reads       []*imagefsproto.VolumeRead
@@ -129,9 +100,6 @@ type volumeGrant struct {
 	peerKey         []byte
 }
 
-// observation is an object's version as a HEAD sent at a time reported
-// it, and the headers a GET of it answers with: ETag, Last-Modified,
-// Content-Type and the x-amz-meta- ones.
 type observation struct {
 	version objectVersion
 	header  http.Header
@@ -141,10 +109,13 @@ type observation struct {
 func newVolumes(cache *frameCache, client *http.Client, log *slog.Logger) *volumes {
 	v := &volumes{
 		cache: cache, http: client, log: log,
-		signer:  v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true }),
-		buckets: map[string]*bucket{}, mounts: map[string]*volumeMount{}, filling: map[string]bool{},
-		peers: map[string][]string{}, peerDown: map[string]time.Time{}, peerServes: make(chan struct{}, peerServes),
-		ahead: make(chan struct{}, readAheadFetches),
+		signer: v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true }),
+		locked: volumesLocked{
+			buckets: map[string]*bucket{}, mounts: map[string]*volumeMount{}, filling: map[string]bool{},
+			peers: map[string][]string{}, peerDown: map[string]time.Time{},
+		},
+		peerServes: make(chan struct{}, peerServes),
+		ahead:      make(chan struct{}, readAheadFetches),
 	}
 	// Forwarding has no deadline: a server-side copy of gigabytes runs for
 	// minutes.
@@ -157,9 +128,6 @@ func newVolumes(cache *frameCache, client *http.Client, log *slog.Logger) *volum
 	return v
 }
 
-// grant records a workspace bucket's grant, unless the current one expires
-// later, and with a container the key its mount signs with, and forgets
-// buckets whose grants expired.
 func (v *volumes) grant(workspace string, g *imagefsproto.BucketGrant, container, key string, peers []string) error {
 	if _, err := uuid.Parse(workspace); err != nil {
 		return status.Error(codes.InvalidArgument, "a volume grant needs a workspace id")
@@ -181,29 +149,28 @@ func (v *volumes) grant(workspace string, g *imagefsproto.BucketGrant, container
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for name, b := range v.buckets {
+	for name, b := range v.locked.buckets {
 		if !time.Now().Before(b.grant.creds.Expires) {
-			delete(v.buckets, name)
+			delete(v.locked.buckets, name)
 		}
 	}
-	b := v.buckets[vg.name]
+	b := v.locked.buckets[vg.name]
 	if b == nil {
 		b = &bucket{seen: map[string]observation{}, written: map[string]time.Time{}, listed: map[string]time.Time{}}
-		v.buckets[vg.name] = b
+		v.locked.buckets[vg.name] = b
 	}
 	if !b.grant.creds.Expires.After(creds.Expires) {
 		b.grant = vg
 	}
-	v.peers[workspace] = peers
-	if m := v.mounts[container]; m != nil {
+	v.locked.peers[workspace] = peers
+	if m := v.locked.mounts[container]; m != nil {
 		m.key, m.bucket = key, vg.name
 	} else if container != "" {
-		v.mounts[container] = &volumeMount{key: key, bucket: vg.name, last: map[string]int{}}
+		v.locked.mounts[container] = &volumeMount{key: key, bucket: vg.name, last: map[string]int{}}
 	}
 	return nil
 }
 
-// grantBucket reads g's objects, one attempt per call: the cache retries.
 func grantBucket(client *http.Client, g *imagefsproto.BucketGrant, creds aws.Credentials) imagefs.Bucket {
 	return imagefs.NewBucket(g.GetEndpoint(), g.GetRegion(), g.GetBucket(), g.GetForcePathStyle(), credentials.StaticCredentialsProvider{Value: creds},
 		func(o *s3.Options) { o.HTTPClient, o.RetryMaxAttempts = client, 1 })
@@ -219,8 +186,6 @@ func grantCredentials(g *imagefsproto.BucketGrant) (aws.Credentials, error) {
 	}, nil
 }
 
-// granted returns the bucket's live grant and the mount r signs as, when
-// the mount's key reaches the bucket.
 func (v *volumes) granted(name string, r *http.Request) (volumeGrant, *volumeMount, bool) {
 	_, credential, _ := strings.Cut(r.Header.Get("Authorization"), "Credential=")
 	signed, _, _ := strings.Cut(credential, "/")
@@ -228,7 +193,7 @@ func (v *volumes) granted(name string, r *http.Request) (volumeGrant, *volumeMou
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var signer *volumeMount
-	for _, m := range v.mounts {
+	for _, m := range v.locked.mounts {
 		if subtle.ConstantTimeCompare([]byte(signed), []byte(m.key)) == 1 {
 			signer = m
 		}
@@ -236,19 +201,16 @@ func (v *volumes) granted(name string, r *http.Request) (volumeGrant, *volumeMou
 	return g, signer, ok && signer != nil && signer.bucket == name
 }
 
-// live returns the bucket's grant while it lasts.
 func (v *volumes) live(name string) (volumeGrant, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	b := v.buckets[name]
+	b := v.locked.buckets[name]
 	if b == nil || !time.Now().Before(b.grant.creds.Expires) {
 		return volumeGrant{}, false
 	}
 	return b.grant, true
 }
 
-// forwarded is what a forwarded request carries to rewrite and observe:
-// the object's key, empty for a bucket's request, and its escaped path.
 type forwarded struct {
 	grant     volumeGrant
 	mount     *volumeMount
@@ -284,9 +246,6 @@ func (v *volumes) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	v.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), forwardedKey{}, f)))
 }
 
-// inVolumes reports whether r reaches only keys under volumes/ of its
-// bucket: an object's, its copy source's, a listing's prefix or a
-// multi-object delete's keys. A bucket's HEAD reaches none.
 func inVolumes(r *http.Request, name, key string) bool {
 	for _, values := range r.URL.Query() {
 		if len(values) > 1 {
@@ -311,8 +270,8 @@ func inVolumes(r *http.Request, name, key string) bool {
 	case r.Method == http.MethodGet:
 		return strings.HasPrefix(q.Get("prefix"), volumesPrefix)
 	case r.Method == http.MethodPost && q.Has("delete"):
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxDeleteBody+1))
-		if err != nil || len(body) > maxDeleteBody {
+		body, err := pick.ReadAtMost(r.Body, maxDeleteBody)
+		if err != nil {
 			return false
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -332,8 +291,6 @@ func inVolumes(r *http.Request, name, key string) bool {
 	return false
 }
 
-// plainGet reports a GET the cache can answer: no conditions, and a range
-// of the form bytes=first-last or none.
 func plainGet(h http.Header) bool {
 	for _, name := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
 		if h.Get(name) != "" {
@@ -353,8 +310,6 @@ func (v *volumes) rewrite(pr *httputil.ProxyRequest) {
 	}
 }
 
-// url is where path, an object's escaped as the client signed it, is in
-// the grant's store.
 func (g volumeGrant) url(path, query string) *url.URL {
 	u := *g.endpoint
 	raw := strings.TrimSuffix(u.EscapedPath(), "/")
@@ -369,11 +324,9 @@ func (g volumeGrant) url(path, query string) *url.URL {
 	return &u
 }
 
-// sign replaces the client's signature with the grant's, keeping the
-// payload hash the client signed when it sent one.
 func (v *volumes) sign(r *http.Request, g volumeGrant) error {
 	payload := r.Header.Get("X-Amz-Content-Sha256")
-	if raw, err := hex.DecodeString(payload); err != nil || len(raw) != 32 {
+	if _, err := hostproto.ParseSHA256(payload); err != nil {
 		payload = unsignedPayload
 	}
 	for _, h := range []string{"Authorization", "X-Amz-Date", "X-Amz-Security-Token"} {
@@ -386,9 +339,6 @@ func (v *volumes) sign(r *http.Request, g volumeGrant) error {
 	return v.signer.SignHTTP(r.Context(), g.creds, r, payload, "s3", g.region, time.Now()) //nolint:wrapcheck // callers name the request
 }
 
-// observe records the version a HEAD of an object reports, unless a write
-// of it ended since the HEAD was sent, and has a listing outdate the
-// versions it reports otherwise.
 func (v *volumes) observe(resp *http.Response) error {
 	f, _ := resp.Request.Context().Value(forwardedKey{}).(forwarded)
 	if f.key == "" && resp.Request.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
@@ -409,7 +359,7 @@ func (v *volumes) observe(resp *http.Response) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	b := v.buckets[f.grant.name]
+	b := v.locked.buckets[f.grant.name]
 	if b == nil || !f.sent.After(b.cleared) || !f.sent.After(b.written[f.key]) {
 		return nil
 	}
@@ -421,8 +371,6 @@ func (v *volumes) observe(resp *http.Response) error {
 	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
 	ver := objectVersion{v: v, workspace: f.grant.workspace, bucket: f.grant.name, name: f.key, path: f.path, etag: etag, size: resp.ContentLength, modified: modified}
 	b.seen[f.key] = observation{version: ver, header: header, at: f.sent}
-	// A workload's open through the link tree reaches the cache only as
-	// this HEAD: it keeps the version from eviction.
 	v.cache.touchObject(ver.key(0).object)
 	return nil
 }
@@ -431,8 +379,6 @@ func (v *volumes) observe(resp *http.Response) error {
 // keys with room to spare.
 const maxListing = 4 << 20
 
-// listing passes a listing's body through and hands it to done once read
-// whole or closed, whole false when it was cut short or past maxListing.
 type listing struct {
 	io.ReadCloser
 	body  bytes.Buffer
@@ -460,12 +406,6 @@ func (l *listing) Close() error {
 	return l.ReadCloser.Close() //nolint:wrapcheck // the store's own body
 }
 
-// listed forgets the observations under prefix made before the listing was
-// sent whose ETag the listing contradicts, all of them when it could not
-// be read, and marks the prefix listed: a client that saw a newer version
-// in a listing must not be answered with the older one's bytes, which it
-// would keep as the newer's. A mark outlives any HEAD sent before it,
-// which fetchTimeout bounds.
 func (v *volumes) listed(f forwarded, prefix string, body []byte, whole bool) {
 	var doc struct {
 		Contents []struct {
@@ -476,7 +416,7 @@ func (v *volumes) listed(f forwarded, prefix string, body []byte, whole bool) {
 	parsed := whole && xml.Unmarshal(body, &doc) == nil
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	b := v.buckets[f.grant.name]
+	b := v.locked.buckets[f.grant.name]
 	if b == nil {
 		return
 	}
@@ -506,20 +446,14 @@ func (v *volumes) listed(f forwarded, prefix string, body []byte, whole bool) {
 	}
 }
 
-// wrote records that a write of key, or with "" of any key, ended, and
-// forgets the observations it outdates. A mark outlives any HEAD sent
-// before it, which fetchTimeout bounds.
 func (v *volumes) wrote(name, key string) {
 	v.cache.dropLink(v.forget(name, key), "")
 }
 
-// forget drops the observations a write of key, or with "" of any key,
-// outdates, and returns the link path the key's object may hold, "" for
-// none.
 func (v *volumes) forget(name, key string) string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	b := v.buckets[name]
+	b := v.locked.buckets[name]
 	if b == nil {
 		return ""
 	}
@@ -539,9 +473,6 @@ func (v *volumes) forget(name, key string) string {
 	return objectVersion{v: v, workspace: b.grant.workspace, name: key}.object().link
 }
 
-// version returns the object's version, observed within observationLife
-// or asked of the store with a HEAD. False means the store named none, or
-// could not be asked, and the GET is forwarded.
 func (v *volumes) version(ctx context.Context, f forwarded) (observation, bool) {
 	if o, ok := v.observed(f.grant.name, f.key); ok {
 		return o, true
@@ -574,7 +505,7 @@ func (v *volumes) version(ctx context.Context, f forwarded) (observation, bool) 
 func (v *volumes) observed(name, key string) (observation, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	b := v.buckets[name]
+	b := v.locked.buckets[name]
 	if b == nil {
 		return observation{}, false
 	}
@@ -582,11 +513,7 @@ func (v *volumes) observed(name, key string) (observation, bool) {
 	return o, ok && time.Since(o.at) <= observationLife
 }
 
-// serveCached answers a GET of a large object from the cache and reports
-// whether it did; a GET it does not answer is forwarded. A read the cache
-// misses of an object within a quarter of the cache fetches the whole
-// object in the background. A frame the store refuses fails the GET as
-// 503, which GeeseFS retries, or once the answer began, cuts it short.
+// A frame the store refuses fails the GET as 503, which GeeseFS retries.
 func (v *volumes) serveCached(w http.ResponseWriter, r *http.Request, f forwarded) bool {
 	o, ok := v.version(r.Context(), f)
 	if !ok || o.version.size < minCachedObject {
@@ -640,8 +567,6 @@ func (v *volumes) serveCached(w http.ResponseWriter, r *http.Request, f forwarde
 	return true
 }
 
-// byteRange reads a Range header of the form bytes=first-last or
-// bytes=first- within size, or none for the whole object.
 func byteRange(header string, size int64) (first, last int64, ok bool) {
 	if header == "" {
 		return 0, size - 1, true
@@ -665,7 +590,6 @@ func s3Error(w http.ResponseWriter, code int, s3Code string) {
 	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code></Error>`, s3Code)
 }
 
-// record adds a read of ver to m's record.
 func (v *volumes) record(m *volumeMount, ver objectVersion) {
 	rest, _ := strings.CutPrefix(ver.name, volumesPrefix)
 	volume, path, _ := strings.Cut(rest, "/")
@@ -681,18 +605,12 @@ func (v *volumes) record(m *volumeMount, ver objectVersion) {
 	m.reads = append(m.reads, &imagefsproto.VolumeRead{VolumeId: volume, Path: path})
 }
 
-// fill fetches the frames of a version the cache lacks in the background,
-// behind reads, unless a fill of the version runs.
 func (v *volumes) fill(ver objectVersion) {
 	if started, _ := v.startFill(ver, 0); started {
 		v.cache.background.Go(func() { v.fillWhole(v.cache.life, ver, ver.frames()) })
 	}
 }
 
-// readAhead fetches, in parallel, the frames a read of from to to spans
-// past its first, and when it starts an object or follows the mount's last
-// read of it, as GeeseFS reads a file in order, the readAheadFrames after
-// it. The fetches use the slots reads use.
 func (v *volumes) readAhead(m *volumeMount, ver objectVersion, from, to int) {
 	v.mu.Lock()
 	last, seen := m.last[ver.name]
@@ -705,7 +623,7 @@ func (v *volumes) readAhead(m *volumeMount, ver objectVersion, from, to int) {
 	if seen && from >= last-1 && from <= last+1 || !seen && from == 0 {
 		end += readAheadFrames
 	}
-	frames := int((ver.size + volumeFrame - 1) / volumeFrame)
+	frames := int(pick.CeilDiv(ver.size, volumeFrame))
 	for frame := from + 1; frame < min(frames, end+1); frame++ {
 		if _, ok := v.cache.fromMemory(ver.key(frame)); ok || v.cache.cached(ver.key(frame)) {
 			continue
@@ -724,28 +642,22 @@ func (v *volumes) readAhead(m *volumeMount, ver objectVersion, from, to int) {
 	}
 }
 
-// startFill marks a fill of ver, which a warm counts as warmed bytes until
-// it ends, and reports whether it may run: no fill of ver runs and the
-// warms stay within half the cache. full reports that the warms are at
-// their bound.
 func (v *volumes) startFill(ver objectVersion, warmed int64) (started, full bool) {
 	name := ver.key(0).object
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if full = v.warming+warmed > v.cache.limit/2; full || v.filling[name] {
+	if full = v.locked.warming+warmed > v.cache.limit/2; full || v.locked.filling[name] {
 		return false, full
 	}
-	v.filling[name] = true
-	v.warming += warmed
+	v.locked.filling[name] = true
+	v.locked.warming += warmed
 	return true, false
 }
 
-// fillWhole fetches frames of ver, which startFill marked, until ctx ends
-// or the store refuses one because the object changed.
 func (v *volumes) fillWhole(ctx context.Context, ver objectVersion, frames iter.Seq2[frameSource, int]) {
 	defer func() {
 		v.mu.Lock()
-		delete(v.filling, ver.key(0).object)
+		delete(v.locked.filling, ver.key(0).object)
 		v.mu.Unlock()
 	}()
 	ctx, cancel := context.WithCancel(ctx)
@@ -757,9 +669,6 @@ func (v *volumes) fillWhole(ctx context.Context, ver objectVersion, frames iter.
 		"seconds", time.Since(began).Seconds(), "error", ctx.Err())
 }
 
-// yielding yields frames while no mount read is in flight, so a warm never
-// slows a load: it waits out each read, checking every yieldPoll, until
-// ctx ends.
 func (v *volumes) yielding(ctx context.Context, frames iter.Seq2[frameSource, int]) iter.Seq2[frameSource, int] {
 	return func(yield func(frameSource, int) bool) {
 		for src, i := range frames {
@@ -777,24 +686,18 @@ func (v *volumes) yielding(ctx context.Context, frames iter.Seq2[frameSource, in
 	}
 }
 
-// objectVersion is one version of a volume object, read by frames of
-// volumeFrame through its bucket's grant.
 type objectVersion struct {
 	v                                   *volumes
 	workspace, bucket, name, path, etag string
 	size                                int64
 	modified                            time.Time
-	// changed, when set, ends the fill fetching the version.
-	changed func()
+	changed                             func()
 }
 
 func (o objectVersion) key(frame int) frameKey {
 	return frameKey{object: "volume:" + o.workspace + "/" + o.bucket + "/" + o.name + "@" + o.etag, frame: frame}
 }
 
-// object returns the version's size, time and link path: the link tree's
-// <workspace>/<volume>/<path> for a key under a volume whose path has no
-// empty, . or .. segment, and none otherwise.
 func (o objectVersion) object() objectInfo {
 	info := objectInfo{size: o.size, modified: o.modified}
 	rest, _ := strings.CutPrefix(o.name, volumesPrefix)
@@ -812,7 +715,7 @@ func (o objectVersion) frameLen(frame int) int {
 
 func (o objectVersion) frames() iter.Seq2[frameSource, int] {
 	return func(yield func(frameSource, int) bool) {
-		for i := range int((o.size + volumeFrame - 1) / volumeFrame) {
+		for i := range int(pick.CeilDiv(o.size, volumeFrame)) {
 			if !yield(o, i) {
 				return
 			}
@@ -820,8 +723,6 @@ func (o objectVersion) frames() iter.Seq2[frameSource, int] {
 	}
 }
 
-// fetch reads frame from a peer that holds it, else from the store while
-// the object is this version: a 412 fails it.
 func (o objectVersion) fetch(ctx context.Context, frame int) ([]byte, error) {
 	if data, ok := o.v.fromPeers(ctx, o, frame); ok {
 		return data, nil
@@ -879,7 +780,7 @@ func (s volumeSources) VolumeReads(_ context.Context, req *imagefsproto.VolumeRe
 	v := s.volumes
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	m := v.mounts[req.GetContainerId()]
+	m := v.locked.mounts[req.GetContainerId()]
 	if m == nil {
 		return nil, status.Errorf(codes.NotFound, "container %s has no volume mount", req.GetContainerId())
 	}
@@ -890,7 +791,7 @@ func (s volumeSources) VolumeReads(_ context.Context, req *imagefsproto.VolumeRe
 func (s volumeSources) ReleaseVolumes(_ context.Context, req *imagefsproto.ReleaseVolumesRequest) (*imagefsproto.ReleaseVolumesResponse, error) {
 	s.volumes.mu.Lock()
 	defer s.volumes.mu.Unlock()
-	delete(s.volumes.mounts, req.GetContainerId())
+	delete(s.volumes.locked.mounts, req.GetContainerId())
 	return &imagefsproto.ReleaseVolumesResponse{}, nil
 }
 
@@ -898,7 +799,7 @@ func (s volumeSources) WarmVolumes(_ context.Context, req *imagefsproto.WarmVolu
 	v := s.volumes
 	var g volumeGrant
 	v.mu.Lock()
-	for _, b := range v.buckets {
+	for _, b := range v.locked.buckets {
 		if b.grant.workspace == req.GetWorkspaceId() && time.Now().Before(b.grant.creds.Expires) {
 			g = b.grant
 		}
@@ -923,14 +824,11 @@ func (s volumeSources) WarmVolumes(_ context.Context, req *imagefsproto.WarmVolu
 	return &imagefsproto.WarmVolumesResponse{}, nil
 }
 
-// warm fills the objects keys name in order at their current versions,
-// each of minCachedObject to a quarter of the cache, while the host's warms
-// hold less than half of it.
 func (v *volumes) warm(ctx context.Context, g volumeGrant, keys []string) {
 	var warmed int64
 	defer func() {
 		v.mu.Lock()
-		v.warming -= warmed
+		v.locked.warming -= warmed
 		v.mu.Unlock()
 	}()
 	for _, key := range keys {

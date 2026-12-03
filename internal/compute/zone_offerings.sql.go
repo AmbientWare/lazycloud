@@ -32,7 +32,6 @@ type UpsertZoneOfferingsParams struct {
 	InstanceTypes []string
 }
 
-// One region's zone offerings, one element per zone and type.
 func (q *Queries) UpsertZoneOfferings(ctx context.Context, arg UpsertZoneOfferingsParams) error {
 	_, err := q.db.Exec(ctx, upsertZoneOfferings, arg.Region, arg.ZoneIds, arg.InstanceTypes)
 	return err

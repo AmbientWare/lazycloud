@@ -46,7 +46,6 @@ func TestQueueDeliversEachMessageOnceInOrder(t *testing.T) {
 		t.Fatalf("peek: %q found=%v err=%v", head, found, err)
 	}
 
-	// Concurrent pops never share a message and lose none.
 	var mu sync.Mutex
 	var got []int
 	var wg sync.WaitGroup
@@ -85,9 +84,6 @@ func TestQueueDeliversEachMessageOnceInOrder(t *testing.T) {
 	}
 }
 
-// emptyReads returns a pool on pool's database whose queries send on the
-// returned channel when they come back empty, as a pop's read of an empty
-// queue does just before it waits.
 func emptyReads(t *testing.T, pool *pgxpool.Pool) (*pgxpool.Pool, <-chan struct{}) {
 	t.Helper()
 	cfg := pool.Config()
@@ -124,7 +120,7 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 	listening, unsubscribe := listener.Subscribe(ChannelQueue, "")
 	defer unsubscribe()
 	go func() { _ = listener.Run(ctx) }()
-	<-listening // Run wakes every subscriber once LISTEN is active.
+	<-listening
 	traced, empty := emptyReads(t, f.pool)
 	waiter := NewStorage(traced, f.cfg, compute.NewCompute(traced, nil, compute.Config{}))
 
@@ -138,8 +134,6 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 		m, found, err := waiter.PopQueueMessage(ctx, listener, f.ws, "wake", time.Minute)
 		done <- popped{m, found, err}
 	}
-	// woken waits for the waiting pop to return; only the put's
-	// notification ends its minute early.
 	woken := func(want string) {
 		t.Helper()
 		select {
@@ -153,19 +147,17 @@ func TestQueuePopWaitsForPut(t *testing.T) {
 	}
 
 	go pop()
-	<-empty // The pop found no queue and waits.
+	<-empty
 	if err := f.storage.PutQueueMessages(ctx, f.ws, "wake", [][]byte{[]byte(`"hello"`)}); err != nil {
 		t.Fatal(err)
 	}
 	woken(`"hello"`)
 
-	// A waiter keeps waiting by name across a delete and a new queue of
-	// the same name.
 	for len(empty) > 0 {
 		<-empty
 	}
 	go pop()
-	<-empty // The pop found the queue empty and waits.
+	<-empty
 	if err := f.storage.DeleteQueue(ctx, f.ws, "wake"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +181,6 @@ func TestQueueDeleteAndSizeLimit(t *testing.T) {
 	if err := f.storage.PutQueueMessages(ctx, f.ws, "q/with/slashes", [][]byte{[]byte("1"), {}}); err != nil {
 		t.Fatal(err)
 	}
-	// A stored empty message is distinct from an empty queue.
 	_, _, _ = f.storage.PopQueueMessage(ctx, nil, f.ws, "q/with/slashes", 0)
 	m, found, err := f.storage.PopQueueMessage(ctx, nil, f.ws, "q/with/slashes", 0)
 	if err != nil || !found || len(m) != 0 {
@@ -235,7 +226,6 @@ func TestMapCompareAndSet(t *testing.T) {
 		t.Fatalf("entry: %+v err=%v", entry, err)
 	}
 
-	// Of concurrent if_absent writes exactly one wins.
 	var wins, conflicts int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -265,7 +255,6 @@ func TestMapCompareAndSet(t *testing.T) {
 	if err := s.DeleteMapEntry(ctx, f.ws, "m", "k", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete of a deleted key: %v", err)
 	}
-	// A key written again after a delete never repeats a revision.
 	again, err := s.SetMapEntry(ctx, f.ws, "m", "k", SetMapEntry{Value: []byte(`2`)})
 	if err != nil || again.Revision == second.Revision || again.Revision == first.Revision {
 		t.Fatalf("rewritten key revision %q, earlier %q and %q", again.Revision, first.Revision, second.Revision)
@@ -293,7 +282,6 @@ func TestMapExpiryKeysAndStats(t *testing.T) {
 	if err != nil || written.ExpiresAt == nil {
 		t.Fatalf("ttl write: %+v err=%v", written, err)
 	}
-	// Without a ttl an existing key keeps its expiry.
 	kept, err := s.SetMapEntry(ctx, f.ws, "m", "c", SetMapEntry{Value: []byte(`"v3"`)})
 	if err != nil || kept.ExpiresAt == nil || !kept.ExpiresAt.Equal(*written.ExpiresAt) {
 		t.Fatalf("write without ttl: %+v, want expiry %v (err %v)", kept, written.ExpiresAt, err)

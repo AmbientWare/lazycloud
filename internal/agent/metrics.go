@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,23 +19,15 @@ import (
 )
 
 const (
-	// defaultMetricsInterval paces sampling. Each pass reads a few cgroup
-	// and proc files per running container and sends one message per host.
 	defaultMetricsInterval = 5 * time.Second
-	// cgroupRoot is where the unified cgroup v2 hierarchy is mounted.
-	cgroupRoot = "/sys/fs/cgroup"
-	// gpuSampleTimeout bounds one nvidia-smi call.
-	gpuSampleTimeout = 2 * time.Second
+	cgroupRoot             = "/sys/fs/cgroup"
+	gpuSampleTimeout       = 2 * time.Second
 )
 
-// usageSource is where a running container's use is read, and the counters
-// of the previous sample. Only the sampling goroutine reads or writes prev.
 type usageSource struct {
 	cgroupDir string
 	pid       int
-	// gpus are the UUIDs of the GPUs Docker gave the container.
-	gpus []string
-	prev *usageCounters
+	gpus      []string
 }
 
 type usageCounters struct {
@@ -44,9 +37,6 @@ type usageCounters struct {
 	netRx, netTx       uint64
 }
 
-// watchUsage finds the container's cgroup from its init process, so the
-// sampler can read it without calling Docker. Under cgroup v1 it finds none
-// and the container goes unsampled.
 func (c *container) watchUsage(ctx context.Context) {
 	inspect, err := c.a.docker.ContainerInspect(ctx, c.dockerName(), client.ContainerInspectOptions{})
 	if err != nil || inspect.Container.State == nil || inspect.Container.State.Pid == 0 {
@@ -68,7 +58,6 @@ func (c *container) watchUsage(ctx context.Context) {
 	c.usage.Store(source)
 }
 
-// cgroupDir is the cgroup v2 directory of pid.
 func cgroupDir(pid int) (string, error) {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cgroup"))
 	if err != nil {
@@ -82,8 +71,6 @@ func cgroupDir(pid int) (string, error) {
 	return "", fmt.Errorf("pid %d has no cgroup v2 hierarchy", pid)
 }
 
-// sampleUsage sends one sample of every running container per interval
-// until ctx ends.
 func (a *Agent) sampleUsage(ctx context.Context) {
 	interval := a.cfg.MetricsInterval
 	if interval <= 0 {
@@ -91,6 +78,7 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	previous := map[*usageSource]*usageCounters{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -106,6 +94,7 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 		a.mu.Unlock()
 		var gpus map[string]*hostproto.GPUSample
 		var samples []*hostproto.ContainerSample
+		sampled := make(map[*usageSource]*usageCounters, len(previous))
 		for _, c := range containers {
 			source := c.usage.Load()
 			if source == nil || c.hasExited() {
@@ -114,10 +103,13 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 			if len(source.gpus) > 0 && gpus == nil {
 				gpus = readGPUs(ctx)
 			}
-			if s := source.sample(c.id, time.Now(), a.topology, gpus); s != nil {
+			s, counters := source.sample(c.id, previous[source], time.Now(), a.topology, gpus)
+			sampled[source] = counters
+			if s != nil {
 				samples = append(samples, s)
 			}
 		}
+		previous = sampled
 		a.metrics.sampling.Observe(time.Since(began).Seconds())
 		a.metrics.samples.Add(float64(len(samples)))
 		if len(samples) > 0 {
@@ -126,31 +118,28 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 	}
 }
 
-// sample reads the counters and returns their change since the previous
-// sample, with CPU time counted on cores; the first reading only primes
-// them. A container whose files are gone has exited and returns nil.
-func (s *usageSource) sample(id string, now time.Time, topology cpu.Topology, gpus map[string]*hostproto.GPUSample) *hostproto.ContainerSample {
-	usage, ok := readKeyed(filepath.Join(s.cgroupDir, "cpu.stat"), "usage_usec")
+func (s *usageSource) sample(id string, prev *usageCounters, now time.Time, topology cpu.Topology,
+	gpus map[string]*hostproto.GPUSample,
+) (*hostproto.ContainerSample, *usageCounters) {
+	usage, ok := readKeyed(filepath.Join(s.cgroupDir, "cpu.stat"))["usage_usec"]
 	if !ok {
-		return nil
+		return nil, prev
 	}
-	mem := readKeyedAll(filepath.Join(s.cgroupDir, "memory.stat"))
+	mem := readKeyed(filepath.Join(s.cgroupDir, "memory.stat"))
 	swap, _ := readNumber(filepath.Join(s.cgroupDir, "memory.swap.current"))
 	diskRead, diskWrite := readIOStat(filepath.Join(s.cgroupDir, "io.stat"))
 	netRx, netTx := readNetDev(filepath.Join("/proc", strconv.Itoa(s.pid), "net", "dev"))
 	current := &usageCounters{at: now, cpuUsec: usage, diskRead: diskRead, diskWrit: diskWrite, netRx: netRx, netTx: netTx}
-	prev := s.prev
-	s.prev = current
 	if prev == nil {
-		return nil
+		return nil, current
 	}
 	elapsed := now.Sub(prev.at).Milliseconds()
 	if elapsed <= 0 {
-		return nil
+		return nil, current
 	}
 	out := &hostproto.ContainerSample{
 		ContainerId:     id,
-		IntervalMs:      uint32(min(elapsed, 1<<31)), //nolint:gosec // Bounded above.
+		IntervalMs:      intervalMs(elapsed),
 		CpuUsageUsec:    topology.CPUTime(delta(current.cpuUsec, prev.cpuUsec)),
 		MemoryRssBytes:  mem["anon"] + mem["file_mapped"],
 		MemorySwapBytes: swap,
@@ -164,10 +153,19 @@ func (s *usageSource) sample(id string, now time.Time, topology cpu.Topology, gp
 			out.Gpus = append(out.Gpus, g)
 		}
 	}
-	return out
+	return out, current
 }
 
-// delta is the counter's growth; a counter that went backwards was reset.
+func intervalMs(elapsed int64) uint32 {
+	switch {
+	case elapsed <= 0:
+		return 0
+	case elapsed > math.MaxUint32:
+		return math.MaxUint32
+	}
+	return uint32(elapsed)
+}
+
 func delta(current, prev uint64) uint64 {
 	if current < prev {
 		return current
@@ -184,8 +182,7 @@ func readNumber(path string) (uint64, bool) {
 	return v, err == nil
 }
 
-// readKeyedAll parses "key value" lines.
-func readKeyedAll(path string) map[string]uint64 {
+func readKeyed(path string) map[string]uint64 {
 	out := map[string]uint64{}
 	data, err := os.ReadFile(path) //nolint:gosec // A cgroup file the agent located.
 	if err != nil {
@@ -203,13 +200,6 @@ func readKeyedAll(path string) map[string]uint64 {
 	return out
 }
 
-func readKeyed(path, key string) (uint64, bool) {
-	values := readKeyedAll(path)
-	v, ok := values[key]
-	return v, ok
-}
-
-// readIOStat sums rbytes and wbytes over the cgroup's devices.
 func readIOStat(path string) (read, write uint64) {
 	data, err := os.ReadFile(path) //nolint:gosec // A cgroup file the agent located.
 	if err != nil {
@@ -234,8 +224,6 @@ func readIOStat(path string) (read, write uint64) {
 	return read, write
 }
 
-// readNetDev sums received and sent bytes over the container's network
-// namespace, leaving out loopback.
 func readNetDev(path string) (rx, tx uint64) {
 	data, err := os.ReadFile(path) //nolint:gosec // The proc file of the container's process.
 	if err != nil {
@@ -261,8 +249,6 @@ func readNetDev(path string) (rx, tx uint64) {
 	return rx, tx
 }
 
-// readGPUs reads every GPU's use, keyed by UUID. A host without
-// nvidia-smi returns none.
 func readGPUs(ctx context.Context) map[string]*hostproto.GPUSample {
 	return gpuSamples(queryGPUs(ctx, gpuSampleTimeout, "uuid,name,utilization.gpu,memory.used,memory.total"))
 }
@@ -274,7 +260,7 @@ func gpuSamples(rows [][]string) map[string]*hostproto.GPUSample {
 		used, _ := strconv.ParseUint(row[3], 10, 64)
 		total, _ := strconv.ParseUint(row[4], 10, 64)
 		out[row[0]] = &hostproto.GPUSample{
-			Name: row[1], UtilizationPercent: uint32(util), //nolint:gosec // Percent.
+			Name: row[1], UtilizationPercent: uint32(util),
 			MemoryUsedBytes: used << 20, MemoryTotalBytes: total << 20,
 		}
 	}

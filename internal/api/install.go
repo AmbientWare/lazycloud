@@ -11,9 +11,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 )
 
-// Agent installs are unauthenticated downloads: the script, and release
-// archives from Config.AgentDistDir laid out as
-// <version>/lazycloud-agent-linux-<arch>.tar.gz.
 func (s *server) installRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /install/agent", s.installScript)
 	mux.HandleFunc("GET /install/agent/{os}/{arch}", s.installArchive)
@@ -32,18 +29,15 @@ func (s *server) installScript(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, script)
 }
 
-// installArchive serves a release archive. Publishing hashed it into the
-// release row and the installer checks that digest, so serving does not
-// read it twice. Without a version it serves the target release.
 func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	osName, arch, version := r.PathValue("os"), r.PathValue("arch"), r.PathValue("version")
 	if osName != "linux" || (arch != "amd64" && arch != "arm64") {
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, "agent archives exist for linux/amd64 and linux/arm64")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent archives exist for linux/amd64 and linux/arm64")
 		return
 	}
 	if s.cfg.AgentDistDir == "" {
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifacts are not configured")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifacts are not configured")
 		return
 	}
 	var release compute.AgentRelease
@@ -56,7 +50,7 @@ func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 		err = compute.ErrNotFound
 	}
 	if errors.Is(err, compute.ErrNotFound) {
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, "agent binary version not found")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary version not found")
 		return
 	}
 	if err != nil {
@@ -64,13 +58,13 @@ func (s *server) installArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := release.SHA256[arch]; !ok {
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifact not found")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifact not found")
 		return
 	}
 	path := filepath.Join(s.cfg.AgentDistDir, release.Version, compute.ArchiveName(arch))
 	f, err := os.Open(path) //nolint:gosec // The version is validated and the file name is fixed.
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifact not found")
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, "agent binary artifact not found")
 		return
 	}
 	defer func() { _ = f.Close() }()

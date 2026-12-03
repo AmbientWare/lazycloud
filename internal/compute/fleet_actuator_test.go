@@ -12,23 +12,22 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// reserveFleet is a platform fleet on a fake EC2 region.
 func reserveFleet(t *testing.T) (owners, *awsEmulator, *fakeEC2) {
 	t.Helper()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	return o, emulator, newFakeEC2(emulator)
 }
 
-// reserve is a platform host in phase with an instance in us-east-2 that
-// sleeps by mode, launched able to hibernate when mode is hibernate.
 func reserve(t *testing.T, o owners, phase compute.Phase, market compute.Market, mode compute.ReserveMode, instance string) compute.HostID {
 	t.Helper()
-	host := newHost(t, o.pool, hostSpec{
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{
 		Provider: compute.ProviderAWS, Phase: phase, Market: market, Region: "us-east-2", Zone: "us-east-2a", InstanceID: instance,
 	})
-	run(t, o.pool, "update hosts set reserve_mode = $2, hibernation_configured = $3, instance_type = 'm7i.large' where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = $2, hibernation_configured = $3, instance_type = 'm7i.large' where id = $1",
 		uuid.UUID(host), string(mode), mode == compute.ReserveHibernate)
 	return host
 }
@@ -42,16 +41,14 @@ func actuate(t *testing.T, o owners) compute.ActuateResult {
 	return result
 }
 
-// expireLeases lets the next pass claim hosts the last one held.
 func expireLeases(t *testing.T, o owners) {
 	t.Helper()
-	run(t, o.pool, "update hosts set launch_lease_until = now() - interval '1 second' where launch_lease_until is not null")
+	dbtest.Exec(t, o.pool, "update hosts set launch_lease_until = now() - interval '1 second' where launch_lease_until is not null")
 }
 
-// ago sets a timestamp column of host to d before now.
 func ago(t *testing.T, o owners, host compute.HostID, column string, d time.Duration) {
 	t.Helper()
-	run(t, o.pool, "update hosts set "+column+" = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), d.Seconds())
+	dbtest.Exec(t, o.pool, "update hosts set "+column+" = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), d.Seconds())
 }
 
 type stopFacts struct {
@@ -106,8 +103,6 @@ values ('s', 'offline', 'platform', 'aws', 'requested', 4000, 16::bigint << 30, 
 		s.Get("TagSpecification.3.ResourceType") != "spot-instances-request" || s.Get("TagSpecification.3.Tag.2.Value") != spot.String() {
 		t.Errorf("spot reserve launch %v, want hibernation, a 100+8 GiB encrypted root and a tagged persistent request", s)
 	}
-	// Hosts that can hold a build, reserves included, get the root
-	// throughput builds need.
 	for host, want := range map[compute.HostID]string{spot: "125", large: "500", serving: "500"} {
 		if got := calls[host.String()].Form.Get("BlockDeviceMapping.1.Ebs.Throughput"); got != want {
 			t.Errorf("root throughput %s MiB/s, want %s", got, want)
@@ -157,8 +152,6 @@ func TestStoppingReserveHibernatesOnceEC2AllowsAndSettlesIntoTheReserve(t *testi
 	if f := stopOf(t, o, host); f.Phase != "stopping" || !f.Requested || f.Evidence != string(compute.EvidenceUnknown) {
 		t.Fatalf("after the hibernation %+v, want stopping with the stop recorded and the image unproven", f)
 	}
-	// The lease holds the host; once it passes, a stop in progress is
-	// left alone.
 	actuate(t, o)
 	expireLeases(t, o)
 	actuate(t, o)
@@ -173,16 +166,13 @@ func TestStoppingReserveHibernatesOnceEC2AllowsAndSettlesIntoTheReserve(t *testi
 	}
 }
 
-// A pass done with a host leaves it for the next look within seconds, not
-// for the claim's two-minute lease. The recheck repeats no stop EC2 is
-// still carrying out.
 func TestAStoppingReserveIsRecheckedWithinSecondsOfItsStopCall(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c030")
 	ec2.add(fakeInstance{ID: "i-0000000000000c030", State: "running", Hibernation: true, Launched: time.Now().Add(-time.Hour)}, host.String())
 	recheck := func() {
-		run(t, o.pool, "update hosts set launch_lease_until = launch_lease_until - interval '10 seconds' where id = $1", uuid.UUID(host))
+		dbtest.Exec(t, o.pool, "update hosts set launch_lease_until = launch_lease_until - interval '10 seconds' where id = $1", uuid.UUID(host))
 		actuate(t, o)
 	}
 
@@ -200,21 +190,17 @@ func TestAStoppingReserveIsRecheckedWithinSecondsOfItsStopCall(t *testing.T) {
 	}
 }
 
-// EC2 refuses to start a stopped Spot instance until it disables its
-// persistent request, so the reserve waits in stopping until then, with
-// its instance's stop recorded, and a resume asked meanwhile starts it
-// once EC2 allows.
 func TestASpotReserveStartsOnlyOnceEC2DisablesItsRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseStopping, compute.MarketSpot, compute.ReserveStop, "i-0000000000000c040")
 	ec2.add(fakeInstance{ID: "i-0000000000000c040", State: "stopped", SpotRequest: "sir-0000c040"}, host.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000c040", State: "active", Instance: "i-0000000000000c040"}, host.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000c040', stop_requested_at = now() where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000c040', stop_requested_at = now() where id = $1", uuid.UUID(host))
 	waiting := reserve(t, o, compute.PhaseStopping, compute.MarketSpot, compute.ReserveStop, "i-0000000000000c041")
 	ec2.add(fakeInstance{ID: "i-0000000000000c041", State: "stopped", SpotRequest: "sir-0000c041"}, waiting.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000c041", State: "active", Instance: "i-0000000000000c041"}, waiting.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000c041', stop_requested_at = now() where id = $1", uuid.UUID(waiting))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000c041', stop_requested_at = now() where id = $1", uuid.UUID(waiting))
 
 	actuate(t, o)
 	for _, h := range []compute.HostID{host, waiting} {
@@ -222,7 +208,7 @@ func TestASpotReserveStartsOnlyOnceEC2DisablesItsRequest(t *testing.T) {
 			t.Fatalf("reserve with its Spot request still active %+v, want stopping with its instance's stop recorded", f)
 		}
 	}
-	run(t, o.pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(waiting))
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(waiting))
 	expireLeases(t, o)
 	actuate(t, o)
 	if n := len(emulator.calls("StartInstances")); n != 0 {
@@ -239,17 +225,13 @@ func TestASpotReserveStartsOnlyOnceEC2DisablesItsRequest(t *testing.T) {
 	}
 }
 
-// EC2 holds a stopped Spot reserve's request active for up to 165 s, and
-// longer when it is slow. A resumed reserve waits for the request however
-// long it stays active, and starts once EC2 disables it; reconcile ends a
-// reserve that never resumes.
 func TestAResumedSpotReserveWaitsForASlowDisable(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseResuming, compute.MarketSpot, compute.ReserveStop, "i-0000000000000c042")
 	ec2.add(fakeInstance{ID: "i-0000000000000c042", State: "stopped", SpotRequest: "sir-0000c042"}, host.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000c042", State: "active", Instance: "i-0000000000000c042"}, host.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000c042', stop_requested_at = now(), stopped_at = now() - interval '10 minutes' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000c042', stop_requested_at = now(), stopped_at = now() - interval '10 minutes' where id = $1", uuid.UUID(host))
 
 	actuate(t, o)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseResuming) || len(emulator.calls("StartInstances")) != 0 {
@@ -263,15 +245,13 @@ func TestAResumedSpotReserveWaitsForASlowDisable(t *testing.T) {
 	}
 }
 
-// A reserve stopped for an hour waits out a failed read of its Spot
-// request instead of taking it as stuck.
 func TestAResumedSpotReserveWaitsOutAnUnreadRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseResuming, compute.MarketSpot, compute.ReserveStop, "i-0000000000000c043")
 	ec2.add(fakeInstance{ID: "i-0000000000000c043", State: "stopped", SpotRequest: "sir-0000c043"}, host.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000c043", State: "disabled", Instance: "i-0000000000000c043"}, host.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000c043', stopped_at = now() - interval '1 hour' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000c043', stopped_at = now() - interval '1 hour' where id = $1", uuid.UUID(host))
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
 		return ec2Error(http.StatusForbidden, "UnauthorizedOperation", "You are not authorized to perform this operation."),
 			call.Action == "DescribeSpotInstanceRequests"
@@ -288,17 +268,15 @@ func TestAResumedSpotReserveWaitsOutAnUnreadRequest(t *testing.T) {
 	}
 }
 
-// EC2 names a hibernation in the stop reason; a hibernation that stopped
-// for another reason saved no image.
 func TestAHibernationStoppedForAnotherReasonSavedNoImage(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c007")
 	ec2.add(fakeInstance{ID: "i-0000000000000c007", State: "stopped", Hibernation: true, StateReason: "Client.InstanceInitiatedShutdown"}, host.String())
-	run(t, o.pool, "update hosts set stop_requested_at = now(), image_evidence = 'unknown' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now(), image_evidence = 'unknown' where id = $1", uuid.UUID(host))
 	plain := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000c008")
 	ec2.add(fakeInstance{ID: "i-0000000000000c008", State: "stopped", StateReason: "Client.UserInitiatedShutdown"}, plain.String())
-	run(t, o.pool, "update hosts set stop_requested_at = now(), image_evidence = 'unavailable' where id = $1", uuid.UUID(plain))
+	dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now(), image_evidence = 'unavailable' where id = $1", uuid.UUID(plain))
 	actuate(t, o)
 	if f := stopOf(t, o, host); f.Phase != "stopped" || f.Evidence != string(compute.EvidenceFailed) {
 		t.Fatalf("hibernation stopped otherwise %+v, want stopped with the image failed", f)
@@ -344,7 +322,6 @@ func TestAnInstanceThatCannotHibernateStopsPlainlyAtOnce(t *testing.T) {
 	o, emulator, ec2 := reserveFleet(t)
 	refused := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c003")
 	ec2.add(fakeInstance{ID: "i-0000000000000c003", State: "running", Hibernation: true, Launched: time.Now().Add(-5 * time.Minute)}, refused.String())
-	// Launched without hibernation, whatever the host asks for.
 	unconfigured := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c004")
 	ec2.add(fakeInstance{ID: "i-0000000000000c004", State: "running", Launched: time.Now().Add(-5 * time.Minute)}, unconfigured.String())
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
@@ -373,8 +350,7 @@ func TestAStopPendingTenMinutesIsForcedAndALostStopAnswerIsNotRepeated(t *testin
 	o, emulator, ec2 := reserveFleet(t)
 	stuck := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000c005")
 	ec2.add(fakeInstance{ID: "i-0000000000000c005", State: "stopping", Launched: time.Now().Add(-time.Hour)}, stuck.String())
-	run(t, o.pool, "update hosts set stop_requested_at = now() - interval '11 minutes', image_evidence = 'unavailable' where id = $1", uuid.UUID(stuck))
-	// EC2 took this stop but its answer never came back.
+	dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now() - interval '11 minutes', image_evidence = 'unavailable' where id = $1", uuid.UUID(stuck))
 	lost := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c006")
 	ec2.add(fakeInstance{ID: "i-0000000000000c006", State: "stopping", Hibernation: true, Launched: time.Now().Add(-time.Hour)}, lost.String())
 
@@ -389,11 +365,9 @@ func TestAStopPendingTenMinutesIsForcedAndALostStopAnswerIsNotRepeated(t *testin
 	if f := stopOf(t, o, lost); !f.Requested || f.Evidence != string(compute.EvidenceUnknown) {
 		t.Fatalf("host with a lost answer %+v, want its hibernation recorded", f)
 	}
-	// Both answers lost: EC2 stopped it plainly before the actuator saw
-	// the stop. The last stop's saved image says nothing about this one.
 	unseen := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000c009")
 	ec2.add(fakeInstance{ID: "i-0000000000000c009", State: "stopped", Hibernation: true, StateReason: "Client.InstanceInitiatedShutdown"}, unseen.String())
-	run(t, o.pool, "update hosts set image_evidence = 'saved' where id = $1", uuid.UUID(unseen))
+	dbtest.Exec(t, o.pool, "update hosts set image_evidence = 'saved' where id = $1", uuid.UUID(unseen))
 	expireLeases(t, o)
 	actuate(t, o)
 	if n := len(emulator.calls("StopInstances")); n != 1 {
@@ -404,14 +378,12 @@ func TestAStopPendingTenMinutesIsForcedAndALostStopAnswerIsNotRepeated(t *testin
 	}
 }
 
-// A resumed reserve starts once, and a start EC2 refuses for capacity
-// leaves it stopped in the reserve with its zone cooled.
 func TestResumeStartsTheReserveOnceAndARefusedStartKeepsIt(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	host := reserve(t, o, compute.PhaseResuming, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000d001")
 	ec2.add(fakeInstance{ID: "i-0000000000000d001", State: "stopped", Hibernation: true}, host.String())
-	run(t, o.pool, "update hosts set stop_requested_at = now(), stopped_at = now(), image_evidence = 'saved' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now(), stopped_at = now(), image_evidence = 'saved' where id = $1", uuid.UUID(host))
 
 	if r := actuate(t, o); r.Started != 1 {
 		t.Fatalf("actuate %+v, want one start", r)
@@ -428,7 +400,7 @@ func TestResumeStartsTheReserveOnceAndARefusedStartKeepsIt(t *testing.T) {
 	spot := reserve(t, o, compute.PhaseResuming, compute.MarketSpot, compute.ReserveStop, "i-0000000000000d002")
 	ec2.add(fakeInstance{ID: "i-0000000000000d002", State: "stopped", SpotRequest: "sir-0000d002"}, spot.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000d002", State: "disabled", Instance: "i-0000000000000d002"}, spot.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000d002' where id = $1", uuid.UUID(spot))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000d002' where id = $1", uuid.UUID(spot))
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
 		return ec2Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "There is no Spot capacity available"),
 			call.Action == "StartInstances" && call.Form.Get("InstanceId.1") == "i-0000000000000d002"
@@ -449,8 +421,6 @@ from hosts where id = $1`, uuid.UUID(spot))
 	}
 }
 
-// A persistent request whose instance was replaced while the fleet was not
-// looking ends with every instance it launched.
 func TestTerminatingASpotReserveEndsEveryInstanceItsRequestLaunched(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -458,7 +428,7 @@ func TestTerminatingASpotReserveEndsEveryInstanceItsRequestLaunched(t *testing.T
 	ec2.add(fakeInstance{ID: "i-0000000000000d003", State: "stopped", SpotRequest: "sir-0000d003"}, host.String())
 	ec2.add(fakeInstance{ID: "i-0000000000000d004", State: "running", SpotRequest: "sir-0000d003", Tags: map[string]string{}}, "")
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000d003", State: "active", Instance: "i-0000000000000d004"}, host.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000d003' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000d003' where id = $1", uuid.UUID(host))
 
 	if r := actuate(t, o); r.Terminated != 1 {
 		t.Fatalf("actuate %+v, want the reserve terminated", r)
@@ -480,22 +450,17 @@ func TestReconcileKeepsReservesStoppedAndCancelsOrphanSpotRequests(t *testing.T)
 	ec2.add(fakeInstance{ID: "i-0000000000000e001", State: "stopped", Hibernation: true}, stopped.String())
 	settling := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000e002")
 	ec2.add(fakeInstance{ID: "i-0000000000000e002", State: "stopped"}, settling.String())
-	run(t, o.pool, "update hosts set stop_requested_at = now() where id = $1", uuid.UUID(settling))
-	// Proving itself, not asked to stop: EC2 stopped it.
+	dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now() where id = $1", uuid.UUID(settling))
 	preparing := reserve(t, o, compute.PhasePreparing, compute.MarketSpot, compute.ReserveStop, "i-0000000000000e003")
 	ec2.add(fakeInstance{ID: "i-0000000000000e003", State: "stopped"}, preparing.String())
-	// Started by someone else long ago and never resumed.
 	woken := reserve(t, o, compute.PhaseStopped, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000e004")
 	ec2.add(fakeInstance{ID: "i-0000000000000e004", State: "running", Launched: time.Now().Add(-time.Hour)}, woken.String())
-	// A request whose host is gone, and one whose host still lives.
 	ec2.add(fakeInstance{ID: "i-0000000000000e005", State: "running", SpotRequest: "sir-0000e005"}, uuid.NewString())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000e005", State: "active", Instance: "i-0000000000000e005"}, uuid.NewString())
 	live := reserve(t, o, compute.PhaseStopped, compute.MarketSpot, compute.ReserveStop, "i-0000000000000e006")
 	ec2.add(fakeInstance{ID: "i-0000000000000e006", State: "stopped", SpotRequest: "sir-0000e006"}, live.String())
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000e006", State: "disabled", Instance: "i-0000000000000e006"}, live.String())
-	run(t, o.pool, "update hosts set spot_request_id = 'sir-0000e006' where id = $1", uuid.UUID(live))
-	// A request a stale launch made for the live reserve, which records
-	// another.
+	dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000e006' where id = $1", uuid.UUID(live))
 	ec2.addRequest(fakeSpotRequest{ID: "sir-0000e007", State: "open"}, live.String())
 
 	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
@@ -512,7 +477,6 @@ func TestReconcileKeepsReservesStoppedAndCancelsOrphanSpotRequests(t *testing.T)
 	if _, failure := hostPhase(t, o.pool, preparing); failure == nil || *failure != string(compute.FailureProviderStopped) {
 		t.Errorf("preparing host failure %v, want provider_stopped", failure)
 	}
-	// Reconcile ends the orphan; the actuator ends the hosts it moved.
 	actuate(t, o)
 	for id, want := range map[string]string{
 		"i-0000000000000e001": "stopped", "i-0000000000000e003": "shutting-down", "i-0000000000000e004": "shutting-down",
@@ -533,8 +497,6 @@ func TestReconcileKeepsReservesStoppedAndCancelsOrphanSpotRequests(t *testing.T)
 	}
 }
 
-// A serving Spot host's one-time request ends with its instance; the
-// platform may not cancel it, so termination must not try.
 func TestServingSpotHostsTerminateWithoutTheirOneTimeRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
@@ -551,7 +513,7 @@ values ('s', 'offline', 'platform', 'aws', 'requested', 1500, 6::bigint << 30, '
 	if request := scan[*string](t, o.pool, "select spot_request_id from hosts where id = $1", host); request != nil {
 		t.Fatalf("serving host recorded one-time request %s", *request)
 	}
-	run(t, o.pool, "update hosts set phase = 'terminating' where id = $1", host)
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'terminating' where id = $1", host)
 	if r := actuate(t, o); r.Terminated != 1 {
 		t.Fatalf("actuate %+v, want the host terminated", r)
 	}
@@ -563,7 +525,6 @@ values ('s', 'offline', 'platform', 'aws', 'requested', 1500, 6::bigint << 30, '
 func TestAStopThatCannotHappenRetiresTheHostInsteadOfWaiting(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
-	// A serving one-time Spot host sent to the reserve cannot stop.
 	oneTime := reserve(t, o, compute.PhaseStopping, compute.MarketSpot, compute.ReserveStop, "i-0000000000000c010")
 	ec2.add(fakeInstance{ID: "i-0000000000000c010", State: "running", SpotRequest: "sir-0000c010"}, oneTime.String())
 	refused := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000c011")
@@ -594,7 +555,6 @@ func TestAStopThatCannotHappenRetiresTheHostInsteadOfWaiting(t *testing.T) {
 		}
 	}
 
-	// A stop that never completes ends once its window passes.
 	ago(t, o, throttled, "phase_at", 25*time.Minute)
 	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 		t.Fatal(err)
@@ -609,9 +569,6 @@ func TestAStopThatCannotHappenRetiresTheHostInsteadOfWaiting(t *testing.T) {
 	}
 }
 
-// Time the scheduler was down never ends a stop EC2 took: a reserve EC2
-// stopped while no scheduler ran, past the window and past a forced stop,
-// is recorded stopped, not failed.
 func TestAStopEC2TookSurvivesTheSchedulerBeingDown(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -629,8 +586,6 @@ func TestAStopEC2TookSurvivesTheSchedulerBeingDown(t *testing.T) {
 	}
 }
 
-// A stop EC2 took but never finished ends once two forced stops ran out
-// from its first request.
 func TestAStopStuckStoppingEndsAfterTheForcedStops(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -646,9 +601,6 @@ func TestAStopStuckStoppingEndsAfterTheForcedStops(t *testing.T) {
 	}
 }
 
-// A host's phase changes are kept in order, which wake counts, time
-// asleep and time to ready are read from; and what the platform's hosts
-// bought at a loss cost today counts the time their instances ran.
 func TestHostHistoryRecordsEachPhaseAndTheCostOfAtLossHosts(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -659,13 +611,13 @@ func TestHostHistoryRecordsEachPhaseAndTheCostOfAtLossHosts(t *testing.T) {
 		t.Fatalf("history %q, want stopping then stopped", got)
 	}
 
-	ready := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseReady, Market: compute.MarketOnDemand,
+	ready := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseReady, Market: compute.MarketOnDemand,
 		Region: "us-east-2", Zone: "us-east-2a", InstanceID: "i-0000000000000c032"})
-	run(t, o.pool, `update hosts set margin_waived = true, hourly_micros = 3600000 where id = $1`, uuid.UUID(ready))
-	run(t, o.pool, `update host_phase_changes set at = greatest(now() - interval '10 minutes', date_trunc('day', now() at time zone 'utc') at time zone 'utc')
+	dbtest.Exec(t, o.pool, `update hosts set margin_waived = true, hourly_micros = 3600000 where id = $1`, uuid.UUID(ready))
+	dbtest.Exec(t, o.pool, `update host_phase_changes set at = greatest(now() - interval '10 minutes', date_trunc('day', now() at time zone 'utc') at time zone 'utc')
 where host_id = $1`, uuid.UUID(ready))
 	ran := scan[float64](t, o.pool, `select extract(epoch from now() - min(at)) from host_phase_changes where host_id = $1`, uuid.UUID(ready))
-	spent, err := compute.New(o.pool).AtLossSpentToday(t.Context())
+	spent, err := compute.New(o.pool).AtLossSpentToday(t.Context(), compute.BilledPhases())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,15 +626,12 @@ where host_id = $1`, uuid.UUID(ready))
 	}
 }
 
-// A stop EC2 refuses outright, as under a role without ec2:StopInstances,
-// retires the host and cools its offer, so the next reserve pass buys the
-// reserve elsewhere instead of a host that would be refused the same way.
 func TestARefusedStopCoolsItsOfferSoTheNextPassBuysElsewhere(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
 	used(t, o)
 	host := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000c021")
-	run(t, o.pool, "update hosts set instance_type = 'c6a.2xlarge' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set instance_type = 'c6a.2xlarge' where id = $1", uuid.UUID(host))
 	ec2.add(fakeInstance{ID: "i-0000000000000c021", State: "running", Type: "c6a.2xlarge"}, host.String())
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
 		return ec2Error(http.StatusForbidden, "UnauthorizedOperation", "You are not authorized to perform this operation."),
@@ -706,8 +655,6 @@ and region = 'us-east-2' and market = 'on_demand'`); n != 0 {
 	}
 }
 
-// Reconcile reads hosts, then EC2. A host the session or actuator moves in
-// between keeps its new phase and its instance.
 func TestReconcileLeavesAHostThatMovedSinceItsSnapshot(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -720,10 +667,8 @@ func TestReconcileLeavesAHostThatMovedSinceItsSnapshot(t *testing.T) {
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
 		if call.Action == "DescribeInstances" && !moved {
 			moved = true
-			// The session proved one and the actuator stopped it; the
-			// other's agent said Hello.
-			run(t, o.pool, "update hosts set phase = 'stopping', phase_at = now(), stop_requested_at = now() where id = $1", uuid.UUID(stopping))
-			run(t, o.pool, "update hosts set phase = 'joining', phase_at = now() where id = $1", uuid.UUID(joined))
+			dbtest.Exec(t, o.pool, "update hosts set phase = 'stopping', phase_at = now(), stop_requested_at = now() where id = $1", uuid.UUID(stopping))
+			dbtest.Exec(t, o.pool, "update hosts set phase = 'joining', phase_at = now() where id = $1", uuid.UUID(joined))
 			ec2.instances["i-0000000000000e010"].State = "stopping"
 		}
 		return awsReply{}, false
@@ -743,15 +688,12 @@ func TestReconcileLeavesAHostThatMovedSinceItsSnapshot(t *testing.T) {
 	}
 }
 
-// A reserve whose start EC2 refused waits out the capacity cooldown, even
-// in a pool a launch walk refused first, so the work it was resumed for
-// buys a host on the next pass rather than resuming it again.
 func TestARefusedStartLetsItsWorkBuy(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
 	host := stoppedReserve(t, o, "m7i.xlarge", "i-0000000000000d101")
 	ec2.add(fakeInstance{ID: "i-0000000000000d101", State: "stopped", Type: "m7i.xlarge"}, host.String())
-	run(t, o.pool, `insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason, walk)
+	dbtest.Exec(t, o.pool, `insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason, walk)
 values ('platform', 'us-east-2', 'use2-az1', 'm7i.xlarge', 'on_demand', now() + interval '10 minutes', interval '10 minutes', 'refused', gen_random_uuid())`)
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
@@ -772,8 +714,6 @@ values ('platform', 'us-east-2', 'use2-az1', 'm7i.xlarge', 'on_demand', now() + 
 	}
 }
 
-// A terminating host whose instance EC2 is shutting down is ending
-// already: the actuator asks EC2 to terminate it no more.
 func TestAShuttingDownInstanceIsNotTerminatedAgain(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
@@ -788,9 +728,6 @@ func TestAShuttingDownInstanceIsNotTerminatedAgain(t *testing.T) {
 	}
 }
 
-// A Spot GPU host bought for work runs on a persistent request that stops
-// on interruption, so it can return to the reserve when it leaves; a Spot
-// CPU host stays on a one-time request.
 func TestSpotGPUWorkHostsLaunchOnPersistentRequests(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
@@ -821,17 +758,13 @@ values ('w', 'offline', 'platform', 'aws', 'requested', 2000, 8::bigint << 30, '
 	}
 }
 
-// Two scheduler replicas run the actuator and retirement on every wake while
-// reconcile compares the fleet with EC2, whose reads lag its writes by two
-// seconds. Every instance a host row records is terminated once, by a
-// caller that holds the row's lease.
 func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 	o, emulator, ec2 := reserveFleet(t)
 	ec2.lag = 2 * time.Second
 	var instances []string
 	for n := range 4 {
 		id := fmt.Sprintf("i-00000000000007%03d", n)
-		host := newHost(t, o.pool, hostSpec{
+		host := compute.NewTestHost(t, o.pool, compute.TestHost{
 			Provider: compute.ProviderAWS, Phase: compute.PhaseDraining, Market: compute.MarketOnDemand,
 			Region: "us-east-2", Zone: "us-east-2a", InstanceID: id,
 		})
@@ -841,7 +774,7 @@ func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 	for n := range 2 {
 		id := fmt.Sprintf("i-00000000000008%03d", n)
 		host := reserve(t, o, compute.PhaseStopped, compute.MarketOnDemand, compute.ReserveStop, id)
-		run(t, o.pool, "update hosts set phase = 'terminating', state = 'retired' where id = $1", uuid.UUID(host))
+		dbtest.Exec(t, o.pool, "update hosts set phase = 'terminating', state = 'retired' where id = $1", uuid.UUID(host))
 		ec2.add(fakeInstance{ID: id, State: "stopped"}, host.String())
 		instances = append(instances, id)
 	}
@@ -862,9 +795,12 @@ func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 		}
 		return awsReply{}, false
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 	loop := func(every time.Duration, pass func(context.Context)) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
@@ -883,6 +819,16 @@ func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 		})
 	}
 	loop(300*time.Millisecond, func(ctx context.Context) { _ = o.compute.Reconcile(ctx, discard()) })
+	deadline := time.After(time.Minute)
+	for ended := 0; ended < len(instances); {
+		select {
+		case <-deadline:
+			t.Fatal("the instances' hosts never ended")
+		case <-time.After(50 * time.Millisecond):
+		}
+		ended = scan[int](t, o.pool, "select count(*)::int from hosts where instance_id = any($1) and phase in ('deleted', 'failed')", instances)
+	}
+	cancel()
 	wg.Wait()
 	calls := map[string]int{}
 	for _, c := range emulator.calls("TerminateInstances") {
@@ -900,36 +846,21 @@ func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 	}
 }
 
-// A drained host that runs nothing moves to terminating as the actuator
-// claims it, and its session and the planners are woken in that statement.
 func TestADrainedHostTerminatingWakesItsSessionAndThePlanners(t *testing.T) {
 	o, _, ec2 := reserveFleet(t)
-	host := newHost(t, o.pool, hostSpec{
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{
 		Provider: compute.ProviderAWS, Phase: compute.PhaseDraining, Market: compute.MarketOnDemand,
 		Region: "us-east-2", Zone: "us-east-2a", InstanceID: "i-0000000000000d901",
 	})
 	ec2.add(fakeInstance{ID: "i-0000000000000d901", State: "running"}, host.String())
-	conn, err := o.pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(t.Context(), "listen lc_host; listen lc_compute"); err != nil {
-		t.Fatal(err)
-	}
+	next := dbtest.Listen(t, o.pool, database.ChannelHost, compute.ChannelCompute)
 	actuate(t, o)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseTerminating) {
 		t.Fatalf("drained host is %s, want terminating", phase)
 	}
 	woke := map[string]bool{}
 	for range 2 {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		n, err := conn.Conn().WaitForNotification(ctx)
-		cancel()
-		if err != nil {
-			t.Fatalf("after %v: %v", woke, err)
-		}
-		if n.Payload == host.String() {
+		if n := next(); n.Payload == host.String() {
 			woke[n.Channel] = true
 		}
 	}
@@ -938,8 +869,6 @@ func TestADrainedHostTerminatingWakesItsSessionAndThePlanners(t *testing.T) {
 	}
 }
 
-// A connected account's reserve launches, hibernates and resumes as a
-// platform reserve does, every call through the account's role.
 func TestAConnectedAccountsReserveSleepsAndWakesThroughItsRole(t *testing.T) {
 	t.Parallel()
 	o, emulator, customer := connectionFleet(t)
@@ -961,7 +890,7 @@ returning id`, conn.ID))
 	}
 	instance := scan[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(host))
 	ec2.set(instance, func(i *fakeInstance) { i.State, i.Launched = "running", time.Now().Add(-3*time.Minute) })
-	run(t, o.pool, "update hosts set phase = 'stopping', launch_lease_until = null where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'stopping', launch_lease_until = null where id = $1", uuid.UUID(host))
 	if r := actuate(t, o); r.Stopped != 1 {
 		t.Fatalf("actuate %+v, want the reserve hibernated", r)
 	}
@@ -972,7 +901,7 @@ returning id`, conn.ID))
 	if f := stopOf(t, o, host); f.Phase != "stopped" {
 		t.Fatalf("reserve %+v, want stopped", f)
 	}
-	run(t, o.pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(host))
 	expireLeases(t, o)
 	if r := actuate(t, o); r.Started != 1 {
 		t.Fatalf("actuate %+v, want the reserve started", r)

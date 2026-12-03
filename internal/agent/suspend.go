@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -14,12 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// sleepThreshold is the smallest growth of the sleep gap counted as a sleep;
-// smaller growth is clock noise.
 const sleepThreshold = time.Second
 
-// clockJumpHorizon is how far ahead the clock jump timer is armed. It only
-// has to never expire.
 const clockJumpHorizon = 10 * 365 * 24 * time.Hour
 
 // sleepClock is the kernel's view of sleep. CLOCK_MONOTONIC stops while the
@@ -27,10 +24,7 @@ const clockJumpHorizon = 10 * 365 * 24 * time.Hour
 // of each sleep. The kernel treats a resume as a wall clock change, which is
 // what jumped waits for.
 type sleepClock interface {
-	// gap is CLOCK_BOOTTIME minus CLOCK_MONOTONIC.
 	gap() time.Duration
-	// jumped returns once the wall clock jumped, or with an error once the
-	// watch failed or ctx ended.
 	jumped(ctx context.Context) error
 	close() error
 }
@@ -42,8 +36,6 @@ type kernelClock struct {
 	timer *os.File
 }
 
-// openKernelClock fails where the kernel cannot give the clock jump notice;
-// without it the agent would not see a resume.
 func openKernelClock() (*kernelClock, error) {
 	fd, err := unix.TimerfdCreate(unix.CLOCK_REALTIME, unix.TFD_NONBLOCK|unix.TFD_CLOEXEC)
 	if err != nil {
@@ -67,7 +59,11 @@ func (c *kernelClock) arm() error {
 	at := unix.NsecToTimespec(time.Now().Add(clockJumpHorizon).UnixNano())
 	var setErr error
 	if err := conn.Control(func(fd uintptr) {
-		setErr = unix.TimerfdSettime(int(fd), unix.TFD_TIMER_ABSTIME|unix.TFD_TIMER_CANCEL_ON_SET, &unix.ItimerSpec{Value: at}, nil) //nolint:gosec // A descriptor fits an int.
+		if fd > math.MaxInt {
+			setErr = fmt.Errorf("descriptor %d is out of range", fd)
+			return
+		}
+		setErr = unix.TimerfdSettime(int(fd), unix.TFD_TIMER_ABSTIME|unix.TFD_TIMER_CANCEL_ON_SET, &unix.ItimerSpec{Value: at}, nil)
 	}); err != nil {
 		return fmt.Errorf("arm the clock jump timer: %w", err)
 	}
@@ -105,9 +101,6 @@ func (c *kernelClock) jumped(ctx context.Context) error {
 
 func (c *kernelClock) close() error { return c.timer.Close() } //nolint:wrapcheck // Closing a local descriptor.
 
-// watchSleep wakes on every wall clock jump and, when the machine slept,
-// brings the agent back at once. A watch that fails ends Run, since a
-// resume would then go unseen.
 func (a *Agent) watchSleep(ctx context.Context) {
 	last := a.clock.gap()
 	for {
@@ -128,10 +121,6 @@ func (a *Agent) watchSleep(ctx context.Context) {
 	}
 }
 
-// resumed ends whatever the sleep left waiting on the network: it closes the
-// server sockets, whose peers are gone, and reconnects the session without
-// backoff. A Spot notice whose reclaim time passed during the sleep no longer
-// stands, and the watcher reads the current one at once.
 func (a *Agent) resumed() {
 	a.conns.closeAll()
 	for _, conn := range a.serverConns {
@@ -150,7 +139,6 @@ func (a *Agent) resumed() {
 	}
 }
 
-// signal wakes the one waiter on ch without blocking.
 func signal(ch chan struct{}) {
 	select {
 	case ch <- struct{}{}:

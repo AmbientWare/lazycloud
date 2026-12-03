@@ -14,7 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// sentStream is a session stream that keeps what the server sends.
 type sentStream struct {
 	grpc.BidiStreamingServer[hostproto.HostMessage, hostproto.ServerMessage]
 	sent []*hostproto.PrepareReserve
@@ -27,9 +26,6 @@ func (s *sentStream) Send(m *hostproto.ServerMessage) error {
 	return nil
 }
 
-// A PrepareReserve left unanswered for ReserveAttemptTimeout is superseded
-// by a fresh attempt of the same request, and only the fresh one's answer
-// counts.
 func TestAnUnansweredReserveAttemptIsSupersededAfterItsTimeout(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

@@ -10,14 +10,13 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 func (f *fixture) secondHost() compute.HostID {
 	f.t.Helper()
-	var host uuid.UUID
-	f.exec(`insert into hosts (name, token_hash, state, cpu_millis, memory_bytes) values ('h2', sha256(gen_random_uuid()::text::bytea), 'online', 1000, 1000) returning id`, &host)
-	return compute.HostID(host)
+	return compute.HostID(dbtest.NewHost(f.t, f.pool, 1000, 1000))
 }
 
 func (f *fixture) containerOn(host compute.HostID) uuid.UUID {
@@ -28,8 +27,6 @@ func (f *fixture) containerOn(host compute.HostID) uuid.UUID {
 	return id
 }
 
-// TestGenerationsNameTheirIndexBySHA256: a generation's index key is built
-// from its sha256, so one that is not a sha256 is refused.
 func TestGenerationsNameTheirIndexBySHA256(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -45,8 +42,6 @@ func TestGenerationsNameTheirIndexBySHA256(t *testing.T) {
 	}
 }
 
-// TestHolderOnALostHostReleasesTheDisk: a holder that stopped normally but
-// never released keeps the disk only while its host can still release it.
 func TestHolderOnALostHostReleasesTheDisk(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -56,14 +51,12 @@ func TestHolderOnALostHostReleasesTheDisk(t *testing.T) {
 	if _, err := s.AcquireDisk(ctx, f.host, first, "root"); err != nil {
 		t.Fatal(err)
 	}
-	// An attached disk names the workload holding it.
 	if disk, err := s.GetDisk(ctx, f.ws, "root"); err != nil || disk.Holder == nil ||
 		*disk.Holder != (apitypes.WorkloadRef{App: "app", Kind: apitypes.WorkloadKindFunction, Name: "fn"}) {
 		t.Fatalf("disk holder: %+v err=%v", disk, err)
 	}
 	f.stop(first, "stopped")
 
-	// The stopped holder still needs its grant for the final publish.
 	workspaces, err := s.HostMountWorkspaces(ctx, f.host)
 	if err != nil || !slices.Contains(workspaces, f.ws) {
 		t.Fatalf("grant workspaces of a saving holder's host: %v err=%v", workspaces, err)
@@ -85,8 +78,6 @@ func TestHolderOnALostHostReleasesTheDisk(t *testing.T) {
 	}
 }
 
-// TestDeletingTheHolderContainerEndsTheLease: the lease's holder and token
-// clear together, so the row check holds.
 func TestDeletingTheHolderContainerEndsTheLease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -103,10 +94,6 @@ func TestDeletingTheHolderContainerEndsTheLease(t *testing.T) {
 	}
 }
 
-// TestSupersededUploadsGoToTheHolder: a generation a container uploads after
-// losing the disk is handed to the holder that records the next one, also
-// on a replay, until it collects its index; the recorded index stays
-// uncollectable.
 func TestSupersededUploadsGoToTheHolder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -130,7 +117,6 @@ func TestSupersededUploadsGoToTheHolder(t *testing.T) {
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, lost, 100); !errors.Is(err, ErrStaleLease) {
 		t.Fatalf("an upload after losing the disk: %v", err)
 	}
-	// A replay, as after a lost reply, returns them again.
 	for range 2 {
 		orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(2), 100)
 		if err != nil || !slices.Equal(orphans, []DiskGeneration{lost}) {

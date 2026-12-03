@@ -9,16 +9,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// The statements every completion or claim runs cost the same with 100 or
-// 10,000 tasks queued behind them, over 20,000 finished ones: they reach
-// tasks by key or through a bounded prefix of a partial index, never by
-// walking the backlog. That holds both with fresh statistics and with
-// statistics taken before the queue filled, which is what production has
-// between autovacuum runs and what made the planner walk the queued index.
 func TestPerCompletionCostIgnoresBacklog(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	f := newRelease(t, pool, `{"autoscaler": {"max_containers": 4, "tasks_per_container": 4}}`)
+	f := deployedFunction(t, pool, `{"autoscaler": {"max_containers": 4, "tasks_per_container": 4}}`)
 	host := newHost(t, pool)
 	container := readyContainer(t, pool, f, host, time.Minute)
 	upstream := attemptOn(t, pool, f, container, time.Second)
@@ -27,7 +21,7 @@ func TestPerCompletionCostIgnoresBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := []uuid.UUID{upstreamTask}
-	addHistory(t, pool, f, host, 20_000)
+	addHistory(t, pool, f, host, grownHistory)
 	queueTasks(t, pool, f, 100, 0)
 	var queued []uuid.UUID
 	if err := pool.QueryRow(t.Context(),
@@ -46,12 +40,12 @@ func TestPerCompletionCostIgnoresBacklog(t *testing.T) {
 		{"next queued", nextQueuedAt, []any{f.release}},
 		{"live work", hasLiveWork, nil},
 	}
-	exec(t, pool, "analyze")
+	dbtest.Exec(t, pool, "analyze")
 	small := costAt(t, pool, scans, "100 queued", 0)
 	queueTasks(t, pool, f, 9_900, 0)
 	stale := costAt(t, pool, scans, "10,000 queued, statistics from 100", 500)
 	constantCost(t, small, stale, "9,900 more queued tasks with statistics from before them")
-	exec(t, pool, "analyze")
+	dbtest.Exec(t, pool, "analyze")
 	fresh := costAt(t, pool, scans, "10,000 queued", 500)
 	constantCost(t, small, fresh, "9,900 more queued tasks")
 }

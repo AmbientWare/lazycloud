@@ -25,10 +25,6 @@ func TestSchemaPatternsCompile(t *testing.T) {
 	}
 }
 
-// TestStorageRoutes checks the public storage contract end to end through
-// validation, authorization and error mapping: names and keys with slashes
-// travel escaped, absence differs from errors, and typed errors keep their
-// codes.
 func TestStorageRoutes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -109,22 +105,15 @@ func TestStorageRoutes(t *testing.T) {
 	}
 }
 
-// A secret write's precondition decides whether it may create the secret or
-// replace its value.
 func TestSecretWritesHonorTheirPrecondition(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	put := func(precondition string) int {
-		req, err := http.NewRequestWithContext(t.Context(), "PUT", e.url+"/v1/workspaces/acme/secrets/API_KEY", strings.NewReader(`{"value": "v"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+e.owner)
-		req.Header.Set("Content-Type", "application/json")
+		header := http.Header{}
 		if precondition != "" {
-			req.Header.Set(precondition, "*")
+			header.Set(precondition, "*")
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := e.send("PUT", "/v1/workspaces/acme/secrets/API_KEY", e.owner, apitypes.SecretValueUpdate{Value: "v"}, header)
 		if err != nil {
 			t.Fatal(err)
 		}

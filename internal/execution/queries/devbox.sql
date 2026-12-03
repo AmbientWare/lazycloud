@@ -1,5 +1,4 @@
 -- name: DevboxWorkload :one
--- A pod deployment with its active release and app, in the workspace.
 select w.id, w.name, w.kind, w.desired_state, a.name as app_name, a.state as app_state, a.id as app_id,
        w.active_release_id, coalesce(r.spec, 'null')::jsonb as spec, coalesce(r.start_failures, 0)::int as start_failures,
        (r.load_error is not null)::bool as load_failed,
@@ -12,8 +11,6 @@ left join releases r on r.id = w.active_release_id
 where w.id = @id and a.workspace_id = @workspace_id and w.desired_state <> 'deleted';
 
 -- name: DevboxContainer :one
--- The newest live serve container of the workload, with the start stages
--- its host finished and its open connections.
 select c.id, c.state, c.host_id, c.keep_warm_seconds, c.active_until,
        coalesce(array(select st.stage from container_startup_stages st where st.container_id = c.id), '{}')::text[] as stages,
        (select count(*) from container_leases l where l.container_id = c.id and l.expires_at > now())::int as connections,
@@ -25,8 +22,6 @@ order by c.created_at desc, c.id desc
 limit 1;
 
 -- name: PodFailure :one
--- The newest serve container of the workload that failed to start, and
--- why: of those stopped after @since, or of all without one.
 select c.id, coalesce(c.exit_message, c.stop_reason)::text as reason
 from containers c
 where c.workload_id = @workload_id::uuid and c.purpose = 'serve' and c.state = 'stopped'

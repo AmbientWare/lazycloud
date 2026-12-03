@@ -22,10 +22,7 @@ import (
 )
 
 const (
-	// hostIDHeader is signed into the identity request, so a proof names one
-	// host and cannot enroll another.
-	hostIDHeader = "LazyCloud-Host-Id"
-	// identityExpirySeconds bounds how long a captured proof can be replayed.
+	hostIDHeader          = "LazyCloud-Host-Id"
 	identityExpirySeconds = "60"
 	imdsCallTimeout       = 3 * time.Second
 	spotActionPath        = "spot/instance-action"
@@ -42,9 +39,6 @@ func newIMDS(endpoint string) *imds.Client {
 	return imds.New(imds.Options{Endpoint: endpoint})
 }
 
-// cloudIdentity presigns an STS GetCallerIdentity request with the instance
-// profile's credentials. The server sends it to STS to learn the instance's
-// role session, and the signature covers the host id header.
 func cloudIdentity(ctx context.Context, metadata *imds.Client, hostID string) (*hostproto.CloudIdentity, error) {
 	region, err := readMetadata(ctx, metadata, "placement/region")
 	if err != nil {
@@ -68,8 +62,6 @@ func cloudIdentity(ctx context.Context, metadata *imds.Client, hostID string) (*
 	return &hostproto.CloudIdentity{HostId: hostID, Url: presigned.URL, Method: presigned.Method, Headers: headers}, nil
 }
 
-// signIdentityFields adds the host id header and a short expiry before the
-// request is signed.
 func signIdentityFields(hostID string) middleware.BuildMiddleware {
 	return middleware.BuildMiddlewareFunc("LazyCloudIdentityFields", func(ctx context.Context, in middleware.BuildInput, next middleware.BuildHandler) (middleware.BuildOutput, middleware.Metadata, error) {
 		if req, ok := in.Request.(*smithyhttp.Request); ok {
@@ -95,7 +87,6 @@ func readMetadata(ctx context.Context, metadata *imds.Client, path string) (stri
 	return strings.TrimSpace(string(data)), nil
 }
 
-// interruption is a provider's reclaim notice.
 type interruption struct {
 	reason    string
 	reclaimAt time.Time
@@ -107,8 +98,6 @@ func (i *interruption) message() *hostproto.HostMessage {
 	}}}
 }
 
-// watchInterruptions polls IMDS for a Spot interruption notice and reports
-// it once; every later session restates it in runSession.
 func (a *Agent) watchInterruptions(ctx context.Context) {
 	ticker := time.NewTicker(a.cfg.InterruptionPoll)
 	defer ticker.Stop()

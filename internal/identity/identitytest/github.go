@@ -5,13 +5,14 @@ package identitytest
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
 // Client credentials the stub accepts.
@@ -52,14 +53,14 @@ func NewGitHub(t *testing.T, redirectURI string) *GitHub {
 	mux.HandleFunc("POST /login/oauth/access_token", g.exchange)
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := g.account(r); ok {
-			writeJSON(w, map[string]any{"id": a.ID, "login": a.Login, "name": a.Name, "avatar_url": "https://avatars.test/" + a.Login})
+			apitypes.WriteJSON(w, http.StatusOK, map[string]any{"id": a.ID, "login": a.Login, "name": a.Name, "avatar_url": "https://avatars.test/" + a.Login})
 			return
 		}
 		http.Error(w, "bad token", http.StatusUnauthorized)
 	})
 	mux.HandleFunc("GET /user/emails", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := g.account(r); ok {
-			writeJSON(w, []map[string]any{
+			apitypes.WriteJSON(w, http.StatusOK, []map[string]any{
 				{"email": "other@" + a.Login + ".test", "primary": false, "verified": true},
 				{"email": a.Email, "primary": true, "verified": a.Verified},
 			})
@@ -86,10 +87,10 @@ func (g *GitHub) exchange(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 	if !ok || account.Refuse || challenge != base64.RawURLEncoding.EncodeToString(sum[:]) ||
 		r.Form.Get("redirect_uri") != g.redirectURI {
-		writeJSON(w, map[string]string{"error": "bad_verification_code"})
+		apitypes.WriteJSON(w, http.StatusOK, map[string]string{"error": "bad_verification_code"})
 		return
 	}
-	writeJSON(w, map[string]string{"access_token": "gho_" + code})
+	apitypes.WriteJSON(w, http.StatusOK, map[string]string{"access_token": "gho_" + code})
 }
 
 func (g *GitHub) account(r *http.Request) (Account, bool) {
@@ -118,9 +119,4 @@ func (g *GitHub) Authorize(authorizeURL, code string, account Account) (state st
 	g.challenges[code] = q.Get("code_challenge")
 	g.mu.Unlock()
 	return q.Get("state")
-}
-
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
 }

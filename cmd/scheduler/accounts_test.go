@@ -20,7 +20,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
-	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
@@ -30,48 +30,14 @@ import (
 func TestWorkspaceDeletion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := dbtest.New(t)
-	logger := slog.New(slog.DiscardHandler)
-	ident := identity.NewIdentity(pool, identity.Config{})
-	exec := execution.NewExecution(pool)
-	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
-	loops := &accountLoops{
-		identity: ident, notifications: notifications.NewNotifications(pool, nil, logger),
-		execution: exec, images: testImages(t, pool, exec, store), storage: store, logger: logger,
-	}
-
-	adminUser, err := ident.CreateUser(ctx, "admin@example.com", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A waived account is held to Business limits, which allow several
-	// workspaces.
-	if _, err := billing.NewBilling(pool, billing.Config{}, logger).SetComplimentary(ctx, uuid.UUID(adminUser), true); err != nil {
-		t.Fatal(err)
-	}
-	keep, err := ident.CreateWorkspace(ctx, "keep", "admin@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doomed, err := ident.CreateWorkspace(ctx, "doomed", "admin@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := ident.CreateToken(ctx, "admin@example.com", "", "admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin, err := ident.Authenticate(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool, ident, exec, store, loops, admin := newDeletion(t)
+	logger := loops.logger
+	keep, doomed := workspace(t, ident, "keep"), workspace(t, ident, "doomed")
 	keepSource := uploadSource(t, store, keep.ID)
 	uploadSource(t, store, doomed.ID)
 	keepRelease := deployFunction(t, pool, keep.ID)
 	release := deployFunction(t, pool, doomed.ID)
 
-	// The doomed workspace has a running task on a ready container and a
-	// queued one; its release keeps one warm container.
 	tasks, err := exec.Submit(ctx, execution.SubmitRequest{
 		Workspace: doomed.ID, App: "reports", Function: "summarize",
 		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args":[],"kwargs":{}}`)}}, {Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args":[],"kwargs":{}}`)}}},
@@ -89,8 +55,6 @@ func TestWorkspaceDeletion(t *testing.T) {
 	if _, err := ident.DeleteWorkspace(ctx, admin, "doomed"); err != nil {
 		t.Fatal(err)
 	}
-	// Planning winds the release down: the queued task is cancelled and
-	// the container drains instead of being kept warm.
 	if _, err := exec.Plan(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +65,6 @@ func TestWorkspaceDeletion(t *testing.T) {
 			t.Fatalf("task %s: %+v %v", task.ID, got.Status, err)
 		}
 	}
-	// The container is still live, so the workspace stays until its host
-	// stops it.
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err != nil {
 		t.Fatalf("finished before the container stopped: %v", err)
 	}
@@ -131,7 +93,6 @@ func TestWorkspaceDeletion(t *testing.T) {
 		+ (select count(*) from source_objects where workspace_id = $1)`, uuid.UUID(doomed.ID)).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("rows left %d %v", rows, err)
 	}
-	// The other workspace keeps its warm container, release and source.
 	if _, err := exec.Plan(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
@@ -149,42 +110,10 @@ func TestWorkspaceDeletion(t *testing.T) {
 func TestWorkspaceDeletionWithImageBuilds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := dbtest.New(t)
-	logger := slog.New(slog.DiscardHandler)
-	ident := identity.NewIdentity(pool, identity.Config{})
-	exec := execution.NewExecution(pool)
-	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
-	loops := &accountLoops{
-		identity: ident, notifications: notifications.NewNotifications(pool, nil, logger),
-		execution: exec, images: testImages(t, pool, exec, store),
-		storage: store, logger: logger,
-	}
-	adminUser, err := ident.CreateUser(ctx, "admin@example.com", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A waived account is held to Business limits, which allow several
-	// workspaces.
-	if _, err := billing.NewBilling(pool, billing.Config{}, logger).SetComplimentary(ctx, uuid.UUID(adminUser), true); err != nil {
-		t.Fatal(err)
-	}
-	doomed, err := ident.CreateWorkspace(ctx, "doomed", "admin@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := ident.CreateWorkspace(ctx, "other", "admin@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, _ := ident.CreateToken(ctx, "admin@example.com", "", "admin")
-	admin, err := ident.Authenticate(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Two images both workspaces resolved: one finished building, one still
-	// building on a ready container. The doomed workspace started both.
+	pool, ident, exec, _, loops, admin := newDeletion(t)
+	doomed, other := workspace(t, ident, "doomed"), workspace(t, ident, "other")
 	var finished, running, host, container uuid.UUID
-	err = pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 with img as (insert into images (digest, id, dockerfile, python_version, architecture)
              values (sha256('a'), 'img_aaaaaaaaaaaaaaaaaaaaaaaa', 'FROM a', '3.12', 'amd64'),
                     (sha256('b'), 'img_bbbbbbbbbbbbbbbbbbbbbbbb', 'FROM b', '3.12', 'amd64') returning digest),
@@ -212,8 +141,6 @@ select done.id, live.id, h.id, c.id from done, live, h, c`, uuid.UUID(doomed.ID)
 		running, container).Scan(&state, &containerState); err != nil || state != "failed" || containerState != "draining" {
 		t.Fatalf("running build %s, container %s, %v", state, containerState, err)
 	}
-	// The live build container keeps the workspace, even when finishing is
-	// asked for directly.
 	if removed, err := ident.FinishWorkspaceDeletion(ctx, doomed.ID); err != nil || removed {
 		t.Fatalf("finished with a live container: %v %v", removed, err)
 	}
@@ -230,13 +157,51 @@ select done.id, live.id, h.id, c.id from done, live, h, c`, uuid.UUID(doomed.ID)
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err == nil {
 		t.Fatal("workspace remains")
 	}
-	// Both builds now belong to the workspace that shares the images.
 	var owner uuid.UUID
 	for _, build := range []uuid.UUID{finished, running} {
 		if err := pool.QueryRow(ctx, "select workspace_id from image_builds where id = $1", build).Scan(&owner); err != nil || owner != uuid.UUID(other.ID) {
 			t.Fatalf("build %s owner %s %v", build, owner, err)
 		}
 	}
+}
+
+func newDeletion(t *testing.T) (*pgxpool.Pool, *identity.Identity, *execution.Execution, *storage.Storage, *accountLoops, identity.Principal) {
+	t.Helper()
+	ctx := t.Context()
+	pool := dbtest.New(t)
+	logger := slog.New(slog.DiscardHandler)
+	ident := identity.NewIdentity(pool, identity.Config{})
+	exec := execution.NewExecution(pool)
+	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
+	loops := &accountLoops{
+		identity: ident, notifications: notifications.NewNotifications(pool, nil, logger),
+		execution: exec, images: testImages(t, pool, exec, store), storage: store, logger: logger,
+	}
+	adminUser, err := ident.CreateUser(ctx, "admin@example.com", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := billing.NewBilling(pool, billing.Config{}, logger).SetComplimentary(ctx, uuid.UUID(adminUser), true); err != nil {
+		t.Fatal(err)
+	}
+	token, err := ident.CreateToken(ctx, "admin@example.com", "", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := ident.Authenticate(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool, ident, exec, store, loops, admin
+}
+
+func workspace(t *testing.T, ident *identity.Identity, name string) identity.Workspace {
+	t.Helper()
+	ws, err := ident.CreateWorkspace(t.Context(), name, "admin@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws
 }
 
 type source struct {
@@ -274,8 +239,6 @@ func uploadSource(t *testing.T, store *storage.Storage, ws identity.WorkspaceID)
 	return source{digest: digest, size: int64(len(archive))}
 }
 
-// deployFunction inserts an active function reports/summarize with one
-// warm container and returns its release.
 func deployFunction(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID) uuid.UUID {
 	t.Helper()
 	spec := `{"name":"summarize","handler":"m:f","source":{"sha256":"00"},"image":{"python_version":"3.12"},
@@ -313,22 +276,11 @@ select host.id, ctr.id from host, ctr`, uuid.UUID(ws), release).Scan(&host, &con
 	return compute.HostID(host), execution.ContainerID(container)
 }
 
-// testVault returns a secrets owner with a fixed development master key.
-// testImages is the images owner the account loops run with.
 func testImages(t *testing.T, pool *pgxpool.Pool, exec *execution.Execution, store *storage.Storage) *images.Images {
 	t.Helper()
-	im, err := images.NewImages(pool, exec, testVault(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
+	im, err := images.NewImages(pool, exec, secretstest.New(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return im
-}
-
-func testVault(t *testing.T, pool *pgxpool.Pool) *secrets.Secrets {
-	t.Helper()
-	key, err := secrets.NewFileKey(make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return secrets.NewSecrets(pool, key)
 }

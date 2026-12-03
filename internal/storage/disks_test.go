@@ -25,9 +25,6 @@ func indexKey(disk uuid.UUID, n int64) string {
 	return fmt.Sprintf("disks/%s/manifests/%012d-%064d", disk, n, n)
 }
 
-// TestDiskLeaseFencesHolders covers one writer at a time: a second container
-// waits while the first holds the disk, stale holders cannot publish, and a
-// lost host frees the disk.
 func TestDiskLeaseFencesHolders(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -53,7 +50,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(1), 100); err != nil {
 		t.Fatal(err)
 	}
-	// A replay of the recorded generation is accepted; a skip is not.
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(1), 100); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
@@ -79,7 +75,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 		t.Fatalf("delete while attached: %v", err)
 	}
 
-	// Stopped without a release, the disk is saving and still held.
 	f.stop(first, "stopped")
 	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Status != apitypes.Saving {
 		t.Fatalf("stopped holder: %s, want saving", disk.Status)
@@ -87,8 +82,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	if _, err := s.AcquireDisk(ctx, f.host, second, "root"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("acquire while saving: %v", err)
 	}
-	// A stopped holder publishes its final generation, then releases; after
-	// that it publishes no more.
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(3), 100); err != nil {
 		t.Fatalf("final publish after stop: %v", err)
 	}
@@ -114,7 +107,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Host loss ends the hold without a release.
 	f.stop(second, "host_lost")
 	third := f.container()
 	last, err := s.AcquireDisk(ctx, f.host, third, "root")
@@ -131,10 +123,6 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	}
 }
 
-// TestDiskCollectionIsFencedByTheLease covers deleting the objects a disk's
-// newest generation no longer reads: only the current holder deletes, only
-// indexes below the generation and frames of its own disk, and a failure
-// is recorded until a later publish clears it.
 func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -177,7 +165,6 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		t.Fatal("a refused collection deleted another disk's frame")
 	}
 
-	// Once the disk changed hands, the old holder deletes nothing.
 	if err := s.RecordDiskFailure(ctx, first, lease.Disk, lease.Token, &DiskFailure{Operation: apitypes.DiskOperationRelease, Message: "upload refused"}); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +196,6 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		t.Fatalf("stored bytes after collecting 1 byte of 200: %d", disk.StoredBytes)
 	}
 
-	// A failure shows on the disk until the next generation.
 	if err := s.RecordDiskFailure(ctx, second, next.Disk, next.Token, &DiskFailure{Operation: apitypes.DiskOperationPublish, Message: "chunk upload refused"}); err != nil {
 		t.Fatal(err)
 	}

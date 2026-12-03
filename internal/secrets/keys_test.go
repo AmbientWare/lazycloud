@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// A key file loads when only its owner, or also its group with this process
-// in that group, can read it; any write or other access refuses it.
 func TestKeyFilePermissions(t *testing.T) {
 	t.Parallel()
 	key := make([]byte, masterKeyBytes)
@@ -27,7 +25,6 @@ func TestKeyFilePermissions(t *testing.T) {
 		if err := os.Chmod(path, tc.mode); err != nil {
 			t.Fatal(err)
 		}
-		// The file's group is this process's group, as with an fsGroup mount.
 		if _, err := LoadFileKey(path); (err == nil) != tc.ok {
 			t.Errorf("mode %o: err %v, want ok %v", tc.mode, err, tc.ok)
 		}

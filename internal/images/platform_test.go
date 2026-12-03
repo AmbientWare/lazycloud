@@ -28,6 +28,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func (f fixture) replica(t *testing.T) *images.Images {
@@ -37,10 +38,6 @@ func (f fixture) replica(t *testing.T) *images.Images {
 	})
 }
 
-// A platform image waits while another replica's conversion holds its
-// lease, converts once however many replicas are asked at once, and is
-// then pulled from its copy in the platform registry with every layer
-// readable. A later image on its base converts only its own layer.
 func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -68,8 +65,6 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 		t.Fatalf("a held lease converted %d layers", n)
 	}
 
-	// The owner's lease lapsed, as when its server died: the requests that
-	// follow convert the image once between them.
 	if _, err := f.pool.Exec(ctx, "update platform_images set leased_until = now() - interval '1 second'"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,17 +119,11 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 	}
 }
 
-// An image whose layer cannot be converted fails with its reason, which
-// requests get without converting again until the retry period passes. An
-// unreachable registry says nothing of the image: requests keep waiting and
-// the conversion runs again after a short delay. A reference that is not
-// a public image by digest is refused outright.
 func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
 	host := f.host(t)
-	// A hard link to a file the layer does not hold.
 	var layer bytes.Buffer
 	tw := tar.NewWriter(&layer)
 	if err := tw.WriteHeader(&tar.Header{Name: "b", Typeflag: tar.TypeLink, Linkname: "a", Mode: 0o644}); err != nil {
@@ -220,10 +209,6 @@ func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
 	}
 }
 
-// A server whose temporary directory cannot be written fails the
-// conversion as ErrServerDisk, not for the image: hosts get the reason, and
-// the conversion waits the long retry period instead of running again
-// every few seconds. Once the directory is writable it converts.
 func TestAServerWithoutWritableTempFailsItsConversionsVisibly(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -265,8 +250,6 @@ func TestAServerWithoutWritableTempFailsItsConversionsVisibly(t *testing.T) {
 	}
 }
 
-// A server that downloads a layer but cannot write its data file fails the
-// conversion once as ErrServerDisk, without downloading the layer again.
 func TestADataFileTheServerCannotWriteIsItsDiskFailure(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -297,8 +280,6 @@ func TestADataFileTheServerCannotWriteIsItsDiskFailure(t *testing.T) {
 			_ = os.Chmod(dirs[0], 0o700)
 		}
 	})
-	// The first download of the layer turns the conversion directory
-	// read-only once its blob file exists, so only the data file fails.
 	upstream := &url.URL{Scheme: "http", Host: f.registry}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	var mu sync.Mutex
@@ -353,8 +334,6 @@ func TestADataFileTheServerCannotWriteIsItsDiskFailure(t *testing.T) {
 	}
 }
 
-// hangingRegistry answers no request until the client gives up, so a
-// conversion from it runs until its context ends.
 func hangingRegistry(t *testing.T) string {
 	t.Helper()
 	done := make(chan struct{})
@@ -368,9 +347,6 @@ func hangingRegistry(t *testing.T) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// A conversion renews its lease while it runs, so no replica takes it
-// over; the owner whose lease another took stops. A lease its owner no
-// longer renews, as when its server died, is taken over once it lapses.
 func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -382,8 +358,6 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	owner, other := replica(), replica()
 	const lease = 600 * time.Millisecond
 	reference := registry + "/tools/builder@sha256:" + strings.Repeat("c", 64)
-	// A replica that claims the lease converts until its attempt ends, and
-	// fails; one that finds the lease held returns at once.
 	try := func() error {
 		attempt, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer cancel()
@@ -403,18 +377,17 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 
 	ended := make(chan error, 1)
 	go func() { ended <- images.ConvertPlatformImageLeased(ctx, owner, reference, "amd64", lease) }()
-	waitFor(t, "the conversion takes its lease", func() bool { return token() != "" })
+	testkit.Eventually(t, "the conversion takes its lease", func() bool { return token() != "" })
 	held := token()
 	var firstUntil time.Time
 	if err := f.pool.QueryRow(ctx, "select leased_until from platform_images where reference = $1", reference).Scan(&firstUntil); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the first lease ends", func() bool { return f.count(t, "select (now() > $1)::int", firstUntil) == 1 })
+	testkit.Eventually(t, "the first lease ends", func() bool { return f.count(t, "select (now() > $1)::int", firstUntil) == 1 })
 	if err := try(); err != nil || token() != held {
 		t.Fatalf("a running conversion's lease passed to another replica past its length: %v", err)
 	}
 
-	// Another owner takes the lease.
 	if _, err := f.pool.Exec(ctx, "update platform_images set lease_token = gen_random_uuid(), leased_until = now() + interval '1 hour' where reference = $1", reference); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +403,6 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	if err := try(); err != nil || token() != crashed {
 		t.Fatalf("a live lease was taken: %v", err)
 	}
-	// That owner dies: its lease lapses unrenewed.
 	if _, err := f.pool.Exec(ctx, "update platform_images set leased_until = now() - interval '1 second' where reference = $1", reference); err != nil {
 		t.Fatal(err)
 	}
@@ -442,18 +414,6 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	}
 }
 
-// waitFor polls until done holds.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting until %s", what)
-		}
-	}
-}
-
-// cuttingRegistry proxies registry and cuts every layer download from the
-// platform repositories halfway, as a connection reset does.
 func cuttingRegistry(t *testing.T, registry string) string {
 	t.Helper()
 	upstream := &url.URL{Scheme: "http", Host: registry}
@@ -484,9 +444,6 @@ func cuttingRegistry(t *testing.T, registry string) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// A layer download cut short is the registry's failure, retried later; a
-// layer whose blob holds its digest but is a truncated tar is the image's.
-// Neither leaves its download behind.
 func TestCutDownloadsAreTransientAndTruncatedLayersAreContent(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()

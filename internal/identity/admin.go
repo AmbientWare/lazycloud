@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // PlatformRole is an account's standing on the platform.
@@ -28,7 +28,7 @@ func (r PlatformRole) isAdmin() (bool, error) {
 	case PlatformMember:
 		return false, nil
 	}
-	return false, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("unknown platform role %q", r)}
+	return false, apitypes.Invalid("unknown platform role %q", r)
 }
 
 // UserStatus says whether an account may sign in.
@@ -47,7 +47,7 @@ func (s UserStatus) check() error {
 	case UserActive, UserDisabled:
 		return nil
 	}
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("unknown account status %q", s)}
+	return apitypes.Invalid("unknown account status %q", s)
 }
 
 // SetUserRole grants or withdraws platform administration.
@@ -56,7 +56,7 @@ func (i *Identity) SetUserRole(ctx context.Context, p Principal, target UserID, 
 	if err != nil {
 		return User{}, err
 	}
-	return i.administer(ctx, p, target, func(q *Queries) error {
+	return i.administerAnother(ctx, p, target, func(q *Queries) error {
 		if err := q.SetUserAdmin(ctx, SetUserAdminParams{IsAdmin: admin, ID: uuid.UUID(target)}); err != nil {
 			return fmt.Errorf("set role: %w", err)
 		}
@@ -73,7 +73,7 @@ func (i *Identity) SetUserStatus(ctx context.Context, p Principal, target UserID
 	if err := status.check(); err != nil {
 		return User{}, err
 	}
-	return i.administer(ctx, p, target, func(q *Queries) error {
+	return i.administerAnother(ctx, p, target, func(q *Queries) error {
 		id := uuid.UUID(target)
 		if err := q.SetUserStatus(ctx, SetUserStatusParams{Status: string(status), ID: id}); err != nil {
 			return fmt.Errorf("set status: %w", err)
@@ -94,14 +94,8 @@ func (i *Identity) SetUserStatus(ctx context.Context, p Principal, target UserID
 	})
 }
 
-// administer applies change to another account. The caller and the target
-// rows are locked, and the change commits only while the caller is still an
-// active administrator. Because nobody changes their own account, every
-// committed change leaves at least the caller administering the platform:
-// two administrators demoting or disabling each other concurrently
-// serialize on the locks, and the second is refused.
-func (i *Identity) administer(ctx context.Context, p Principal, target UserID, change func(*Queries) error) (User, error) {
-	if err := requireAccountAdmin(p); err != nil {
+func (i *Identity) administerAnother(ctx context.Context, p Principal, target UserID, change func(*Queries) error) (User, error) {
+	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
 		return User{}, err
 	}
 	if target == p.User {
@@ -114,16 +108,16 @@ func (i *Identity) administer(ctx context.Context, p Principal, target UserID, c
 		if err != nil {
 			return fmt.Errorf("lock users: %w", err)
 		}
-		callerAdmin, found := false, false
+		callerStillAdministers, found := false, false
 		for _, row := range rows {
 			switch UserID(row.ID) {
 			case p.User:
-				callerAdmin = row.IsAdmin && UserStatus(row.Status) == UserActive
+				callerStillAdministers = row.IsAdmin && UserStatus(row.Status) == UserActive
 			case target:
 				found = true
 			}
 		}
-		if !callerAdmin {
+		if !callerStillAdministers {
 			return ErrAdminRequired
 		}
 		if !found {
@@ -145,16 +139,16 @@ func (i *Identity) administer(ctx context.Context, p Principal, target UserID, c
 	return user, nil
 }
 
-func requireAccountAdmin(p Principal) error {
+func requireAccountAdmin(p Principal, action string) error {
 	if !p.IsAdmin {
 		return ErrAdminRequired
 	}
-	return p.RequireAccount("manage accounts")
+	return p.RequireAccount(action)
 }
 
 func userFrom(row UserProfileRow) User {
 	return User{
-		ID: UserID(row.ID), Email: database.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
+		ID: UserID(row.ID), Email: pick.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
 		GitHubLogin: row.GithubLogin, IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.CreatedAt,
 	}
 }

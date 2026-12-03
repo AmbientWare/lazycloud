@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// A synced module replaces its cached bytecode: Python would trust the old
-// cache when the edit keeps the size and lands in the same second.
 func TestSyncDropsTheBytecodeOfChangedModules(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

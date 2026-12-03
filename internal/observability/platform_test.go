@@ -7,8 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Buckets count every workspace's work, each in the UTC day it began; work
-// before the range counts nowhere.
 func TestPlatformMetricsCountDailyActivityAcrossWorkspaces(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -50,7 +48,6 @@ insert into sign_ins (user_id, at) select id, $1 from u union all select id, $1 
 		y.ContainerStarts != 2 || y.FailedStarts != 1 || y.StartP50Ms == nil || *y.StartP50Ms != 2000 || y.QueueP50Ms == nil || *y.QueueP50Ms != 3000 {
 		t.Fatalf("yesterday %+v", y)
 	}
-	// The fixture deployed its two releases as the test began.
 	if d.Tasks != 1 || d.ActiveWorkspaces != 1 || d.Deployments != 2 || d.StartP50Ms != nil {
 		t.Fatalf("today %+v", d)
 	}

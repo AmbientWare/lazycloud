@@ -14,6 +14,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const endpointApp = `
@@ -59,7 +60,6 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 	if status, _, body := p.call(http.MethodPost, w.Url, `{"text": "Run Python on LazyCloud"}`); status != http.StatusOK || body != `{"words": 4}` {
 		t.Fatalf("cold request: %d %s", status, body)
 	}
-	// The pinned and release URLs reach the same release.
 	for _, url := range []string{w.VersionUrl, w.ReleaseUrl} {
 		if status, _, body := p.call(http.MethodPost, url, `{"text": "a b"}`); status != http.StatusOK || body != `{"words": 2}` {
 			t.Fatalf("%s: %d %s", url, status, body)
@@ -81,8 +81,7 @@ func TestEndpointColdWarmAndScaleToZero(t *testing.T) {
 		t.Fatalf("GET of a POST endpoint: %d allow=%q", status, header.Get("Allow"))
 	}
 
-	// keep_warm is 2 s: without requests the release scales to zero.
-	waitFor(t, "the idle endpoint to stop its container", func() bool { return liveContainers(t, p.pool, release) == 0 })
+	testkit.Eventually(t, "the idle endpoint to stop its container", func() bool { return liveContainers(t, p.pool, release) == 0 })
 }
 
 const startupApp = `
@@ -179,8 +178,6 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != "auth=Basic dXNlcjpwdw==" {
 		t.Fatalf("public app: %d %s", resp.StatusCode, body)
 	}
-	// A platform token never reaches a workload, public or not, among the
-	// app's own Authorization values too.
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	resp, err = p.client.Do(req)
 	if err != nil {
@@ -203,12 +200,9 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 		t.Fatalf("public app with its own and a platform credential: %d %s", resp.StatusCode, body)
 	}
 
-	// The function goes private: its old public version stays closed on
-	// every host that names it.
 	fn.Authorized = nil
 	p.deploy("open", fn)
-	// The route table follows the deploy's notification.
-	waitFor(t, "the function to go private", func() bool {
+	testkit.Eventually(t, "the function to go private", func() bool {
 		return p.anonymousStatus(fmt.Sprintf("http://%s.lazycloud.localhost:%s/", fnHost, p.port())) == http.StatusUnauthorized
 	})
 	for _, url := range []string{
@@ -222,7 +216,6 @@ func TestPublicWorkloadsAnswerWithoutAToken(t *testing.T) {
 	}
 }
 
-// anonymousStatus is the status a POST to url without a token gets.
 func (p *platform) anonymousStatus(url string) int {
 	p.t.Helper()
 	resp, err := p.request(http.MethodPost, url, "", strings.NewReader("{}"))

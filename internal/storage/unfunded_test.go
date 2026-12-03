@@ -41,7 +41,6 @@ func TestUnfundedWorkspaceDataIsDeletedExceptWhatIsInUse(t *testing.T) {
 	if states[idle] != "deleting" || states[disk] != "deleting" || states[mounted] != "active" || states[held] != "active" {
 		t.Fatalf("states %v", states)
 	}
-	// Once the container stops, what it used goes too.
 	f.stop(container, "stopped")
 	if _, err := f.pool.Exec(t.Context(), `update disks set holder_container_id = null where id = $1`, held); err != nil {
 		t.Fatal(err)

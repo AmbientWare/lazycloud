@@ -44,7 +44,6 @@ type InsertTaskResultsParams struct {
 	Displays  [][]byte
 }
 
-// A null display element stores no display.
 func (q *Queries) InsertTaskResults(ctx context.Context, arg InsertTaskResultsParams) error {
 	_, err := q.db.Exec(ctx, insertTaskResults,
 		arg.TaskIds,
@@ -71,7 +70,6 @@ type LockRunningAttemptsRow struct {
 	ContainerState string
 }
 
-// Running attempts in id order, with the container each runs on.
 func (q *Queries) LockRunningAttempts(ctx context.Context, ids []uuid.UUID) ([]LockRunningAttemptsRow, error) {
 	rows, err := q.db.Query(ctx, lockRunningAttempts, ids)
 	if err != nil {
@@ -118,8 +116,6 @@ type LockTasksForAttemptsRow struct {
 	CurrentAttemptID *uuid.UUID
 }
 
-// Lock order everywhere in execution: container, then task, then attempt.
-// Tasks lock in id order so concurrent batches never deadlock on each other.
 func (q *Queries) LockTasksForAttempts(ctx context.Context, attemptIds []uuid.UUID) ([]LockTasksForAttemptsRow, error) {
 	rows, err := q.db.Query(ctx, lockTasksForAttempts, attemptIds)
 	if err != nil {
@@ -196,7 +192,6 @@ type RequeueTasksParams struct {
 	Preempted    []bool
 }
 
-// A preempted task gets back the attempt it lost.
 func (q *Queries) RequeueTasks(ctx context.Context, arg RequeueTasksParams) error {
 	_, err := q.db.Exec(ctx, requeueTasks, arg.Ids, arg.DelaySeconds, arg.Preempted)
 	return err

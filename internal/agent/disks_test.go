@@ -9,17 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// TestDiskLeasesReleaseUntilAccepted covers a lease left by a container that
-// never attached its disk: the release loop releases it without publishing,
-// keeps the record when the server fails and records the failure on the
-// disk, and retries after an agent restart until the server accepts.
 func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -39,13 +35,9 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	}
 
 	first := e.startAgent()
-	deadline := time.Now().Add(10 * time.Second)
-	for e.server.releases.failuresLeft() > 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	for len(e.server.releases.failuresReported()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
+	testkit.Eventually(e.t, "the refused release is reported", func() bool {
+		return e.server.releases.failuresLeft() == 0 && len(e.server.releases.failuresReported()) > 0
+	})
 	first.stop()
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("a refused release dropped its lease record: %v", err)
@@ -57,9 +49,7 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	}
 
 	e.startAgent()
-	for e.server.releases.count() == 0 && time.Now().Before(deadline.Add(10*time.Second)) {
-		time.Sleep(50 * time.Millisecond)
-	}
+	testkit.Eventually(e.t, "the next agent releases the disk", func() bool { return e.server.releases.count() > 0 })
 	if e.server.releases.count() != 1 {
 		t.Fatalf("released %d times, want once", e.server.releases.count())
 	}
@@ -67,11 +57,8 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	if got.GetContainerId() != container || got.GetDiskId() != disk || string(got.GetLeaseToken()) != "token" {
 		t.Fatalf("release %v", got)
 	}
-	for time.Now().Before(deadline.Add(10 * time.Second)) {
-		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatal("the lease record outlived its release")
+	testkit.Eventually(e.t, "the lease record goes with its release", func() bool {
+		_, err := os.Stat(file)
+		return errors.Is(err, os.ErrNotExist)
+	})
 }

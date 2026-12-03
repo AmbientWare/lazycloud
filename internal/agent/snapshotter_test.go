@@ -14,10 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
-// TestTheSnapshotterIsReplacedOnlyWhenIdle: an agent whose release brings
-// another snapshotter keeps the running one while a container runs, and
-// installs and restarts the release's once none does; a start right after
-// mounts its volume through the new one.
 func TestTheSnapshotterIsReplacedOnlyWhenIdle(t *testing.T) {
 	installed, err := os.ReadFile(layersource.Binary)
 	if err != nil {

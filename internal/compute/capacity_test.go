@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,30 +14,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func exec(t testing.TB, pool *pgxpool.Pool, sql string, args ...any) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-func newHost(t *testing.T, pool *pgxpool.Pool, seen string) HostID {
-	t.Helper()
-	var id uuid.UUID
-	err := pool.QueryRow(t.Context(), `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('h', sha256(random()::text::bytea), 'online', 4000, 4::bigint << 30, `+seen+`) returning id`).Scan(&id)
-	if err != nil {
-		t.Fatalf("insert host: %v", err)
-	}
-	return HostID(id)
-}
-
-// addContainers inserts containers on host in each state, 1000 millicores
-// and 1 GiB apiece, and n more stopped ones as history.
 func addContainers(t *testing.T, pool *pgxpool.Pool, host HostID, states []string, history int) {
 	t.Helper()
-	exec(t, pool, `
+	dbtest.Exec(t, pool, `
 with ws as (insert into workspaces (name) values ('ws-' || substr(md5(random()::text), 1, 8)) returning id),
      app as (insert into apps (workspace_id, name, state) select id, 'app', 'active' from ws returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
@@ -46,7 +26,7 @@ insert into containers (workspace_id, release_id, workload_id, state, host_id, s
 select ws.id, rel.id, rel.workload_id, s.state, $1, 1, 1000, 1::bigint << 30
 from ws, rel, (select unnest($2::text[]) as state union all select 'stopped' from generate_series(1, $3)) s`,
 		uuid.UUID(host), states, history)
-	exec(t, pool, "analyze")
+	dbtest.Exec(t, pool, "analyze")
 }
 
 func capacity(t *testing.T, pool *pgxpool.Pool) []HostCapacity {
@@ -66,8 +46,8 @@ func capacity(t *testing.T, pool *pgxpool.Pool) []HostCapacity {
 func TestAvailableCapacitySubtractsLiveContainers(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	host := newHost(t, pool, "now()")
-	newHost(t, pool, "now() - interval '1 minute'")
+	host := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib})
+	NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
 	addContainers(t, pool, host, []string{"starting", "ready", "draining"}, 10_000)
 
 	hosts := capacity(t, pool)
@@ -96,7 +76,7 @@ func TestAvailableCapacitySubtractsLiveContainers(t *testing.T) {
 func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	host := newHost(t, pool, "now() - interval '1 minute'")
+	host := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
 	stale, err := StaleHosts(t.Context(), pool, nil, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +84,7 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	if len(stale) != 1 || stale[0].ID != host {
 		t.Fatalf("stale hosts %v, want the silent host", stale)
 	}
-	exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
 
 	var marked bool
 	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -119,19 +99,16 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	}
 }
 
-// A reserve stopping or stopped with its reserve mode set is asleep, and one
-// resuming is waking until its agent reconnects: neither silence is a loss,
-// whether it began before the scan or after.
 func TestASleepingReserveIsNotLost(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	silent := newHost(t, pool, "now() - interval '1 minute'")
-	stopping := newHost(t, pool, "now() - interval '1 minute'")
-	stopped := newHost(t, pool, "now() - interval '1 minute'")
-	resuming := newHost(t, pool, "now() - interval '3 hours'")
-	exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'hibernate' where id = $1", uuid.UUID(stopping))
-	exec(t, pool, "update hosts set phase = 'stopped', reserve_mode = 'stop' where id = $1", uuid.UUID(stopped))
-	exec(t, pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(resuming))
+	silent := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
+	stopping := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
+	stopped := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
+	resuming := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: 3 * time.Hour})
+	dbtest.Exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'hibernate' where id = $1", uuid.UUID(stopping))
+	dbtest.Exec(t, pool, "update hosts set phase = 'stopped', reserve_mode = 'stop' where id = $1", uuid.UUID(stopped))
+	dbtest.Exec(t, pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(resuming))
 	stale, err := StaleHosts(t.Context(), pool, nil, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +116,7 @@ func TestASleepingReserveIsNotLost(t *testing.T) {
 	if len(stale) != 1 || stale[0].ID != silent {
 		t.Fatalf("stale hosts %v, want only the silent serving host", stale)
 	}
-	exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'stop' where id = $1", uuid.UUID(silent))
+	dbtest.Exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'stop' where id = $1", uuid.UUID(silent))
 	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		for _, host := range []HostID{silent, stopping, stopped, resuming} {
 			marked, err := MarkLost(t.Context(), tx, host)
@@ -157,10 +134,6 @@ func TestASleepingReserveIsNotLost(t *testing.T) {
 	}
 }
 
-// GPU work takes a fleet GPU host with room of its own before one where it
-// would evict packed CPU work, so CPU work evicted once and retried onto
-// another GPU host is not evicted again while room elsewhere fits the GPU
-// work, though evicting there would leave the tighter fit.
 func TestGPUWorkEvictsPackedWorkOnlyWhereNoHostHasRoom(t *testing.T) {
 	t.Parallel()
 	gpuHost := func(id byte, freeCPU cpu.Millis, packed FleetCapacity) HostCapacity {
@@ -180,8 +153,6 @@ func TestGPUWorkEvictsPackedWorkOnlyWhereNoHostHasRoom(t *testing.T) {
 	}
 }
 
-// Spot-tolerant work keeps its own account's on-demand floor free: another
-// account's floor host with room does not count toward it.
 func TestSpotWorkKeepsItsOwnAccountsFloor(t *testing.T) {
 	t.Parallel()
 	connection := uuid.New()

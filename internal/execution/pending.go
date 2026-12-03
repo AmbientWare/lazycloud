@@ -59,7 +59,6 @@ type PendingProgress struct {
 	ObservedAt   time.Time
 }
 
-// addPending sets Pending on the queued tasks in one query.
 func (e *Execution) addPending(ctx context.Context, tasks []Task) error {
 	var ids []uuid.UUID
 	index := map[uuid.UUID]int{}
@@ -83,11 +82,10 @@ func (e *Execution) addPending(ctx context.Context, tasks []Task) error {
 	return nil
 }
 
-// pendingProgress picks the reason in the order a task meets them: inputs
-// first, then a retry delay, then the container that will run it.
 func pendingProgress(row PendingFactsRow) PendingProgress {
+	retried := row.AttemptCount > 0
 	since := row.CreatedAt
-	if row.AttemptCount > 0 && row.LastFinishedAt != nil {
+	if retried && row.LastFinishedAt != nil {
 		since = *row.LastFinishedAt
 	}
 	at := func(reason PendingReason, start *time.Time) PendingProgress {
@@ -97,22 +95,19 @@ func pendingProgress(row PendingFactsRow) PendingProgress {
 		}
 		return p
 	}
+	unplaced := row.UnplacedSince != nil
 	switch {
 	case row.UnmetDependencies > 0:
 		return at(PendingDependencies, nil)
-	case row.AttemptCount > 0 && row.AvailableAt.After(row.ObservedAt):
+	case retried && row.AvailableAt.After(row.ObservedAt):
 		return at(PendingRetry, nil)
 	case row.StartingSince != nil:
 		return at(PendingStartingContainer, row.StartingSince)
-	case row.UnplacedSince != nil && row.Provisioning > 0:
-		// Compute is buying a host for the container.
+	case unplaced && row.Provisioning > 0:
 		return at(PendingProvisioningCompute, row.UnplacedSince)
-	case row.UnplacedSince != nil && row.Limited > 0:
-		// The fleet limit holds the purchase back.
+	case unplaced && row.Limited > 0:
 		return at(PendingCapacityLimit, row.UnplacedSince)
-	case row.UnplacedSince != nil:
-		// Placement runs as soon as a container is requested, so one that
-		// stays unplaced has no host with room and none is being bought.
+	case unplaced:
 		return at(PendingCapacityUnavailable, row.UnplacedSince)
 	case row.Ready > 0:
 		return at(PendingCapacityBusy, nil)

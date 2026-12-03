@@ -19,16 +19,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 	"github.com/AmbientWare/lazycloud/migrations"
 )
 
-// defaultURL is the disposable compose.test.yaml server.
 const defaultURL = "postgres://lazycloud:lazycloud@127.0.0.1:15442/postgres?sslmode=disable" //nolint:gosec // Development credentials.
 
-// template is a migrated database each test of a binary clones.
 type template struct {
 	once sync.Once
 	name string
@@ -37,16 +37,8 @@ type template struct {
 
 var shared template //nolint:gochecknoglobals // The migration chain's template, found once per test binary.
 
-// staleAfter is how long a database outlives its last use. A binary drops
-// its clones as its tests end, and a killed binary leaves them, so the first
-// connection of each binary drops what earlier ones left: clones and
-// prepared templates made more than staleAfter ago, and chain templates no
-// binary has used for as long.
 const staleAfter = 6 * time.Hour
 
-// chainPrefix names the migrated template every binary of one migration
-// chain shares, followed by the chain's digest. Its comment holds when a
-// binary last used it, in Unix seconds.
 const chainPrefix = "template_chain_"
 
 var swept sync.Once //nolint:gochecknoglobals // One sweep per test binary.
@@ -57,14 +49,9 @@ func New(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	base, admin := connect(t)
 	defer func() { _ = admin.Close(context.WithoutCancel(t.Context())) }()
-	shared.once.Do(func() { shared.name, shared.err = migrateTemplate(t.Context(), admin, base) })
-	if shared.err != nil {
-		t.Fatalf("migrate template database: %v", shared.err)
-	}
-	return clone(t, base, admin, shared.name)
+	return clone(t, base, admin, migrated(t, admin, base))
 }
 
-// prepared are the templates NewPrepared filled, by key.
 var prepared = struct { //nolint:gochecknoglobals // One filled template per key and test binary.
 	sync.Mutex
 	templates map[string]*template
@@ -77,10 +64,7 @@ func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpoo
 	t.Helper()
 	base, admin := connect(t)
 	defer func() { _ = admin.Close(context.WithoutCancel(t.Context())) }()
-	shared.once.Do(func() { shared.name, shared.err = migrateTemplate(t.Context(), admin, base) })
-	if shared.err != nil {
-		t.Fatalf("migrate template database: %v", shared.err)
-	}
+	chain := migrated(t, admin, base)
 	prepared.Lock()
 	tmpl, ok := prepared.templates[key]
 	if !ok {
@@ -90,7 +74,7 @@ func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpoo
 	prepared.Unlock()
 	tmpl.once.Do(func() {
 		tmpl.name = "template_" + randomSuffix()
-		if _, tmpl.err = admin.Exec(t.Context(), fmt.Sprintf("create database %s template %s", tmpl.name, shared.name)); tmpl.err != nil {
+		if _, tmpl.err = admin.Exec(t.Context(), fmt.Sprintf("create database %s template %s", tmpl.name, chain)); tmpl.err != nil {
 			return
 		}
 		pool, err := database.Open(t.Context(), withDatabase(base, tmpl.name))
@@ -107,7 +91,15 @@ func NewPrepared(t testing.TB, key string, prepare func(context.Context, *pgxpoo
 	return clone(t, base, admin, tmpl.name)
 }
 
-// connect returns the server's URL and an admin connection to it.
+func migrated(t testing.TB, admin *pgx.Conn, base string) string {
+	t.Helper()
+	shared.once.Do(func() { shared.name, shared.err = migrateTemplate(t.Context(), admin, base) })
+	if shared.err != nil {
+		t.Fatalf("migrate template database: %v", shared.err)
+	}
+	return shared.name
+}
+
 func connect(t testing.TB) (string, *pgx.Conn) {
 	t.Helper()
 	base := os.Getenv("LAZYCLOUD_TEST_DATABASE_URL")
@@ -159,8 +151,6 @@ func sweep(t testing.TB, admin *pgx.Conn) {
 	}
 }
 
-// dropUnused drops chain template name if no binary used it since cutoff,
-// holding the lock a binary takes to use it.
 func dropUnused(ctx context.Context, admin *pgx.Conn, name string, cutoff int64) error {
 	unlock, err := lockChain(ctx, admin, name)
 	if err != nil {
@@ -185,8 +175,6 @@ func dropUnused(ctx context.Context, admin *pgx.Conn, name string, cutoff int64)
 	return nil
 }
 
-// lockChain takes the session lock that serializes making, using and
-// dropping chain template name, and returns its release.
 func lockChain(ctx context.Context, admin *pgx.Conn, name string) (func(), error) {
 	if _, err := admin.Exec(ctx, "select pg_advisory_lock(hashtext($1))", name); err != nil {
 		return nil, fmt.Errorf("lock %s: %w", name, err)
@@ -194,8 +182,6 @@ func lockChain(ctx context.Context, admin *pgx.Conn, name string) (func(), error
 	return func() { _, _ = admin.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock(hashtext($1))", name) }, nil
 }
 
-// clone creates a database from template, returns a pool on it and drops
-// it when the test ends.
 func clone(t testing.TB, base string, admin *pgx.Conn, template string) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
@@ -266,8 +252,6 @@ func migrateTemplate(ctx context.Context, admin *pgx.Conn, base string) (string,
 	return name, nil
 }
 
-// chainDigest identifies the migration chain by its files' names and
-// contents.
 func chainDigest() (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(migrations.Files, ".", func(path string, d fs.DirEntry, err error) error {
@@ -288,8 +272,7 @@ func chainDigest() (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:16], nil
 }
 
-// withDatabase is base on database name, with production's four
-// connections per pool so parallel tests and packages stay within the
+// Four connections per pool keep parallel tests and packages within the
 // server's max_connections.
 func withDatabase(base, name string) string {
 	u, err := url.Parse(base)
@@ -303,9 +286,64 @@ func withDatabase(base, name string) string {
 	return u.String()
 }
 
-// randomSuffix names a database by when it was made, for sweep.
 func randomSuffix() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(b[:])
+}
+
+// LockWaits counts the statements in pool's database waiting on a lock.
+func LockWaits(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	var n int
+	if err := pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'").Scan(&n); err != nil {
+		return 0, fmt.Errorf("count lock waits: %w", err)
+	}
+	return n, nil
+}
+
+// WaitForLockWaits waits until at least want statements in pool's database
+// wait on a lock.
+func WaitForLockWaits(t testing.TB, pool *pgxpool.Pool, want int) {
+	t.Helper()
+	testkit.Await(t, fmt.Sprintf("%d statements wait on a lock", want), func() (int, bool) {
+		n, err := LockWaits(t.Context(), pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n >= want
+	})
+}
+
+// Exec runs sql in pool and fails t if it errs.
+func Exec(t testing.TB, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+// Listen holds a connection of pool listening on channels and returns a
+// function that waits for its next notification, failing t if none comes.
+func Listen(t testing.TB, pool *pgxpool.Pool, channels ...database.Channel) func() *pgconn.Notification {
+	t.Helper()
+	conn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	for _, channel := range channels {
+		if _, err := conn.Exec(t.Context(), "listen "+pgx.Identifier{string(channel)}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() *pgconn.Notification {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		n, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("wait for a notification on %v: %v", channels, err)
+		}
+		return n
+	}
 }

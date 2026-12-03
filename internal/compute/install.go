@@ -12,7 +12,6 @@ import (
 //go:embed install.sh
 var installScript string
 
-// versionPattern bounds release versions in install paths.
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // ValidVersion reports whether v can name a release.

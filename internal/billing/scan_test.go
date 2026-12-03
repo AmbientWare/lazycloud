@@ -59,8 +59,7 @@ func TestMeteringReadsLiveAndRecentContainersOnly(t *testing.T) {
 		name, query string
 		args        []any
 	}{
-		{"live containers", liveMeteredContainers, nil},
-		{"stopped containers", stoppedMeteredContainers, []any{time.Now().Add(-time.Hour)}},
+		{"metered containers", meteredContainers, []any{time.Now().Add(-time.Hour)}},
 		{"unfunded accounts", unfundedAccounts, nil},
 		{"due balances", claimRollup, nil},
 	} {

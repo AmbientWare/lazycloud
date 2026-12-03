@@ -14,9 +14,9 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// linkServer is the agent's side of ContainerLink, driven by the test.
 type linkServer struct {
 	hostproto.UnimplementedContainerLinkServer
 	conns chan *linkConn
@@ -60,9 +60,6 @@ type harness struct {
 	cancel context.CancelFunc
 }
 
-// startSupervisor runs a supervisor against a test link server. The runner
-// is testdata's protocol runner and the handler module lives in
-// testdata/workspace.
 func startSupervisor(t *testing.T) *harness {
 	t.Helper()
 	runtime, err := filepath.Abs("testdata/runtime/3.12")
@@ -96,7 +93,6 @@ func startSupervisor(t *testing.T) *harness {
 	return h
 }
 
-// listen serves the link socket, as an agent does when it starts.
 func (h *harness) listen() {
 	h.t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(h.t.Context(), "unix", h.socket)
@@ -145,8 +141,6 @@ func (c *linkConn) run(t *testing.T, attempt, input string) {
 	}}})
 }
 
-// until reads messages until match accepts one, and returns it with the
-// output seen on the way, keyed by attempt.
 func (c *linkConn) until(t *testing.T, match func(*hostproto.SupervisorMessage) bool) (*hostproto.SupervisorMessage, map[string]string) {
 	t.Helper()
 	output := map[string]string{}
@@ -171,7 +165,6 @@ func (c *linkConn) until(t *testing.T, match func(*hostproto.SupervisorMessage) 
 
 func isReady(m *hostproto.SupervisorMessage) bool { return m.GetReady() != nil }
 
-// sleeping matches the output of attempt's sleep starting.
 func sleeping(attempt string) func(*hostproto.SupervisorMessage) bool {
 	return func(m *hostproto.SupervisorMessage) bool {
 		return m.GetOutput().GetAttemptId() == attempt && strings.Contains(m.GetOutput().GetData(), "sleeping")
@@ -312,8 +305,6 @@ func TestSupervisorReconnectRestatesRunningAttempts(t *testing.T) {
 	}
 }
 
-// An attempt that finishes while no agent listens is still restated as
-// running, so the next agent accepts its queued outcome.
 func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()
@@ -323,14 +314,10 @@ func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	c.run(t, "short", `{"args": ["sleep", 0.2, "`+slept+`"]}`)
 	c.until(t, sleeping("short"))
 	h.grpc.Stop()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(slept); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the attempt never finished")
-		}
-	}
+	testkit.Eventually(t, "the attempt finishes", func() bool {
+		_, err := os.Stat(slept)
+		return err == nil
+	})
 
 	h.listen()
 	c = h.accept()

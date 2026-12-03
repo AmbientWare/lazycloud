@@ -11,17 +11,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func (h *harness) exec(sql string, args ...any) {
 	h.t.Helper()
-	if _, err := h.pool.Exec(h.t.Context(), sql, args...); err != nil {
-		h.t.Fatal(err)
-	}
+	dbtest.Exec(h.t, h.pool, sql, args...)
 }
 
-// reserveHost is a reserve-capable host's row as the session leaves it.
 type reserveHost struct {
 	phase, message  string
 	attempt         *uuid.UUID
@@ -43,20 +42,12 @@ from hosts where id = $1`, uuid.UUID(host)).Scan(&r.phase, &r.message, &r.attemp
 	return r
 }
 
-// waitPhase waits for the session to move host to phase.
 func (h *harness) waitPhase(host compute.HostID, phase string) reserveHost {
 	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	return testkit.Await(h.t, "the host is "+phase, func() (reserveHost, bool) {
 		r := h.reserveHost(host)
-		if r.phase == phase {
-			return r
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("host is %s (%s), want %s", r.phase, r.message, phase)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return r, r.phase == phase
+	})
 }
 
 func openHello(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, hello *hostproto.Hello) hostStream {
@@ -74,8 +65,6 @@ func openHello(t *testing.T, ctx context.Context, client hostproto.HostServiceCl
 	return stream
 }
 
-// helloSettled opens a session with hello and returns once the server
-// settled it, which it does in the transaction that opens the session.
 func (h *harness) helloSettled(ctx context.Context, host compute.HostID, hello *hostproto.Hello) {
 	h.t.Helper()
 	epoch := func() int64 {
@@ -87,14 +76,9 @@ func (h *harness) helloSettled(ctx context.Context, host compute.HostID, hello *
 	}
 	before := epoch()
 	openHello(h.t, ctx, h.client, hello)
-	for deadline := time.Now().Add(5 * time.Second); epoch() == before; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			h.t.Fatal("the server did not open the session")
-		}
-	}
+	testkit.Eventually(h.t, "the server opens the session", func() bool { return epoch() != before })
 }
 
-// prepareReserve returns the next PrepareReserve the session sends.
 func prepareReserve(t *testing.T, stream hostStream) *hostproto.PrepareReserve {
 	t.Helper()
 	for {
@@ -115,9 +99,6 @@ func readyFor(p *hostproto.PrepareReserve) *hostproto.ReserveReady {
 	return &hostproto.ReserveReady{RequestId: p.GetRequestId(), AttemptId: p.GetAttemptId(), BootId: "boot-1", AgentVersion: "v1"}
 }
 
-// A host the planner returns to the reserve stops only once its agent
-// answers the current request from the current boot; a refusal returns it
-// to ready.
 func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -139,8 +120,6 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	if p.GetRequestId() == refused.GetRequestId() {
 		t.Fatal("a new return to the reserve reused the request id")
 	}
-	// Answers to the earlier request, from another boot, or to an attempt
-	// the session is not awaiting change nothing.
 	answer(t, stream, readyFor(refused))
 	other := readyFor(p)
 	other.BootId = "boot-0"
@@ -148,8 +127,6 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	unknown := readyFor(p)
 	unknown.AttemptId = uuid.NewString()
 	answer(t, stream, unknown)
-	// The session handles its host's messages in order, so the stale
-	// answers are handled before the proof.
 	answer(t, stream, readyFor(p))
 	r := h.waitPhase(host, "stopping")
 	if r.attempt == nil || r.attempt.String() != p.GetAttemptId() || *r.sleepBoot != "boot-1" || *r.preparedVersion != "v1" || r.gpuProven {
@@ -157,8 +134,6 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	}
 }
 
-// A reconnect sends a fresh attempt; the old attempt's answer is stale on
-// the new session, as an answer to a superseded attempt is.
 func TestReserveSupersededAttemptIsStale(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -241,8 +216,6 @@ func TestGPUReserveRecordsItsProof(t *testing.T) {
 	}
 }
 
-// stoppedReserve puts host in phase as a platform AWS reserve that proved
-// attempt in boot-1.
 func (h *harness) stoppedReserve(host compute.HostID, phase, evidence string, mode *string, attempt uuid.UUID) {
 	h.t.Helper()
 	h.exec(`update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', phase = $2, phase_at = now(),
@@ -252,9 +225,6 @@ func (h *harness) stoppedReserve(host compute.HostID, phase, evidence string, mo
         where id = $1`, uuid.UUID(host), phase, evidence, mode, attempt)
 }
 
-// A Hello after a requested resume settles the attempt it names once:
-// memory restored in the same boot or a cold boot in a new one. A host
-// that keeps its reserve mode prepares again.
 func TestResumeSettlesTheSleepAttempt(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -267,8 +237,7 @@ func TestResumeSettlesTheSleepAttempt(t *testing.T) {
 		slept    float64
 		phase    string
 		outcome  string
-		// proven is the hibernation evidence the resume report leaves.
-		proven string
+		proven   string
 	}{
 		{"hibernated", "saved", nil, "boot-1", 31, "ready", "memory_restored", "saved"},
 		{"hibernation EC2 had not confirmed", "unknown", nil, "boot-1", 31, "ready", "memory_restored", "saved"},
@@ -289,8 +258,6 @@ func TestResumeSettlesTheSleepAttempt(t *testing.T) {
 			if r.outcome == nil || *r.outcome != c.outcome || r.attempt != nil {
 				t.Fatalf("after the resume %+v", r)
 			}
-			// The last stop's facts end with it, even though no actuator
-			// recorded the start.
 			var stopFacts int
 			if err := h.pool.QueryRow(h.t.Context(), `select num_nonnulls(stop_requested_at, force_stop_at, hibernate_refused_at, stopped_at)
 from hosts where id = $1`, uuid.UUID(host)).Scan(&stopFacts); err != nil {
@@ -306,7 +273,6 @@ from hosts where id = $1`, uuid.UUID(host)).Scan(&stopFacts); err != nil {
 			if evidence != c.proven {
 				t.Fatalf("image evidence %s, want %s", evidence, c.proven)
 			}
-			// The same report again settles nothing more.
 			h.helloSettled(ctx, host, hello)
 			if again := h.reserveHost(host); again.phase != c.phase || *again.outcome != c.outcome {
 				t.Fatalf("a repeated Hello moved the host to %+v", again)
@@ -315,9 +281,6 @@ from hosts where id = $1`, uuid.UUID(host)).Scan(&stopFacts); err != nil {
 	}
 }
 
-// A stopped or stopping reserve that comes back without a requested resume
-// stays out of placement and prepares to stop again; one whose session only
-// reconnected before its stop stays stopping.
 func TestUnrequestedWakeGoesBackToTheReserve(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -353,8 +316,6 @@ func TestUnrequestedWakeGoesBackToTheReserve(t *testing.T) {
 	}
 }
 
-// The first session of a launched platform host bought for the reserve
-// prepares instead of serving.
 func TestFirstSessionOfALaunchedHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -376,9 +337,6 @@ func TestFirstSessionOfALaunchedHost(t *testing.T) {
 	}
 }
 
-// A reserve the planner resumes while it is still stopping never slept, so
-// it sends no new Hello: its session ends, and the agent's next Hello
-// settles the resume.
 func TestResumeOfAHostThatNeverStopped(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -408,7 +366,6 @@ func TestResumeOfAHostThatNeverStopped(t *testing.T) {
 	h.waitPhase(host, "ready")
 }
 
-// pump delivers a session's commands on a channel.
 func pump(stream hostStream) <-chan *hostproto.ServerMessage {
 	out := make(chan *hostproto.ServerMessage, 64)
 	go func() {
@@ -442,9 +399,6 @@ func nextPrepare(t *testing.T, commands <-chan *hostproto.ServerMessage, within 
 	}
 }
 
-// A reserve is not asked to stop while an agent update is offered or in
-// flight, and a refusal for an update keeps it preparing instead of
-// sending it into service.
 func TestReserveWaitsOutAnAgentUpdate(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -463,7 +417,6 @@ func TestReserveWaitsOutAnAgentUpdate(t *testing.T) {
 	}
 	_ = old.CloseSend()
 
-	// The updated agent reconnects, still on trial.
 	updated := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v2", Updatable: true})
 	commands = pump(updated)
 	p := nextPrepare(t, commands, 5*time.Second)

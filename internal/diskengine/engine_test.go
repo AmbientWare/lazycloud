@@ -26,6 +26,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const (
@@ -33,10 +34,6 @@ const (
 	testDiskBytes = 16 * frame
 )
 
-// A disk publishes only the frames its writes touched, and its stack moves
-// onto each committed generation while writes continue. Another host with
-// an empty cache attaches the newest generation, reading only the frames
-// it touches, and sees the same bytes.
 func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	ctx := t.Context()
@@ -52,7 +49,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	if sealUnmounted(t, p, state) {
 		t.Fatal("sealed a head nothing wrote")
 	}
-	// Two frames, one only partly.
 	writeExport(t, p, frame+frame/2, frame, 0xa1)
 	if !sealUnmounted(t, p, state) {
 		t.Fatal("did not seal a written head")
@@ -80,8 +76,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 		t.Fatalf("generation 1 stored %d frames, want 2", n)
 	}
 
-	// One more frame changes; the next generation stores it alone, and the
-	// stack moves onto it while another range is being written.
 	state = reload(t, p)
 	writeExport(t, p, 9*frame, 4096, 0xb2)
 	if !sealUnmounted(t, p, state) {
@@ -99,7 +93,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 		}
 		writing <- err
 	}()
-	// The frames the publish stored pass to the cache without a fetch.
 	fetched := first.store.requests.Load()
 	if err := first.engine.CommitPublished(ctx, diskID, two.Generation, nil); err != nil {
 		t.Fatal(err)
@@ -123,8 +116,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	copy(want[12*frame:], bytes.Repeat([]byte{0xc3}, 3*frame))
 	requireSameDisk(t, readExport(t, p), want)
 
-	// The writes made during the rebase publish too, their three equal
-	// frames stored once; the indexes they replace go once collected.
 	if !sealUnmounted(t, p, state) {
 		t.Fatal("did not seal the writes made during the rebase")
 	}
@@ -143,7 +134,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	if restored.Base.Generation != 3 || restored.Unformatted {
 		t.Fatalf("attach on another host made %+v", restored)
 	}
-	// The prefetch had no start trace or recent frames to fetch.
 	before := second.store.requests.Load()
 	run(t, "qemu-io", "-f", "raw", "-c", fmt.Sprintf("read -P 0xb2 %d 4096", 9*frame), nbdURI(q))
 	if fetched := second.store.requests.Load() - before; fetched != 1 {
@@ -152,8 +142,6 @@ func TestPublishedGenerationRestoresOnAnotherHost(t *testing.T) {
 	requireSameDisk(t, readExport(t, q), want)
 }
 
-// A disk's dirty bytes count each frame its writes touch whole, as
-// publish stores it, so scattered small writes reach the publish trigger.
 func TestScatteredWritesCountWholeFrames(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	h := newHost(t, 64*frame)
@@ -169,8 +157,6 @@ func TestScatteredWritesCountWholeFrames(t *testing.T) {
 	}
 }
 
-// The frame cache yields to the disk's own writes: reading more of the base
-// than the cache holds never loses what the stack holds unpublished.
 func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	store := testStore(t)
@@ -185,7 +171,6 @@ func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 	base := publishAndCommit(t, writer.engine, diskID, store, false)
 	writer.stop()
 
-	// Two frames of cache for sixteen of base.
 	small := newHost(t, 2*frame)
 	req.Base = baseOf(base)
 	q, qstate := attachUnmounted(t, small, store, req)
@@ -204,9 +189,6 @@ func TestEvictionNeverTouchesUnpublishedWrites(t *testing.T) {
 	requireSameDisk(t, readExport(t, q), want)
 }
 
-// TestAttachMountsAndRestores runs the public lifecycle through a kernel
-// NBD device and an ext4 mount, then attaches the published disk grown on a
-// host with an empty cache. It needs root and the nbd module.
 func TestAttachMountsAndRestores(t *testing.T) {
 	if err := Check(); err != nil {
 		t.Skip(err)
@@ -259,7 +241,7 @@ func TestAttachMountsAndRestores(t *testing.T) {
 		t.Fatal("the restored file differs from the one written")
 	}
 	var fs syscall.Statfs_t
-	if err := syscall.Statfs(mountpoint, &fs); err != nil || int64(fs.Blocks)*fs.Bsize < 1<<30 { //nolint:gosec // Test sizes.
+	if err := syscall.Statfs(mountpoint, &fs); err != nil || int64(fs.Blocks)*fs.Bsize < 1<<30 {
 		t.Fatalf("the filesystem did not grow with the disk: %+v %v", fs, err)
 	}
 	if err := other.engine.Detach(ctx, diskID); err != nil {
@@ -267,9 +249,6 @@ func TestAttachMountsAndRestores(t *testing.T) {
 	}
 }
 
-// When the snapshotter serving a disk's base stops, the disk's status says
-// so, and a seal releases the attachment keeping what reached the head.
-// It needs root and the nbd module.
 func TestSnapshotterDeathLosesTheAttachment(t *testing.T) {
 	if err := Check(); err != nil {
 		t.Skip(err)
@@ -311,8 +290,6 @@ func TestSnapshotterDeathLosesTheAttachment(t *testing.T) {
 	}
 }
 
-// The daemon runs in a systemd scope of its own, so the service that
-// attached the disk can stop or restart while the disk stays served.
 func TestDaemonRunsOutsideTheCallersCgroup(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit)
 	h := newHost(t, 64*frame)
@@ -330,8 +307,6 @@ func TestDaemonRunsOutsideTheCallersCgroup(t *testing.T) {
 	}
 }
 
-// A disk whose daemon died is recovered by the next seal: what reached the
-// head is sealed and publishes, and the disk is detached.
 func TestSealRecoversALostDaemon(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	ctx := t.Context()
@@ -345,14 +320,12 @@ func TestSealRecoversALostDaemon(t *testing.T) {
 	if err := syscall.Kill(state.Attachment.DaemonPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	for daemonAlive(p, state.Attachment.DaemonPID) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testkit.Eventually(t, "the killed daemon exits", func() bool { return !daemonAlive(p, state.Attachment.DaemonPID) })
 
 	if err := h.engine.Seal(ctx, diskID); !errors.Is(err, ErrAttachmentLost) {
 		t.Fatalf("sealing a disk whose daemon died returned %v, want ErrAttachmentLost", err)
 	}
-	if state = reload(t, p); state.Attachment != nil || !state.HeadFresh {
+	if state = reload(t, p); state.Attachment != nil || state.Head != headEmpty {
 		t.Fatalf("after recovering, the disk is %+v", state)
 	}
 	if err := h.engine.Seal(ctx, diskID); err != nil {
@@ -365,9 +338,6 @@ func TestSealRecoversALostDaemon(t *testing.T) {
 	requireSameDisk(t, readExport(t, q), want)
 }
 
-// A final publish after the snapshotter forgot the disk, as after it
-// restarted, keeps the recent frames the last generation recorded and
-// publishes nothing when nothing else changed.
 func TestFinalPublishKeepsRecentFramesTheSnapshotterForgot(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	ctx := t.Context()
@@ -392,13 +362,10 @@ func TestFinalPublishKeepsRecentFramesTheSnapshotterForgot(t *testing.T) {
 	}
 }
 
-// Detaching a disk whose attach kept nothing, as one that failed before
-// serving it, has the snapshotter drop the disk's grant.
 func TestDetachDropsTheGrantOfADiskNeverServed(t *testing.T) {
 	h := newHost(t, 64*frame)
 	diskID := uuid.NewString()
 	h.grant(t, testStore(t), diskID)
-	// A generation never stored: serving it reads the store through the grant.
 	never := Generation{Generation: 1, IndexSHA256: strings.Repeat("0", 64)}
 	index := filepath.Join(t.TempDir(), "index")
 	if _, err := h.engine.serveBase(t.Context(), diskID, never, index, ""); status.Code(err) == codes.FailedPrecondition {
@@ -412,8 +379,6 @@ func TestDetachDropsTheGrantOfADiskNeverServed(t *testing.T) {
 	}
 }
 
-// A stalled disk's writers wait until it resumes, and it still seals. It
-// needs root and the nbd module.
 func TestStalledDiskWritesWaitUntilResumed(t *testing.T) {
 	if err := Check(); err != nil {
 		t.Skip(err)
@@ -451,9 +416,6 @@ func TestStalledDiskWritesWaitUntilResumed(t *testing.T) {
 	}
 }
 
-// A generation a host uploaded after another took the disk is collected by
-// the holder: its index and the frames only it names go, and the frames the
-// holder's generation names stay.
 func TestHolderCollectsASupersededUpload(t *testing.T) {
 	requireTools(t, toolDaemon, toolImage, toolRunUnit, "qemu-io")
 	ctx := t.Context()
@@ -497,7 +459,6 @@ func TestHolderCollectsASupersededUpload(t *testing.T) {
 	}
 }
 
-// readIndex is the index of the generation the disk's stack is on.
 func readIndex(t *testing.T, p diskPaths) imagefs.DiskIndex {
 	t.Helper()
 	raw, err := os.ReadFile(p.baseIndex())

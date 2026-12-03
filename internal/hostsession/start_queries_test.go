@@ -9,9 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
 )
 
-// The statements a start runs do not grow with its volumes and cloud
-// buckets: the platform volumes are recorded in one batch and every secret
-// the start needs is read at once.
 func TestStartStatementsDoNotGrowWithVolumes(t *testing.T) {
 	t.Parallel()
 	count := func(volumes, buckets int) int64 {

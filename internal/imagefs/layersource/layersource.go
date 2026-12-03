@@ -94,7 +94,6 @@ func Install(executable string) (bool, error) {
 	return true, nil
 }
 
-// Client calls one snapshotter.
 type Client struct {
 	conn    *grpc.ClientConn
 	sources imagefsproto.LayerSourcesClient
@@ -171,8 +170,6 @@ func (c *Client) EndTrace(ctx context.Context, name string) ([]*imagefsproto.Fra
 	return ended.GetReads(), ended.GetComplete(), nil
 }
 
-// withTrace sends the trace of ctx's span, when sampled, so the
-// snapshotter's work for the call's layers joins it.
 func withTrace(ctx context.Context) context.Context {
 	if tp := telemetry.TraceParentOf(ctx); tp != "" {
 		return metadata.AppendToOutgoingContext(ctx, "traceparent", tp)
@@ -180,7 +177,6 @@ func withTrace(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Close closes the connection.
 func (c *Client) Close() error {
 	if err := c.conn.Close(); err != nil {
 		return fmt.Errorf("close snapshotter client: %w", err)

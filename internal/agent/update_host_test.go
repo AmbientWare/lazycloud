@@ -11,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
@@ -34,10 +36,9 @@ func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
 	}
 	id := e.startReady(s, 1)
 
-	// The rejected release is not installed again.
-	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "0.9.0", agentRelease(t, "0.9.0"))}})
+	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "0.9.0", agenttest.Release(t, "0.9.0"))}})
 	began := time.Now()
-	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "2.0.0", agentRelease(t, "2.0.0"))}})
+	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "2.0.0", agenttest.Release(t, "2.0.0"))}})
 	if err := first.exited(t); !errors.Is(err, ErrUpdateInstalled) {
 		t.Fatalf("Run returned %v", err)
 	}
@@ -52,7 +53,6 @@ func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
 		t.Fatal("the rejected release was installed")
 	}
 
-	// A stale release no container uses is pruned once the new one commits.
 	if err := os.MkdirAll(filepath.Join(root, "releases", "0.5.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +61,8 @@ func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
 	if containers := s.hello.GetContainers(); len(containers) != 1 || containers[0].GetContainerId() != id || containers[0].GetPhase() == exited {
 		t.Fatalf("the container did not survive the update: %v", containers)
 	}
-	e.eventually("the release commits", func() bool { return readMarker(e.stateDir, TrialFile) == "" })
-	e.eventually("the stale release is pruned", func() bool {
+	testkit.Eventually(e.t, "the release commits", func() bool { return readMarker(e.stateDir, TrialFile) == "" })
+	testkit.Eventually(e.t, "the stale release is pruned", func() bool {
 		_, err := os.Stat(filepath.Join(root, "releases", "0.5.0"))
 		return os.IsNotExist(err)
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -15,13 +16,21 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// WriteProbe answers a health probe with status and a one-line body that
+// no cache keeps.
+func WriteProbe(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintln(w, body)
+}
+
 // RequestIDHeader carries the request id the server assigns, so a caller can
 // quote it when reporting a problem.
 const RequestIDHeader = "X-Request-Id"
 
 type routeKey struct{}
 
-// route is filled by the operation the router dispatched to.
 type route struct{ name string }
 
 // SetRoute names the operation serving the request. Metrics and the span use
@@ -70,9 +79,8 @@ func (t *Telemetry) EdgeHandler(next http.Handler) http.Handler {
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string { return "edge " + r.Method }))...)
 }
 
-// publicTracing traces requests anyone may send: a caller's trace context
-// becomes a link, so callers cannot choose what is sampled or join their
-// spans to ours.
+// publicTracing makes otelhttp turn a caller's trace context into a link,
+// so callers cannot choose what is sampled or join their spans to ours.
 func (t *Telemetry) publicTracing() []otelhttp.Option {
 	return []otelhttp.Option{
 		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return true }),
@@ -80,8 +88,6 @@ func (t *Telemetry) publicTracing() []otelhttp.Option {
 	}
 }
 
-// statusRecorder keeps the status for metrics and passes flushes through,
-// which streamed responses need.
 type statusRecorder struct {
 	http.ResponseWriter
 	status      int

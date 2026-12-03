@@ -29,7 +29,6 @@ func (e *RefusedError) Error() string {
 	return "the deploy is refused: " + strings.Join(lines, "; ")
 }
 
-// planned is what the deploy checks of a resolved spec.
 func planned(spec apitypes.WorkloadSpec) apitypes.DeploymentPlanWorkload {
 	w := apitypes.DeploymentPlanWorkload{
 		Kind: spec.Kind, Name: spec.Name, Resources: &spec.Resources, Autoscaler: spec.Autoscaler,
@@ -41,12 +40,7 @@ func planned(spec apitypes.WorkloadSpec) apitypes.DeploymentPlanWorkload {
 	return w
 }
 
-// refusals are what would refuse workloads once deployed to workspace: the
-// plan rules admission applies at each start, disks past the plan's
-// allowance or a devbox root below the minimum, and secrets the workspace
-// lacks. Funds are left to admission, since they change after a deploy.
-// growing are the declared disks the deploy would create or grow.
-func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []apitypes.DeploymentPlanWorkload) (out []apitypes.DeploymentRefusal, growing []string, err error) {
+func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []apitypes.DeploymentPlanWorkload) (out []apitypes.DeploymentRefusal, growingDisks []string, err error) {
 	allowance, err := billing.ReadAllowance(ctx, db, workspace)
 	if err != nil {
 		return nil, nil, err
@@ -62,7 +56,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []api
 		}
 		for _, d := range disksOf(w) {
 			declared[d.Name] = max(declared[d.Name], d.SizeBytes)
-			if devbox := w.PodKind != nil && *w.PodKind == apitypes.PodKindDevbox; devbox && d.MountPath == "/" && d.SizeBytes < rootdisk.MinBytes {
+			if devbox := w.PodKind != nil && *w.PodKind == apitypes.PodKindDevbox; devbox && d.MountPath == rootMountPath && d.SizeBytes < rootdisk.MinBytes {
 				add(w, apitypes.DiskMinimum,
 					fmt.Sprintf("the root disk %s is %s GiB, below the %s GiB a devbox needs", d.Name, rootdisk.GiB(d.SizeBytes), rootdisk.GiB(rootdisk.MinBytes)),
 					fmt.Sprintf("set disk to at least %s GiB", rootdisk.GiB(rootdisk.MinBytes)))
@@ -77,7 +71,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []api
 		if err != nil {
 			return nil, nil, err
 		}
-		growing = growth.Growing
+		growingDisks = growth.Growing
 		if r := allowance.DiskRefusal(growth.TotalBytes); r != nil && len(growth.Growing) > 0 {
 			for _, w := range workloads {
 				if slices.ContainsFunc(disksOf(w), func(d apitypes.DiskMountSpec) bool { return slices.Contains(growth.Growing, d.Name) }) {
@@ -102,21 +96,19 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, workloads []api
 		}
 	}
 	slices.SortStableFunc(out, byWorkload)
-	return out, growing, nil
+	return out, growingDisks, nil
 }
 
-// checkDeploy refuses, with a RefusedError, resolved specs that would fail
-// once deployed to workspace.
 func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, specs []apitypes.WorkloadSpec) error {
 	workloads := make([]apitypes.DeploymentPlanWorkload, len(specs))
 	for n, spec := range specs {
 		workloads[n] = planned(spec)
 	}
-	refused, growing, err := refusals(ctx, db, workspace, workloads)
+	refused, growingDisks, err := refusals(ctx, db, workspace, workloads)
 	if err != nil {
 		return err
 	}
-	sized, err := imageRefusals(ctx, db, workspace, specs, growing)
+	sized, err := imageRefusals(ctx, db, workspace, specs, growingDisks)
 	if err != nil {
 		return err
 	}
@@ -131,16 +123,11 @@ func byWorkload(a, b apitypes.DeploymentRefusal) int {
 	return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 }
 
-// imageRefusals refuse devboxes whose root disk cannot hold their image's
-// unpacked root, which a devbox's first start copies onto it. Only a root
-// disk the deploy creates or grows is checked: one that exists at the size
-// was seeded already, and later starts copy nothing. An image is sized once
-// its build has converted it, so these follow the builds.
-func imageRefusals(ctx context.Context, db DBTX, workspace uuid.UUID, specs []apitypes.WorkloadSpec, growing []string) ([]apitypes.DeploymentRefusal, error) {
+func imageRefusals(ctx context.Context, db DBTX, workspace uuid.UUID, specs []apitypes.WorkloadSpec, growingDisks []string) ([]apitypes.DeploymentRefusal, error) {
 	var out []apitypes.DeploymentRefusal
 	for _, spec := range specs {
 		root := rootDisk(spec)
-		if root == nil || spec.Image.ImageId == nil || !slices.Contains(growing, root.Name) {
+		if root == nil || spec.Image.ImageId == nil || !slices.Contains(growingDisks, root.Name) {
 			continue
 		}
 		unpacked, ok, err := images.UnpackedBytes(ctx, db, workspace, *spec.Image.ImageId)
@@ -161,13 +148,22 @@ func imageRefusals(ctx context.Context, db DBTX, workspace uuid.UUID, specs []ap
 	return out, nil
 }
 
+const rootMountPath = "/"
+
 func rootDisk(spec apitypes.WorkloadSpec) *apitypes.DiskMountSpec {
-	if spec.Pod == nil || spec.Pod.Kind != apitypes.PodKindDevbox || spec.Disks == nil {
+	if spec.Pod == nil || spec.Pod.Kind != apitypes.PodKindDevbox {
 		return nil
 	}
-	for n, d := range *spec.Disks {
-		if d.MountPath == "/" {
-			return &(*spec.Disks)[n]
+	return rootMount(spec.Disks)
+}
+
+func rootMount(disks *[]apitypes.DiskMountSpec) *apitypes.DiskMountSpec {
+	if disks == nil {
+		return nil
+	}
+	for n, d := range *disks {
+		if d.MountPath == rootMountPath {
+			return &(*disks)[n]
 		}
 	}
 	return nil

@@ -1,6 +1,7 @@
 package hostsession
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -29,65 +31,40 @@ import (
 const (
 	// inboxSize bounds host messages read ahead of processing. A full inbox
 	// stops reading, and gRPC flow control then slows the host.
-	inboxSize = 32
-	// stopGraceSeconds is the time a stopped container gets to exit.
-	stopGraceSeconds = 10
+	inboxSize        = 32
+	defaultStopGrace = 10 * time.Second
+	maxStopGrace     = 24 * time.Hour
 )
 
 type session struct {
-	server *Server
-	stream grpc.BidiStreamingServer[hostproto.HostMessage, hostproto.ServerMessage]
-	host   compute.HostID
-	// opened is when the session opened.
-	opened time.Time
-	// sent holds the ids of derived commands this session already sent, so
-	// each is sent once per session. It keeps only ids still derived.
-	sent map[string]bool
-	// grants holds the storage grant sent per workspace.
-	grants map[identity.WorkspaceID]*hostGrant
-	// layers holds the layer grants sent per image reference, and
-	// layersListed whether the host's live references were listed yet.
+	server       *Server
+	stream       grpc.BidiStreamingServer[hostproto.HostMessage, hostproto.ServerMessage]
+	host         compute.HostID
+	opened       time.Time
+	sent         map[string]bool
+	grants       map[identity.WorkspaceID]*hostGrant
 	layers       map[string]layerGrant
 	layersListed bool
-	// live holds the containers the host runs as far as this session knows:
-	// reported and not exited, or started. A stop decided elsewhere, such as
-	// a machine removal or a preemption, reaches the host through it.
-	live map[execution.ContainerID]bool
-	// networks holds the newest policy version recorded per container, so
-	// a report restating it writes nothing.
-	networks map[execution.ContainerID]int32
-	// reserve is the PrepareReserve awaiting its answer.
-	reserve *reserveAttempt
-	// builds wakes the session when an image build a start waits for, or
-	// a platform image conversion, changes.
-	builds watch
-	// platform is what the session sent for the platform images the Hello
-	// named.
-	platform platformState
-	// replicas wakes the session when layers are confirmed in region, its
-	// host's region with a copy of the layer bucket, once a grant names
-	// the region; a confirmation that outdates no grant costs no sync.
-	replicas watch
-	region   string
-	// again wakes the session for a wake-up a replaced build watch held.
-	again chan struct{}
-	// starts holds the open spans of starts not sent yet.
-	starts map[execution.ContainerID]*pendingStart
+	live         map[execution.ContainerID]bool
+	networks     map[execution.ContainerID]int32
+	reserve      *reserveAttempt
+	builds       watch
+	platform     platformState
+	replicas     watch
+	region       string
+	again        chan struct{}
+	starts       map[execution.ContainerID]*pendingStart
 }
 
-// watch is one subscription to ChannelImageBuild keys, replaced when the
-// keys change. A change committed before a key's subscription reaches the
-// session at its next touch.
+const anyPayload = ""
+
 type watch struct {
 	keys   []string
 	wake   <-chan struct{}
 	cancel func()
 }
 
-// set watches keys, sorted, and nothing when there are none. The new
-// subscription starts before the old one ends, and set reports whether the
-// old one held a wake-up, which the caller acts on as if the new one woke.
-func (w *watch) set(listener *database.Listener, keys ...string) bool {
+func (w *watch) set(listener *database.Listener, keys ...string) (heldWake bool) {
 	if slices.Equal(keys, w.keys) {
 		return false
 	}
@@ -108,7 +85,6 @@ func (w *watch) set(listener *database.Listener, keys ...string) bool {
 	}
 }
 
-// recordNetwork records a newly reported applied policy version.
 func (sess *session) recordNetwork(ctx context.Context, container execution.ContainerID, report *hostproto.ContainerReport) error {
 	version := report.GetNetworkVersion()
 	if version <= sess.networks[container] {
@@ -149,7 +125,6 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 		reports = append(reports, report)
 	}
 
-	// Subscribe before reading durable state so no change is missed.
 	wake, unsubscribe := s.listener.Subscribe(database.ChannelHost, host.String())
 	defer unsubscribe()
 	epoch, err := s.compute.OpenSession(ctx, host, sessionOpenIn(hello))
@@ -161,13 +136,12 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 		platform: platformState{
 			named:   slices.Compact(slices.Sorted(slices.Values(hello.GetPlatformImages()))),
 			running: slices.Compact(slices.Sorted(slices.Values(hello.GetRunningPlatformImages()))),
-			answers: map[string]layerGrant{}, failed: map[string]string{},
+			granted: map[string]layerGrant{}, failed: map[string]platformFailure{},
 		},
 		starts: map[execution.ContainerID]*pendingStart{}}
 	defer sess.builds.set(s.listener)
 	defer sess.replicas.set(s.listener)
 	defer func() {
-		// Ending the starts stores their waits so far.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		sess.endStarts(ctx, nil)
@@ -201,7 +175,7 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 	inbox := make(chan *hostproto.HostMessage, inboxSize)
 	received := make(chan error, 1)
 	// Recv unblocks when the RPC ends, which happens once this handler
-	// returns; Wait on the server waits for it.
+	// returns.
 	s.receivers.Go(func() {
 		for {
 			msg, err := stream.Recv()
@@ -252,8 +226,6 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 				continue
 			}
 		case <-wake:
-			// A removal wakes the session too; touching at once makes the
-			// agent find its credential revoked without waiting for a touch.
 			if err := touched(); err != nil {
 				return err
 			}
@@ -261,8 +233,6 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 			if err := touched(); err != nil {
 				return err
 			}
-			// A release published while the session is open, or widened
-			// to this host, reaches it here.
 			update, err := s.compute.UpdateFor(ctx, host)
 			if err != nil {
 				return s.grpcError(ctx, err)
@@ -327,8 +297,6 @@ func (sess *session) handle(ctx context.Context, msg *hostproto.HostMessage) err
 		sess.server.config.Traces.Offer(sess.host.String(), body.Traces.GetOtlp())
 		return nil
 	case *hostproto.HostMessage_Ack:
-		// Acknowledgement is receipt only; the following report shows the
-		// outcome. A storage grant counts as held once acknowledged.
 		sess.grantAcked(body.Ack.GetCommandId())
 		return nil
 	case *hostproto.HostMessage_Hello:
@@ -337,23 +305,16 @@ func (sess *session) handle(ctx context.Context, msg *hostproto.HostMessage) err
 	return status.Error(codes.InvalidArgument, "empty host message")
 }
 
-// syncCache holds what one sync read and signed per image, so the replicas
-// of one image cost one read and one signing, the images of the starts it
-// sent, and the ChannelImageBuild keys of the waits it found.
 type syncCache struct {
-	pulls  map[pullKey]pulled
-	layers map[string]issuedLayers
-	traces map[traceKey]startTrace
-	// volumeTraces holds the volume traces read, by workload, and
-	// volumePeers the hosts read, by workspace.
+	pulls        map[pullKey]pulled
+	layers       map[string]issuedLayers
+	traces       map[traceKey]startTrace
 	volumeTraces map[uuid.UUID]*hostproto.VolumeTrace
 	volumePeers  map[identity.WorkspaceID][]string
 	started      []string
 	waits        map[string]bool
 }
 
-// sync derives the host's commands and sends those not yet sent, as one
-// span of the session's trace.
 func (sess *session) sync(ctx context.Context) error {
 	return telemetry.Step(ctx, "hostsession.sync", sess.syncCommands, telemetry.Host(sess.host.String()))
 }
@@ -369,13 +330,9 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		volumeTraces: map[uuid.UUID]*hostproto.VolumeTrace{}, volumePeers: map[identity.WorkspaceID][]string{},
 		waits: map[string]bool{},
 	}
-	// Builds, volume mounts and network holders run the platform images,
-	// so they go first.
 	if err := sess.syncPlatform(ctx, cache); err != nil {
 		return err
 	}
-	// The images of the starts not sent yet resolve first, so their layers
-	// are signed together.
 	var references []string
 	for _, start := range commands.Start {
 		if !sess.sent["start:"+start.Container.String()] {
@@ -394,7 +351,6 @@ func (sess *session) syncCommands(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			// A start waiting for its image is not sent yet.
 			derived[id] = !waiting
 		} else {
 			derived[id] = true
@@ -417,7 +373,7 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		id := "stop:" + stop.Container.String()
 		derived[id] = true
 		if !sess.sent[id] {
-			if err := sess.send(stopMessage(id, stop.Container, stop.Grace)); err != nil {
+			if err := sess.send(stopMessage(id, stop.Container, cmp.Or(stop.Grace, defaultStopGrace))); err != nil {
 				return err
 			}
 		}
@@ -455,11 +411,6 @@ func (sess *session) syncCommands(ctx context.Context) error {
 	return nil
 }
 
-// sendStart sends start under id once its image is published with
-// converted layers, or reports that it waits for its image. A start that
-// can never be built fails, and one whose container no longer starts here
-// is dropped. A returned error ends the session, and the start is built
-// again.
 func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string, start execution.StartCommand) (bool, error) {
 	ctx = sess.startContext(ctx, start)
 	msg, grant, err := sess.startMessage(ctx, cache, id, start)
@@ -476,8 +427,6 @@ func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string,
 		cache.waits[images.PlatformConverted] = true
 		return true, nil
 	case errors.Is(err, images.ErrNotReady) || errors.Is(err, images.ErrNotConverted):
-		// With no build to follow, the next touch's pull starts or joins
-		// the conversion.
 		sess.waiting(ctx, start.Container, "image", "")
 		return true, nil
 	}
@@ -488,8 +437,6 @@ func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string,
 		}
 	}
 	if reason, failed := startFailure(err); failed {
-		// The container fails like a failed preparation and stops being
-		// derived; the host's other containers are unaffected.
 		sess.server.logger.WarnContext(ctx, "container cannot start", "host", sess.host.String(), "container", start.Container.String(), "error", err)
 		sess.endStart(ctx, start.Container, reason, startDone)
 		return false, sess.server.grpcError(ctx, sess.server.execution.StartFailed(ctx, sess.host, start.Container, reason))
@@ -498,7 +445,6 @@ func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string,
 		return false, sess.server.grpcError(ctx, err)
 	}
 	image := msg.GetStart().GetImage()
-	// The host may read the image's layers while the container is live.
 	recorded, err := sess.server.execution.RecordImageReference(ctx, sess.host, start.Container, image)
 	if err != nil {
 		return false, sess.server.grpcError(ctx, err)
@@ -518,7 +464,6 @@ func (sess *session) sendStart(ctx context.Context, cache *syncCache, id string,
 	return false, nil
 }
 
-// observe tracks whether the host still runs a reported container.
 func (sess *session) observe(report execution.ContainerReport) {
 	if report.Phase == execution.ReportExited {
 		delete(sess.live, report.Container)
@@ -527,8 +472,6 @@ func (sess *session) observe(report execution.ContainerReport) {
 	sess.live[report.Container] = true
 }
 
-// syncStopped sends a stop for every container the host runs that is
-// already stopped.
 func (sess *session) syncStopped(ctx context.Context, derived map[string]bool) error {
 	ids := make([]execution.ContainerID, 0, len(sess.live))
 	for id := range sess.live {
@@ -542,7 +485,7 @@ func (sess *session) syncStopped(ctx context.Context, derived map[string]bool) e
 		id := "stop:" + container.String()
 		derived[id] = true
 		if !sess.sent[id] {
-			if err := sess.send(stopMessage(id, container, 0)); err != nil {
+			if err := sess.send(stopMessage(id, container, defaultStopGrace)); err != nil {
 				return err
 			}
 		}
@@ -550,11 +493,9 @@ func (sess *session) syncStopped(ctx context.Context, derived map[string]bool) e
 	return nil
 }
 
-// sendActions sends the commands a report implied. They are not derived
-// from durable state, so a later report of the same thing sends them again.
 func (sess *session) sendActions(actions execution.ReportActions) error {
 	for _, container := range actions.Stop {
-		if err := sess.send(stopMessage("stop:"+container.String(), container, 0)); err != nil {
+		if err := sess.send(stopMessage("stop:"+container.String(), container, defaultStopGrace)); err != nil {
 			return err
 		}
 	}
@@ -574,9 +515,6 @@ func (sess *session) send(msg *hostproto.ServerMessage) error {
 	return nil
 }
 
-// startMessage builds start's command and the record of the layer grants it
-// carries. The image comes first: a start that waits for it signs, mounts
-// and resolves nothing.
 func (sess *session) startMessage(ctx context.Context, cache *syncCache, id string, start execution.StartCommand) (*hostproto.ServerMessage, layerGrant, error) {
 	s := sess.server
 	image, err := sess.imagePull(ctx, cache, start.Workspace, start.Spec.Image)
@@ -596,8 +534,6 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	if start.Spec.Environment != nil {
 		env = *start.Spec.Environment
 	}
-	// One read resolves the release's secrets and its cloud buckets' keys;
-	// a missing one fails the start.
 	var names []string
 	if start.Spec.Secrets != nil {
 		names = *start.Spec.Secrets
@@ -627,14 +563,13 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	var pod *hostproto.PodWorkload
 	var http *hostproto.HttpServing
 	if start.Spec.Pod != nil || start.Purpose == execution.PurposeShell {
-		// A shell container of an endpoint serves no HTTP.
 		if pod, err = s.podWorkload(ctx, start); err != nil {
 			return nil, layerGrant{}, err
 		}
 	} else {
 		http = httpServing(start.Spec)
 		function = &hostproto.FunctionWorkload{
-			Handler:   database.Value(start.Spec.Handler),
+			Handler:   pick.Value(start.Spec.Handler),
 			Slots:     int32(start.Slots), //nolint:gosec // The schema caps concurrency at 256.
 			InProcess: start.Spec.InProcess != nil && *start.Spec.InProcess,
 			Hooks:     hooksOut(start.Spec.LifecycleHooks),
@@ -688,20 +623,13 @@ func hooksOut(h *apitypes.LifecycleHooks) *hostproto.LifecycleHooks {
 	}
 }
 
-// stopMessage stops a container after grace, or stopGraceSeconds when grace
-// is zero.
 func stopMessage(id string, container execution.ContainerID, grace time.Duration) *hostproto.ServerMessage {
-	seconds := int32(stopGraceSeconds)
-	if grace > 0 {
-		seconds = int32(min(grace.Seconds(), 86400))
-	}
+	seconds := int32(min(grace, maxStopGrace).Seconds())
 	return &hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Stop{Stop: &hostproto.StopContainer{
 		ContainerId: container.String(), GraceSeconds: seconds,
 	}}}
 }
 
-// httpServing configures an HTTP workload's workers, or nil for a task
-// workload. Each worker admits the spec's concurrency.
 func httpServing(spec apitypes.WorkloadSpec) *hostproto.HttpServing {
 	if spec.Http == nil {
 		return nil
@@ -762,8 +690,6 @@ func reportIn(c *hostproto.ContainerReport) (execution.ContainerReport, error) {
 
 func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 	message := e.GetMessage()
-	// A load error's message is the supervisor's own account of it, which
-	// the exit code adds nothing to.
 	if e.GetExitCode() != 0 && e.GetReason() != hostproto.ExitReason_EXIT_REASON_LOAD_ERROR {
 		message = fmt.Sprintf("exit code %d: %s", e.GetExitCode(), message)
 	}
@@ -794,8 +720,6 @@ func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 	return exit
 }
 
-// sendUpdate tells the agent to install a release and gives its host the
-// update window to restart in.
 func (sess *session) sendUpdate(ctx context.Context, update *compute.AgentUpdate) error {
 	if err := sess.server.compute.UpdateSent(ctx, sess.host); err != nil {
 		return sess.server.grpcError(ctx, err)
@@ -803,10 +727,6 @@ func (sess *session) sendUpdate(ctx context.Context, update *compute.AgentUpdate
 	return sess.send(updateMessage(update))
 }
 
-// startFailure says whether err fails the start's container rather than
-// the session: the start can never be built as asked, or the storage owner
-// refused storage it needs. It returns the reason the container's owner is
-// shown.
 func startFailure(err error) (string, bool) {
 	var missing *secrets.NotFoundError
 	var unreadable *secrets.UnreadableError

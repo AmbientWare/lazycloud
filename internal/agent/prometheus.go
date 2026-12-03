@@ -8,7 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// agentMetrics are the agent's own Prometheus collectors.
 type agentMetrics struct {
 	sessions prometheus.Counter
 	sampling prometheus.Histogram
@@ -36,7 +35,6 @@ func newAgentMetrics(a *Agent, registerer prometheus.Registerer) agentMetrics {
 
 var containersDesc = prometheus.NewDesc("lazycloud_agent_containers", "Containers the agent tracks by phase.", []string{"phase"}, nil) //nolint:gochecknoglobals // An immutable metric description.
 
-// containerCollector counts containers by phase when /metrics is scraped.
 type containerCollector struct{ a *Agent }
 
 func (containerCollector) Describe(ch chan<- *prometheus.Desc) { ch <- containersDesc }

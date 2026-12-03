@@ -19,26 +19,19 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
-
-// SSH reaches pods through a server in their supervisor that trusts the
-// workspace's user certificate authority. The authority and every pod's
-// host key are ed25519 keys created on first use and stored sealed, each in
-// its own row, so either rotates by replacing its row.
 
 const (
 	// SSHPrincipal is the account every session logs in as.
 	SSHPrincipal = "root"
 	// SSHCertificateTTL is how long a signed certificate lasts.
-	SSHCertificateTTL = 12 * time.Hour
-	// certificateBackdate tolerates clock skew between the CLI's host and
-	// the server.
+	SSHCertificateTTL   = 12 * time.Hour
 	certificateBackdate = 5 * time.Minute
 )
 
-// KeySealer encrypts keys this owner stores; the secrets owner implements
-// it.
+// KeySealer encrypts keys this owner stores.
 type KeySealer interface {
 	Seal(ctx context.Context, binding string, value []byte) ([]byte, error)
 	Open(ctx context.Context, binding string, blob []byte) ([]byte, error)
@@ -55,15 +48,12 @@ func NewSSHKeys(pool *pgxpool.Pool, sealer KeySealer) *SSHKeys {
 	return &SSHKeys{queries: New(pool), sealer: sealer}
 }
 
-// keyRow is a stored key as either table holds it.
 type keyRow struct {
 	public string
 	sealed []byte
 }
 
-// key reads a key, or creates, seals and inserts one; a concurrent creator
-// wins and its key is read back.
-func (k *SSHKeys) key(ctx context.Context, binding, comment string, read func() (keyRow, error), insert func(keyRow) error) (ssh.Signer, string, []byte, error) {
+func (k *SSHKeys) readOrCreateKey(ctx context.Context, binding, comment string, read func() (keyRow, error), insert func(keyRow) error) (ssh.Signer, string, []byte, error) {
 	row, err := read()
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, private, genErr := ed25519.GenerateKey(rand.Reader)
@@ -106,13 +96,13 @@ func (k *SSHKeys) key(ctx context.Context, binding, comment string, read func() 
 // authorized_keys line.
 func (k *SSHKeys) Authority(ctx context.Context, workspace identity.WorkspaceID) (ssh.Signer, string, error) {
 	ws := uuid.UUID(workspace)
-	signer, public, _, err := k.key(ctx, "ssh-authority:"+ws.String(), "lazycloud-user-ca",
+	signer, public, _, err := k.readOrCreateKey(ctx, "ssh-authority:"+ws.String(), "lazycloud-user-ca",
 		func() (keyRow, error) {
 			r, err := k.queries.SSHAuthority(ctx, ws)
-			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // key wraps it.
+			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // readOrCreateKey wraps it.
 		},
 		func(r keyRow) error {
-			return k.queries.InsertSSHAuthority(ctx, InsertSSHAuthorityParams{WorkspaceID: ws, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // key wraps it.
+			return k.queries.InsertSSHAuthority(ctx, InsertSSHAuthorityParams{WorkspaceID: ws, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // readOrCreateKey wraps it.
 		})
 	if err != nil {
 		return nil, "", fmt.Errorf("workspace SSH authority: %w", err)
@@ -122,13 +112,13 @@ func (k *SSHKeys) Authority(ctx context.Context, workspace identity.WorkspaceID)
 
 // HostKey returns a pod's host key as OpenSSH PEM and its public line.
 func (k *SSHKeys) HostKey(ctx context.Context, workload uuid.UUID) ([]byte, string, error) {
-	_, public, private, err := k.key(ctx, "ssh-host-key:"+workload.String(), "lazycloud-host",
+	_, public, private, err := k.readOrCreateKey(ctx, "ssh-host-key:"+workload.String(), "lazycloud-host",
 		func() (keyRow, error) {
 			r, err := k.queries.SSHHostKey(ctx, workload)
-			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // key wraps it.
+			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // readOrCreateKey wraps it.
 		},
 		func(r keyRow) error {
-			return k.queries.InsertSSHHostKey(ctx, InsertSSHHostKeyParams{WorkloadID: workload, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // key wraps it.
+			return k.queries.InsertSSHHostKey(ctx, InsertSSHHostKeyParams{WorkloadID: workload, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // readOrCreateKey wraps it.
 		})
 	if err != nil {
 		return nil, "", fmt.Errorf("pod host key: %w", err)
@@ -147,7 +137,7 @@ type Certificate struct {
 func (k *SSHKeys) Sign(ctx context.Context, workspace identity.WorkspaceID, holder, publicKey string) (Certificate, error) {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(publicKey))
 	if err != nil || key.Type() != ssh.KeyAlgoED25519 {
-		return Certificate{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "public_key must be an ssh-ed25519 public key line"}
+		return Certificate{}, apitypes.Invalid("public_key must be an ssh-ed25519 public key line")
 	}
 	authority, _, err := k.Authority(ctx, workspace)
 	if err != nil {
@@ -165,8 +155,8 @@ func (k *SSHKeys) Sign(ctx context.Context, workspace identity.WorkspaceID, hold
 		CertType:        ssh.UserCert,
 		KeyId:           fmt.Sprintf("workspace=%s holder=%s", uuid.UUID(workspace), holder),
 		ValidPrincipals: []string{SSHPrincipal},
-		ValidAfter:      uint64(now.Add(-certificateBackdate).Unix()), //nolint:gosec // Times are after 1970.
-		ValidBefore:     uint64(expires.Unix()),                       //nolint:gosec // Times are after 1970.
+		ValidAfter:      unixSeconds(now.Add(-certificateBackdate)),
+		ValidBefore:     unixSeconds(expires),
 		Permissions: ssh.Permissions{Extensions: map[string]string{
 			"permit-port-forwarding": "", "permit-pty": "",
 		}},
@@ -192,19 +182,27 @@ type SSHHostFilter struct {
 	Role     *apitypes.PodRole
 }
 
+type sshCursor struct {
+	App string `json:"a"`
+	Pod string `json:"p"`
+}
+
 // Hosts lists the workspace's active pods that serve SSH by app and name,
-// after the cursor "<app>/<pod>". Pods without a host key get one.
+// after the cursor. Pods without a host key get one.
 func (k *SSHKeys) Hosts(ctx context.Context, workspace identity.Workspace, filter SSHHostFilter, cursor string, limit int) ([]SSHHost, string, error) {
-	afterApp, afterPod, _ := strings.Cut(cursor, "/")
+	var after sshCursor
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return nil, "", err
+	}
 	var role *string
 	if filter.Role != nil {
 		r := string(*filter.Role)
 		role = &r
 	}
-	size := pageSize(limit)
+	size := database.PageSize[int32](limit)
 	rows, err := k.queries.SSHHosts(ctx, SSHHostsParams{
 		WorkspaceID: uuid.UUID(workspace.ID), App: filter.App, Pod: filter.Pod, Role: role,
-		AfterApp: afterApp, AfterPod: afterPod, MaxRows: size + 1,
+		AfterApp: after.App, AfterPod: after.Pod, MaxRows: size + 1,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("list SSH hosts: %w", err)
@@ -212,7 +210,7 @@ func (k *SSHKeys) Hosts(ctx context.Context, workspace identity.Workspace, filte
 	next := ""
 	if len(rows) > int(size) {
 		rows = rows[:size]
-		next = rows[len(rows)-1].AppName + "/" + rows[len(rows)-1].PodName
+		next = apitypes.EncodeCursor(sshCursor{App: rows[len(rows)-1].AppName, Pod: rows[len(rows)-1].PodName})
 	}
 	out := make([]SSHHost, len(rows))
 	for n, row := range rows {
@@ -285,4 +283,12 @@ func (e *Execution) PodForSSH(ctx context.Context, workspace identity.WorkspaceI
 func ServesSSH(spec apitypes.WorkloadSpec) bool {
 	p := spec.Pod
 	return p != nil && (p.Kind == apitypes.PodKindDevbox || (p.Ssh != nil && *p.Ssh))
+}
+
+func unixSeconds(t time.Time) uint64 {
+	n := t.Unix()
+	if n < 0 {
+		return 0
+	}
+	return uint64(n)
 }

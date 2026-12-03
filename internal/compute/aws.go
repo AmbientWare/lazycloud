@@ -17,17 +17,11 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// awsScope is the credentials one account's calls use: the platform's own,
-// or a connection role assumed with its external ID.
 type awsScope struct {
 	credentials aws.CredentialsProvider
-	// key names the scope in cooldowns and logs: platform or a connection id.
-	key string
+	key         string
 }
 
-// awsClients builds AWS clients for a scope and region with the fleet's
-// endpoint overrides. platform is the STS client of the platform's own
-// credentials, which every role is assumed through.
 type awsClients struct {
 	base      aws.Config
 	endpoints Endpoints
@@ -80,7 +74,6 @@ func (a awsClients) cloudFormation(scope awsScope, region string) *cloudformatio
 	})
 }
 
-// s3 is path-style on an overridden endpoint.
 func (a awsClients) s3(scope awsScope, region string) *s3.Client {
 	return s3.NewFromConfig(a.config(scope, region), func(o *s3.Options) {
 		if a.endpoints.S3 != "" {
@@ -89,9 +82,6 @@ func (a awsClients) s3(scope awsScope, region string) *s3.Client {
 	})
 }
 
-// assume returns a scope that assumes role with externalID through the
-// platform's credentials. Credentials are cached until shortly before they
-// expire.
 func (a awsClients) assume(role, externalID, session, key string) awsScope {
 	provider := stscreds.NewAssumeRoleProvider(a.platform, role, func(o *stscreds.AssumeRoleOptions) {
 		o.ExternalID = aws.String(externalID)
@@ -101,7 +91,6 @@ func (a awsClients) assume(role, externalID, session, key string) awsScope {
 	return awsScope{credentials: aws.NewCredentialsCache(provider), key: key}
 }
 
-// awsCode is the AWS error code of err, or "".
 func awsCode(err error) string {
 	var api smithy.APIError
 	if errors.As(err, &api) {
@@ -110,9 +99,6 @@ func awsCode(err error) string {
 	return ""
 }
 
-// capacityRefusal reports whether a launch error means the offer has no
-// capacity or quota now; the offer cools down and the controller picks
-// another.
 func capacityRefusal(code string) bool {
 	switch code {
 	case "InsufficientInstanceCapacity", "InstanceLimitExceeded", "VcpuLimitExceeded",
@@ -122,14 +108,10 @@ func capacityRefusal(code string) bool {
 	return false
 }
 
-// quotaRefusal reports whether a launch or start error means the account's
-// quota for the instance's class is used up.
 func quotaRefusal(code string) bool {
 	return code == "VcpuLimitExceeded" || code == "MaxSpotInstanceCountExceeded" || code == "InstanceLimitExceeded"
 }
 
-// transientAWS reports whether a failed call may succeed when repeated:
-// throttling, a server fault, a state EC2 is still leaving, or no answer.
 func transientAWS(err error) bool {
 	var api smithy.APIError
 	if !errors.As(err, &api) {
@@ -142,14 +124,12 @@ func transientAWS(err error) bool {
 	return api.ErrorFault() == smithy.FaultServer
 }
 
-// accessDenied reports whether AWS refused the caller's authority.
 func accessDenied(err error) bool {
 	code := awsCode(err)
 	return code == "AccessDenied" || code == "AccessDeniedException" || code == "UnauthorizedOperation" ||
 		strings.HasSuffix(code, "AccessDenied")
 }
 
-// describeAWSError shortens an AWS error to its code and message.
 func describeAWSError(err error) string {
 	var api smithy.APIError
 	if errors.As(err, &api) {

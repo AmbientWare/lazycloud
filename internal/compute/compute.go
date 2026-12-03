@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 var (
@@ -32,8 +34,7 @@ func (e *IdentityError) Error() string { return e.Message }
 
 // Containers is execution's side of host transitions: compute decides that a
 // host stops serving and execution moves its containers in the same
-// transaction. Execution already depends on compute for host liveness, so
-// compute names this here rather than importing it.
+// transaction.
 type Containers interface {
 	// StopHostContainers stops every live container on host; running
 	// attempts are preempted and retried.
@@ -73,17 +74,13 @@ type Config struct {
 
 // Compute is the compute owner.
 type Compute struct {
-	pool       *pgxpool.Pool
-	queries    *Queries
-	containers Containers
-	config     Config
-	fleet      Fleet
-	// http sends identity proofs to STS.
-	http *http.Client
-	// sts assumes roles with the platform's own credentials.
-	sts *sts.Client
-	// staleRefresh is when planning last refreshed stale Spot prices, in
-	// Unix nanoseconds.
+	pool         *pgxpool.Pool
+	queries      *Queries
+	containers   Containers
+	config       Config
+	fleet        Fleet
+	http         *http.Client
+	sts          *sts.Client
 	staleRefresh atomic.Int64
 }
 
@@ -108,7 +105,7 @@ func (c Config) CheckFleet() error {
 		return nil
 	}
 	u, err := url.Parse(c.InstallURL)
-	if c.InstallURL == "" || err != nil || u.Scheme != "https" || loopback(c.InstallURL) {
+	if c.InstallURL == "" || err != nil || u.Scheme != "https" || hostproto.LoopbackAddress(u.Hostname()) || strings.HasSuffix(u.Hostname(), ".localhost") {
 		return errors.New("LAZYCLOUD_INSTALL_URL must be the public https origin cloud instances download the agent from")
 	}
 	if c.ServerAddress == "" || PlaintextAgents(c.ServerAddress, false) || c.ServerPlaintext {

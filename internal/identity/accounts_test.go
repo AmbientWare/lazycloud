@@ -3,6 +3,7 @@ package identity
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +17,6 @@ func TestGitHubSignIn(t *testing.T) {
 	ctx := t.Context()
 	octo := gitHubAccount{ID: 101, Login: "Octo_Cat", Name: "Octo Cat", Email: "octo@example.com", Verified: true}
 
-	// A first sign-in creates the account and an owned workspace named
-	// after the login.
 	p := f.signIn(octo)
 	me, err := f.id.Me(ctx, p)
 	if err != nil {
@@ -31,8 +30,6 @@ func TestGitHubSignIn(t *testing.T) {
 		t.Fatalf("workspaces %+v %v", workspaces, err)
 	}
 
-	// Signing in again reaches the same account and no new workspace; a
-	// different login with the same normalized name gets a suffix.
 	again := f.signIn(octo)
 	if again.User != p.User {
 		t.Fatalf("second sign-in made user %s, want %s", again.User, p.User)
@@ -47,8 +44,6 @@ func TestGitHubSignIn(t *testing.T) {
 		t.Fatalf("repeat sign-in workspaces %+v", again2)
 	}
 
-	// An account the admin command made is linked by its verified email
-	// and keeps its administrator standing.
 	if _, err := f.id.CreateUser(ctx, "Admin@Example.com", true); err != nil {
 		t.Fatal(err)
 	}
@@ -56,23 +51,20 @@ func TestGitHubSignIn(t *testing.T) {
 	if !admin.IsAdmin {
 		t.Fatalf("linked admin %+v", admin)
 	}
-	// An unverified primary email links nothing and is not stored.
 	unverified := f.signIn(gitHubAccount{ID: 104, Login: "shady", Email: "admin@example.com", Verified: false})
 	if unverified.IsAdmin || unverified.Email != "" {
 		t.Fatalf("unverified email linked: %+v", unverified)
 	}
 
-	// A disabled account cannot sign in.
 	f.exec("update users set status = 'disabled' where github_user_id = 101")
 	start, err := f.id.BeginSignIn("/activate?code=BCDF-GHJK")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := f.authorize(start, "disabled-code", octo)
+	state := f.gh.Authorize(start.AuthorizeURL, "disabled-code", octo)
 	if _, err := f.id.CompleteSignIn(ctx, start.Cookie, state, "disabled-code"); !errors.Is(err, ErrAccountDisabled) {
 		t.Fatalf("disabled account: %v", err)
 	}
-	// Its sessions stop authenticating at once.
 	sessionToken := f.sessionToken(gitHubAccount{ID: 105, Login: "temp", Email: "temp@example.com", Verified: true}, "temp")
 	f.exec("update users set status = 'disabled' where github_user_id = 105")
 	if _, err := f.id.AuthenticateSession(ctx, sessionToken); !errors.Is(err, ErrUnauthenticated) {
@@ -95,9 +87,7 @@ func TestSignInRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := f.authorize(start, "c1", account)
-	// A state that did not start in this browser is refused before GitHub
-	// is asked anything.
+	state := f.gh.Authorize(start.AuthorizeURL, "c1", account)
 	if _, err := f.id.CompleteSignIn(ctx, start.Cookie, state+"x", "c1"); !errors.Is(err, ErrSignInState) {
 		t.Fatalf("forged state: %v", err)
 	}
@@ -105,17 +95,16 @@ func TestSignInRefusals(t *testing.T) {
 	if _, err := f.id.CompleteSignIn(ctx, other.Cookie, state, "c1"); !errors.Is(err, ErrSignInState) {
 		t.Fatalf("another browser's cookie: %v", err)
 	}
-	// GitHub refusing the code is a refusal, not an outage.
 	refused := account
 	refused.Refuse = true
 	start2, _ := f.id.BeginSignIn("")
-	state2 := f.authorize(start2, "c2", refused)
+	state2 := f.gh.Authorize(start2.AuthorizeURL, "c2", refused)
 	var ghErr *GitHubError
 	if _, err := f.id.CompleteSignIn(ctx, start2.Cookie, state2, "c2"); !errors.As(err, &ghErr) || !ghErr.Refused {
 		t.Fatalf("refused code: %v", err)
 	}
 	session, err := f.id.CompleteSignIn(ctx, start.Cookie, state, "c1")
-	if err != nil || session.ReturnTo != "/w/acme" || time.Until(session.ExpiresAt) < SessionMaxAge-time.Minute {
+	if err != nil || session.ReturnTo != "/w/acme" || time.Until(session.CookieExpiresAt) < SessionMaxAge-time.Minute {
 		t.Fatalf("session %+v %v", session, err)
 	}
 	unconfigured := NewIdentity(f.pool, Config{PublicURL: publicURL})
@@ -124,8 +113,6 @@ func TestSignInRefusals(t *testing.T) {
 	}
 }
 
-// Concurrent first sign-ins of one GitHub account create one user and one
-// workspace.
 func TestConcurrentFirstSignIn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -139,7 +126,7 @@ func TestConcurrentFirstSignIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := "race-" + string(rune('a'+i))
-		state := f.authorize(start, code, account)
+		state := f.gh.Authorize(start.AuthorizeURL, code, account)
 		wg.Go(func() {
 			session, err := f.id.CompleteSignIn(t.Context(), start.Cookie, state, code)
 			if err != nil {
@@ -193,7 +180,6 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 	if err := f.id.SignOut(ctx, token); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("token sign-out: %v", err)
 	}
-	// An expired session stops working and housekeeping removes it.
 	f.exec("update sessions set expires_at = now() - interval '1 second'")
 	if _, err := f.id.AuthenticateSession(ctx, second); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("expired session: %v", err)
@@ -231,15 +217,13 @@ func TestDeviceLogin(t *testing.T) {
 	if p := poll(); p.Status != DevicePending || p.Token != "" {
 		t.Fatalf("first poll %+v", p)
 	}
-	// Polling again at once is too soon.
 	if p := poll(); p.Status != DeviceSlowDown || p.Interval != 10*time.Second {
 		t.Fatalf("early poll %+v", p)
 	}
-	code, err := f.id.DeviceLogin(ctx, person, "  "+lower(start.UserCode[:4])+start.UserCode[5:])
+	code, err := f.id.DeviceLogin(ctx, person, "  "+strings.ToLower(start.UserCode[:4])+start.UserCode[5:])
 	if err != nil || code.ClientName != "cli@laptop" || code.Status != DevicePending {
 		t.Fatalf("lookup %+v %v", code, err)
 	}
-	// A token restricted to one workspace cannot grant account access.
 	ws, _ := f.id.Workspaces(ctx, person)
 	restricted := f.tokenPrincipal("dev@example.com", ws[0].Name)
 	if _, err := f.id.ApproveDeviceLogin(ctx, restricted, start.UserCode); apitypes.CodeOf(err) != apitypes.Forbidden {
@@ -266,8 +250,6 @@ func TestDeviceLogin(t *testing.T) {
 	if err != nil || device.User != person.User || device.TokenWorkspace != nil {
 		t.Fatalf("device token %+v %v", device, err)
 	}
-	// The restricted token stays listed; the device token only with
-	// include_device.
 	page, err := f.id.ListTokens(ctx, person, false, nil, 10)
 	if err != nil || len(page.Tokens) != 1 || page.Tokens[0].Device || page.Tokens[0].Workspace == nil {
 		t.Fatalf("tokens without device %+v %v", page, err)
@@ -276,7 +258,6 @@ func TestDeviceLogin(t *testing.T) {
 	if len(page.Tokens) != 2 || !page.Tokens[0].Device || page.Tokens[0].Name != "cli@laptop" {
 		t.Fatalf("device tokens %+v", page)
 	}
-	// The code is spent.
 	if _, err := f.id.PollDeviceLogin(ctx, start.DeviceCode); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("second claim: %v", err)
 	}
@@ -303,16 +284,6 @@ func TestDeviceLogin(t *testing.T) {
 	if _, err := f.id.DeviceLogin(ctx, person, "BCD"); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("short code: %v", err)
 	}
-}
-
-func lower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b)
 }
 
 func TestAccountTokens(t *testing.T) {
@@ -344,8 +315,6 @@ func TestAccountTokens(t *testing.T) {
 			t.Fatalf("issued prefix %q of %q", token.Prefix, secret)
 		}
 	}
-	// Pages are newest first and end with no cursor; owner's own test
-	// token is the oldest.
 	first, err := f.id.ListTokens(ctx, owner, true, nil, 2)
 	if err != nil || len(first.Tokens) != 2 || first.Tokens[0].Name != "c" || first.Next == nil {
 		t.Fatalf("first page %+v %v", first, err)
@@ -354,7 +323,6 @@ func TestAccountTokens(t *testing.T) {
 	if len(second.Tokens) != 2 || second.Tokens[0].Name != "a" || second.Tokens[1].Name != "test" || second.Next != nil {
 		t.Fatalf("second page %+v", second)
 	}
-	// A listed token shows the prefix it was issued with, and no more of it.
 	if first.Tokens[0].Prefix != DisplayPrefix(secrets["c"]) || len(first.Tokens[0].Prefix) != len(TokenPrefix)+3 {
 		t.Fatalf("listed prefix %q", first.Tokens[0].Prefix)
 	}
@@ -362,7 +330,6 @@ func TestAccountTokens(t *testing.T) {
 		t.Fatalf("expiry %+v", first.Tokens[1])
 	}
 
-	// A token cannot revoke itself; another account's token is not found.
 	if err := f.id.RevokeToken(ctx, owner, *owner.Token); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("self revoke: %v", err)
 	}
@@ -377,7 +344,6 @@ func TestAccountTokens(t *testing.T) {
 		t.Fatalf("revoked token: %v", err)
 	}
 
-	// An expired token stops authenticating but stays listed.
 	f.exec("update api_tokens set expires_at = now() - interval '1 second' where name = 'b'")
 	if _, err := f.id.Authenticate(ctx, secrets["b"]); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("expired token: %v", err)
@@ -390,7 +356,6 @@ func TestAccountTokens(t *testing.T) {
 		t.Fatalf("after revoke %+v", page)
 	}
 
-	// Use is recorded in memory and written in one batch.
 	if page.Tokens[len(page.Tokens)-1].LastUsedAt != nil {
 		t.Fatalf("last used before flush: %+v", page.Tokens)
 	}
@@ -404,7 +369,6 @@ func TestAccountTokens(t *testing.T) {
 			used++
 		}
 	}
-	// "test" (owner's principal) and the surviving unexpired token.
 	if used != 2 {
 		t.Fatalf("last used after flush: %+v", page.Tokens)
 	}
@@ -419,9 +383,6 @@ func TestAccountTokens(t *testing.T) {
 	}
 }
 
-// A session expires a week after its last use: a use a day or more after
-// its last renewal renews it, a sooner one leaves it, and no renewal takes
-// it past thirty days after sign-in.
 func TestASessionRollsWithUseUpToItsMaxAge(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -458,8 +419,6 @@ func TestASessionRollsWithUseUpToItsMaxAge(t *testing.T) {
 	}
 }
 
-// A new account emails the administrators' alert address; signing in again
-// and linking an account the admin command made send nothing.
 func TestSignUpAlertsAdministrators(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

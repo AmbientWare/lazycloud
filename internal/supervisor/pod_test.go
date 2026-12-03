@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func (c *linkConn) configurePod(t *testing.T, pod *hostproto.PodProcess, controlSocket string) {
@@ -74,7 +75,6 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()
 	started := time.Now()
-	// The command listens only after a delay; readiness waits for it.
 	c.configurePod(t, &hostproto.PodProcess{
 		Command: []string{"python3", "-c", "import socket, time\n" +
 			"time.sleep(0.5)\n" +
@@ -82,7 +82,7 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 			"s.bind(('127.0.0.1', " + strconv.Itoa(port) + ")); s.listen()\n" +
 			"print('listening', flush=True)\n" +
 			"while True: s.accept()[0].close()\n"},
-		Ports: []int32{int32(port)}, //nolint:gosec // a port
+		Ports: []int32{int32(port)},
 	}, "")
 	ready, output := c.until(t, isReady)
 	if elapsed := time.Since(started); elapsed < 500*time.Millisecond {
@@ -119,7 +119,7 @@ func TestPodHealthCheckGatesReadiness(t *testing.T) {
 	c := h.accept()
 	c.configurePod(t, &hostproto.PodProcess{
 		Command: []string{"sleep", "100"},
-		Health:  &hostproto.HealthCheck{Path: "healthz", Port: int32(port)}, //nolint:gosec // a port
+		Health:  &hostproto.HealthCheck{Path: "healthz", Port: int32(port)},
 	}, "")
 	time.AfterFunc(300*time.Millisecond, func() { close(healthy) })
 	started := time.Now()
@@ -148,7 +148,6 @@ func TestIdlePodServesTheControlAPIUntilDrained(t *testing.T) {
 	if err := h.exitResult(t); err != nil {
 		t.Fatalf("drained idle pod returned %v", err)
 	}
-	// Stopping the control API killed the process it started.
 	if err := unix.Kill(p.Pid, 0); !errors.Is(err, unix.ESRCH) {
 		t.Fatalf("process %d after the drain: %v", p.Pid, err)
 	}
@@ -216,8 +215,6 @@ func TestArchiveKeepsLinksAndAttributesAndSkipsMountsAndSockets(t *testing.T) {
 	}
 }
 
-// A Detach closes the control socket, keeping the pod's processes, until
-// the next connection opens it again.
 func TestDetachClosesTheControlSocketUntilTheNextConnection(t *testing.T) {
 	h := startSupervisor(t)
 	c := h.accept()
@@ -240,13 +237,9 @@ func TestDetachClosesTheControlSocketUntilTheNextConnection(t *testing.T) {
 
 	c = h.accept()
 	c.until(t, isReady)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testkit.Eventually(t, "the control API comes back with its process", func() bool {
 		var got apitypes.Process
-		if status, _ := ctl.do(http.MethodGet, "/processes/"+p.ProcessId, nil, &got); status == http.StatusOK && got.Running {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the control API did not come back with its process")
-		}
-	}
+		status, _ := ctl.do(http.MethodGet, "/processes/"+p.ProcessId, nil, &got)
+		return status == http.StatusOK && got.Running
+	})
 }

@@ -89,7 +89,6 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	}
 	s := e.session()
 
-	// A notice arrives after the session token expired; the agent renews it.
 	metadata.expireTokens()
 	reclaimAt := time.Now().Add(2 * time.Minute).Truncate(time.Second)
 	metadata.setNotice("terminate", reclaimAt)
@@ -102,7 +101,6 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 		t.Fatal("the emulator never refused an expired token")
 	}
 
-	// A new session restates the standing notice right after Hello.
 	e.grpc.Stop()
 	e.grpc, _ = e.server.serve(t, e.address)
 	s = e.session()
@@ -111,8 +109,6 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	}
 }
 
-// TestAgentStopsWhenItsCredentialIsRevoked: a removed host's agent stops
-// and leaves no identity, slice or storage key behind.
 func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -125,8 +121,6 @@ func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Removing the machine replaces its token; the agent's next session is
-	// refused.
 	e.server.revoke()
 	e.grpc.Stop()
 	e.grpc, _ = e.server.serve(t, e.address)

@@ -13,12 +13,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
-
-// HTTP workloads and previews get containers from traffic and leases rather
-// than queued tasks. Their containers never run attempts: requests reach
-// them over the edge's data connection, and no task row is written per
-// request.
 
 // EndpointLoad is one edge's demand on one release: requests in flight,
 // requests waiting for a container, and the largest demand within the
@@ -36,7 +32,7 @@ const EndpointLoadTTL = 15 * time.Second
 
 // PublishEndpointLoads records edge's demand on each release in one
 // statement. Planning wakes for wake, the releases that just gained waiting
-// requests, so a cold start does not wait for the next pass.
+// requests.
 func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, loads []EndpointLoad, wake []uuid.UUID) error {
 	if len(loads) == 0 {
 		return nil
@@ -51,9 +47,9 @@ func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, lo
 	}
 	for n, l := range loads {
 		params.ReleaseIds[n] = l.Release
-		params.InFlight[n] = clampInt32(l.InFlight)
-		params.Waiting[n] = clampInt32(l.Waiting)
-		params.WindowPeak[n] = clampInt32(l.WindowPeak)
+		params.InFlight[n] = pick.ClampInt32(max(l.InFlight, 0))
+		params.Waiting[n] = pick.ClampInt32(max(l.Waiting, 0))
+		params.WindowPeak[n] = pick.ClampInt32(max(l.WindowPeak, 0))
 	}
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if err := e.queries.WithTx(tx).UpsertEndpointLoads(ctx, params); err != nil {
@@ -92,8 +88,8 @@ func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]
 	for _, row := range rows {
 		if row.Version != nil {
 			out = append(out, ReadyContainer{
-				Release: row.ReleaseID, Version: int(*row.Version), Container: ContainerID(row.ID), Host: *row.HostID,
-				Traceparent: database.Value(row.Traceparent),
+				Release: row.ReleaseID, Version: *row.Version, Container: ContainerID(row.ID), Host: *row.HostID,
+				Traceparent: pick.Value(row.Traceparent),
 			})
 		}
 	}
@@ -139,13 +135,11 @@ func (e *Execution) planServing(ctx context.Context, tx pgx.Tx, row ServingRelea
 	pairs, grow := leave.starts(active, desired, room)
 	if pairs+grow > 0 {
 		return e.start(ctx, tx, plan, shape, shape.create(row.WorkspaceID, row.Slots),
-			leave.unpaired[:pairs], pairs+grow, live == 0 && row.Demand == 0 && row.Peak == 0)
+			leave.unpaired[:pairs], pairs+grow, scaleUpFor(live == 0 && row.Demand == 0 && row.Peak == 0))
 	}
 	return e.trim(ctx, tx, plan, active-desired, row.Pending, e.drainExcess(ctx, tx, plan))
 }
 
-// servingDesired is how many active containers the release should have,
-// given active now.
 func servingDesired(row ServingReleasesRow, active int) int {
 	switch {
 	case row.Preview:
@@ -161,21 +155,14 @@ func servingDesired(row ServingReleasesRow, active int) int {
 	if row.Active {
 		return desiredContainers(demand, int(row.TasksPerContainer), int(row.MinContainers), int(row.MaxContainers))
 	}
-	if !row.ActiveReady {
-		// The edge still sends this release the traffic the new one will
-		// take over once it is ready.
-		return max(desired, active)
+	if replacementReady := row.ActiveReady; replacementReady {
+		return desired
 	}
-	return desired
-}
-
-func clampInt32(n int) int32 {
-	return int32(min(max(n, 0), 1<<31-1)) //nolint:gosec // clamped above
+	return max(desired, active)
 }
 
 // AdmitCold asks billing whether the workspace may start a container of
-// spec for a request that has none, so the edge can refuse the request at
-// once instead of letting it wait for a container planning will not start.
+// spec for a request that has none.
 // It returns billing's Unsupported, PaymentRequired or LimitReached
 // refusal.
 func (e *Execution) AdmitCold(ctx context.Context, workspace uuid.UUID, spec apitypes.WorkloadSpec) error {

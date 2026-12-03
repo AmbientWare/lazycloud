@@ -12,10 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// fakeClock stands in for the kernel's clocks: sleep grows the gap and
-// delivers the clock jump a resume causes.
 type fakeClock struct {
 	gapNanos atomic.Int64
 	jumps    chan struct{}
@@ -59,9 +58,6 @@ func (s *serverSession) reserveReady(t *testing.T, attempt string) *hostproto.Re
 	}).GetReserveReady()
 }
 
-// A resume reconnects the session at once, without waiting for TCP to see
-// the dead connection or out the session backoff, and the new Hello names
-// the attempt and how long the host slept.
 func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -77,8 +73,6 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 		t.Fatalf("reserve ready %v", ready)
 	}
 
-	// Four sessions the server ends in a row raise the backoff the next
-	// reconnect would wait to backoff at least.
 	backoff := minSessionBackoff
 	for range 4 {
 		close(s.end)
@@ -104,8 +98,6 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 	}
 }
 
-// The attempt survives a restart, as across a cold boot, so the next Hello
-// still names the stop it came back from.
 func TestAgentRemembersTheSleepAttemptAcrossRestarts(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -138,7 +130,7 @@ func TestAgentRefusesTheReserveWhileWorkRemains(t *testing.T) {
 
 	s.send(t, stopCommand(id, 5))
 	s.phase(t, id, exited)
-	e.eventually("the stopped container's removal lets the host stop", func() bool {
+	testkit.Eventually(e.t, "the stopped container's removal lets the host stop", func() bool {
 		prepare := prepareCommand()
 		s.send(t, prepare)
 		return s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId()).GetRefused() == ""

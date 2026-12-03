@@ -20,9 +20,6 @@ func smallHub() observability.ChangesConfig {
 	return cfg
 }
 
-// Committed task changes reach the workspace's subscribers once per
-// statement, in commit order; rolled-back ones and other workspaces'
-// changes never do.
 func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 5000}`)
@@ -46,7 +43,6 @@ func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 		}
 	}
 
-	// A rolled-back write publishes nothing.
 	err = pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "update tasks set status = 'cancelled' where id = $1", uuid.UUID(tasks[0].ID)); err != nil {
 			return err
@@ -67,9 +63,6 @@ func TestChangeStreamDeliversCommittedChangesOfItsWorkspace(t *testing.T) {
 	f.quiet(other, otherWS)
 }
 
-// A reconnect naming the last event it saw receives what followed; one
-// naming an event the hub no longer holds, or a subscriber that falls
-// behind, is told to reset.
 func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 5000}`)
@@ -99,8 +92,6 @@ func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 		t.Fatalf("resume from an unknown event: %+v", resume)
 	}
 
-	// The subscriber stops reading; nine separate statements overflow its
-	// eight-event buffer.
 	for range 9 {
 		f.submit(1)
 	}
@@ -112,7 +103,6 @@ func TestChangeStreamResumesAfterLastEventIDOrResets(t *testing.T) {
 	if reason := sub.TakeReset(); reason != observability.ResetBehind {
 		t.Fatalf("reset reason %q", reason)
 	}
-	// The reset covers what was queued; later changes flow again.
 	select {
 	case e := <-sub.Events():
 		t.Fatalf("an event the reset covers was delivered: %s", e.Frame)
@@ -140,7 +130,6 @@ func TestLargeStatementsPublishGroupedChanges(t *testing.T) {
 		t.Fatalf("grouped change %+v", c)
 	}
 
-	// An update of thousands of rows groups before building items too.
 	f.exec1("update tasks set status = 'cancelled', finished_at = now() where workload_id = $1", f.workload)
 	e, event = nextEvent(t, sub)
 	if c := event.Changes[0]; len(e.Frame) >= 8000 || c.Count == nil || *c.Count != 2000 || c.Change != apitypes.ChangeKindUpdated {
@@ -148,7 +137,6 @@ func TestLargeStatementsPublishGroupedChanges(t *testing.T) {
 	}
 }
 
-// Containers, apps and deployments publish their state changes too.
 func TestContainerAppAndDeploymentChangesArePublished(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{"max_pending_tasks": 100}`)
@@ -176,7 +164,6 @@ func TestContainerAppAndDeploymentChangesArePublished(t *testing.T) {
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicDeployments || c.Change != apitypes.ChangeKindDeleted {
 		t.Fatalf("deployment change %+v", event)
 	}
-	// Writes that change no published state send nothing.
 	f.exec1("update workloads set next_version = next_version + 1 where id = $1", f.workload)
 	f.quiet(sub, f.workspace)
 }
@@ -189,9 +176,9 @@ func TestClaimsPublishStartedTasksOffTheClaimTransaction(t *testing.T) {
 	f := newFixture(t, `{"max_pending_tasks": 100}`)
 	_, sub := runHub(t, f.pool, smallHub(), f.workspace)
 	host, container := f.placedContainer(f.release)
-	nextEvent(t, sub) // the container
+	nextEvent(t, sub)
 	task := f.submit(1)[0]
-	nextEvent(t, sub) // the submit
+	nextEvent(t, sub)
 	claimed := f.claim(host, container)
 	f.quiet(sub, f.workspace)
 
@@ -205,9 +192,6 @@ func TestClaimsPublishStartedTasksOffTheClaimTransaction(t *testing.T) {
 	}
 }
 
-// Volumes, disks and metered usage publish too: a created, measured or deleted
-// volume, a created disk or its holder's failure, and one usage change per
-// workspace for each batch of charges.
 func TestVolumeAndUsageChangesArePublished(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -255,8 +239,6 @@ from workspace_members m, generate_series(1, 3) g where m.workspace_id = $1`, uu
 	}
 }
 
-// A batch of request records sends one change per deployment with its
-// count; a batch written again records nothing and sends nothing.
 func TestRequestRecordsPublishOneChangePerDeployment(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)

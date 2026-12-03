@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const (
@@ -39,15 +40,12 @@ func result(t *testing.T, c *hostproto.CompleteTaskRequest) string {
 	return string(success.GetResult())
 }
 
-// startReady starts a container and waits until it is ready, logging how
-// long each stage took.
 func (e *env) startReady(s *serverSession, slots int32) string {
 	e.t.Helper()
 	start := e.startCommand("app:handle", slots)
 	id := start.GetStart().GetContainerId()
 	began := time.Now()
 	s.send(e.t, start)
-	// The agent reports PREPARING as it accepts the command, before the ack.
 	s.phase(e.t, id, preparing)
 	s.until(e.t, 10*time.Second, acked(start.GetCommandId()))
 	s.phase(e.t, id, starting)
@@ -74,7 +72,6 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		t.Fatalf("result %q", got)
 	}
 	t.Logf("queued task to completion on a ready container: %s", time.Since(claimed))
-	// Logs are flushed before the completion, so they are already stored.
 	if out := e.server.output(attempt); !strings.Contains(out, "summing 3 values") || !strings.Contains(out, "stderr line") {
 		t.Fatalf("attempt output %q", out)
 	}
@@ -85,9 +82,8 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 		t.Fatalf("failure %v", failure)
 	}
 
-	// The supervisor is PID 1 and reaps re-parented processes.
 	e.completion(e.task(id, `{"args": ["orphan"]}`))
-	e.eventually("the orphan is reaped", func() bool {
+	testkit.Eventually(e.t, "the orphan is reaped", func() bool {
 		return result(t, e.completion(e.task(id, `{"args": ["zombies"]}`))) == "0"
 	})
 
@@ -97,11 +93,10 @@ func TestAgentRunsTasksThenStops(t *testing.T) {
 	if report.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED {
 		t.Fatalf("exit %v", report.GetExit())
 	}
-	e.eventually("container and its directory are removed", func() bool {
+	testkit.Eventually(e.t, "container and its directory are removed", func() bool {
 		_, err := os.Stat(filepath.Join(e.stateDir, "containers", id))
 		return e.containers() == 0 && os.IsNotExist(err)
 	})
-	// A repeated start of an exited container restates the exit.
 	s.send(t, &hostproto.ServerMessage{CommandId: "again", Body: e.startCommand("app:handle", 2).GetBody()})
 	s.until(t, 10*time.Second, acked("again"))
 }
@@ -114,12 +109,10 @@ func TestAgentCancelsAndRecoversSlots(t *testing.T) {
 	id := e.startReady(s, 1)
 
 	hung := e.task(id, `{"args": ["hang"]}`)
-	e.eventually("hung attempt logs its output", func() bool { return strings.Contains(e.server.output(hung), "hanging") })
+	testkit.Eventually(e.t, "hung attempt logs its output", func() bool { return strings.Contains(e.server.output(hung), "hanging") })
 	cancelled := time.Now()
 	s.send(t, cancelCommand(id, hung))
 	next := e.task(id, `{"args": ["total", [1, 2]]}`)
-	// completion fails the test on any other attempt, so the cancelled one
-	// reports nothing.
 	if got := result(t, e.completion(next)); got != "3" {
 		t.Fatalf("after cancel %q", got)
 	}
@@ -135,8 +128,6 @@ func TestAgentCancelsAndRecoversSlots(t *testing.T) {
 	}
 }
 
-// A cancel can reach the agent before the claim response that holds its
-// attempt; the attempt then never runs.
 func TestAgentDropsAttemptsCancelledBeforeTheirClaim(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -152,17 +143,14 @@ func TestAgentDropsAttemptsCancelledBeforeTheirClaim(t *testing.T) {
 		TaskId: uuid.NewString(), AttemptId: cancelled, AttemptNumber: 1,
 		InputEncoding: hostproto.PayloadEncoding_PAYLOAD_ENCODING_JSON, Input: []byte(`{"args": ["total", [1]]}`),
 	})
-	// completion fails the test on the cancelled attempt's outcome.
 	if got := result(t, e.completion(e.task(id, `{"args": ["total", [2]]}`))); got != "2" {
 		t.Fatalf("after the cancelled attempt %q", got)
 	}
 }
 
-// A slow log consumer holds the runner back instead of losing output, and
-// the result still arrives after all of it.
 func TestAgentAppliesLogBackpressure(t *testing.T) {
 	t.Parallel()
-	const lines = 8192 // 8 MiB, past every buffer between runner and server
+	const lines = 8192
 	e := newEnv(t)
 	e.server.appendDelay = 10 * time.Millisecond
 	e.startAgent()
@@ -208,7 +196,7 @@ func TestAgentReportsLoadAndStartFailures(t *testing.T) {
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "digest mismatch") {
 		t.Fatalf("start failure exit %v", exit)
 	}
-	e.eventually("failed containers are removed", func() bool { return e.containers() == 0 })
+	testkit.Eventually(e.t, "failed containers are removed", func() bool { return e.containers() == 0 })
 }
 
 func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
@@ -218,7 +206,7 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	s := e.session()
 	id := e.startReady(s, 2)
 	attempt := e.task(id, `{"args": ["sleep", 3]}`)
-	e.eventually("the attempt runs", func() bool { return strings.Contains(e.server.output(attempt), "sleeping") })
+	testkit.Eventually(e.t, "the attempt runs", func() bool { return strings.Contains(e.server.output(attempt), "sleeping") })
 	first.stop()
 
 	restarted := time.Now()
@@ -227,8 +215,6 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	if containers := s.hello.GetContainers(); len(containers) != 1 || containers[0].GetContainerId() != id || containers[0].GetPhase() == exited {
 		t.Fatalf("hello after restart %v", containers)
 	}
-	// The supervisor may reconnect before the session opens, so the Hello
-	// already says the container is ready.
 	report := s.hello.GetContainers()[0]
 	if report.GetPhase() != ready {
 		report = s.phase(t, id, ready)
@@ -265,8 +251,6 @@ func TestAgentReconnectsAfterServerRestart(t *testing.T) {
 	}
 }
 
-// A start grants its image's layers to the snapshotter, then pulls the
-// image lazily: no layer blob downloads.
 func TestAgentPullsAMissingImage(t *testing.T) {
 	image := copies[alpineImage]
 	e := newEnv(t)
@@ -290,8 +274,6 @@ func TestAgentPullsAMissingImage(t *testing.T) {
 	noLayerSince(t, image, began)
 }
 
-// A start without its image's grants fails: the snapshotter makes no
-// layer present without one, so no start pulls a workload image unread.
 func TestAStartWithoutGrantsFails(t *testing.T) {
 	image := copies[ungrantedImage]
 	e := newEnv(t)
@@ -307,17 +289,5 @@ func TestAStartWithoutGrantsFails(t *testing.T) {
 	exit := s.phase(t, start.GetStart().GetContainerId(), exited).GetExit()
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED || !strings.Contains(exit.GetMessage(), "no live grant") {
 		t.Fatalf("a start without grants exits %v", exit)
-	}
-}
-
-func (e *env) eventually(what string, ok func() bool) {
-	e.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			e.dumpMounts()
-			e.t.Fatalf("timed out waiting until %s", what)
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }

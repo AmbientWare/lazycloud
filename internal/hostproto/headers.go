@@ -1,6 +1,12 @@
 package hostproto
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
+
+// TaskHeader names the task whose attempt makes a container API call.
+const TaskHeader = "LazyCloud-Task"
 
 // HeadersOut lists h as wire headers, one per value.
 func HeadersOut(h http.Header) []*Header {
@@ -18,4 +24,28 @@ func HeadersIn(h http.Header, headers []*Header) {
 	for _, header := range headers {
 		h.Add(header.GetName(), header.GetValue())
 	}
+}
+
+// hopHeaders describe one connection, and Proxy-Authorization is a
+// credential no workload may see.
+var hopHeaders = []string{ //nolint:gochecknoglobals // a constant list
+	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+// DropHopHeaders removes from h the headers no forwarded exchange passes on.
+func DropHopHeaders(h http.Header) {
+	for _, name := range hopHeaders {
+		h.Del(name)
+	}
+}
+
+// IsHopHeader reports whether DropHopHeaders removes name.
+func IsHopHeader(name string) bool {
+	for _, hop := range hopHeaders {
+		if strings.EqualFold(hop, name) {
+			return true
+		}
+	}
+	return false
 }

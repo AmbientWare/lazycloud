@@ -16,6 +16,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // The scheduler is ready once every loop finished a pass, and stops its
@@ -28,22 +29,14 @@ func TestSchedulerReadinessAndShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	stopped := runScheduler(ctx, t)
 
 	base := "http://" + addr
 	waitOK(t, base+"/readyz")
 	waitOK(t, base+"/healthz")
 
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("scheduler did not stop within 10s of shutdown")
-	}
+	stopped()
 	var dialer net.Dialer
 	if conn, err := dialer.DialContext(t.Context(), "tcp", addr); err == nil {
 		_ = conn.Close()
@@ -99,9 +92,6 @@ func TestPassesEndAtTheirDeadlineAndProgressBeats(t *testing.T) {
 	}
 }
 
-// testTicks shortens the loops a test measures across to a few hundred
-// milliseconds. The safety tick stays production's, so within a test quiet
-// loops run only on wakes.
 func testTicks() ticks {
 	t := productionTicks()
 	t.tick = 100 * time.Millisecond
@@ -111,9 +101,6 @@ func testTicks() ticks {
 	return t
 }
 
-// holdLeadership holds the leader lock until the returned release runs, so
-// replicas started meanwhile finish their start-up passes as standbys and
-// leadership is their next wake.
 func holdLeadership(t *testing.T, pool *pgxpool.Pool) (release func()) {
 	t.Helper()
 	conn, err := pool.Acquire(t.Context())
@@ -131,8 +118,6 @@ func holdLeadership(t *testing.T, pool *pgxpool.Pool) (release func()) {
 	}
 }
 
-// schedulerEnv points the scheduler at pool, a fresh secrets key and the test
-// object store, with email delivery off.
 func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	key := filepath.Join(t.TempDir(), "secrets.key")
@@ -176,27 +161,36 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// waitOK polls url until it answers 200, for up to 15 seconds.
+func runScheduler(ctx context.Context, t *testing.T) (stopped func()) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	return func() {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the scheduler did not stop within 10s of shutdown")
+		}
+	}
+}
+
 func waitOK(t *testing.T, url string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	testkit.Await(t, "GET "+url+" returns 200", func() (string, bool) {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp, err := http.DefaultClient.Do(req)
-		var body []byte
-		if err == nil {
-			body, _ = io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET %s did not return 200 within 15s (last error %v, body %q)", url, err, body)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return string(body), resp.StatusCode == http.StatusOK
+	})
 }

@@ -40,7 +40,6 @@ func TestSubmitEnforcesMaxPendingUnderConcurrency(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select count(*) from tasks where status = 'queued'").Scan(&queued); err != nil {
 		t.Fatal(err)
 	}
-	// Three batches of three fit under ten; a fourth would exceed it.
 	if total != 9 || queued != 9 {
 		t.Fatalf("accepted %d tasks, %d queued; want 9", total, queued)
 	}
@@ -84,7 +83,6 @@ select count(distinct xmin::text), count(distinct created_at), max(max_attempts)
 		t.Fatalf("%d tasks returned out of input order", mismatched)
 	}
 
-	// Anything beyond the limit rejects the whole batch.
 	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
 	if apitypes.CodeOf(err) != apitypes.TooManyPendingTasks {
 		t.Fatalf("got %v, want a TooManyPending refusal", err)

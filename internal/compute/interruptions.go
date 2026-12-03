@@ -11,9 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PreemptLead is how long before the provider reclaims an interrupted host
-// that its remaining containers stop, so their attempts retry elsewhere
-// while the host still answers.
 const PreemptLead = 20 * time.Second
 
 // ReclaimGrace is how long past its reclaim time an interrupted host is

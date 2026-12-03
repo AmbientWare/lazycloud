@@ -26,7 +26,6 @@ func TestRequestRelaysToTheEdgeHoldingTheHost(t *testing.T) {
 	p.deploy("faults", faultSpec(source), asgiSpec(source, "service", "web:service", apitypes.HttpKindAsgi, 4))
 	base := p.describe("faults", apitypes.WorkloadKindAsgi, "faults").Url
 	service := p.describe("faults", apitypes.WorkloadKindAsgi, "service").Url
-	// Warm through the first edge, which holds the agent's connection.
 	expectOK(t, p, base+"/ok", "warm-up")
 	expectOK(t, p, service+"/headers", "warm-up")
 

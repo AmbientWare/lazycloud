@@ -6,8 +6,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// A webhook belongs to its workspace: another workspace's members reach it
-// neither through that workspace nor through their own.
 func TestWebhooksStayInTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

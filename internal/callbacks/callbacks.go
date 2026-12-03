@@ -4,9 +4,7 @@
 // writes with the record of each endpoint or ASGI request, posted to the
 // release's callback_url. Webhook deliveries are rows lc_webhook_event writes
 // in the transaction of each change a workspace's webhooks take. Delivery
-// never changes a task or request. It is apart from notifications because
-// signing reads workspace secrets, which depend on identity, and identity
-// sends its email through notifications.
+// never changes a task or request.
 package callbacks
 
 import (
@@ -34,27 +32,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/publicip"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 const (
-	// callbackAttempts is how many times one callback is sent.
-	callbackAttempts = 3
-	// callbackTimeout bounds one delivery; the lease outlasts it.
-	callbackTimeout = 5 * time.Second
-	leaseSeconds    = 30
-	// deliveryConcurrency bounds callbacks in flight per scheduler.
-	deliveryConcurrency = 16
-	maxResponseBytes    = 64 << 10
-	// maxCallbackResultBytes bounds the result a callback carries; a larger
-	// one is left out and marked, and the receiver reads it from the API.
+	callbackAttempts       = 3
+	callbackTimeout        = 5 * time.Second
+	leaseSeconds           = 30
+	deliveryConcurrency    = 16
+	maxResponseBytes       = 64 << 10
 	maxCallbackResultBytes = 256 << 10
-	// Finished callbacks are kept a week for inspection, then purged.
-	retainSeconds = 7 * 24 * 3600
-	purgeBatch    = 1000
+	retainSeconds          = 7 * 24 * 3600
+	purgeBatch             = 1000
 )
 
-// CallbackConfig configures delivery.
 type CallbackConfig struct {
 	// AllowPrivateTargets permits callback hosts that resolve to private,
 	// loopback or link-local addresses. Only local development sets it.
@@ -70,7 +62,6 @@ func DefaultCallbackConfig() CallbackConfig {
 	return CallbackConfig{RetryDelays: [callbackAttempts - 1]time.Duration{250 * time.Millisecond, 750 * time.Millisecond}}
 }
 
-// Callbacks delivers task callbacks.
 type Callbacks struct {
 	pool        *pgxpool.Pool
 	queries     *Queries
@@ -80,8 +71,8 @@ type Callbacks struct {
 	logger      *slog.Logger
 }
 
-// NewCallbacks returns the callback deliverer. Signing keys come from
-// secrets. It refuses a retry delay that is not positive.
+// NewCallbacks returns the callback deliverer. It refuses a retry delay
+// that is not positive.
 func NewCallbacks(pool *pgxpool.Pool, s *secrets.Secrets, config CallbackConfig, logger *slog.Logger) (*Callbacks, error) {
 	for n, delay := range config.RetryDelays {
 		if delay <= 0 {
@@ -120,12 +111,8 @@ func NewCallbacks(pool *pgxpool.Pool, s *secrets.Secrets, config CallbackConfig,
 	}, nil
 }
 
-// errPrivateTarget means the callback host resolves to an address that is
-// not public. It is not retried.
 var errPrivateTarget = errors.New("callback target resolves to a non-public address")
 
-// publicAddress resolves host and returns its first address when every
-// address it resolves to is public.
 func publicAddress(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
@@ -136,32 +123,12 @@ func publicAddress(ctx context.Context, host string, allowPrivate bool) (netip.A
 	}
 	if !allowPrivate {
 		for _, addr := range addrs {
-			if !isPublic(addr.Unmap()) {
+			if !publicip.Is(addr, publicip.RefuseNAT64) {
 				return netip.Addr{}, errPrivateTarget
 			}
 		}
 	}
 	return addrs[0].Unmap(), nil
-}
-
-// nonPublic are global unicast ranges that still reach private networks:
-// carrier-grade NAT and the NAT64 prefixes, which embed IPv4 addresses.
-var nonPublic = []netip.Prefix{ //nolint:gochecknoglobals // constant prefixes
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-}
-
-func isPublic(addr netip.Addr) bool {
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
-	}
-	for _, prefix := range nonPublic {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
 }
 
 // Deliver sends due callbacks and webhook deliveries until none is due and
@@ -180,22 +147,15 @@ func (c *Callbacks) Deliver(ctx context.Context) (int, error) {
 	return callbacks + webhooks, errors.Join(callbacksErr, webhooksErr)
 }
 
-// deliverDue delivers what claim leases until nothing is due. At most
-// deliveryConcurrency are in flight: each claim takes as many as there are
-// free slots, so a slow target holds only its own slot while the others keep
-// claiming. It returns once every delivery it started ended.
 func deliverDue[T any](ctx context.Context, claim func(context.Context, int) ([]T, error), deliver func(context.Context, T)) (int, error) {
 	slots := make(chan struct{}, deliveryConcurrency)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	total := 0
 	for {
-		// Claim nothing that could not finish before the pass ends; a
-		// delivery cut short is sent again once its lease lapses.
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*callbackTimeout {
+		if !fitsBeforeDeadline(ctx) {
 			return total, nil
 		}
-		// Wait for one free slot, then take every other free one.
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -232,16 +192,18 @@ func deliverDue[T any](ctx context.Context, claim func(context.Context, int) ([]
 	}
 }
 
-// claimedCallback is a leased callback with the deliveries count its lease
-// fences.
+func fitsBeforeDeadline(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) >= 2*callbackTimeout
+}
+
 type claimedCallback struct {
 	CallbackDeliveriesRow
 	deliveries int32
 }
 
-// claimCallbacks leases up to n due callbacks and reads them.
 func (c *Callbacks) claimCallbacks(ctx context.Context, n int) ([]claimedCallback, error) {
-	claimed, err := c.queries.ClaimDueCallbacks(ctx, ClaimDueCallbacksParams{LeaseSeconds: leaseSeconds, BatchSize: int32(n)}) //nolint:gosec // At most deliveryConcurrency.
+	claimed, err := c.queries.ClaimDueCallbacks(ctx, ClaimDueCallbacksParams{LeaseSeconds: leaseSeconds, BatchSize: int64(n)})
 	if err != nil {
 		return nil, fmt.Errorf("claim callbacks: %w", err)
 	}
@@ -276,26 +238,28 @@ func (c *Callbacks) Purge(ctx context.Context) error {
 	return nil
 }
 
-// deliverOne sends one callback and records the outcome under its lease.
+type deliveryState string
+
+const (
+	stateDelivered deliveryState = "delivered"
+	stateFailed    deliveryState = "failed"
+)
+
 func (c *Callbacks) deliverOne(ctx context.Context, claimed claimedCallback) {
 	row, deliveries := claimed.CallbackDeliveriesRow, claimed.deliveries
 	log := c.logger.With("task_id", row.TaskID, "request_id", row.RequestID, "event", row.Event, "attempt", row.Attempt, "delivery", deliveries)
 	retry, err := c.send(ctx, row)
 	c.settle(ctx, log, "callback", deliveries, retry, err,
-		func(state string, lastError *string) error {
-			return c.queries.FinishCallback(ctx, FinishCallbackParams{ID: row.ID, Deliveries: deliveries, State: state, LastError: lastError})
+		func(state deliveryState, lastError *string) error {
+			return c.queries.FinishCallback(ctx, FinishCallbackParams{ID: row.ID, Deliveries: deliveries, State: string(state), LastError: lastError})
 		},
 		func(lastError *string, delaySeconds float64) error {
 			return c.queries.RetryCallback(ctx, RetryCallbackParams{ID: row.ID, Deliveries: deliveries, LastError: lastError, DelaySeconds: delaySeconds})
 		})
 }
 
-// settle records a delivery's outcome under its lease: delivered, sent
-// again after the next retry delay while retry allows and attempts remain,
-// else failed. A delivery the pass cut short records nothing; its lease
-// expires and another pass sends it again.
 func (c *Callbacks) settle(ctx context.Context, log *slog.Logger, what string, deliveries int32, retry bool, err error,
-	finish func(state string, lastError *string) error, again func(lastError *string, delaySeconds float64) error,
+	finish func(state deliveryState, lastError *string) error, again func(lastError *string, delaySeconds float64) error,
 ) {
 	if ctx.Err() != nil {
 		return
@@ -304,7 +268,7 @@ func (c *Callbacks) settle(ctx context.Context, log *slog.Logger, what string, d
 	switch {
 	case err == nil:
 		log.InfoContext(ctx, what+" delivered")
-		record = finish("delivered", nil)
+		record = finish(stateDelivered, nil)
 	case retry && deliveries < callbackAttempts:
 		message := err.Error()
 		log.InfoContext(ctx, what+" failed; retrying", "error", message)
@@ -312,16 +276,13 @@ func (c *Callbacks) settle(ctx context.Context, log *slog.Logger, what string, d
 	default:
 		message := err.Error()
 		log.WarnContext(ctx, what+" failed", "error", message)
-		record = finish("failed", &message)
+		record = finish(stateFailed, &message)
 	}
 	if record != nil {
 		log.ErrorContext(ctx, "recording "+what+" outcome failed", "error", record)
 	}
 }
 
-// signed is a JSON POST of body to target, signed with the workspace's key
-// in the prefix's Signature and Timestamp headers. retry reports whether a
-// later attempt could build it.
 func (c *Callbacks) signed(ctx context.Context, workspace uuid.UUID, target string, body []byte, prefix string) (req *http.Request, retry bool, err error) {
 	key, err := c.secrets.SigningKey(ctx, identity.WorkspaceID(workspace))
 	if err != nil {
@@ -338,8 +299,6 @@ func (c *Callbacks) signed(ctx context.Context, workspace uuid.UUID, target stri
 	return req, false, nil
 }
 
-// send posts one callback. retry reports whether a later attempt could
-// succeed.
 func (c *Callbacks) send(ctx context.Context, row CallbackDeliveriesRow) (retry bool, err error) {
 	var result *CallbackResultRow
 	if row.Event == "succeeded" && row.TaskID != nil {
@@ -359,13 +318,12 @@ func (c *Callbacks) send(ctx context.Context, row CallbackDeliveriesRow) (retry 
 	if err != nil {
 		return retry, fmt.Errorf("callback %w", err)
 	}
-	subject := subjectOf(row)
-	idempotency := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%s", subject, row.Attempt, row.Event))
+	taskOrRequest := taskOrRequestID(row)
+	idempotency := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%s", taskOrRequest, row.Attempt, row.Event))
 	req.Header.Set("Idempotency-Key", hex.EncodeToString(idempotency[:]))
-	// A request's callback names the request where a task's names the task.
-	req.Header.Set("X-Task-ID", subject.String())
+	req.Header.Set("X-Task-ID", taskOrRequest.String())
 	if row.RequestID != nil {
-		req.Header.Set("X-Request-ID", subject.String())
+		req.Header.Set("X-Request-ID", taskOrRequest.String())
 	}
 	req.Header.Set("X-Task-Status", row.Event)
 	req.Header.Set("X-Task-Attempt", strconv.Itoa(int(row.Attempt)))
@@ -375,9 +333,6 @@ func (c *Callbacks) send(ctx context.Context, row CallbackDeliveriesRow) (retry 
 	return false, nil
 }
 
-// post sends req and reads at most maxResponseBytes of the answer. status
-// is the answer's code, zero without one; retry reports whether a later
-// attempt could succeed.
 func (c *Callbacks) post(req *http.Request) (status int, retry bool, err error) {
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -402,7 +357,6 @@ func Sign(key string, body []byte, timestamp string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// callbackFailure is the error field of a callback body.
 type callbackFailure struct {
 	Kind      string `json:"kind"`
 	Type      string `json:"type,omitempty"`
@@ -410,26 +364,21 @@ type callbackFailure struct {
 	Traceback string `json:"traceback,omitempty"`
 }
 
-// subjectOf is the task or request a callback reports.
-func subjectOf(row CallbackDeliveriesRow) uuid.UUID {
+func taskOrRequestID(row CallbackDeliveriesRow) uuid.UUID {
 	if row.TaskID != nil {
 		return *row.TaskID
 	}
 	return *row.RequestID
 }
 
-// callbackBody is the callback body, compact with sorted keys. A result
-// above maxCallbackResultBytes is left out and data_omitted is set. A
-// request's body has the shape of a task's: task_id and root_task_id are the
-// request id, and data holds the response's status code and size.
 func callbackBody(row CallbackDeliveriesRow, result *CallbackResultRow) ([]byte, error) {
-	subject := subjectOf(row)
-	root := subject
+	taskOrRequest := taskOrRequestID(row)
+	root := taskOrRequest
 	if row.RootTaskID != nil {
 		root = *row.RootTaskID
 	}
 	body := map[string]any{
-		"task_id":         subject.String(),
+		"task_id":         taskOrRequest.String(),
 		"root_task_id":    root.String(),
 		"status":          row.Event,
 		"attempt_number":  row.Attempt,
@@ -454,7 +403,7 @@ func callbackBody(row CallbackDeliveriesRow, result *CallbackResultRow) ([]byte,
 		body["error"] = f
 	}
 	if row.RequestID != nil && row.RequestStatus != nil {
-		body["request_id"] = subject.String()
+		body["request_id"] = taskOrRequest.String()
 		body["data"] = map[string]any{"status_code": *row.RequestStatus, "body_size_bytes": row.ResponseBytes}
 		if row.Event == "failed" {
 			body["error"] = callbackFailure{Kind: "http_status", Message: fmt.Sprintf("the request ended with status %d", *row.RequestStatus)}

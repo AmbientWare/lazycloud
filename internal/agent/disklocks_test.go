@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// A disk's lock excludes a waiting caller until the holder unlocks, and the
-// lock table forgets a disk nobody holds or waits for.
 func TestDiskLocksExcludeAndForget(t *testing.T) {
 	t.Parallel()
 	var l diskLocks

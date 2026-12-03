@@ -24,11 +24,12 @@ func (f *fixture) admit(req Request) (Grant, error) {
 }
 
 // live inserts n live containers in workspace.
-func (f *fixture) live(workspace uuid.UUID, n int) {
+const insertPending = `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, gpu_count)
+	select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30, $4 from generate_series(1, $3)`
+
+func (f *fixture) live(workspace uuid.UUID, n, gpus int) {
 	f.t.Helper()
-	rel := f.release(workspace)
-	f.exec(`insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-		select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30 from generate_series(1, $3)`, workspace, rel.id, n)
+	f.exec(insertPending, workspace, f.release(workspace).id, n, gpus)
 }
 
 func (f *fixture) setAccount(user uuid.UUID, assignments string, args ...any) {
@@ -92,8 +93,8 @@ func TestAdmitCapsContainersAtTheAccountsConcurrency(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	other := f.workspace(owner)
-	f.live(ws, 6)
-	f.live(other, 3)
+	f.live(ws, 6, 0)
+	f.live(other, 3, 0)
 
 	// Without a saved card the account runs at most ten containers across
 	// its workspaces.
@@ -101,7 +102,7 @@ func TestAdmitCapsContainersAtTheAccountsConcurrency(t *testing.T) {
 	if err != nil || grant.Start != 1 {
 		t.Fatalf("grant %+v, %v; want 1 of 5 under the no-card limit of 10", grant, err)
 	}
-	f.live(ws, 1)
+	f.live(ws, 1, 0)
 	if _, err := f.admit(Request{Workspace: other, Cold: true}); !limitReached(err) || !strings.Contains(err.Error(), "most its plan allows (10)") {
 		t.Fatalf("cold work at the limit: %v", err)
 	}
@@ -129,8 +130,7 @@ func TestConcurrentStartsCountEachOther(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = tx.Exec(t.Context(), `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-					select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 30 from generate_series(1, $3)`, ws, rel.id, grant.Start)
+				_, err = tx.Exec(t.Context(), insertPending, ws, rel.id, grant.Start, 0)
 				return err
 			})
 			if err != nil {

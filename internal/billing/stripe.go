@@ -13,7 +13,6 @@ import (
 	"github.com/stripe/stripe-go/v87"
 )
 
-// StripeConfig configures the Stripe provider.
 type StripeConfig struct {
 	SecretKey     string
 	WebhookSecret string
@@ -76,10 +75,6 @@ func refusal(err error) (*stripe.Error, bool) {
 	return nil, false
 }
 
-func keyed(params interface{ SetIdempotencyKey(string) }, key string) {
-	params.SetIdempotencyKey(key)
-}
-
 // customer returns the account's Stripe customer, creating it: a search by
 // the account's metadata finds one an earlier attempt made after its
 // idempotency key expired.
@@ -99,7 +94,7 @@ func (s *stripeProvider) customer(ctx context.Context, user uuid.UUID, email str
 	if email != "" {
 		params.Email = stripe.String(email)
 	}
-	keyed(params, "customer-"+user.String())
+	params.SetIdempotencyKey("customer-" + user.String())
 	created, err := s.client.V1Customers.Create(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("create stripe customer: %w", err)
@@ -164,7 +159,7 @@ func (s *stripeProvider) portalConfiguration(ctx context.Context) (string, error
 				SubscriptionUpdate:  &stripe.BillingPortalConfigurationCreateFeaturesSubscriptionUpdateParams{Enabled: stripe.Bool(false)},
 			},
 		}
-		keyed(params, "portal-configuration-"+portalConfigurationName)
+		params.SetIdempotencyKey("portal-configuration-" + portalConfigurationName)
 		created, err := s.client.V1BillingPortalConfigurations.Create(ctx, params)
 		if err != nil {
 			return "", fmt.Errorf("create portal configuration: %w", err)
@@ -201,7 +196,7 @@ func (s *stripeProvider) creditCheckout(ctx context.Context, customer string, pu
 		SuccessURL: stripe.String(success), CancelURL: stripe.String(cancel),
 	}
 	params.AllowedPaymentMethodTypes = []*string{stripe.String("card")}
-	keyed(params, "credit-checkout-"+purchase.String())
+	params.SetIdempotencyKey("credit-checkout-" + purchase.String())
 	session, err := s.client.V1CheckoutSessions.Create(ctx, params)
 	if err != nil {
 		return checkout{}, fmt.Errorf("create credit checkout: %w", err)
@@ -344,7 +339,7 @@ func (s *stripeProvider) chargeCard(ctx context.Context, customer string, purcha
 	}
 	params.AllowedPaymentMethodTypes = []*string{stripe.String("card")}
 	params.AddExpand("latest_charge")
-	keyed(params, "credit-payment-"+purchase.String())
+	params.SetIdempotencyKey("credit-payment-" + purchase.String())
 	intent, err := s.client.V1PaymentIntents.Create(ctx, params)
 	if se, ok := refusal(err); ok && se.Type == stripe.ErrorTypeCard {
 		status := paymentDeclined
@@ -363,41 +358,42 @@ func (s *stripeProvider) chargeCard(ctx context.Context, customer string, purcha
 	return s.paymentOf(ctx, intent)
 }
 
-// card is a customer's saved card state.
-type card struct {
-	customer string
-	present  bool
-}
-
 // syncCard makes sure a customer with a saved card has a default one,
 // promoting the newest card when the default was removed, and reports
 // whether one exists.
-func (s *stripeProvider) syncCard(ctx context.Context, customer string) (card, error) {
+func (s *stripeProvider) syncCard(ctx context.Context, customer string) (bool, error) {
 	cust, err := s.client.V1Customers.Retrieve(ctx, customer, nil)
 	if err != nil {
-		return card{}, fmt.Errorf("read customer %s: %w", customer, err)
+		return false, fmt.Errorf("read customer %s: %w", customer, err)
 	}
 	if cust.Deleted {
-		return card{customer: customer}, nil
+		return false, nil
 	}
 	if cust.InvoiceSettings != nil && cust.InvoiceSettings.DefaultPaymentMethod != nil && cust.InvoiceSettings.DefaultPaymentMethod.ID != "" {
-		return card{customer: customer, present: true}, nil
+		return true, nil
 	}
 	list := s.client.V1Customers.ListPaymentMethods(ctx, &stripe.CustomerListPaymentMethodsParams{
 		Customer: stripe.String(customer), Type: stripe.String("card"), ListParams: stripe.ListParams{Limit: stripe.Int64(1)},
 	})
 	for method, err := range list.All(ctx) {
 		if err != nil {
-			return card{}, fmt.Errorf("list cards of %s: %w", customer, err)
+			return false, fmt.Errorf("list cards of %s: %w", customer, err)
 		}
-		if _, err := s.client.V1Customers.Update(ctx, customer, &stripe.CustomerUpdateParams{
-			InvoiceSettings: &stripe.CustomerUpdateInvoiceSettingsParams{DefaultPaymentMethod: stripe.String(method.ID)},
-		}); err != nil {
-			return card{}, fmt.Errorf("set default card of %s: %w", customer, err)
+		if err := s.setDefaultCard(ctx, customer, method.ID); err != nil {
+			return false, err
 		}
-		return card{customer: customer, present: true}, nil
+		return true, nil
 	}
-	return card{customer: customer}, nil
+	return false, nil
+}
+
+func (s *stripeProvider) setDefaultCard(ctx context.Context, customer, method string) error {
+	if _, err := s.client.V1Customers.Update(ctx, customer, &stripe.CustomerUpdateParams{
+		InvoiceSettings: &stripe.CustomerUpdateInvoiceSettingsParams{DefaultPaymentMethod: stripe.String(method)},
+	}); err != nil {
+		return fmt.Errorf("set default card of %s: %w", customer, err)
+	}
+	return nil
 }
 
 // price returns the Stripe price of paid terms, creating its product and
@@ -423,7 +419,7 @@ func (s *stripeProvider) price(ctx context.Context, v TermsVersion) (string, err
 	}
 	if id == "" {
 		product := &stripe.ProductCreateParams{Name: stripe.String("LazyCloud " + plan.Name)}
-		keyed(product, "product-"+key)
+		product.SetIdempotencyKey("product-" + key)
 		created, err := s.client.V1Products.Create(ctx, product)
 		if err != nil {
 			return "", fmt.Errorf("create product %s: %w", key, err)
@@ -433,7 +429,7 @@ func (s *stripeProvider) price(ctx context.Context, v TermsVersion) (string, err
 			UnitAmount: stripe.Int64(plan.MonthlyNanos / nanosPerCent), LookupKey: stripe.String(key),
 			Recurring: &stripe.PriceCreateRecurringParams{Interval: stripe.String(string(stripe.PriceRecurringIntervalMonth))},
 		}
-		keyed(params, "price-"+key)
+		params.SetIdempotencyKey("price-" + key)
 		price, err := s.client.V1Prices.Create(ctx, params)
 		if err != nil {
 			return "", fmt.Errorf("create price %s: %w", key, err)
@@ -545,7 +541,7 @@ func (s *stripeProvider) subscribe(ctx context.Context, customer string, v Terms
 		PaymentBehavior: stripe.String("error_if_incomplete"),
 	}
 	params.AddExpand("items.data.price")
-	keyed(params, key)
+	params.SetIdempotencyKey(key)
 	sub, err := s.client.V1Subscriptions.Create(ctx, params)
 	if err != nil {
 		return subscription{}, fmt.Errorf("create subscription: %w", err)
@@ -569,7 +565,7 @@ func (s *stripeProvider) upgrade(ctx context.Context, current subscription, v Te
 		CancelAtPeriodEnd: stripe.Bool(false),
 	}
 	params.AddExpand("items.data.price")
-	keyed(params, key)
+	params.SetIdempotencyKey(key)
 	sub, err := s.client.V1Subscriptions.Update(ctx, current.id, params)
 	if err != nil {
 		return subscription{}, fmt.Errorf("upgrade subscription: %w", err)
@@ -585,23 +581,19 @@ func (s *stripeProvider) scheduleDowngrade(ctx context.Context, current subscrip
 			return subscription{}, err
 		}
 		params := &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: stripe.Bool(true)}
-		keyed(params, key+"-cancel")
+		params.SetIdempotencyKey(key + "-cancel")
 		if _, err := s.client.V1Subscriptions.Update(ctx, current.id, params); err != nil {
 			return subscription{}, fmt.Errorf("end subscription at renewal: %w", err)
 		}
 		return s.subscription(ctx, current.id)
 	}
-	if current.cancelAtEnd {
-		params := &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: stripe.Bool(false)}
-		keyed(params, key+"-keep")
-		if _, err := s.client.V1Subscriptions.Update(ctx, current.id, params); err != nil {
-			return subscription{}, fmt.Errorf("keep subscription: %w", err)
-		}
+	if err := s.uncancel(ctx, current, key); err != nil {
+		return subscription{}, err
 	}
 	scheduleID := current.schedule
 	if scheduleID == "" {
 		params := &stripe.SubscriptionScheduleCreateParams{FromSubscription: stripe.String(current.id)}
-		keyed(params, key+"-schedule")
+		params.SetIdempotencyKey(key + "-schedule")
 		created, err := s.client.V1SubscriptionSchedules.Create(ctx, params)
 		if err != nil {
 			return subscription{}, fmt.Errorf("create subscription schedule: %w", err)
@@ -630,7 +622,7 @@ func (s *stripeProvider) scheduleDowngrade(ctx context.Context, current subscrip
 			},
 		},
 	}
-	keyed(params, key+"-phases")
+	params.SetIdempotencyKey(key + "-phases")
 	if _, err := s.client.V1SubscriptionSchedules.Update(ctx, scheduleID, params); err != nil {
 		return subscription{}, fmt.Errorf("schedule plan change: %w", err)
 	}
@@ -643,14 +635,22 @@ func (s *stripeProvider) keep(ctx context.Context, current subscription, key str
 	if err := s.release(ctx, current, key); err != nil {
 		return subscription{}, err
 	}
-	if current.cancelAtEnd {
-		params := &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: stripe.Bool(false)}
-		keyed(params, key+"-keep")
-		if _, err := s.client.V1Subscriptions.Update(ctx, current.id, params); err != nil {
-			return subscription{}, fmt.Errorf("keep subscription: %w", err)
-		}
+	if err := s.uncancel(ctx, current, key); err != nil {
+		return subscription{}, err
 	}
 	return s.subscription(ctx, current.id)
+}
+
+func (s *stripeProvider) uncancel(ctx context.Context, current subscription, key string) error {
+	if !current.cancelAtEnd {
+		return nil
+	}
+	params := &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: stripe.Bool(false)}
+	params.SetIdempotencyKey(key + "-keep")
+	if _, err := s.client.V1Subscriptions.Update(ctx, current.id, params); err != nil {
+		return fmt.Errorf("keep subscription: %w", err)
+	}
+	return nil
 }
 
 // release detaches the subscription's schedule, dropping a scheduled
@@ -660,7 +660,7 @@ func (s *stripeProvider) release(ctx context.Context, current subscription, key 
 		return nil
 	}
 	params := &stripe.SubscriptionScheduleReleaseParams{}
-	keyed(params, key+"-release")
+	params.SetIdempotencyKey(key + "-release")
 	if _, err := s.client.V1SubscriptionSchedules.Release(ctx, current.schedule, params); err != nil {
 		if se, ok := refusal(err); ok && se.Type == stripe.ErrorTypeInvalidRequest {
 			// Already released or ended.
@@ -673,7 +673,6 @@ func (s *stripeProvider) release(ctx context.Context, current subscription, key 
 
 // invoiceLine is one subscription line of a paid invoice.
 type invoiceLine struct {
-	id          string
 	terms       TermsVersion
 	amount      int64
 	proration   bool
@@ -719,7 +718,7 @@ func (s *stripeProvider) invoice(ctx context.Context, id string) (invoice, error
 			continue
 		}
 		l := invoiceLine{
-			id: line.ID, terms: v, amount: line.Amount,
+			terms: v, amount: line.Amount,
 			periodStart: time.Unix(line.Period.Start, 0).UTC(), periodEnd: time.Unix(line.Period.End, 0).UTC(),
 		}
 		if line.Parent != nil && line.Parent.SubscriptionItemDetails != nil {

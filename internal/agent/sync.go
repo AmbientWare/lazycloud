@@ -11,36 +11,32 @@ import (
 	"strings"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// removedRecord marks a tar entry whose path the sync removes.
 const removedRecord = "LAZYCLOUD.removed"
 
-// serveSync applies a tar of source changes to a container's workspace, then
-// asks its supervisor to restart the runners once their work finishes.
 func (d *dataLink) serveSync(stream forwardStream, in *inbound, c *container) {
 	if c == nil || c.hasExited() {
-		_ = stream.Send(forwardError(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
+		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
 		return
 	}
 	written, removed, err := applySync(c.workspaceDir(), in)
 	if err != nil {
-		_ = stream.Send(forwardError(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, err.Error()))
+		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, err.Error()))
 		return
 	}
 	c.reload()
 	c.log.Info("workspace synced", "written", written, "removed", removed)
 	if err := stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Synced{Synced: &hostproto.SyncResult{
-		Written: int32(written), Removed: int32(removed), //nolint:gosec // bounded by maxWorkspaceFiles
+		Written: pick.ClampInt32(written), Removed: pick.ClampInt32(removed),
 	}}}); err != nil {
 		return
 	}
 	_ = stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}})
 }
 
-// applySync writes and removes files under dir. Paths cannot leave it, even
-// through symbolic links already in the workspace, and each file is
-// replaced whole, so a runner never imports half of one.
 func applySync(dir string, r io.Reader) (written, removed int, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

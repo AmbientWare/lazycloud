@@ -14,9 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
 
-// volumeTraceAge is when a workload's volume trace is recorded again: its
-// releases mostly read the same weights, and a deploy that reads others is
-// caught within a day.
 const volumeTraceAge = 24 * time.Hour
 
 // VolumeTrace returns the volume objects the workload's containers read

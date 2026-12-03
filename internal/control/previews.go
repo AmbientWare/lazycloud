@@ -36,7 +36,6 @@ type Preview struct {
 	LoadError *string
 }
 
-// PreviewKind is what a definition previews as.
 func PreviewKind(spec apitypes.WorkloadSpec) apitypes.PreviewKind {
 	if spec.Http == nil {
 		return apitypes.PreviewKindFunction
@@ -81,7 +80,7 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 		}
 		lease, err := q.InsertPreview(ctx, InsertPreviewParams{
 			ReleaseID: release.ID, WorkspaceID: uuid.UUID(workspace), UserID: uuid.UUID(user), Kind: string(out.Kind),
-			LeaseSeconds: PreviewLease.Seconds(), TimeoutSeconds: int32(timeoutSeconds), //nolint:gosec // the API bounds the timeout
+			LeaseSeconds: PreviewLease.Seconds(), TimeoutSeconds: int64(timeoutSeconds),
 		})
 		if err != nil {
 			return fmt.Errorf("insert preview: %w", err)
@@ -95,7 +94,6 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 	return out, nil
 }
 
-// GetPreview reads a preview of the workspace.
 func (c *Control) GetPreview(ctx context.Context, workspace identity.WorkspaceID, release uuid.UUID) (Preview, error) {
 	row, err := c.queries.PreviewRow(ctx, PreviewRowParams{ReleaseID: release, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {

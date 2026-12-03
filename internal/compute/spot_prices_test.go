@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func spotPriceReply(prices ...[4]string) awsReply {
@@ -46,13 +47,6 @@ func placementScoreReply(scores map[string]int) awsReply {
 	return ok(b.String())
 }
 
-// The planner buys a pending container's Spot host in the pool that wins
-// on price and placement score, and never in a pool AWS scores 1: an
-// 8-vCPU pool scored 5 against a best of 9 loses to one 10% dearer and wins
-// against one 30% dearer; scored 1, or left out of a full answer whose
-// lowest is 1, it loses to one 50% dearer scored 2. Each read names every
-// fleet region and one instance of a GPU type alone or of a shape of three
-// types or more, as AWS scores them.
 func TestPlacementScoresRankAScarcePoolBelowASlightlyDearerOne(t *testing.T) {
 	t.Parallel()
 	// AWS answers with at most ten zones, the best scored.
@@ -110,7 +104,7 @@ from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, co
 func TestSpotPricesKeepTheLatestQuotePerZoneAndAFailedRegionKeepsItsPrices(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	run(t, o.pool, `insert into spot_prices values ('us-west-1', 'usw1-az3', 'm7i.large', 40000, now() - interval '20 minutes', now() - interval '20 minutes')`)
+	dbtest.Exec(t, o.pool, `insert into spot_prices values ('us-west-1', 'usw1-az3', 'm7i.large', 40000, now() - interval '20 minutes', now() - interval '20 minutes')`)
 	emulator.on("DescribeSpotPriceHistory", func(call awsCall) awsReply {
 		if call.Form.Get("StartTime") == "" || call.Form.Get("ProductDescription.1") != "Linux/UNIX" {
 			t.Errorf("DescribeSpotPriceHistory %v, want the current Linux price", call.Form)
@@ -142,7 +136,6 @@ func TestSpotPricesKeepTheLatestQuotePerZoneAndAFailedRegionKeepsItsPrices(t *te
 		got[p.ZoneID+"/"+p.InstanceType] = p.HourlyMicros
 	}
 	want := map[string]int64{
-		// The latest quote wins, and a fraction past micros rounds up.
 		"use2-az1/m7i.large": 33101, "use2-az1/m7i.xlarge": 66200, "use2-az2/m7i.large": 29800,
 		"usw1-az3/m7i.large": 40000,
 	}
@@ -154,7 +147,7 @@ func TestSpotPricesKeepTheLatestQuotePerZoneAndAFailedRegionKeepsItsPrices(t *te
 			t.Errorf("price %s = %d, want %d", k, got[k], v)
 		}
 	}
-	run(t, o.pool, "update spot_prices set observed_at = now() - interval '2 hours' where region = 'us-west-1'")
+	dbtest.Exec(t, o.pool, "update spot_prices set observed_at = now() - interval '2 hours' where region = 'us-west-1'")
 	prices, err = o.compute.SpotPrices(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -166,14 +159,11 @@ func TestSpotPricesKeepTheLatestQuotePerZoneAndAFailedRegionKeepsItsPrices(t *te
 	}
 }
 
-// After the scheduler was down past the prices' age, the first pass
-// refreshes every region's Spot prices before it buys: the L4 job buys a
-// Spot g6.xlarge rather than waiting on prices it has none of.
 func TestThePassAfterAnOutageRefreshesStaleSpotPricesFirst(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	spotPrices(t, o)
-	run(t, o.pool, "update spot_prices set observed_at = now() - interval '5 hours'")
+	dbtest.Exec(t, o.pool, "update spot_prices set observed_at = now() - interval '5 hours'")
 	emulator.on("DescribeSpotPriceHistory", func(call awsCall) awsReply {
 		return spotPriceReply([4]string{"g6.xlarge", "0.400000", time.Now().UTC().Format(time.RFC3339), call.Form.Get("AvailabilityZoneId")})
 	})
@@ -188,9 +178,6 @@ select h.instance_type || ' ' || h.market from hosts h join containers c on c.ca
 	}
 }
 
-// EC2 has the same capacity in a zone for every account: a pool another
-// account was refused in cools for the platform too, while another
-// account's quota refusal of a whole region does not.
 func TestAZoneAnotherAccountWasRefusedInCoolsForEveryAccount(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -209,7 +196,7 @@ func TestAZoneAnotherAccountWasRefusedInCoolsForEveryAccount(t *testing.T) {
 		if _, err := o.compute.RefreshSpotPrices(t.Context(), discard()); err != nil {
 			t.Fatal(err)
 		}
-		run(t, o.pool, `insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason)
+		dbtest.Exec(t, o.pool, `insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason)
 values ($1, 'us-east-2', $2, 'c6a.2xlarge', 'spot', now() + interval '10 minutes', interval '10 minutes', 'refused')`, uuid.NewString(), c.zone)
 		alice := newUser(t, o.pool, "alice@example.com")
 		dev := newWorkspace(t, o.pool, "dev", alice)

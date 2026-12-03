@@ -27,8 +27,6 @@ type MarkHostLostParams struct {
 	TimeoutSeconds float64
 }
 
-// Rechecks staleness under the row lock, so a host that reconnected, or went
-// to sleep in the reserve or began waking, after the scan stays online.
 func (q *Queries) MarkHostLost(ctx context.Context, arg MarkHostLostParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markHostLost, arg.ID, arg.TimeoutSeconds)
 	if err != nil {
@@ -61,10 +59,6 @@ type StaleHostsRow struct {
 	LastSeenAt *time.Time
 }
 
-// Online hosts silent for longer than the liveness timeout, in (last_seen_at,
-// id) order after the cursor. Reads the hosts_online partial index. A reserve
-// stopping, stopped or resuming is asleep or waking, not lost; reconcile
-// bounds a resume that never reconnects.
 func (q *Queries) StaleHosts(ctx context.Context, arg StaleHostsParams) ([]StaleHostsRow, error) {
 	rows, err := q.db.Query(ctx, staleHosts,
 		arg.TimeoutSeconds,

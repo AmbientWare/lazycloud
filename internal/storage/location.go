@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // ErrNoRegion refuses an AWS S3 bucket that names no region, since its
@@ -38,5 +38,5 @@ func locate(endpoint, region, bucket string, pathStyle bool) (Location, error) {
 // CloudBucketLocation is the address of a user's bucket, path-style as its
 // spec forces.
 func CloudBucketLocation(b apitypes.CloudBucketSpec) (Location, error) {
-	return locate(database.Value(b.Endpoint), database.Value(b.Region), b.Bucket, b.ForcePathStyle != nil && *b.ForcePathStyle)
+	return locate(pick.Value(b.Endpoint), pick.Value(b.Region), b.Bucket, b.ForcePathStyle != nil && *b.ForcePathStyle)
 }

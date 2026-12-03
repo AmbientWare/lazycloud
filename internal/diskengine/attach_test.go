@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// The engine refuses a malformed request before touching anything.
 func TestAttachRefusesMalformedRequests(t *testing.T) {
 	t.Parallel()
 	e := New(t.TempDir(), nil, nil)

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -32,28 +31,20 @@ import (
 )
 
 const (
-	// maxSourceBytes bounds a downloaded source archive.
-	maxSourceBytes = 1 << 30
-	// maxWorkspaceBytes and maxWorkspaceFiles bound an extracted workspace.
+	maxSourceBytes    = 1 << 30
 	maxWorkspaceBytes = 4 << 30
 	maxWorkspaceFiles = 100_000
 )
 
-var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// sourceCache keeps verified source archives by digest. Concurrent starts of
-// the same digest share one download; a finished archive is renamed into
-// place, so a partial download is never used.
 type sourceCache struct {
 	dir   string
 	http  *http.Client
 	group singleflight.Group
 }
 
-// fetch returns the path of the verified archive for src.
 func (s *sourceCache) fetch(ctx context.Context, src *hostproto.Source) (string, error) {
 	digest := src.GetSha256()
-	if !sha256Hex.MatchString(digest) {
+	if !hostproto.IsSHA256(digest) {
 		return "", fmt.Errorf("source digest %q is not a lowercase SHA-256", digest)
 	}
 	path := filepath.Join(s.dir, digest+".zip")
@@ -61,7 +52,15 @@ func (s *sourceCache) fetch(ctx context.Context, src *hostproto.Source) (string,
 		if _, err := os.Stat(path); err == nil {
 			return struct{}{}, nil
 		}
-		return struct{}{}, s.download(ctx, src.GetUrl(), digest, path)
+		tmp, err := downloadFile(ctx, s.http, src.GetUrl(), digest, maxSourceBytes, s.dir, digest+".*.tmp")
+		if err != nil {
+			return struct{}{}, fmt.Errorf("download source: %w", err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(tmp)
+			return struct{}{}, fmt.Errorf("store source: %w", err)
+		}
+		return struct{}{}, nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("fetch source %s: %w", digest, err)
@@ -71,9 +70,6 @@ func (s *sourceCache) fetch(ctx context.Context, src *hostproto.Source) (string,
 	return path, nil
 }
 
-// shared runs fn once for the concurrent callers of key and gives each its
-// result. A caller that joined a call another caller's cancellation or
-// deadline ended, while its own context is live, calls again.
 func shared[T any](ctx context.Context, group *singleflight.Group, key string, fn func() (T, error)) (T, error) {
 	for {
 		led := false
@@ -81,7 +77,7 @@ func shared[T any](ctx context.Context, group *singleflight.Group, key string, f
 			led = true
 			return fn()
 		})
-		if err != nil && !led && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if err != nil && !led && ctx.Err() == nil && endedByLeaderContext(err) {
 			continue
 		}
 		result, _ := v.(T)
@@ -89,47 +85,61 @@ func shared[T any](ctx context.Context, group *singleflight.Group, key string, f
 	}
 }
 
-func (s *sourceCache) download(ctx context.Context, url, digest, path string) error {
+func endedByLeaderContext(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func fetchVerified(ctx context.Context, client *http.Client, url, digest string, limit int64, consume func(io.Reader) error) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("source URL: %w", err)
+		return fmt.Errorf("URL: %w", err)
 	}
-	response, err := s.http.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("download source: %w", telemetry.RedactURL(err))
+		return telemetry.RedactURL(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download source: HTTP %d", response.StatusCode)
+		return fmt.Errorf("HTTP %d", response.StatusCode)
 	}
-	tmp, err := os.CreateTemp(s.dir, digest+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create source file: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(response.Body, maxSourceBytes+1))
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
+	limited := &io.LimitedReader{R: response.Body, N: limit + 1}
+	if err := consume(io.TeeReader(limited, hash)); err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("download source: %w", err)
+	if _, err := io.Copy(hash, limited); err != nil {
+		return fmt.Errorf("read: %w", err)
 	}
-	if n > maxSourceBytes {
-		return fmt.Errorf("source archive exceeds %d bytes", maxSourceBytes)
+	if limited.N == 0 {
+		return fmt.Errorf("body exceeds %d bytes", limit)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != digest {
-		return fmt.Errorf("source digest mismatch: got %s, want %s", got, digest)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("store source: %w", err)
+		return fmt.Errorf("digest mismatch: got %s, want %s", got, digest)
 	}
 	return nil
 }
 
-// extractWorkspace unpacks archive into a new directory at dir. Entries are
-// opened through an os.Root, so no name or link can escape it; symlinks are
-// rejected outright.
+func downloadFile(ctx context.Context, client *http.Client, url, digest string, limit int64, dir, pattern string) (string, error) {
+	file, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", fmt.Errorf("create the download: %w", err)
+	}
+	err = fetchVerified(ctx, client, url, digest, limit, func(body io.Reader) error {
+		if _, err := io.Copy(file, body); err != nil {
+			return fmt.Errorf("write the download: %w", err)
+		}
+		return nil
+	})
+	if closeErr := file.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("write the download: %w", closeErr)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
+}
+
 func extractWorkspace(archive, dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("clear workspace: %w", err)
@@ -207,20 +217,11 @@ func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int
 	return n, nil
 }
 
-// imageCache makes images present; concurrent starts of one reference share
-// its pull.
 type imageCache struct {
-	// containerd is Docker's containerd, which every pull goes through.
 	containerd *containerd.Client
 	group      singleflight.Group
 }
 
-// ensure makes a converted image present through containerd in
-// Docker's namespace and reports whether it had to pull. Every layer is
-// marked lazy, so the snapshotter mounts it from the layer grants the agent
-// gave it and the registry serves only the manifest and config. A layer
-// without a live grant fails the pull. Docker then runs the image as any
-// other.
 func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
 	named, err := reference.ParseDockerRef(image)
 	if err != nil {
@@ -261,7 +262,6 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 	})
 }
 
-// markLayersLazy labels each layer of a manifest for the snapshotter.
 func markLayersLazy(h images.Handler) images.Handler {
 	return images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		children, err := h.Handle(ctx, desc)
@@ -282,8 +282,6 @@ func markLayersLazy(h images.Handler) images.Handler {
 	})
 }
 
-// registryResolver resolves through the image's registry with its login,
-// sent to that registry only; loopback registries are plain HTTP.
 func registryResolver(domain string, auth *hostproto.RegistryAuth) remotes.Resolver {
 	hosts := map[string]bool{domain: true}
 	if domain == "docker.io" {

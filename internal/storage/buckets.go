@@ -23,8 +23,6 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// BucketProvider names the object store that creates the platform's
-// workspace buckets and issues credentials scoped to one of them.
 type BucketProvider string
 
 const (
@@ -36,10 +34,7 @@ const (
 	ProviderAWS BucketProvider = "aws"
 )
 
-// WorkspaceBuckets configures the buckets that hold volumes and disks. A
-// workspace on the platform's compute keeps its bucket in the platform's
-// store; one in a connected AWS account keeps it in that account, created
-// and reached through the connection's role.
+// WorkspaceBuckets configures the buckets that hold volumes and disks.
 type WorkspaceBuckets struct {
 	Provider BucketProvider
 	// Prefix starts every workspace bucket name (bucketName), at most
@@ -48,8 +43,7 @@ type WorkspaceBuckets struct {
 	Prefix string
 	// AccountID is the platform's 12-digit account id, which names its
 	// workspace buckets.
-	AccountID string
-	// GarageAdminURL and GarageAdminToken reach the Garage admin API.
+	AccountID        string
 	GarageAdminURL   string
 	GarageAdminToken string
 	// RoleARN is the role STS issues host credentials for. Its permissions
@@ -62,8 +56,6 @@ type WorkspaceBuckets struct {
 // without a workspace bucket provider for the workspace's account.
 var ErrBucketsUnconfigured = errors.New("workspace buckets are not configured")
 
-// grantLifetime is how long host credentials last. Hosts get new ones well
-// before they expire.
 const grantLifetime = time.Hour
 
 // Grant is a credential that reaches one workspace bucket until ExpiresAt.
@@ -75,11 +67,7 @@ type Grant struct {
 	ExpiresAt       time.Time
 }
 
-// bucketProvider creates workspace buckets and scoped credentials. Garage
-// and AWS are the two object stores the platform runs on.
 type bucketProvider interface {
-	// ensureBucket creates the store's bucket if it is missing and lets
-	// the store's client use it.
 	ensureBucket(ctx context.Context, store bucketClient) error
 	// issue returns a credential for bucket alone, or with readPrefix one
 	// that reads the objects under it, or the bucket where the store cannot
@@ -89,7 +77,6 @@ type bucketProvider interface {
 	revoke(ctx context.Context, accessKeyID string) error
 }
 
-// newBucketProvider is the provider of the platform's workspace buckets.
 func newBucketProvider(cfg Config) bucketProvider {
 	switch cfg.Workspaces.Provider {
 	case ProviderGarage:
@@ -125,10 +112,6 @@ func (e *StoreRefusedError) Error() string { return e.Err.Error() }
 
 func (e *StoreRefusedError) Unwrap() error { return e.Err }
 
-// storeError returns err as a *StoreRefusedError when the object store
-// answered it with a 4xx that retrying does not fix: not a timeout or
-// throttling. Any other error is returned as it is, for the caller to
-// retry.
 func storeError(err error) error {
 	var garage *garageError
 	if errors.As(err, &garage) {
@@ -158,7 +141,6 @@ type garageBuckets struct {
 	http        *http.Client
 }
 
-// garageError is a failed admin API call.
 type garageError struct {
 	Op     string
 	Status int
@@ -238,7 +220,6 @@ func (g *garageBuckets) ensureBucket(ctx context.Context, store bucketClient) er
 		}
 		err = g.call(ctx, http.MethodPost, "CreateBucket", nil, map[string]string{"globalAlias": bucket}, &created)
 		if errors.As(err, &missing) && missing.Status == http.StatusConflict {
-			// Another server created it first.
 			id, err = g.bucketID(ctx, bucket)
 		} else {
 			id = created.ID
@@ -266,7 +247,6 @@ func (g *garageBuckets) issue(ctx context.Context, bucket, readPrefix, name stri
 		return aws.Credentials{}, false, err
 	}
 	if err := g.allow(ctx, id, key.AccessKeyID, garagePerms{Read: true, Write: readPrefix == ""}); err != nil {
-		// The key reaches nothing yet; delete it now rather than at expiry.
 		return aws.Credentials{}, false, errors.Join(err, g.revoke(context.WithoutCancel(ctx), key.AccessKeyID))
 	}
 	return aws.Credentials{AccessKeyID: key.AccessKeyID, SecretAccessKey: key.SecretAccessKey, CanExpire: true, Expires: expires}, true, nil
@@ -281,10 +261,6 @@ func (g *garageBuckets) revoke(ctx context.Context, accessKeyID string) error {
 	return err
 }
 
-// awsBuckets creates S3 buckets and issues host credentials by assuming a
-// role with a session policy limited to one bucket of account: the
-// platform's workspace storage role, or a connected account's connection
-// role.
 type awsBuckets struct {
 	account string
 	assume  func(ctx context.Context, session, policy string, lifetime time.Duration) (aws.Credentials, error)
@@ -326,13 +302,8 @@ func (a *awsBuckets) issue(ctx context.Context, bucket, readPrefix, name string,
 
 func (a *awsBuckets) revoke(context.Context, string) error { return nil }
 
-// hostPolicy is the STS session policy of a host grant: object reads,
-// writes and multipart uploads under the bucket's volumes/ and disks/
-// prefixes, listing those prefixes, and listing the bucket's multipart
-// uploads, which S3 does not condition on a prefix. Every statement holds
-// only while account owns the bucket, so a bucket of the same name in
-// another account is out of reach. It grants nothing else on the bucket
-// itself, such as its policy, lifecycle or deletion.
+// hostPolicy allows s3:ListBucketMultipartUploads without a prefix
+// condition: S3 does not condition that action on a prefix.
 func hostPolicy(bucket, account string) map[string]any {
 	arn := "arn:aws:s3:::" + bucket
 	owned := map[string]any{"s3:ResourceAccount": account}
@@ -367,8 +338,6 @@ func hostPolicy(bucket, account string) map[string]any {
 	}
 }
 
-// readPolicy is the STS session policy of a disk read grant: object reads
-// under prefix of account's bucket and nothing else.
 func readPolicy(bucket, prefix, account string) map[string]any {
 	return map[string]any{
 		"Version": "2012-10-17",

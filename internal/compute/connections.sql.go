@@ -19,35 +19,9 @@ set phase = 'failed', state = 'retired', token_hash = null, failure = 'unknown',
 where connection_id = $1 and phase not in ('deleted', 'failed')
 `
 
-// A forgotten connection's hosts end with it; their instances, if any
-// remain, are the customer's to remove.
 func (q *Queries) AbandonConnectionHosts(ctx context.Context, connectionID *uuid.UUID) error {
 	_, err := q.db.Exec(ctx, abandonConnectionHosts, connectionID)
 	return err
-}
-
-const accountConnectedElsewhere = `-- name: AccountConnectedElsewhere :one
-select exists (
-    select 1 from cloud_connections cc
-    join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active' and a.phase = 'ready'
-    where cc.aws_account_id = $1 and cc.id <> $2
-      and cc.phase not in ('disconnect_draining', 'revoking', 'verifying_revocation', 'action_required')
-)::bool
-`
-
-type AccountConnectedElsewhereParams struct {
-	AwsAccountID string
-	ID           uuid.UUID
-}
-
-// Whether another live connection reaches the same AWS account: one with a
-// ready active authorization that is not being removed, which runs in the
-// account's networks and may launch its images.
-func (q *Queries) AccountConnectedElsewhere(ctx context.Context, arg AccountConnectedElsewhereParams) (bool, error) {
-	row := q.db.QueryRow(ctx, accountConnectedElsewhere, arg.AwsAccountID, arg.ID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const authorizationFailed = `-- name: AuthorizationFailed :exec
@@ -64,7 +38,6 @@ type AuthorizationFailedParams struct {
 	ID           uuid.UUID
 }
 
-// A failure that says nothing of the setup's stack keeps its step.
 func (q *Queries) AuthorizationFailed(ctx context.Context, arg AuthorizationFailedParams) error {
 	_, err := q.db.Exec(ctx, authorizationFailed,
 		arg.ErrorCode,
@@ -124,9 +97,6 @@ where id = (
 returning id
 `
 
-// The connection whose background step is due longest, leased for
-// @lease_seconds so one scheduler replica runs its step at a time; the
-// step's outcome sets when the next one is due.
 func (q *Queries) ClaimDueConnection(ctx context.Context, leaseSeconds float64) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, claimDueConnection, leaseSeconds)
 	var id uuid.UUID
@@ -151,8 +121,6 @@ type ConnectionAccessRow struct {
 	ErrorMessage *string
 }
 
-// The connected account, the role its active authorization grants and how
-// that authorization last validated.
 func (q *Queries) ConnectionAccess(ctx context.Context, id uuid.UUID) (ConnectionAccessRow, error) {
 	row := q.db.QueryRow(ctx, connectionAccess, id)
 	var i ConnectionAccessRow
@@ -172,7 +140,6 @@ const connectionAuthorizations = `-- name: ConnectionAuthorizations :many
 select id, connection_id, generation, mode, slot, phase, role_arn, external_id, region, stack_name, stack_id, template_version, template_sha256, node_role_arn, node_instance_profile, error_code, error_message, last_validation_started_at, last_validated_at, expires_at, created_at, updated_at, stack_delete_requested_at, stack_deleted_at, setup_step from cloud_authorizations where connection_id = $1 and slot is not null order by generation
 `
 
-// The connection's authorizations that hold a slot.
 func (q *Queries) ConnectionAuthorizations(ctx context.Context, connectionID uuid.UUID) ([]CloudAuthorization, error) {
 	rows, err := q.db.Query(ctx, connectionAuthorizations, connectionID)
 	if err != nil {
@@ -228,7 +195,6 @@ type ConnectionHostsAmongParams struct {
 	ConnectionID *uuid.UUID
 }
 
-// Which of these hosts the connection launched.
 func (q *Queries) ConnectionHostsAmong(ctx context.Context, arg ConnectionHostsAmongParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, connectionHostsAmong, arg.Ids, arg.ConnectionID)
 	if err != nil {
@@ -292,8 +258,6 @@ select n.region from fleet_networks n where n.owner = $1::uuid::text
 order by 1
 `
 
-// The regions the connection's instances may run in: its networks' and
-// any its hosts record.
 func (q *Queries) ConnectionRegions(ctx context.Context, connection uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, connectionRegions, connection)
 	if err != nil {
@@ -351,8 +315,6 @@ with markets as (
 delete from cloud_connections where id = $1::uuid
 `
 
-// The connection goes with the fleet state keyed by it: its published
-// markets, its pools' cooldowns, its quotas and its networks.
 func (q *Queries) DeleteConnection(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteConnection, id)
 	return err
@@ -375,9 +337,6 @@ with ended as (
 select id from ended union all select id from drained
 `
 
-// Hosts launched under a replaced authorization stop taking work, and
-// retirement terminates each once it is empty; a reserve, which runs no
-// work, terminates at once.
 func (q *Queries) DrainAuthorizationHosts(ctx context.Context, authorizationID *uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, drainAuthorizationHosts, authorizationID)
 	if err != nil {
@@ -510,7 +469,6 @@ type LiveConnectionInstancesRow struct {
 	Region     string
 }
 
-// The instances of the connection's hosts not confirmed gone.
 func (q *Queries) LiveConnectionInstances(ctx context.Context, connectionID *uuid.UUID) ([]LiveConnectionInstancesRow, error) {
 	rows, err := q.db.Query(ctx, liveConnectionInstances, connectionID)
 	if err != nil {
@@ -583,8 +541,7 @@ const lockWorkspaceConnection = `-- name: LockWorkspaceConnection :one
 select id, account_id, aws_account_id, phase, revision, next_step_at, step_attempts, action_url, action_label, created_at, updated_at, removal_requested_at from cloud_connections where account_id = $1 for share
 `
 
-// The account's connection, share-locked so its phase holds until the
-// caller's transaction commits.
+// The connection's phase holds until the caller's transaction commits.
 func (q *Queries) LockWorkspaceConnection(ctx context.Context, accountID uuid.UUID) (CloudConnection, error) {
 	row := q.db.QueryRow(ctx, lockWorkspaceConnection, accountID)
 	var i CloudConnection
@@ -616,6 +573,43 @@ func (q *Queries) NextGeneration(ctx context.Context, connectionID uuid.UUID) (i
 	return column_1, err
 }
 
+const otherConnectionsOfAWSAccount = `-- name: OtherConnectionsOfAWSAccount :many
+select cc.phase, a.phase as authorization_phase
+from cloud_connections cc
+join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
+where cc.aws_account_id = $1 and cc.id <> $2
+`
+
+type OtherConnectionsOfAWSAccountParams struct {
+	AwsAccountID string
+	ID           uuid.UUID
+}
+
+type OtherConnectionsOfAWSAccountRow struct {
+	Phase              string
+	AuthorizationPhase string
+}
+
+func (q *Queries) OtherConnectionsOfAWSAccount(ctx context.Context, arg OtherConnectionsOfAWSAccountParams) ([]OtherConnectionsOfAWSAccountRow, error) {
+	rows, err := q.db.Query(ctx, otherConnectionsOfAWSAccount, arg.AwsAccountID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OtherConnectionsOfAWSAccountRow
+	for rows.Next() {
+		var i OtherConnectionsOfAWSAccountRow
+		if err := rows.Scan(&i.Phase, &i.AuthorizationPhase); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const remainingStacks = `-- name: RemainingStacks :many
 select id, region, stack_name::text as stack_name, stack_id from cloud_authorizations
 where connection_id = $1 and mode = 'managed_stack' and stack_name is not null and stack_deleted_at is null
@@ -629,7 +623,6 @@ type RemainingStacksRow struct {
 	StackID   *string
 }
 
-// The connection's stacks, of every generation, not confirmed deleted.
 func (q *Queries) RemainingStacks(ctx context.Context, connectionID uuid.UUID) ([]RemainingStacksRow, error) {
 	rows, err := q.db.Query(ctx, remainingStacks, connectionID)
 	if err != nil {
@@ -676,7 +669,6 @@ type RoleBoundElsewhereParams struct {
 	ConnectionID *uuid.UUID
 }
 
-// Whether another connection holds an authorization for this role.
 func (q *Queries) RoleBoundElsewhere(ctx context.Context, arg RoleBoundElsewhereParams) (bool, error) {
 	row := q.db.QueryRow(ctx, roleBoundElsewhere, arg.RoleArn, arg.ConnectionID)
 	var column_1 bool
@@ -719,8 +711,6 @@ type SetConnectionPhaseParams struct {
 	ID           uuid.UUID
 }
 
-// Every phase change bumps the revision, which fences a validation that
-// started before it.
 func (q *Queries) SetConnectionPhase(ctx context.Context, arg SetConnectionPhaseParams) (CloudConnection, error) {
 	row := q.db.QueryRow(ctx, setConnectionPhase,
 		arg.Phase,
@@ -779,8 +769,6 @@ set phase = case when slot = 'active' then phase else 'validating' end, last_val
 where id = $1
 `
 
-// An active authorization keeps its phase, and its connection keeps taking
-// work, until the check decides.
 func (q *Queries) StartValidation(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, startValidation, id)
 	return err

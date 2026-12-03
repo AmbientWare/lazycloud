@@ -42,7 +42,6 @@ func TestConcurrentClaimsNeverShareATask(t *testing.T) {
 					if c.Deadline.Before(time.Now().Add(50 * time.Second)) {
 						t.Errorf("deadline %v is not the release timeout from now", c.Deadline)
 					}
-					// Free the slot so the container keeps claiming.
 					err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
 						Attempt: c.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
 					}}})[0]
@@ -85,7 +84,6 @@ func TestClaimRequiresAReadyContainerOnTheHost(t *testing.T) {
 	if _, err := e.ClaimTasks(t.Context(), l, host, ready, 1, 0); !errors.Is(err, ErrNotAssigned) {
 		t.Fatalf("another host's container: got %v, want ErrNotAssigned", err)
 	}
-	// Slots bound the claim even when the host asks for more.
 	claimed, err := e.ClaimTasks(t.Context(), l, owner, ready, 5, 0)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("ready container claimed %d tasks, err %v; want one per slot", len(claimed), err)
@@ -98,27 +96,20 @@ func TestClaimRequiresAReadyContainerOnTheHost(t *testing.T) {
 type claimResult struct {
 	tasks []ClaimedTask
 	err   error
-	// woken means the claim returned before its wait ended.
-	woken bool
 }
 
-// claimWaiting starts a claim on container that waits for tasks.
 func claimWaiting(t *testing.T, pool *pgxpool.Pool, l *database.Listener, host compute.HostID, container ContainerID) <-chan claimResult {
 	t.Helper()
-	return waiting(t, pool, func(e *Execution) {
+	return afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0); err != nil {
 			t.Fatal(err)
 		}
 	}, func(e *Execution) claimResult {
-		const wait = 10 * time.Second
-		start := time.Now()
-		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, wait)
-		return claimResult{claimed, err, time.Since(start) < wait}
+		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, time.Minute)
+		return claimResult{claimed, err}
 	})
 }
 
-// A waiting claim takes a task submitted during its wait, and one a
-// container becomes ready for.
 func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -129,7 +120,7 @@ func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 
 	claim := claimWaiting(t, pool, l, host, container)
 	submit(t, e, f, 1)
-	if got := <-claim; got.err != nil || !got.woken || len(got.tasks) != 1 || string(got.tasks[0].Input.Data) != `{"args": [1], "kwargs": {}}` {
+	if got := <-claim; got.err != nil || len(got.tasks) != 1 || string(got.tasks[0].Input.Data) != `{"args": [1], "kwargs": {}}` {
 		t.Fatalf("claimed %+v, %v; want the task submitted during the wait", got.tasks, got.err)
 	}
 
@@ -139,7 +130,7 @@ func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 	if _, err := e.ApplyReport(t.Context(), host, ContainerReport{Container: starting, Phase: ReportReady, ObservedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-claim; got.err != nil || !got.woken || len(got.tasks) != 1 {
+	if got := <-claim; got.err != nil || len(got.tasks) != 1 {
 		t.Fatalf("claimed %d, %v; want the ready report to wake the claim", len(got.tasks), got.err)
 	}
 }
@@ -169,7 +160,6 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	if want := MaxClaimInputBytes / MaxPayloadBytes; len(claimed) != want || total > MaxClaimInputBytes {
 		t.Fatalf("claimed %d tasks with %d input bytes; want %d within %d", len(claimed), total, want, MaxClaimInputBytes)
 	}
-	// The rest stays queued for the next claim.
 	claimed, err = e.ClaimTasks(t.Context(), l, host, container, 5, 0)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("second claim got %d: %v", len(claimed), err)

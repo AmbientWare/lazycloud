@@ -77,8 +77,6 @@ func TestPlanCountsRunningHostsAgainstQuotasButNotStoppedReserves(t *testing.T) 
 	whole := Requirement{CPUMillis: small.CPUMillis, MemoryBytes: small.MemoryBytes}
 	s.Pending = []DemandGroup{{Need: whole, Containers: []PendingContainer{{ID: uuid.New(), Since: offerNow}, {ID: uuid.New(), Since: offerNow}, {ID: uuid.New(), Since: offerNow}}}}
 	plan := PlanFleet(planPolicy(FleetCapacity{}, FleetCapacity{}), s)
-	// 16 vCPUs run; the stopped reserve resumes into 16 more and one host
-	// is bought with the last 16.
 	if len(actionsOf(plan, ActionResume)) != 1 || len(actionsOf(plan, ActionBuy)) != 1 {
 		t.Fatalf("actions %+v", plan.Actions)
 	}
@@ -91,8 +89,6 @@ func TestPlanCountsRunningHostsAgainstQuotasButNotStoppedReserves(t *testing.T) 
 	}
 }
 
-// A stopping Spot reserve counts against its quota already, so work waits
-// for it even when the quota has no room for another host.
 func TestWorkWaitsForAStoppingReserveInAFullQuota(t *testing.T) {
 	t.Parallel()
 	h := planHost(1, planSmall, FleetStopping)

@@ -8,8 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// A result's HTML keeps what it shows and loses everything that could
-// redirect the dashboard's frame, load from the network or run code.
 func TestResultHTMLCannotNavigateOrLoad(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ in, want string }{
@@ -31,8 +29,6 @@ func TestResultHTMLCannotNavigateOrLoad(t *testing.T) {
 	}
 }
 
-// The host session keeps the inert HTML, and drops a display with nothing
-// left to show.
 func TestResultDisplayKeepsOnlyInertHTML(t *testing.T) {
 	t.Parallel()
 	kept, err := resultDisplay([]byte(`{"text": "t", "rich": {"kind": "html", "html": "<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\"><table></table>"}}`))

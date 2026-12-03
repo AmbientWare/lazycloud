@@ -13,13 +13,8 @@ import (
 // trace, and a step for no container starts its own.
 const PassPrefix = "scheduler."
 
-// rootSampler decides the traces a binary starts. Workload requests through
-// the edge, which anyone may send, and API reads, which dashboards and SDKs
-// poll, take edge's share; every other trace, the API writes that submit
-// tasks, deploy and build among them, takes ratio's. It starts none for a
-// scheduler pass or for a gRPC call outside a traced step: hosts call the
-// server all the time, so a call records only in the trace of the step
-// that made it.
+const waitTasksPath = "/tasks/wait"
+
 type rootSampler struct{ ratio, edge sdktrace.Sampler }
 
 func (s rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
@@ -42,8 +37,7 @@ func (s rootSampler) pick(p sdktrace.SamplingParameters) sdktrace.Sampler {
 				return s.edge
 			}
 		case semconv.URLPathKey:
-			// waitTasks, the long poll for task results.
-			if strings.HasSuffix(v, "/tasks/wait") {
+			if strings.HasSuffix(v, waitTasksPath) {
 				return s.edge
 			}
 		}

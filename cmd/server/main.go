@@ -3,7 +3,7 @@
 //
 //	server [serve] [flags]      serve HTTP and gRPC (migrates first)
 //	server migrate              apply database migrations
-//	server admin <command>      create-user, create-workspace, create-token, set-complimentary, create-join-token
+//	server admin <command>      create-user, create-workspace, create-token, create-session, set-complimentary, create-join-token, publish-agent-release
 //
 // On SIGTERM the server reports not ready on /readyz, keeps serving for the
 // drain delay so load balancers stop routing to it, then ends host sessions
@@ -56,12 +56,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// shutdownGrace bounds how long open requests and RPCs may finish after the
-// listeners close. Pod termination grace must cover the drain delay plus this.
+// Pod termination grace must cover the drain delay plus shutdownGrace.
 const shutdownGrace = 10 * time.Second
 
-// version is stamped by the image build with -ldflags "-X main.version=..."
-// and logged at start.
+// version is stamped by the image build with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
@@ -146,7 +144,7 @@ func withPool(ctx context.Context, url string, fn func(*pgxpool.Pool) error) err
 }
 
 type serveConfig struct {
-	databaseURL   string
+	databaseURL   *string
 	httpAddr      string
 	grpcAddr      string
 	healthAddr    string
@@ -161,22 +159,19 @@ type serveConfig struct {
 	compute       compute.Config
 	grpcCert      string
 	grpcKey       string
-	// drainDelay is how long the server keeps serving after shutdown
-	// starts while /readyz reports draining.
-	drainDelay time.Duration
-	edgeAddr   string
-	edgeURL    string
-	relayAddr  string
-	relayURL   string
-	cloudflare struct{ zone, token string }
-	// tcp serves TCP pods behind TLS when addr is set.
-	tcp struct{ addr, url, cert, key string }
+	drainDelay    time.Duration
+	edgeAddr      string
+	edgeURL       string
+	relayAddr     string
+	relayURL      string
+	cloudflare    struct{ zone, token string }
+	tcp           struct{ addr, url, cert, key string }
 }
 
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var cfg serveConfig
-	credentialVar(fs, &cfg.databaseURL, "database-url", "LAZYCLOUD_DATABASE_URL", "PostgreSQL `URL` (LAZYCLOUD_DATABASE_URL)")
+	cfg.databaseURL = databaseFlag(fs)
 	cfg.sessionURL = sessionFlag(fs)
 	fs.StringVar(&cfg.httpAddr, "http-addr", env("LAZYCLOUD_HTTP_ADDR", "127.0.0.1:8080"), "public API address (LAZYCLOUD_HTTP_ADDR)")
 	fs.StringVar(&cfg.grpcAddr, "grpc-addr", env("LAZYCLOUD_GRPC_ADDR", "127.0.0.1:8081"), "host connection address (LAZYCLOUD_GRPC_ADDR)")
@@ -221,9 +216,8 @@ func serve(ctx context.Context, args []string) error {
 		return errors.New("set both -grpc-tls-cert and -grpc-tls-key, or neither")
 	}
 	cfg.compute.ServerPlaintext = compute.PlaintextAgents(cfg.compute.ServerAddress, cfg.grpcCert != "")
-	if cfg.compute.InstallURL == "" {
-		cfg.compute.InstallURL = cfg.identity.PublicURL
-	}
+	cfg.identity.PublicURL = strings.TrimRight(cfg.identity.PublicURL, "/")
+	cfg.compute.InstallURL = strings.TrimRight(cmp.Or(cfg.compute.InstallURL, cfg.identity.PublicURL), "/")
 	fleet, err := compute.LoadFleet(ctx, os.Getenv)
 	if err != nil {
 		return err
@@ -258,62 +252,50 @@ func serve(ctx context.Context, args []string) error {
 			return fmt.Errorf("load AWS configuration for the image registry: %w", err)
 		}
 		cfg.images.ECR = &awsConfig
-		// Hosts get logins from sessions of this role, each scoped to one
-		// command's repositories.
 		cfg.images.HostRole = os.Getenv("LAZYCLOUD_IMAGE_REGISTRY_HOST_ROLE_ARN")
 	}
-	// Secrets stay out of the process arguments.
-	cfg.identity.GitHub.ClientSecret = os.Getenv("LAZYCLOUD_GITHUB_CLIENT_SECRET")
-	cfg.api.ResendWebhookSecret = os.Getenv("LAZYCLOUD_RESEND_WEBHOOK_SECRET")
+	readSecretsFromEnvNotFlags(&cfg)
 	cfg.api.PublicURL = cfg.identity.PublicURL
-	cfg.cloudflare.token = os.Getenv("LAZYCLOUD_CLOUDFLARE_API_TOKEN")
 	if cfg.secretsKey == "" {
 		return errors.New("the secrets key file is required: set LAZYCLOUD_SECRETS_KEY_FILE or -secrets-key-file")
 	}
-	format, err := telemetry.LogFormatFromEnv(telemetry.LogText)
+	logger, err := telemetry.LoggerFromEnv("server", telemetry.LogText)
 	if err != nil {
 		return err
 	}
-	logger := telemetry.NewLogger(os.Stderr, format, "server")
-	telemetryConfig, err := telemetry.ConfigFromEnv("server", "")
-	if err != nil {
-		return err
-	}
-	tel, err := telemetry.New(ctx, telemetryConfig)
+	tel, err := telemetry.StartFromEnv(ctx, "server", "")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
-	return withPool(ctx, cfg.databaseURL, func(pool *pgxpool.Pool) error {
-		session, closeSession, err := database.OpenSession(ctx, *cfg.sessionURL, pool)
-		if err != nil {
-			return err
+	pool, session, closePools, err := database.OpenMigrated(ctx, *cfg.databaseURL, *cfg.sessionURL)
+	if err != nil {
+		return err
+	}
+	defer closePools()
+	var ls listeners
+	defer func() { ls.close() }()
+	var lc net.ListenConfig
+	for _, l := range []struct {
+		addr string
+		into *net.Listener
+	}{{cfg.httpAddr, &ls.http}, {cfg.grpcAddr, &ls.grpc}, {cfg.healthAddr, &ls.health}, {cfg.edgeAddr, &ls.edge}, {cfg.relayAddr, &ls.relay}, {cfg.tcp.addr, &ls.tcp}} {
+		if l.addr == "" {
+			continue
 		}
-		defer closeSession()
-		if err := database.Migrate(ctx, session); err != nil {
-			return err
+		if *l.into, err = lc.Listen(ctx, "tcp", l.addr); err != nil {
+			return fmt.Errorf("listen on %s: %w", l.addr, err)
 		}
-		var ls listeners
-		// The servers close them too; this covers a failed setup.
-		defer func() { ls.close() }()
-		var lc net.ListenConfig
-		for _, l := range []struct {
-			addr string
-			into *net.Listener
-		}{{cfg.httpAddr, &ls.http}, {cfg.grpcAddr, &ls.grpc}, {cfg.healthAddr, &ls.health}, {cfg.edgeAddr, &ls.edge}, {cfg.relayAddr, &ls.relay}, {cfg.tcp.addr, &ls.tcp}} {
-			if l.addr == "" {
-				continue
-			}
-			if *l.into, err = lc.Listen(ctx, "tcp", l.addr); err != nil {
-				return fmt.Errorf("listen on %s: %w", l.addr, err)
-			}
-		}
-		return serveWith(ctx, pool, session, cfg, tel, logger, ls)
-	})
+	}
+	return serveWith(ctx, pool, session, cfg, tel, logger, ls)
 }
 
-// listeners are the server's sockets; health is nil without a health
-// address.
+func readSecretsFromEnvNotFlags(cfg *serveConfig) {
+	cfg.identity.GitHub.ClientSecret = os.Getenv("LAZYCLOUD_GITHUB_CLIENT_SECRET")
+	cfg.api.ResendWebhookSecret = os.Getenv("LAZYCLOUD_RESEND_WEBHOOK_SECRET")
+	cfg.cloudflare.token = os.Getenv("LAZYCLOUD_CLOUDFLARE_API_TOKEN")
+}
+
 type listeners struct {
 	http, grpc, health, edge, relay, tcp net.Listener
 }
@@ -326,8 +308,6 @@ func (ls listeners) close() {
 	}
 }
 
-// serveWith serves on the listeners until ctx ends, then drains. LISTEN
-// connections come from session (database.OpenSession).
 func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig, tel *telemetry.Telemetry, logger *slog.Logger, ls listeners) error {
 	tel.RegisterPool(pool)
 	obs := observability.NewObservability(pool, tel.Registry, logger)
@@ -344,13 +324,11 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	cfg.objectStore.BrowserOrigin = cfg.identity.PublicURL
 	cfg.objectStore.Links = storage.Links{
-		URL: strings.TrimRight(cfg.identity.PublicURL, "/") + api.LinksPath, Key: masterKey.Derive("lazycloud download links"),
+		URL: cfg.identity.PublicURL + api.LinksPath, Key: masterKey.Derive("lazycloud download links"),
 	}
 	exec := execution.NewExecution(pool)
 	comp := compute.NewCompute(pool, exec, cfg.compute)
 	store := storage.NewStorage(pool, cfg.objectStore, comp)
-	// The dashboard reads and writes artifacts with presigned URLs. A store
-	// that refuses the rule only costs those browser transfers.
 	if err := store.AllowBrowserAccess(ctx); err != nil {
 		logger.WarnContext(ctx, "dashboard transfers of artifacts will fail", "error", err)
 	}
@@ -374,7 +352,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		relayURL = cfg.relayAddr
 	}
 	edgeConfig := edge.Config{
-		URL: cfg.edgeURL, RelayAddress: relayURL, TCPURL: cfg.tcp.url, SessionPool: session, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush,
+		URL: cfg.edgeURL, RelayAddress: relayURL, TCPURL: cfg.tcp.url, SessionPool: session, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval,
 	}
 	var tcpConfig edge.TCPConfig
 	if ls.tcp != nil {
@@ -405,8 +383,14 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return fmt.Errorf("load openapi document: %w", err)
 	}
-	handler := api.NewHandler(document, owners, cfg.api, logger)
-	containerAPI := api.NewContainerHandler(document, owners, cfg.api, logger)
+	handler, err := api.NewHandler(document, owners, cfg.api, logger)
+	if err != nil {
+		return err
+	}
+	containerAPI, err := api.NewContainerHandler(document, owners, cfg.api, logger)
+	if err != nil {
+		return err
+	}
 	hostTraces, err := tel.HostTraces(logger)
 	if err != nil {
 		return err
@@ -440,23 +424,17 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		"edge", ls.edge.Addr().String(), "edge_url", cfg.edgeURL, "edge_relay", ls.relay.Addr().String())
 
 	g, gctx := errgroup.WithContext(ctx)
-	// Requests and RPCs still open during the drain wait on NOTIFY wake-ups,
-	// stream changes, send observations and record token use, so this work
-	// stops only after both servers have stopped.
-	background, stopBackground := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopBackground()
-	g.Go(func() error { return listener.Run(background) })
-	g.Go(func() error { return changes.Run(background) })
-	g.Go(func() error { return obs.RunIngest(background) })
-	g.Go(func() error { return obs.RunStartedPublisher(background) })
-	g.Go(func() error { return tel.ServeMetrics(background, logger) })
-	g.Go(func() error { return hostTraces.Run(background) })
-	g.Go(func() error { return ident.RunTokenUse(background, logger) })
+	outlivesServers, stopAfterServers := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopAfterServers()
+	g.Go(func() error { return listener.Run(outlivesServers) })
+	g.Go(func() error { return changes.Run(outlivesServers) })
+	g.Go(func() error { return obs.RunIngest(outlivesServers) })
+	g.Go(func() error { return obs.RunStartedPublisher(outlivesServers) })
+	g.Go(func() error { return tel.ServeMetrics(outlivesServers, logger) })
+	g.Go(func() error { return hostTraces.Run(outlivesServers) })
+	g.Go(func() error { return ident.RunTokenUse(outlivesServers, logger) })
 	g.Go(func() error { return comp.RunTemplatePublisher(gctx, logger) })
-	// The edge's route table, demand and request records keep running until
-	// its requests are done; then it forgets its registration and writes the
-	// records it still holds.
-	g.Go(func() error { return edges.Run(background) })
+	g.Go(func() error { return edges.Run(outlivesServers) })
 	g.Go(func() error {
 		if err := edgeServer.Serve(ls.edge); !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve edge: %w", err)
@@ -496,7 +474,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	g.Go(func() error {
 		<-gctx.Done()
-		defer stopBackground()
+		defer stopAfterServers()
 		if healthServer != nil {
 			defer func() { _ = healthServer.Close() }()
 		}
@@ -509,24 +487,8 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		logger.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(gctx), shutdownGrace)
 		defer cancel()
-		// Sessions and claim long polls end at once; agents reconnect.
 		hosts.Shutdown()
-		// The API and edge stop accepting and finish their requests, and
-		// relays other edges sent here finish too, under one grace period;
-		// waits and log follows keep a request open until Close ends them.
-		// Edge requests still need the agents' data streams, which stay
-		// open until then.
-		var servers sync.WaitGroup
-		for _, server := range []*http.Server{httpServer, edgeServer} {
-			servers.Go(func() {
-				if err := server.Shutdown(shutdownCtx); err != nil {
-					_ = server.Close()
-				}
-			})
-		}
-		servers.Go(func() { gracefulStop(shutdownCtx, relayServer) })
-		servers.Wait()
-		// Idle data streams and Listen calls end now.
+		finishRequests(shutdownCtx, relayServer, httpServer, edgeServer)
 		edges.Shutdown()
 		gracefulStop(shutdownCtx, grpcServer)
 		return nil
@@ -539,8 +501,19 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	return nil
 }
 
-// gracefulStop stops server once its calls finish, or at once when ctx
-// ends first.
+func finishRequests(ctx context.Context, relay *grpc.Server, servers ...*http.Server) {
+	var stopped sync.WaitGroup
+	for _, server := range servers {
+		stopped.Go(func() {
+			if err := server.Shutdown(ctx); err != nil {
+				_ = server.Close()
+			}
+		})
+	}
+	stopped.Go(func() { gracefulStop(ctx, relay) })
+	stopped.Wait()
+}
+
 func gracefulStop(ctx context.Context, server *grpc.Server) {
 	stopped := make(chan struct{})
 	go func() { server.GracefulStop(); close(stopped) }()

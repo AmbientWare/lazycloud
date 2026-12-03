@@ -31,7 +31,6 @@ func frameReader(t *testing.T) *FrameReader {
 	return r
 }
 
-// serve is a RangeReader of object, served over HTTP.
 func serve(t *testing.T, object []byte) RangeReader {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,8 +40,6 @@ func serve(t *testing.T, object []byte) RangeReader {
 	return HTTPObject(server.Client(), func() string { return server.URL })
 }
 
-// roundTrip converts a layer and returns the index as a reader decodes it,
-// and the data object.
 func roundTrip(t *testing.T, layer []byte) (Index, []byte) {
 	t.Helper()
 	var data bytes.Buffer
@@ -71,7 +68,6 @@ func roundTrip(t *testing.T, layer []byte) (Index, []byte) {
 	return got, data.Bytes()
 }
 
-// contents reads e's bytes frame by frame, keeping decoded frames in frames.
 func contents(t *testing.T, ix Index, data RangeReader, frames map[int][]byte, e Entry) []byte {
 	t.Helper()
 	if e.Size == 0 {
@@ -98,8 +94,6 @@ func contents(t *testing.T, ix Index, data RangeReader, frames map[int][]byte, e
 	return out
 }
 
-// checkAgainstTar compares every tar member with its entry, field by field
-// and byte for byte.
 func checkAgainstTar(t *testing.T, layer []byte, ix Index, data RangeReader) {
 	t.Helper()
 	byPath := map[string]Entry{}
@@ -172,10 +166,6 @@ func checkAgainstTar(t *testing.T, layer []byte, ix Index, data RangeReader) {
 	}
 }
 
-// A layer with every entry kind converts to the tree extraction would
-// build: whiteouts and opaque markers become overlayfs markers, hard links
-// share their target's bytes, later members replace earlier ones and
-// missing parents appear.
 func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	t.Parallel()
 	mtime := time.Date(2026, 10, 5, 12, 30, 0, 0, time.UTC)
@@ -226,8 +216,6 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	ix, stored := roundTrip(t, layer.Bytes())
 	object := serve(t, stored)
 	toolSize := int64(len(tool))
-	// big would cross the frame boundary after tool, so it starts the next
-	// frame; the later members follow it.
 	bigOffset := int64(3 * FrameSize)
 	hostsOffset := bigOffset + int64(len(big))
 	gone := hostsOffset + int64(len("second\n")) + int64(len("child"))
@@ -279,8 +267,6 @@ func TestConvertKeepsEveryEntryKind(t *testing.T) {
 	}
 }
 
-// Convert refuses a layer it cannot index faithfully rather than storing a
-// tree that differs from extraction.
 func TestConvertRefusesLayersItCannotIndex(t *testing.T) {
 	t.Parallel()
 	streams := map[string][]byte{
@@ -299,8 +285,6 @@ func TestConvertRefusesLayersItCannotIndex(t *testing.T) {
 	}
 }
 
-// A whiteout hides only the lower layers, in either order against an entry
-// of the same layer: a file stays, and a directory stays and turns opaque.
 func TestWhiteoutsHideOnlyLowerLayers(t *testing.T) {
 	t.Parallel()
 	mtime := time.Date(2026, 10, 5, 12, 30, 0, 0, time.UTC)
@@ -371,8 +355,6 @@ func TestConvertFillsSparseFiles(t *testing.T) {
 	}
 }
 
-// Every frame carries zstd's content checksum, so a frame changed in the
-// store or a cache is an error, never wrong bytes.
 func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	t.Parallel()
 	body := make([]byte, FrameSize)
@@ -387,7 +369,6 @@ func TestReadFrameRefusesCorruptFrames(t *testing.T) {
 	}
 }
 
-// fileTar is a layer of one regular file, after the headers before it.
 func fileTar(t *testing.T, name string, body []byte, before ...tar.Header) []byte {
 	t.Helper()
 	var layer bytes.Buffer
@@ -409,7 +390,6 @@ func fileTar(t *testing.T, name string, body []byte, before ...tar.Header) []byt
 	return layer.Bytes()
 }
 
-// headersTar is a layer of the members hdrs describe, each empty.
 func headersTar(t *testing.T, hdrs ...tar.Header) []byte {
 	t.Helper()
 	var layer bytes.Buffer
@@ -436,8 +416,6 @@ func TestConvertSkipsPAXGlobalHeaders(t *testing.T) {
 	}
 }
 
-// ConvertFile keeps the data file of a layer it converts and leaves none
-// behind for one it refuses, for its tar or for its diff_id.
 func TestConvertFileLeavesNoFileOnFailure(t *testing.T) {
 	t.Parallel()
 	layer := fileTar(t, "app", []byte("hi"))

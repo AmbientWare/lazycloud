@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// frozenDisk returns a directory on a filesystem of its own and a freeze
-// that blocks every write to it until the test ends.
 func frozenDisk(t *testing.T) (string, func()) {
 	t.Helper()
 	if os.Geteuid() != 0 {
@@ -43,9 +41,6 @@ func frozenDisk(t *testing.T) (string, func()) {
 	}
 }
 
-// A read never waits for the cache's disk: with every write to it blocked,
-// a large object still reads whole and intact from the store, and none of
-// its frames is stored yet.
 func TestVolumeReadsNeverWaitForTheDisk(t *testing.T) {
 	dir, freeze := frozenDisk(t)
 	ts := newTestStore(t)

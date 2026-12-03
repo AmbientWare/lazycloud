@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const capacityApp = `
@@ -40,7 +41,6 @@ func capacitySpec(source string, workers, concurrency, maxContainers, maxPending
 	return s
 }
 
-// concurrently sends n requests at once and returns their statuses.
 func (p *platform) concurrently(n int, url string) []int {
 	statuses := make([]int, n)
 	var wg sync.WaitGroup
@@ -74,7 +74,6 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": capacityApp})
-	// One container of one worker and one slot; five may wait.
 	p.deploy("load", capacitySpec(source, 1, 1, 1, 5))
 	w := p.describe("load", apitypes.WorkloadKindEndpoint, "sleepy")
 	if status, _, _ := p.call(http.MethodGet, w.Url, ""); status != http.StatusOK {
@@ -90,7 +89,6 @@ func TestEndpointServesAThousandConcurrentRequests(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
 	source := p.upload(map[string]string{"app.py": capacityApp})
-	// Two containers of two workers of 16 requests: 64 at once.
 	p.deploy("load", capacitySpec(source, 2, 16, 2, 1000))
 	w := p.describe("load", apitypes.WorkloadKindEndpoint, "sleepy")
 	if status, _, _ := p.call(http.MethodGet, w.Url, ""); status != http.StatusOK {
@@ -114,15 +112,14 @@ func TestRedeployKeepsServingUntilTheNewReleaseIsReadyThenDrains(t *testing.T) {
 	edited := p.upload(map[string]string{"app.py": strings.Replace(capacityApp, `version: str = "v1"`, `version: str = "v2"`, 1)})
 	p.deploy("load", capacitySpec(edited, 1, 4, 1, 100))
 
-	// Every request succeeds across the switch: v1 serves until v2 is ready.
-	waitFor(t, "v2 to answer", func() bool {
+	testkit.Eventually(t, "v2 to answer", func() bool {
 		status, _, body := p.call(http.MethodGet, w.Url, "")
 		if status != http.StatusOK {
 			t.Fatalf("request during the redeploy: %d %s", status, body)
 		}
 		return strings.Contains(body, "v2")
 	})
-	waitFor(t, "the replaced release to stop its container", func() bool { return liveContainers(t, p.pool, first.Releases[0].Id) == 0 })
+	testkit.Eventually(t, "the replaced release to stop its container", func() bool { return liveContainers(t, p.pool, first.Releases[0].Id) == 0 })
 }
 
 func TestEndpointThatFailsToLoadAnswersWithItsError(t *testing.T) {

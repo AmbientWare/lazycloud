@@ -16,6 +16,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"golang.org/x/sys/unix"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 )
 
@@ -23,26 +24,18 @@ import (
 // reads it from lower layers mounted as trusted.
 const opaqueXattr = "trusted.overlay.opaque"
 
-// layer is one converted layer its mounts read. The mounts of one digest
-// share it.
 type layer struct {
 	digest imagefs.Digest
 	index  imagefs.Index
-	// data reads the data object through the layer's current grant.
-	data  imagefs.RangeReader
-	cache *frameCache
-	// traced holds the tracer generation each frame was last recorded in.
+	data   imagefs.RangeReader
+	cache  *frameCache
 	traced []atomic.Uint32
-	// Guarded by cache.mu.
-	mounts   int
-	stopFill context.CancelFunc
 }
 
 func (l *layer) key(frame int) frameKey { return frameKey{object: string(l.digest), frame: frame} }
 
 func (l *layer) frameLen(frame int) int { return l.index.FrameLen(frame) }
 
-// keys yields the key of each of the layer's frames.
 func (l *layer) keys() iter.Seq[frameKey] {
 	return func(yield func(frameKey) bool) {
 		for i := range l.index.Frames {
@@ -53,7 +46,6 @@ func (l *layer) keys() iter.Seq[frameKey] {
 	}
 }
 
-// fetch reads frame through the layer's current grant.
 func (l *layer) fetch(ctx context.Context, frame int) ([]byte, error) {
 	var data []byte
 	err := retry(ctx, func() (err error) {
@@ -69,8 +61,6 @@ func (l *layer) fetch(ctx context.Context, frame int) ([]byte, error) {
 	return data, nil
 }
 
-// read fills p with frame's bytes from off, counting the read in the
-// layer's traces.
 func (l *layer) read(frame int, p []byte, off int64) error {
 	l.cache.traces.record(l, frame)
 	hit, waited, err := l.cache.read(l, frame, p, off)
@@ -85,7 +75,6 @@ func (l *layer) read(frame int, p []byte, off int64) error {
 	return nil
 }
 
-// node is one inode of a mounted layer. Hard links share one node.
 type node struct {
 	gofs.Inode
 	layer *layer
@@ -103,8 +92,6 @@ var (
 	_ gofs.NodeReader      = (*node)(nil)
 )
 
-// newRoot returns the root of l's file tree; build fills it in once it is
-// mounted. A layer whose tar has no "." member gets a plain root.
 func newRoot(l *layer) *node {
 	root := &node{layer: l, ino: 1, nlink: 2,
 		entry: &imagefs.Entry{Path: ".", Type: imagefs.TypeDirectory, Mode: fs.ModeDir | 0o755, ModTime: time.Unix(0, 0).UTC()}}
@@ -116,8 +103,6 @@ func newRoot(l *layer) *node {
 	return root
 }
 
-// build adds the whole tree below the root. The index lists every
-// directory before its children and every hard link after its file.
 func (n *node) build(ctx context.Context) {
 	byPath := map[string]*gofs.Inode{".": &n.Inode}
 	for i := range n.layer.index.Entries {
@@ -154,7 +139,7 @@ func (n *node) Getattr(_ context.Context, _ gofs.FileHandle, out *fuse.AttrOut) 
 	e := n.entry
 	a := &out.Attr
 	a.Ino = n.ino
-	a.Mode = fileType(e.Type) | imagefs.PosixMode(e.Mode)
+	a.Mode = fileType(e.Type) | hostproto.PosixMode(e.Mode)
 	a.Nlink = n.nlink
 	a.Uid, a.Gid = e.UID, e.GID
 	a.Rdev = uint32(unix.Mkdev(e.DevMajor, e.DevMinor)) //nolint:gosec // the kernel's 32-bit device encoding
@@ -198,7 +183,6 @@ func (n *node) Listxattr(_ context.Context, dest []byte) (uint32, syscall.Errno)
 	return xattrReply(dest, list)
 }
 
-// xattrReply copies v to dest, or gives its size when dest is empty.
 func xattrReply(dest, v []byte) (uint32, syscall.Errno) {
 	if len(dest) == 0 {
 		return uint32(len(v)), 0 //nolint:gosec // xattrs are small

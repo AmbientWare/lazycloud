@@ -2,10 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -14,31 +11,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-var errInvalidCursor = errors.New("the cursor is not from a previous page")
-
-func encodeCursor(v any) *string {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	c := base64.RawURLEncoding.EncodeToString(data)
-	return &c
-}
-
-func decodeCursor(cursor *string, v any) error {
-	if cursor == nil || *cursor == "" {
-		return nil
-	}
-	data, err := base64.RawURLEncoding.DecodeString(*cursor)
-	if err != nil || json.Unmarshal(data, v) != nil {
-		return fmt.Errorf("%w: %w", errInvalidRequest, errInvalidCursor)
-	}
-	return nil
-}
-
-// GetComputeSummary summarizes a workspace's compute.
 func (s *server) GetComputeSummary(ctx context.Context, req GetComputeSummaryRequestObject) (GetComputeSummaryResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	sum, err := s.owners.Compute.WorkspaceSummary(ctx, ws.ID)
@@ -58,15 +33,13 @@ func (s *server) GetComputeSummary(ctx context.Context, req GetComputeSummaryReq
 	return out, nil
 }
 
-// ListComputeWorkloads lists a workspace's deployed workloads with their
-// sizes and machine pins.
 func (s *server) ListComputeWorkloads(ctx context.Context, req ListComputeWorkloadsRequestObject) (ListComputeWorkloadsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	var after compute.WorkloadCursor
-	if err := decodeCursor(req.Params.Cursor, &after); err != nil {
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := valueOr(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultPageSize)
 	rows, err := s.owners.Compute.Workloads(ctx, ws.ID, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -120,14 +93,13 @@ func machinePage(rows []compute.Machine, limit int) apitypes.MachinePage {
 	return out
 }
 
-// ListWorkspaceMachines lists the joined machines that serve a workspace.
 func (s *server) ListWorkspaceMachines(ctx context.Context, req ListWorkspaceMachinesRequestObject) (ListWorkspaceMachinesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	var after string
-	if err := decodeCursor(req.Params.Cursor, &after); err != nil {
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := valueOr(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultPageSize)
 	rows, err := s.owners.Compute.WorkspaceMachines(ctx, ws.ID, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -135,17 +107,16 @@ func (s *server) ListWorkspaceMachines(ctx context.Context, req ListWorkspaceMac
 	return ListWorkspaceMachines200JSONResponse(machinePage(rows, limit)), nil
 }
 
-// ListMachines lists the machines the caller's account joined.
 func (s *server) ListMachines(ctx context.Context, req ListMachinesRequestObject) (ListMachinesResponseObject, error) {
 	p, err := s.account(ctx, "list machines")
 	if err != nil {
 		return nil, err
 	}
 	var after string
-	if err := decodeCursor(req.Params.Cursor, &after); err != nil {
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := valueOr(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultPageSize)
 	rows, err := s.owners.Compute.AccountMachines(ctx, p.User, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -153,17 +124,16 @@ func (s *server) ListMachines(ctx context.Context, req ListMachinesRequestObject
 	return ListMachines200JSONResponse(machinePage(rows, limit)), nil
 }
 
-// ownedWorkspaces resolves names to workspaces the caller owns.
 func (s *server) ownedWorkspaces(ctx context.Context, p identity.Principal, names []apitypes.Name) ([]uuid.UUID, error) {
 	if len(names) == 0 {
-		return nil, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a machine must serve at least one named workspace"}
+		return nil, apitypes.Invalid("a machine must serve at least one named workspace")
 	}
 	ids := make([]uuid.UUID, 0, len(names))
 	for _, name := range names {
 		ws, err := s.owners.Identity.AuthorizeWorkspace(ctx, p, name)
 		if apitypes.CodeOf(err) == apitypes.Forbidden || errors.Is(err, identity.ErrNotFound) ||
 			(err == nil && ws.Role != identity.RoleOwner) {
-			return nil, &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("workspace %q is not owned by this account", name)}
+			return nil, apitypes.Invalid("workspace %q is not owned by this account", name)
 		}
 		if err != nil {
 			return nil, err
@@ -175,8 +145,6 @@ func (s *server) ownedWorkspaces(ctx context.Context, p identity.Principal, name
 	return ids, nil
 }
 
-// CreateMachineJoinCommand mints the command that joins a host as a named
-// machine.
 func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachineJoinCommandRequestObject) (CreateMachineJoinCommandResponseObject, error) {
 	p, err := s.account(ctx, "join machines")
 	if err != nil {
@@ -200,7 +168,6 @@ func (s *server) CreateMachineJoinCommand(ctx context.Context, req CreateMachine
 	return CreateMachineJoinCommand201JSONResponse{Command: cmd.Command, ExpiresAt: cmd.ExpiresAt, Machine: machineOut(cmd.Machine)}, nil
 }
 
-// UpdateMachine changes the workspaces a machine serves.
 func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObject) (UpdateMachineResponseObject, error) {
 	p, err := s.account(ctx, "update machines")
 	if err != nil {
@@ -217,7 +184,6 @@ func (s *server) UpdateMachine(ctx context.Context, req UpdateMachineRequestObje
 	return UpdateMachine200JSONResponse(machineOut(m)), nil
 }
 
-// RemoveMachine retires a machine.
 func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObject) (RemoveMachineResponseObject, error) {
 	p, err := s.account(ctx, "remove machines")
 	if err != nil {
@@ -229,18 +195,16 @@ func (s *server) RemoveMachine(ctx context.Context, req RemoveMachineRequestObje
 	return RemoveMachine204Response{}, nil
 }
 
-// ListComputeInstances lists the instances of the caller's connected AWS
-// account.
 func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstancesRequestObject) (ListComputeInstancesResponseObject, error) {
 	p, err := s.account(ctx, "list compute instances")
 	if err != nil {
 		return nil, err
 	}
 	var before *uuid.UUID
-	if err := decodeCursor(req.Params.Cursor, &before); err != nil {
+	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &before); err != nil {
 		return nil, err
 	}
-	limit := valueOr(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultPageSize)
 	rows, err := s.owners.Compute.Instances(ctx, p.User, before, limit+1)
 	if err != nil {
 		return nil, err
@@ -302,7 +266,6 @@ func (s *server) connectionOut(conn compute.Connection) apitypes.AwsConnection {
 	return connectionView(s.owners.Compute.View(conn))
 }
 
-// connectionView maps a connection as its account sees it, from View.
 func connectionView(conn compute.Connection) apitypes.AwsConnection {
 	out := apitypes.AwsConnection{
 		Id: conn.ID, AccountId: conn.AWSAccountID, Phase: apitypes.AwsConnectionPhase(conn.Phase), Revision: conn.Revision,
@@ -338,7 +301,6 @@ func (s *server) authorizationResponse(conn compute.Connection) apitypes.AwsConn
 	return out
 }
 
-// GetAwsConnection returns the account's AWS connection.
 func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequestObject) (GetAwsConnectionResponseObject, error) {
 	p, err := s.account(ctx, "read the AWS connection")
 	if err != nil {
@@ -368,7 +330,6 @@ func (s *server) GetAwsConnection(ctx context.Context, _ GetAwsConnectionRequest
 	return out, nil
 }
 
-// ConnectAws starts an AWS connection.
 func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (ConnectAwsResponseObject, error) {
 	p, err := s.account(ctx, "connect an AWS account")
 	if err != nil {
@@ -388,7 +349,6 @@ func (s *server) ConnectAws(ctx context.Context, req ConnectAwsRequestObject) (C
 	return ConnectAws201JSONResponse(s.authorizationResponse(conn)), nil
 }
 
-// DisconnectAws removes the account's AWS connection.
 func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject) (DisconnectAwsResponseObject, error) {
 	p, err := s.account(ctx, "disconnect the AWS account")
 	if err != nil {
@@ -406,7 +366,6 @@ func (s *server) DisconnectAws(ctx context.Context, _ DisconnectAwsRequestObject
 	return out, nil
 }
 
-// ValidateAwsConnection checks the connection's authorization now.
 func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnectionRequestObject) (ValidateAwsConnectionResponseObject, error) {
 	p, err := s.account(ctx, "validate the AWS connection")
 	if err != nil {
@@ -419,7 +378,6 @@ func (s *server) ValidateAwsConnection(ctx context.Context, _ ValidateAwsConnect
 	return ValidateAwsConnection200JSONResponse(s.connectionOut(conn)), nil
 }
 
-// ReconnectAws starts a replacement authorization.
 func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject) (ReconnectAwsResponseObject, error) {
 	p, err := s.account(ctx, "reconnect the AWS account")
 	if err != nil {
@@ -436,7 +394,6 @@ func (s *server) ReconnectAws(ctx context.Context, req ReconnectAwsRequestObject
 	return ReconnectAws200JSONResponse(s.authorizationResponse(conn)), nil
 }
 
-// CancelAwsReconnect cancels a replacement authorization.
 func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectRequestObject) (CancelAwsReconnectResponseObject, error) {
 	p, err := s.account(ctx, "reconnect the AWS account")
 	if err != nil {
@@ -449,7 +406,6 @@ func (s *server) CancelAwsReconnect(ctx context.Context, _ CancelAwsReconnectReq
 	return CancelAwsReconnect200JSONResponse(s.connectionOut(conn)), nil
 }
 
-// RetryAwsConnection retries the connection's pending step.
 func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionRequestObject) (RetryAwsConnectionResponseObject, error) {
 	p, err := s.account(ctx, "retry the AWS connection")
 	if err != nil {
@@ -462,8 +418,6 @@ func (s *server) RetryAwsConnection(ctx context.Context, _ RetryAwsConnectionReq
 	return RetryAwsConnection200JSONResponse(s.connectionOut(conn)), nil
 }
 
-// ForgetAwsConnection stops managing an account whose disconnect needs
-// attention, and returns what remains in AWS.
 func (s *server) ForgetAwsConnection(ctx context.Context, _ ForgetAwsConnectionRequestObject) (ForgetAwsConnectionResponseObject, error) {
 	p, err := s.account(ctx, "forget the AWS connection")
 	if err != nil {

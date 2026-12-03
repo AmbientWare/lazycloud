@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Build output keeps streaming past a line longer than any batch, so the
-// lines after it, such as the push, still arrive.
 func TestBuildOutputReadsPastAnOverlongLine(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("x", 2<<20)

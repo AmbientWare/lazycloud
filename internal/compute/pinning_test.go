@@ -6,13 +6,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// A run pinned to a machine fails at admission while the machine is missing
-// or offline, and never waits or falls back; a deployed call pinned to the
-// same offline machine is admitted and waits for it.
 func TestRunsPinnedToAnUnavailableMachineFailAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -45,7 +43,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		t.Fatalf("run pinned to a ready machine: %v", err)
 	}
 
-	run(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
 	if err := submit(&runRelease); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("run pinned to an offline machine: %v, want Conflict", err)
 	}

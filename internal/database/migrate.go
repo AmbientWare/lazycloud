@@ -14,7 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/migrations"
 )
 
-// migrationLock serializes migration runs across processes starting together.
 const migrationLock = 7_302_114_001
 
 // ErrMigrationChanged means a deployed migration file no longer matches the
@@ -28,15 +27,11 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("acquire migration connection: %w", err)
 	}
-	defer conn.Release()
-
 	if _, err := conn.Exec(ctx, "select pg_advisory_lock($1)", migrationLock); err != nil {
+		conn.Release()
 		return fmt.Errorf("lock migrations: %w", err)
 	}
-	defer func() {
-		// The lock is session-scoped; a failed unlock ends with the connection.
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", migrationLock)
-	}()
+	defer unlockOrClose(context.WithoutCancel(ctx), conn)
 
 	if _, err := conn.Exec(ctx, `create table if not exists schema_migrations (
 		name text primary key,
@@ -95,4 +90,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	return nil
+}
+
+func unlockOrClose(ctx context.Context, conn *pgxpool.Conn) {
+	if _, err := conn.Exec(ctx, "select pg_advisory_unlock($1)", migrationLock); err != nil {
+		_ = conn.Hijack().Close(ctx)
+		return
+	}
+	conn.Release()
 }

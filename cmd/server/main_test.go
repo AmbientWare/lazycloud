@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // After shutdown starts the server reports draining on /readyz and keeps
@@ -67,8 +69,6 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if status := get(t, api+"/readyz", ""); status == http.StatusOK {
 		t.Fatal("the API port answers /readyz; probes belong on the health port")
 	}
-	// Download links need no credential; one the server did not sign is
-	// not found.
 	if status := get(t, api+"/v1/links/forged.link", ""); status != http.StatusNotFound {
 		t.Fatalf("a forged download link = %d, want 404", status)
 	}
@@ -76,7 +76,6 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	stopped := time.Now()
 	cancel()
 	waitFor(t, probes+"/readyz", http.StatusServiceUnavailable, nil)
-	// Still serving during the drain delay.
 	if status := get(t, api+"/v1/me", token); status != http.StatusOK {
 		t.Fatalf("API while draining = %d, want 200", status)
 	}
@@ -114,7 +113,6 @@ func listen(t *testing.T) net.Listener {
 	return l
 }
 
-// get returns the status of GET url, with token as the bearer when set.
 func get(t *testing.T, url, token string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.WithoutCancel(t.Context()), http.MethodGet, url, nil)
@@ -133,12 +131,9 @@ func get(t *testing.T, url, token string) int {
 	return resp.StatusCode
 }
 
-// waitFor polls url until it answers status, for up to 10 seconds, failing
-// at once if serving ends first.
 func waitFor(t *testing.T, url string, status int, serving <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testkit.Eventually(t, fmt.Sprintf("GET %s returns %d", url, status), func() bool {
 		select {
 		case err := <-serving:
 			t.Fatalf("serving ended before GET %s returned %d: %v", url, status, err)
@@ -146,25 +141,19 @@ func waitFor(t *testing.T, url string, status int, serving <-chan error) {
 		}
 		// A listener nothing serves yet accepts and never answers.
 		poll, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
+		defer cancel()
 		req, err := http.NewRequestWithContext(poll, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == status {
-				cancel()
-				return
-			}
+		if err != nil {
+			return false
 		}
-		cancel()
-		if time.Now().After(deadline) {
-			t.Fatalf("GET %s did not return %d within 10s (last error %v)", url, status, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode == status
+	})
 }
 
 // Flag help prints each flag's default, and the database flags default to

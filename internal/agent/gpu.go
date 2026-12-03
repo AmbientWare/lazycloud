@@ -8,20 +8,32 @@ import (
 	containertypes "github.com/moby/moby/api/types/container"
 )
 
-// labelGPUs lists a container's GPU UUIDs, so an agent that adopts it keeps
-// those devices taken.
 const labelGPUs = "lazycloud.gpus"
 
-// allocateGPUs gives c n offered GPUs that no live container holds.
 func (a *Agent) allocateGPUs(c *container, n int) ([]string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	free := a.freeGPUsLocked(c)
+	if n > len(free) {
+		return nil, fmt.Errorf("the container needs %d GPUs and %d of the host's %d are free", n, len(free), len(a.gpus))
+	}
+	c.underAgentMu.gpus = free[:n]
+	return c.underAgentMu.gpus, nil
+}
+
+func (a *Agent) holdGPUs(c *container, uuids []string) {
+	a.mu.Lock()
+	c.underAgentMu.gpus = uuids
+	a.mu.Unlock()
+}
+
+func (a *Agent) freeGPUsLocked(c *container) []string {
 	taken := map[string]bool{}
 	for _, other := range a.containers {
 		if other == c || other.hasExited() {
 			continue
 		}
-		for _, uuid := range other.gpus {
+		for _, uuid := range other.underAgentMu.gpus {
 			taken[uuid] = true
 		}
 	}
@@ -31,14 +43,9 @@ func (a *Agent) allocateGPUs(c *container, n int) ([]string, error) {
 			free = append(free, gpu.UUID)
 		}
 	}
-	if n > len(free) {
-		return nil, fmt.Errorf("the container needs %d GPUs and %d of the host's %d are free", n, len(free), len(a.gpus))
-	}
-	c.gpus = free[:n]
-	return c.gpus, nil
+	return free
 }
 
-// gpuRequest passes devices to the container through the NVIDIA runtime.
 func gpuRequest(uuids []string) []containertypes.DeviceRequest {
 	if len(uuids) == 0 {
 		return nil

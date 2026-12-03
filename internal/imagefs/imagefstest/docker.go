@@ -3,9 +3,14 @@ package imagefstest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -70,4 +75,57 @@ func Push(ctx context.Context, registry, reference string, platform v1.Platform)
 		return "", fmt.Errorf("copy %s to %s: %w", reference, registry, err)
 	}
 	return copied.String(), nil
+}
+
+// RegistryImage is the registry StartRegistry runs.
+const RegistryImage = "registry:3.1.2@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8"
+
+// StartRegistry runs RegistryImage in Docker for this machine's platform
+// and returns its address once it answers, and how to stop it.
+func StartRegistry(ctx context.Context) (string, func(), error) {
+	image, err := Load(ctx, RegistryImage, v1.Platform{OS: "linux", Architecture: runtime.GOARCH})
+	if err != nil {
+		return "", nil, err
+	}
+	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", image).Output() //nolint:gosec // The loaded test image.
+	if err != nil {
+		return "", nil, fmt.Errorf("start registry: %w", WithStderr(err))
+	}
+	id := strings.TrimSpace(string(out))
+	stop := func() { _ = exec.CommandContext(context.WithoutCancel(ctx), "docker", "rm", "-f", id).Run() } //nolint:gosec // The container Docker named.
+	port, err := exec.CommandContext(ctx, "docker", "port", id, "5000/tcp").Output()                       //nolint:gosec // The container Docker named.
+	if err != nil {
+		stop()
+		return "", nil, fmt.Errorf("registry port: %w", WithStderr(err))
+	}
+	address := strings.TrimSpace(strings.Split(string(port), "\n")[0])
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		resp, err := http.Get("http://" + address + "/v2/") //nolint:noctx,gosec // Readiness probe of a local registry.
+		if err == nil {
+			_ = resp.Body.Close()
+			return address, stop, nil
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return "", nil, fmt.Errorf("registry did not start: %w", err)
+		}
+	}
+}
+
+// WithStderr adds a failed command's standard error to err.
+func WithStderr(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
+	return err
+}
+
+// OCIRuntime is the OCI runtime tests run containers with:
+// LAZYCLOUD_TEST_OCI_RUNTIME, or runc.
+func OCIRuntime() string {
+	if runtime := os.Getenv("LAZYCLOUD_TEST_OCI_RUNTIME"); runtime != "" {
+		return runtime
+	}
+	return "runc"
 }

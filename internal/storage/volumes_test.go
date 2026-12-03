@@ -108,17 +108,13 @@ func TestVolumeFiles(t *testing.T) {
 	}
 }
 
-// TestBrowserUploadsFromTheDashboard: a workspace bucket answers the
-// dashboard's CORS preflight for a presigned PUT and refuses other origins,
-// so uploads go from the page straight to the store, and a download URL
-// makes the browser save the file.
 func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t, volumeSpec)
 	var s *Storage
 	cfg := withLinks(t, func() *Storage { return s })
-	cfg.BrowserOrigin = "https://dashboard.test/"
+	cfg.BrowserOrigin = "https://dashboard.test"
 	s = NewStorage(f.pool, cfg, compute.NewCompute(f.pool, nil, compute.Config{}))
 	if _, err := s.CreateVolume(ctx, f.ws, "data"); err != nil {
 		t.Fatal(err)
@@ -127,8 +123,6 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// preflight returns the status and allowed origin of a browser's CORS
-	// preflight for the presigned PUT.
 	preflight := func(origin string) (int, string) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodOptions, target.Url, nil)
 		if err != nil {
@@ -150,7 +144,6 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 		t.Fatalf("another origin's preflight: %d", status)
 	}
 
-	// A download link makes the browser save the file rather than show it.
 	f.storage = s
 	putFile(t, s, f, "dir/notes.txt", []byte("notes"))
 	download := true
@@ -166,8 +159,6 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	}
 }
 
-// TestMoveKeepsNamesThatLookEscaped: copy sources are URL paths, so a file
-// named "a%20b" must not copy "a b".
 func TestMoveKeepsNamesThatLookEscaped(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -233,9 +224,6 @@ func TestVolumeMultipartUpload(t *testing.T) {
 	}
 }
 
-// TestVolumeDeletionChecksLiveMounts covers the transactional invariant: a
-// volume a running container mounts cannot be deleted, and a deleted
-// volume's name is free at once for a new, empty volume.
 func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -257,7 +245,6 @@ func TestVolumeDeletionChecksLiveMounts(t *testing.T) {
 	if err != nil || *again[0].Volume != *mounts[0].Volume {
 		t.Fatalf("remount: %+v err=%v", again, err)
 	}
-	// A cloud bucket is not a platform volume.
 	if _, err := s.GetVolume(ctx, f.ws, "bucket"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cloud bucket as volume: %v", err)
 	}
@@ -305,8 +292,6 @@ func bucketOf(t *testing.T, f *fixture) string {
 	return bucket
 }
 
-// TestHostGrantReachesOneWorkspace proves a host credential reaches its
-// workspace bucket and nothing else, and that expired keys are revoked.
 func TestHostGrantReachesOneWorkspace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

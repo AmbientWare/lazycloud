@@ -8,13 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/edge"
 )
 
-// workloadRoutes serves deployed endpoints and ASGI apps on the API host,
-// so the dashboard reaches them same-origin with its session:
-//
-//	/v1/workspaces/{workspace}/apps/{app}/workloads/{endpoint|asgi}/{name}/invoke[/{path...}]
-//
-// The edge forwards them like its own hosts. They stream, so the API's body
-// limit and operation router do not apply.
 func (s *server) workloadRoutes(mux *http.ServeMux) {
 	for _, kind := range []apitypes.WorkloadKind{apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindAsgi} {
 		base := "/v1/workspaces/{workspace}/apps/{app}/workloads/" + string(kind) + "/{name}/invoke"
@@ -33,14 +26,11 @@ func (s *server) serveWorkload(kind apitypes.WorkloadKind) http.HandlerFunc {
 		}
 		app, name := r.PathValue("app"), r.PathValue("name")
 		stripCredentials(r)
-		// The app learns where it is mounted, to build its own links.
 		r.Header.Set("X-Forwarded-Prefix", edge.InvokePath(ws.Name, app, kind, name))
 		s.owners.Edge.ServeWorkload(w, r, ws.ID, app, kind, name, r.PathValue("path"))
 	}
 }
 
-// stripCredentials removes what authenticated the caller to the API: the
-// bearer token and the session cookie never reach a workload.
 func stripCredentials(r *http.Request) {
 	r.Header.Del("Authorization")
 	cookies := r.Cookies()

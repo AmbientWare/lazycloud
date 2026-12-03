@@ -15,15 +15,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 )
 
-// get fetches path without credentials and returns the status, body and
-// headers.
 func (e *env) get(path string) (int, []byte, http.Header) {
 	e.t.Helper()
-	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodGet, e.url+path, nil)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send(http.MethodGet, path, "", nil, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -35,8 +29,6 @@ func (e *env) get(path string) (int, []byte, http.Header) {
 	return resp.StatusCode, body, resp.Header
 }
 
-// archive writes a release archive for version and amd64 and returns its
-// digest.
 func (e *env) archive(version string, data []byte) string {
 	e.t.Helper()
 	dir := filepath.Join(e.distDir, version)

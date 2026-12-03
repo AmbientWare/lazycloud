@@ -12,10 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// workload is a routed workload as the edge holds it.
 type workload struct {
 	id            uuid.UUID
 	workspace     identity.WorkspaceID
@@ -23,36 +24,27 @@ type workload struct {
 	appID         uuid.UUID
 	app, name     string
 	kind          apitypes.WorkloadKind
-	// accepting is false while the workload is stopped or its app paused.
-	accepting bool
-	subdomain string
-	// hostname is the custom hostname, set only once its registration is
-	// ready.
-	hostname string
-	active   *release
+	accepting     bool
+	subdomain     string
+	hostname      string
+	active        *release
 }
 
-// release is an immutable release with the settings the edge applies.
 type release struct {
-	id       uuid.UUID
-	workload uuid.UUID
-	// preview is set for a release `lazycloud serve` runs, and workingTree
-	// for one a local process prepared; neither is a deployed version.
+	id          uuid.UUID
+	workload    uuid.UUID
 	preview     bool
 	workingTree bool
-	// version is the deployed version, nil for a working-tree release.
-	version *int
-	spec    apitypes.WorkloadSpec
-	// capacity is the requests one container admits: workers times
-	// concurrency.
-	capacity   int
-	authorized bool
-	timeout    time.Duration
-	keepWarm   time.Duration
-	maxPending int
-	route      string
-	methods    []string
-	attempts   int
+	version     *int
+	spec        apitypes.WorkloadSpec
+	capacity    int
+	authorized  bool
+	timeout     time.Duration
+	keepWarm    time.Duration
+	maxPending  int
+	route       string
+	methods     []string
+	attempts    int
 }
 
 func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*release, error) {
@@ -62,7 +54,7 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 	}
 	r := &release{
 		id: id, workload: workload, preview: version != nil && *version < 0, workingTree: version == nil, spec: spec,
-		version:  intPointer(version),
+		version:  database.IntOf(version),
 		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100, attempts: 1,
 	}
 	concurrency := 1
@@ -102,19 +94,10 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 	return r, nil
 }
 
-func intPointer(v *int32) *int {
-	if v == nil {
-		return nil
-	}
-	n := int(*v)
-	return &n
-}
-
 func (r *release) allows(method string) bool {
 	return slices.Contains(r.methods, method)
 }
 
-// routeTable is every claimed route, replaced whole on each reload.
 type routeTable struct {
 	bySubdomain map[string]*workload
 	byHostname  map[string]*workload
@@ -154,25 +137,16 @@ func (e *Edge) loadRoutes(ctx context.Context) (*routeTable, error) {
 	return t, nil
 }
 
-// errNoRoute means the host names no workload, release or container.
 var errNoRoute = errors.New("no workload answers on this host")
 
-// target is what one request is for.
 type target struct {
-	workload *workload
-	release  *release
-	// latest lets the request fall back to an older ready release while the
-	// active one has no ready container.
-	latest bool
-	// container restricts the request to one container.
-	container *uuid.UUID
-	// authorized requires a token: the target release, or the workload's
-	// active release, asks for one.
+	workload   *workload
+	release    *release
+	latest     bool
+	container  *uuid.UUID
 	authorized bool
 }
 
-// withPolicy sets the target's token policy from its release and the
-// workload's active one.
 func (t target) withPolicy(activeAuthorized bool) target {
 	t.authorized = t.release.authorized || activeAuthorized
 	return t
@@ -180,15 +154,11 @@ func (t target) withPolicy(activeAuthorized bool) target {
 
 func (w *workload) activeAuthorized() bool { return w.active != nil && w.active.authorized }
 
-// resolve finds what a request host names: a custom hostname, a deployment
-// label (latest or a pinned version), a release id or a container id.
 func (e *Edge) resolve(ctx context.Context, host string) (target, error) {
 	label, under := e.urls.hostLabel(host)
 	return e.resolveLabel(ctx, label, under)
 }
 
-// resolveLabel resolves a host label under the edge's base domain, or a
-// custom hostname when under is false.
 func (e *Edge) resolveLabel(ctx context.Context, label string, under bool) (target, error) {
 	arrived := time.Now()
 	if under {
@@ -205,8 +175,6 @@ func (e *Edge) resolveLabel(ctx context.Context, label string, under bool) (targ
 	}
 	w := lookup(e.routes.Load())
 	if w == nil || w.active == nil {
-		// A deploy that committed moments ago may not have reached the table
-		// yet; misses reload it at most every missReload.
 		if err := e.reloadOnMiss(ctx, arrived); err != nil {
 			return target{}, err
 		}
@@ -215,13 +183,7 @@ func (e *Edge) resolveLabel(ctx context.Context, label string, under bool) (targ
 	if w == nil {
 		return target{}, errNoRoute
 	}
-	if !under {
-		if w.active == nil {
-			return target{}, errNoRoute
-		}
-		return target{workload: w, release: w.active, latest: true}.withPolicy(w.activeAuthorized()), nil
-	}
-	if version == 0 {
+	if !under || version == 0 {
 		if w.active == nil {
 			return target{}, errNoRoute
 		}
@@ -232,26 +194,18 @@ func (e *Edge) resolveLabel(ctx context.Context, label string, under bool) (targ
 	id, known := e.versions[key]
 	e.mu.Unlock()
 	if !known {
-		id, err := e.queries.ReleaseOfVersion(ctx, ReleaseOfVersionParams{WorkloadID: w.id, Version: new(int32(version))}) //nolint:gosec // parsed from a label
-		if errors.Is(err, pgx.ErrNoRows) {
+		var err error
+		id, err = control.ReleaseOfVersion(ctx, e.pool, w.id, version)
+		if errors.Is(err, control.ErrVersionNotFound) {
 			return target{}, errNoRoute
 		}
 		if err != nil {
-			return target{}, fmt.Errorf("read version: %w", err)
+			return target{}, err
 		}
-		// A version names one release forever.
 		e.mu.Lock()
-		if len(e.versions) >= maxCachedReleases {
-			clear(e.versions)
-		}
-		e.versions[key] = id
+		putCapped(e.versions, key, id, maxCachedReleases)
 		e.mu.Unlock()
-		return e.versionTarget(ctx, w, id)
 	}
-	return e.versionTarget(ctx, w, id)
-}
-
-func (e *Edge) versionTarget(ctx context.Context, w *workload, id uuid.UUID) (target, error) {
 	r, err := e.release(ctx, id)
 	if err != nil {
 		return target{}, err
@@ -259,28 +213,20 @@ func (e *Edge) versionTarget(ctx context.Context, w *workload, id uuid.UUID) (ta
 	return target{workload: w, release: r}.withPolicy(w.activeAuthorized()), nil
 }
 
-// missTTL is how long the edge remembers that an id host names nothing, so
-// repeated requests for an unknown id read the database once. Ids are
-// random, so a release or container never appears under a remembered miss.
-const missTTL = 2 * time.Second
+const randomIDMissTTL = 2 * time.Second
 
-// resolveID resolves a release id, including a preview's, or a container
-// id.
 func (e *Edge) resolveID(ctx context.Context, id uuid.UUID) (target, error) {
 	now := time.Now()
 	e.mu.Lock()
 	missed, known := e.misses[id]
 	e.mu.Unlock()
-	if known && now.Sub(missed) < missTTL {
+	if known && now.Sub(missed) < randomIDMissTTL {
 		return target{}, errNoRoute
 	}
 	t, err := e.readID(ctx, id)
 	if errors.Is(err, errNoRoute) {
 		e.mu.Lock()
-		if len(e.misses) >= maxCachedReleases {
-			clear(e.misses)
-		}
-		e.misses[id] = now
+		putCapped(e.misses, id, now, maxCachedReleases)
 		e.mu.Unlock()
 	}
 	return t, err
@@ -313,22 +259,25 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		accepting: row.DesiredState == "active" && row.AppState == "active",
-	}
-	switch {
-	case r.preview:
-		// A preview runs while its lease lives, whatever its workload's state.
-		w.accepting = row.PreviewLive
-	case r.workingTree:
-		// The caller's own code runs while its app is paused or its
-		// workload stopped, as execution admits it; only deployed versions
-		// stop with them.
-		w.accepting = row.AppState != "deleted" && row.DesiredState != "deleted"
+		accepting: acceptsByID(r, row),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }
 
-// release returns a release, cached: releases never change.
+func acceptsByID(r *release, row ReleaseRouteRow) bool {
+	switch {
+	case r.preview:
+		previewLeaseLive := row.PreviewLive
+		return previewLeaseLive
+	case r.workingTree:
+		callerCodeRunsUntilDeleted := row.AppState != "deleted" && row.DesiredState != "deleted"
+		return callerCodeRunsUntilDeleted
+	default:
+		deployedStopsWhenPausedOrStopped := row.DesiredState == "active" && row.AppState == "active"
+		return deployedStopsWhenPausedOrStopped
+	}
+}
+
 func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
 	e.mu.Lock()
 	r := e.releases[id]
@@ -348,13 +297,16 @@ func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
 		return nil, err
 	}
 	e.mu.Lock()
-	if len(e.releases) >= maxCachedReleases {
-		clear(e.releases)
-	}
-	e.releases[id] = r
+	putCapped(e.releases, id, r, maxCachedReleases)
 	e.mu.Unlock()
 	return r, nil
 }
 
-// maxCachedReleases bounds the release cache; it starts over when full.
 const maxCachedReleases = 10_000
+
+func putCapped[K comparable, V any](m map[K]V, key K, value V, limit int) {
+	if len(m) >= limit {
+		clear(m)
+	}
+	m[key] = value
+}

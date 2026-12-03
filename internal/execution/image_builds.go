@@ -15,13 +15,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
-
-// An image build runs in containers that execution owns like any other:
-// scheduling places them, hosts report them and containerExited stops them.
-// A build container has no release; the images owner decides what it runs
-// and when its build is done.
 
 // BuildContainer is one container of an image build.
 type BuildContainer struct {
@@ -49,8 +45,6 @@ func (e *Execution) CreateBuildContainer(ctx context.Context, tx pgx.Tx, workspa
 	if grant.Start == 0 {
 		return ContainerID{}, &apitypes.Error{Code: apitypes.LimitReached, Message: "the account holds the most containers or GPUs its plan allows"}
 	}
-	// Placement gives the build the model admission granted, which is the
-	// one it named.
 	if gpu != "" && !slices.Contains(grant.GPUModels, billing.GPUType(gpu)) {
 		return ContainerID{}, &apitypes.Error{Code: apitypes.PaymentRequired, Message: "this account may not use " + gpu}
 	}
@@ -69,7 +63,7 @@ func (e *Execution) CreatePlatformBuildContainer(ctx context.Context, tx pgx.Tx,
 func (e *Execution) createBuildContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, build uuid.UUID, cpuMillis cpu.Millis, memoryBytes int64, gpus int) (ContainerID, error) {
 	id, err := e.queries.WithTx(tx).CreateBuildContainer(ctx, CreateBuildContainerParams{
 		WorkspaceID: uuid.UUID(workspace), ImageBuildID: &build, CpuMillis: cpuMillis, MemoryBytes: memoryBytes,
-		GpuCount:    int32(gpus), //nolint:gosec // At most one GPU.
+		GpuCount:    pick.ClampInt32(gpus),
 		Traceparent: telemetry.StoredTraceParent(ctx),
 	})
 	if err != nil {
@@ -138,7 +132,7 @@ type BuildStart struct {
 // BuildStarts are the build containers starting on host. Like HostCommands
 // they are derived again after every wake and reconnect.
 func (e *Execution) BuildStarts(ctx context.Context, host compute.HostID) ([]BuildStart, error) {
-	rows, err := e.queries.StartingBuildContainersOnHost(ctx, hostUUID(host))
+	rows, err := e.queries.StartingBuildContainersOnHost(ctx, host.Ref())
 	if err != nil {
 		return nil, fmt.Errorf("list starting build containers: %w", err)
 	}
@@ -146,7 +140,7 @@ func (e *Execution) BuildStarts(ctx context.Context, host compute.HostID) ([]Bui
 	for n, row := range rows {
 		out[n] = BuildStart{
 			Container: ContainerID(row.ID), Build: row.ImageBuildID, Attempt: int(row.Attempt),
-			CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, Traceparent: database.Value(row.Traceparent),
+			CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, Traceparent: pick.Value(row.Traceparent),
 		}
 	}
 	return out, nil
@@ -156,7 +150,7 @@ func (e *Execution) BuildStarts(ctx context.Context, host compute.HostID) ([]Bui
 // host. ErrNotAssigned means the container is not a live build container of
 // that host.
 func (e *Execution) LiveBuildContainer(ctx context.Context, host compute.HostID, container ContainerID) (uuid.UUID, int, error) {
-	row, err := e.queries.LiveBuildContainer(ctx, LiveBuildContainerParams{ID: uuid.UUID(container), HostID: hostUUID(host)})
+	row, err := e.queries.LiveBuildContainer(ctx, LiveBuildContainerParams{ID: uuid.UUID(container), HostID: host.Ref()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.UUID{}, 0, ErrNotAssigned
 	}

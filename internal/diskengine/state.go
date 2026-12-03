@@ -30,23 +30,21 @@ func (p diskPaths) qmpSocket() string { return filepath.Join(p.runDir(), "qmp.so
 func (p diskPaths) nbdSocket() string { return filepath.Join(p.runDir(), "nbd.sock") }
 func (p diskPaths) pidFile() string   { return filepath.Join(p.runDir(), "qsd.pid") }
 
-// baseIndex holds the stored index of the generation the stack is on, and
-// pendingIndex that of the generation awaiting commit.
 func (p diskPaths) baseIndex() string    { return filepath.Join(p.dir(), "base.index") }
 func (p diskPaths) pendingIndex() string { return filepath.Join(p.dir(), "pending.index") }
 
-// framesDir holds the frames the pending generation stored, for the
-// snapshotter's cache, each at its imagefs.DiskFrame.Name.
 func (p diskPaths) framesDir() string { return filepath.Join(p.dir(), "frames") }
 func (p diskPaths) layerPath(l layer) string {
 	return filepath.Join(p.layerDir(), l.file())
 }
 
-// Locks live outside the disk directory so evicting a disk cannot hand a
-// waiting caller a lock on an unlinked file while a new directory appears.
-// Disk ids never contain a dot, so the NBD lock cannot collide with one.
-func (p diskPaths) lockPath() string    { return filepath.Join(p.root, ".locks", p.id) }
-func (p diskPaths) nbdLockPath() string { return filepath.Join(p.root, ".locks", "nbd.lock") }
+const (
+	lockDir     = ".locks"
+	nbdLockName = "nbd.lock"
+)
+
+func (p diskPaths) lockPath() string    { return filepath.Join(p.root, lockDir, p.id) }
+func (p diskPaths) nbdLockPath() string { return filepath.Join(p.root, lockDir, nbdLockName) }
 
 func (p diskPaths) checkSocketPaths() error {
 	for _, path := range []string{p.qmpSocket(), p.nbdSocket()} {
@@ -58,10 +56,6 @@ func (p diskPaths) checkSocketPaths() error {
 	return nil
 }
 
-// layer is one qcow2 file of the local stack. The last layer is the
-// writable head; every layer below it is sealed and never written again.
-// Layers hold only writes since the base generation; none names its
-// backing, which the engine always gives.
 type layer struct {
 	Seq int `json:"seq"`
 }
@@ -79,38 +73,27 @@ type attachment struct {
 	DaemonPID  int    `json:"daemon_pid"`
 	Device     string `json:"device,omitempty"`
 	Mounted    bool   `json:"mounted"`
-	// BasePath is the served file the daemon's base node reads, and
-	// BaseDevice the device of the snapshotter's mount it is on, which a
-	// restarted snapshotter changes.
 	BasePath   string `json:"base_path,omitempty"`
-	BaseDevice uint64 `json:"base_device,omitempty"`
+	BaseMount  uint64 `json:"base_device,omitempty"`
 }
 
-// collectKey is an object a committed generation no longer reads.
 type collectKey struct {
 	Key   string `json:"key"`
 	Bytes int64  `json:"bytes"`
 }
 
-// collection is what CollectDisk deletes once Generation is recorded.
 type collection struct {
 	Generation int64        `json:"generation"`
 	Keys       []collectKey `json:"keys"`
-	// Orphans are generations former holders uploaded after losing the
-	// disk, whose indexes and the frames they alone name join Keys.
-	Orphans []Generation `json:"orphans,omitempty"`
+	Orphans    []Generation `json:"orphans,omitempty"`
 }
 
-// pendingPublish is an upload whose generation the control plane has not
-// yet confirmed. A retried publish returns it unchanged.
 type pendingPublish struct {
-	Generation  int64  `json:"generation"`
-	IndexSHA256 string `json:"index_sha256"`
-	AddedBytes  int64  `json:"added_bytes"`
-	// Through is the newest layer the generation holds.
-	Through int `json:"through"`
-	// Collect is what the committed generation no longer reads.
-	Collect []collectKey `json:"collect"`
+	Generation  int64        `json:"generation"`
+	IndexSHA256 string       `json:"index_sha256"`
+	AddedBytes  int64        `json:"added_bytes"`
+	Through     int          `json:"through"`
+	Collect     []collectKey `json:"collect"`
 }
 
 func (p *pendingPublish) published() *Published {
@@ -122,29 +105,26 @@ func (p *pendingPublish) generation() Generation {
 }
 
 type diskState struct {
-	DiskID    string `json:"disk_id"`
-	SizeBytes int64  `json:"size_bytes"`
-	// Base is the committed generation the stack is on; nil for a disk
-	// never published.
-	Base    *Generation `json:"base,omitempty"`
-	Layers  []layer     `json:"layers"`
-	NextSeq int         `json:"next_seq"`
-	// HeadFresh is true while the engine created the head empty under the
-	// running daemon, so the daemon's write statistics cover all of it.
-	HeadFresh bool `json:"head_fresh"`
-	// Unformatted is true from creating a new disk until mkfs has written
-	// its filesystem, so an attach that stopped between the two formats it
-	// next time instead of mounting an empty device.
-	Unformatted bool `json:"unformatted,omitempty"`
-	// GrowFilesystem is true while the disk has grown and its ext4 has not
-	// yet been resized to fill it.
-	GrowFilesystem bool `json:"grow_filesystem,omitempty"`
-	// Stalled is true while Stall keeps the attached filesystem frozen.
-	Stalled    bool            `json:"stalled,omitempty"`
-	Pending    *pendingPublish `json:"pending_publish,omitempty"`
-	Collect    *collection     `json:"collect,omitempty"`
-	Attachment *attachment     `json:"attachment,omitempty"`
+	DiskID         string          `json:"disk_id"`
+	SizeBytes      int64           `json:"size_bytes"`
+	Base           *Generation     `json:"base,omitempty"`
+	Layers         []layer         `json:"layers"`
+	NextSeq        int             `json:"next_seq"`
+	Head           headContents    `json:"head_fresh"`
+	Unformatted    bool            `json:"unformatted,omitempty"`
+	GrowFilesystem bool            `json:"grow_filesystem,omitempty"`
+	Stalled        bool            `json:"stalled,omitempty"`
+	Pending        *pendingPublish `json:"pending_publish,omitempty"`
+	Collect        *collection     `json:"collect,omitempty"`
+	Attachment     *attachment     `json:"attachment,omitempty"`
 }
+
+type headContents bool
+
+const (
+	headEmpty         headContents = true
+	headMayHoldWrites headContents = false
+)
 
 func (s *diskState) head() layer { return s.Layers[len(s.Layers)-1] }
 
@@ -155,9 +135,6 @@ func (s *diskState) newLayer() layer {
 	return layer{Seq: s.NextSeq}
 }
 
-// commitPending makes the pending upload the base: the layers it holds
-// leave the stack, which returns them for deletion, and what it no longer
-// reads awaits collection.
 func (s *diskState) commitPending(p diskPaths) ([]layer, error) {
 	pending := s.Pending
 	if err := os.Rename(p.pendingIndex(), p.baseIndex()); err != nil {
@@ -183,11 +160,10 @@ func (s *diskState) commitPending(p diskPaths) ([]layer, error) {
 	return held, nil
 }
 
-// loadState returns nil without error for a disk with no local state.
 func loadState(p diskPaths) (*diskState, error) {
 	data, err := os.ReadFile(p.statePath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil // Absence is not a failure.
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read disk state: %w", err)
@@ -221,7 +197,6 @@ func saveState(p diskPaths, state *diskState) error {
 	return hostproto.WriteFile(p.statePath(), data, 0o600)
 }
 
-// lockPoll is how often a waiting caller retries a held lock.
 const lockPoll = 50 * time.Millisecond
 
 type fileLock struct{ file *os.File }
@@ -232,7 +207,7 @@ type fileLock struct{ file *os.File }
 func lockFile(ctx context.Context, path string) (*fileLock, error) {
 	for {
 		lock, err := tryLockFile(path)
-		if err != nil || lock != nil {
+		if !errors.Is(err, unix.EWOULDBLOCK) {
 			return lock, err
 		}
 		select {
@@ -243,7 +218,6 @@ func lockFile(ctx context.Context, path string) (*fileLock, error) {
 	}
 }
 
-// tryLockFile returns nil without waiting when another holder has the lock.
 func tryLockFile(path string) (*fileLock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create lock directory: %w", err)
@@ -252,24 +226,14 @@ func tryLockFile(path string) (*fileLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open lock %s: %w", path, err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil { //nolint:gosec // Descriptors fit an int.
-		if closeErr := file.Close(); closeErr != nil {
-			return nil, fmt.Errorf("close lock %s: %w", path, closeErr)
-		}
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, nil // Another holder has the lock.
-		}
-		return nil, fmt.Errorf("lock %s: %w", path, err)
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), file.Close())
 	}
 	return &fileLock{file: file}, nil
 }
 
-// release drops the lock. Closing the descriptor releases the flock, and a
-// lock file holds no data a failed close could lose.
 func (l *fileLock) release() { _ = l.file.Close() }
 
-// withDisk runs fn on the disk's paths and the state load returns, holding
-// the disk's lock.
 func (e *Engine) withDisk(ctx context.Context, diskID string, load func(diskPaths) (*diskState, error), fn func(diskPaths, *diskState) error) error {
 	p, err := e.paths(diskID)
 	if err != nil {

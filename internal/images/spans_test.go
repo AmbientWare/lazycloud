@@ -12,9 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// A build that ends records a span in the trace that asked for it, failed
-// when the build failed: whether its host reported the failure or the
-// workspace that started it was deleted.
 func TestFailedBuildsAreTracedAsFailures(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

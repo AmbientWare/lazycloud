@@ -31,9 +31,6 @@ func (tlsHostService) Enroll(context.Context, *hostproto.EnrollRequest) (*hostpr
 	return &hostproto.EnrollResponse{HostId: "h", HostToken: "t"}, nil
 }
 
-// writeCertificate writes a CA and a server certificate for 127.0.0.1 it
-// signs, as the server's TLS listener loads them, and returns the CA, cert
-// and key paths.
 func writeCertificate(t *testing.T) (string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -80,8 +77,6 @@ func writeCertificate(t *testing.T) (string, string, string) {
 	return write("ca.pem", "CERTIFICATE", caDER), write("cert.pem", "CERTIFICATE", leafDER), write("key.pem", "EC PRIVATE KEY", keyDER)
 }
 
-// The agent reaches a TLS listener only when it trusts the server's
-// certificate, and refuses plaintext to anything but loopback.
 func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 	t.Parallel()
 	caFile, certFile, keyFile := writeCertificate(t)

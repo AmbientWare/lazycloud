@@ -32,13 +32,10 @@ type ReadyContainersRow struct {
 	ID          uuid.UUID
 	HostID      *uuid.UUID
 	ReleaseID   uuid.UUID
-	Version     *int32
+	Version     *int
 	Traceparent *string
 }
 
-// Ready serve containers of the workload's releases with their hosts,
-// newest version first and then the oldest container. Reads the
-// containers_workload_live partial index.
 func (q *Queries) ReadyContainers(ctx context.Context, workloadID uuid.UUID) ([]ReadyContainersRow, error) {
 	rows, err := q.db.Query(ctx, readyContainers, workloadID)
 	if err != nil {
@@ -163,10 +160,6 @@ type ServingReleasesRow struct {
 	Leaving           bool
 }
 
-// Releases after @after_id whose containers follow traffic or a preview
-// instead of queued tasks: HTTP workloads and previews with live containers,
-// unexpired edge demand, a live preview or a warm minimum. Each source reads
-// live rows only.
 func (q *Queries) ServingReleases(ctx context.Context, arg ServingReleasesParams) ([]ServingReleasesRow, error) {
 	rows, err := q.db.Query(ctx, servingReleases, arg.StartFailureLimit, arg.AfterID, arg.BatchSize)
 	if err != nil {

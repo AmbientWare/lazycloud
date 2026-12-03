@@ -14,10 +14,7 @@ import (
 )
 
 const (
-	// authTTL is how long an authorized token and workspace pair skips the
-	// database. A revoked token keeps working for at most this long.
-	authTTL = 5 * time.Second
-	// maxAuthEntries bounds the cache; it starts over when full.
+	authTTL        = 5 * time.Second
 	maxAuthEntries = 10_000
 )
 
@@ -26,8 +23,6 @@ type authKey struct {
 	workspace uuid.UUID
 }
 
-// authCache remembers recent successful authorizations, so a warm request
-// costs no database round trip.
 type authCache struct {
 	mu      sync.Mutex
 	entries map[authKey]time.Time
@@ -41,8 +36,6 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-// authorize checks that the request's bearer token may act in the
-// workload's workspace, with the policy every API entry point applies.
 func (e *Edge) authorize(ctx context.Context, r *http.Request, w *workload) error {
 	token := bearerToken(r)
 	if token == "" {
@@ -68,10 +61,7 @@ func (e *Edge) authorize(ctx context.Context, r *http.Request, w *workload) erro
 		return identity.ErrForbidden
 	}
 	e.auth.mu.Lock()
-	if len(e.auth.entries) >= maxAuthEntries {
-		clear(e.auth.entries)
-	}
-	e.auth.entries[key] = now.Add(authTTL)
+	putCapped(e.auth.entries, key, now.Add(authTTL), maxAuthEntries)
 	e.auth.mu.Unlock()
 	return nil
 }

@@ -103,7 +103,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	)
 	service := p.describe("web", apitypes.WorkloadKindAsgi, "service")
 
-	// Headers: the platform token is gone, X-Forwarded-* describe the client.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.Url+"/headers", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +128,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 		t.Fatalf("headers the workload saw: %v", echoed.Headers)
 	}
 
-	// SSE: each event arrives as it is written.
 	resp, err = p.request(http.MethodGet, service.Url+"/events", p.token, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +146,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 		t.Fatalf("events %q after %s, first after %s: %v", rest, total, firstAt, err)
 	}
 
-	// A streamed upload too large to replay reaches the app whole.
 	payload := bytes.Repeat([]byte("x"), 5<<20)
 	upload, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.Url+"/upload", io.MultiReader(bytes.NewReader(payload)))
 	if err != nil {
@@ -165,7 +162,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 		t.Fatalf("upload: %d %s", resp.StatusCode, body)
 	}
 
-	// WebSockets pass through.
 	ws := p.dialWebSocket(service.Url+"/ws", p.token)
 	ws.send("hi")
 	if got := ws.receive(); got != "echo:hi" {
@@ -173,7 +169,6 @@ func TestASGIStreamsUploadsUpgradesAndStripsTheToken(t *testing.T) {
 	}
 	ws.close()
 
-	// A realtime handler answers each message; an iterable sends several.
 	talk := p.describe("web", apitypes.WorkloadKindAsgi, "talk")
 	rt := p.dialWebSocket(talk.Url, p.token)
 	rt.send("hello")
@@ -201,7 +196,6 @@ func (p *platform) dialWebSocket(rawURL, token string) *webSocket {
 	return p.dialWebSocketVia(p.edgeAddr, rawURL, token)
 }
 
-// dialWebSocketVia upgrades through the edge at addr.
 func (p *platform) dialWebSocketVia(addr, rawURL, token string) *webSocket {
 	p.t.Helper()
 	u, err := url.Parse(rawURL)

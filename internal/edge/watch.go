@@ -9,52 +9,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
-// Wake-ups from the edge triggers in migrations/0001_schema.sql.
 const (
-	// channelRoute: a workload, app, route or custom domain changed.
-	channelRoute = "lc_route"
-	// channelEndpoint: a container of the workload in the payload changed
-	// state.
-	channelEndpoint = "lc_endpoint"
+	channelRoute    database.Channel = "lc_route"
+	channelEndpoint database.Channel = "lc_endpoint"
 )
 
-// routeDebounce gathers the route changes of one deploy into one reload.
 const routeDebounce = 50 * time.Millisecond
 
-// watch listens for route and container changes on its own connection,
-// reconnecting after failures. Every (re)connect reloads routes and every
-// tracked container set, because notifications sent while disconnected are
-// lost.
 func (e *Edge) watch(ctx context.Context) error {
-	for {
-		err := e.listenChanges(ctx)
-		if ctx.Err() != nil {
-			return nil //nolint:nilerr // Cancellation is the normal stop.
-		}
-		e.logger.WarnContext(ctx, "edge listener disconnected", "error", err)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(time.Second):
-		}
-	}
+	return database.Listen(ctx, database.ListenLoop{
+		Pool: e.session, Logger: e.logger, Name: "edge", Channels: []database.Channel{channelRoute, channelEndpoint},
+		Reconnect: database.DefaultReconnect, Serve: e.serveChanges,
+	})
 }
 
-func (e *Edge) listenChanges(ctx context.Context) error {
-	pooled, err := e.session.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire listener connection: %w", err)
-	}
-	// A listening connection must not return to the pool with LISTEN active.
-	conn := pooled.Hijack()
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	for _, channel := range []string{channelRoute, channelEndpoint} {
-		if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
-			return fmt.Errorf("listen %s: %w", channel, err)
-		}
-	}
+func (e *Edge) serveChanges(ctx context.Context, conn *pgx.Conn) error {
 	if err := e.reloadRoutes(ctx); err != nil {
 		return err
 	}
@@ -85,11 +58,11 @@ func (e *Edge) listenChanges(ctx context.Context) error {
 				return nil
 			case n := <-notes:
 				switch n.Channel {
-				case channelRoute:
+				case string(channelRoute):
 					if debounce == nil {
 						debounce = time.After(routeDebounce)
 					}
-				case channelEndpoint:
+				case string(channelEndpoint):
 					if id, err := uuid.Parse(n.Payload); err == nil {
 						e.markChanged(id)
 						e.podWaits.wake(id)
@@ -127,9 +100,6 @@ func (e *Edge) reloadLocked(ctx context.Context) error {
 	return nil
 }
 
-// forgetReplacedWindows clears the keep-warm window of releases a deploy
-// replaced: the traffic it remembers now goes to the new release, and only
-// pinned requests should keep the old one warm.
 func (e *Edge) forgetReplacedWindows(previous, next *routeTable) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -144,19 +114,13 @@ func (e *Edge) forgetReplacedWindows(previous, next *routeTable) {
 	}
 }
 
-// reloadOnMiss reloads the route table for a request that arrived at since
-// and found no route, unless a reload that began after it already finished.
-// Reloads are serialized, so misses never run more than one at a time.
-//
-// Misses reload at most every missReloadInterval: a miss inside it waits
-// for the interval to pass, and shares the reload another waiter starts.
 func (e *Edge) reloadOnMiss(ctx context.Context, since time.Time) error {
 	e.reloading.Lock()
 	defer e.reloading.Unlock()
 	if e.reloadStarted.After(since) {
 		return nil
 	}
-	if wait := missReloadInterval - time.Since(e.reloadStarted); wait > 0 {
+	if wait := e.missReload - time.Since(e.reloadStarted); wait > 0 {
 		e.reloading.Unlock()
 		timer := time.NewTimer(wait)
 		select {
@@ -174,7 +138,3 @@ func (e *Edge) reloadOnMiss(ctx context.Context, since time.Time) error {
 	}
 	return e.reloadLocked(ctx)
 }
-
-// missReloadInterval bounds how often requests for hosts the route table
-// does not know reload it.
-const missReloadInterval = 250 * time.Millisecond

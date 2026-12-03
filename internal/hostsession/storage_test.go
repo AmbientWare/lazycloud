@@ -23,7 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// startingWith inserts a starting container of a release with spec.
 func (h *harness) startingWith(host compute.HostID, spec string) (identity.WorkspaceID, uuid.UUID) {
 	h.t.Helper()
 	var ws, release, container uuid.UUID
@@ -47,10 +46,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 	return identity.WorkspaceID(ws), container
 }
 
-// TestStartSendsAWorkspaceGrantFirst covers volume delivery: the host gets
-// a grant for the workspace bucket before the start that mounts from it,
-// the start names the volume's prefix, and the recorded mount blocks
-// deleting the volume.
 func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -88,10 +83,6 @@ func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	}
 }
 
-// TestStorageRefusalsFailOnlyTheirContainer: on a server without workspace
-// buckets, a start that mounts a volume and one that needs the storage
-// grant for a disk each fail with the cause, and the session goes on to
-// start the host's other container.
 func TestStorageRefusalsFailOnlyTheirContainer(t *testing.T) {
 	t.Parallel()
 	cfg := storagetest.Config(t)
@@ -129,9 +120,6 @@ from containers where id = $1`, container).Scan(&state, &reason, &message); err 
 	}
 }
 
-// TestUnacknowledgedGrantsAreSentAgain: a storage grant the host has not
-// acknowledged is sent again at a later sync, and one it acknowledged is
-// not.
 func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	t.Parallel()
 	const ackWait = 200 * time.Millisecond
@@ -160,7 +148,6 @@ func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 			got <- msg
 		}
 	}()
-	// An unacknowledged grant would go again ackWait after it was sent.
 	select {
 	case msg := <-got:
 		t.Fatalf("sent %v after the host acknowledged its grant", msg)
@@ -168,8 +155,6 @@ func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	}
 }
 
-// TestCloudBucketKeysComeFromWorkspaceSecrets: a cloud bucket's start
-// carries the keys its secrets hold.
 func TestCloudBucketKeysComeFromWorkspaceSecrets(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -194,9 +179,6 @@ func TestCloudBucketKeysComeFromWorkspaceSecrets(t *testing.T) {
 	}
 }
 
-// TestContainerStorageCallsActForTheirTask: queues, maps and artifacts work
-// through the container API, and an artifact saved there belongs to the
-// task running on the container, whatever the body names.
 func TestContainerStorageCallsActForTheirTask(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -216,7 +198,7 @@ func TestContainerStorageCallsActForTheirTask(t *testing.T) {
 	if claim, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1}); err != nil || len(claim.GetTasks()) != 1 {
 		t.Fatalf("claim %v, %v", claim, err)
 	}
-	asTask := map[string]string{hostsession.TaskHeader: running}
+	asTask := map[string]string{hostproto.TaskHeader: running}
 
 	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/queues/jobs/messages", []byte(`{"messages": ["IjEi"]}`), asTask)
 	if err != nil || reply.status != 204 {
@@ -283,9 +265,6 @@ func TestDiskLeaseOverTheHostConnection(t *testing.T) {
 	}
 }
 
-// TestDiskPlanRefusalReachesTheHost covers a disk past the plan's
-// allowance: the host gets the refusal and its message, not an internal
-// error, so the start failure names the cap.
 func TestDiskPlanRefusalReachesTheHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)

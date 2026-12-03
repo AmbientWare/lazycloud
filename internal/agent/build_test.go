@@ -31,26 +31,10 @@ import (
 )
 
 const (
-	testRegistryImage = "registry:3.1.2@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8"
-	testBuildBase     = platformimages.Mount
-	// testWorkspace is the workspace test builds run for.
+	testBuildBase = platformimages.Mount
 	testWorkspace = "6f0c2b7e-3f4a-4c1d-9b8e-2a5d7c9e1f30"
 )
 
-// startTestRegistry runs a registry on a loopback port for the test.
-func startTestRegistry(t *testing.T) string {
-	t.Helper()
-	address, stop, err := startRegistry(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	return address
-}
-
-// buildBase copies testBuildBase into registry and names the copy, so test
-// builds resolve their base on the loopback registry: BuildKit fails a build
-// on a registry's transient 5xx, and the copy retries it.
 func buildBase(t *testing.T, registry string) string {
 	t.Helper()
 	img, err := imagefstest.Image(t.Context(), testBuildBase, v1.Platform{OS: "linux", Architecture: "amd64"})
@@ -67,7 +51,6 @@ func buildBase(t *testing.T, registry string) string {
 	return dst.String()
 }
 
-// pullBuilt pulls an image a test build pushed, to look inside it.
 func pullBuilt(t *testing.T, reference string) {
 	t.Helper()
 	if out, err := exec.CommandContext(t.Context(), "docker", "pull", "--platform", "linux/amd64", reference).CombinedOutput(); err != nil {
@@ -96,7 +79,6 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 	e.startAgent()
 	session := e.session()
 
-	// Rendered shell steps are heredocs.
 	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\necho built > /proof\nLAZYCLOUD_STEP\n")
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -111,8 +93,6 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 	if outcome.GetContainerId() != container || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
-	// The pushed image is reported while the builder still exports the
-	// build cache, which a second BuildKit daemon starts for.
 	builders, err := e.docker.ContainerList(t.Context(), client.ContainerListOptions{
 		Filters: client.Filters{}.Add("name", "lazycloud-"+container).Add("status", "running"),
 	})
@@ -140,7 +120,6 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 		t.Fatalf("build output streams to the server, got:\n%s", out)
 	}
 
-	// A host pulls the image by digest through the Docker Engine.
 	reference := registry + "/lazycloud/images@" + digest
 	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", reference).Run() })
 	pullBuilt(t, reference)
@@ -153,8 +132,6 @@ func TestAgentBuildsPushesAndPullsAnImageByDigest(t *testing.T) {
 	}
 }
 
-// A cache export that fails after the push leaves the build published: the
-// digest is reported and only the exit names the cache.
 func TestAgentPublishesABuildWhoseCacheExportFails(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -164,8 +141,6 @@ func TestAgentPublishesABuildWhoseCacheExportFails(t *testing.T) {
 	session := e.session()
 
 	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\necho built > /proof\nLAZYCLOUD_STEP\n")
-	// Nothing listens on port 1: the cache import is skipped and the
-	// export fails.
 	start.GetStart().GetBuild().CacheRef = "127.0.0.1:1/lazycloud/cache:test"
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -211,8 +186,6 @@ func TestAgentReportsAFailedBuildWithItsOutputTail(t *testing.T) {
 	session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 }
 
-// A build secret reaches the step that mounts it and nothing else: not the
-// image's files, history or config, and not the host once the build ends.
 func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -329,9 +302,6 @@ func TestAgentRebuildsASecretStepOnlyWhenItsVersionsChange(t *testing.T) {
 	}
 }
 
-// A workspace's builds on a host share a cache that no other workspace's
-// build reads, cache mounts included, and that no build of an image every
-// workspace may use reads either.
 func TestAgentBuildCachesStayWithTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

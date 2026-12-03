@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -17,8 +18,6 @@ type SandboxPage struct {
 	Next      string
 }
 
-// sandboxStatus is what a sandbox container shows: stopped on its own or
-// by request, or failed otherwise.
 func sandboxStatus(state ContainerState, reason *string) apitypes.SandboxStatus {
 	switch state {
 	case ContainerPending, ContainerStarting:
@@ -47,14 +46,10 @@ type SandboxFilter struct {
 // filter, newest first.
 func (e *Execution) ListSandboxes(ctx context.Context, workspace identity.WorkspaceID, filter SandboxFilter, limit int, cursor string) (SandboxPage, error) {
 	before := uuid.Max
-	if cursor != "" {
-		id, err := uuid.Parse(cursor)
-		if err != nil {
-			return SandboxPage{}, ErrInvalidCursor
-		}
-		before = id
+	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
+		return SandboxPage{}, err
 	}
-	size := pageSize(limit)
+	size := database.PageSize[int32](limit)
 	var search *string
 	if filter.Search != nil {
 		lower := strings.ToLower(*filter.Search)
@@ -69,7 +64,7 @@ func (e *Execution) ListSandboxes(ctx context.Context, workspace identity.Worksp
 	var page SandboxPage
 	if len(rows) > int(size) {
 		rows = rows[:size]
-		page.Next = rows[len(rows)-1].ID.String()
+		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].ID)
 	}
 	page.Sandboxes = make([]apitypes.Sandbox, len(rows))
 	for n, row := range rows {

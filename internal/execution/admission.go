@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -57,13 +58,10 @@ type SubmitRequest struct {
 	Inputs       []TaskInput
 }
 
-// Submit admits every input or none. The workload lock serializes submits of
-// one function so max_pending_tasks counts exactly; the tasks and their
-// inputs insert in one statement, pinned to the target release. A task whose
+// Submit admits every input or none. A task whose
 // upstream tasks have not all succeeded waits until they do; one whose
 // upstream already failed fails at once, as do all of them when RetryStarts
-// holds the release after a failed start. Planning and waiting claims wake
-// when the transaction commits.
+// holds the release after a failed start.
 func (e *Execution) Submit(ctx context.Context, req SubmitRequest) ([]Task, error) {
 	ctx, span := telemetry.Start(ctx, "execution.submit", trace.WithAttributes(attribute.Int("lazycloud.tasks", len(req.Inputs))))
 	defer span.End()
@@ -113,13 +111,11 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		if err != nil {
 			return fmt.Errorf("lock function: %w", err)
 		}
-		if !accepting(fn, req.Release != nil) {
+		if !accepting(fn, req.run()) {
 			return ErrNotAccepting
 		}
 		spec := fn.Spec
-		// A run pinned to a machine fails at once while the machine cannot
-		// take it; deployed calls wait for the machine.
-		if machine := compute.PinnedMachine(spec); req.Release != nil && machine != "" {
+		if machine := compute.PinnedMachine(spec); machine != "" && req.run() {
 			if err := compute.CheckMachineRuns(ctx, tx, uuid.UUID(req.Workspace), machine); err != nil {
 				return err
 			}
@@ -165,7 +161,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			}
 		}
 
-		statuses, err := e.lockUpstream(ctx, q, req.Workspace, upstream)
+		statuses, err := e.lockUpstreamInIDOrder(ctx, q, req.Workspace, upstream)
 		if err != nil {
 			return err
 		}
@@ -189,8 +185,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			case failed:
 				doomed = append(doomed, n)
 			case unmet[n] == 0 && size > MaxDependentInputBytes:
-				// Every upstream already succeeded, so no later
-				// resolution checks the size.
 				tooLarge = append(tooLarge, n)
 			}
 		}
@@ -202,7 +196,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			WorkspaceID:  uuid.UUID(req.Workspace),
 			WorkloadID:   fn.ID,
 			ReleaseID:    fn.ReleaseID,
-			MaxAttempts:  int32(RetryPolicyOf(spec).MaxAttempts), //nolint:gosec // The schema caps max_attempts at 100.
+			MaxAttempts:  pick.ClampInt32(RetryPolicyOf(spec).MaxAttempts),
 			ParentTaskID: parent,
 			RootTaskID:   root,
 			ScheduledFor: req.ScheduledFor,
@@ -217,8 +211,8 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 		tasks = make([]Task, len(rows))
 		for n, row := range rows {
 			tasks[n] = Task{
-				ID: TaskID(row.ID), App: fn.AppName, Function: fn.Name, Release: fn.ReleaseID, Version: versionOf(fn.Version),
-				Status: TaskQueued, MaxAttempts: RetryPolicyOf(spec).MaxAttempts, Parent: taskIDPtr(parent), Root: TaskID(row.ID),
+				ID: TaskID(row.ID), App: fn.AppName, Function: fn.Name, Release: fn.ReleaseID, Version: fn.Version,
+				Status: TaskQueued, MaxAttempts: RetryPolicyOf(spec).MaxAttempts, Parent: (*TaskID)(parent), Root: TaskID(row.ID),
 				ScheduledFor: req.ScheduledFor, CreatedAt: row.CreatedAt,
 			}
 			if root != nil {
@@ -236,12 +230,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 				tasks[i].Status = TaskFailed
 				tasks[i].Failure = &failure
 			}
-			// New tasks have no dependents yet.
-			return e.failQueued(ctx, tx, ids, releases, failure, false)
+			return e.failQueued(ctx, tx, ids, releases, failure, dependentsCovered)
 		}
 		if held != nil {
-			// The release's last start just failed: the tasks fail with its
-			// error rather than wait for a start that will not come.
 			all := make([]int, len(rows))
 			for n := range all {
 				all[n] = n
@@ -271,26 +262,21 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-// accepting reports whether the function admits tasks for the release:
-// the active release while the workload and app are active, a working-tree
-// release while the app is active.
-func accepting(fn LockFunctionForSubmitRow, explicit bool) bool {
-	// A working-tree run and a preview, which `lazycloud serve` runs, are
-	// the caller's own code, so pausing the app or stopping the workload
-	// does not refuse them; they stop only what was deployed.
-	if explicit && fn.Version == nil {
+func (r SubmitRequest) run() bool { return r.Release != nil }
+
+func accepting(fn LockFunctionForSubmitRow, run bool) bool {
+	workingTree := fn.Version == nil
+	preview := !workingTree && *fn.Version < 0
+	switch {
+	case run && workingTree:
 		return true
-	}
-	if explicit && *fn.Version < 0 {
+	case run && preview:
 		return fn.PreviewLive
 	}
 	return apitypes.AppState(fn.AppState) == apitypes.AppStateActive && fn.DesiredState == "active"
 }
 
-// lockUpstream holds the upstream tasks FOR SHARE in id order and returns
-// their statuses. Tasks lock in id order everywhere, which follows creation
-// order, so an upstream always locks before its dependents.
-func (e *Execution) lockUpstream(ctx context.Context, q *Queries, workspace identity.WorkspaceID, upstream []uuid.UUID) (map[uuid.UUID]upstreamState, error) {
+func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, workspace identity.WorkspaceID, upstream []uuid.UUID) (map[uuid.UUID]upstreamState, error) {
 	if len(upstream) == 0 {
 		return nil, nil
 	}
@@ -330,12 +316,7 @@ func uniqueTasks(ids []TaskID) []TaskID {
 func recordDependencies(ctx context.Context, q *Queries, inputs []TaskInput, rows []InsertTasksRow) error {
 	var tasks, upstream []uuid.UUID
 	for n, input := range inputs {
-		seen := map[TaskID]bool{}
-		for _, dep := range input.DependsOn {
-			if seen[dep] {
-				continue
-			}
-			seen[dep] = true
+		for _, dep := range uniqueTasks(input.DependsOn) {
 			tasks = append(tasks, rows[n].ID)
 			upstream = append(upstream, uuid.UUID(dep))
 		}
@@ -351,24 +332,6 @@ func recordDependencies(ctx context.Context, q *Queries, inputs []TaskInput, row
 
 func compareUUID(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
 
-func taskIDPtr(id *uuid.UUID) *TaskID {
-	if id == nil {
-		return nil
-	}
-	t := TaskID(*id)
-	return &t
-}
-
-func versionOf(v *int32) *int {
-	if v == nil {
-		return nil
-	}
-	n := int(*v)
-	return &n
-}
-
-// unknownTask rejects a submit that names a parent or upstream task the
-// workspace does not have.
 func unknownTask(role string, task TaskID) error {
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("%s task %s is not in the workspace", role, task)}
+	return apitypes.Invalid("%s task %s is not in the workspace", role, task)
 }

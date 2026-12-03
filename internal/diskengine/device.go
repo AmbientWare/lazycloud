@@ -18,8 +18,7 @@ import (
 )
 
 const (
-	sysBlock = "/sys/block"
-	// nbdDisconnectTimeout bounds waiting for the kernel to drop a device.
+	sysBlock             = "/sys/block"
 	nbdDisconnectTimeout = 10 * time.Second
 )
 
@@ -31,7 +30,7 @@ func nbdConnected(device string) bool {
 }
 
 func nbdSizeBytes(device string) (int64, error) {
-	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(device), "size")) //nolint:gosec // A sysfs entry.
+	raw, err := os.ReadFile(filepath.Join(sysBlock, deviceName(device), "size"))
 	if err != nil {
 		return 0, fmt.Errorf("read size of %s: %w", device, err)
 	}
@@ -42,7 +41,6 @@ func nbdSizeBytes(device string) (int64, error) {
 	return sectors * 512, nil
 }
 
-// nbdDevices lists the host's nbd devices in index order.
 func nbdDevices() ([]string, error) {
 	entries, err := os.ReadDir(sysBlock)
 	if err != nil {
@@ -72,9 +70,6 @@ func nbdDevices() ([]string, error) {
 	return names, nil
 }
 
-// claimedDevices lists the devices disks under root record, attached or left
-// behind by an agent that died, so none is handed out twice before recover
-// has released it.
 func claimedDevices(root string) (map[string]bool, error) {
 	claimed := map[string]bool{}
 	entries, err := os.ReadDir(root)
@@ -96,11 +91,6 @@ func claimedDevices(root string) (map[string]bool, error) {
 	return claimed, nil
 }
 
-// connectNBD picks a free /dev/nbdN and connects it to the daemon's export.
-// Selection and connection happen under the host's NBD lock, and a connected
-// device shows a pid in sysfs, so two attaches never pick the same device.
-// record saves the device before connecting, so recover finds it to
-// disconnect after a crash between the two.
 func connectNBD(ctx context.Context, p diskPaths, sizeBytes int64, record func(device string) error) (string, error) {
 	lock, err := lockFile(ctx, p.nbdLockPath())
 	if err != nil {
@@ -171,7 +161,6 @@ func disconnectNBD(ctx context.Context, device string) error {
 	return nil
 }
 
-// mountsOf lists this mount namespace's mount points backed by device.
 func mountsOf(device string) ([]string, error) {
 	var stat unix.Stat_t
 	if err := unix.Stat(device, &stat); err != nil {
@@ -242,21 +231,19 @@ func filesystemIoctl(mountpoint string, request uint) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w", mountpoint, err)
 	}
-	defer func() { _ = unix.Close(fd) }() // A directory opened for an ioctl.
+	defer func() { _ = unix.Close(fd) }()
 	if err := unix.IoctlSetInt(fd, request, 0); err != nil {
 		return fmt.Errorf("ioctl %s: %w", mountpoint, err)
 	}
 	return nil
 }
 
-// syncFilesystem writes the mounted filesystem's dirty pages and metadata to
-// its device without stopping writers.
 func syncFilesystem(mountpoint string) error {
 	fd, err := unix.Open(mountpoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", mountpoint, err)
 	}
-	defer func() { _ = unix.Close(fd) }() // A directory opened for syncfs.
+	defer func() { _ = unix.Close(fd) }()
 	if err := unix.Syncfs(fd); err != nil {
 		return fmt.Errorf("sync %s: %w", mountpoint, err)
 	}

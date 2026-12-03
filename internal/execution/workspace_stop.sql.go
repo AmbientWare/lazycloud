@@ -15,7 +15,6 @@ const liveWorkspaceContainers = `-- name: LiveWorkspaceContainers :one
 select count(*)::int from containers where workspace_id = $1 and state <> 'stopped'
 `
 
-// Workload and image build containers alike.
 func (q *Queries) LiveWorkspaceContainers(ctx context.Context, workspaceID uuid.UUID) (int32, error) {
 	row := q.db.QueryRow(ctx, liveWorkspaceContainers, workspaceID)
 	var column_1 int32
@@ -39,8 +38,6 @@ type RunningWorkspaceTasksParams struct {
 	RowLimit    int32
 }
 
-// Reached through the workspace's releases, so it reads the running-task
-// partial index rather than the task history.
 func (q *Queries) RunningWorkspaceTasks(ctx context.Context, arg RunningWorkspaceTasksParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, runningWorkspaceTasks, arg.WorkspaceID, arg.RowLimit)
 	if err != nil {

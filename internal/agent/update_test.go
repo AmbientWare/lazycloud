@@ -2,8 +2,6 @@ package agent
 
 import (
 	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -13,53 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-type entry struct {
-	name, body string
-	kind       byte
-}
-
-func releaseArchive(t *testing.T, entries ...entry) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	for _, e := range entries {
-		header := &tar.Header{Name: e.name, Mode: 0o755, Typeflag: e.kind, Size: int64(len(e.body))}
-		if e.kind == tar.TypeSymlink {
-			header.Linkname, header.Size = e.body, 0
-		}
-		if err := tw.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if e.kind == tar.TypeReg {
-			if _, err := tw.Write([]byte(e.body)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-// agentRelease is an archive whose agent reports version.
-func agentRelease(t *testing.T, version string) []byte {
-	t.Helper()
-	return releaseArchive(t,
-		entry{"./lazycloud-agent", "#!/bin/sh\necho " + version + "\n", tar.TypeReg},
-		entry{"./supervisor", "", tar.TypeReg},
-		entry{"./runtime/3.12/", "", tar.TypeDir},
-	)
-}
-
-// serveRelease serves archive and returns the update offering it.
 func serveRelease(t *testing.T, version string, archive []byte) *hostproto.UpdateAgent {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) }))
@@ -68,7 +23,6 @@ func serveRelease(t *testing.T, version string, archive []byte) *hostproto.Updat
 	return &hostproto.UpdateAgent{Version: version, Url: server.URL + "/release.tar.gz", Sha256: hex.EncodeToString(sum[:])}
 }
 
-// installRoot lays out an install root running release 1.0.0.
 func installRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -93,15 +47,15 @@ func linkTarget(t *testing.T, root, name string) string {
 
 func TestInstallReleaseRefusesBadReleases(t *testing.T) {
 	t.Parallel()
-	good := agentRelease(t, "2.0.0")
+	good := agenttest.Release(t, "2.0.0")
 	tampered := serveRelease(t, "2.0.0", good)
 	tampered.Sha256 = strings.Repeat("0", 64)
 	cases := map[string]*hostproto.UpdateAgent{
 		"digest mismatch": tampered,
-		"escaping path":   serveRelease(t, "2.0.0", releaseArchive(t, entry{"../escape", "x", tar.TypeReg})),
-		"symlink":         serveRelease(t, "2.0.0", releaseArchive(t, entry{"lazycloud-agent", "/bin/sh", tar.TypeSymlink})),
-		"wrong version":   serveRelease(t, "2.0.0", agentRelease(t, "1.9.9")),
-		"crashing agent":  serveRelease(t, "2.0.0", releaseArchive(t, entry{"lazycloud-agent", "#!/bin/sh\nexit 3\n", tar.TypeReg})),
+		"escaping path":   serveRelease(t, "2.0.0", agenttest.Archive(t, agenttest.Entry{Name: "../escape", Body: "x", Kind: tar.TypeReg})),
+		"symlink":         serveRelease(t, "2.0.0", agenttest.Archive(t, agenttest.Entry{Name: "lazycloud-agent", Body: "/bin/sh", Kind: tar.TypeSymlink})),
+		"wrong version":   serveRelease(t, "2.0.0", agenttest.Release(t, "1.9.9")),
+		"crashing agent":  serveRelease(t, "2.0.0", agenttest.Archive(t, agenttest.Entry{Name: "lazycloud-agent", Body: "#!/bin/sh\nexit 3\n", Kind: tar.TypeReg})),
 		"bad version":     serveRelease(t, "../2.0.0", good),
 	}
 	for name, offer := range cases {

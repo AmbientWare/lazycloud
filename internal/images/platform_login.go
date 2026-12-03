@@ -14,21 +14,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
-// ecrRefresh is how long before its expiry an ECR login is replaced. It
-// outlasts a build's one-hour deadline, so a login handed to a host stays
-// valid while the host uses it.
+// ECR authorization tokens last 12 hours.
 const ecrRefresh = 2 * time.Hour
 
-// platformLogin is the platform registry's login: Config.Auth, or, with
-// Config.ECR, a token GetAuthorizationToken mints from the server's AWS
-// credentials. The server's own login (auth) can read and write every
-// workload repository and never leaves the server; hosts get logins scoped
-// to one command (host). ECR tokens last 12 hours, so the server's login is
-// replaced before ecrRefresh remains.
 type platformLogin struct {
-	static *Auth
-	ecr    *ecr.Client
-	// ecrConfig, sts, hostRole and repositoryARN mint host logins.
+	static        *Auth
+	ecr           *ecr.Client
 	ecrConfig     aws.Config
 	sts           *sts.Client
 	hostRole      string
@@ -58,7 +49,6 @@ func newPlatformLogin(config Config) *platformLogin {
 // IsECR reports whether registry is an Amazon ECR registry host.
 func IsECR(registry string) bool { return ecrHost.MatchString(registry) }
 
-// auth returns the current login; nil means the registry is anonymous.
 func (l *platformLogin) auth(ctx context.Context) (*Auth, error) {
 	if l.ecr == nil {
 		return l.static, nil
@@ -80,8 +70,6 @@ func (l *platformLogin) auth(ctx context.Context) (*Auth, error) {
 	return auth, nil
 }
 
-// ecrLogin is the registry login client's credentials get from
-// GetAuthorizationToken, and when it expires.
 func ecrLogin(ctx context.Context, client *ecr.Client) (*Auth, time.Time, error) {
 	out, err := client.GetAuthorizationToken(ctx, &ecr.GetAuthorizationTokenInput{})
 	if err != nil {

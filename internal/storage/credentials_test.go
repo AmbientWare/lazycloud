@@ -116,10 +116,6 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
-// TestSignedURLsOutlastCredentialRotation: when the chain's credentials are
-// in their last minute, a presigned URL gets most of the window from renewed
-// credentials, not a refusal, and never outlives the credentials that sign
-// it.
 func TestSignedURLsOutlastCredentialRotation(t *testing.T) {
 	isolate(t)
 	var mu sync.Mutex

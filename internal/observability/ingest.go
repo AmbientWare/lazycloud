@@ -15,14 +15,9 @@ import (
 )
 
 const (
-	// ingestQueueBatches bounds host batches waiting to be stored. Metrics
-	// are observations: past the bound they are dropped, never queued
-	// against the session that carries commands.
-	ingestQueueBatches = 512
-	// flushSamples and flushInterval bound one insert: whichever comes
-	// first writes everything queued in one statement.
-	flushSamples  = 5000
-	flushInterval = time.Second
+	queuedBatchesBeforeDrop = 512
+	flushSamples            = 5000
+	flushInterval           = time.Second
 )
 
 // MetricSample is one container's use over IntervalMs, as its host
@@ -61,7 +56,7 @@ type ingestQueue struct {
 
 func newIngestQueue(registerer prometheus.Registerer) ingestQueue {
 	q := ingestQueue{
-		batches: make(chan []MetricSample, ingestQueueBatches),
+		batches: make(chan []MetricSample, queuedBatchesBeforeDrop),
 		stored: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "lazycloud_metric_samples_stored_total", Help: "Container metric samples written.",
 		}),
@@ -189,12 +184,9 @@ func (o *Observability) StoreSamples(ctx context.Context, samples []MetricSample
 func clamp(v uint64) int64 { return int64(min(v, math.MaxInt64)) } //nolint:gosec // Clamped.
 
 const (
-	// sampleRetention is how long 5-second samples stay; minute points
-	// stay minuteRetention.
 	sampleRetention = time.Hour
 	minuteRetention = 7 * 24 * time.Hour
-	// deleteBatch bounds one retention delete.
-	deleteBatch = 20000
+	deleteBatch     = 20000
 )
 
 // RollupResult is what one rollup pass did.
@@ -238,7 +230,6 @@ func (o *Observability) RollUp(ctx context.Context) (RollupResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("roll up metrics: %w", err)
 	}
-	// Samples not yet folded stay, whatever their age.
 	before := time.Now().Add(-sampleRetention)
 	if rolledThrough.Before(before) {
 		before = rolledThrough

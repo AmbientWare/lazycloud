@@ -13,6 +13,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // ChannelContainerLog wakes followers of a release's container output; the
@@ -42,7 +43,7 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 	}
 	params := InsertContainerLogsParams{
 		ContainerID: uuid.UUID(container),
-		HostID:      hostUUID(host),
+		HostID:      host.Ref(),
 		Streams:     make([]string, len(lines)),
 		Data:        make([]string, len(lines)),
 		LoggedAt:    make([]time.Time, len(lines)),
@@ -73,7 +74,7 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 // PruneContainerLogs deletes up to limit lines written before before, the
 // oldest first, and returns how many it deleted.
 func (e *Execution) PruneContainerLogs(ctx context.Context, before time.Time, limit int) (int, error) {
-	n, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{Before: before, MaxRows: int32(limit)}) //nolint:gosec // bounded by the caller
+	n, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{Before: before, MaxRows: pick.ClampInt32(limit)})
 	if err != nil {
 		return 0, fmt.Errorf("prune container logs: %w", err)
 	}
@@ -84,16 +85,20 @@ func (e *Execution) PruneContainerLogs(ctx context.Context, before time.Time, li
 // workspace, after the cursor, in order.
 func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, request uuid.UUID, after int64, limit int) ([]ContainerLogEntry, error) {
 	rows, err := e.queries.RequestLogsAfter(ctx, RequestLogsAfterParams{
-		RequestID: &request, WorkspaceID: workspace, After: after, MaxEntries: int32(min(limit, 1000)), //nolint:gosec // bounded
+		RequestID: &request, WorkspaceID: workspace, After: after, MaxEntries: pick.ClampInt32(min(limit, 1000)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read request logs: %w", err)
 	}
+	return containerLogEntries(rows), nil
+}
+
+func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {
 	out := make([]ContainerLogEntry, len(rows))
 	for n, row := range rows {
 		out[n] = ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
 	}
-	return out, nil
+	return out
 }
 
 // ReleaseContainer is the newest live container of a release.
@@ -120,61 +125,14 @@ func (e *Execution) NewestContainer(ctx context.Context, release uuid.UUID) (Rel
 // reports true or ctx ends, and emits an empty batch whenever heartbeat
 // passes without one. The listener must listen on ChannelContainerLog.
 func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Listener, release uuid.UUID, after int64, follow bool, heartbeat time.Duration, done func(context.Context) (bool, error), emit func([]ContainerLogEntry) error) error {
-	var wake <-chan struct{}
-	var idle *time.Timer
-	if follow {
-		var cancel func()
-		wake, cancel = listener.Subscribe(ChannelContainerLog, release.String())
-		defer cancel()
-		idle = time.NewTimer(heartbeat)
-		defer idle.Stop()
-	}
-	for {
-		// Whether the stream may end is read before the entries, so entries
-		// written before the end are all read.
-		finished := !follow
-		if follow {
-			var err error
-			if finished, err = done(ctx); err != nil {
-				return err
-			}
-		}
-		for {
+	return streamContainerLogs(ctx, listener, release, after, follow, heartbeat, nil, done,
+		func(after int64) ([]ContainerLogEntry, error) {
 			rows, err := e.queries.ReleaseLogsAfter(ctx, ReleaseLogsAfterParams{ReleaseID: release, After: after, MaxEntries: logBatch})
 			if err != nil {
-				return fmt.Errorf("read container logs: %w", err)
+				return nil, fmt.Errorf("read container logs: %w", err)
 			}
-			if len(rows) > 0 {
-				batch := make([]ContainerLogEntry, len(rows))
-				for n, row := range rows {
-					batch[n] = ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
-				}
-				if err := emit(batch); err != nil {
-					return err
-				}
-				if idle != nil {
-					idle.Reset(heartbeat)
-				}
-				after = rows[len(rows)-1].ID
-			}
-			if len(rows) < logBatch {
-				break
-			}
-		}
-		if finished {
-			return nil
-		}
-		select {
-		case <-wake:
-		case <-idle.C:
-			if err := emit(nil); err != nil {
-				return err
-			}
-			idle.Reset(heartbeat)
-		case <-ctx.Done():
-			return nil
-		}
-	}
+			return containerLogEntries(rows), nil
+		}, emit)
 }
 
 // StreamContainerOutput passes what a container wrote outside attempts
@@ -200,6 +158,21 @@ func (e *Execution) StreamContainerOutput(ctx context.Context, listener *databas
 		}
 		return r.State == ContainerStopped, nil
 	}
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	return streamContainerLogs(ctx, listener, release, after, follow, heartbeat, poll.C, done,
+		func(after int64) ([]ContainerLogEntry, error) {
+			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: logBatch})
+			if err != nil {
+				return nil, fmt.Errorf("read container output: %w", err)
+			}
+			return containerLogEntries(rows), nil
+		}, emit)
+}
+
+func streamContainerLogs(ctx context.Context, listener *database.Listener, release uuid.UUID, after int64, follow bool, heartbeat time.Duration,
+	poll <-chan time.Time, done func(context.Context) (bool, error), read func(after int64) ([]ContainerLogEntry, error), emit func([]ContainerLogEntry) error,
+) error {
 	var wake <-chan struct{}
 	var idle *time.Timer
 	if follow {
@@ -209,44 +182,38 @@ func (e *Execution) StreamContainerOutput(ctx context.Context, listener *databas
 		idle = time.NewTimer(heartbeat)
 		defer idle.Stop()
 	}
-	poll := time.NewTicker(time.Second)
-	defer poll.Stop()
 	for {
-		finished := !follow
+		finishedBeforeRead := !follow
 		if follow {
-			if finished, err = done(ctx); err != nil {
+			var err error
+			if finishedBeforeRead, err = done(ctx); err != nil {
 				return err
 			}
 		}
 		for {
-			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: logBatch})
+			batch, err := read(after)
 			if err != nil {
-				return fmt.Errorf("read container output: %w", err)
+				return err
 			}
-			if len(rows) > 0 {
-				batch := make([]ContainerLogEntry, len(rows))
-				for n, row := range rows {
-					batch[n] = ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
-				}
+			if len(batch) > 0 {
 				if err := emit(batch); err != nil {
 					return err
 				}
 				if idle != nil {
 					idle.Reset(heartbeat)
 				}
-				after = rows[len(rows)-1].ID
+				after = batch[len(batch)-1].ID
 			}
-			if len(rows) < logBatch {
+			if len(batch) < logBatch {
 				break
 			}
 		}
-		if finished {
+		if finishedBeforeRead {
 			return nil
 		}
-		// A stop sends no output wake; the poll sees it.
 		select {
 		case <-wake:
-		case <-poll.C:
+		case <-poll:
 		case <-idle.C:
 			if err := emit(nil); err != nil {
 				return err

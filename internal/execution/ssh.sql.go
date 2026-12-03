@@ -22,7 +22,6 @@ type InsertSSHAuthorityParams struct {
 	SealedKey   []byte
 }
 
-// Concurrent first uses race; the first insert wins and the others read it.
 func (q *Queries) InsertSSHAuthority(ctx context.Context, arg InsertSSHAuthorityParams) error {
 	_, err := q.db.Exec(ctx, insertSSHAuthority, arg.WorkspaceID, arg.PublicKey, arg.SealedKey)
 	return err
@@ -67,7 +66,6 @@ type PodByNameRow struct {
 	Spec         []byte
 }
 
-// A pod of an app by name, live or stopped, for a tunnel.
 func (q *Queries) PodByName(ctx context.Context, arg PodByNameParams) (PodByNameRow, error) {
 	row := q.db.QueryRow(ctx, podByName, arg.WorkspaceID, arg.App, arg.Name)
 	var i PodByNameRow
@@ -148,8 +146,6 @@ type SSHHostsRow struct {
 	PublicKey  *string
 }
 
-// Active pods of the workspace that serve SSH, by app then name, after the
-// cursor, with their host key when one exists.
 func (q *Queries) SSHHosts(ctx context.Context, arg SSHHostsParams) ([]SSHHostsRow, error) {
 	rows, err := q.db.Query(ctx, sSHHosts,
 		arg.WorkspaceID,

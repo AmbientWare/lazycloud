@@ -31,7 +31,6 @@ func offerInputs(t *testing.T) OfferInputs {
 	}
 }
 
-// A request of every CPU of an AWS size buys that size, not the next one up.
 func TestARequestOfEveryCPUBuysThatSize(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -61,8 +60,6 @@ func TestOffersRespectInterruptionToleranceAndZone(t *testing.T) {
 		}
 	}
 	need.Preemptible = true
-	// At the rate card, Spot-tolerant work earns too little to pay for an
-	// on-demand m7i.2xlarge, and a stale quote prices nothing.
 	offers := RankOffers(DefaultPolicy(), need, false, in)
 	if len(offers) != 1 || offers[0].Key() != "us-east-2/use2-az1/m7i.2xlarge/spot" {
 		t.Fatalf("preemptible offers %v", offerKeys(offers))
@@ -97,8 +94,6 @@ func TestOffersRankTheAuthorsGPUOrderBeforeACheaperCard(t *testing.T) {
 	}
 }
 
-// The platform fleet buys only the GPU models it offers, even for work that
-// names another first; a connected account buys any model.
 func TestOffersHoldOnlyFleetGPUModelsUnlessTheOwnerPays(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -120,8 +115,6 @@ func TestOffersHoldOnlyFleetGPUModelsUnlessTheOwnerPays(t *testing.T) {
 	}
 }
 
-// comingSoonGPU is a model the rate card prices and the catalog sells but
-// the platform fleet does not offer.
 func comingSoonGPU(t *testing.T) string {
 	t.Helper()
 	for _, m := range billing.GPUModels() {
@@ -143,24 +136,17 @@ func TestOfferCostIsComputeVolumesPublicIPv4AndTransfer(t *testing.T) {
 	if len(serving) != 1 || len(reserve) != 1 {
 		t.Fatalf("offers %v %v", offerKeys(serving), offerKeys(reserve))
 	}
-	// A 100 GiB root and a 40 GiB data volume of gp3 at $0.096 a GiB-month
-	// in us-west-1 over 720 hours, and 0.5 GB an hour for its one core at
-	// $0.02 a GB to and from us-east-1.
 	disk := (140*96_000 + 719) / 720
 	transfer := int64(10_000)
 	if o := serving[0]; o.HourlyMicros != 117_600+int64(disk)+5_000 || o.TransferMicros != transfer || o.StoppedMicros != int64(disk) || o.Hibernate {
 		t.Fatalf("serving offer %+v", o)
 	}
-	// A hibernating reserve adds its 8 GiB of RAM as swap; stopped, it
-	// moves nothing.
 	disk = (148*96_000 + 719) / 720
 	if o := reserve[0]; !o.Hibernate || o.StoppedMicros != int64(disk) || o.HourlyMicros != 117_600+int64(disk)+5_000 || o.TransferMicros != transfer {
 		t.Fatalf("reserve offer %+v", o)
 	}
 }
 
-// The registry and the object store live in us-east-1, so a host elsewhere
-// pays transfer; another region wins only when it is cheaper all-in.
 func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -185,8 +171,6 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 		}
 		return offers[0].Region
 	}
-	// One core moves 0.5 GB an hour: $0.005 from us-east-2, $0.01 from
-	// us-west-2.
 	in.Spot = quote(40_000, 40_000)
 	if got := first(); got != "us-east-1" {
 		t.Fatalf("equal compute prices bought %s, want us-east-1", got)
@@ -205,8 +189,6 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 	}
 }
 
-// A pool of a scored shape that has no score of its own ranks at the
-// shape's worst score, not its best.
 func TestAnUnscoredPoolRanksAtItsShapesWorstScore(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -275,8 +257,6 @@ func TestPurchaseMarginKeepsThePolicysShareOfRateCardRevenue(t *testing.T) {
 	}
 }
 
-// A refusal cools only its own offer: in its zone, or with no zone in every
-// zone of its region. Other types and zones keep their place.
 func TestARefusalCoolsOnlyItsOffer(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -356,9 +336,6 @@ func TestAConnectionPaysItsOwnHostsAndReservesOfEitherMarketHibernate(t *testing
 	}
 }
 
-// A reserve hibernates only with at most 32 GiB of RAM; a larger
-// image would not finish writing within providerDeadline, so it stops
-// plainly on the plain root.
 func TestOnlyReservesOfAtMost32GiBHibernate(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -380,8 +357,6 @@ func TestOffersSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 		"us-east-1": {Subnets: []Subnet{{ID: "a", Zone: "us-east-1e", ZoneID: "use1-az3"}, {ID: "b", Zone: "us-east-1a", ZoneID: "use1-az6"}}},
 		"us-east-2": oneZone("us-east-2a", "use2-az1"),
 	}
-	// us-east-1 was read and use1-az3 offers neither type; us-east-2 was
-	// not read, so nothing limits it.
 	in.ZoneTypes = map[string]map[string][]string{"us-east-1": {"use1-az6": {"g4dn.xlarge", "m7i.large"}}}
 	got := offerKeys(RankOffers(DefaultPolicy(), Requirement{}, false, in))
 	want := []string{"us-east-1/use1-az6/m7i.large/on_demand", "us-east-2/use2-az1/m7i.large/on_demand"}
@@ -390,8 +365,6 @@ func TestOffersSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	}
 }
 
-// A container's disks take a disk slot each, so only types with a slot
-// for every disk host it.
 func TestOffersHoldEveryDiskTheWorkAttaches(t *testing.T) {
 	t.Parallel()
 	offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: 500, MemoryBytes: gib, Disks: 5}, false, offerInputs(t))

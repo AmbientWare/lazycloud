@@ -23,37 +23,24 @@ import (
 )
 
 const (
-	// maxRetainedOutput is what a process keeps of each output stream.
 	maxRetainedOutput = 256 << 10
-	// maxOutputBudget bounds the output and metadata of every process
-	// record together.
-	maxOutputBudget = 64 << 20
-	// maxProcessRecords bounds running and retained processes.
+	maxOutputBudget   = 64 << 20
 	maxProcessRecords = 65536
-	// processRetention is how long an exited process's result stays.
-	processRetention = 5 * time.Minute
-	// outputDrainGrace is how long, counted from the exit, a result waits
-	// for output a descendant is still writing.
-	outputDrainGrace = time.Second
-	maxWaitSeconds   = 5
+	processRetention  = 5 * time.Minute
+	outputDrainGrace  = time.Second
+	maxWaitSeconds    = 5
 )
 
-// processTable owns the processes started through the control API and their
-// results.
 type processTable struct {
 	children *children
 	budget   atomic.Int64
 
-	mu   sync.Mutex
-	byID map[string]*process
-	// finished holds exited processes in exit order, so expiry pops the
-	// front.
+	mu       sync.Mutex
+	byID     map[string]*process
 	finished []*process
-	// starting counts processes being started, toward maxProcessRecords.
 	starting int
 	closed   bool
-	// work counts each process's waiter and output readers.
-	work sync.WaitGroup
+	work     sync.WaitGroup
 }
 
 type process struct {
@@ -71,8 +58,7 @@ type process struct {
 	stdout     outputBuffer
 	stderr     outputBuffer
 	finishedAt time.Time
-	// exited is closed when running becomes false.
-	exited chan struct{}
+	exited     chan struct{}
 }
 
 type outputBuffer struct {
@@ -96,7 +82,6 @@ func (t *processTable) reserve(n int) bool {
 	}
 }
 
-// pruneLocked forgets results older than processRetention.
 func (t *processTable) pruneLocked(now time.Time) {
 	for len(t.finished) > 0 && now.Sub(t.finished[0].finishedAt) >= processRetention {
 		p := t.finished[0]
@@ -113,7 +98,6 @@ func (t *processTable) pruneLocked(now time.Time) {
 var errRecordsFull = apiErr(http.StatusServiceUnavailable, apitypes.Unavailable, //nolint:gochecknoglobals // constant refusal
 	"process result storage is full; retry after results expire")
 
-// start runs args in their own process group with env and dir.
 func (t *processTable) start(args []string, dir string, env []string) (*process, error) {
 	p := &process{id: rand.Text(), command: strings.Join(args, " "), cwd: dir, exited: make(chan struct{})}
 	p.metadata = len(p.id) + len(p.command) + len(p.cwd)
@@ -188,8 +172,6 @@ func (t *processTable) launch(p *process, args []string, env []string) (err erro
 	return nil
 }
 
-// capture keeps the first maxRetainedOutput bytes of a stream within the
-// budget and reads the rest away, so the writer never blocks.
 func (t *processTable) capture(p *process, pipe *os.File, buf *outputBuffer) {
 	defer func() { _ = pipe.Close() }()
 	chunk := make([]byte, readChunk)
@@ -216,9 +198,6 @@ func (t *processTable) capture(p *process, pipe *os.File, buf *outputBuffer) {
 	}
 }
 
-// await records the exit once the output has ended, or outputDrainGrace
-// after the exit when a descendant still holds the pipes; that output is
-// marked truncated and read away.
 func (t *processTable) await(p *process, cmd *exec.Cmd, readers *sync.WaitGroup) {
 	err := t.children.wait(cmd, func() {
 		p.mu.Lock()
@@ -241,7 +220,7 @@ func (t *processTable) await(p *process, cmd *exec.Cmd, readers *sync.WaitGroup)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	p.mu.Lock()
-	p.running, p.exitCode, p.finishedAt = false, exitCode(err), time.Now()
+	p.running, p.exitCode, p.finishedAt = false, int(exitCode(err)), time.Now()
 	p.stdout.truncated = p.stdout.truncated || incomplete
 	p.stderr.truncated = p.stderr.truncated || incomplete
 	close(p.exited)
@@ -279,8 +258,6 @@ func (t *processTable) list() []apitypes.ProcessSummary {
 	return out
 }
 
-// signal sends sig to the process's group while its leader is alive; an
-// exited process is not an error.
 func (p *process) signal(sig unix.Signal) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -309,8 +286,6 @@ func (p *process) view() apitypes.Process {
 	return v
 }
 
-// close kills every process group still running, unblocks output a
-// descendant holds open and waits for the table's goroutines.
 func (t *processTable) close() {
 	t.mu.Lock()
 	t.closed = true
@@ -369,12 +344,12 @@ func (c *control) startProcess(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusCreated, p.view())
+	apitypes.WriteJSON(w, http.StatusCreated, p.view())
 	return nil
 }
 
 func (c *control) listProcesses(w http.ResponseWriter, _ *http.Request) error {
-	writeJSON(w, http.StatusOK, apitypes.ProcessList{Processes: c.procs.list()})
+	apitypes.WriteJSON(w, http.StatusOK, apitypes.ProcessList{Processes: c.procs.list()})
 	return nil
 }
 
@@ -399,7 +374,7 @@ func (c *control) getProcess(w http.ResponseWriter, r *http.Request) error {
 		}
 		timer.Stop()
 	}
-	writeJSON(w, http.StatusOK, p.view())
+	apitypes.WriteJSON(w, http.StatusOK, p.view())
 	return nil
 }
 

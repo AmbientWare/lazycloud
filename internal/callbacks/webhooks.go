@@ -20,8 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// maxWebhooks bounds a workspace's webhooks, so every event fans out to a
-// bounded number of deliveries.
 const maxWebhooks = 20
 
 // ErrNotFound means the workspace has no such webhook.
@@ -60,7 +58,6 @@ type Webhooks struct {
 	queries *Queries
 }
 
-// NewWebhooks returns the webhook owner.
 func NewWebhooks(pool *pgxpool.Pool) *Webhooks {
 	return &Webhooks{pool: pool, queries: New(pool)}
 }
@@ -68,21 +65,17 @@ func NewWebhooks(pool *pgxpool.Pool) *Webhooks {
 // List returns a page of the workspace's webhooks, oldest first.
 func (h *Webhooks) List(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) (apitypes.WebhookPage, error) {
 	after := uuid.Nil
-	if cursor != "" {
-		parsed, err := uuid.Parse(cursor)
-		if err != nil {
-			return apitypes.WebhookPage{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from this listing"}
-		}
-		after = parsed
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return apitypes.WebhookPage{}, err
 	}
-	rows, err := h.queries.ListWebhooks(ctx, ListWebhooksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int32(limit + 1)}) //nolint:gosec // The API bounds limit.
+	rows, err := h.queries.ListWebhooks(ctx, ListWebhooksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int64(limit) + 1})
 	if err != nil {
 		return apitypes.WebhookPage{}, fmt.Errorf("list webhooks: %w", err)
 	}
 	page := apitypes.WebhookPage{Webhooks: []apitypes.Webhook{}}
 	for n, row := range rows {
 		if n == limit {
-			next := rows[n-1].ID.String()
+			next := apitypes.EncodeCursor(rows[n-1].ID)
 			page.NextCursor = &next
 			break
 		}
@@ -91,8 +84,6 @@ func (h *Webhooks) List(ctx context.Context, workspace identity.WorkspaceID, cur
 	return page, nil
 }
 
-// Create registers a webhook. The workspace row lock orders creates, so the
-// limit holds.
 func (h *Webhooks) Create(ctx context.Context, workspace identity.WorkspaceID, in apitypes.WebhookCreate) (apitypes.Webhook, error) {
 	target, err := webhookURL(in.Url)
 	if err != nil {
@@ -127,7 +118,6 @@ func (h *Webhooks) Create(ctx context.Context, workspace identity.WorkspaceID, i
 	return webhookOut(row), nil
 }
 
-// Get returns one webhook.
 func (h *Webhooks) Get(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.Webhook, error) {
 	row, err := h.queries.GetWebhook(ctx, GetWebhookParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -191,7 +181,6 @@ func (h *Webhooks) Test(ctx context.Context, workspace identity.WorkspaceID, id 
 		if err != nil {
 			return fmt.Errorf("queue test delivery: %w", err)
 		}
-		// The deliverer runs at once rather than on its next tick.
 		return database.Notify(ctx, tx, database.ChannelCallback, "")
 	})
 	if err != nil {
@@ -206,15 +195,11 @@ func (h *Webhooks) Deliveries(ctx context.Context, workspace identity.WorkspaceI
 		return apitypes.WebhookDeliveryPage{}, err
 	}
 	before := int64(1<<63 - 1)
-	if cursor != "" {
-		parsed, err := strconv.ParseInt(cursor, 10, 64)
-		if err != nil {
-			return apitypes.WebhookDeliveryPage{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from this listing"}
-		}
-		before = parsed
+	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
+		return apitypes.WebhookDeliveryPage{}, err
 	}
 	rows, err := h.queries.ListWebhookDeliveries(ctx, ListWebhookDeliveriesParams{
-		WorkspaceID: uuid.UUID(workspace), WebhookID: id, Before: before, MaxRows: int32(limit + 1), //nolint:gosec // The API bounds limit.
+		WorkspaceID: uuid.UUID(workspace), WebhookID: id, Before: before, MaxRows: int64(limit) + 1,
 	})
 	if err != nil {
 		return apitypes.WebhookDeliveryPage{}, fmt.Errorf("list deliveries: %w", err)
@@ -222,7 +207,7 @@ func (h *Webhooks) Deliveries(ctx context.Context, workspace identity.WorkspaceI
 	page := apitypes.WebhookDeliveryPage{Deliveries: []apitypes.WebhookDelivery{}}
 	for n, row := range rows {
 		if n == limit {
-			next := strconv.FormatInt(rows[n-1].ID, 10)
+			next := apitypes.EncodeCursor(rows[n-1].ID)
 			page.NextCursor = &next
 			break
 		}
@@ -234,12 +219,11 @@ func (h *Webhooks) Deliveries(ctx context.Context, workspace identity.WorkspaceI
 func webhookURL(value string) (string, error) {
 	target, err := TargetURL(value)
 	if err != nil {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "url " + err.Error()}
+		return "", apitypes.Invalid("url %s", err)
 	}
 	return target, nil
 }
 
-// appNames is the distinct names of apps, empty for every app.
 func appNames(apps *[]apitypes.AppName) []string {
 	names := []string{}
 	if apps != nil {
@@ -286,28 +270,25 @@ func deliveryOut(row WebhookDelivery) apitypes.WebhookDelivery {
 	return out
 }
 
-// claimWebhooks leases up to n due webhook deliveries.
 func (c *Callbacks) claimWebhooks(ctx context.Context, n int) ([]ClaimDueWebhookDeliveriesRow, error) {
-	rows, err := c.queries.ClaimDueWebhookDeliveries(ctx, ClaimDueWebhookDeliveriesParams{LeaseSeconds: leaseSeconds, BatchSize: int32(n)}) //nolint:gosec // At most deliveryConcurrency.
+	rows, err := c.queries.ClaimDueWebhookDeliveries(ctx, ClaimDueWebhookDeliveriesParams{LeaseSeconds: leaseSeconds, BatchSize: int64(n)})
 	if err != nil {
 		return nil, fmt.Errorf("claim webhook deliveries: %w", err)
 	}
 	return rows, nil
 }
 
-// deliverWebhook sends one webhook delivery and records the outcome under
-// its lease.
 func (c *Callbacks) deliverWebhook(ctx context.Context, row ClaimDueWebhookDeliveriesRow) {
 	log := c.logger.With("delivery_id", row.ID, "event_id", row.EventID, "event", row.Event, "delivery", row.Deliveries)
 	status, retry, err := c.sendWebhook(ctx, row)
-	var answered *int32
+	var answered *int64
 	if status != 0 {
-		answered = new(int32(status)) //nolint:gosec // An HTTP status code.
+		answered = new(int64(status))
 	}
 	c.settle(ctx, log, "webhook delivery", row.Deliveries, retry, err,
-		func(state string, lastError *string) error {
+		func(state deliveryState, lastError *string) error {
 			return c.queries.FinishWebhookDelivery(ctx, FinishWebhookDeliveryParams{
-				ID: row.ID, Deliveries: row.Deliveries, State: state, ResponseStatus: answered, LastError: lastError,
+				ID: row.ID, Deliveries: row.Deliveries, State: string(state), ResponseStatus: answered, LastError: lastError,
 			})
 		},
 		func(lastError *string, delaySeconds float64) error {
@@ -317,8 +298,6 @@ func (c *Callbacks) deliverWebhook(ctx context.Context, row ClaimDueWebhookDeliv
 		})
 }
 
-// sendWebhook posts one event: {id, type, created_at, workspace, data},
-// signed as callbacks are, with the event id in X-Webhook-ID.
 func (c *Callbacks) sendWebhook(ctx context.Context, row ClaimDueWebhookDeliveriesRow) (status int, retry bool, err error) {
 	body, err := json.Marshal(map[string]any{
 		"id":         row.EventID.String(),

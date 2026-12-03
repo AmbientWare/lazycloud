@@ -11,40 +11,25 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
-// workloadState is the edge's view of a workload's ready containers and the
-// requests each runs. It is loaded on the first request and reloaded when a
-// container of the workload changes state.
 type workloadState struct {
-	id     uuid.UUID
-	loaded bool
-	// started numbers container-set reads and applied is the newest one
-	// applied, so a slow read never replaces a newer one.
+	id               uuid.UUID
+	loaded           bool
 	started, applied uint64
-	// stale is set when a reload could not be queued; the next waiting
-	// request reloads instead.
-	stale      bool
-	containers map[uuid.UUID]*slot
-	// changed is closed and replaced whenever a container appears, goes or
-	// frees capacity, waking waiting requests.
-	changed chan struct{}
+	stale            bool
+	containers       map[uuid.UUID]*slot
+	changed          chan struct{}
 }
 
-// slot is one ready container.
 type slot struct {
-	id      uuid.UUID
-	release uuid.UUID
-	version int
-	host    uuid.UUID
-	// traceparent is the trace of the container's start.
+	id          uuid.UUID
+	release     uuid.UUID
+	version     int
+	host        uuid.UUID
 	traceparent string
 	inflight    int
-	// avoid is set after the container answered busy or not running, until
-	// the next reload of the set says otherwise.
-	avoid time.Time
+	avoid       time.Time
 }
 
-// avoidFor keeps the edge off a container that refused a request, so other
-// containers or a reload get a chance first.
 const avoidFor = 200 * time.Millisecond
 
 func (ws *workloadState) wake() {
@@ -52,8 +37,6 @@ func (ws *workloadState) wake() {
 	ws.changed = make(chan struct{})
 }
 
-// state returns the workload's state, creating it unloaded. Call with e.mu
-// held.
 func (e *Edge) stateLocked(workload uuid.UUID) *workloadState {
 	ws := e.workloads[workload]
 	if ws == nil {
@@ -63,9 +46,6 @@ func (e *Edge) stateLocked(workload uuid.UUID) *workloadState {
 	return ws
 }
 
-// load reads the workload's ready containers into its state, keeping the
-// counts of containers still present. Each container's release is cached
-// first, since its settings bound the container's capacity.
 func (e *Edge) load(ctx context.Context, workload uuid.UUID) error {
 	e.mu.Lock()
 	ws := e.stateLocked(workload)
@@ -87,8 +67,6 @@ func (e *Edge) load(ctx context.Context, workload uuid.UUID) error {
 	return nil
 }
 
-// applyLocked replaces the workload's container set with the rows of read,
-// unless a newer read was applied already.
 func (e *Edge) applyLocked(ws *workloadState, read uint64, rows []execution.ReadyContainer) {
 	if read < ws.applied {
 		return
@@ -110,7 +88,6 @@ func (e *Edge) applyLocked(ws *workloadState, read uint64, rows []execution.Read
 	ws.wake()
 }
 
-// markChanged queues a reload of a tracked workload's containers.
 func (e *Edge) markChanged(workload uuid.UUID) {
 	e.mu.Lock()
 	ws, tracked := e.workloads[workload]
@@ -121,8 +98,6 @@ func (e *Edge) markChanged(workload uuid.UUID) {
 	select {
 	case e.refresh <- workload:
 	default:
-		// The queue is full; the next waiting request reloads, and a wake
-		// tells the waiting ones.
 		e.mu.Lock()
 		ws.stale = true
 		ws.wake()
@@ -130,7 +105,6 @@ func (e *Edge) markChanged(workload uuid.UUID) {
 	}
 }
 
-// refreshAll queues every tracked workload, after the listener reconnects.
 func (e *Edge) refreshAll() {
 	e.mu.Lock()
 	ids := make([]uuid.UUID, 0, len(e.workloads))
@@ -143,7 +117,6 @@ func (e *Edge) refreshAll() {
 	}
 }
 
-// refreshContainers reloads queued workloads one at a time until ctx ends.
 func (e *Edge) refreshContainers(ctx context.Context) {
 	for {
 		select {
@@ -157,32 +130,24 @@ func (e *Edge) refreshContainers(ctx context.Context) {
 	}
 }
 
-// Errors a request can end with before reaching a container.
 var (
 	errNoCapacity  = errors.New("no container became ready in time")
 	errTooManyWait = errors.New("too many requests are waiting for a container")
 )
 
-// releaseFailedError means the release's containers cannot start.
 type releaseFailedError struct{ reason string }
 
 func (e *releaseFailedError) Error() string { return e.reason }
 
-// lease is one request's hold on a container's capacity.
 type lease struct {
 	e     *Edge
 	ws    *workloadState
 	slot  *slot
 	load  *releaseLoad
 	ended bool
-	// cold says the request waited while no container of its release ran.
-	cold bool
+	cold  bool
 }
 
-// acquire waits until a container of t can take the request and holds one
-// unit of its capacity. The request counts as waiting until then, which the
-// edge publishes as demand, and as in flight after. It gives up at deadline,
-// when t's release cannot start, or with errTooManyWait past max_pending.
 func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*lease, error) {
 	e.mu.Lock()
 	ws := e.stateLocked(t.workload.id)
@@ -199,7 +164,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*leas
 		if waiting {
 			e.mu.Lock()
 			load.waiting--
-			load.sample(time.Now())
+			load.sampleLocked(time.Now())
 			e.mu.Unlock()
 		}
 	}()
@@ -214,11 +179,6 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*leas
 			}
 			continue
 		}
-		if !waiting {
-			// Found under the lock that counts the request, so the
-			// publisher never forgets a release a request counts against.
-			load = e.demandLocked(t.release)
-		}
 		s, any := e.pickLocked(ws, t)
 		if s != nil {
 			s.inflight++
@@ -226,44 +186,37 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*leas
 				load.waiting--
 				waiting = false
 			}
-			load.inFlight++
-			load.sample(time.Now())
+			load = e.countLocked(t.release, func(l *releaseLoad) { l.inFlight++ })
 			e.mu.Unlock()
 			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold}, nil
 		}
 		if !waiting {
-			if load.waiting >= t.release.maxPending {
+			if e.overPendingLocked(t.release) {
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}
-			load.waiting++
+			load = e.countLocked(t.release, func(l *releaseLoad) { l.waiting++ })
 			waiting = true
-			load.sample(time.Now())
 		}
 		cold = cold || !any
-		// A change that wakes the request before the next check is due,
-		// such as the container that failed to load stopping, is checked
-		// once it is due.
 		check := false
 		var recheck <-chan time.Time
 		if !any {
-			if wait := load.failureCheckIn(time.Now(), e.failureCheck); wait > 0 {
+			now := time.Now()
+			if wait := load.untilFailureCheck(now, e.failureCheck); wait > 0 {
 				recheck = time.After(wait)
 			} else {
+				load.checkedAt = now
 				check = true
 			}
 		}
 		changed := ws.changed
-		// A container the edge keeps off for a moment frees nothing when the
-		// moment passes, so the wait ends then too.
 		var avoided <-chan time.Time
 		if until := avoidedUntilLocked(ws); !until.IsZero() {
 			avoided = time.After(time.Until(until))
 		}
 		e.mu.Unlock()
 		if !any {
-			// No container of the release runs: publish now so planning
-			// starts one, and fail fast when the release cannot start.
 			e.kick(t.release.id)
 		}
 		if check {
@@ -283,8 +236,6 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time) (*leas
 	}
 }
 
-// pickLocked chooses the container with the most free capacity among those
-// that may serve t, and reports whether t has any container at all.
 func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
 	now := time.Now()
 	candidates := func(match func(*slot) bool) (*slot, bool) {
@@ -312,28 +263,26 @@ func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
 	if best, found := candidates(func(s *slot) bool { return s.release == t.release.id }); found || !t.latest {
 		return best, found
 	}
-	// The active release has no ready container yet: the newest deployed
-	// release older than it that has one keeps serving until it does. A
-	// release newer than the active one was rolled back from and never
-	// serves latest.
-	active := t.release.version
-	if active == nil {
+	predecessor, ok := servingPredecessorLocked(ws, t.release.version)
+	if !ok {
 		return nil, false
 	}
-	newest := 0
-	for _, s := range ws.containers {
-		if s.version > newest && s.version < *active {
-			newest = s.version
-		}
-	}
-	if newest == 0 {
-		return nil, false
-	}
-	return candidates(func(s *slot) bool { return s.version == newest })
+	return candidates(func(s *slot) bool { return s.version == predecessor })
 }
 
-// avoidedUntilLocked is when the last container the edge keeps off becomes
-// eligible again, or zero.
+func servingPredecessorLocked(ws *workloadState, active *int) (int, bool) {
+	if active == nil {
+		return 0, false
+	}
+	newestOlder := 0
+	for _, s := range ws.containers {
+		if s.version > newestOlder && s.version < *active {
+			newestOlder = s.version
+		}
+	}
+	return newestOlder, newestOlder > 0
+}
+
 func avoidedUntilLocked(ws *workloadState) time.Time {
 	now := time.Now()
 	var until time.Time
@@ -345,8 +294,6 @@ func avoidedUntilLocked(ws *workloadState) time.Time {
 	return until
 }
 
-// capacityLocked is the requests a container admits, from its own
-// release's settings.
 func (e *Edge) capacityLocked(s *slot) int {
 	if r := e.releases[s.release]; r != nil {
 		return r.capacity
@@ -354,7 +301,6 @@ func (e *Edge) capacityLocked(s *slot) int {
 	return 1
 }
 
-// end releases the lease's capacity and wakes waiting requests.
 func (l *lease) end() {
 	e := l.e
 	e.mu.Lock()
@@ -365,13 +311,11 @@ func (l *lease) end() {
 	l.ended = true
 	l.slot.inflight--
 	l.load.inFlight--
-	l.load.sample(time.Now())
+	l.load.sampleLocked(time.Now())
 	l.load.served++
 	l.ws.wake()
 }
 
-// refused ends the lease after the container refused the request, and
-// keeps other requests off it briefly.
 func (l *lease) refused(reload bool) {
 	l.e.mu.Lock()
 	l.slot.avoid = time.Now().Add(avoidFor)
@@ -382,12 +326,7 @@ func (l *lease) refused(reload bool) {
 	}
 }
 
-// checkFailure returns a releaseFailedError when the release's containers
-// cannot start. A request is a user action: it retries a release that
-// stopped starting, and fails with the start's error once execution holds it.
 func (e *Edge) checkFailure(ctx context.Context, t target) error {
-	// Billing refusing the account means planning starts nothing; the
-	// request is answered now.
 	if err := e.execution.AdmitCold(ctx, uuid.UUID(t.workload.workspace), t.release.spec); err != nil {
 		return err //nolint:wrapcheck // the typed refusal reaches fail
 	}

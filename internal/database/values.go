@@ -14,15 +14,6 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// Value is *p, or T's zero value for a nil p, such as a NULL column.
-func Value[T any](p *T) T {
-	if p == nil {
-		var zero T
-		return zero
-	}
-	return *p
-}
-
 // Truncate keeps at most limit bytes of s from its start, cut on a rune
 // boundary: PostgreSQL text refuses split UTF-8.
 func Truncate(s string, limit int) string {
@@ -46,4 +37,31 @@ func TruncateTail(s string, limit int) string {
 		start++
 	}
 	return "…" + s[start:]
+}
+
+// IsForeignKeyViolation reports whether err is PostgreSQL refusing a row
+// whose foreign key points at no row.
+func IsForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+// IntOf is *v as an int, or nil for a nil v, such as a NULL int4 column.
+func IntOf(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+// MaxPage is the most rows one listing page returns.
+const MaxPage = 1000
+
+// PageSize is limit capped at MaxPage, or 100 when limit is not positive.
+func PageSize[T ~int | ~int32](limit int) T {
+	if limit <= 0 {
+		return 100
+	}
+	return T(min(limit, MaxPage)) //nolint:gosec // At most MaxPage.
 }

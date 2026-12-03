@@ -7,9 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestADyingMountFailsItsStartOrItsContainer: whichever the agent sees
-// first, a mount appearing or its container exiting, a mount that dies
-// either fails the start that waits for it or is lost to its container.
 func TestADyingMountFailsItsStartOrItsContainer(t *testing.T) {
 	t.Parallel()
 	v := newVolumes(&Agent{})
@@ -23,9 +20,6 @@ func TestADyingMountFailsItsStartOrItsContainer(t *testing.T) {
 	}
 }
 
-// TestAMountKeyIsMadeOnce: starts and grant refreshes that ask for a
-// mount's key at once all get the key its files hold, so the mount and
-// the snapshotter never see different keys.
 func TestAMountKeyIsMadeOnce(t *testing.T) {
 	t.Parallel()
 	v := newVolumes(&Agent{cfg: Config{StateDir: t.TempDir()}})

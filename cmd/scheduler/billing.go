@@ -12,8 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// billingLoops meter usage, roll up balances, stop work accounts may not
-// pay for, reload credit and settle Stripe's deliveries.
 type billingLoops struct {
 	billing   *billing.Billing
 	execution *execution.Execution
@@ -21,8 +19,6 @@ type billingLoops struct {
 	logger    *slog.Logger
 }
 
-// newBillingLoops reads the Stripe credentials from the environment;
-// without them payments are off and metering still runs.
 func newBillingLoops(pool, session *pgxpool.Pool, exec *execution.Execution, store *storage.Storage, logger *slog.Logger) *billingLoops {
 	cfg := billing.ConfigFromEnv("", session)
 	if cfg.Stripe.SecretKey == "" {
@@ -35,15 +31,13 @@ func (b *billingLoops) loops(t ticks) []loop {
 	return []loop{
 		{name: "metering", cadence: cadence{every: t.metering}, pass: func(ctx context.Context) bool { b.meter(ctx); return false }},
 		{name: "payments", cadence: cadence{every: t.payments}, pass: steps(b.logger,
-			step{what: "stripe deliveries", do: discardContext(b.billing.ProcessEvents)},
-			step{what: "credit purchases", do: discardContext(b.billing.SweepPurchases)},
-			step{what: "plan changes", do: discardContext(b.billing.SettlePlanChanges)})},
+			step{what: "stripe deliveries", do: discardNoLogger(b.billing.ProcessEvents)},
+			step{what: "credit purchases", do: discardNoLogger(b.billing.SweepPurchases)},
+			step{what: "plan changes", do: discardNoLogger(b.billing.SettlePlanChanges)})},
 		{name: "retention", cadence: cadence{every: t.retention}, pass: func(ctx context.Context) bool { b.retain(ctx); return false }},
 	}
 }
 
-// retain starts and ends unfunded retention periods and deletes the data of
-// workspaces whose period passed without credit.
 func (b *billingLoops) retain(ctx context.Context) {
 	if _, err := b.billing.SweepRetention(ctx); err != nil {
 		b.logger.ErrorContext(ctx, "unfunded retention", "error", err)
@@ -74,9 +68,6 @@ func (b *billingLoops) retain(ctx context.Context) {
 	}
 }
 
-// meter runs one metering pass, rolls up every due balance, stops the
-// containers of accounts that may not run them and starts automatic
-// reloads. Each step logs its own failure and the next still runs.
 func (b *billingLoops) meter(ctx context.Context) {
 	if _, err := b.billing.Meter(ctx); err != nil {
 		b.logger.ErrorContext(ctx, "metering pass", "error", err)
@@ -109,7 +100,6 @@ func (b *billingLoops) meter(ctx context.Context) {
 			}
 		}
 	}
-	// A reload decides from settled balances; without a rollup it waits.
 	if rollupErr != nil {
 		return
 	}

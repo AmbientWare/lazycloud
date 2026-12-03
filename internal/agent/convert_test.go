@@ -24,13 +24,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 )
 
-// After its push a build converts each layer the server names and reports
-// its sizes, uploads the data in the parts it is given and the index, and
-// reports the parts' ETags, until the server names none. The server here
-// signs a layer's URLs once its sizes arrive, as the images owner does.
-// The layers come from the builder's own store, the one the build made
-// converted while the image pushes, so no blob is read back from the
-// registry.
 func TestAgentConvertsTheLayersTheServerNames(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -65,7 +58,6 @@ func TestAgentConvertsTheLayersTheServerNames(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		// Every object's first PUT fails as a store under load would.
 		if !failed[r.URL.Path] {
 			failed[r.URL.Path] = true
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -76,8 +68,6 @@ func TestAgentConvertsTheLayersTheServerNames(t *testing.T) {
 	}))
 	t.Cleanup(store.Close)
 
-	// The server reads the pushed image's layers from the first completion
-	// that names it.
 	var server *layerServer
 	e.server.mu.Lock()
 	e.server.answerBuild = func(r *hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse {
@@ -111,8 +101,6 @@ func TestAgentConvertsTheLayersTheServerNames(t *testing.T) {
 	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\nhead -c 3000000 /dev/urandom > /proof\nLAZYCLOUD_STEP\n")
 	start.GetStart().GetBuild().CacheRef = ""
 	container := start.GetStart().GetContainerId()
-	// The build reports once per conversion or upload that ends between
-	// two answers; the reports are drained until it exits.
 	exited, reports := make(chan struct{}), make(chan int, 1)
 	go func() {
 		n := 0

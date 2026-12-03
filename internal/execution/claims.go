@@ -13,6 +13,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -44,9 +45,6 @@ type ClaimedTask struct {
 	TraceParent string
 }
 
-// traceClaim records the task's wait in the queue, from when it became due
-// to its claim, in its trace, linked to the trace of the container that
-// claimed it. A task without a trace, such as a cron task, records none.
 func traceClaim(ctx context.Context, task ClaimedTask, due time.Time, container ContainerID, containerTrace string) {
 	if !telemetry.SpanContextOf(task.TraceParent).IsValid() {
 		return
@@ -69,7 +67,7 @@ type DependencyResult struct {
 // that is not ready claims nothing.
 func (e *Execution) ClaimTasks(ctx context.Context, listener *database.Listener, host compute.HostID, container ContainerID, maxTasks int, wait time.Duration) ([]ClaimedTask, error) {
 	release, err := e.queries.AssignedContainerRelease(ctx, AssignedContainerReleaseParams{
-		ID: uuid.UUID(container), HostID: hostUUID(host),
+		ID: uuid.UUID(container), HostID: host.Ref(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotAssigned
@@ -77,38 +75,18 @@ func (e *Execution) ClaimTasks(ctx context.Context, listener *database.Listener,
 	if err != nil {
 		return nil, fmt.Errorf("read container: %w", err)
 	}
-	// Subscribe before the first claim so a submit that commits in between
-	// still wakes this call.
-	wake, cancel := listener.Subscribe(database.ChannelClaim, release.String())
-	defer cancel()
-	deadline := time.Now().Add(wait)
-	for {
-		claimed, next, err := e.claimOnce(ctx, host, container, maxTasks)
-		if err != nil || len(claimed) > 0 {
-			return claimed, err
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, nil
-		}
-		if next != nil {
-			// A retry delay ends before the wait does.
-			remaining = min(remaining, max(time.Until(*next), 10*time.Millisecond))
-		}
-		timer := time.NewTimer(remaining)
-		select {
-		case <-wake:
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, nil
-		}
-		timer.Stop()
-	}
+	claimed, _, err := rereadOnWake(ctx, listener, database.ChannelClaim, []string{release.String()}, deadlineIn(wait),
+		func() (reading[[]ClaimedTask], error) {
+			claimed, next, err := e.claimOnce(ctx, host, container, maxTasks)
+			return reading[[]ClaimedTask]{result: claimed, done: len(claimed) > 0, recheckAt: next}, err
+		})
+	return claimed, err
 }
 
-// claimOnce claims in one transaction. When nothing is due it returns when
-// the next queued task of the release becomes due, if one exists.
+func (c LockContainerForClaimRow) runsTasks() bool {
+	return ContainerState(c.State) == ContainerReady && ContainerPurpose(c.Purpose) == PurposeServe
+}
+
 func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, container ContainerID, maxTasks int) ([]ClaimedTask, *time.Time, error) {
 	var claimed []ClaimedTask
 	var next *time.Time
@@ -124,9 +102,7 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 		if c.HostID == nil || *c.HostID != uuid.UUID(host) {
 			return ErrNotAssigned
 		}
-		// An instance or shell container of a function's release runs no
-		// tasks.
-		if ContainerState(c.State) != ContainerReady || ContainerPurpose(c.Purpose) != PurposeServe {
+		if !c.runsTasks() {
 			return nil
 		}
 		running, err := q.CountRunningAttemptsOnContainer(ctx, uuid.UUID(container))
@@ -144,7 +120,7 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 		}
 		rows, err := q.ClaimQueuedTasks(ctx, ClaimQueuedTasksParams{
 			ReleaseID:      c.ReleaseID,
-			MaxTasks:       int32(limit), //nolint:gosec // Bounded by the container's slots.
+			MaxTasks:       pick.ClampInt32(limit),
 			MaxInputBytes:  MaxClaimInputBytes,
 			ContainerID:    uuid.UUID(container),
 			TimeoutSeconds: float64(timeout),
@@ -171,8 +147,8 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 				Input:       Payload{Encoding: Encoding(row.Encoding), Data: row.Data}, Deadline: row.DeadlineAt,
 				Root: TaskID(row.RootTaskID), Parent: (*TaskID)(row.ParentTaskID),
 			}
-			claimed[n].TraceParent = database.Value(row.Traceparent)
-			traceClaim(ctx, claimed[n], row.AvailableAt, container, database.Value(c.Traceparent))
+			claimed[n].TraceParent = pick.Value(row.Traceparent)
+			traceClaim(ctx, claimed[n], row.AvailableAt, container, pick.Value(c.Traceparent))
 			ids[n] = row.TaskID
 			index[row.TaskID] = n
 		}

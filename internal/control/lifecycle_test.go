@@ -24,7 +24,6 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	if _, err := c.Deploy(t.Context(), ws, "billing", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{function("charge")}}); err != nil {
 		t.Fatal(err)
 	}
-	// Preparing a working-tree release creates an app that is not listed.
 	if _, err := c.PrepareRelease(t.Context(), ws, "scratch", function("probe")); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +45,6 @@ func TestAppPauseResumeAndDeleteFreeTheName(t *testing.T) {
 	if page, err := c.ListApps(t.Context(), ws, AppFilter{State: &state}, 10, ""); err != nil || len(page.Apps) != 1 || page.Apps[0].Name != "reports" {
 		t.Fatalf("paused apps %+v %v", page, err)
 	}
-	// Search matches part of the name on the server.
 	for term, want := range map[string]int{"ILL": 1, "port": 1, "nope": 0} {
 		if page, err := c.ListApps(t.Context(), ws, AppFilter{Search: &term}, 10, ""); err != nil || len(page.Apps) != want {
 			t.Fatalf("apps matching %q: %+v %v, want %d", term, page.Apps, err, want)
@@ -89,7 +87,6 @@ func TestDeploymentStopStartVersionsAndDelete(t *testing.T) {
 	if err != nil || len(list.Workloads) != 1 || *list.Workloads[0].Version != 2 {
 		t.Fatalf("deployments %+v %v", list, err)
 	}
-	// Search matches part of the workload or the app name.
 	for _, term := range []string{"MARIZ", "report"} {
 		if found, err := c.ListWorkloads(t.Context(), ws, WorkloadFilter{Search: &term}, 10, ""); err != nil || len(found.Workloads) != 1 {
 			t.Fatalf("deployments matching %q: %+v %v", term, found, err)
@@ -115,14 +112,14 @@ func TestDeploymentStopStartVersionsAndDelete(t *testing.T) {
 	}
 
 	versions, err := c.ListVersions(t.Context(), ws, id, 1, "")
-	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].Version != 2 || versions.Versions[0].Active || versions.Next != "2" {
+	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].Version != 2 || versions.Versions[0].Active || versions.Next == "" {
 		t.Fatalf("first version page %+v %v", versions, err)
 	}
 	versions, err = c.ListVersions(t.Context(), ws, id, 1, versions.Next)
 	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].ReleaseId != v1.Releases[0].Id || !versions.Versions[0].Active {
 		t.Fatalf("second version page %+v %v", versions, err)
 	}
-	if _, err := c.ListVersions(t.Context(), ws, id, 1, "x"); !errors.Is(err, ErrInvalidCursor) {
+	if _, err := c.ListVersions(t.Context(), ws, id, 1, "x"); !errors.Is(err, apitypes.ErrInvalidCursor) {
 		t.Fatalf("bad version cursor %v", err)
 	}
 
@@ -243,16 +240,12 @@ func TestPrepareReleaseReusesMatchingDefinitions(t *testing.T) {
 	if err != nil || fn.Id != deployed.Releases[0].Id {
 		t.Fatalf("active release after prepare %+v %v", fn, err)
 	}
-	// A later deploy of the prepared definition gets the next version.
 	next := deploy(t, c, ws, false, withConcurrency(function("summarize"), 2))
 	if *next.Releases[0].Version != 2 {
 		t.Fatalf("deploy after prepare at v%d", *next.Releases[0].Version)
 	}
 }
 
-// A stopped workload's or paused app's unchanged code runs from the laptop
-// on a working-tree release of its own, which execution admits while the
-// deployed release is held, and a repeated prepare reuses it.
 func TestHeldWorkloadsRunUnchangedWorkingTreeCalls(t *testing.T) {
 	t.Parallel()
 	for name, hold := range map[string]func(*Control, identity.WorkspaceID, WorkloadID) error{

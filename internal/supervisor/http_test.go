@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const httpApp = `
@@ -45,8 +46,6 @@ async def events(scope, receive, send):
 stream = app.asgi(name="stream")(events)
 `
 
-// httpHarness runs a supervisor serving one HTTP workload with the real
-// Python runner from the repository's virtual environment.
 type httpHarness struct {
 	*harness
 	link      *linkConn
@@ -114,7 +113,6 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 		t.Fatalf("request: %d %q", status, body)
 	}
 
-	// Two workers of one request each are full while two slow requests run.
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
@@ -123,7 +121,6 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 			}
 		})
 	}
-	// Output outside attempts reaches the agent without an attempt id.
 	output := h.handling(t, 2)
 	status, header, _ := h.get(t, "")
 	if status != http.StatusServiceUnavailable || header.Get(BusyHeader) != BusyFull {
@@ -138,8 +135,6 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 	}
 }
 
-// handling reads the container output outside attempts until n requests
-// for the default word are being handled, and returns it.
 func (h *httpHarness) handling(t *testing.T, n int) string {
 	t.Helper()
 	var output strings.Builder
@@ -189,16 +184,16 @@ func TestSupervisorDrainFinishesRequestsAndRefusesNewOnes(t *testing.T) {
 	}()
 	h.handling(t, 1)
 	h.link.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
-	// Requests the supervisor took before the drain reached it succeed.
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	testkit.Eventually(t, "requests are refused as draining", func() bool {
 		status, header, _ := h.get(t, "word=probe")
 		if status == http.StatusServiceUnavailable && header.Get(BusyHeader) == BusyDraining {
-			break
+			return true
 		}
-		if status != http.StatusOK || time.Now().After(deadline) {
+		if status != http.StatusOK {
 			t.Fatalf("request while draining: %d busy=%q", status, header.Get(BusyHeader))
 		}
-	}
+		return false
+	})
 	if status := <-done; status != http.StatusOK {
 		t.Fatalf("request in flight at the drain: %d", status)
 	}
@@ -230,16 +225,9 @@ func TestSupervisorReloadServesNewSourceAfterRequestsFinish(t *testing.T) {
 	if body := <-done; body != `{"word": "VERSION"}` {
 		t.Fatalf("request in flight at the reload: %q", body)
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for {
+	testkit.Eventually(t, "the edited source answers", func() bool {
 		status, _, body := h.get(t, "")
-		if status == http.StatusOK && body == `{"word": "EDITED"}` {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("after reload: %d %q", status, body)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return status == http.StatusOK && body == `{"word": "EDITED"}`
+	})
 	t.Logf("reload to the edited source answering: %s", time.Since(reloaded))
 }

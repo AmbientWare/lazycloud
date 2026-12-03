@@ -10,8 +10,6 @@ where c.host_id = @host_id and c.state = 'starting'
 order by c.id;
 
 -- name: IdleDrainingContainersOnHost :many
--- An HTTP container has no attempts; its supervisor finishes the requests in
--- flight, which may take the release's timeout.
 select c.id,
        (case when coalesce(r.spec ? 'http', false) then coalesce((r.spec ->> 'timeout_seconds')::int, 0) else 0 end)::int as grace_seconds
 from containers c
@@ -21,9 +19,6 @@ where c.host_id = @host_id and c.state = 'draining'
 order by c.id;
 
 -- name: EndedAttemptsOnHost :many
--- Attempts that ended without their slot knowing: the host kills them. A
--- lost attempt on a live container was stopped by request or omitted from a
--- report, and its slot must not keep running it.
 select a.id, a.container_id
 from containers c
 join attempts a on a.container_id = c.id
@@ -33,7 +28,6 @@ where c.host_id = @host_id and c.state in ('ready', 'draining')
 order by a.id;
 
 -- name: LiveImagesOnHost :many
--- The image references the host's live containers were started with.
 select distinct image_reference::text
 from containers
 where host_id = @host_id and state <> 'stopped' and image_reference is not null
@@ -44,14 +38,10 @@ update containers set image_reference = @reference
 where id = @id and host_id = @host_id and state = 'starting';
 
 -- name: ContainerWorkload :one
--- The workspace and workload of a live function container on the host.
 select workspace_id, workload_id::uuid as workload_id from containers
 where id = @id and host_id = @host_id and state <> 'stopped' and workload_id is not null;
 
 -- name: VolumePeers :many
--- The other online hosts of the host's region that run a live container of
--- the workspace and serve a volume cache, those with the newest container
--- first.
 select h.peer_address
 from containers c
 join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> ''
@@ -62,6 +52,5 @@ order by max(c.created_at) desc
 limit @max_peers;
 
 -- name: ContainerImage :one
--- The workspace and image reference of a live container on the host.
 select workspace_id, image_reference::text as reference from containers
 where id = @id and host_id = @host_id and state <> 'stopped' and image_reference is not null;

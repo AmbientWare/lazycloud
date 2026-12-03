@@ -14,8 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// Starts of one archive share its download, and a start whose deadline
-// ends the shared download leaves a start with time left to fetch it.
 func TestASharedDownloadOutlivesAnotherStartsDeadline(t *testing.T) {
 	t.Parallel()
 	archive := []byte("the archive")

@@ -5,24 +5,20 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 // Redacted replaces a secret value in task output.
 const Redacted = "********"
 
-// minRedactBytes is the shortest value redacted. Shorter values would mask
-// ordinary text without hiding anything worth hiding.
 const minRedactBytes = 4
 
-// redactor replaces secret values in output. Output arrives in chunks, so a
-// stream holds back a tail that could begin a value until the next chunk
-// shows whether it does.
 type redactor struct {
 	values   []string
 	replacer *strings.Replacer
 }
 
-// newRedactor redacts the values of the named environment variables.
 func newRedactor(names []string) *redactor {
 	var values []string
 	for _, name := range names {
@@ -33,7 +29,6 @@ func newRedactor(names []string) *redactor {
 	if len(values) == 0 {
 		return nil
 	}
-	// Longer values first, so a value containing another is replaced whole.
 	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
 	values = slices.Compact(values)
 	pairs := make([]string, 0, 2*len(values))
@@ -43,7 +38,6 @@ func newRedactor(names []string) *redactor {
 	return &redactor{values: values, replacer: strings.NewReplacer(pairs...)}
 }
 
-// all redacts a complete text, such as an error message.
 func (r *redactor) all(text string) string {
 	if r == nil {
 		return text
@@ -51,22 +45,32 @@ func (r *redactor) all(text string) string {
 	return r.replacer.Replace(text)
 }
 
-// containedIn reports whether data holds a value. Pickles store strings as
-// UTF-8, so a value in an exception's text appears verbatim.
-func (r *redactor) containedIn(data []byte) bool {
+func (r *redactor) redactFailure(f *hostproto.TaskFailure) {
+	if f == nil {
+		return
+	}
+	if e := f.GetError(); e != nil {
+		e.Message, e.Traceback = r.all(e.GetMessage()), r.all(e.GetTraceback())
+	}
+	if r.pickleHoldsSecret(f.GetException()) {
+		f.Exception = nil
+	}
+}
+
+// pickleHoldsSecret reports whether pickled holds a value. Pickles store
+// strings as UTF-8, so a value in an exception's text appears verbatim.
+func (r *redactor) pickleHoldsSecret(pickled []byte) bool {
 	if r == nil {
 		return false
 	}
 	for _, v := range r.values {
-		if bytes.Contains(data, []byte(v)) {
+		if bytes.Contains(pickled, []byte(v)) {
 			return true
 		}
 	}
 	return false
 }
 
-// stream redacts pending+text and returns what can be emitted, keeping in
-// pending a tail that may be the start of a value. flush emits everything.
 func (r *redactor) stream(pending *string, text string, flush bool) string {
 	if r == nil {
 		return text
@@ -80,8 +84,6 @@ func (r *redactor) stream(pending *string, text string, flush bool) string {
 	return text[:len(text)-hold]
 }
 
-// partialTail is the length of the longest suffix of text that is a proper
-// prefix of a value.
 func (r *redactor) partialTail(text string) int {
 	longest := 0
 	for _, v := range r.values {

@@ -23,8 +23,7 @@ type ArtifactCharges struct {
 // ledger and prices storedBytes for a month. Artifacts are billed as volume
 // storage.
 func ArtifactCost(ctx context.Context, db DBTX, workspace uuid.UUID, storedBytes int64, now time.Time) (ArtifactCharges, error) {
-	now = now.UTC()
-	since := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	since := monthStart(now)
 	accrued, err := New(db).WorkspaceArtifactCost(ctx, WorkspaceArtifactCostParams{WorkspaceID: workspace, Since: since})
 	if err != nil {
 		return ArtifactCharges{}, fmt.Errorf("read artifact cost: %w", err)

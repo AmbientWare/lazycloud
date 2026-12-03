@@ -13,8 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// A function container may drive only the instances it started, and never
-// workload control; a container of any other kind or purpose reaches nothing.
 func TestContainersCannotControlWorkloadsTheyDidNotStart(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -52,15 +50,12 @@ select workspace_id, release_id, (select workload_id from releases where id = re
 			t.Errorf("%s %s from a function container: %d %s %v", r.method, r.target, reply.status, reply.body, err)
 		}
 	}
-	// The instance itself reaches nothing, not even its workspace's secrets.
 	reply, err := call(ctx, h.client, execution.ContainerID(other), "GET", "/v1/workspaces/ws/secrets", nil, nil)
 	if err != nil || reply.status != 403 {
 		t.Fatalf("secrets from an instance: %d %s %v", reply.status, reply.body, err)
 	}
 }
 
-// A host may only report an image by digest in the workspace's filesystem
-// repository.
 func TestFilesystemImagesMustLandInTheWorkspaceRepository(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -96,8 +91,6 @@ func TestFilesystemImagesMustLandInTheWorkspaceRepository(t *testing.T) {
 	}
 }
 
-// A pod is ready once its first port answers; a sandbox's ports are for
-// what runs in it later, so its start names none to wait for.
 func TestSandboxesDoNotWaitForTheirPorts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -125,8 +118,6 @@ func TestSandboxesDoNotWaitForTheirPorts(t *testing.T) {
 	}
 }
 
-// A policy change on a placed container returns once its host applied it,
-// and says so when the host could not.
 func TestNetworkChangesWaitForTheHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)

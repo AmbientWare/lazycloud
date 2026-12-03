@@ -8,12 +8,9 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// Each region's quotas are stored as read, a failed region stores none and
-// is not read again before the recheck, and a quota refusal holds the
-// class at no room. The planner subtracts
-// what the fleet runs (TestQuotaRoomsAndSpotPricesSteerPurchases).
 func TestQuotaReadsAreStoredAndARefusalCoolsTheClass(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
@@ -34,17 +31,15 @@ func TestQuotaReadsAreStoredAndARefusalCoolsTheClass(t *testing.T) {
 	if stored != 6 || err == nil || !strings.Contains(err.Error(), "us-west-1") {
 		t.Fatalf("refresh stored %d (%v), want six us-east-2 quotas and the us-west-1 failure", stored, err)
 	}
-	// Read or failed, a region waits the recheck before the next read.
 	reads := len(emulator.calls("GetServiceQuota"))
 	if _, err := o.compute.RefreshQuotas(t.Context(), discard()); err != nil || len(emulator.calls("GetServiceQuota")) != reads {
 		t.Fatalf("a second refresh read %d quotas (%v), want none before the recheck", len(emulator.calls("GetServiceQuota"))-reads, err)
 	}
-	// A G Spot launch refused for quota cools every G Spot type there.
 	ec2.refuse = func(call awsCall) (awsReply, bool) {
 		return ec2Error(http.StatusBadRequest, "VcpuLimitExceeded", "You have requested more vCPU capacity than your current vCPU limit"),
 			call.Action == "RunInstances"
 	}
-	run(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, instance_type, market)
+	dbtest.Exec(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, instance_type, market)
 values ('g', 'offline', 'platform', 'aws', 'requested', 3500, 14::bigint << 30, 'T4', 1, 'us-east-2', 'g4dn.xlarge', 'spot')`)
 	if n := launch(t, o); n != 0 {
 		t.Fatalf("launched %d past the quota", n)

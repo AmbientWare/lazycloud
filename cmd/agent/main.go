@@ -25,19 +25,18 @@ import (
 	"syscall"
 
 	"github.com/AmbientWare/lazycloud/internal/agent"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// Exit statuses the service unit acts on.
 const (
-	// exitStopped (EX_CONFIG) means restarting cannot help: the agent is
-	// not root, the credential was revoked, the join was refused or
-	// preflight failed. The unit does not restart it.
 	exitStopped = 78
-	// exitRestart (EX_TEMPFAIL) follows an installed update; the unit
-	// restarts into the new release.
-	exitRestart = 75
 	exitUsage   = 2
+)
+
+const (
+	enrollmentEnv     = "LAZYCLOUD_JOIN_TOKEN"
+	onlyServerSampled = 0.0
 )
 
 const usage = `usage:
@@ -51,12 +50,12 @@ Run "lazycloud-agent join -h" for the flags.
 `
 
 func main() {
-	format, err := telemetry.LogFormatFromEnv(telemetry.LogText)
+	logger, err := telemetry.LoggerFromEnv("agent", telemetry.LogText)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent:", err)
 		os.Exit(exitUsage)
 	}
-	os.Exit(run(os.Args[1:], telemetry.NewLogger(os.Stderr, format, "agent")))
+	os.Exit(run(os.Args[1:], logger))
 }
 
 func run(args []string, logger *slog.Logger) int {
@@ -76,8 +75,6 @@ func run(args []string, logger *slog.Logger) int {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n%s", args[0], usage)
 		return exitUsage
 	}
-	// The agent binds volumes and mounts disks, which take CAP_SYS_ADMIN,
-	// and installs and manages the snapshotter and systemd units.
 	if os.Geteuid() != 0 {
 		fmt.Fprintf(os.Stderr, "error: lazycloud-agent %s requires root; rerun with sudo\n", args[0])
 		return exitStopped
@@ -113,19 +110,9 @@ func run(args []string, logger *slog.Logger) int {
 }
 
 func join(cfg agent.Config) int {
-	telemetryConfig, err := telemetry.ConfigFromEnv("agent", cfg.Version)
-	if err != nil {
-		cfg.Logger.Error("invalid configuration", "error", err)
-		return exitUsage
-	}
-	if telemetryConfig.OTLPEndpoint == "" {
-		// The agent's spans reach the server's collector through the
-		// session, and only in traces the server sampled.
-		telemetryConfig.OTLPEndpoint, telemetryConfig.OTLPInsecure, telemetryConfig.SampleRatio = "unix://"+cfg.TraceSocket, true, 0
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	tel, err := telemetry.New(ctx, telemetryConfig)
+	tel, err := telemetry.StartOnHost(ctx, "agent", cfg.Version, new(onlyServerSampled))
 	if err != nil {
 		cfg.Logger.Error("telemetry failed", "error", err)
 		return 1
@@ -144,7 +131,7 @@ func join(cfg agent.Config) int {
 		return 0
 	case errors.Is(err, agent.ErrUpdateInstalled):
 		cfg.Logger.Info("restarting into the new release")
-		return exitRestart
+		return agent.ExitRestart
 	case errors.Is(err, agent.ErrCredentialRevoked):
 		cfg.Logger.Error("host credential revoked", "error", err)
 		return exitStopped
@@ -156,8 +143,6 @@ func join(cfg agent.Config) int {
 	return 1
 }
 
-// joinFlags are the join command's flags. install-service takes the same
-// flags and passes them to the service.
 type joinFlags struct {
 	set       *flag.FlagSet
 	cfg       agent.Config
@@ -181,8 +166,7 @@ func newJoinFlags(name string) *joinFlags {
 	f.BoolVar(&cfg.ServerPlaintext, "server-plaintext", os.Getenv("LAZYCLOUD_SERVER_PLAINTEXT") == "true", "dial a loopback server without TLS")
 	f.StringVar(&cfg.StateDir, "state-dir", envOr("LAZYCLOUD_AGENT_STATE_DIR", "/var/lib/lazycloud/agent"), "host identity, source cache and container state")
 	f.StringVar(&cfg.SocketDir, "socket-dir", envOr("LAZYCLOUD_AGENT_SOCKET_DIR", "/run/lazycloud-agent"), "short directory for per-container link sockets")
-	// -help prints defaults, so parse reads the token's from the environment.
-	f.StringVar(&cfg.JoinToken, "join-token", "", "single-use token that enrolls the host on first start (LAZYCLOUD_JOIN_TOKEN)")
+	f.StringVar(&cfg.JoinToken, "join-token", "", "single-use token that enrolls the host on first start ("+enrollmentEnv+")")
 	f.StringVar(&cfg.JoinTokenFile, "join-token-file", os.Getenv("LAZYCLOUD_JOIN_TOKEN_FILE"), "file holding the join token; deleted once the host is enrolled")
 	f.StringVar(&cfg.CloudHostID, "cloud-host-id", os.Getenv("LAZYCLOUD_CLOUD_HOST_ID"), "enroll this EC2 instance as the given host with its instance profile")
 	f.StringVar(&cfg.IMDSEndpoint, "imds-endpoint", os.Getenv("LAZYCLOUD_IMDS_ENDPOINT"), "instance metadata endpoint; set, the agent reports Spot interruptions")
@@ -219,7 +203,6 @@ func parseJoin(args []string) (agent.Config, error) {
 	return j.cfg, nil
 }
 
-// parse reads and checks the flags.
 func (j *joinFlags) parse(args []string) error {
 	if err := j.set.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -228,7 +211,8 @@ func (j *joinFlags) parse(args []string) error {
 		return fmt.Errorf("unexpected argument %q", j.set.Arg(0))
 	}
 	cfg := &j.cfg
-	cfg.JoinToken = cmp.Or(cfg.JoinToken, os.Getenv("LAZYCLOUD_JOIN_TOKEN"))
+	keptOutOfHelp := os.Getenv(enrollmentEnv)
+	cfg.JoinToken = cmp.Or(cfg.JoinToken, keptOutOfHelp)
 	if cfg.Server == "" {
 		return errors.New("--server or LAZYCLOUD_SERVER is required")
 	}
@@ -290,16 +274,24 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// agentVersion is the release the agent runs: the VERSION file its release
-// archive holds beside the executable, so the binary is the same in every
-// release that changes no host code. A build outside a release reports its
-// revision.
 func agentVersion() string {
-	if exe, err := os.Executable(); err == nil {
-		if data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "VERSION")); err == nil && strings.TrimSpace(string(data)) != "" {
-			return strings.TrimSpace(string(data))
-		}
+	if version, ok := releaseVersion(); ok {
+		return version
 	}
+	return buildRevision()
+}
+
+func releaseVersion() (string, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), hostproto.ReleaseVersionFile))
+	version := strings.TrimSpace(string(data))
+	return version, err == nil && version != ""
+}
+
+func buildRevision() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "unknown"

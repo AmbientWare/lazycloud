@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Capacity is what a host offers to containers.
@@ -40,6 +42,39 @@ func (r HostReport) architecture() string {
 	return "amd64"
 }
 
+type enrollment struct {
+	token        string
+	tokenHash    []byte
+	gpuCount     int32
+	architecture string
+	preflight    []byte
+}
+
+func newEnrollment(report HostReport) (enrollment, error) {
+	token, digest, err := identity.NewToken()
+	if err != nil {
+		return enrollment{}, err
+	}
+	preflight, err := json.Marshal(pick.NonNil(report.Preflight))
+	if err != nil {
+		return enrollment{}, fmt.Errorf("encode preflight: %w", err)
+	}
+	gpus, err := reportedCount(report.Capacity.GPUCount, "GPUs")
+	if err != nil {
+		return enrollment{}, err
+	}
+	return enrollment{
+		token: token, tokenHash: digest, gpuCount: gpus, architecture: report.architecture(), preflight: preflight,
+	}, nil
+}
+
+func reportedCount(n int, what string) (int32, error) {
+	if n < 0 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("the host reported %d %s", n, what)
+	}
+	return int32(n), nil
+}
+
 // CreateJoinToken issues a single-use token that enrolls one platform host
 // before ttl passes.
 func (c *Compute) CreateJoinToken(ctx context.Context, ttl time.Duration) (string, time.Time, error) {
@@ -60,13 +95,9 @@ func (c *Compute) CreateJoinToken(ctx context.Context, ttl time.Duration) (strin
 // machine whose error-severity preflight check failed is enrolled as failed
 // so its owner sees why, and never takes work.
 func (c *Compute) Enroll(ctx context.Context, joinToken string, report HostReport) (HostID, string, error) {
-	hostToken, digest, err := identity.NewToken()
+	e, err := newEnrollment(report)
 	if err != nil {
-		return HostID{}, "", err
-	}
-	preflight, err := json.Marshal(nonNil(report.Preflight))
-	if err != nil {
-		return HostID{}, "", fmt.Errorf("encode preflight: %w", err)
+		return HostID{}, "", fmt.Errorf("enroll: %w", err)
 	}
 	var id uuid.UUID
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
@@ -80,10 +111,9 @@ func (c *Compute) Enroll(ctx context.Context, joinToken string, report HostRepor
 		}
 		if used.HostID == nil {
 			id, err = q.InsertPlatformHost(ctx, InsertPlatformHostParams{
-				Name: report.Hostname, TokenHash: digest,
+				Name: report.Hostname, TokenHash: e.tokenHash,
 				CpuMillis: report.Capacity.CPUMillis, MemoryBytes: report.Capacity.MemoryBytes,
-				GpuType: report.Capacity.GPUType, GpuCount: int32(report.Capacity.GPUCount), //nolint:gosec // GPU counts are small.
-				Architecture: report.architecture(), Preflight: preflight,
+				GpuType: report.Capacity.GPUType, GpuCount: e.gpuCount, Architecture: e.architecture, Preflight: e.preflight,
 			})
 			if err != nil {
 				return fmt.Errorf("insert host: %w", err)
@@ -96,13 +126,11 @@ func (c *Compute) Enroll(ctx context.Context, joinToken string, report HostRepor
 			failure = new(string(FailurePreflight))
 		}
 		id, err = q.EnrollMachine(ctx, EnrollMachineParams{
-			ID: *used.HostID, TokenHash: digest, Phase: string(phase), PhaseMessage: message, Failure: failure,
+			ID: *used.HostID, TokenHash: e.tokenHash, Phase: string(phase), PhaseMessage: message, Failure: failure,
 			CpuMillis: report.Capacity.CPUMillis, MemoryBytes: report.Capacity.MemoryBytes,
-			GpuType: report.Capacity.GPUType, GpuCount: int32(report.Capacity.GPUCount), //nolint:gosec // GPU counts are small.
-			Architecture: report.architecture(), Preflight: preflight,
+			GpuType: report.Capacity.GPUType, GpuCount: e.gpuCount, Architecture: e.architecture, Preflight: e.preflight,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// The machine joined with another token meanwhile or was removed.
 			return ErrInvalidJoinToken
 		}
 		if err != nil {
@@ -113,10 +141,9 @@ func (c *Compute) Enroll(ctx context.Context, joinToken string, report HostRepor
 	if err != nil {
 		return HostID{}, "", fmt.Errorf("enroll: %w", err)
 	}
-	return HostID(id), hostToken, nil
+	return HostID(id), e.token, nil
 }
 
-// failedChecks are the messages of failed error-severity checks.
 func failedChecks(checks []PreflightCheck) []string {
 	var out []string
 	for _, c := range checks {
@@ -125,13 +152,6 @@ func failedChecks(checks []PreflightCheck) []string {
 		}
 	}
 	return out
-}
-
-func nonNil[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
 }
 
 // AuthenticateHost resolves a host token.
@@ -146,7 +166,6 @@ func (c *Compute) AuthenticateHost(ctx context.Context, token string) (HostID, e
 	return HostID(id), nil
 }
 
-// SessionEpoch orders a host's sessions; only the latest acts for the host.
 type SessionEpoch int64
 
 // SessionOpen is what a host reports when its session opens.
@@ -171,8 +190,16 @@ type SessionOpen struct {
 // the epoch that supersedes every earlier session. A joining host becomes
 // ready; a reserve's moves are settleSession's.
 func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen) (SessionEpoch, error) {
+	gpus, err := reportedCount(open.Capacity.GPUCount, "GPUs")
+	if err != nil {
+		return 0, fmt.Errorf("open session: %w", err)
+	}
+	slots, err := reportedCount(open.Capacity.DiskSlots, "disk slots")
+	if err != nil {
+		return 0, fmt.Errorf("open session: %w", err)
+	}
 	var epoch int64
-	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
 			return err
 		}
@@ -181,8 +208,7 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
 			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, PeerAddress: open.PeerAddress,
 			CpuMillis: open.Capacity.CPUMillis, MemoryBytes: open.Capacity.MemoryBytes,
-			GpuType: open.Capacity.GPUType, GpuCount: int32(open.Capacity.GPUCount), //nolint:gosec // GPU counts are small.
-			DiskSlots: int32(open.Capacity.DiskSlots), //nolint:gosec // Bounded by the data volume.
+			GpuType: open.Capacity.GPUType, GpuCount: gpus, DiskSlots: slots,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUnknownHost

@@ -65,11 +65,8 @@ order by created_at
 limit @max_rows;
 
 -- name: DeleteExpiredArtifactRows :exec
--- Rows whose bytes are gone; the condition matches ExpiredArtifacts.
-delete from artifacts
-where id = any(@ids::uuid[])
-  and ((state = 'stored' and expires_at <= now())
-       or (state = 'uploading' and created_at < now() - interval '1 day'));
+-- Rows whose bytes are gone.
+delete from artifacts where id = any(@ids::uuid[]);
 
 -- name: ArtifactIDs :many
 -- The ids among ids that still have a row.

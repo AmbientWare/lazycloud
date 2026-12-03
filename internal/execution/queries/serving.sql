@@ -1,8 +1,4 @@
 -- name: ServingReleases :many
--- Releases after @after_id whose containers follow traffic or a preview
--- instead of queued tasks: HTTP workloads and previews with live containers,
--- unexpired edge demand, a live preview or a warm minimum. Each source reads
--- live rows only.
 with candidates as (
     select c.release_id
     from containers c
@@ -83,9 +79,6 @@ set in_flight = excluded.in_flight, waiting = excluded.waiting, window_peak = ex
 delete from endpoint_loads where expires_at < now() - interval '1 hour';
 
 -- name: ReadyContainers :many
--- Ready serve containers of the workload's releases with their hosts,
--- newest version first and then the oldest container. Reads the
--- containers_workload_live partial index.
 select c.id, c.host_id, c.release_id::uuid as release_id, r.version, c.traceparent
 from containers c
 join releases r on r.id = c.release_id

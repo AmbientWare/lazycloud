@@ -10,13 +10,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// An app's request listing pages newest first through its own requests, and
-// reads none of the workspace's other apps' requests however many there are.
 func TestRequestListingReadsOnlyTheAppsRequests(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := newTestEdge(t, pool)
-	ws, wl, rel, _ := releaseFixture(t, pool)
+	ws, wl, rel, _, _ := releaseFixture(t, pool)
 	var other, otherRelease uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
 with a as (insert into apps (workspace_id, name, state) values ($1, 'busy', 'active') returning id),
@@ -35,7 +33,6 @@ select uuidv7(), $1, $2, $3, 'GET', '/', 200, now(), 1, 0, 0 from generate_serie
 	}
 	exec(wl, rel, 3)
 	exec(other, otherRelease, 5_000)
-	// Other workspaces' workloads, as the table holds in production.
 	if _, err := pool.Exec(t.Context(), `
 with ws as (insert into workspaces (name) select 'ws' || n from generate_series(1, 30) n returning id),
      a as (insert into apps (workspace_id, name, state) select id, 'app', 'active' from ws returning id, workspace_id),
@@ -74,7 +71,6 @@ from r join w on w.id = r.workload_id join a on a.id = w.app_id, generate_series
 	}
 }
 
-// planNode is one node of a JSON query plan.
 type planNode struct {
 	Relation string     `json:"Relation Name"`
 	Rows     float64    `json:"Actual Rows"`
@@ -83,8 +79,6 @@ type planNode struct {
 	Plans    []planNode `json:"Plans"`
 }
 
-// rowsOn is how many rows the plan's scans of relation returned or filtered
-// out.
 func (n planNode) rowsOn(relation string) int {
 	read := 0
 	if n.Relation == relation {

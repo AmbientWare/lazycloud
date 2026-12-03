@@ -22,14 +22,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// fireBatch bounds the schedules one transaction claims.
 const fireBatch = 100
 
-// noArguments is the cloudpickled `{"args": [], "kwargs": {}}` every
-// occurrence passes: a scheduled function takes no
-// arguments, and a pickled input keeps a cloudpickled result, so any return
-// value is kept. It is plain protocol-4 pickle of builtins.
-var noArguments = []byte("\x80\x04\x95\x19\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x04args\x94]\x94\x8c\x06kwargs\x94}\x94u.") //nolint:gochecknoglobals // constant bytes
+// noArgumentsPickle is pickle protocol 4 of `{"args": [], "kwargs": {}}`.
+var noArgumentsPickle = []byte("\x80\x04\x95\x19\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x04args\x94]\x94\x8c\x06kwargs\x94}\x94u.") //nolint:gochecknoglobals // constant bytes
 
 // Apply makes workload's schedule match expression, the normalized cron of
 // its active release, inside the deploy transaction tx. An unchanged
@@ -61,7 +57,6 @@ func Apply(ctx context.Context, tx pgx.Tx, workload uuid.UUID, expression *strin
 	if err := q.ReplaceSchedule(ctx, ReplaceScheduleParams{WorkloadID: workload, Expression: *expression, NextFireAt: next}); err != nil {
 		return fmt.Errorf("replace schedule: %w", err)
 	}
-	// A quiet scheduler sleeps until the earliest occurrence it knew of.
 	return database.Notify(ctx, tx, Channel, workload.String())
 }
 
@@ -76,7 +71,6 @@ type Schedules struct {
 	execution *execution.Execution
 }
 
-// NewSchedules returns the schedules owner, admitting through e.
 func NewSchedules(pool *pgxpool.Pool, e *execution.Execution) *Schedules {
 	return &Schedules{pool: pool, queries: New(pool), execution: e}
 }
@@ -131,8 +125,6 @@ func (s *Schedules) fireBatch(ctx context.Context, logger *slog.Logger) (int, er
 	return claimed, nil
 }
 
-// admit submits one occurrence under a savepoint. It returns the task, or
-// why there is none.
 func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRow) (*execution.TaskID, string) {
 	scheduledFor := row.NextFireAt
 	var task *execution.TaskID
@@ -141,7 +133,7 @@ func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRo
 			Workspace:    identity.WorkspaceID(row.WorkspaceID),
 			App:          row.AppName,
 			Function:     row.FunctionName,
-			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingCloudpickle, Data: noArguments}}},
+			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingCloudpickle, Data: noArgumentsPickle}}},
 			ScheduledFor: &scheduledFor,
 		})
 		if err != nil {

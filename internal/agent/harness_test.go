@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -34,67 +33,31 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// The images tests start, pinned so that the image cache serves them.
-// Hosts pull their copies in the test registry, which copies names, so no
-// run reads Docker Hub.
 const (
-	testImage   = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	alpineImage = "docker.io/library/python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4"
-	// ungrantedImage is pulled by no test, so no grant of it exists.
+	testImage      = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
+	alpineImage    = "docker.io/library/python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4"
 	ungrantedImage = "docker.io/library/python:3.11-alpine@sha256:d9368b3a5ac59afea7b5d4f2e2aea0941dbf9fdee9c369c5bec00b98244bc929"
 )
 
-// supervisorBinary is built once per test binary by TestMain, which also
-// fills copies.
 var (
 	supervisorBinary string //nolint:gochecknoglobals // Set once in TestMain.
 	copies           = map[string]string{}
 )
 
-// testPlatform is the platform the test images are pulled for.
 var testPlatform = v1.Platform{OS: "linux", Architecture: runtime.GOARCH}
 
-// startRegistry runs a registry from the image cache on a loopback port
-// and returns its address and how to remove it.
-func startRegistry(ctx context.Context) (string, func(), error) {
-	image, err := imagefstest.Load(ctx, testRegistryImage, testPlatform)
+func startTestRegistry(t *testing.T) string {
+	t.Helper()
+	address, stop, err := imagefstest.StartRegistry(t.Context())
 	if err != nil {
-		return "", nil, err
+		t.Fatal(err)
 	}
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", image).Output()
-	if err != nil {
-		return "", nil, fmt.Errorf("start registry: %w", withStderr(err))
-	}
-	id := strings.TrimSpace(string(out))
-	stop := func() { _ = exec.CommandContext(context.WithoutCancel(ctx), "docker", "rm", "-f", id).Run() }
-	port, err := exec.CommandContext(ctx, "docker", "port", id, "5000/tcp").Output()
-	if err != nil {
-		stop()
-		return "", nil, fmt.Errorf("registry port: %w", withStderr(err))
-	}
-	address := strings.TrimSpace(strings.Split(string(port), "\n")[0])
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		resp, err := http.Get("http://" + address + "/v2/") //nolint:noctx // Readiness probe.
-		if err == nil {
-			_ = resp.Body.Close()
-			return address, stop, nil
-		}
-		if time.Now().After(deadline) {
-			stop()
-			return "", nil, fmt.Errorf("registry did not start: %w", err)
-		}
-	}
-}
-
-// withStderr adds what a failed command printed to err.
-func withStderr(err error) error {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
-	}
-	return err
+	t.Cleanup(stop)
+	return address
 }
 
 func TestMain(m *testing.M) {
@@ -102,14 +65,10 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	supervisorBinary = filepath.Join(dir, "supervisor")
-	build := exec.CommandContext(context.Background(), "go", "build", "-o", supervisorBinary, "../../cmd/supervisor")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	build.Stdout, build.Stderr = os.Stdout, os.Stderr
-	if err := build.Run(); err != nil {
-		panic(fmt.Sprintf("build supervisor: %v", err))
+	if supervisorBinary, err = supervisortest.Build(context.Background(), dir); err != nil {
+		panic(err)
 	}
-	registry, stopRegistry, err := startRegistry(context.Background())
+	registry, stopRegistry, err := imagefstest.StartRegistry(context.Background())
 	if err != nil {
 		panic(err)
 	}
@@ -131,9 +90,6 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	code := m.Run()
-	// The images the tests pulled read their layers from the test store,
-	// whose buckets go next; left behind, they would serve later runs of
-	// other tests unreadable files.
 	for _, image := range copies {
 		out, err := exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", image).CombinedOutput()
 		if exec.CommandContext(context.Background(), "docker", "image", "inspect", image).Run() == nil {
@@ -150,32 +106,25 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// platformImage is how the server answers a platform image the tests
-// converted: hosts here pull its copy in the test registry.
 func platformImage(reference string) *hostproto.PlatformImage {
 	return &hostproto.PlatformImage{Reference: reference, Image: copies[reference], Platform: "linux/" + runtime.GOARCH, Layers: imageLayers[reference]}
 }
 
-// env is one test's server, source store, state directory and agents.
 type env struct {
-	t        *testing.T
-	id       string
-	server   *hostServer
-	grpc     *grpc.Server
-	address  string
-	stateDir string
-	docker   *client.Client
-	source   *hostproto.Source
-	// metricsInterval overrides the agent's sampling interval.
+	t               *testing.T
+	id              string
+	server          *hostServer
+	grpc            *grpc.Server
+	address         string
+	stateDir        string
+	docker          *client.Client
+	source          *hostproto.Source
 	metricsInterval time.Duration
 	geesefs         string
-	// running is the agent startAgent last started.
-	running *runningAgent
-	// logs holds what the test's agents logged.
-	logs *lockedLog
+	running         *runningAgent
+	logs            *lockedLog
 }
 
-// lockedLog collects log lines from the agents' goroutines.
 type lockedLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -187,8 +136,6 @@ func (l *lockedLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// logged returns the first line the test's agents logged holding every
-// one of words, or empty.
 func (e *env) logged(words ...string) string {
 	e.logs.mu.Lock()
 	defer e.logs.mu.Unlock()
@@ -210,8 +157,6 @@ func newEnv(t *testing.T) *env {
 		t.Fatalf("docker is required for agent tests: %v", err)
 	}
 	e := &env{t: t, id: "agent-test-" + uuid.NewString()[:8], server: newHostServer(), docker: docker, logs: &lockedLog{}}
-	// As the server does once it converted them, sessions answer the
-	// platform images the Hello names with their grants.
 	e.server.answerPlatform = func(named []string) []*hostproto.PlatformImage {
 		var platform []*hostproto.PlatformImage
 		for _, ref := range named {
@@ -220,17 +165,21 @@ func newEnv(t *testing.T) *env {
 		return platform
 	}
 	e.grpc, e.address = e.server.serve(t, "127.0.0.1:0")
-	e.stateDir = shortDir(t)
+	e.stateDir = testkit.ShortDir(t)
 	e.source = serveSource(t, "../supervisor/testdata/workspace")
 	t.Cleanup(func() {
 		e.grpc.Stop()
 		e.removeContainers()
 		_ = docker.Close()
 	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			e.dumpMounts()
+		}
+	})
 	return e
 }
 
-// removeContainers deletes every container this test created.
 func (e *env) removeContainers() {
 	ctx := context.Background()
 	list, err := e.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "lazycloud.agent="+e.id)})
@@ -239,7 +188,6 @@ func (e *env) removeContainers() {
 		return
 	}
 	for _, c := range list.Items {
-		// The agent may be removing a container it saw exit.
 		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
 			e.t.Errorf("remove test container: %v", err)
 		}
@@ -259,16 +207,6 @@ type runningAgent struct {
 	done   chan error
 }
 
-// testRuntime is the Docker runtime workload containers run with:
-// LAZYCLOUD_TEST_OCI_RUNTIME, runsc for gVisor, or runc.
-func testRuntime() string {
-	if runtime := os.Getenv("LAZYCLOUD_TEST_OCI_RUNTIME"); runtime != "" {
-		return runtime
-	}
-	return "runc"
-}
-
-// startAgent runs an agent; configure adjusts its configuration.
 func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 	e.t.Helper()
 	runtimeDir, err := filepath.Abs("../supervisor/testdata/runtime")
@@ -285,7 +223,7 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		JoinToken:       e.server.joinToken,
 		RuntimeDir:      runtimeDir,
 		SupervisorPath:  supervisorBinary,
-		OCIRuntime:      testRuntime(),
+		OCIRuntime:      imagefstest.OCIRuntime(),
 		GeeseFSPath:     e.geesefs,
 		TrustBundle:     HostTrustBundle(),
 		BuildNetwork:    "host",
@@ -315,7 +253,6 @@ func (a *runningAgent) stop() {
 	a.done <- nil
 }
 
-// exited waits for Run to return on its own.
 func (a *runningAgent) exited(t *testing.T) error {
 	t.Helper()
 	select {
@@ -328,8 +265,6 @@ func (a *runningAgent) exited(t *testing.T) error {
 	}
 }
 
-// agentExit yields Run's result if the running agent returns; failExited
-// puts it back for stop and fails the test with it.
 func (e *env) agentExit() <-chan error {
 	if e.running == nil {
 		return nil
@@ -370,8 +305,6 @@ func (e *env) session() *serverSession {
 	}
 }
 
-// phase waits for container's report of phase; a container that exits
-// first fails the test with its exit.
 func (s *serverSession) phase(t *testing.T, container string, phase hostproto.ContainerPhase) *hostproto.ContainerReport {
 	t.Helper()
 	report := s.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
@@ -384,9 +317,6 @@ func (s *serverSession) phase(t *testing.T, container string, phase hostproto.Co
 	return report
 }
 
-// adoptedReady waits until an adopted container is ready: in the Hello when
-// its supervisor reconnected before the session opened, or in a later
-// report.
 func (s *serverSession) adoptedReady(t *testing.T, container string) {
 	t.Helper()
 	for _, r := range s.hello.GetContainers() {
@@ -421,7 +351,6 @@ func cancelCommand(container, attempt string) *hostproto.ServerMessage {
 	}}}
 }
 
-// task queues a JSON task and returns its attempt id.
 func (e *env) task(container, input string) string {
 	attempt := uuid.NewString()
 	e.server.enqueue(container, &hostproto.ClaimedTask{
@@ -448,7 +377,6 @@ func (e *env) completion(attempt string) *hostproto.CompleteTaskRequest {
 	}
 }
 
-// serveSource zips dir and serves it the way a presigned URL would.
 func serveSource(t *testing.T, dir string) *hostproto.Source {
 	t.Helper()
 	var buf bytes.Buffer

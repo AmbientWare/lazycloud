@@ -38,36 +38,30 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
-	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// dashboardURL is the public origin the handler trusts for browser
-// requests; webhookSecret signs test Resend deliveries.
 const (
 	dashboardURL  = "https://dashboard.test"
 	webhookSecret = "whsec_dGVzdC13ZWJob29rLXNlY3JldC1rZXk="
 )
 
 type env struct {
-	t         *testing.T
-	pool      *pgxpool.Pool
-	url       string
-	execution *execution.Execution
-	compute   *compute.Compute
-	identity  *identity.Identity
-	github    *identitytest.GitHub
-	owner     string
-	outsider  string
-	// distDir holds agent release archives for /install/agent.
-	distDir string
-	// containerAPI serves the operations to container principals.
+	t            *testing.T
+	pool         *pgxpool.Pool
+	url          string
+	execution    *execution.Execution
+	compute      *compute.Compute
+	identity     *identity.Identity
+	github       *identitytest.GitHub
+	owner        string
+	outsider     string
+	distDir      string
 	containerAPI http.Handler
 }
 
-// document is the OpenAPI document the handlers validate against, parsed
-// once for the test binary as a server parses it once.
 var document *openapi3.T
 
 func TestMain(m *testing.M) {
@@ -80,19 +74,13 @@ func TestMain(m *testing.M) {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	return newEnvWith(t, observability.DefaultChangesConfig())
-}
-
-// newEnvWith is newEnv with the change hub's limits.
-func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
-	t.Helper()
 	ctx := t.Context()
 	pool := dbtest.New(t)
-	listener := database.NewListener(pool, slog.New(slog.DiscardHandler), database.ChannelTask, database.ChannelTaskFinished, database.ChannelClaim, database.ChannelLogs)
+	listener := database.NewListener(pool, slog.New(slog.DiscardHandler), api.Channels()...)
 	runCtx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = listener.Run(runCtx) })
-	changes, err := observability.NewChanges(pool, changesConfig, nil, slog.New(slog.DiscardHandler))
+	changes, err := observability.NewChanges(pool, observability.DefaultChangesConfig(), nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +90,6 @@ func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
 	}
 	wg.Go(func() { _ = changes.Run(runCtx) })
 	t.Cleanup(func() { stop(); wg.Wait() })
-	// The hub resets every subscriber once it listens; streams opened
-	// after that see every later change.
 	select {
 	case <-probe.Reset():
 		probe.Close()
@@ -119,17 +105,13 @@ func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
 	comp := compute.NewCompute(pool, e, compute.Config{InstallURL: "https://install.test", ServerAddress: "hosts.test:443"})
 	dist := t.TempDir()
 	logger := slog.New(slog.DiscardHandler)
-	masterKey, err := secrets.NewFileKey(make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	bill := billing.NewBilling(pool, billing.Config{PublicURL: dashboardURL}, logger)
-	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush}, logger)
+	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := storage.NewStorage(pool, storagetest.Config(t), comp)
-	secretStore := secrets.NewSecrets(pool, masterKey)
+	secretStore := secretstest.New(t, pool)
 	im, err := images.NewImages(pool, e, secretStore, store, images.Config{
 		Registry: "registry.example.com", Repository: "lazycloud", PlatformTransferBackoff: images.PlatformTransferBackoff,
 	})
@@ -144,7 +126,15 @@ func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
 		Compute: comp, Schedules: schedules.NewSchedules(pool, e), Edge: edges, Webhooks: callbacks.NewWebhooks(pool), Secrets: secretStore,
 	}
 	cfg := api.Config{PublicURL: dashboardURL, ResendWebhookSecret: webhookSecret, ClientReleaseVersion: "9.9.9", AgentDistDir: dist}
-	server := httptest.NewServer(api.NewHandler(document, owners, cfg, logger))
+	handler, err := api.NewHandler(document, owners, cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containerAPI, err := api.NewContainerHandler(document, owners, cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
 	for _, email := range []string{"owner@example.com", "outsider@example.com"} {
@@ -152,8 +142,6 @@ func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Waived accounts are held to Business limits, so these tests
-		// are not held to Free's; the billing tests cover plans.
 		if _, err := bill.SetComplimentary(ctx, uuid.UUID(user), true); err != nil {
 			t.Fatal(err)
 		}
@@ -171,35 +159,13 @@ func newEnvWith(t *testing.T, changesConfig observability.ChangesConfig) *env {
 	}
 	return &env{
 		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, github: gh, owner: owner, outsider: outsider,
-		distDir: dist, containerAPI: api.NewContainerHandler(document, owners, cfg, logger),
+		distDir: dist, containerAPI: containerAPI,
 	}
 }
 
-// do sends a request and decodes the response into out. It is safe off the
-// test goroutine: failures are reported and return status 0.
 func (e *env) do(method, path, token string, body any, out any) int {
 	e.t.Helper()
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			e.t.Error(err)
-			return 0
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	req, err := http.NewRequestWithContext(e.t.Context(), method, e.url+path, reader)
-	if err != nil {
-		e.t.Error(err)
-		return 0
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send(method, path, token, body, nil)
 	if err != nil {
 		e.t.Error(err)
 		return 0
@@ -218,8 +184,31 @@ func (e *env) do(method, path, token string, body any, out any) int {
 	return resp.StatusCode
 }
 
-// deploy uploads a source archive through the returned presigned URL and
-// deploys a function using it.
+func (e *env) send(method, path, token string, body any, header http.Header) (*http.Response, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(e.t.Context(), method, e.url+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return http.DefaultClient.Do(req)
+}
+
 func (e *env) deploy() apitypes.Deployment {
 	e.t.Helper()
 	archive := make([]byte, 512)
@@ -260,8 +249,6 @@ func (e *env) deploy() apitypes.Deployment {
 	return d
 }
 
-// A deployed function answers on its own host, so deploy and workload
-// reads say where, as they do for endpoints.
 func TestDeployedFunctionsReportWhereTheyAnswer(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -298,12 +285,10 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 	if status := e.do("GET", path, e.owner, nil, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {
 		t.Fatalf("missing workload: %d %+v", status, apiErr)
 	}
-	// The schema rejects a malformed digest before any handler runs.
 	if status := e.do("POST", "/v1/workspaces/acme/sources", e.owner,
 		map[string]any{"sha256": "XYZ", "size_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
 		t.Fatalf("bad digest: %d %+v", status, apiErr)
 	}
-	// Deploying a source that was never uploaded is refused.
 	spec := map[string]any{
 		"kind": "function", "name": "f", "handler": "m:f", "source": map[string]any{"sha256": strings.Repeat("0", 64)},
 		"image": map[string]any{"python_version": "3.12"}, "resources": map[string]any{"cpu_millis": 1000, "memory_mib": 512},
@@ -314,9 +299,6 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 	}
 }
 
-// Every workspace operation authorizes its caller: members and
-// administrators reach the workspace, a token only its own workspace, and a
-// container only its workspace and never the operations it may not call.
 func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -330,9 +312,6 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One operation of each kind: a workspace resource, a workload by path,
-	// one a container may not call, a call forwarded to a container, and a
-	// workspace operation identity authorizes.
 	ops := []string{
 		"/secrets", "/apps/reports/workloads/function/summarize_sales", "/sandboxes",
 		"/containers/" + uuid.NewString() + "/files?path=/", "",
@@ -389,8 +368,6 @@ returning workspace_id, id`).Scan(&workspace, &container); err != nil {
 			t.Errorf("container GET %s: %d %s, want %d", path, status, message, want)
 		}
 	}
-	// Refused operations are refused as such, before the workspace is
-	// checked.
 	for _, path := range []string{"/v1/workspaces/acme/sandboxes", "/v1/workspaces/other/sandboxes"} {
 		if status, message := fromContainer(path); status != http.StatusForbidden || !strings.Contains(message, "inside a container") {
 			t.Errorf("container GET %s: %d %s", path, status, message)
@@ -398,9 +375,6 @@ returning workspace_id, id`).Scan(&workspace, &container); err != nil {
 	}
 }
 
-// runOnHost claims the task as a host would and completes it with result
-// after writing a log line. It runs off the test goroutine, so it reports
-// failures without stopping the test.
 func (e *env) runOnHost(result string) {
 	ctx := e.t.Context()
 	var hostID, containerID uuid.UUID
@@ -463,13 +437,7 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		t.Fatalf("early result: %d %+v", status, apiErr)
 	}
 
-	// Follow the log over HTTP while the host runs the task.
-	req, err := http.NewRequestWithContext(t.Context(), "GET", e.url+taskPath+"/logs?follow=true", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+e.owner)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("GET", taskPath+"/logs?follow=true", e.owner, nil, nil)
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("logs: %v %v", resp, err)
 	}
@@ -492,7 +460,6 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 		}
 		lines = append(lines, entry)
 	}
-	// The stream ended on its own once the task finished.
 	if len(lines) != 1 || lines[0].Data != "summing\n" || lines[0].Attempt != 1 {
 		t.Fatalf("log lines %+v", lines)
 	}
@@ -577,7 +544,6 @@ func TestWaitTasksResponseStaysWithinTheInlineBudget(t *testing.T) {
 	for n, task := range submitted.Tasks {
 		ids[n] = task.Id
 	}
-	// Each display is about 200 KB of HTML that escaping would grow sixfold.
 	if _, err := e.pool.Exec(t.Context(), `
 with done as (update tasks set status = 'succeeded', finished_at = now() where id = any($1) returning id)
 insert into task_results (task_id, encoding, data, display)
@@ -586,17 +552,7 @@ select id, 'cloudpickle', '\x80', jsonb_build_object('text', 'page',
 from done`, ids); err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(apitypes.WaitTasksRequest{TaskIds: ids})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), "POST", e.url+"/v1/workspaces/acme/tasks/wait", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+e.owner)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("POST", "/v1/workspaces/acme/tasks/wait", e.owner, apitypes.WaitTasksRequest{TaskIds: ids}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,27 +571,14 @@ from done`, ids); err != nil {
 			inline++
 		}
 	}
-	// The task views come on top of the 4 MiB of results.
 	if len(got.Tasks) != len(ids) || inline == 0 || inline == len(ids) || len(data) > 4<<20+64<<10 {
 		t.Fatalf("%d of %d tasks inline in %d bytes", inline, len(got.Tasks), len(data))
 	}
 }
 
-// runEvents posts a RunTask request and returns the response's status and
-// content type with a reader of its events.
 func (e *env) runEvents(path string, body apitypes.RunTaskRequest) (int, string, func() (apitypes.TaskRunEvent, bool)) {
 	e.t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(e.t.Context(), "POST", e.url+path, bytes.NewReader(encoded))
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+e.owner)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("POST", path, e.owner, body, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -686,7 +629,6 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 		t.Fatalf("event after the final one: %+v", extra)
 	}
 
-	// A task still queued when the wait passes ends the stream with its state.
 	started := time.Now()
 	_, _, next = e.runEvents(fnPath+"/run?wait_seconds=1", apitypes.RunTaskRequest{Input: input})
 	if first, ok := next(); !ok || first.Task == nil {
@@ -700,7 +642,6 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 		t.Fatalf("the stream did not end after the wait: %s", time.Since(started))
 	}
 
-	// Admission failures are error responses, not streams.
 	var apiErr apitypes.Error
 	missing := "/v1/workspaces/acme/apps/reports/workloads/function/missing/run"
 	if status := e.do("POST", missing, e.owner, apitypes.RunTaskRequest{Input: input}, &apiErr); status != 404 || apiErr.Code != apitypes.NotFound {

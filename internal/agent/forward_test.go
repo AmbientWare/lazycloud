@@ -20,10 +20,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/supervisor"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// newForwardingAgent runs a data link for one started container without
-// Docker, whose control socket a test serves.
 func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	t.Helper()
 	server := newHostServer()
@@ -32,13 +32,13 @@ func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := shortDir(t)
+	dir := testkit.ShortDir(t)
 	layers, _ := testLayerSources(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
 		cfg:        Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
 		log:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		host:       hostproto.NewHostServiceClient(conn),
+		payload:    hostproto.NewHostServiceClient(conn),
 		layers:     layers,
 		ctx:        ctx,
 		drain:      ctx,
@@ -61,8 +61,6 @@ func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	return server.data, c
 }
 
-// serveControl serves handler on the container's control socket, as its
-// supervisor does.
 func serveControl(t *testing.T, c *container, handler http.Handler) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(c.linkDir(), controlSocketName))
@@ -74,8 +72,6 @@ func serveControl(t *testing.T, c *container, handler http.Handler) {
 	t.Cleanup(func() { _ = server.Close() })
 }
 
-// tunnelTo answers a lazycloud-tunnel upgrade by joining the connection to
-// address, as the supervisor's port tunnels do.
 func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address string) {
 	t.Helper()
 	upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", address)
@@ -88,7 +84,7 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 		t.Error(err)
 		return
 	}
-	_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + tunnelProtocol + "\r\n\r\n")
+	_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + supervisor.TunnelProtocol + "\r\n\r\n")
 	_ = buffered.Flush()
 	go func() {
 		_, _ = io.Copy(upstream, buffered)
@@ -99,11 +95,6 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 	_ = upstream.Close()
 }
 
-// Control requests reach the container's control socket with their bodies;
-// port requests reach the port through a supervisor tunnel that later
-// requests reuse, and a client upgrade still tunnels. A refused port, a
-// container not running here and an unstarted one answer NOT_RUNNING, since
-// nothing reached a workload.
 func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	t.Parallel()
 	data, c := newForwardingAgent(t)
@@ -124,7 +115,7 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	var tunnels atomic.Int32
 	serveControl(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/ports/"+appPort && r.Header.Get("Upgrade") == tunnelProtocol:
+		case r.URL.Path == "/ports/"+appPort && r.Header.Get("Upgrade") == supervisor.TunnelProtocol:
 			tunnels.Add(1)
 			tunnelTo(t, w, r, app.Listener.Addr().String())
 		case strings.HasPrefix(r.URL.Path, "/ports/"):
@@ -184,8 +175,6 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	}
 }
 
-// A workload that swaps its supervisor's socket for a symlink reaches
-// nothing through it: on the host the link would lead to another socket.
 func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	t.Parallel()
 	data, c := newForwardingAgent(t)
@@ -214,7 +203,6 @@ func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	}
 }
 
-// A filesystem archive past what the container can store fails the read.
 func TestFilesystemArchiveStopsAtTheContainersDisks(t *testing.T) {
 	t.Parallel()
 	_, c := newForwardingAgent(t)
@@ -230,10 +218,9 @@ func strconvAtoi32(s string) (int32, error) {
 	return n, err
 }
 
-// The handshake reader keeps bytes the supervisor sent right after its 101.
 func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 	t.Parallel()
-	socket := filepath.Join(shortDir(t), controlSocketName)
+	socket := filepath.Join(testkit.ShortDir(t), controlSocketName)
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +232,7 @@ func TestPortTunnelKeepsBytesSentWithTheUpgrade(t *testing.T) {
 			return
 		}
 		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+tunnelProtocol+"\r\nConnection: Upgrade\r\n\r\nearly")
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+supervisor.TunnelProtocol+"\r\nConnection: Upgrade\r\n\r\nearly")
 		_ = conn.Close()
 	}()
 	conn, err := dialPort(t.Context(), socket, 8000)

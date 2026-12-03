@@ -6,20 +6,19 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// ListVolumes returns a page of volumes.
 func (s *server) ListVolumes(ctx context.Context, req ListVolumesRequestObject) (ListVolumesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListVolumes(ctx, ws.ID, valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListVolumes(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
 	return ListVolumes200JSONResponse(page), nil
 }
 
-// CreateVolume creates a volume or returns the active one of the name.
 func (s *server) CreateVolume(ctx context.Context, req CreateVolumeRequestObject) (CreateVolumeResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	volume, err := s.owners.Storage.CreateVolume(ctx, ws.ID, req.Body.Name)
@@ -29,7 +28,6 @@ func (s *server) CreateVolume(ctx context.Context, req CreateVolumeRequestObject
 	return CreateVolume200JSONResponse(volume), nil
 }
 
-// DeleteVolume deletes a volume that no live container mounts.
 func (s *server) DeleteVolume(ctx context.Context, req DeleteVolumeRequestObject) (DeleteVolumeResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.DeleteVolume(ctx, ws.ID, req.Volume); err != nil {
@@ -38,27 +36,24 @@ func (s *server) DeleteVolume(ctx context.Context, req DeleteVolumeRequestObject
 	return DeleteVolume204Response{}, nil
 }
 
-// ListVolumeFiles lists one directory.
 func (s *server) ListVolumeFiles(ctx context.Context, req ListVolumeFilesRequestObject) (ListVolumeFilesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListVolumeFiles(ctx, ws.ID, req.Volume, valueOr(req.Params.Path, ""), valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 1000))
+	page, err := s.owners.Storage.ListVolumeFiles(ctx, ws.ID, req.Volume, pick.Value(req.Params.Path), pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 1000))
 	if err != nil {
 		return nil, err
 	}
 	return ListVolumeFiles200JSONResponse(page), nil
 }
 
-// StatVolumeFile describes a file or directory.
 func (s *server) StatVolumeFile(ctx context.Context, req StatVolumeFileRequestObject) (StatVolumeFileResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	file, err := s.owners.Storage.StatVolumeFile(ctx, ws.ID, req.Volume, valueOr(req.Params.Path, ""))
+	file, err := s.owners.Storage.StatVolumeFile(ctx, ws.ID, req.Volume, pick.Value(req.Params.Path))
 	if err != nil {
 		return nil, err
 	}
 	return StatVolumeFile200JSONResponse(file), nil
 }
 
-// RemoveVolumeFiles removes a file or a directory tree.
 func (s *server) RemoveVolumeFiles(ctx context.Context, req RemoveVolumeFilesRequestObject) (RemoveVolumeFilesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	removed, err := s.owners.Storage.RemoveVolumeFiles(ctx, ws.ID, req.Volume, req.Params.Path)
@@ -68,7 +63,6 @@ func (s *server) RemoveVolumeFiles(ctx context.Context, req RemoveVolumeFilesReq
 	return RemoveVolumeFiles200JSONResponse{Removed: removed}, nil
 }
 
-// MoveVolumeFile moves a file or directory.
 func (s *server) MoveVolumeFile(ctx context.Context, req MoveVolumeFileRequestObject) (MoveVolumeFileResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	file, err := s.owners.Storage.MoveVolumeFile(ctx, ws.ID, req.Volume, req.Body.From, req.Body.To)
@@ -78,7 +72,6 @@ func (s *server) MoveVolumeFile(ctx context.Context, req MoveVolumeFileRequestOb
 	return MoveVolumeFile200JSONResponse(file), nil
 }
 
-// PresignVolumeFile presigns one file request.
 func (s *server) PresignVolumeFile(ctx context.Context, req PresignVolumeFileRequestObject) (PresignVolumeFileResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	url, err := s.owners.Storage.PresignVolumeFile(ctx, ws.ID, req.Volume, *req.Body)
@@ -88,7 +81,6 @@ func (s *server) PresignVolumeFile(ctx context.Context, req PresignVolumeFileReq
 	return PresignVolumeFile200JSONResponse(url), nil
 }
 
-// CreateVolumeUpload starts a multipart upload.
 func (s *server) CreateVolumeUpload(ctx context.Context, req CreateVolumeUploadRequestObject) (CreateVolumeUploadResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	upload, err := s.owners.Storage.CreateVolumeUpload(ctx, ws.ID, req.Volume, *req.Body)
@@ -98,7 +90,6 @@ func (s *server) CreateVolumeUpload(ctx context.Context, req CreateVolumeUploadR
 	return CreateVolumeUpload200JSONResponse(upload), nil
 }
 
-// CompleteVolumeUpload completes a multipart upload.
 func (s *server) CompleteVolumeUpload(ctx context.Context, req CompleteVolumeUploadRequestObject) (CompleteVolumeUploadResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	file, err := s.owners.Storage.CompleteVolumeUpload(ctx, ws.ID, req.Volume, *req.Body)
@@ -108,7 +99,6 @@ func (s *server) CompleteVolumeUpload(ctx context.Context, req CompleteVolumeUpl
 	return CompleteVolumeUpload200JSONResponse(file), nil
 }
 
-// AbortVolumeUpload aborts a multipart upload.
 func (s *server) AbortVolumeUpload(ctx context.Context, req AbortVolumeUploadRequestObject) (AbortVolumeUploadResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.AbortVolumeUpload(ctx, ws.ID, req.Volume, *req.Body); err != nil {
@@ -117,17 +107,15 @@ func (s *server) AbortVolumeUpload(ctx context.Context, req AbortVolumeUploadReq
 	return AbortVolumeUpload204Response{}, nil
 }
 
-// ListDisks returns a page of disks.
 func (s *server) ListDisks(ctx context.Context, req ListDisksRequestObject) (ListDisksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListDisks(ctx, ws.ID, valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListDisks(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
 	return ListDisks200JSONResponse(page), nil
 }
 
-// DeleteDisk deletes a disk no container holds.
 func (s *server) DeleteDisk(ctx context.Context, req DeleteDiskRequestObject) (DeleteDiskResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.DeleteDisk(ctx, ws.ID, req.Disk); err != nil {
@@ -136,26 +124,21 @@ func (s *server) DeleteDisk(ctx context.Context, req DeleteDiskRequestObject) (D
 	return DeleteDisk204Response{}, nil
 }
 
-// ListArtifacts returns a filtered page of artifacts.
 func (s *server) ListArtifacts(ctx context.Context, req ListArtifactsRequestObject) (ListArtifactsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p := req.Params
 	page, err := s.owners.Storage.ListArtifacts(ctx, ws.ID, storage.ArtifactFilter{
 		Task: p.TaskId, App: p.App, Search: p.Search, ContentType: p.ContentType,
 		CreatedAfter: p.CreatedAfter, CreatedBefore: p.CreatedBefore,
-	}, valueOr(p.Cursor, ""), valueOr(p.Limit, 50))
+	}, pick.Value(p.Cursor), pick.Or(p.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
 	return ListArtifacts200JSONResponse(page), nil
 }
 
-// CreateArtifact starts saving an artifact.
 func (s *server) CreateArtifact(ctx context.Context, req CreateArtifactRequestObject) (CreateArtifactResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	// Inside a container an artifact belongs to the task whose attempt is
-	// running there, which the container API established; the body cannot
-	// name another task.
 	if c, ok := containerFrom(ctx); ok && (c.Task == nil || *c.Task != req.Body.TaskId) {
 		return nil, identity.ErrForbidden
 	}
@@ -166,17 +149,15 @@ func (s *server) CreateArtifact(ctx context.Context, req CreateArtifactRequestOb
 	return CreateArtifact201JSONResponse(upload), nil
 }
 
-// CompleteArtifact records an uploaded artifact.
 func (s *server) CompleteArtifact(ctx context.Context, req CompleteArtifactRequestObject) (CompleteArtifactResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	artifact, err := s.owners.Storage.CompleteArtifact(ctx, ws.ID, req.Artifact, valueOr(req.Body.Parts, nil))
+	artifact, err := s.owners.Storage.CompleteArtifact(ctx, ws.ID, req.Artifact, pick.Or(req.Body.Parts, nil))
 	if err != nil {
 		return nil, err
 	}
 	return CompleteArtifact200JSONResponse(artifact), nil
 }
 
-// GetArtifactSummary counts stored artifacts.
 func (s *server) GetArtifactSummary(ctx context.Context, req GetArtifactSummaryRequestObject) (GetArtifactSummaryResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	summary, err := s.owners.Storage.ArtifactSummary(ctx, ws.ID)
@@ -186,7 +167,6 @@ func (s *server) GetArtifactSummary(ctx context.Context, req GetArtifactSummaryR
 	return GetArtifactSummary200JSONResponse(summary), nil
 }
 
-// GetArtifact returns one stored artifact.
 func (s *server) GetArtifact(ctx context.Context, req GetArtifactRequestObject) (GetArtifactResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	artifact, err := s.owners.Storage.GetArtifact(ctx, ws.ID, req.Artifact)
@@ -199,7 +179,6 @@ func (s *server) GetArtifact(ctx context.Context, req GetArtifactRequestObject) 
 // LinksPath is where download links are served under the public URL.
 const LinksPath = "/v1/links/"
 
-// openLink redirects a download link to a presigned read of its object.
 func (s *server) openLink(w http.ResponseWriter, r *http.Request) {
 	url, err := s.owners.Storage.OpenLink(r.Context(), r.PathValue("token"), r.Method == http.MethodHead)
 	if err != nil {
@@ -210,10 +189,9 @@ func (s *server) openLink(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, url, http.StatusFound) //nolint:gosec // The target is our object store, presigned for a link this server signed.
 }
 
-// PresignArtifact returns a download link of an artifact.
 func (s *server) PresignArtifact(ctx context.Context, req PresignArtifactRequestObject) (PresignArtifactResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	download := valueOr(req.Body.Download, false)
+	download := pick.Value(req.Body.Download)
 	url, err := s.owners.Storage.PresignArtifact(ctx, ws.ID, req.Artifact, req.Body.ExpiresSeconds, download)
 	if err != nil {
 		return nil, err
@@ -221,7 +199,6 @@ func (s *server) PresignArtifact(ctx context.Context, req PresignArtifactRequest
 	return PresignArtifact200JSONResponse(url), nil
 }
 
-// DeleteArtifacts deletes up to 100 artifacts.
 func (s *server) DeleteArtifacts(ctx context.Context, req DeleteArtifactsRequestObject) (DeleteArtifactsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	deleted, err := s.owners.Storage.DeleteArtifacts(ctx, ws.ID, req.Body.Ids)
@@ -231,17 +208,15 @@ func (s *server) DeleteArtifacts(ctx context.Context, req DeleteArtifactsRequest
 	return DeleteArtifacts200JSONResponse{Deleted: deleted}, nil
 }
 
-// ListQueues returns a page of queues.
 func (s *server) ListQueues(ctx context.Context, req ListQueuesRequestObject) (ListQueuesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListQueues(ctx, ws.ID, valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListQueues(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
 	return ListQueues200JSONResponse(page), nil
 }
 
-// GetQueue returns a queue's size.
 func (s *server) GetQueue(ctx context.Context, req GetQueueRequestObject) (GetQueueResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	info, err := s.owners.Storage.GetQueue(ctx, ws.ID, req.Queue)
@@ -251,7 +226,6 @@ func (s *server) GetQueue(ctx context.Context, req GetQueueRequestObject) (GetQu
 	return GetQueue200JSONResponse(info), nil
 }
 
-// DeleteQueue deletes a queue.
 func (s *server) DeleteQueue(ctx context.Context, req DeleteQueueRequestObject) (DeleteQueueResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.DeleteQueue(ctx, ws.ID, req.Queue); err != nil {
@@ -260,7 +234,6 @@ func (s *server) DeleteQueue(ctx context.Context, req DeleteQueueRequestObject) 
 	return DeleteQueue204Response{}, nil
 }
 
-// PutQueueMessages appends messages.
 func (s *server) PutQueueMessages(ctx context.Context, req PutQueueMessagesRequestObject) (PutQueueMessagesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.PutQueueMessages(ctx, ws.ID, req.Queue, req.Body.Messages); err != nil {
@@ -269,10 +242,9 @@ func (s *server) PutQueueMessages(ctx context.Context, req PutQueueMessagesReque
 	return PutQueueMessages204Response{}, nil
 }
 
-// PopQueueMessage removes the oldest message, waiting when asked.
 func (s *server) PopQueueMessage(ctx context.Context, req PopQueueMessageRequestObject) (PopQueueMessageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(valueOr(req.Params.WaitSeconds, 0)) * time.Second
+	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
 	message, found, err := s.owners.Storage.PopQueueMessage(ctx, s.owners.Listener, ws.ID, req.Queue, wait)
 	if err != nil {
 		return nil, err
@@ -284,7 +256,6 @@ func (s *server) PopQueueMessage(ctx context.Context, req PopQueueMessageRequest
 	return out, nil
 }
 
-// PeekQueueMessage returns the oldest message.
 func (s *server) PeekQueueMessage(ctx context.Context, req PeekQueueMessageRequestObject) (PeekQueueMessageResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	message, found, err := s.owners.Storage.PeekQueueMessage(ctx, ws.ID, req.Queue)
@@ -298,17 +269,15 @@ func (s *server) PeekQueueMessage(ctx context.Context, req PeekQueueMessageReque
 	return out, nil
 }
 
-// ListMaps returns a page of maps.
 func (s *server) ListMaps(ctx context.Context, req ListMapsRequestObject) (ListMapsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListMaps(ctx, ws.ID, valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListMaps(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
 	return ListMaps200JSONResponse(page), nil
 }
 
-// GetMap returns a map's statistics.
 func (s *server) GetMap(ctx context.Context, req GetMapRequestObject) (GetMapResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	info, err := s.owners.Storage.GetMap(ctx, ws.ID, req.Map)
@@ -318,7 +287,6 @@ func (s *server) GetMap(ctx context.Context, req GetMapRequestObject) (GetMapRes
 	return GetMap200JSONResponse(info), nil
 }
 
-// DeleteMap deletes a map.
 func (s *server) DeleteMap(ctx context.Context, req DeleteMapRequestObject) (DeleteMapResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.DeleteMap(ctx, ws.ID, req.Map); err != nil {
@@ -327,17 +295,15 @@ func (s *server) DeleteMap(ctx context.Context, req DeleteMapRequestObject) (Del
 	return DeleteMap204Response{}, nil
 }
 
-// ListMapKeys returns a page of keys.
 func (s *server) ListMapKeys(ctx context.Context, req ListMapKeysRequestObject) (ListMapKeysResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListMapKeys(ctx, ws.ID, req.Map, valueOr(req.Params.Prefix, ""), valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, 1000))
+	page, err := s.owners.Storage.ListMapKeys(ctx, ws.ID, req.Map, pick.Value(req.Params.Prefix), pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 1000))
 	if err != nil {
 		return nil, err
 	}
 	return ListMapKeys200JSONResponse(page), nil
 }
 
-// GetMapEntry returns one key.
 func (s *server) GetMapEntry(ctx context.Context, req GetMapEntryRequestObject) (GetMapEntryResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	entry, err := s.owners.Storage.GetMapEntry(ctx, ws.ID, req.Map, req.Key)
@@ -347,10 +313,9 @@ func (s *server) GetMapEntry(ctx context.Context, req GetMapEntryRequestObject) 
 	return GetMapEntry200JSONResponse(entry), nil
 }
 
-// SetMapEntry writes one key.
 func (s *server) SetMapEntry(ctx context.Context, req SetMapEntryRequestObject) (SetMapEntryResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	w := storage.SetMapEntry{Value: req.Body.Value, IfRevision: req.Body.IfRevision, IfAbsent: valueOr(req.Body.IfAbsent, false)}
+	w := storage.SetMapEntry{Value: req.Body.Value, IfRevision: req.Body.IfRevision, IfAbsent: pick.Value(req.Body.IfAbsent)}
 	if req.Body.TtlSeconds != nil {
 		ttl := time.Duration(*req.Body.TtlSeconds) * time.Second
 		w.TTL = &ttl
@@ -362,7 +327,6 @@ func (s *server) SetMapEntry(ctx context.Context, req SetMapEntryRequestObject) 
 	return SetMapEntry200JSONResponse(written), nil
 }
 
-// DeleteMapEntry deletes one key.
 func (s *server) DeleteMapEntry(ctx context.Context, req DeleteMapEntryRequestObject) (DeleteMapEntryResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Storage.DeleteMapEntry(ctx, ws.ID, req.Map, req.Key, req.Params.IfRevision); err != nil {

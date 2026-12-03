@@ -9,16 +9,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// stopWorkspaceBatch bounds the running tasks one StopWorkspace call
-// cancels; the caller repeats until no containers remain.
 const stopWorkspaceBatch = 100
 
 // StopWorkspace winds down a workspace that identity marked deleting and
-// returns how many of its containers are still live. Planning already
-// treats its releases as stopping: it cancels queued tasks, stops pending
-// containers and drains the rest. This cancels running tasks, so draining
-// containers go idle and their hosts stop them, instead of finishing work
-// nobody will read.
+// returns how many of its containers are still live. It cancels running
+// tasks, so draining containers go idle and their hosts stop them.
 func (e *Execution) StopWorkspace(ctx context.Context, workspace identity.WorkspaceID) (int, error) {
 	running, err := e.queries.RunningWorkspaceTasks(ctx, RunningWorkspaceTasksParams{
 		WorkspaceID: uuid.UUID(workspace), RowLimit: stopWorkspaceBatch,

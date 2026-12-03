@@ -76,10 +76,6 @@ type AvailableCapacityRow struct {
 	Workspaces        []uuid.UUID
 }
 
-// Hosts that take new containers, with their capacity minus the resources of
-// their live containers, and what packed CPU work holds, which GPU work
-// evicts. A host whose agent must move to the target release takes none
-// until it runs it. Reads the live-container partial index per host.
 func (q *Queries) AvailableCapacity(ctx context.Context, timeoutSeconds float64) ([]AvailableCapacityRow, error) {
 	rows, err := q.db.Query(ctx, availableCapacity, timeoutSeconds)
 	if err != nil {

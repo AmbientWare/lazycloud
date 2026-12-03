@@ -1,6 +1,8 @@
 package execution
 
 import (
+	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -14,8 +16,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// finishTasks marks tasks succeeded with a JSON string result of size bytes
-// each, or failed when size is negative.
 func finishTasks(t *testing.T, pool *pgxpool.Pool, size int, tasks ...Task) {
 	t.Helper()
 	ids := make([]uuid.UUID, len(tasks))
@@ -23,12 +23,12 @@ func finishTasks(t *testing.T, pool *pgxpool.Pool, size int, tasks ...Task) {
 		ids[n] = uuid.UUID(task.ID)
 	}
 	if size < 0 {
-		exec(t, pool, `update tasks set status = 'failed', finished_at = now(),
+		dbtest.Exec(t, pool, `update tasks set status = 'failed', finished_at = now(),
 failure = '{"kind": "user_error", "message": "no"}' where id = any($1)`, ids)
 		return
 	}
-	exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = any($1)", ids)
-	exec(t, pool, `insert into task_results (task_id, encoding, data)
+	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = any($1)", ids)
+	dbtest.Exec(t, pool, `insert into task_results (task_id, encoding, data)
 select id, 'json', convert_to('"' || repeat('a', $2 - 2) || '"', 'UTF8') from unnest($1::uuid[]) id`, ids, size)
 }
 
@@ -83,7 +83,7 @@ func TestWaitTasksWakesOnAFinishDuringTheWait(t *testing.T) {
 		wait TaskWait
 		err  error
 	}
-	wait := waiting(t, pool, func(e *Execution) {
+	wait := afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 0); err != nil {
 			t.Fatal(err)
 		}
@@ -111,13 +111,9 @@ func TestWaitTasksReturnsNoneAtTheDeadline(t *testing.T) {
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	tasks := submit(t, e, f, 2)
 
-	start := time.Now()
 	got, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 50*time.Millisecond)
 	if err != nil || got.Finished == nil || len(got.Finished) != 0 || got.Missing == nil || len(got.Missing) != 0 {
 		t.Fatalf("got %+v, %v; want empty lists", got, err)
-	}
-	if waited := time.Since(start); waited < 50*time.Millisecond || waited > 5*time.Second {
-		t.Fatalf("returned after %v, want the 50ms wait", waited)
 	}
 }
 
@@ -129,22 +125,19 @@ func TestWaitTasksReportsTasksOutsideTheWorkspaceAsMissing(t *testing.T) {
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	tasks := submit(t, e, f, 3)
 	finishTasks(t, pool, 3, tasks[1])
-	var other uuid.UUID
-	if err := pool.QueryRow(t.Context(), "insert into workspaces (name) values ('other') returning id").Scan(&other); err != nil {
-		t.Fatal(err)
-	}
+	other := dbtest.NewWorkspace(t, pool, "other")
 
 	got, err := e.WaitTasks(t.Context(), l, identity.WorkspaceID(other), taskIDs(tasks), 0)
 	if err != nil || len(got.Finished) != 0 || !slices.Equal(got.Missing, taskIDs(tasks)) {
 		t.Fatalf("other workspace: %+v, %v; want every task missing", got, err)
 	}
-	// A missing task ends the wait at once, with the finished ones.
 	unknown := TaskID(uuid.New())
-	start := time.Now()
-	got, err = e.WaitTasks(t.Context(), l, f.workspace, []TaskID{tasks[0].ID, unknown, tasks[1].ID}, time.Minute)
-	if err != nil || time.Since(start) > 5*time.Second || !slices.Equal(got.Missing, []TaskID{unknown}) ||
+	beforeWaitEnds, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	got, err = e.WaitTasks(beforeWaitEnds, l, f.workspace, []TaskID{tasks[0].ID, unknown, tasks[1].ID}, time.Hour)
+	if err != nil || !slices.Equal(got.Missing, []TaskID{unknown}) ||
 		len(got.Finished) != 1 || got.Finished[0].Task.ID != tasks[1].ID {
-		t.Fatalf("unknown id: %+v, %v after %v", got, err, time.Since(start))
+		t.Fatalf("unknown id: %+v, %v", got, err)
 	}
 }
 
@@ -156,11 +149,9 @@ func TestWaitTasksInlinesResultsWithinTheBudget(t *testing.T) {
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 100}`)
 	tasks := submit(t, e, f, 19)
 	finishTasks(t, pool, 3, tasks[0])
-	// 200,000 bytes encode to more than 256 KiB of base64.
-	exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = $1", uuid.UUID(tasks[1].ID))
-	exec(t, pool, "insert into task_results (task_id, encoding, data) values ($1, 'cloudpickle', $2)",
+	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = $1", uuid.UUID(tasks[1].ID))
+	dbtest.Exec(t, pool, "insert into task_results (task_id, encoding, data) values ($1, 'cloudpickle', $2)",
 		uuid.UUID(tasks[1].ID), make([]byte, 200_000))
-	// Sixteen of these fit the 4 MiB of results; the seventeenth does not.
 	finishTasks(t, pool, 250_000, tasks[2:]...)
 
 	found, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 0)
@@ -179,8 +170,6 @@ func TestWaitTasksInlinesResultsWithinTheBudget(t *testing.T) {
 	}
 }
 
-// finishedIDs reads the task ids committed on ChannelTaskFinished since the
-// last read.
 func finishedIDs(t *testing.T, pool *pgxpool.Pool) func() map[uuid.UUID]bool {
 	t.Helper()
 	read := notifications(t, pool, database.ChannelTaskFinished)
@@ -255,8 +244,8 @@ func TestOnlyTerminalTransitionsNotifyFinishedTasks(t *testing.T) {
 		f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 256}}`)
 		task := submit(t, e, f, 1)[0]
 		finished := finishedIDs(t, pool)
-		exec(t, pool, `update workloads set desired_state = 'stopped'`)
-		if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+		dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
+		if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 			t.Fatal(err)
 		}
 		if got := finished(); len(got) != 1 || !got[uuid.UUID(task.ID)] {

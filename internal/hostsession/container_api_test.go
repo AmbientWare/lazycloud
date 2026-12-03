@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
@@ -24,7 +25,6 @@ type apiReply struct {
 	body   []byte
 }
 
-// call makes one container API request as container, as the agent does.
 func call(ctx context.Context, client hostproto.HostServiceClient, container execution.ContainerID, method, target string, body []byte, headers map[string]string) (apiReply, error) {
 	stream, err := client.ContainerAPI(ctx)
 	if err != nil {
@@ -74,9 +74,7 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	if _, err := h.secrets.Set(t.Context(), ws, "TOKEN", "hunter2-hunter2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.pool.Exec(t.Context(), "insert into workspaces (name) values ('other')"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.NewWorkspace(t, h.pool, "other")
 
 	reply, err := call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets/TOKEN/value", nil, nil)
 	if err != nil || reply.status != 200 || !bytes.Contains(reply.body, []byte("hunter2-hunter2")) {
@@ -86,12 +84,11 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	if err != nil || reply.status != 403 {
 		t.Fatalf("another workspace: %d %s %v", reply.status, reply.body, err)
 	}
-	// A bearer token in the request changes nothing: the container is the caller.
 	reply, _ = call(ctx, h.client, container, "GET", "/v1/me", nil, map[string]string{"Authorization": "Bearer lc_nope"})
 	if reply.status != 403 {
 		t.Fatalf("/v1/me from a container: %d %s", reply.status, reply.body)
 	}
-	_, err = call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets", nil, map[string]string{hostsession.TaskHeader: uuid.NewString()})
+	_, err = call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets", nil, map[string]string{hostproto.TaskHeader: uuid.NewString()})
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("a task that does not run here: %v", err)
 	}
@@ -114,7 +111,6 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	if err != nil || reply.status != 409 || !bytes.Contains(reply.body, []byte("being deleted")) {
 		t.Fatalf("a deleting workspace: %d %s %v", reply.status, reply.body, err)
 	}
-	// A stopped container is no longer assigned to the host.
 	if _, err := h.pool.Exec(t.Context(), "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", uuid.UUID(container)); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +142,7 @@ func TestSpawnFromARunningTaskRecordsItAsParent(t *testing.T) {
 
 	body := []byte(`{"inputs": [{"encoding": "json", "value": {"args": [1]}}]}`)
 	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/apps/reports/workloads/function/summarize/tasks", body,
-		map[string]string{hostsession.TaskHeader: parent.String()})
+		map[string]string{hostproto.TaskHeader: parent.String()})
 	if err != nil || reply.status != 201 {
 		t.Fatalf("spawn: %d %s %v", reply.status, reply.body, err)
 	}
@@ -164,8 +160,6 @@ func TestSpawnFromARunningTaskRecordsItAsParent(t *testing.T) {
 	}
 }
 
-// A task an attempt submits through the container API stores the
-// attempt's trace, and the server's handling of the call records in it.
 func TestContainerAPICallsJoinTheAttemptsTrace(t *testing.T) {
 	t.Parallel()
 	h := start(t)

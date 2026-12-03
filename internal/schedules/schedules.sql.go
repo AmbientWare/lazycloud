@@ -112,7 +112,6 @@ const nextFireAt = `-- name: NextFireAt :many
 select next_fire_at from schedules order by next_fire_at limit 1
 `
 
-// When the earliest schedule fires next; no row without schedules.
 func (q *Queries) NextFireAt(ctx context.Context) ([]time.Time, error) {
 	rows, err := q.db.Query(ctx, nextFireAt)
 	if err != nil {
@@ -178,7 +177,6 @@ type ReplaceScheduleParams struct {
 	NextFireAt time.Time
 }
 
-// A new expression starts over: its first occurrence follows the deploy.
 func (q *Queries) ReplaceSchedule(ctx context.Context, arg ReplaceScheduleParams) error {
 	_, err := q.db.Exec(ctx, replaceSchedule, arg.WorkloadID, arg.Expression, arg.NextFireAt)
 	return err

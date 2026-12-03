@@ -4,28 +4,19 @@ import (
 	"context"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
-// defaultPageSize is the page size when a list names no limit.
 const defaultPageSize = 100
 
-// valueOr is an optional parameter's value, or def without one.
-func valueOr[T any](p *T, def T) T {
-	if p == nil {
-		return def
-	}
-	return *p
-}
-
-// pageOf trims rows read with a limit of limit+1 and returns the cursor
-// after the last row it keeps, nil on the last page.
 func pageOf[T any](rows []T, limit int, cursor func(T) any) ([]T, *string) {
 	if len(rows) <= limit {
 		return rows, nil
 	}
-	return rows[:limit], encodeCursor(cursor(rows[limit-1]))
+	next := apitypes.EncodeCursor(cursor(rows[limit-1]))
+	return rows[:limit], &next
 }
 
 func secretOut(s secrets.Secret) apitypes.Secret {
@@ -36,28 +27,19 @@ func secretOut(s secrets.Secret) apitypes.Secret {
 	return apitypes.Secret{Name: s.Name, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt, UsedBy: used}
 }
 
-func optional(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-// ListSecrets returns one page of secret names.
 func (s *server) ListSecrets(ctx context.Context, req ListSecretsRequestObject) (ListSecretsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, next, err := s.owners.Secrets.List(ctx, ws.ID, valueOr(req.Params.Cursor, ""), valueOr(req.Params.Limit, defaultPageSize))
+	page, next, err := s.owners.Secrets.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultPageSize))
 	if err != nil {
 		return nil, err
 	}
-	out := ListSecrets200JSONResponse{Secrets: make([]apitypes.Secret, len(page)), NextCursor: optional(next)}
+	out := ListSecrets200JSONResponse{Secrets: make([]apitypes.Secret, len(page)), NextCursor: pick.NilIfZero(next)}
 	for n, secret := range page {
 		out.Secrets[n] = secretOut(secret)
 	}
 	return out, nil
 }
 
-// GetSecret returns a secret's metadata.
 func (s *server) GetSecret(ctx context.Context, req GetSecretRequestObject) (GetSecretResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	secret, err := s.owners.Secrets.Get(ctx, ws.ID, req.Secret)
@@ -67,8 +49,6 @@ func (s *server) GetSecret(ctx context.Context, req GetSecretRequestObject) (Get
 	return GetSecret200JSONResponse(secretOut(secret)), nil
 }
 
-// SetSecret stores a secret's value: If-None-Match: * only creates it and
-// If-Match: * only replaces an existing one.
 func (s *server) SetSecret(ctx context.Context, req SetSecretRequestObject) (SetSecretResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	store := s.owners.Secrets.Set
@@ -85,7 +65,6 @@ func (s *server) SetSecret(ctx context.Context, req SetSecretRequestObject) (Set
 	return SetSecret200JSONResponse(secretOut(secret)), nil
 }
 
-// DeleteSecret removes a secret.
 func (s *server) DeleteSecret(ctx context.Context, req DeleteSecretRequestObject) (DeleteSecretResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.owners.Secrets.Delete(ctx, ws.ID, req.Secret); err != nil {
@@ -94,8 +73,6 @@ func (s *server) DeleteSecret(ctx context.Context, req DeleteSecretRequestObject
 	return DeleteSecret204Response{}, nil
 }
 
-// GetSecretValue reveals a secret's value to every principal that reaches
-// the workspace; tokens carry no narrower scope.
 func (s *server) GetSecretValue(ctx context.Context, req GetSecretValueRequestObject) (GetSecretValueResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	secret, value, err := s.owners.Secrets.Reveal(ctx, ws.ID, req.Secret)

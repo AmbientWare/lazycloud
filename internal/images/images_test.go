@@ -2,7 +2,6 @@ package images_test
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"io"
 	"log"
@@ -31,12 +30,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/scheduling"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// startRegistry serves an in-memory OCI registry on a loopback port for the
-// test and returns its host:port.
 func startRegistry(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
@@ -44,7 +42,6 @@ func startRegistry(t *testing.T) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-// pushRandom writes a random image to ref and returns its digest.
 func pushRandom(t *testing.T, ref string) string {
 	t.Helper()
 	img, err := random.Image(256, 1)
@@ -75,7 +72,6 @@ type fixture struct {
 	listener  *database.Listener
 }
 
-// newImages is the images owner with cfg.
 func newImages(t *testing.T, pool *pgxpool.Pool, exec *execution.Execution, vault *secrets.Secrets, store *storage.Storage, cfg images.Config) *images.Images {
 	t.Helper()
 	im, err := images.NewImages(pool, exec, vault, store, cfg)
@@ -85,26 +81,12 @@ func newImages(t *testing.T, pool *pgxpool.Pool, exec *execution.Execution, vaul
 	return im
 }
 
-// newVault returns a secrets owner with a random master key.
-func newVault(t *testing.T, pool *pgxpool.Pool) *secrets.Secrets {
-	t.Helper()
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	key, err := secrets.NewFileKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return secrets.NewSecrets(pool, key)
-}
-
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	registry := startRegistry(t)
 	pool := dbtest.New(t)
 	exec := execution.NewExecution(pool)
-	vault := newVault(t, pool)
+	vault := secretstest.New(t, pool)
 	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
 	im := newImages(t, pool, exec, vault, store, images.Config{
 		PlatformTransferBackoff: images.PlatformTransferBackoff,
@@ -122,29 +104,16 @@ func newFixture(t *testing.T) fixture {
 
 func (f fixture) workspace(t *testing.T, name string) identity.WorkspaceID {
 	t.Helper()
-	var id uuid.UUID
-	if err := f.pool.QueryRow(t.Context(), "insert into workspaces (name) values ($1) returning id", name).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
+	id := dbtest.NewWorkspace(t, f.pool, name)
 	dbtest.OwnWorkspaces(t, f.pool)
 	return identity.WorkspaceID(id)
 }
 
-// host inserts an online host with room for builds.
 func (f fixture) host(t *testing.T) compute.HostID {
 	t.Helper()
-	var id uuid.UUID
-	err := f.pool.QueryRow(t.Context(), `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 35, now()) returning id`).Scan(&id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return compute.HostID(id)
+	return compute.HostID(dbtest.NewHost(t, f.pool, 8000, 1<<35))
 }
 
-// imageRepository is where builds of image id push: its own repository,
-// named by its digest.
 func (f fixture) imageRepository(t *testing.T, id string) string {
 	t.Helper()
 	var digest string
@@ -154,21 +123,10 @@ func (f fixture) imageRepository(t *testing.T, id string) string {
 	return f.registry + "/lazycloud/images/" + digest
 }
 
-// workspaceImageRepository is where workspace's own builds of image id
-// push: forced rebuilds and builds on customer hosts.
 func (f fixture) workspaceImageRepository(t *testing.T, workspace identity.WorkspaceID, id string) string {
 	t.Helper()
 	shared := f.imageRepository(t, id)
 	return f.registry + "/lazycloud/workspace-images/" + uuid.UUID(workspace).String() + "/" + shared[strings.LastIndex(shared, "/")+1:]
-}
-
-// waitForLockWait returns once a statement on f's database waits for a
-// lock another transaction holds.
-func waitForLockWait(t *testing.T, f fixture) {
-	t.Helper()
-	waitFor(t, "a statement waits for a lock", func() bool {
-		return f.count(t, "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'") > 0
-	})
 }
 
 func numpy() apitypes.ImageDefinition {
@@ -215,8 +173,6 @@ func TestEqualDefinitionsShareOneImageAuthorizedPerWorkspace(t *testing.T) {
 	}
 }
 
-// Every release tags the managed base again; an unchanged base keeps the
-// identity of the images built on it and the source containers run.
 func TestAReleaseRetaggingTheManagedBaseKeepsImageIdentities(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -285,8 +241,6 @@ func TestConcurrentBuildRequestsJoinOneBuild(t *testing.T) {
 	}
 }
 
-// placeAndStart places the build's pending container on host with real
-// placement and reports it ready.
 func placeAndStart(t *testing.T, f fixture, host compute.HostID) execution.ContainerID {
 	t.Helper()
 	if _, err := scheduling.NewScheduling(f.pool, f.execution, slog.New(slog.DiscardHandler)).Place(t.Context()); err != nil {
@@ -394,7 +348,6 @@ func TestLostBuildContainerRetriesOnceThenFails(t *testing.T) {
 		if attempt == 2 {
 			want = images.BuildFailed
 		}
-		// The first loss starts a second container; the second ends the build.
 		if build.Status != want || build.Attempt != 2 {
 			t.Fatalf("after loss %d: %+v", attempt, build)
 		}
@@ -465,7 +418,6 @@ func TestDefinitionsNeedReadableInputs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ws := f.workspace(t, "a")
-	// No managed base is published for 3.11.
 	missingBase := apitypes.ImageDefinition{PythonVersion: "3.11"}
 	if _, err := f.images.Resolve(t.Context(), ws, missingBase); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a base that does not exist is rejected: %v", err)
@@ -490,14 +442,10 @@ func TestDefinitionsNeedReadableInputs(t *testing.T) {
 	}
 }
 
-// withSecret is a definition with a build step whose RUN reads TOKEN.
 func withSecret() apitypes.ImageDefinition {
 	return apitypes.ImageDefinition{PythonVersion: "3.12", Commands: &[]string{`test -n "$TOKEN"`}, Secrets: &[]string{"TOKEN", "TOKEN"}}
 }
 
-// A build secret is part of the image identity with its workspace and
-// version, reaches the build only as a secret mount the build step names,
-// and a build whose secret was deleted before it started fails.
 func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -537,7 +485,6 @@ func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 	if rotated.Image.ID == inA.Image.ID || rotated.Build == nil {
 		t.Fatalf("a new secret version builds a new image: %+v", rotated)
 	}
-	// The steps' cache key changes too, so the build runs them again.
 	versionsArg := func(id string) string {
 		t.Helper()
 		var d string
@@ -583,8 +530,6 @@ func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 	}
 }
 
-// A GPU build is admitted like a GPU workload: an account without a card
-// may build only on the models its plan allows and holds at most its GPUs.
 func TestGPUBuildsAreAdmittedByTheirModelAndGPUs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -638,10 +583,6 @@ update billing_balances set balance_nanos = 1000000000000`); err != nil {
 	}
 }
 
-// A GPU build waits for a host with its model, holds one of its GPUs and
-// asks its steps for it.
-// A build reserves all the memory it may use, so it never takes memory a
-// neighbour holds, and still lands on a 4-core c6a.2xlarge.
 func TestABuildReservesTheMemoryItMayUseAndFitsAFourCoreHost(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -652,14 +593,7 @@ func TestABuildReservesTheMemoryItMayUseAndFitsAFourCoreHost(t *testing.T) {
 	}
 	typ, _ := compute.CatalogTypeNamed("c6a.2xlarge")
 	usable := typ.Usable(0)
-	var id uuid.UUID
-	if err := f.pool.QueryRow(ctx, `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('c6a', sha256(gen_random_uuid()::text::bytea), 'online', $1, $2, now()) returning id`,
-		int64(usable.CPUMillis), usable.MemoryBytes).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	host := compute.HostID(id)
+	host := compute.HostID(dbtest.NewHost(t, f.pool, int64(usable.CPUMillis), usable.MemoryBytes))
 	if _, err := f.images.Build(ctx, f.workspace(t, "a"), numpy(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +675,6 @@ values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint <
 	if gpuType != "L4" || gpuCount != 1 {
 		t.Fatalf("billing sees the build's GPU: %s x%d", gpuType, gpuCount)
 	}
-	// The host's one GPU is held: a second GPU build waits.
 	second := def
 	second.Commands = &[]string{"true"}
 	if _, err := f.images.Build(ctx, ws, second, false); err != nil {
@@ -753,8 +686,6 @@ values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint <
 	}
 }
 
-// A config without a positive transfer backoff is refused when the owner is
-// built, not discovered as retries with no wait.
 func TestImagesNeedAPositiveTransferBackoff(t *testing.T) {
 	t.Parallel()
 	for _, backoff := range []time.Duration{0, -time.Second} {

@@ -22,26 +22,16 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// control serves the control API on a Unix socket: processes, files,
-// shells, SSH, port tunnels and the filesystem archive. The agent forwards
-// the public container operations to it unchanged.
 type control struct {
 	log       *slog.Logger
 	children  *children
 	workspace string
-	// env is the container environment every process and session starts
-	// with.
-	env   []string
-	procs *processTable
-	// ssh is nil when the container serves no SSH.
-	ssh *ssh.ServerConfig
+	env       []string
+	procs     *processTable
+	ssh       *ssh.ServerConfig
 
-	// path is the socket the API is served on.
-	path string
-	// ctx ends every long-lived connection when the server closes.
-	ctx context.Context //nolint:containedctx // the lifetime of hijacked connections
-	// mu guards cancel and server, which release and a later listen
-	// replace.
+	path   string
+	ctx    context.Context //nolint:containedctx // the lifetime of hijacked connections
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	server *http.Server
@@ -66,9 +56,6 @@ func newControl(log *slog.Logger, kids *children, sshServer *hostproto.SshServer
 	return c, nil
 }
 
-// listen serves the control API on path until close. The socket is only for
-// the agent: it is the owner's alone, and owned by the owner of its
-// directory, which the agent created.
 func (c *control) listen(ctx context.Context, path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale control socket: %w", err)
@@ -95,8 +82,6 @@ func (c *control) listen(ctx context.Context, path string) error {
 	return nil
 }
 
-// release closes the socket and every connection on it, sessions
-// included; processes keep running.
 func (c *control) release() {
 	c.mu.Lock()
 	server, cancel := c.server, c.cancel
@@ -111,7 +96,6 @@ func (c *control) release() {
 	c.handlers.Wait()
 }
 
-// reopen serves the API on its socket again after release.
 func (c *control) reopen(ctx context.Context) error {
 	return c.listen(ctx, c.path)
 }
@@ -137,8 +121,6 @@ func ownLikeParent(path string) error {
 	return nil
 }
 
-// close stops the server, ends every connection and process it started, and
-// waits for them.
 func (c *control) close() {
 	c.release()
 	c.procs.close()
@@ -150,7 +132,7 @@ func (c *control) routes() http.Handler {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			c.handlers.Add(1)
 			defer c.handlers.Done()
-			if err := h(w, r); err != nil && !errors.Is(err, errHijacked) {
+			if err := h(w, r); err != nil && !errors.Is(err, errAlreadyAnswered) {
 				writeError(w, err)
 			}
 		})
@@ -181,7 +163,6 @@ func (c *control) routes() http.Handler {
 	})
 }
 
-// apiError is a typed refusal with its HTTP status.
 type apiError struct {
 	status  int
 	code    apitypes.ErrorCode
@@ -198,7 +179,6 @@ func invalid(format string, args ...any) *apiError {
 	return apiErr(http.StatusBadRequest, apitypes.InvalidRequest, format, args...)
 }
 
-// fileError maps a filesystem error to the API error a caller can act on.
 func fileError(err error) error {
 	var typed *apiError
 	if errors.As(err, &typed) {
@@ -223,17 +203,9 @@ func writeError(w http.ResponseWriter, err error) {
 	if !errors.As(err, &typed) {
 		typed = apiErr(http.StatusInternalServerError, apitypes.Internal, "%s", err.Error())
 	}
-	writeJSON(w, typed.status, apitypes.Error{Code: typed.code, Message: typed.message})
+	apitypes.WriteError(w, typed.status, typed.code, typed.message)
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body) //nolint:errchkjson // the caller is gone if this fails
-}
-
-// readJSON decodes a request body into v, refusing unknown fields. An
-// optional body may be empty.
 func readJSON(r *http.Request, v any, optional bool) error {
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
@@ -247,8 +219,6 @@ func readJSON(r *http.Request, v any, optional bool) error {
 	return invalid("invalid request body: %v", err)
 }
 
-// resolve turns a requested path into an absolute one; relative paths are
-// under the workspace.
 func (c *control) resolve(path string) (string, error) {
 	if path == "" {
 		return "", invalid("path is required")

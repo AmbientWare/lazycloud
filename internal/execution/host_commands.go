@@ -12,16 +12,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// cancelResendWindow is how long after an attempt ends its cancel command is
-// still derived. A host that reconnects later reports the attempt as running
-// and gets the cancel from ApplyReport instead.
-const cancelResendWindow = 10 * time.Minute
+const cancelDerivedAfterEnd = 10 * time.Minute
 
 // StartCommand asks a host to start a container it was assigned.
 type StartCommand struct {
@@ -85,7 +82,7 @@ type HostCommands struct {
 // out.
 func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (HostCommands, error) {
 	var out HostCommands
-	starting, err := e.queries.StartingContainersOnHost(ctx, hostUUID(host))
+	starting, err := e.queries.StartingContainersOnHost(ctx, host.Ref())
 	if err != nil {
 		return out, fmt.Errorf("list starting containers: %w", err)
 	}
@@ -101,10 +98,10 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 			MemoryLimitBytes: memoryLimitMiB(spec.Resources) << 20,
 			Purpose:          ContainerPurpose(row.Purpose), Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.WorkloadKind),
 			Command: row.Command, Network: NetworkPolicy{Block: row.BlockNetwork, Allow: row.AllowList},
-			Traceparent: database.Value(row.Traceparent), AssignedAt: row.AssignedAt,
+			Traceparent: pick.Value(row.Traceparent), AssignedAt: row.AssignedAt,
 		})
 	}
-	idle, err := e.queries.IdleDrainingContainersOnHost(ctx, hostUUID(host))
+	idle, err := e.queries.IdleDrainingContainersOnHost(ctx, host.Ref())
 	if err != nil {
 		return out, fmt.Errorf("list idle draining containers: %w", err)
 	}
@@ -112,7 +109,7 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		out.Stop = append(out.Stop, StopCommand{Container: ContainerID(row.ID), Grace: time.Duration(row.GraceSeconds) * time.Second})
 	}
 	ended, err := e.queries.EndedAttemptsOnHost(ctx, EndedAttemptsOnHostParams{
-		HostID: hostUUID(host), WithinSeconds: cancelResendWindow.Seconds(),
+		HostID: host.Ref(), WithinSeconds: cancelDerivedAfterEnd.Seconds(),
 	})
 	if err != nil {
 		return out, fmt.Errorf("list ended attempts: %w", err)
@@ -126,10 +123,6 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 	return out, nil
 }
 
-// Default ceilings above a reservation. CPU is compressible, so a container
-// may use its reservation plus 8 CPUs when the host has them free. Memory is
-// not: without a stated limit a container may reach four times its
-// reservation, at least 1 GiB and at most 8 GiB above it, before it is killed.
 const (
 	cpuBurstMillis     = cpu.Millis(8_000)
 	memoryBurstFactor  = 4
@@ -137,8 +130,6 @@ const (
 	memoryBurstCapMi   = 8192
 )
 
-// mountReserve is the memory a container reserves on top of its spec's for
-// its volume mounters.
 func mountReserve(mounters int32) int64 {
 	return int64(mounters) * hostproto.MounterMemoryBytes
 }
@@ -161,7 +152,7 @@ func memoryLimitMiB(r apitypes.Resources) int64 {
 // LiveImagesOnHost lists the image references the host's live containers
 // were started with.
 func (e *Execution) LiveImagesOnHost(ctx context.Context, host compute.HostID) ([]string, error) {
-	ids, err := e.queries.LiveImagesOnHost(ctx, hostUUID(host))
+	ids, err := e.queries.LiveImagesOnHost(ctx, host.Ref())
 	if err != nil {
 		return nil, fmt.Errorf("list live images on host: %w", err)
 	}
@@ -172,7 +163,7 @@ func (e *Execution) LiveImagesOnHost(ctx context.Context, host compute.HostID) (
 // with on host, before its start is sent. It reports false when the
 // container no longer starts there.
 func (e *Execution) RecordImageReference(ctx context.Context, host compute.HostID, container ContainerID, reference string) (bool, error) {
-	n, err := e.queries.RecordImageReference(ctx, RecordImageReferenceParams{ID: uuid.UUID(container), HostID: hostUUID(host), Reference: &reference})
+	n, err := e.queries.RecordImageReference(ctx, RecordImageReferenceParams{ID: uuid.UUID(container), HostID: host.Ref(), Reference: &reference})
 	if err != nil {
 		return false, fmt.Errorf("record image reference: %w", err)
 	}
@@ -182,7 +173,7 @@ func (e *Execution) RecordImageReference(ctx context.Context, host compute.HostI
 // ContainerWorkload returns the workspace and workload of a container of a
 // release the host runs; false when the host runs no such container.
 func (e *Execution) ContainerWorkload(ctx context.Context, host compute.HostID, container ContainerID) (identity.WorkspaceID, uuid.UUID, bool, error) {
-	row, err := e.queries.ContainerWorkload(ctx, ContainerWorkloadParams{ID: uuid.UUID(container), HostID: hostUUID(host)})
+	row, err := e.queries.ContainerWorkload(ctx, ContainerWorkloadParams{ID: uuid.UUID(container), HostID: host.Ref()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.WorkspaceID{}, uuid.UUID{}, false, nil
 	}
@@ -192,8 +183,6 @@ func (e *Execution) ContainerWorkload(ctx context.Context, host compute.HostID, 
 	return identity.WorkspaceID(row.WorkspaceID), row.WorkloadID, true, nil
 }
 
-// maxVolumePeers bounds the peers a start names: a frame none holds costs
-// the host a miss round per peer before the store.
 const maxVolumePeers = 8
 
 // VolumePeers lists the peer addresses of the other online hosts of host's region that run a live
@@ -211,7 +200,7 @@ func (e *Execution) VolumePeers(ctx context.Context, host compute.HostID, worksp
 // image reference it was started with, or false when the host runs no such
 // container.
 func (e *Execution) ContainerImage(ctx context.Context, host compute.HostID, container ContainerID) (identity.WorkspaceID, string, bool, error) {
-	row, err := e.queries.ContainerImage(ctx, ContainerImageParams{ID: uuid.UUID(container), HostID: hostUUID(host)})
+	row, err := e.queries.ContainerImage(ctx, ContainerImageParams{ID: uuid.UUID(container), HostID: host.Ref()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.WorkspaceID{}, "", false, nil
 	}

@@ -6,10 +6,9 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// BenchmarkSampleContainer reads one container's counters, using this
-// process's own cgroup and network namespace in place of a container's.
 func BenchmarkSampleContainer(b *testing.B) {
 	dir, err := cgroupDir(os.Getpid())
 	if err != nil {
@@ -17,10 +16,11 @@ func BenchmarkSampleContainer(b *testing.B) {
 	}
 	source := &usageSource{cgroupDir: dir, pid: os.Getpid()}
 	now := time.Now()
-	source.sample("c", now, cpu.Topology{Threads: 2, Cores: 1}, nil)
+	_, prev := source.sample("c", nil, now, cpu.Topology{Threads: 2, Cores: 1}, nil)
 	b.ResetTimer()
 	for i := range b.N {
-		if source.sample("c", now.Add(time.Duration(i+1)*time.Second), cpu.Topology{Threads: 2, Cores: 1}, nil) == nil {
+		var sample *hostproto.ContainerSample
+		if sample, prev = source.sample("c", prev, now.Add(time.Duration(i+1)*time.Second), cpu.Topology{Threads: 2, Cores: 1}, nil); sample == nil {
 			b.Fatal("no sample")
 		}
 	}

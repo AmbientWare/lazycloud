@@ -16,13 +16,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// sleepAttemptFile records the last reserve attempt the agent answered
-// ready, so the Hello after a resume or a cold boot names it.
 const sleepAttemptFile = "sleep-attempt.json"
 
-// sleepAttempt is the stop a host prepared for: the attempt, the boot it
-// was prepared in and the sleep gap then, so the slept time since is the gap
-// growth in that boot.
 type sleepAttempt struct {
 	ID     string        `json:"attempt_id"`
 	BootID string        `json:"boot_id"`
@@ -44,8 +39,6 @@ func loadSleepAttempt(stateDir string) (sleepAttempt, error) {
 	return attempt, nil
 }
 
-// sleptSince is how long the machine slept since attempt was prepared,
-// counted only in that boot and only past the noise threshold.
 func sleptSince(attempt sleepAttempt, bootID string, gap time.Duration) time.Duration {
 	if attempt.ID == "" || attempt.BootID != bootID {
 		return 0
@@ -56,9 +49,6 @@ func sleptSince(attempt sleepAttempt, bootID string, gap time.Duration) time.Dur
 	return 0
 }
 
-// prepareReserve answers a PrepareReserve off the command loop. Preparations
-// run one at a time, and one superseded while it waited is dropped: the
-// server only accepts the newest.
 func (a *Agent) prepareReserve(request *hostproto.PrepareReserve) {
 	a.mu.Lock()
 	a.reserveRequest = request.GetAttemptId()
@@ -86,8 +76,6 @@ func (a *Agent) prepareReserve(request *hostproto.PrepareReserve) {
 	})
 }
 
-// readyForReserve checks that nothing on the host would be lost or broken by
-// a stop and records the attempt. The agent, Docker and the image cache stay.
 func (a *Agent) readyForReserve(ctx context.Context, request *hostproto.PrepareReserve) *hostproto.ReserveReady {
 	ready := &hostproto.ReserveReady{
 		RequestId: request.GetRequestId(), AttemptId: request.GetAttemptId(), BootId: a.bootID, AgentVersion: a.cfg.Version,
@@ -96,8 +84,6 @@ func (a *Agent) readyForReserve(ctx context.Context, request *hostproto.PrepareR
 	updating := a.updating || a.trial != ""
 	a.mu.Unlock()
 	if updating {
-		// Not a reason to serve: the server asks again once the update is
-		// committed.
 		ready.Refused, ready.Updating = "an agent update is in flight", true
 		return ready
 	}
@@ -118,12 +104,11 @@ func (a *Agent) readyForReserve(ctx context.Context, request *hostproto.PrepareR
 		return ready
 	}
 	a.mu.Lock()
-	a.sleep = attempt
+	a.readyReserve = attempt
 	a.mu.Unlock()
 	return ready
 }
 
-// reserveBlocker names what keeps the host from stopping, or is empty.
 func (a *Agent) reserveBlocker(ctx context.Context) string {
 	a.mu.Lock()
 	live := 0
@@ -167,7 +152,6 @@ func (a *Agent) reserveBlocker(ctx context.Context) string {
 	return ""
 }
 
-// driverGPUs counts the offered GPUs the driver reports now.
 func (a *Agent) driverGPUs(ctx context.Context) int32 {
 	found := int32(0)
 	for _, gpu := range detectGPUs(ctx) {

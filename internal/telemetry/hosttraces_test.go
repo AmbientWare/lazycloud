@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"net"
 	"testing"
 	"time"
 
@@ -12,38 +11,18 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
-
-// requests is an OTLP collector that keeps whole requests.
-type requests struct {
-	collector.UnimplementedTraceServiceServer
-	got chan *collector.ExportTraceServiceRequest
-}
-
-func (r *requests) Export(_ context.Context, req *collector.ExportTraceServiceRequest) (*collector.ExportTraceServiceResponse, error) {
-	r.got <- req
-	return &collector.ExportTraceServiceResponse{}, nil
-}
 
 // A host's spans reach the collector marked with the host that sent them,
 // a host cannot make them look like the control plane's, carry AWS metadata
 // or a presigned query, and a host past its span budget is dropped.
 func TestHostSpansCarryTheirHost(t *testing.T) {
 	t.Parallel()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	recv := &requests{got: make(chan *collector.ExportTraceServiceRequest, 1)}
-	g := grpc.NewServer()
-	collector.RegisterTraceServiceServer(g, recv)
-	go func() { _ = g.Serve(lis) }()
-	defer g.Stop()
-	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server", OTLPEndpoint: lis.Addr().String(), OTLPInsecure: true, SampleRatio: 1})
+	addr, recv := serveCollector(t, 1)
+	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +84,6 @@ func TestHostSpansCarryTheirHost(t *testing.T) {
 		t.Fatalf("a host's presigned query reached the collector (%v)", err)
 	}
 
-	// A batch past the host's budget is dropped and counted.
 	flood := &collector.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{}}}}}
 	for range 2500 {
 		flood.ResourceSpans[0].ScopeSpans[0].Spans = append(flood.ResourceSpans[0].ScopeSpans[0].Spans, &tracepb.Span{Name: "x"})

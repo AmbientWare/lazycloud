@@ -23,8 +23,6 @@ type ClaimRouteParams struct {
 	Hostname   *string
 }
 
-// The unique subdomain and hostname columns reject a claim another workload
-// already holds; the caller maps the violation to a conflict.
 func (q *Queries) ClaimRoute(ctx context.Context, arg ClaimRouteParams) error {
 	_, err := q.db.Exec(ctx, claimRoute, arg.WorkloadID, arg.Subdomain, arg.Hostname)
 	return err

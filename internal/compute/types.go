@@ -18,12 +18,14 @@ type HostID uuid.UUID
 
 func (id HostID) String() string { return uuid.UUID(id).String() }
 
-// MarshalText writes the id as a UUID string, so JSON logs and documents
-// carry it in the form every other id takes.
+// Ref is id as a nullable host_id column value.
+func (id HostID) Ref() *uuid.UUID {
+	u := uuid.UUID(id)
+	return &u
+}
+
 func (id HostID) MarshalText() ([]byte, error) { return uuid.UUID(id).MarshalText() } //nolint:wrapcheck // uuid encodes it
 
-// HostState is a host's session authority: whether it may act and whether
-// its containers count as running.
 type HostState string
 
 const (
@@ -33,7 +35,6 @@ const (
 	HostRetired HostState = "retired"
 )
 
-// HostKind says whose capacity a host is.
 type HostKind string
 
 const (
@@ -47,7 +48,6 @@ const (
 	KindMachine HostKind = "machine"
 )
 
-// Provider is who runs the host.
 type Provider string
 
 const (
@@ -55,7 +55,6 @@ const (
 	ProviderAWS   Provider = "aws"
 )
 
-// Phase is a host's lifecycle as users see it.
 type Phase string
 
 const (
@@ -74,7 +73,6 @@ const (
 	PhaseFailed       Phase = "failed"
 )
 
-// Message is the phase's default lifecycle message.
 func (p Phase) Message() string {
 	switch p {
 	case PhaseRequested:
@@ -107,34 +105,22 @@ func (p Phase) Message() string {
 	return string(p)
 }
 
-// ReserveMode is how a platform host sleeps in the reserve.
 type ReserveMode string
 
 const (
-	// ReserveStop stops the instance; it boots again on start.
-	ReserveStop ReserveMode = "stop"
-	// ReserveHibernate saves memory to the root volume, so a start
-	// restores the running agent.
+	ReserveStop      ReserveMode = "stop"
 	ReserveHibernate ReserveMode = "hibernate"
 )
 
-// ImageEvidence is whether a reserve's last stop saved a hibernation image.
 type ImageEvidence string
 
 const (
-	// EvidenceUnknown is a hibernation still stopping.
-	EvidenceUnknown ImageEvidence = "unknown"
-	// EvidenceSaved is a hibernation EC2 stopped the instance for; the
-	// agent's resume report proves the image.
-	EvidenceSaved ImageEvidence = "saved"
-	// EvidenceFailed is a hibernation EC2 stopped the instance for some
-	// other reason; the host boots cold on start.
-	EvidenceFailed ImageEvidence = "failed"
-	// EvidenceUnavailable is a plain or forced stop, which saves nothing.
+	EvidenceUnknown     ImageEvidence = "unknown"
+	EvidenceSaved       ImageEvidence = "saved"
+	EvidenceFailed      ImageEvidence = "failed"
 	EvidenceUnavailable ImageEvidence = "unavailable"
 )
 
-// Failure says why a host failed.
 type Failure string
 
 const (
@@ -145,13 +131,10 @@ const (
 	FailureServiceLost       Failure = "service_lost"
 	FailureProviderStopped   Failure = "provider_stopped"
 	FailureProviderGone      Failure = "provider_terminated"
-	// FailureNoCapacity is a launch EC2 refused in every pool it could
-	// move to for capacity or price; the planner buys elsewhere.
-	FailureNoCapacity Failure = "no_capacity"
-	FailureUnknown    Failure = "unknown"
+	FailureNoCapacity        Failure = "no_capacity"
+	FailureUnknown           Failure = "unknown"
 )
 
-// CapacityState says whether a ready host takes new work.
 type CapacityState string
 
 const (

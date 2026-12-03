@@ -49,24 +49,19 @@ func TestArtifactLifecycle(t *testing.T) {
 	if report.State != apitypes.Stored || report.ExpiresAt == nil || report.App == nil || *report.App != "app" {
 		t.Fatalf("stored artifact: %+v", report)
 	}
-	// The fixture's owner is waived, which keeps artifacts as long as
-	// Business does.
 	if got, want := report.ExpiresAt.Sub(*report.StoredAt), 90*24*time.Hour; got != want {
 		t.Fatalf("retention %v, want %v", got, want)
 	}
-	// Completing again is idempotent.
 	if again, err := s.CompleteArtifact(ctx, f.ws, report.Id, nil); err != nil || again.Id != report.Id {
 		t.Fatalf("second completion: %+v err=%v", again, err)
 	}
 	image := saveArtifact(t, f, task, "plot.png", "image/png", []byte("png"))
 
-	// Declared and uploaded sizes must match.
 	short, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "short.bin", SizeBytes: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := send(t, short.Upload.Parts[0].Url, []byte("abc")); status < 400 {
-		// The store may accept a body of another length; completion must not.
 		if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Fatalf("complete with the wrong size: %v", err)
 		}
@@ -110,8 +105,6 @@ func TestArtifactLifecycle(t *testing.T) {
 		t.Fatalf("deleted artifact: %v", err)
 	}
 
-	// Expired artifacts disappear from reads at once and from the store at
-	// the next sweep.
 	if _, err := f.pool.Exec(ctx, `update artifacts set expires_at = now() - interval '1 second' where id = $1`, report.Id); err != nil {
 		t.Fatal(err)
 	}

@@ -27,8 +27,6 @@ func TestHostLifecycleAllowsTheReservePathAndNothingThatSkipsAProof(t *testing.T
 			t.Errorf("%s -> %s refused", e[0], e[1])
 		}
 	}
-	// A stopped or resuming host serves only after its session joins it,
-	// and only a proven host stops.
 	refused := [][2]compute.Phase{
 		{compute.PhaseStopped, compute.PhaseReady},
 		{compute.PhaseResuming, compute.PhaseReady},

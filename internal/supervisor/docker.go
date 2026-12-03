@@ -16,30 +16,22 @@ import (
 )
 
 const (
-	dockerSocket = "/var/run/docker.sock"
-	// dockerStartTimeout bounds the wait for the daemon's socket before the
-	// workload starts.
+	dockerSocket       = "/var/run/docker.sock"
 	dockerStartTimeout = time.Minute
 	dockerStopGrace    = 10 * time.Second
 	dockerMaxBackoff   = 30 * time.Second
 )
 
-// dockerdArgs run a daemon inside the container without touching the
-// container's network or needing a storage driver beyond the filesystem.
 var dockerdArgs = []string{ //nolint:gochecknoglobals // constant command line
 	"dockerd", "--iptables=false", "--ip6tables=false", "--bridge=none", "--storage-driver=vfs", "--userland-proxy=false",
 }
 
-// dockerDaemon keeps dockerd running in the background until stopped,
-// restarting it with backoff when it exits.
 type dockerDaemon struct {
 	s      *Supervisor
 	cancel context.CancelFunc
 	done   sync.WaitGroup
 }
 
-// startDocker starts dockerd and waits until its socket accepts
-// connections.
 func (s *Supervisor) startDocker(ctx context.Context) (*dockerDaemon, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	d := &dockerDaemon{s: s, cancel: cancel}
@@ -67,14 +59,11 @@ func (s *Supervisor) startDocker(ctx context.Context) (*dockerDaemon, error) {
 	}
 }
 
-// supervise runs dockerd until ctx ends. The first start's result goes to
-// started.
 func (d *dockerDaemon) supervise(ctx context.Context, started chan<- error) {
-	backoff := time.Second
+	retry := hostproto.NewBackoff(time.Second, dockerMaxBackoff)
 	for first := true; ; first = false {
 		cmd := exec.Command(dockerdArgs[0], dockerdArgs[1:]...) //nolint:gosec,noctx // stopped through its group
 		cmd.Env = containerEnvironment()
-		// The daemon's log goes to the container's log, not task output.
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		err := d.s.children.start(cmd)
@@ -95,7 +84,7 @@ func (d *dockerDaemon) supervise(ctx context.Context, started chan<- error) {
 			case err = <-exited:
 				d.s.log.Warn("docker daemon exited", "code", exitCode(err))
 				if time.Since(ranAt) > dockerMaxBackoff {
-					backoff = time.Second
+					retry.Reset()
 				}
 			case <-ctx.Done():
 				leader.signalGroup(unix.SIGTERM)
@@ -105,14 +94,12 @@ func (d *dockerDaemon) supervise(ctx context.Context, started chan<- error) {
 				return
 			}
 		}
-		if !hostproto.Sleep(ctx, backoff) {
+		if !hostproto.Sleep(ctx, retry.Next()) {
 			return
 		}
-		backoff = min(backoff*2, dockerMaxBackoff)
 	}
 }
 
-// stop terminates the daemon and waits for it.
 func (d *dockerDaemon) stop() {
 	d.cancel()
 	d.done.Wait()

@@ -46,8 +46,7 @@ type ClaimReplicaChecksParams struct {
 
 // Claims the check of every layer of a reference in region's copy that is
 // not confirmed and was not claimed within the retry period, so one server
-// checks each layer and region at a time. Claims take the rows in layer
-// order, so concurrent claims of shared layers wait instead of deadlocking.
+// checks each layer and region at a time.
 func (q *Queries) ClaimReplicaChecks(ctx context.Context, arg ClaimReplicaChecksParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, claimReplicaChecks, arg.Region, arg.Reference, arg.RetrySeconds)
 	if err != nil {
@@ -260,8 +259,7 @@ where (id in (select layer_id from used)) = (unreferenced_since is not null)
 // deleted, live previews, releases with containers or tasks under way),
 // the images containers not stopped run, the newest converted managed
 // image of each Python version and architecture, and references published
-// or started within the grace period. Each part reads live rows by an
-// index; image history is not read.
+// or started within the grace period.
 func (q *Queries) MarkUnreferencedLayers(ctx context.Context, graceSeconds float64) error {
 	_, err := q.db.Exec(ctx, markUnreferencedLayers, graceSeconds)
 	return err
@@ -609,8 +607,7 @@ type UsableLayersRow struct {
 // The pairs an image may use for these blobs: those platform hosts
 // converted (shared), and with a workspace those its own hosts converted.
 // The rows stay locked until the image's layers are recorded, so the sweep
-// cannot take them in between; locking in id order keeps concurrent
-// publishes from deadlocking.
+// cannot take them in between.
 func (q *Queries) UsableLayers(ctx context.Context, arg UsableLayersParams) ([]UsableLayersRow, error) {
 	rows, err := q.db.Query(ctx, usableLayers, arg.Blobs, arg.WorkspaceID)
 	if err != nil {

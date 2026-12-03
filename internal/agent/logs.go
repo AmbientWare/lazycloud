@@ -16,17 +16,9 @@ import (
 const (
 	logFlushInterval = 100 * time.Millisecond
 	logBatchBytes    = 64 << 10
-	// logBufferBytes bounds buffered and in-flight output per container.
-	// Appends wait above it, which pushes back on the output's source, the
-	// runner through the supervisor or the builder's output stream, instead
-	// of dropping output.
-	logBufferBytes = 1 << 20
+	logBufferBytes   = 1 << 20
 )
 
-// logBatcher sends one container's output through send in ordered batches.
-// A batch goes out logFlushInterval after its first line, at logBatchBytes,
-// or at once when a completion waits for it, so results never overtake
-// their output.
 type logBatcher[L any] struct {
 	size func(L) int
 	send func(context.Context, []L) error
@@ -39,7 +31,6 @@ type logBatcher[L any] struct {
 	urgent  bool
 	seq     uint64
 	flushed uint64
-	// changed is closed and replaced whenever bytes or flushed move.
 	changed chan struct{}
 	wake    chan struct{}
 	done    chan struct{}
@@ -52,7 +43,6 @@ func newLogBatcher[L any](size func(L) int, send func(context.Context, []L) erro
 	}
 }
 
-// containerLogs sends a workload container's output as AppendLogs batches.
 func containerLogs(host hostproto.HostServiceClient, container string, log *slog.Logger) *logBatcher[*hostproto.LogLine] {
 	return newLogBatcher(func(l *hostproto.LogLine) int { return len(l.GetData()) },
 		func(ctx context.Context, lines []*hostproto.LogLine) error {
@@ -61,8 +51,6 @@ func containerLogs(host hostproto.HostServiceClient, container string, log *slog
 		}, log)
 }
 
-// buildLogs sends a build container's output as AppendImageBuildLogs
-// batches.
 type buildLogs struct {
 	*logBatcher[*hostproto.BuildLogLine]
 }
@@ -75,13 +63,10 @@ func newBuildLogs(host hostproto.HostServiceClient, container string, log *slog.
 		}, log)}
 }
 
-// add queues a line of build output stamped now.
 func (b buildLogs) add(ctx context.Context, line string) {
 	b.append(ctx, &hostproto.BuildLogLine{Data: line, Time: timestamppb.Now()})
 }
 
-// append buffers a line, waiting while the buffer is full. The line is
-// dropped if ctx ends or the batcher stops first.
 func (b *logBatcher[L]) append(ctx context.Context, line L) {
 	for {
 		b.mu.Lock()
@@ -108,14 +93,12 @@ func (b *logBatcher[L]) append(ctx context.Context, line L) {
 	}
 }
 
-// mark returns the sequence number of the last appended line.
 func (b *logBatcher[L]) mark() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.seq
 }
 
-// waitFlushed flushes at once and waits until every line up to seq was sent.
 func (b *logBatcher[L]) waitFlushed(ctx context.Context, seq uint64) {
 	for {
 		b.mu.Lock()
@@ -144,7 +127,6 @@ func (b *logBatcher[L]) signal() {
 	}
 }
 
-// run sends batches until ctx ends.
 func (b *logBatcher[L]) run(ctx context.Context) {
 	defer close(b.done)
 	for {
@@ -173,7 +155,6 @@ func (b *logBatcher[L]) run(ctx context.Context) {
 	}
 }
 
-// flush sends the oldest batch and reports whether the batcher should go on.
 func (b *logBatcher[L]) flush(ctx context.Context) bool {
 	b.mu.Lock()
 	var batch []L
@@ -187,7 +168,7 @@ func (b *logBatcher[L]) flush(ctx context.Context) bool {
 	}
 	b.mu.Unlock()
 
-	delay := 100 * time.Millisecond
+	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for {
 		err := b.send(ctx, batch)
 		if err == nil {
@@ -200,10 +181,9 @@ func (b *logBatcher[L]) flush(ctx context.Context) bool {
 			b.log.Error("dropping log batch", "lines", len(batch), "error", err)
 			break
 		}
-		if !hostproto.Sleep(ctx, delay) {
+		if !hostproto.Sleep(ctx, retry.Next()) {
 			return false
 		}
-		delay = min(2*delay, 5*time.Second)
 	}
 
 	b.mu.Lock()
@@ -221,7 +201,6 @@ func (b *logBatcher[L]) flush(ctx context.Context) bool {
 	return true
 }
 
-// retryable reports whether a call may succeed if repeated.
 func retryable(err error) bool {
 	code := status.Code(err)
 	return code == codes.Unavailable || code == codes.DeadlineExceeded || code == codes.ResourceExhausted || code == codes.Aborted

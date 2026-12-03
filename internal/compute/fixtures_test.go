@@ -20,8 +20,6 @@ const gib = int64(1) << 30
 
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// owners are the real compute, execution and scheduling owners over one
-// test database.
 type owners struct {
 	pool       *pgxpool.Pool
 	compute    *compute.Compute
@@ -47,23 +45,15 @@ func newOwners(t *testing.T, config compute.Config) owners {
 	return o
 }
 
-// setNetworks records owner's networks as the network owner would.
 func setNetworks(t *testing.T, o owners, owner string, networks map[string]compute.Network) {
 	t.Helper()
-	run(t, o.pool, "delete from fleet_networks where owner = $1", owner)
+	dbtest.Exec(t, o.pool, "delete from fleet_networks where owner = $1", owner)
 	for region, n := range networks {
 		raw, err := json.Marshal(n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		run(t, o.pool, "insert into fleet_networks (owner, region, network, checked_at) values ($1, $2, $3, now())", owner, region, raw)
-	}
-}
-
-func run(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
+		dbtest.Exec(t, o.pool, "insert into fleet_networks (owner, region, network, checked_at) values ($1, $2, $3, now())", owner, region, raw)
 	}
 }
 
@@ -76,7 +66,6 @@ func scan[T any](t *testing.T, pool *pgxpool.Pool, sql string, args ...any) T {
 	return v
 }
 
-// newUser inserts a user whose usage charges are waived.
 func newUser(t *testing.T, pool *pgxpool.Pool, email string) identity.UserID {
 	t.Helper()
 	user := scan[uuid.UUID](t, pool, "insert into users (email) values ($1) returning id", email)
@@ -84,30 +73,23 @@ func newUser(t *testing.T, pool *pgxpool.Pool, email string) identity.UserID {
 	return identity.UserID(user)
 }
 
-// newWorkspace inserts a workspace owned by owner.
 func newWorkspace(t *testing.T, pool *pgxpool.Pool, name string, owner identity.UserID) uuid.UUID {
 	t.Helper()
-	id := scan[uuid.UUID](t, pool, "insert into workspaces (name) values ($1) returning id", name)
-	run(t, pool, "insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'owner')", id, uuid.UUID(owner))
+	id := dbtest.NewWorkspace(t, pool, name)
+	dbtest.Exec(t, pool, "insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'owner')", id, uuid.UUID(owner))
 	return id
 }
 
-// used puts an active workspace on the platform's account, which keeps
-// reserves only while one runs there.
 func used(t *testing.T, o owners) {
 	t.Helper()
 	newWorkspace(t, o.pool, "used", newUser(t, o.pool, "used@example.com"))
 }
 
-// newRelease inserts an active function in workspace whose active release
-// has spec, and returns the release.
 func newRelease(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID, spec string) uuid.UUID {
 	t.Helper()
 	return deploy(t, pool, workspace, "app_"+uuid.NewString()[:8], spec)
 }
 
-// deploy inserts the active function app.f in workspace whose active
-// release has spec, and returns the release.
 func deploy(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID, app, spec string) uuid.UUID {
 	t.Helper()
 	release := scan[uuid.UUID](t, pool, `
@@ -116,7 +98,7 @@ with app as (insert into apps (workspace_id, name, state) values ($1, $2, 'activ
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select id, 1, $3::jsonb, sha256('spec'), sha256('src') from wl returning id, workload_id)
 select id from rel`, workspace, app, spec)
-	run(t, pool, "update workloads set active_release_id = $1, next_version = 2 where id = (select workload_id from releases where id = $1)", release)
+	dbtest.Exec(t, pool, "update workloads set active_release_id = $1, next_version = 2 where id = (select workload_id from releases where id = $1)", release)
 	return release
 }
 
@@ -127,67 +109,12 @@ insert into containers (workspace_id, release_id, workload_id, state, slots, cpu
 select $1, $2, workload_id, 'pending', 1, $3, $4, release_gpus(spec) from releases where id = $2 returning id`, workspace, release, cpu, memory)
 }
 
-// hostSpec is a host row; zero fields take the column defaults of an online,
-// ready, available platform host run by an operator's agent.
-type hostSpec struct {
-	Kind       compute.HostKind
-	Provider   compute.Provider
-	Phase      compute.Phase
-	CPU        int64
-	Memory     int64
-	GPUType    string
-	GPUCount   int
-	Market     compute.Market
-	Region     string
-	Zone       string
-	ZoneID     string
-	InstanceID string
-	// Unenrolled hosts have no token and have never reported.
-	Unenrolled bool
-}
-
-func newHost(t *testing.T, pool *pgxpool.Pool, h hostSpec) compute.HostID {
-	t.Helper()
-	kind, provider, phase := h.Kind, h.Provider, h.Phase
-	if kind == "" {
-		kind = compute.KindPlatform
-	}
-	if provider == "" {
-		provider = compute.ProviderAgent
-	}
-	if phase == "" {
-		phase = compute.PhaseReady
-	}
-	if h.CPU == 0 {
-		h.CPU, h.Memory = 4000, 8*gib
-	}
-	var market, instance *string
-	if h.Market != "" {
-		m := string(h.Market)
-		market = &m
-	}
-	if h.InstanceID != "" {
-		instance = &h.InstanceID
-	}
-	return compute.HostID(scan[uuid.UUID](t, pool, `
-insert into hosts (name, token_hash, state, last_seen_at, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count,
-                   market, region, availability_zone, availability_zone_id, instance_id, launched_at)
-values ('h', case when $13 then null else sha256(random()::text::bytea) end,
-        case when $13 then 'offline' else 'online' end, case when $13 then null else now() end, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-        case when $12::text is null then null else now() end)
-returning id`, string(kind), string(provider), string(phase), h.CPU, h.Memory, h.GPUType, h.GPUCount, market,
-		h.Region, h.Zone, h.ZoneID, instance, h.Unenrolled))
-}
-
-// work is a running attempt of a task on a ready container.
 type work struct {
 	container uuid.UUID
 	task      uuid.UUID
 	attempt   uuid.UUID
 }
 
-// runningAttempt puts a ready container of release on host running one
-// attempt of a task that may try twice.
 func runningAttempt(t *testing.T, pool *pgxpool.Pool, workspace, release uuid.UUID, host compute.HostID) work {
 	t.Helper()
 	var w work
@@ -202,13 +129,10 @@ select ctr.id, task.id, att.id from ctr, task, att`, workspace, release, uuid.UU
 	if err != nil {
 		t.Fatalf("insert running attempt: %v", err)
 	}
-	run(t, pool, "update tasks set current_attempt_id = $1 where id = $2", w.attempt, w.task)
+	dbtest.Exec(t, pool, "update tasks set current_attempt_id = $1 where id = $2", w.attempt, w.task)
 	return w
 }
 
-// assertRetried checks that w's container stopped as host_lost and its
-// attempt was lost to preemption, which bills nothing, and queued for a
-// retry.
 func assertRetried(t *testing.T, pool *pgxpool.Pool, w work) {
 	t.Helper()
 	var container, reason, attempt, task string
@@ -239,7 +163,6 @@ func containerHost(t *testing.T, pool *pgxpool.Pool, container uuid.UUID) *uuid.
 	return scan[*uuid.UUID](t, pool, "select host_id from containers where id = $1", container)
 }
 
-// place runs a placement pass and returns how many containers it assigned.
 func place(t *testing.T, o owners) int {
 	t.Helper()
 	const assigned = "select count(*) from containers where assigned_at is not null"
@@ -250,7 +173,6 @@ func place(t *testing.T, o owners) int {
 	return scan[int](t, o.pool, assigned) - before
 }
 
-// publish makes agent 1.0.0 the target release.
 func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
 	t.Helper()
 	release := compute.AgentRelease{Version: "1.0.0", SHA256: map[string]string{
@@ -263,9 +185,8 @@ func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
 	return release
 }
 
-var joinTokenPattern = regexp.MustCompile(`--join-token '([^']+)'`) //nolint:gochecknoglobals // Compiled once.
+var joinTokenPattern = regexp.MustCompile(`--join-token (\S+)`) //nolint:gochecknoglobals // Compiled once.
 
-// joinToken reads the join token out of a join command.
 func joinToken(t *testing.T, cmd compute.JoinCommand) string {
 	t.Helper()
 	m := joinTokenPattern.FindStringSubmatch(cmd.Command)

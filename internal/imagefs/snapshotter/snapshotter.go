@@ -51,17 +51,11 @@ import (
 )
 
 const (
-	// indexFile is a lazy layer snapshot's stored index, beside the fs
-	// directory its FUSE filesystem mounts on.
-	indexFile = "index"
-	// prepareSuffix names the active snapshot a lazy layer is committed
-	// from.
+	indexFile     = "index"
 	prepareSuffix = "/lazy-prepare"
-	// disksDir, under the root, is where disk generations are served.
-	disksDir = "disks"
+	disksDir      = "disks"
 )
 
-// Config configures the snapshotter Serve runs.
 type Config struct {
 	// Root holds the snapshot metadata, the snapshots and the directory
 	// disk generations are served in.
@@ -93,9 +87,6 @@ type Config struct {
 	Tracer  oteltrace.Tracer
 }
 
-// snapshotter is a containerd snapshotter with lazy layers: the overlay
-// snapshotter answers every call it does not override. One goroutine, run,
-// owns the mounts (mounts.go).
 type snapshotter struct {
 	snapshots.Snapshotter
 	root    string
@@ -106,15 +97,9 @@ type snapshotter struct {
 	log     *slog.Logger
 	cancel  context.CancelFunc
 
-	requests chan func()
-	done     chan struct{}
-	// teardowns waits for the servers of unmounted layers to stop.
+	requests  chan func(m *mounts)
+	done      chan struct{}
 	teardowns sync.WaitGroup
-	// Owned by run.
-	mounted map[string]*mountedLayer
-	holds   map[string]int
-	// dirty is set while a mounted layer may be one no snapshot needs.
-	dirty bool
 }
 
 var (
@@ -122,8 +107,6 @@ var (
 	_ snapshots.Cleaner     = (*snapshotter)(nil)
 )
 
-// newSnapshotter opens the snapshotter at cfg.Root, detaches mounts a
-// previous process left and mounts the layers existing snapshots need.
 func newSnapshotter(ctx context.Context, cfg Config) (*snapshotter, error) {
 	if err := os.MkdirAll(cfg.Root, 0o700); err != nil {
 		return nil, fmt.Errorf("create snapshotter root: %w", err)
@@ -151,14 +134,16 @@ func newSnapshotter(ctx context.Context, cfg Config) (*snapshotter, error) {
 	}
 	s := &snapshotter{
 		Snapshotter: ov, root: cfg.Root, ms: ms, cache: cache, disks: served, volumes: newVolumes(cache, cfg.HTTP, cfg.Logger), log: cfg.Logger, cancel: cancel,
-		requests: make(chan func()),
+		requests: make(chan func(m *mounts)),
 		done:     make(chan struct{}),
-		mounted:  make(map[string]*mountedLayer),
-		holds:    make(map[string]int),
 	}
 	cache.background.Go(func() { cache.starts.run(life) })
 	cache.background.Go(func() { cache.trim(life) })
-	go s.run(life)
+	go s.run(life, &mounts{
+		root: cfg.Root, ms: ms, cache: cache, log: cfg.Logger, teardowns: &s.teardowns,
+		mounted: make(map[string]*mountedLayer),
+		holds:   make(map[string]int),
+	})
 	if err := s.reconcileNow(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -207,8 +192,6 @@ func (s *snapshotter) Mounts(ctx context.Context, key string) ([]mount.Mount, er
 	})
 }
 
-// withLayers runs fn with the lazy layers below name mounted. The snapshot
-// fn creates or names then keeps them mounted.
 func (s *snapshotter) withLayers(ctx context.Context, name string, fn func() ([]mount.Mount, error)) ([]mount.Mount, error) {
 	refs, err := s.lazyAncestors(ctx, name)
 	if err != nil {
@@ -298,7 +281,6 @@ func (s *snapshotter) prepareLazy(ctx context.Context, key, parent string, label
 		if err != nil {
 			return err //nolint:wrapcheck // containerd's typed errors pass through
 		}
-		// A directory a crashed start left under a reused id holds nothing.
 		dir = filepath.Join(s.root, "snapshots", active.ID)
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("clear snapshot directory: %w", err)
@@ -322,7 +304,6 @@ func (s *snapshotter) prepareLazy(ctx context.Context, key, parent string, label
 	return fmt.Errorf("layer %s is lazily present: %w", digest, errdefs.ErrAlreadyExists)
 }
 
-// lazyAncestors returns name and its ancestors that are lazy layers.
 func (s *snapshotter) lazyAncestors(ctx context.Context, name string) ([]lazyRef, error) {
 	var refs []lazyRef
 	err := s.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
@@ -344,13 +325,11 @@ func (s *snapshotter) lazyAncestors(ctx context.Context, name string) ([]lazyRef
 	return refs, nil
 }
 
-// lazyRef names a committed lazy layer snapshot.
 type lazyRef struct {
 	id     string
 	digest imagefs.Digest
 }
 
-// lazyRefOf returns the snapshot id with info if it is a lazy layer.
 func lazyRefOf(id string, info snapshots.Info) (lazyRef, bool) {
 	if info.Kind != snapshots.KindCommitted || info.Labels[layersource.LazyLabel] == "" {
 		return lazyRef{}, false

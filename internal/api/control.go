@@ -10,11 +10,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// Handlers for apps, workloads, task listing, containers and logs.
-
-// ListApps lists apps with a deployed workload.
 func (s *server) ListApps(ctx context.Context, req ListAppsRequestObject) (ListAppsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	var state *control.AppState
@@ -23,14 +21,13 @@ func (s *server) ListApps(ctx context.Context, req ListAppsRequestObject) (ListA
 		state = &st
 	}
 	page, err := s.owners.Control.ListApps(ctx, ws.ID, control.AppFilter{State: state, Search: req.Params.Search},
-		valueOr(req.Params.Limit, 0), valueOr(req.Params.Cursor, ""))
+		pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
-	return ListApps200JSONResponse{Apps: page.Apps, NextCursor: optional(page.Next)}, nil
+	return ListApps200JSONResponse{Apps: page.Apps, NextCursor: pick.NilIfZero(page.Next)}, nil
 }
 
-// GetApp reads an app by name or id.
 func (s *server) GetApp(ctx context.Context, req GetAppRequestObject) (GetAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	app, err := s.owners.Control.GetApp(ctx, ws.ID, req.App)
@@ -40,7 +37,6 @@ func (s *server) GetApp(ctx context.Context, req GetAppRequestObject) (GetAppRes
 	return GetApp200JSONResponse(app), nil
 }
 
-// UpdateApp pauses or resumes an app.
 func (s *server) UpdateApp(ctx context.Context, req UpdateAppRequestObject) (UpdateAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	update := s.owners.Control.ResumeApp
@@ -54,7 +50,6 @@ func (s *server) UpdateApp(ctx context.Context, req UpdateAppRequestObject) (Upd
 	return UpdateApp200JSONResponse(app), nil
 }
 
-// DeleteApp deletes an app.
 func (s *server) DeleteApp(ctx context.Context, req DeleteAppRequestObject) (DeleteAppResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	app, err := s.owners.Control.DeleteApp(ctx, ws.ID, req.App)
@@ -64,7 +59,6 @@ func (s *server) DeleteApp(ctx context.Context, req DeleteAppRequestObject) (Del
 	return DeleteApp200JSONResponse(app), nil
 }
 
-// PlanDeployment previews a deploy.
 func (s *server) PlanDeployment(ctx context.Context, req PlanDeploymentRequestObject) (PlanDeploymentResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	plan, err := s.owners.Control.PlanDeployment(ctx, ws.ID, req.App, *req.Body)
@@ -74,11 +68,8 @@ func (s *server) PlanDeployment(ctx context.Context, req PlanDeploymentRequestOb
 	return PlanDeployment200JSONResponse(plan), nil
 }
 
-// PrepareRelease returns a release for working-tree calls.
 func (s *server) PrepareRelease(ctx context.Context, req PrepareReleaseRequestObject) (PrepareReleaseResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	// A working-tree release runs its image by the same pinned digest
-	// reference as a deployed one.
 	if err := s.pinImage(ctx, ws.ID, req.Body); err != nil {
 		return nil, err
 	}
@@ -89,12 +80,11 @@ func (s *server) PrepareRelease(ctx context.Context, req PrepareReleaseRequestOb
 	return PrepareRelease200JSONResponse(release), nil
 }
 
-// ListWorkloads lists deployed workloads.
 func (s *server) ListWorkloads(ctx context.Context, req ListWorkloadsRequestObject) (ListWorkloadsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p := req.Params
 	page, err := s.owners.Control.ListWorkloads(ctx, ws.ID, control.WorkloadFilter{App: p.App, Kind: p.Kind, Name: p.Name, ID: p.Id, Search: p.Search},
-		valueOr(p.Limit, 0), valueOr(p.Cursor, ""))
+		pick.Value(p.Limit), pick.Value(p.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -103,26 +93,21 @@ func (s *server) ListWorkloads(ctx context.Context, req ListWorkloadsRequestObje
 			return nil, err
 		}
 	}
-	return ListWorkloads200JSONResponse{Workloads: page.Workloads, NextCursor: optional(page.Next)}, nil
+	return ListWorkloads200JSONResponse{Workloads: page.Workloads, NextCursor: pick.NilIfZero(page.Next)}, nil
 }
 
-// findWorkload resolves the workload a path addresses by app, kind and name
-// in the authorized workspace.
 func (s *server) findWorkload(ctx context.Context, app string, kind apitypes.WorkloadKind, name string) (identity.Workspace, control.WorkloadID, error) {
 	ws := workspaceFrom(ctx)
 	id, err := s.owners.Control.FindWorkload(ctx, ws.ID, control.WorkloadRef{App: app, Kind: kind, Name: name})
 	return ws, id, err
 }
 
-// invokeURLs are where a deployed workload answers on its own host and on
-// the API host.
 func (s *server) invokeURLs(ws identity.Workspace, app string, spec apitypes.WorkloadSpec) (*string, *string) {
 	url := s.owners.Edge.DeployedURL(ws.ID, app, spec)
 	path := edge.InvokePath(ws.Name, app, spec.Kind, spec.Name)
 	return &url, &path
 }
 
-// workloadOut reads a workload with a pod's role, count and URL.
 func (s *server) workloadOut(ctx context.Context, ws identity.Workspace, id control.WorkloadID) (apitypes.Workload, error) {
 	w, err := s.owners.Control.GetWorkload(ctx, ws.ID, id)
 	if err != nil {
@@ -131,8 +116,6 @@ func (s *server) workloadOut(ctx context.Context, ws identity.Workspace, id cont
 	return w, s.podWorkload(ctx, &w)
 }
 
-// GetWorkload describes a workload: the release its active version, or the
-// named one, runs, where an HTTP workload answers and a function's schedule.
 func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) (GetWorkloadResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -171,7 +154,6 @@ func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) 
 	return GetWorkload200JSONResponse(out), nil
 }
 
-// StopWorkload stops a workload.
 func (s *server) StopWorkload(ctx context.Context, req StopWorkloadRequestObject) (StopWorkloadResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -184,7 +166,6 @@ func (s *server) StopWorkload(ctx context.Context, req StopWorkloadRequestObject
 	return StopWorkload200JSONResponse(w), nil
 }
 
-// StartWorkload starts a workload, optionally on another version.
 func (s *server) StartWorkload(ctx context.Context, req StartWorkloadRequestObject) (StartWorkloadResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -201,7 +182,6 @@ func (s *server) StartWorkload(ctx context.Context, req StartWorkloadRequestObje
 	return StartWorkload200JSONResponse(w), nil
 }
 
-// DeleteWorkload deletes a workload.
 func (s *server) DeleteWorkload(ctx context.Context, req DeleteWorkloadRequestObject) (DeleteWorkloadResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -214,20 +194,18 @@ func (s *server) DeleteWorkload(ctx context.Context, req DeleteWorkloadRequestOb
 	return DeleteWorkload200JSONResponse(w), nil
 }
 
-// ListWorkloadVersions lists a workload's deployed versions.
 func (s *server) ListWorkloadVersions(ctx context.Context, req ListWorkloadVersionsRequestObject) (ListWorkloadVersionsResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
 		return nil, err
 	}
-	page, err := s.owners.Control.ListVersions(ctx, ws.ID, id, valueOr(req.Params.Limit, 0), valueOr(req.Params.Cursor, ""))
+	page, err := s.owners.Control.ListVersions(ctx, ws.ID, id, pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
-	return ListWorkloadVersions200JSONResponse{Versions: page.Versions, NextCursor: optional(page.Next)}, nil
+	return ListWorkloadVersions200JSONResponse{Versions: page.Versions, NextCursor: pick.NilIfZero(page.Next)}, nil
 }
 
-// StreamWorkloadLogs writes the workload's log entries as NDJSON.
 func (s *server) StreamWorkloadLogs(ctx context.Context, req StreamWorkloadLogsRequestObject) (StreamWorkloadLogsResponseObject, error) {
 	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
 	if err != nil {
@@ -237,29 +215,27 @@ func (s *server) StreamWorkloadLogs(ctx context.Context, req StreamWorkloadLogsR
 		req.Params.After, req.Params.Tail, req.Params.Follow)
 }
 
-// ListTasks lists tasks newest first.
 func (s *server) ListTasks(ctx context.Context, req ListTasksRequestObject) (ListTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	filter := execution.TaskFilter{
 		App: req.Params.App, Function: req.Params.Function, Search: req.Params.Search, Version: req.Params.Version,
-		RootOnly: valueOr(req.Params.RootOnly, false),
+		RootOnly: pick.Value(req.Params.RootOnly),
 	}
 	if req.Params.Status != nil {
 		st := execution.TaskStatus(*req.Params.Status)
 		filter.Status = &st
 	}
-	page, err := s.owners.Execution.ListTasks(ctx, ws.ID, filter, valueOr(req.Params.Limit, 0), valueOr(req.Params.Cursor, ""))
+	page, err := s.owners.Execution.ListTasks(ctx, ws.ID, filter, pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
-	out := ListTasks200JSONResponse{Tasks: make([]apitypes.Task, len(page.Tasks)), NextCursor: optional(page.Next)}
+	out := ListTasks200JSONResponse{Tasks: make([]apitypes.Task, len(page.Tasks)), NextCursor: pick.NilIfZero(page.Next)}
 	for n, task := range page.Tasks {
 		out.Tasks[n] = execution.APITask(task)
 	}
 	return out, nil
 }
 
-// StopTasks cancels each listed queued or running task.
 func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (StopTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, len(req.Body.TaskIds))
@@ -281,7 +257,6 @@ func taskUUIDs(ids []execution.TaskID) []uuid.UUID {
 	return out
 }
 
-// RerunTask submits a task's input again.
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	task, err := s.owners.Execution.RerunTask(ctx, ws.ID, execution.TaskID(req.Task))
@@ -291,23 +266,21 @@ func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (Rer
 	return RerunTask201JSONResponse(execution.APITask(task)), nil
 }
 
-// ListContainers lists containers newest first.
 func (s *server) ListContainers(ctx context.Context, req ListContainersRequestObject) (ListContainersResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p := req.Params
-	filter := execution.ContainerFilter{Live: valueOr(p.Live, false), App: p.App, Workload: p.WorkloadId}
-	page, err := s.owners.Execution.ListContainers(ctx, ws.ID, filter, valueOr(p.Limit, 0), valueOr(p.Cursor, ""))
+	filter := execution.ContainerFilter{Live: pick.Value(p.Live), App: p.App, Workload: p.WorkloadId}
+	page, err := s.owners.Execution.ListContainers(ctx, ws.ID, filter, pick.Value(p.Limit), pick.Value(p.Cursor))
 	if err != nil {
 		return nil, err
 	}
-	out := ListContainers200JSONResponse{Containers: make([]apitypes.Container, len(page.Containers)), NextCursor: optional(page.Next)}
+	out := ListContainers200JSONResponse{Containers: make([]apitypes.Container, len(page.Containers)), NextCursor: pick.NilIfZero(page.Next)}
 	for n, c := range page.Containers {
 		out.Containers[n] = containerOut(c)
 	}
 	return out, nil
 }
 
-// GetContainer reads a container.
 func (s *server) GetContainer(ctx context.Context, req GetContainerRequestObject) (GetContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	c, err := s.owners.Execution.GetContainer(ctx, ws.ID, execution.ContainerID(req.Container))
@@ -317,7 +290,6 @@ func (s *server) GetContainer(ctx context.Context, req GetContainerRequestObject
 	return GetContainer200JSONResponse(containerOut(c)), nil
 }
 
-// StopContainer stops a container now.
 func (s *server) StopContainer(ctx context.Context, req StopContainerRequestObject) (StopContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if err := s.ownsContainer(ctx, execution.ContainerID(req.Container)); err != nil {
@@ -330,7 +302,6 @@ func (s *server) StopContainer(ctx context.Context, req StopContainerRequestObje
 	return StopContainer200JSONResponse(containerOut(c)), nil
 }
 
-// StreamContainerLogs writes the container's log entries as NDJSON.
 func (s *server) StreamContainerLogs(ctx context.Context, req StreamContainerLogsRequestObject) (StreamContainerLogsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	return s.logStream(ctx, ws, execution.LogSource{Kind: execution.LogsOfContainer, ID: req.Container},

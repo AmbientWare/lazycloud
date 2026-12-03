@@ -17,10 +17,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// controlHarness serves a control API on a temporary socket with a
-// temporary workspace.
 type controlHarness struct {
 	t         *testing.T
 	ctl       *control
@@ -60,7 +59,6 @@ func unixClient(socket string) *http.Client {
 	}}
 }
 
-// do sends a request and decodes a JSON answer into out when out is set.
 func (h *controlHarness) do(method, target string, body any, out any) (int, http.Header) {
 	h.t.Helper()
 	var reader io.Reader
@@ -98,7 +96,6 @@ func (h *controlHarness) do(method, target string, body any, out any) (int, http
 	return resp.StatusCode, resp.Header
 }
 
-// expectError checks a refusal's status and code.
 func (h *controlHarness) expectError(method, target string, body any, status int, code apitypes.ErrorCode) {
 	h.t.Helper()
 	var e apitypes.Error
@@ -122,18 +119,14 @@ func (h *controlHarness) start(args []string, env map[string]string) apitypes.Pr
 
 func (h *controlHarness) wait(id string) apitypes.Process {
 	h.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		var p apitypes.Process
+	var p apitypes.Process
+	testkit.Eventually(h.t, "process "+id+" exits", func() bool {
 		if status, _ := h.do(http.MethodGet, "/processes/"+id+"?wait_seconds=5", nil, &p); status != http.StatusOK {
 			h.t.Fatalf("get process %s: %d", id, status)
 		}
-		if !p.Running {
-			return p
-		}
-	}
-	h.t.Fatalf("process %s did not exit", id)
-	return apitypes.Process{}
+		return !p.Running
+	})
+	return p
 }
 
 func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
@@ -153,7 +146,6 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 	if p.StdoutTruncated || p.StderrTruncated {
 		t.Fatalf("truncated %+v", p)
 	}
-	// Arguments are not interpreted by a shell.
 	literal := h.wait(h.start([]string{"echo", "$HOME", "a;b"}, nil).ProcessId)
 	if literal.Stdout != "$HOME a;b\n" {
 		t.Fatalf("argv echo %q", literal.Stdout)
@@ -167,7 +159,6 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 
 func TestKillSignalsTheGroupAndAcceptsExitedProcesses(t *testing.T) {
 	h := startControl(t, nil)
-	// The child sleep shares the group, so it dies with sh and output ends.
 	p := h.start([]string{"sh", "-c", "sleep 100 & wait"}, nil)
 	if status, _ := h.do(http.MethodPost, "/processes/"+p.ProcessId+"/kill", nil, nil); status != http.StatusNoContent {
 		t.Fatalf("kill: %d", status)
@@ -198,7 +189,6 @@ func TestGetProcessLongPollsUntilExit(t *testing.T) {
 	p := h.start([]string{"sleep", "0.3"}, nil)
 	started := time.Now()
 	var got apitypes.Process
-	// The poll returns at the exit, not at its bound, the longest allowed.
 	h.do(http.MethodGet, "/processes/"+p.ProcessId+"?wait_seconds=5", nil, &got)
 	if got.Running || time.Since(started) >= maxWaitSeconds*time.Second {
 		t.Fatalf("long poll %+v after %s", got, time.Since(started))
@@ -217,9 +207,6 @@ func TestProcessOutputIsCappedAndLateOutputMarksTruncated(t *testing.T) {
 	if len(big.Stdout) != maxRetainedOutput || !big.StdoutTruncated || big.StderrTruncated {
 		t.Fatalf("retained %d bytes, truncated %v/%v", len(big.Stdout), big.StdoutTruncated, big.StderrTruncated)
 	}
-	// A background child keeps the pipes open after the leader exits; the
-	// result comes a second after the exit with the output marked
-	// incomplete.
 	started := time.Now()
 	p := h.start([]string{"sh", "-c", "sleep 5 & echo leader"}, nil)
 	late := h.wait(p.ProcessId)
@@ -260,7 +247,6 @@ func TestFilesUploadDownloadStatAndList(t *testing.T) {
 	h.expectError(http.MethodGet, "/files/content?path=nested/dir/a.txt&max_bytes=5", nil, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge)
 	h.expectError(http.MethodGet, "/files/content?path=missing.txt", nil, http.StatusNotFound, apitypes.NotFound)
 	h.expectError(http.MethodGet, "/files/content?path=nested", nil, http.StatusConflict, apitypes.Conflict)
-	// A file without a size is read to tell whether it fits.
 	status, _ = h.do(http.MethodGet, "/files/content?path=/proc/self/status&max_bytes=1&truncate=true", nil, &got)
 	if status != http.StatusOK || len(got) != 1 {
 		t.Fatalf("proc download %d %q", status, got)

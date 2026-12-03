@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -37,11 +36,9 @@ func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 	t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	stopped := runScheduler(ctx, t)
 	waitOK(t, "http://"+health+"/readyz")
 	release()
-	// Past its lead passes, the delivery loop waits for a wake.
 	led(t, []string{"http://" + scrape + "/metrics"})
 
 	queued := time.Now()
@@ -70,12 +67,5 @@ select id, workspace_id, $1, 'succeeded', 1, 1 from task`, receiver.URL+"/hook")
 		t.Fatal("an idle scheduler did not deliver a queued callback within 3s")
 	}
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scheduler did not stop within 10s of shutdown")
-	}
+	stopped()
 }

@@ -2,6 +2,7 @@ package execution
 
 import (
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -17,27 +18,6 @@ func dependentInput(upstream ...TaskID) TaskInput {
 		Payload:   Payload{Encoding: EncodingCloudpickle, Data: []byte("pickle")},
 		DependsOn: upstream,
 	}
-}
-
-func submitInputs(t *testing.T, e *Execution, f functionFixture, inputs ...TaskInput) []Task {
-	t.Helper()
-	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: inputs})
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	return tasks
-}
-
-func failureKind(t *testing.T, e *Execution, f functionFixture, id TaskID) FailureKind {
-	t.Helper()
-	task, err := e.readTask(t.Context(), f.workspace, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if task.Failure == nil {
-		return ""
-	}
-	return task.Failure.Kind
 }
 
 func TestDependentWaitsForUpstreamThenReceivesItsResult(t *testing.T) {
@@ -58,7 +38,6 @@ func TestDependentWaitsForUpstreamThenReceivesItsResult(t *testing.T) {
 		t.Fatalf("dependent pending %+v, want dependencies", view.Pending)
 	}
 
-	// Only the upstream is claimable, though the container has two slots.
 	claimed, err := e.ClaimTasks(t.Context(), l, host, container, 2, 0)
 	if err != nil || len(claimed) != 1 || claimed[0].Task != upstream.ID || claimed[0].Root != upstream.ID {
 		t.Fatalf("first claim %+v %v, want only the upstream rooted at itself", claimed, err)
@@ -95,7 +74,7 @@ func TestUnsuccessfulUpstreamFailsDependentsTransitively(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []TaskID{b.ID, c.ID} {
-		if s, kind := status(t, pool, id), failureKind(t, e, f, id); s != TaskFailed || kind != FailureDependencyFailed {
+		if s, kind := status(t, pool, id), failureKind(t, pool, id); s != TaskFailed || kind != FailureDependencyFailed {
 			t.Fatalf("dependent %s is %s (%s), want failed dependency_failed", id, s, kind)
 		}
 	}
@@ -103,16 +82,12 @@ func TestUnsuccessfulUpstreamFailsDependentsTransitively(t *testing.T) {
 		t.Fatalf("unrelated task is %s", s)
 	}
 
-	// A submit that names a failed upstream fails at once.
 	late := submitInputs(t, e, f, dependentInput(a.ID))[0]
 	if late.Status != TaskFailed || status(t, pool, late.ID) != TaskFailed {
 		t.Fatalf("late dependent is %s, want failed", late.Status)
 	}
 }
 
-// Winding down a release locks its queued tasks and their dependents in one
-// id-ordered set, so it never deadlocks with upstream cancellations that
-// lock the same dependents.
 func TestStoppingAReleaseRacesUpstreamCancelsWithoutDeadlock(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -123,12 +98,12 @@ func TestStoppingAReleaseRacesUpstreamCancelsWithoutDeadlock(t *testing.T) {
 	for n := 0; n+1 < len(ups); n += 2 {
 		downstream = append(downstream, submitInputs(t, e, f, dependentInput(ups[n].ID, ups[n+1].ID))[0].ID)
 	}
-	exec(t, pool, `update workloads set desired_state = 'stopped'`)
+	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
 
 	errs := make(chan error, len(ups)+1)
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, err := e.Plan(t.Context(), discardLogger())
+		_, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
 		errs <- err
 	})
 	for n := len(ups) - 1; n >= 0; n-- {
@@ -183,7 +158,6 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 	if err != nil || len(claimed) != 4 {
 		t.Fatalf("claim %d %v", len(claimed), err)
 	}
-	// Four 16 MiB results exceed the 48 MiB a dependent may receive.
 	result := Payload{Encoding: EncodingCloudpickle, Data: make([]byte, MaxPayloadBytes)}
 	for _, c := range claimed {
 		if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
@@ -205,8 +179,6 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 	}
 	assertTooLarge(dependent.ID)
 
-	// The cap holds when every upstream had succeeded before the submit,
-	// and for a rerun, which no later resolution checks.
 	late := submitInputs(t, e, f, dependentInput(ups[0].ID, ups[1].ID, ups[2].ID, ups[3].ID))[0]
 	if late.Status != TaskFailed {
 		t.Fatalf("late dependent submitted as %s", late.Status)

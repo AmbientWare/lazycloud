@@ -19,53 +19,22 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-type podFixture struct {
-	workspace identity.WorkspaceID
-	workload  uuid.UUID
-	release   uuid.UUID
-}
-
 const podSpec = `{"name": "web", "source": {"sha256": "00"}, "image": {"python_version": "3.12"},
  "resources": {"cpu_millis": 500, "memory_mib": 256}, "keep_warm_seconds": %d,
  "pod": {"kind": %q, "command": ["python", "-m", "http.server", "8080"], "ports": {"http": 8080}}}`
 
-// deployedPod inserts an active pod "tools/web" of kind (pod, devbox or
-// sandbox) with keepWarm.
-func deployedPod(t *testing.T, pool *pgxpool.Pool, kind string, keepWarm int) podFixture {
+func deployedPod(t *testing.T, pool *pgxpool.Pool, kind string, keepWarm int) releaseFixture {
 	t.Helper()
-	var f podFixture
-	var ws uuid.UUID
 	workloadKind := "pod"
 	if kind == "sandbox" {
 		workloadKind = "sandbox"
 	}
-	spec := fmt.Sprintf(podSpec, keepWarm, kind)
-	err := pool.QueryRow(t.Context(), `
-with ws as (insert into workspaces (name) values ('ws') returning id),
-     app as (insert into apps (workspace_id, name, state) select id, 'tools', 'active' from ws returning id),
-     wl as (insert into workloads (app_id, kind, name, desired_state) select id, $2, 'web', 'active' from app returning id),
-     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-             select id, 1, $1::jsonb, sha256('spec'), sha256('src') from wl returning id, workload_id)
-select ws.id, rel.workload_id, rel.id from ws, rel`, spec, workloadKind).Scan(&ws, &f.workload, &f.release)
-	if err != nil {
-		t.Fatalf("insert pod: %v", err)
-	}
-	dbtest.OwnWorkspaces(t, pool)
-	if _, err := pool.Exec(t.Context(), "update workloads set active_release_id = $1, next_version = 2", f.release); err != nil {
-		t.Fatal(err)
-	}
-	f.workspace = identity.WorkspaceID(ws)
-	return f
+	return deployedWorkload(t, pool, "tools", workloadKind, "web", fmt.Sprintf(podSpec, keepWarm, kind))
 }
 
-// readyOnHost places container on a new host and marks it ready.
 func readyOnHost(t *testing.T, pool *pgxpool.Pool, e *Execution, container ContainerID) uuid.UUID {
 	t.Helper()
-	var host uuid.UUID
-	if err := pool.QueryRow(t.Context(), `insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
-values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 4000, 1 << 32) returning id`).Scan(&host); err != nil {
-		t.Fatal(err)
-	}
+	host := newHost(t, pool)
 	if _, err := pool.Exec(t.Context(), "update containers set state = 'starting', host_id = $2, assigned_at = now() where id = $1", uuid.UUID(container), host); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +44,6 @@ values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 4000, 1 << 32) re
 	return host
 }
 
-// age moves a container's activity window into the past.
 func age(t *testing.T, pool *pgxpool.Pool, container ContainerID, by time.Duration) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), "update containers set active_until = active_until - make_interval(secs => $2) where id = $1",
@@ -103,7 +71,6 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 		t.Fatalf("instance = %+v", inst)
 	}
 	readyOnHost(t, pool, e, inst.ID)
-	// The container listing shows when the instance expires.
 	view, err := e.GetContainer(t.Context(), f.workspace, inst.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -118,8 +85,6 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 		t.Fatalf("after planning the instance is %s", got)
 	}
 
-	// A connection keeps it up past its lifetime, and for its window after
-	// the connection ends.
 	holder := uuid.New()
 	if err := e.HoldContainers(t.Context(), holder, []ContainerID{inst.ID}); err != nil {
 		t.Fatal(err)
@@ -145,7 +110,6 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 	age(t, pool, inst.ID, 61*time.Second)
 	stopIdle(inst.ID, ContainerDraining, "stop idle")
 
-	// A TTL of 0 keeps another one up without a limit; a call is activity.
 	other, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +148,6 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 		t.Fatalf("shell = %+v", shell)
 	}
 	readyOnHost(t, pool, e, shell.ID)
-	// A shell container of a function's release claims no tasks.
 	submit(t, e, fn, 1)
 	host := uuid.Nil
 	if err := pool.QueryRow(t.Context(), "select host_id from containers where id = $1", uuid.UUID(shell.ID)).Scan(&host); err != nil {
@@ -243,7 +206,6 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 		t.Fatalf("a woken pod has %d containers", len(live))
 	}
 	readyOnHost(t, pool, e, live[0])
-	// Past the wake window and its keep-warm, the container drains.
 	if _, err := pool.Exec(t.Context(), "update pod_states set woken_at = now() - interval '1 hour'"); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +234,6 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 		t.Fatalf("a pod scaled to 0 has %d", n)
 	}
 
-	// A parked devbox stays down until woken.
 	if _, err := pool.Exec(t.Context(), "update pod_states set replicas = null"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +248,6 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 	if err != nil || view.Phase != apitypes.DevboxPhaseStopping {
 		t.Fatalf("stopping view = %+v, %v", view, err)
 	}
-	// Its host stops the drained containers.
 	if _, err := pool.Exec(t.Context(), "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where state = 'draining'"); err != nil {
 		t.Fatal(err)
 	}
@@ -346,9 +306,8 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 	if _, n := wake(); n != 1 {
 		t.Fatalf("a woken pod has %d pending containers", n)
 	}
-	// The last start the limit allows failed an hour ago.
 	failAll(time.Hour, startFailureLimit)
-	exec(t, pool, "update pod_states set woken_at = now() - interval '1 hour'")
+	dbtest.Exec(t, pool, "update pod_states set woken_at = now() - interval '1 hour'")
 	view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
 	reason := "the root disk of 10 GiB is too small for its image of 11 GiB; set disk to at least 13 GiB"
 	if err != nil || view.Phase != apitypes.DevboxPhaseFailed || view.Reason != "stopped after 3 failed starts: "+reason || view.Failed == nil {
@@ -357,13 +316,11 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 	if held, n := wake(); held != nil || n != 1 {
 		t.Fatalf("a wake of a stopped release: held on %+v with %d pending, want one fresh start", held, n)
 	}
-	// That start fails; the next wake inside the backoff gets its error.
 	failAll(0, startFailureLimit)
 	if held, n := wake(); held == nil || held.Message != reason || n != 0 {
 		t.Fatalf("a wake right after the fresh start failed: held on %+v with %d pending, want held", held, n)
 	}
 
-	// Below the limit a wake waits out the backoff like any other.
 	failAll(0, 1)
 	for range 3 {
 		if held, n := wake(); held != nil || n != 0 {
@@ -372,7 +329,6 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 	}
 }
 
-// A woken devbox that billing will not start says why instead of queueing.
 func TestAWokenDevboxBillingRefusesSaysWhy(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -413,9 +369,9 @@ func TestPlainFunctionsAreNotSnapshotted(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{}`)
+	f := deployedFunction(t, pool, `{}`)
 	container := readyContainer(t, pool, f, newHost(t, pool), time.Minute)
-	if _, err := e.CreateSnapshot(t.Context(), identity.WorkspaceID(f.workspace), ContainerID(container), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := e.CreateSnapshot(t.Context(), f.workspace, ContainerID(container), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("snapshot of a plain function: %v", err)
 	}
 }
@@ -527,8 +483,6 @@ func TestSSHCertificatesAreSignedByTheWorkspaceAuthority(t *testing.T) {
 	}
 }
 
-// plainSealer stands in for the secrets owner's sealing, whose own tests
-// cover the encryption.
 type plainSealer struct{}
 
 func (plainSealer) Seal(_ context.Context, binding string, value []byte) ([]byte, error) {

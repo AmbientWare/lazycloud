@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestFleetCatalogPricesMatchTheAWSPriceList checks every catalog type is
-// priced exactly where the recorded AWS price list sells it, and nowhere
-// else.
 func TestFleetCatalogPricesMatchTheAWSPriceList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/fleet/on_demand_prices.json")
@@ -41,8 +38,9 @@ func TestFleetCatalogPricesMatchTheAWSPriceList(t *testing.T) {
 
 func TestFleetCatalogHibernatesOnlyCPUTypesUnderTheRAMLimit(t *testing.T) {
 	t.Parallel()
+	const ec2HibernationRAMLimit = 150 * gib
 	for _, typ := range FleetCatalog() {
-		if typ.Hibernates && (typ.MemoryBytes >= hibernationMemoryLimit || typ.GPUCount > 0) {
+		if typ.Hibernates && (typ.MemoryBytes >= ec2HibernationRAMLimit || typ.GPUCount > 0) {
 			t.Errorf("%s hibernates with %d GiB and %d GPUs", typ.Name, typ.MemoryBytes/gib, typ.GPUCount)
 		}
 		want := int64(rootVolumeGiB)

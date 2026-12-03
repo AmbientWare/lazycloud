@@ -6,38 +6,24 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
-
-// hibernationMemoryLimit is the RAM EC2 hibernates instances under.
-const hibernationMemoryLimit = 150 * gib
 
 // CatalogType is an instance type the platform fleet buys.
 type CatalogType struct {
-	Name string
-	// Architecture is the host architecture the type runs, as Go names it.
-	Architecture string
-	// Topology is the type's hardware threads, which EC2 sells and its
-	// quotas count, and the cores they run on.
-	Topology    cpu.Topology
-	MemoryBytes int64
-	GPU         string
-	GPUCount    int
-	// Hibernates is EC2's HibernationSupported for the type in every
-	// region it is sold in; RAM is under 150 GiB.
-	Hibernates bool
-	// InstanceStore is true for a type with NVMe instance store, which holds
-	// the host's disk copies in place of an EBS data volume.
+	Name          string
+	Architecture  string
+	Topology      cpu.Topology
+	MemoryBytes   int64
+	GPU           string
+	GPUCount      int
+	Hibernates    bool
 	InstanceStore bool
-	// prices are reviewed on-demand hourly USD micros in priceRegions;
-	// zero means EC2 does not sell the type in that region.
-	prices [4]int64
+	prices        [4]int64
 }
 
-// priceRegions are the regions of CatalogType.prices, in its order.
 func priceRegions() []string { return []string{"us-east-2", "us-west-1", "us-east-1", "us-west-2"} }
 
-// OnDemandMicros is the reviewed hourly on-demand price in region, and
-// whether EC2 sells the type there.
 func (t CatalogType) OnDemandMicros(region string) (int64, bool) {
 	n := slices.Index(priceRegions(), region)
 	if n < 0 || t.prices[n] == 0 {
@@ -46,10 +32,8 @@ func (t CatalogType) OnDemandMicros(region string) (int64, bool) {
 	return t.prices[n], true
 }
 
-// CPUMillis is the type's size in CPUs.
 func (t CatalogType) CPUMillis() cpu.Millis { return t.Topology.CPUMillis() }
 
-// VCPUs is what a running host of the type counts against its quota.
 func (t CatalogType) VCPUs() int64 { return int64(t.Topology.Threads) }
 
 // Usable is what a host of the type offers containers, as the agent computes
@@ -65,32 +49,22 @@ func (t CatalogType) Usable(reportedMemory int64) FleetCapacity {
 	return FleetCapacity{CPUMillis: t.CPUMillis(), MemoryBytes: memory, GPUs: t.GPUCount}
 }
 
-// RootGiB is the root volume a host of the type launches with: a
-// hibernating reserve adds its RAM for the swap file it hibernates to.
 func (t CatalogType) RootGiB(hibernate bool) int64 {
 	if hibernate && t.Hibernates {
-		return rootVolumeGiB + (t.MemoryBytes+gib-1)/gib
+		return rootVolumeGiB + pick.CeilDiv(t.MemoryBytes, gib)
 	}
 	return rootVolumeGiB
 }
 
-// Data volumes. A host keeps its frame cache and its disks' unpublished
-// writes on a volume of its own (deploy/ami/node-setup.sh mounts it at
-// hostproto.DataRoot): its type's instance store, or a gp3 volume at
-// baseline throughput holding the cache and a dirty budget per disk slot.
-// A type holds a disk per diskSlotCores cores, at least minDiskSlots.
 const (
 	diskSlotCores = 1
 	minDiskSlots  = 2
 )
 
-// DiskSlots is how many disks a host of t holds at once.
 func (t CatalogType) DiskSlots() int {
 	return max(minDiskSlots, t.Topology.Cores/diskSlotCores)
 }
 
-// DataVolumeGiB is the EBS data volume a host of t launches with; none for
-// a type whose instance store serves as it.
 func (t CatalogType) DataVolumeGiB() int64 {
 	if t.InstanceStore {
 		return 0
@@ -98,14 +72,10 @@ func (t CatalogType) DataVolumeGiB() int64 {
 	return (hostproto.FrameCacheBytes + int64(t.DiskSlots())*hostproto.DiskDirtyBytes) / gib
 }
 
-// volumesMicros is an hour of a host of t's EBS volumes: the root at the
-// throughput priced for it, with room for a hibernation image when asked,
-// and the data volume at baseline.
 func (t CatalogType) volumesMicros(region string, hibernate, reserve bool) int64 {
-	return rootDiskMicros(region, t.RootGiB(hibernate)+t.DataVolumeGiB(), t.PricedMiBps(reserve))
+	return rootDiskMicros(region, t.RootGiB(hibernate)+t.DataVolumeGiB(), t.pricedRootMiBps(reserve))
 }
 
-// twoPerCore is the topology of vcpus hardware threads, two on each core.
 func twoPerCore(vcpus int) cpu.Topology { return cpu.Topology{Threads: vcpus, Cores: vcpus / 2} }
 
 // CatalogTypeNamed finds a catalog type by name.
@@ -129,9 +99,6 @@ func FleetArchitectures() []string {
 	return architectures
 }
 
-// regionRates are a region's gp3 and public IPv4 rates in USD micros: a
-// GiB and a MiB/s provisioned over the baseline for a month, and an address
-// for an hour.
 type regionRates struct {
 	gp3GiBMonth, gp3MiBpsMonth, ipv4Hour int64
 }
@@ -143,9 +110,6 @@ func ratesIn(region string) regionRates {
 	return regionRates{gp3GiBMonth: 80_000, gp3MiBpsMonth: 40_000, ipv4Hour: 5_000}
 }
 
-// transferMicrosPerGB is what AWS charges, in USD micros, for a GB moved
-// from one region to another: nothing within a region, $0.01 between
-// us-east-1 and us-east-2 and $0.02 between any other two US regions.
 func transferMicrosPerGB(from, to string) int64 {
 	switch {
 	case from == to:
@@ -156,24 +120,16 @@ func transferMicrosPerGB(from, to string) int64 {
 	return 20_000
 }
 
-// transferMilliGBPerCoreHour is the policy estimate of what a running host
-// moves to and from the platform's storage region, in thousandths of a GB
-// per core-hour: registry pulls and pushes, layer reads and disk restores.
-// A cold start reads about 2 GB of layers for a torch image and 0.1 GB for
-// a python one, a build pushes and converts about what it pulled, and disk
-// restores are rarer than starts. Host caches absorb repeated images, so a
-// host averages about one torch-sized cold read per four core-hours.
-// Volume reads are priced per start (readMicros).
-const transferMilliGBPerCoreHour = 500
+const (
+	torchColdReadMilliGB       = 2000
+	coreHoursPerTorchColdRead  = 4
+	transferMilliGBPerCoreHour = torchColdReadMilliGB / coreHoursPerTorchColdRead
+)
 
-// transferMicros is the expected hourly transfer cost of a running host of
-// t in region, with the platform's storage in storageRegion.
 func transferMicros(storageRegion, region string, t CatalogType) int64 {
 	return int64(t.Topology.Cores) * transferMilliGBPerCoreHour * transferMicrosPerGB(storageRegion, region) / 1000
 }
 
-// readMicros is what a start's read costs a host in region, spread over the
-// cost horizon as an hourly cost; nothing without one.
 func readMicros(p Policy, read *VolumeRead, region string) int64 {
 	if read == nil {
 		return 0
@@ -181,19 +137,12 @@ func readMicros(p Policy, read *VolumeRead, region string) int64 {
 	return read.Bytes * transferMicrosPerGB(read.Region, region) / 1e9 * int64(time.Hour/time.Second) / int64(p.CostHorizon/time.Second)
 }
 
-// Root throughput in MiB/s. gp3 gives baselineMiBps; a type that can hold
-// an image build gets buildMiBps, since builds keep BuildKit's state and
-// write their layers on the root and at the baseline wait on the disk.
-// Reserves get it too: builds land on resumed reserves, and a volume's
-// throughput changes at most once in six hours.
 const (
 	baselineMiBps = 125
 	buildMiBps    = 500
-	// buildCores is what a build reserves, LAZYCLOUD_BUILD_CPU's default.
-	buildCores = 4
+	buildCores    = 4
 )
 
-// RootMiBps is the throughput a root of t is provisioned with.
 func (t CatalogType) RootMiBps() int64 {
 	if t.Topology.Cores >= buildCores {
 		return buildMiBps
@@ -201,34 +150,25 @@ func (t CatalogType) RootMiBps() int64 {
 	return baselineMiBps
 }
 
-// PricedMiBps is the throughput offers and stopped costs price a root of t
-// at. A reserve's extra throughput is priced as a cost of the builds that
-// resume it, not of its shape: counting it would trade one floor reserve a
-// build fits on for several smaller ones none fits on.
-func (t CatalogType) PricedMiBps(reserve bool) int64 {
+func (t CatalogType) pricedRootMiBps(reserve bool) int64 {
 	if reserve {
-		return baselineMiBps
+		return reserveRootPricedMiBps
 	}
 	return t.RootMiBps()
 }
 
-// rootDiskMicros is a root of gib at mibps for an hour, on AWS's 30-day
-// month.
+const reserveRootPricedMiBps = baselineMiBps
+
 func rootDiskMicros(region string, gib, mibps int64) int64 {
 	r := ratesIn(region)
 	return (gib*r.gp3GiBMonth + (mibps-baselineMiBps)*r.gp3MiBpsMonth + 719) / 720
 }
 
-// FleetCatalog is what the platform fleet buys, with on-demand prices in
-// priceRegions as the AWS price list has them
-// (testdata/fleet/on_demand_prices.json).
-// Every type runs two threads per core, its DefaultThreadsPerCore.
 func FleetCatalog() []CatalogType {
 	cpuType := func(name string, vcpus int, memGiB int64, hibernates bool, prices [4]int64) CatalogType {
 		return CatalogType{Name: name, Architecture: "amd64", Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib, Hibernates: hibernates, prices: prices}
 	}
 	gpu := func(name string, vcpus int, memGiB int64, model string, cards int, prices [4]int64) CatalogType {
-		// Every GPU type sold here has NVMe instance store.
 		return CatalogType{
 			Name: name, Architecture: "amd64", Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib, GPU: model, GPUCount: cards,
 			InstanceStore: true, prices: prices,

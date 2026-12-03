@@ -29,11 +29,8 @@ type fakeVPCs struct {
 	tables    map[string]*fakeTable
 	groups    map[string]*fakeGroup
 	endpoints map[string]*fakeEndpoint
-	// held names subnets an ENI AWS has not released yet still uses.
-	held map[string]bool
-	// lose is an action whose next call EC2 applies but whose answer is
-	// lost, as a dropped connection leaves it.
-	lose string
+	held      map[string]bool
+	lose      string
 }
 
 type fakeVPC struct {
@@ -49,8 +46,7 @@ type fakeSubnet struct {
 }
 
 type fakeGateway struct {
-	ID string
-	// VPC is the attached VPC, or "".
+	ID   string
 	VPC  string
 	Tags map[string]string
 }
@@ -58,7 +54,6 @@ type fakeGateway struct {
 type fakeTable struct {
 	ID, VPC string
 	Main    bool
-	// Routes maps a destination block to its gateway.
 	Routes  map[string]string
 	Subnets []string
 	Tags    map[string]string
@@ -66,9 +61,8 @@ type fakeTable struct {
 
 type fakeGroup struct {
 	ID, VPC, Name string
-	// Peers is the groups the volume peer port admits.
-	Peers []string
-	Tags  map[string]string
+	Peers         []string
+	Tags          map[string]string
 }
 
 type fakeEndpoint struct {
@@ -117,7 +111,6 @@ func newFakeVPCs(e *awsEmulator) *fakeVPCs {
 	return f
 }
 
-// with runs fn holding the fake's lock, to seed or read its state.
 func (f *fakeVPCs) with(fn func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -144,7 +137,6 @@ func tagSet(tags map[string]string) string {
 	return b.String()
 }
 
-// pass reports whether value meets the filter name in want, if want has it.
 func pass(want map[string][]string, name, value string) bool {
 	v, ok := want[name]
 	return !ok || slices.Contains(v, value)
@@ -451,8 +443,6 @@ func (f *fakeVPCs) createGroup(call awsCall) awsReply {
 	return reply("CreateSecurityGroup", fmt.Sprintf(`<return>true</return><groupId>%s</groupId>%s`, esc(g.ID), tagSet(g.Tags)))
 }
 
-// authorize admits the peer port from the groups the call names; the fleet
-// asks for no other rule.
 func (f *fakeVPCs) authorize(call awsCall) awsReply {
 	g, ok := f.groups[call.Form.Get("GroupId")]
 	if !ok {

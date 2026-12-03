@@ -13,17 +13,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
 
-// maxGrantsPerCall bounds one call's layers; an image has at most a few
-// hundred.
 const maxGrantsPerCall = 4096
 
-// layerURLs is where one layer's index and data objects are read.
 type layerURLs struct{ index, data string }
 
-// grants holds the newest grant of each layer or disk the agent granted
-// until it expires. It is memory only: after a restart reads fail until the
-// agent grants again, which it does before it starts a container or serves
-// a disk and before grants expire.
 type grants[K comparable, V any] struct {
 	mu    sync.Mutex
 	byKey map[K]expiring[V]
@@ -34,7 +27,6 @@ type expiring[V any] struct {
 	expires time.Time
 }
 
-// lookup returns k's grant if it has not expired.
 func (g *grants[K, V]) lookup(k K) (V, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -46,8 +38,6 @@ func (g *grants[K, V]) lookup(k K) (V, bool) {
 	return current.value, true
 }
 
-// put records the grant value makes for k until expires, unless k's grant
-// expires later, and drops expired grants.
 func (g *grants[K, V]) put(k K, expires time.Time, value func() V) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -65,14 +55,12 @@ func (g *grants[K, V]) put(k K, expires time.Time, value func() V) {
 	}
 }
 
-// drop forgets k's grant.
 func (g *grants[K, V]) drop(k K) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.byKey, k)
 }
 
-// layerSources serves LayerSources on the snapshotter's socket.
 type layerSources struct {
 	imagefsproto.UnimplementedLayerSourcesServer
 	cache *frameCache
@@ -97,9 +85,6 @@ func (s layerSources) Grant(ctx context.Context, request *imagefsproto.GrantRequ
 	for i, l := range request.GetLayers() {
 		s.cache.grants.put(layers[i], l.GetExpiresAt().AsTime(), func() layerURLs { return layerURLs{index: l.GetIndexUrl(), data: l.GetDataUrl()} })
 	}
-	// A refresh names no start and brings no new reader: every start grants
-	// its layers under its name first, and a layer already mounted when a
-	// trace begins leaves that trace incomplete.
 	if request.GetName() != "" {
 		s.cache.traces.claim(request.GetName(), layers)
 	}
@@ -149,7 +134,6 @@ func (s layerSources) EndTrace(_ context.Context, request *imagefsproto.EndTrace
 	return s.cache.traces.end(request.GetName())
 }
 
-// namedLayers checks the start name and the diff_ids of a call.
 func namedLayers(name string, layers []string) ([]imagefs.Digest, error) {
 	if name == "" || len(name) > maxName {
 		return nil, status.Errorf(codes.InvalidArgument, "a name has 1 to %d bytes", maxName)
@@ -157,7 +141,6 @@ func namedLayers(name string, layers []string) ([]imagefs.Digest, error) {
 	return digestsIn(layers)
 }
 
-// digestsIn checks and converts the diff_ids of a call.
 func digestsIn(layers []string) ([]imagefs.Digest, error) {
 	if len(layers) > maxGrantsPerCall {
 		return nil, status.Errorf(codes.InvalidArgument, "a call names at most %d layers", maxGrantsPerCall)

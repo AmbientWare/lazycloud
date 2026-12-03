@@ -20,16 +20,8 @@ func newScheduling(pool *pgxpool.Pool) *Scheduling {
 	return NewScheduling(pool, execution.NewExecution(pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-func exec(t testing.TB, pool *pgxpool.Pool, sql string, args ...any) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
 type release struct{ workspace, id uuid.UUID }
 
-// newRelease inserts a workspace with one app, workload and release.
 func newRelease(t testing.TB, pool *pgxpool.Pool) release {
 	t.Helper()
 	var r release
@@ -60,7 +52,6 @@ values ('h', sha256(random()::text::bytea), 'online', $1, $2, now() - make_inter
 	return id
 }
 
-// pendingContainer inserts a pending container of r created age ago.
 func pendingContainer(t testing.TB, pool *pgxpool.Pool, r release, cpu, memory int64, age time.Duration) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
@@ -74,7 +65,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	return id
 }
 
-// place runs a placement pass and returns how many containers it assigned.
 func place(t testing.TB, s *Scheduling) int {
 	t.Helper()
 	assigned := func() int {
@@ -98,7 +88,7 @@ func TestPlacementRoundRobinsWorkspacesAndLeavesShortfallPending(t *testing.T) {
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
 	host := newHost(t, pool, 4000, 8*gib, 0)
-	newHost(t, pool, 64000, 64*gib, time.Minute) // silent past the liveness timeout
+	newHost(t, pool, 64000, 64*gib, time.Minute)
 	busy, quiet := newRelease(t, pool), newRelease(t, pool)
 	var busyIDs, quietIDs []uuid.UUID
 	for i := range 4 {
@@ -136,25 +126,22 @@ func TestPlacementRoundRobinsWorkspacesAndLeavesShortfallPending(t *testing.T) {
 	}
 }
 
-// A container whose disk was just released goes back to the host that held
-// it, whose frame cache still holds the disk, and each disk takes one of a
-// host's disk slots.
 func TestDisksReturnToTheirWarmHostWithinItsSlots(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
 	tight := newHost(t, pool, 2000, 2*gib, 0)
 	warm := newHost(t, pool, 8000, 8*gib, 0)
-	exec(t, pool, "update hosts set disk_slots = 1")
+	dbtest.Exec(t, pool, "update hosts set disk_slots = 1")
 	r := newRelease(t, pool)
-	exec(t, pool, `update releases set spec = '{"disks":[{"name":"root","size_bytes":1073741824,"mount_path":"/"}]}' where id = $1`, r.id)
+	dbtest.Exec(t, pool, `update releases set spec = '{"disks":[{"name":"root","size_bytes":1073741824,"mount_path":"/"}]}' where id = $1`, r.id)
 	var holder uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, host_id, stop_reason, stopped_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'stopped', 1, 1000, $3, $4, 'stopped', now()) returning id`, r.workspace, r.id, gib, warm).Scan(&holder); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, pool, `insert into disks (workspace_id, name, size_bytes, holder_container_id, lease_token, released_at)
+	dbtest.Exec(t, pool, `insert into disks (workspace_id, name, size_bytes, holder_container_id, lease_token, released_at)
 values ($1, 'root', 1073741824, $2, '\x00', now() - interval '1 minute')`, r.workspace, holder)
 	first := pendingContainer(t, pool, r, 1000, gib, 2*time.Minute)
 	second := pendingContainer(t, pool, r, 1000, gib, time.Minute)
@@ -174,25 +161,22 @@ values ($1, 'root', 1073741824, $2, '\x00', now() - interval '1 minute')`, r.wor
 	}
 }
 
-// A container that mounts platform volumes goes to a host in its
-// workspace bucket's region before a tighter one elsewhere, even a GPU
-// host whose spare room it could pack into; one that mounts none packs.
 func TestVolumesPlaceWorkInTheirBucketsRegion(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
 	west := newHost(t, pool, 5000, 5*gib, 0)
 	east := newHost(t, pool, 8000, 8*gib, 0)
-	exec(t, pool, "update hosts set region = 'us-west-2', provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 1 where id = $1", west)
-	exec(t, pool, "update hosts set region = 'us-east-1', market = 'spot' where id = $1", east)
+	dbtest.Exec(t, pool, "update hosts set region = 'us-west-2', provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 1 where id = $1", west)
+	dbtest.Exec(t, pool, "update hosts set region = 'us-east-1', market = 'spot' where id = $1", east)
 	mounts, plain, gpu := newRelease(t, pool), newRelease(t, pool), newRelease(t, pool)
-	exec(t, pool, `update releases set spec = '{"kind": "function", "volumes":[{"name":"models","mount_path":"/models"}]}' where id = $1`, mounts.id)
-	exec(t, pool, `update releases set spec = '{"kind": "function"}' where id = $1`, plain.id)
-	exec(t, pool, `update releases set spec = '{"kind": "function", "resources": {"gpu": ["T4"]}}' where id = $1`, gpu.id)
-	exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, assigned_at, ready_at)
+	dbtest.Exec(t, pool, `update releases set spec = '{"kind": "function", "volumes":[{"name":"models","mount_path":"/models"}]}' where id = $1`, mounts.id)
+	dbtest.Exec(t, pool, `update releases set spec = '{"kind": "function"}' where id = $1`, plain.id)
+	dbtest.Exec(t, pool, `update releases set spec = '{"kind": "function", "resources": {"gpu": ["T4"]}}' where id = $1`, gpu.id)
+	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1 << 30, 1, now(), now())`, gpu.workspace, gpu.id, west)
-	exec(t, pool, "insert into workspace_buckets (workspace_id, bucket, region) select id, 'ws-' || id, 'us-east-1' from workspaces where id = $1", mounts.workspace)
-	exec(t, pool, "insert into volumes (workspace_id, name, size_bytes) values ($1, 'models', 16000000000)", mounts.workspace)
+	dbtest.Exec(t, pool, "insert into workspace_buckets (workspace_id, bucket, region) select id, 'ws-' || id, 'us-east-1' from workspaces where id = $1", mounts.workspace)
+	dbtest.Exec(t, pool, "insert into volumes (workspace_id, name, size_bytes) values ($1, 'models', 16000000000)", mounts.workspace)
 	reads := pendingContainer(t, pool, mounts, 2000, gib, time.Minute)
 	other := pendingContainer(t, pool, plain, 2000, gib, time.Minute)
 
@@ -225,8 +209,6 @@ func TestPackChoosesTheTightestFit(t *testing.T) {
 	}
 }
 
-// Work the fleet bought a host for takes that host once it serves, before
-// other work takes its room; it takes another host once its own is full.
 func TestWorkTakesTheHostBoughtForIt(t *testing.T) {
 	t.Parallel()
 	bought := compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform, CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: 2000, FreeMemoryBytes: 2 * gib}
@@ -246,11 +228,6 @@ func TestWorkTakesTheHostBoughtForIt(t *testing.T) {
 	}
 }
 
-// Spot-tolerant work takes a Spot host before a tighter on-demand one and
-// borrows on-demand room only while an on-demand host still keeps the
-// warm floor free; work that cannot run on Spot is placed first, so
-// borrowed room never crowds it out. The host holding a container's disk
-// wins only among hosts it may take.
 func TestSpotTolerantWorkBorrowsOnDemandRoomLast(t *testing.T) {
 	t.Parallel()
 	host := func(market compute.Market, freeCPU cpu.Millis) compute.HostCapacity {
@@ -263,7 +240,7 @@ func TestSpotTolerantWorkBorrowsOnDemandRoomLast(t *testing.T) {
 	onDemand, spot := host(compute.MarketOnDemand, 1000), host(compute.MarketSpot, 4000)
 	diskOn := func(h compute.HostCapacity) PendingContainersRow {
 		w := work(1000, true)
-		w.DiskHost = (*uuid.UUID)(&h.Host)
+		w.WarmDiskHost = (*uuid.UUID)(&h.Host)
 		return w
 	}
 	for _, c := range []struct {
@@ -299,8 +276,6 @@ func TestSpotTolerantWorkBorrowsOnDemandRoomLast(t *testing.T) {
 	}
 }
 
-// Placers racing over the same hosts never reserve more than a host holds:
-// the placement lock serializes them over one capacity snapshot.
 func TestConcurrentPlacersNeverOversubscribeHosts(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -336,13 +311,10 @@ select count(*) from (
 		if over != 0 {
 			t.Fatalf("round %d: %d hosts oversubscribed", round, over)
 		}
-		exec(t, pool, "update containers set state = 'stopped', stopped_at = now()")
+		dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now()")
 	}
 }
 
-// A host that host loss marks lost while placement runs receives nothing:
-// placement either commits first, so host loss stops the container, or skips
-// the host.
 func TestPlacementSkipsAHostMarkedLostConcurrently(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -370,25 +342,26 @@ func TestPlacementSkipsAHostMarkedLostConcurrently(t *testing.T) {
 		}
 	}()
 	placed := false
-	for deadline := time.Now().Add(5 * time.Second); !placed; {
-		select {
-		case <-done:
-			placed = true
-			continue
-		default:
-		}
-		var waiting int
-		if err := pool.QueryRow(t.Context(), `
-select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	deadline := time.After(time.Minute)
+waitForPlacer:
+	for {
+		waiting, err := dbtest.LockWaits(t.Context(), pool)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if waiting > 0 {
 			break
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-done:
+			placed = true
+			break waitForPlacer
+		case <-poll.C:
+		case <-deadline:
 			t.Fatal("placement neither finished nor waited for the host")
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	if err := loss.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -406,20 +379,14 @@ select count(*) from pg_stat_activity where datname = current_database() and wai
 	}
 }
 
-// GPU work placed on a GPU host whose CPU work holds the room it needs
-// evicts that work in the same pass until it fits: idle containers first,
-// then the busy one whose attempt started last, which stops with its task
-// preempted and queued again. CPU work it need not evict keeps running.
 func TestGPUWorkEvictsIdleCPUWorkFirstThenBusyAndFits(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
 	host := newHost(t, pool, 4000, 16*gib, 0)
-	exec(t, pool, "update hosts set provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 2 where id = $1", host)
+	dbtest.Exec(t, pool, "update hosts set provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 2 where id = $1", host)
 	cpuWork, gpuWork := newRelease(t, pool), newRelease(t, pool)
-	exec(t, pool, `update releases set spec = '{"kind": "function", "resources": {"gpu": ["T4"]}}' where id = $1`, gpuWork.id)
-	// live is a ready CPU container on the host, running an attempt that
-	// started ago before now unless ago is zero.
+	dbtest.Exec(t, pool, `update releases set spec = '{"kind": "function", "resources": {"gpu": ["T4"]}}' where id = $1`, gpuWork.id)
 	live := func(ago time.Duration) (container, task uuid.UUID) {
 		t.Helper()
 		if err := pool.QueryRow(t.Context(), `
@@ -439,17 +406,15 @@ select task.id, 1, $3, 'running', now() - make_interval(secs => $4), now() + int
 			cpuWork.workspace, cpuWork.id, container, ago.Seconds()).Scan(&task, &attempt); err != nil {
 			t.Fatal(err)
 		}
-		exec(t, pool, "update tasks set current_attempt_id = $1 where id = $2", attempt, task)
+		dbtest.Exec(t, pool, "update tasks set current_attempt_id = $1 where id = $2", attempt, task)
 		return container, task
 	}
 	idle, _ := live(0)
 	longer, _ := live(10 * time.Minute)
 	newest, retried := live(time.Minute)
-	// 1000m is free: the first needs the idle container's room as well, the
-	// second the newest busy one's.
 	first := pendingContainer(t, pool, gpuWork, 2000, 4*gib, 2*time.Minute)
 	second := pendingContainer(t, pool, gpuWork, 1000, 2*gib, time.Minute)
-	exec(t, pool, "update containers set gpu_count = 1 where id in ($1, $2)", first, second)
+	dbtest.Exec(t, pool, "update containers set gpu_count = 1 where id in ($1, $2)", first, second)
 
 	if n := place(t, s); n != 2 {
 		t.Fatalf("assigned %d of the two GPU containers", n)

@@ -11,14 +11,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// activatePath is the dashboard page where a person approves a device-code
-// login.
 const activatePath = "/activate"
 
-// principal is the calling user; a container acts for its workspace, not
-// for a user.
 func (s *server) principal(ctx context.Context) (identity.Principal, error) {
 	if _, ok := containerFrom(ctx); ok {
 		return identity.Principal{}, identity.ErrForbidden
@@ -30,8 +27,6 @@ func (s *server) principal(ctx context.Context) (identity.Principal, error) {
 	return p, nil
 }
 
-// account is the calling user with a credential not restricted to one
-// workspace, as action needs.
 func (s *server) account(ctx context.Context, action string) (identity.Principal, error) {
 	p, err := s.principal(ctx)
 	if err == nil {
@@ -40,7 +35,6 @@ func (s *server) account(ctx context.Context, action string) (identity.Principal
 	return p, err
 }
 
-// admin admits platform administrators with an account credential.
 func (s *server) admin(ctx context.Context) error {
 	p, err := s.account(ctx, "administer the platform")
 	if err == nil && !p.IsAdmin {
@@ -49,7 +43,6 @@ func (s *server) admin(ctx context.Context) error {
 	return err
 }
 
-// GetMe returns the caller and the workspaces they are a member of.
 func (s *server) GetMe(ctx context.Context, _ GetMeRequestObject) (GetMeResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -66,7 +59,6 @@ func (s *server) GetMe(ctx context.Context, _ GetMeRequestObject) (GetMeResponse
 	return GetMe200JSONResponse{User: userOut(user), Workspaces: workspacesOut(workspaces)}, nil
 }
 
-// SignOut ends the requesting browser session and clears its cookie.
 func (s *server) SignOut(ctx context.Context, _ SignOutRequestObject) (SignOutResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -86,13 +78,12 @@ func (signedOut) VisitSignOutResponse(w http.ResponseWriter) error {
 	return nil
 }
 
-// ListTokens pages through the caller's tokens.
 func (s *server) ListTokens(ctx context.Context, req ListTokensRequestObject) (ListTokensResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	page, err := s.owners.Identity.ListTokens(ctx, p, valueOr(req.Params.IncludeDevice, true), (*identity.TokenID)(req.Params.Cursor), valueOr(req.Params.Limit, 50))
+	page, err := s.owners.Identity.ListTokens(ctx, p, pick.Or(req.Params.IncludeDevice, true), (*identity.TokenID)(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +95,6 @@ func (s *server) ListTokens(ctx context.Context, req ListTokensRequestObject) (L
 	return out, nil
 }
 
-// CreateToken mints an account token.
 func (s *server) CreateToken(ctx context.Context, req CreateTokenRequestObject) (CreateTokenResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -122,7 +112,6 @@ func (s *server) CreateToken(ctx context.Context, req CreateTokenRequestObject) 
 	return CreateToken201JSONResponse{Token: secret, Record: tokenOut(token, time.Now())}, nil
 }
 
-// RevokeToken revokes one of the caller's tokens.
 func (s *server) RevokeToken(ctx context.Context, req RevokeTokenRequestObject) (RevokeTokenResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -134,9 +123,8 @@ func (s *server) RevokeToken(ctx context.Context, req RevokeTokenRequestObject) 
 	return RevokeToken204Response{}, nil
 }
 
-// StartDeviceLogin opens a device-code login; it needs no credential.
 func (s *server) StartDeviceLogin(ctx context.Context, req StartDeviceLoginRequestObject) (StartDeviceLoginResponseObject, error) {
-	start, err := s.owners.Identity.StartDeviceLogin(ctx, valueOr(req.Body.ClientName, ""))
+	start, err := s.owners.Identity.StartDeviceLogin(ctx, pick.Value(req.Body.ClientName))
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +137,6 @@ func (s *server) StartDeviceLogin(ctx context.Context, req StartDeviceLoginReque
 	}, nil
 }
 
-// PollDeviceLogin answers a CLI polling its device code.
 func (s *server) PollDeviceLogin(ctx context.Context, req PollDeviceLoginRequestObject) (PollDeviceLoginResponseObject, error) {
 	poll, err := s.owners.Identity.PollDeviceLogin(ctx, req.Body.DeviceCode)
 	if err != nil {
@@ -164,7 +151,6 @@ func (s *server) PollDeviceLogin(ctx context.Context, req PollDeviceLoginRequest
 	return out, nil
 }
 
-// GetDeviceLogin reads the login a user code names.
 func (s *server) GetDeviceLogin(ctx context.Context, req GetDeviceLoginRequestObject) (GetDeviceLoginResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -177,7 +163,6 @@ func (s *server) GetDeviceLogin(ctx context.Context, req GetDeviceLoginRequestOb
 	return GetDeviceLogin200JSONResponse(deviceCodeOut(code)), nil
 }
 
-// ApproveDeviceLogin approves a waiting CLI for the caller's account.
 func (s *server) ApproveDeviceLogin(ctx context.Context, req ApproveDeviceLoginRequestObject) (ApproveDeviceLoginResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -190,7 +175,6 @@ func (s *server) ApproveDeviceLogin(ctx context.Context, req ApproveDeviceLoginR
 	return ApproveDeviceLogin200JSONResponse(deviceCodeOut(code)), nil
 }
 
-// DenyDeviceLogin refuses a waiting CLI.
 func (s *server) DenyDeviceLogin(ctx context.Context, req DenyDeviceLoginRequestObject) (DenyDeviceLoginResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -203,7 +187,6 @@ func (s *server) DenyDeviceLogin(ctx context.Context, req DenyDeviceLoginRequest
 	return DenyDeviceLogin200JSONResponse(deviceCodeOut(code)), nil
 }
 
-// CreateWorkspace creates a workspace owned by the caller.
 func (s *server) CreateWorkspace(ctx context.Context, req CreateWorkspaceRequestObject) (CreateWorkspaceResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -222,7 +205,6 @@ func (s *server) CreateWorkspace(ctx context.Context, req CreateWorkspaceRequest
 	return CreateWorkspace201JSONResponse(workspaceOut(ws)), nil
 }
 
-// GetWorkspace returns a workspace in any state.
 func (s *server) GetWorkspace(ctx context.Context, req GetWorkspaceRequestObject) (GetWorkspaceResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -235,7 +217,6 @@ func (s *server) GetWorkspace(ctx context.Context, req GetWorkspaceRequestObject
 	return GetWorkspace200JSONResponse(workspaceOut(ws)), nil
 }
 
-// RenameWorkspace renames a workspace.
 func (s *server) RenameWorkspace(ctx context.Context, req RenameWorkspaceRequestObject) (RenameWorkspaceResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -248,7 +229,6 @@ func (s *server) RenameWorkspace(ctx context.Context, req RenameWorkspaceRequest
 	return RenameWorkspace200JSONResponse(workspaceOut(ws)), nil
 }
 
-// DeleteWorkspace begins or resumes deleting a workspace.
 func (s *server) DeleteWorkspace(ctx context.Context, req DeleteWorkspaceRequestObject) (DeleteWorkspaceResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -261,7 +241,6 @@ func (s *server) DeleteWorkspace(ctx context.Context, req DeleteWorkspaceRequest
 	return DeleteWorkspace202JSONResponse(workspaceOut(ws)), nil
 }
 
-// ListMembers lists a workspace's members.
 func (s *server) ListMembers(ctx context.Context, req ListMembersRequestObject) (ListMembersResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -278,7 +257,6 @@ func (s *server) ListMembers(ctx context.Context, req ListMembersRequestObject) 
 	return out, nil
 }
 
-// SetMemberRole changes a member's role.
 func (s *server) SetMemberRole(ctx context.Context, req SetMemberRoleRequestObject) (SetMemberRoleResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -291,7 +269,6 @@ func (s *server) SetMemberRole(ctx context.Context, req SetMemberRoleRequestObje
 	return SetMemberRole200JSONResponse(memberOut(m)), nil
 }
 
-// RemoveMember removes a member or lets the caller leave.
 func (s *server) RemoveMember(ctx context.Context, req RemoveMemberRequestObject) (RemoveMemberResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -303,7 +280,6 @@ func (s *server) RemoveMember(ctx context.Context, req RemoveMemberRequestObject
 	return RemoveMember204Response{}, nil
 }
 
-// ListInvitations lists open invitations.
 func (s *server) ListInvitations(ctx context.Context, req ListInvitationsRequestObject) (ListInvitationsResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -320,7 +296,6 @@ func (s *server) ListInvitations(ctx context.Context, req ListInvitationsRequest
 	return out, nil
 }
 
-// CreateInvitation invites an email address.
 func (s *server) CreateInvitation(ctx context.Context, req CreateInvitationRequestObject) (CreateInvitationResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -337,7 +312,6 @@ func (s *server) CreateInvitation(ctx context.Context, req CreateInvitationReque
 	return CreateInvitation201JSONResponse(invitationOut(inv)), nil
 }
 
-// RevokeInvitation withdraws an invitation.
 func (s *server) RevokeInvitation(ctx context.Context, req RevokeInvitationRequestObject) (RevokeInvitationResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -349,7 +323,6 @@ func (s *server) RevokeInvitation(ctx context.Context, req RevokeInvitationReque
 	return RevokeInvitation204Response{}, nil
 }
 
-// ResendInvitation sends an invitation again on a new link.
 func (s *server) ResendInvitation(ctx context.Context, req ResendInvitationRequestObject) (ResendInvitationResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -362,7 +335,6 @@ func (s *server) ResendInvitation(ctx context.Context, req ResendInvitationReque
 	return ResendInvitation200JSONResponse(invitationOut(inv)), nil
 }
 
-// PreviewInvitation shows what a link offers to a signed-in person.
 func (s *server) PreviewInvitation(ctx context.Context, req PreviewInvitationRequestObject) (PreviewInvitationResponseObject, error) {
 	if _, err := s.principal(ctx); err != nil {
 		return nil, err
@@ -378,7 +350,6 @@ func (s *server) PreviewInvitation(ctx context.Context, req PreviewInvitationReq
 	}, nil
 }
 
-// AcceptInvitation joins the workspace as the caller.
 func (s *server) AcceptInvitation(ctx context.Context, req AcceptInvitationRequestObject) (AcceptInvitationResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -391,7 +362,6 @@ func (s *server) AcceptInvitation(ctx context.Context, req AcceptInvitationReque
 	return AcceptInvitation201JSONResponse{Workspace: workspaceOut(ws), Member: memberOut(member)}, nil
 }
 
-// DeclineInvitation refuses an invitation.
 func (s *server) DeclineInvitation(ctx context.Context, req DeclineInvitationRequestObject) (DeclineInvitationResponseObject, error) {
 	if _, err := s.principal(ctx); err != nil {
 		return nil, err

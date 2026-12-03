@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // FeedbackKind is what a piece of feedback is about.
@@ -31,7 +31,7 @@ func (k FeedbackKind) check() error {
 	case FeedbackFeature, FeedbackBug, FeedbackSupport:
 		return nil
 	}
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("unknown feedback kind %q", k)}
+	return apitypes.Invalid("unknown feedback kind %q", k)
 }
 
 // FeedbackMaxLength bounds a feedback message, in characters.
@@ -44,7 +44,6 @@ const (
 	FeedbackPerDay  = 20
 )
 
-// FeedbackID identifies a piece of feedback.
 type FeedbackID uuid.UUID
 
 // Feedback is what a person told the platform's administrators.
@@ -74,7 +73,7 @@ func (i *Identity) SubmitFeedback(ctx context.Context, p Principal, kind Feedbac
 	}
 	message = strings.TrimSpace(message)
 	if message == "" || utf8.RuneCountInString(message) > FeedbackMaxLength {
-		return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("feedback is 1 to %d characters", FeedbackMaxLength)}
+		return apitypes.Invalid("feedback is 1 to %d characters", FeedbackMaxLength)
 	}
 	user := uuid.UUID(p.User)
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
@@ -107,7 +106,7 @@ func (i *Identity) SubmitFeedback(ctx context.Context, p Principal, kind Feedbac
 // platform administrators. It counts against its author's rate limit until
 // Housekeeping removes it.
 func (i *Identity) DeleteFeedback(ctx context.Context, p Principal, id FeedbackID) error {
-	if err := requireAccountAdmin(p); err != nil {
+	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
 		return err
 	}
 	deleted, err := i.queries.DeleteFeedback(ctx, uuid.UUID(id))
@@ -130,7 +129,7 @@ type FeedbackFilter struct {
 // ListFeedback pages through every account's feedback, newest first, for
 // platform administrators.
 func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilter, before *FeedbackID, limit int) (FeedbackPage, error) {
-	if err := requireAccountAdmin(p); err != nil {
+	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
 		return FeedbackPage{}, err
 	}
 	params := ListFeedbackParams{Before: (*uuid.UUID)(before), RowLimit: int32(limit + 1)} //nolint:gosec // The API bounds limit.
@@ -158,7 +157,7 @@ func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilt
 		page.Feedback = append(page.Feedback, Feedback{
 			ID: FeedbackID(row.ID), Kind: FeedbackKind(row.Kind), Message: row.Message, CreatedAt: row.CreatedAt,
 			Author: User{
-				ID: UserID(row.UserID), Email: database.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
+				ID: UserID(row.UserID), Email: pick.Value(row.Email), DisplayName: row.DisplayName, AvatarURL: row.AvatarUrl,
 				GitHubLogin: row.GithubLogin, IsAdmin: row.IsAdmin, Status: UserStatus(row.Status), CreatedAt: row.UserCreatedAt,
 			},
 		})

@@ -9,9 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// A running container's use is read from its cgroup and network namespace
-// and sent over the session; its report carries how long each start stage
-// took; an exited container is no longer sampled.
 func TestAgentReportsContainerMetricsAndStartStages(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -42,7 +39,6 @@ func TestAgentReportsContainerMetricsAndStartStages(t *testing.T) {
 		}
 	}
 
-	// Printing a lot spends CPU in the container.
 	e.completion(e.task(id, `{"args": ["spam", 20000]}`))
 	var cpu uint64
 	var samples int

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"time"
 
@@ -13,19 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
 const (
-	// actionLease holds a claimed host while its pass makes EC2 calls; a
-	// launch's move to a next pool renews it.
-	actionLease = 2 * time.Minute
-	// actuatorRecheck is how soon a pass that is done with a host looks at
-	// it again. What keeps a call from repeating is the recorded stop,
-	// refusal and terminate times and EC2's launch time, not the lease.
-	actuatorRecheck = 10 * time.Second
-	// providerCallsPerPass bounds the start, stop and terminate calls of
-	// one pass, and launchesPerPass the hosts one launch pass walks.
+	actionLease          = 2 * time.Minute
+	actuatorRecheck      = 10 * time.Second
 	providerCallsPerPass = 10
 	launchesPerPass      = 10
 	// hibernateAfterStart is how soon after a start EC2 refuses to
@@ -49,11 +44,6 @@ type ActuateResult struct {
 	Terminated int
 }
 
-// claimHosts claims up to batch cloud hosts in phases whose EC2 calls no
-// other actuator holds. Every EC2 call on an instance a live host row
-// records is made under such a claim, and every outcome write names the
-// claim's token, so calls on one host never overlap across replicas and a
-// holder whose lease passed writes nothing.
 func (c *Compute) claimHosts(ctx context.Context, phases []string, batch int) ([]ClaimHostActionsRow, error) {
 	claimed, err := c.queries.ClaimHostActions(ctx, ClaimHostActionsParams{
 		Phases: phases, LeaseSeconds: actionLease.Seconds(), BatchSize: int32(batch), //nolint:gosec // A small constant.
@@ -74,10 +64,7 @@ func (c *Compute) claimHosts(ctx context.Context, phases []string, batch int) ([
 // a terminate is not asked again before EC2 can list it.
 func (c *Compute) Actuate(ctx context.Context, logger *slog.Logger) (ActuateResult, error) {
 	var result ActuateResult
-	// Launch makes the EC2 calls of requested hosts.
 	phases := []string{string(PhaseStopping), string(PhaseResuming), string(PhaseTerminating), string(PhaseDraining)}
-	// The pass's calls end before its claims' lease does, so a pass that
-	// outlives the lease makes no call another claim may also make.
 	calls, cancel := context.WithTimeout(ctx, actionLease)
 	defer cancel()
 	claimed, err := c.claimHosts(ctx, phases, providerCallsPerPass)
@@ -95,7 +82,6 @@ func (c *Compute) Actuate(ctx context.Context, logger *slog.Logger) (ActuateResu
 			if ctx.Err() != nil {
 				return result, err
 			}
-			// The region's hosts wait a pass.
 			logger.ErrorContext(ctx, "actuate hosts", "region", key.region, "error", err)
 		}
 	}
@@ -112,7 +98,6 @@ func (c *Compute) Actuate(ctx context.Context, logger *slog.Logger) (ActuateResu
 	return result, nil
 }
 
-// actuateRegion makes the calls of one account's claimed hosts in region.
 func (c *Compute) actuateRegion(ctx context.Context, logger *slog.Logger, region string, hosts []ClaimHostActionsRow, result *ActuateResult) error {
 	acct, err := c.accountOf(ctx, c.queries, hosts[0].ConnectionID)
 	if err != nil {
@@ -121,7 +106,7 @@ func (c *Compute) actuateRegion(ctx context.Context, logger *slog.Logger, region
 	client := c.aws().ec2(acct.scope, region)
 	ids := make([]string, len(hosts))
 	for n, h := range hosts {
-		ids[n] = database.Value(h.InstanceID)
+		ids[n] = pick.Value(h.InstanceID)
 	}
 	instances, err := describeInstances(ctx, client, ids)
 	if err != nil {
@@ -132,23 +117,21 @@ func (c *Compute) actuateRegion(ctx context.Context, logger *slog.Logger, region
 		return err
 	}
 	for _, h := range hosts {
-		instance, seen := instances[database.Value(h.InstanceID)]
+		instance, seen := instances[pick.Value(h.InstanceID)]
 		var err error
 		switch Phase(h.Phase) {
 		case PhaseStopping:
 			if seen {
-				err = c.stopReserve(ctx, logger, client, h, instance, active[database.Value(h.SpotRequestID)], result)
+				err = c.stopReserve(ctx, logger, client, h, instance, active[pick.Value(h.SpotRequestID)], result)
 			}
 		case PhaseResuming:
 			if seen {
-				err = c.startReserve(ctx, logger, client, h, instance, active[database.Value(h.SpotRequestID)], result)
+				err = c.startReserve(ctx, logger, client, h, instance, active[pick.Value(h.SpotRequestID)], result)
 			}
 		case PhaseTerminating:
 			err = c.terminateHost(ctx, logger, acct.scope, h, instance, seen, result)
 		case PhaseRequested, PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseReady, PhaseDraining,
 			PhasePreparing, PhaseStopped, PhaseDeleted, PhaseFailed:
-			// The claim moves a draining host to terminating and selects none
-			// of the others.
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -160,18 +143,14 @@ func (c *Compute) actuateRegion(ctx context.Context, logger *slog.Logger, region
 	return nil
 }
 
-// terminateHost terminates a terminating host's instance unless EC2 lists
-// it ending or gone, and records when, so no claim asks again before EC2
-// can list it shutting down. Reconcile marks the host gone once EC2
-// confirms it.
 func (c *Compute) terminateHost(ctx context.Context, logger *slog.Logger, scope awsScope, h ClaimHostActionsRow, instance ec2types.Instance,
 	seen bool, result *ActuateResult) error {
 	if seen && instance.State.Name != ec2types.InstanceStateNameTerminated && instance.State.Name != ec2types.InstanceStateNameShuttingDown {
-		if err := c.terminate(ctx, scope, h.Region, database.Value(h.InstanceID)); err != nil {
+		if err := c.terminate(ctx, scope, h.Region, pick.Value(h.InstanceID)); err != nil {
 			return err
 		}
 		result.Terminated++
-		logger.InfoContext(ctx, "host terminating", "host_id", h.ID, "instance_id", database.Value(h.InstanceID))
+		logger.InfoContext(ctx, "host terminating", "host_id", h.ID, "instance_id", pick.Value(h.InstanceID))
 	}
 	if _, err := c.queries.RecordTerminateRequested(ctx, RecordTerminateRequestedParams{ID: h.ID, Token: h.ActionToken}); err != nil {
 		return fmt.Errorf("record terminate: %w", err)
@@ -179,24 +158,16 @@ func (c *Compute) terminateHost(ctx context.Context, logger *slog.Logger, scope 
 	return nil
 }
 
-// stopReserve moves a stopping host's instance toward stopped. It
-// hibernates when the host sleeps that way and launched able to, no sooner
-// than EC2 allows after a start; refusals retry until providerDeadline,
-// then the host stops plainly, at once when EC2 says the instance cannot
-// hibernate. A stop still pending past providerDeadline is forced.
 func (c *Compute) stopReserve(ctx context.Context, logger *slog.Logger, client *ec2.Client, h ClaimHostActionsRow,
 	instance ec2types.Instance, requestActive bool, result *ActuateResult) error {
 	now := time.Now()
 	hibernate := h.ReserveMode != nil && ReserveMode(*h.ReserveMode) == ReserveHibernate && h.HibernationConfigured &&
 		instance.HibernationOptions != nil && aws.ToBool(instance.HibernationOptions.Configured)
-	// A stop whose answer was lost, which EC2 took: what this stop saves is
-	// not known yet, whatever the last one saved.
 	lostEvidence := EvidenceUnavailable
 	if hibernate {
 		lostEvidence = EvidenceUnknown
 	}
 	if instance.InstanceLifecycle == ec2types.InstanceLifecycleTypeSpot && h.SpotRequestID == nil {
-		// A one-time Spot instance cannot stop; it was bought to serve.
 		return c.retireReserve(ctx, logger, h, "A one-time Spot instance cannot stop into the reserve", nil)
 	}
 	switch instance.State.Name {
@@ -218,15 +189,14 @@ func (c *Compute) stopReserve(ctx context.Context, logger *slog.Logger, client *
 		if now.Sub(requested) <= providerDeadline {
 			return nil
 		}
-		logger.WarnContext(ctx, "reserve still stopping; forcing the stop", "host_id", h.ID, "instance_id", database.Value(h.InstanceID))
-		if _, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{database.Value(h.InstanceID)}, Force: aws.Bool(true)}); err != nil {
+		logger.WarnContext(ctx, "reserve still stopping; forcing the stop", "host_id", h.ID, "instance_id", pick.Value(h.InstanceID))
+		if _, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{pick.Value(h.InstanceID)}, Force: aws.Bool(true)}); err != nil {
 			return c.stopRefused(ctx, logger, h, fmt.Errorf("force stop: %w", err))
 		}
 		result.Stopped++
 		return c.recordStop(ctx, h, EvidenceUnavailable, true)
 	case ec2types.InstanceStateNameRunning:
 	case ec2types.InstanceStateNamePending, ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated:
-		// Pending settles first; a terminated instance is reconcile's.
 		return nil
 	}
 	if h.StopRequestedAt != nil && now.Sub(*h.StopRequestedAt) < stopSettle {
@@ -236,9 +206,9 @@ func (c *Compute) stopReserve(ctx context.Context, logger *slog.Logger, client *
 		if instance.LaunchTime != nil && now.Sub(*instance.LaunchTime) < hibernateAfterStart {
 			return nil
 		}
-		_, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{database.Value(h.InstanceID)}, Hibernate: aws.Bool(true)})
+		_, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{pick.Value(h.InstanceID)}, Hibernate: aws.Bool(true)})
 		if err == nil {
-			logger.InfoContext(ctx, "reserve hibernating", "host_id", h.ID, "instance_id", database.Value(h.InstanceID))
+			logger.InfoContext(ctx, "reserve hibernating", "host_id", h.ID, "instance_id", pick.Value(h.InstanceID))
 			result.Stopped++
 			return c.recordStop(ctx, h, EvidenceUnknown, false)
 		}
@@ -256,18 +226,14 @@ func (c *Compute) stopReserve(ctx context.Context, logger *slog.Logger, client *
 		}
 		logger.WarnContext(ctx, "EC2 did not hibernate; stopping plainly", "host_id", h.ID, "error", describeAWSError(err))
 	}
-	if _, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{database.Value(h.InstanceID)}}); err != nil {
+	if _, err := client.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{pick.Value(h.InstanceID)}}); err != nil {
 		return c.stopRefused(ctx, logger, h, fmt.Errorf("stop instance: %w", err))
 	}
-	logger.InfoContext(ctx, "reserve stopping", "host_id", h.ID, "instance_id", database.Value(h.InstanceID))
+	logger.InfoContext(ctx, "reserve stopping", "host_id", h.ID, "instance_id", pick.Value(h.InstanceID))
 	result.Stopped++
 	return c.recordStop(ctx, h, EvidenceUnavailable, false)
 }
 
-// stopRefused retries a stop EC2 may take later and retires a host whose
-// stop it refused outright, so no host waits in stopping while it runs. The
-// refusal cools the offer: a reserve bought there would be refused the same
-// way.
 func (c *Compute) stopRefused(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow, err error) error {
 	if transientAWS(err) {
 		return err
@@ -275,9 +241,6 @@ func (c *Compute) stopRefused(ctx context.Context, logger *slog.Logger, h ClaimH
 	return c.retireReserve(ctx, logger, h, database.Truncate("Stop refused: "+describeAWSError(err), maxMessage), err)
 }
 
-// retireReserve sends a stopping host to terminating. A provider
-// refusal, when given, cools the host's offer so the planner buys its
-// replacement elsewhere.
 func (c *Compute) retireReserve(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow, message string, refusal error) error {
 	if err := transition(PhaseStopping, PhaseTerminating); err != nil {
 		return err
@@ -299,9 +262,6 @@ func (c *Compute) retireReserve(ctx context.Context, logger *slog.Logger, h Clai
 	})
 }
 
-// refuseStart returns a resuming host whose start EC2 refused for capacity
-// to the reserve, which waits out the capacity cooldown before it resumes
-// again. The refusal cools its zone's pool.
 func (c *Compute) refuseStart(ctx context.Context, logger *slog.Logger, h ClaimHostActionsRow, refusal error) error {
 	if err := transition(PhaseResuming, PhaseStopped); err != nil {
 		return err
@@ -325,9 +285,6 @@ func (c *Compute) refuseStart(ctx context.Context, logger *slog.Logger, h ClaimH
 	})
 }
 
-// coolRefusal cools the offer of a host EC2 refused, if it did: its zone
-// for capacity, its region and quota class for quota, which also records
-// the quota full.
 func (c *Compute) coolRefusal(ctx context.Context, q *Queries, h ClaimHostActionsRow, refusal error) error {
 	if refusal == nil || h.Market == nil {
 		return nil
@@ -403,11 +360,6 @@ func (c *Compute) reserveStopped(ctx context.Context, h ClaimHostActionsRow, rea
 	})
 }
 
-// startReserve starts a resuming host's stopped instance once EC2 has
-// disabled its Spot request, however long that takes; reconcile ends a
-// reserve that never resumes. EC2 refusing the start for capacity returns
-// the host to the reserve; the host's session moves it on once the agent
-// says Hello.
 func (c *Compute) startReserve(ctx context.Context, logger *slog.Logger, client *ec2.Client, h ClaimHostActionsRow,
 	instance ec2types.Instance, requestActive bool, result *ActuateResult) error {
 	switch instance.State.Name {
@@ -416,18 +368,15 @@ func (c *Compute) startReserve(ctx context.Context, logger *slog.Logger, client 
 			return nil
 		}
 	case ec2types.InstanceStateNamePending, ec2types.InstanceStateNameRunning:
-		// Started already, by a call whose answer was lost.
 		return c.recordStart(ctx, h)
 	case ec2types.InstanceStateNameStopping, ec2types.InstanceStateNameShuttingDown, ec2types.InstanceStateNameTerminated:
-		// A stop in progress finishes first; a terminated instance is
-		// reconcile's.
 		return nil
 	}
 	spanCtx, span := c.hostSpan(ctx, h.ID, "compute.resume")
-	_, err := client.StartInstances(spanCtx, &ec2.StartInstancesInput{InstanceIds: []string{database.Value(h.InstanceID)}})
+	_, err := client.StartInstances(spanCtx, &ec2.StartInstancesInput{InstanceIds: []string{pick.Value(h.InstanceID)}})
 	telemetry.Fail(span, err)
 	if err == nil {
-		logger.InfoContext(ctx, "reserve starting", "host_id", h.ID, "instance_id", database.Value(h.InstanceID))
+		logger.InfoContext(ctx, "reserve starting", "host_id", h.ID, "instance_id", pick.Value(h.InstanceID))
 		result.Started++
 		return c.recordStart(ctx, h)
 	}
@@ -448,32 +397,42 @@ func (c *Compute) recordStart(ctx context.Context, h ClaimHostActionsRow) error 
 // leaves out an id EC2 no longer lists instead of failing the call.
 func describeInstances(ctx context.Context, client *ec2.Client, ids []string) (map[string]ec2types.Instance, error) {
 	out := map[string]ec2types.Instance{}
-	pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{
-		Filters: []ec2types.Filter{{Name: aws.String("instance-id"), Values: ids}},
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	for i, err := range instancesWhere(ctx, client, ec2types.Filter{Name: aws.String("instance-id"), Values: ids}) {
 		if err != nil {
 			return nil, fmt.Errorf("describe instances: %w", err)
 		}
-		for _, r := range page.Reservations {
-			for _, i := range r.Instances {
-				if i.State != nil {
-					out[aws.ToString(i.InstanceId)] = i
-				}
-			}
+		if i.State != nil {
+			out[aws.ToString(i.InstanceId)] = i
 		}
 	}
 	return out, nil
 }
 
-// activeSpotRequests reports which persistent requests of hosts' stopped
-// instances EC2 holds active.
+func instancesWhere(ctx context.Context, client *ec2.Client, filter ec2types.Filter) iter.Seq2[ec2types.Instance, error] {
+	return func(yield func(ec2types.Instance, error) bool) {
+		pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{Filters: []ec2types.Filter{filter}})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				yield(ec2types.Instance{}, err)
+				return
+			}
+			for _, r := range page.Reservations {
+				for _, i := range r.Instances {
+					if !yield(i, nil) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
 func activeSpotRequests(ctx context.Context, client *ec2.Client, hosts []ClaimHostActionsRow,
 	instances map[string]ec2types.Instance) (map[string]bool, error) {
 	var requests []string
 	for _, h := range hosts {
-		if i, seen := instances[database.Value(h.InstanceID)]; seen && h.SpotRequestID != nil && Phase(h.Phase) != PhaseTerminating &&
+		if i, seen := instances[pick.Value(h.InstanceID)]; seen && h.SpotRequestID != nil && Phase(h.Phase) != PhaseTerminating &&
 			i.State.Name == ec2types.InstanceStateNameStopped {
 			requests = append(requests, *h.SpotRequestID)
 		}
@@ -527,25 +486,17 @@ func endSpotRequest(ctx context.Context, client *ec2.Client, request string) err
 			}
 		}
 	}
-	pages := ec2.NewDescribeInstancesPaginator(client, &ec2.DescribeInstancesInput{
-		Filters: []ec2types.Filter{{Name: aws.String("spot-instance-request-id"), Values: []string{request}}},
-	})
 	var live []string
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	for i, err := range instancesWhere(ctx, client, ec2types.Filter{Name: aws.String("spot-instance-request-id"), Values: []string{request}}) {
 		if err != nil {
 			return fmt.Errorf("describe spot request instances: %w", err)
 		}
-		for _, r := range page.Reservations {
-			for _, i := range r.Instances {
-				if aws.ToString(i.SpotInstanceRequestId) != request {
-					return fmt.Errorf("spot request %s: EC2 listed an instance of another request", request)
-				}
-				if i.State != nil && i.State.Name != ec2types.InstanceStateNameTerminated &&
-					i.State.Name != ec2types.InstanceStateNameShuttingDown {
-					live = append(live, aws.ToString(i.InstanceId))
-				}
-			}
+		if aws.ToString(i.SpotInstanceRequestId) != request {
+			return fmt.Errorf("spot request %s: EC2 listed an instance of another request", request)
+		}
+		if i.State != nil && i.State.Name != ec2types.InstanceStateNameTerminated &&
+			i.State.Name != ec2types.InstanceStateNameShuttingDown {
+			live = append(live, aws.ToString(i.InstanceId))
 		}
 	}
 	if len(live) == 0 {
@@ -558,8 +509,6 @@ func endSpotRequest(ctx context.Context, client *ec2.Client, request string) err
 	return nil
 }
 
-// spotRequestOf is the persistent Spot request that launched instance, or
-// "" when none or no host records it.
 func (c *Compute) spotRequestOf(ctx context.Context, instance string) (string, error) {
 	request, err := c.queries.SpotRequestOfInstance(ctx, &instance)
 	if errors.Is(err, pgx.ErrNoRows) {

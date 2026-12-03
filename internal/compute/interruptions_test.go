@@ -7,12 +7,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// An interrupted host drains at once, its work stops just before the
-// reclaim, and the provider rather than the fleet ends it: EC2 charges
-// nothing for a Spot instance it reclaims in its first hour. The fleet
-// terminates it only once the reclaim is overdue.
 func TestInterruptedHostDrainsAtOnceAndIsPreemptedBeforeReclaim(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -20,8 +17,8 @@ func TestInterruptedHostDrainsAtOnceAndIsPreemptedBeforeReclaim(t *testing.T) {
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	release := newRelease(t, o.pool, dev, `{}`)
-	later := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib})
-	soon := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib,
+	later := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib})
+	soon := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib,
 		InstanceID: "i-soon"})
 	ec2.add(fakeInstance{ID: "i-soon", State: "running"}, soon.String())
 	running := runningAttempt(t, o.pool, dev, release, later)
@@ -50,7 +47,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 			t.Errorf("container %s on the interrupted host is %s, want draining", c, state)
 		}
 	}
-	// A repeated notice changes nothing.
 	if err := o.compute.ReportInterruption(ctx, later, "spot", reclaim.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +80,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 		t.Fatalf("second preemption pass: %d %v, want nothing", n, err)
 	}
 
-	run(t, o.pool, "update hosts set interruption_at = now() - make_interval(secs => $2) where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set interruption_at = now() - make_interval(secs => $2) where id = $1",
 		uuid.UUID(soon), (compute.ReclaimGrace + time.Second).Seconds())
 	actuate(t, o)
 	if phase, _ := hostPhase(t, o.pool, soon); phase != string(compute.PhaseTerminating) || ec2.get("i-soon").State != "shutting-down" {

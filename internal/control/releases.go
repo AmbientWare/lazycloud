@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -45,16 +46,13 @@ func (c *Control) PrepareRelease(ctx context.Context, workspace identity.Workspa
 		if err != nil {
 			return fmt.Errorf("ensure workload: %w", err)
 		}
-		// Execution admits tasks to a deployed version only while the
-		// workload is active and its app is not paused, so their calls
-		// need a working-tree release even for unchanged code.
 		existing, err := q.ReleaseByDigest(ctx, ReleaseByDigestParams{
 			WorkloadID: workload.ID, SpecDigest: f.digest, ActiveReleaseID: workload.ActiveReleaseID,
-			UnversionedOnly: WorkloadState(workload.DesiredState) != WorkloadActive || AppState(appRow.State) != AppActive,
+			UnversionedOnly: held(WorkloadState(workload.DesiredState), AppState(appRow.State)),
 		})
 		if err == nil {
 			out = apitypes.Release{
-				Id: existing.ID, Name: function, Version: versionOf(existing.Version), CreatedAt: existing.CreatedAt, Spec: f.spec,
+				Id: existing.ID, Name: function, Version: database.IntOf(existing.Version), CreatedAt: existing.CreatedAt, Spec: f.spec,
 			}
 			return nil
 		}
@@ -72,4 +70,8 @@ func (c *Control) PrepareRelease(ctx context.Context, workspace identity.Workspa
 		return apitypes.Release{}, fmt.Errorf("prepare %s.%s: %w", app, function, err)
 	}
 	return out, nil
+}
+
+func held(workload WorkloadState, app AppState) bool {
+	return workload != WorkloadActive || app != AppActive
 }

@@ -13,27 +13,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// DefaultLeadRetry is how long production waits before a new attempt after
-// the leader connection fails.
+// DefaultLeadRetry is the wait before a new attempt after the leader
+// connection fails.
 const DefaultLeadRetry = time.Second
 
 // Lead elects one leader among the processes that call it with the same
-// name, until ctx ends, trying again retry after its connection fails. It holds a session advisory lock on a connection
-// taken out of the pool, released when the leader's session ends. A
-// process waiting for the lock tries it every check rather than block on
-// it: a statement blocked in PostgreSQL keeps its snapshot, which holds
-// back vacuum across the database for as long as it waits. pool must keep
-// a session on one backend (database.OpenSession). leading is called with
-// true once the lock is held and with false when it is lost; every check
-// the leader asks PostgreSQL whether its session still holds the lock, so
-// it learns within that long of a session that ended or that a proxy moved
-// to another backend, where a ping would still succeed. Another process may lead before a lost leader
-// notices, so leadership only paces work whose passes are already safe to
-// overlap. It refuses a check or retry that is not positive.
+// name, until ctx ends, trying again retry after its connection fails. The
+// leader holds a session advisory lock on a connection taken out of the
+// pool; pool must keep a session on one backend (OpenSession). leading is
+// called with true once the lock is held and with false when it is lost.
+// Another process may lead before a lost leader notices, so leadership only
+// paces work whose passes are already safe to overlap. It refuses a check
+// or retry that is not positive.
 //
-// A proxy may answer pg_backend_pid() itself, so the check does not match
-// pg_locks against it. The leader instead also locks a random key only it
-// knows, and holds the lead while one backend holds both locks.
+// A waiting process tries the lock every check instead of blocking: a
+// statement blocked in PostgreSQL keeps its snapshot and holds back vacuum
+// across the database. Every check the leader asks PostgreSQL whether its
+// session still holds the lock, since a proxy may move the session to
+// another backend where a ping still succeeds. A proxy may also answer
+// pg_backend_pid() itself, so the leader locks a second, random key and
+// holds the lead while one backend holds both.
 func Lead(ctx context.Context, pool *pgxpool.Pool, name string, check, retry time.Duration, leading func(bool), logger *slog.Logger) error {
 	if check <= 0 || retry <= 0 {
 		return fmt.Errorf("lead %s: check %s and retry %s must be positive", name, check, retry)
@@ -57,8 +56,6 @@ func holdLead(ctx context.Context, pool *pgxpool.Pool, name string, check time.D
 	if err != nil {
 		return fmt.Errorf("acquire leader connection: %w", err)
 	}
-	// The lock belongs to this session, so the connection never returns to
-	// the pool; closing it gives the lock up.
 	conn := pooled.Hijack()
 	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // Closing a dead leader connection has no recovery.
 	for {
@@ -103,10 +100,8 @@ func holdLead(ctx context.Context, pool *pgxpool.Pool, name string, check time.D
 	}
 }
 
-// holdsLead reports whether the backend holding the advisory lock of name
-// also holds marker, the key only the leader's session locked. pg_locks
-// splits a 64-bit key into classid (high half) and objid (low half), with
-// objsubid 1.
+// pg_locks splits a 64-bit advisory key into classid (high half) and objid
+// (low half), with objsubid 1.
 func holdsLead(ctx context.Context, conn *pgx.Conn, name string, marker int64) (bool, error) {
 	var held bool
 	err := conn.QueryRow(ctx, `select exists (select 1 from pg_locks l join pg_locks m on m.pid = l.pid

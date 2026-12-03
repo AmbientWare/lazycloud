@@ -13,8 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
 
-// task inserts a task of release submitted at created whose ids carry the
-// same time, as uuidv7() ids do. A started task ran for run.
 func (f *fixture) task(workspace identity.WorkspaceID, workload, release uuid.UUID, status string, created time.Time, startup, run time.Duration) {
 	f.t.Helper()
 	var started, finished *time.Time
@@ -33,7 +31,6 @@ values (uuidv7($5::timestamptz - now()), $1, $2, $3, $4, 1, $5, $6, $7)`,
 
 func (f *fixture) container(release uuid.UUID, state string, created time.Time, assigned *time.Time, stopped *time.Time, cpuMillis int64) {
 	f.t.Helper()
-	// A placed container that has not stopped needs a host.
 	f.exec1(`with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
                      values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 64000, 1 << 40) returning id)
 insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, created_at, assigned_at, stopped_at, stop_reason)
@@ -46,9 +43,6 @@ from host, releases r join workloads w on w.id = r.workload_id join apps a on a.
 
 const none = time.Duration(-1)
 
-// Durations are percentiles over finished tasks per submission bucket;
-// cold starts are the deployment's containers created in the bucket. Tasks
-// of other deployments or outside the range do not count.
 func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -94,8 +88,6 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 	}
 }
 
-// An endpoint's calls are its request records: a 5xx answer failed and a
-// caller that left first (499) cancelled.
 func TestWorkloadPerformanceCountsEndpointRequests(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -121,9 +113,6 @@ values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0,
 	}
 }
 
-// Workspace task metrics and activity cover the tasks submitted in the
-// range; activity buckets are dense and split per app, or per function of
-// one app.
 func TestTaskMetricsAndActivity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -179,9 +168,6 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	}
 }
 
-// Account metrics count containers in every member workspace and
-// concurrency in the owned ones; activity measures starts per app and the
-// average CPU live containers reserved per bucket.
 func TestAccountMetricsAndActivity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, `{}`)
@@ -225,7 +211,6 @@ func TestAccountMetricsAndActivity(t *testing.T) {
 		t.Fatalf("reports cpu buckets %+v", b)
 	}
 
-	// Only the release that names GPUs reserves them, two per container.
 	gpus, err := f.obs.AccountActivity(t.Context(), member, observability.ActivityQuery{
 		RangeQuery: observability.RangeQuery{Start: &start}, Measure: apitypes.ActivityMeasureGpu, Limit: 5,
 	})

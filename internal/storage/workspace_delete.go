@@ -21,8 +21,7 @@ import (
 // the platform bucket, then those in its workspace bucket, in the platform
 // store or its connected account. Once that bucket is empty it deletes the
 // bucket and its row. It reports whether everything is gone; the caller
-// repeats until it is, then removes the workspace's rows. Bounding each
-// call keeps a pass short however many objects a workspace holds. When
+// repeats until it is, then removes the workspace's rows. When
 // the platform can no longer act in a connected account, because it has
 // no active authorization or refuses the role, the bucket stays for the
 // customer to delete and only its row goes.
@@ -54,8 +53,6 @@ func (s *Storage) DeleteWorkspaceStorage(ctx context.Context, logger *slog.Logge
 	return true, nil
 }
 
-// deleteWorkspaceBucket empties a chunk of the workspace bucket and, once
-// it is empty, deletes it. It reports whether the bucket is gone.
 func (s *Storage) deleteWorkspaceBucket(ctx context.Context, bucket, region string, connection *uuid.UUID) (bool, error) {
 	store, err := s.storeOf(ctx, bucket, region, connection)
 	if err != nil {
@@ -71,8 +68,6 @@ func (s *Storage) deleteWorkspaceBucket(ctx context.Context, bucket, region stri
 	var api smithy.APIError
 	switch {
 	case errors.As(err, &api) && api.ErrorCode() == "BucketNotEmpty":
-		// A host or an upload wrote after the listing; the next call empties
-		// the bucket again.
 		return false, nil
 	case errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket":
 	case err != nil:

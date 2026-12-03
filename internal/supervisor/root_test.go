@@ -4,11 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/AmbientWare/lazycloud/internal/rootdisk"
 )
 
-// A devbox root that runs out of space while seeding names the disk's
-// size, the image's and the size to set, counting the image as the seed
-// copies it: without mount points.
 func TestAFullRootNamesTheSizesToChange(t *testing.T) {
 	base := t.TempDir()
 	sized := func(path string, bytes int64) {
@@ -33,8 +32,11 @@ func TestAFullRootNamesTheSizesToChange(t *testing.T) {
 	if err := os.Symlink("usr/bin/tool", filepath.Join(base, "tool")); err != nil {
 		t.Fatal(err)
 	}
-	image := treeBytes(base, map[string]bool{filepath.Join(base, "data"): true})
-	got := rootTooSmall(10<<30, image).Error()
+	image, err := rootdisk.MeasureTree(base, map[string]bool{filepath.Join(base, "data"): true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rootTooSmall(10<<30, image.Bytes).Error()
 	if want := "the root disk of 10 GiB is too small for its image of 11.5 GiB; set disk to at least 14 GiB"; got != want {
 		t.Fatalf("message %q, want %q", got, want)
 	}

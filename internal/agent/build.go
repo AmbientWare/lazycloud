@@ -30,15 +30,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// labelBuildHost marks build containers. It differs from workload labels,
-// so adopt never takes a build container for a workload.
 const labelBuildHost = "lazycloud.build-host-id"
 
-// Paths inside a build container.
 const (
 	buildContextDir    = "/build/context"
 	buildDockerfileDir = "/build/dockerfile"
@@ -46,39 +45,23 @@ const (
 	buildDockerConfig  = "/build/docker"
 	buildSecretsDir    = "/build/secrets"
 	buildCDIDir        = "/build/cdi"
-	// buildCacheDir is the workspace's build cache state the builder holds.
-	buildCacheDir = "/build/cache"
+	buildCacheDir      = "/build/cache"
 )
 
-// layerCompression is how BuildKit compresses the layers and cache it
-// exports. zstd exports several times faster than gzip, and the agent's
-// conversion reads it faster too.
 const layerCompression = "zstd"
 
-// builderHostFailed is the exit code of a builder that could not run
-// BuildKit on this host, a failure of the host rather than the image.
 const builderHostFailed = "75"
 
-// imagePushed is the line builderScript prints once the image is in the
-// registry and its metadata file is written.
 const imagePushed = "lazycloud: image pushed; exporting the build cache"
 
-// builderScript runs in the builder. It starts one BuildKit daemon on the
-// build's cache state and refuses any snapshotter but overlayfs, the one
-// that diffs layers without copying them; either failure is the host's, and
-// the script exits with builderHostFailed. One solve builds and pushes the
-// image and writes its metadata, then a second exports the build cache. The
-// second finds every step in the daemon's state, so it costs about the
-// export, and the agent converts the image while it runs. A prune bounds
-// the state when the script ends; a builder stopped from outside leaves
-// that to the state's next build. The positional arguments are the flags
-// both solves take.
-const builderScript = `set -eu
-addr=unix://$XDG_RUNTIME_DIR/buildkit/buildkitd.sock
+const (
+	builderStartDaemon = `addr=unix://$XDG_RUNTIME_DIR/buildkit/buildkitd.sock
 rootlesskit buildkitd --root ` + buildCacheDir + `/buildkit --addr "$addr" ${BUILDKITD_FLAGS:-} >/tmp/buildkitd.log 2>&1 &
 daemon=$!
-trap 'status=$?; buildctl --addr "$addr" prune --keep-storage ` + buildStateKeepMB + ` >/dev/null 2>&1 || true; kill $daemon 2>/dev/null || true; wait $daemon 2>/dev/null || true; exit $status' EXIT
-tries=0
+`
+	builderPruneOnExit = `trap 'status=$?; buildctl --addr "$addr" prune --keep-storage ` + buildStateKeepMB + ` >/dev/null 2>&1 || true; kill $daemon 2>/dev/null || true; wait $daemon 2>/dev/null || true; exit $status' EXIT
+`
+	builderAwaitDaemon = `tries=0
 until buildctl --addr "$addr" debug workers >/dev/null 2>&1; do
   tries=$((tries + 1))
   if [ $tries -gt 200 ] || ! kill -0 $daemon 2>/dev/null; then
@@ -88,28 +71,32 @@ until buildctl --addr "$addr" debug workers >/dev/null 2>&1; do
   fi
   sleep 0.05
 done
-snapshotter=$(buildctl --addr "$addr" debug workers --verbose | sed -n 's/.*worker\.snapshotter:[[:space:]]*//p')
+`
+	builderRequireOverlayfs = `snapshotter=$(buildctl --addr "$addr" debug workers --verbose | sed -n 's/.*worker\.snapshotter:[[:space:]]*//p')
 if [ "$snapshotter" != overlayfs ]; then
   echo "BuildKit chose the ${snapshotter:-unknown} snapshotter; builds need overlayfs on the build cache's filesystem" >&2
   cat /tmp/buildkitd.log >&2
   exit ` + builderHostFailed + `
 fi
-# The agent reads the content store's blobs as its own user.
-chmod 0711 ` + buildCacheDir + `/buildkit ` + buildCacheDir + `/buildkit/runc-overlayfs
-buildctl --addr "$addr" "$@" --progress plain --output "$LAZYCLOUD_IMAGE_OUTPUT" --metadata-file ` + buildOutDir + `/metadata.json
+`
+	builderOpenContentStoreToAgent = `chmod 0711 ` + buildCacheDir + `/buildkit ` + buildCacheDir + `/buildkit/runc-overlayfs
+`
+	builderBuildAndPush = `buildctl --addr "$addr" "$@" --progress plain --output "$LAZYCLOUD_IMAGE_OUTPUT" --metadata-file ` + buildOutDir + `/metadata.json
 echo "` + imagePushed + `"
-if [ -n "$LAZYCLOUD_CACHE_EXPORT" ]; then
+`
+	builderExportCache = `if [ -n "$LAZYCLOUD_CACHE_EXPORT" ]; then
   buildctl --addr "$addr" "$@" --progress quiet --export-cache "$LAZYCLOUD_CACHE_EXPORT"
 fi
 `
+)
+
+const builderScript = "set -eu\n" + builderStartDaemon + builderPruneOnExit + builderAwaitDaemon + builderRequireOverlayfs +
+	builderOpenContentStoreToAgent + builderBuildAndPush + builderExportCache
 
 const (
-	// buildTail is how many output lines a failure message carries.
 	buildTail = 20
 )
 
-// startBuild runs a build container for spec. Like start it is idempotent by
-// container id.
 func (a *Agent) startBuild(spec *hostproto.StartContainer) {
 	id := spec.GetContainerId()
 	a.mu.Lock()
@@ -129,14 +116,10 @@ func (a *Agent) startBuild(spec *hostproto.StartContainer) {
 	}
 }
 
-// runBuild prepares the build's files, runs the builder, streams its output
-// and reports the outcome, converting the layers the server asks for, then
-// the exit. If the agent stops first, the build is abandoned: the next agent
-// removes its container and the server gives the build a new one.
 func (c *container) runBuild(ctx context.Context, spec *hostproto.StartContainer) { //nolint:contextcheck // The build works within the container's work, which outlives ctx.
 	build := spec.GetBuild()
 	began := time.Now()
-	logs := newBuildLogs(c.a.host, c.id, c.log)
+	logs := newBuildLogs(c.a.payload, c.id, c.log)
 	c.a.goOwned(func(context.Context) { logs.run(c.work) }) //nolint:contextcheck // output lives as long as the container's work
 	work, cancel := context.WithDeadline(c.work, build.GetDeadline().AsTime())
 	defer cancel()
@@ -154,10 +137,6 @@ func (c *container) runBuild(ctx context.Context, spec *hostproto.StartContainer
 	c.exited(exit)
 }
 
-// buildAndPublish holds a cache state for the build, runs the builder and
-// publishes the outcome within work, and returns the container's exit, or
-// nil when the agent stops first. Its conversions end and the state is
-// released before it returns, so the workspace's next build finds it free.
 func (c *container) buildAndPublish(ctx, work context.Context, spec *hostproto.StartContainer, logs buildLogs, began time.Time) *hostproto.ContainerExit {
 	build := spec.GetBuild()
 	cache, err := c.a.buildCaches.acquire(work, build.GetCacheWorkspaceId())
@@ -170,30 +149,26 @@ func (c *container) buildAndPublish(ctx, work context.Context, spec *hostproto.S
 		return c.buildStartFailure(err)
 	}
 	defer layers.close()
-	// An early publish converts the pushed image while the builder exports
-	// its cache.
 	var early sync.WaitGroup
 	publish := func(outcome *hostproto.CompleteImageBuildRequest) {
 		publishCtx, publish := telemetry.Start(work, "agent.build_publish")
 		c.publishBuild(trace.ContextWithSpan(ctx, publish), publishCtx, layers, outcome, logs) //nolint:contextcheck // as runBuilder
 		publish.End()
 	}
-	exported := func(manifest string) { layers.ahead(manifest, began) } //nolint:contextcheck // Conversions ahead run within the publish's own context.
-	outcome, exit := c.runBuilder(work, spec, cache, logs, exported, func(pushed *hostproto.CompleteImageBuildRequest) {
+	exported := func(manifest string) { layers.convertBuiltSince(manifest, began) } //nolint:contextcheck // Conversions ahead run within the publish's own context.
+	result := c.runBuilder(work, spec, cache, logs, exported, func(pushed *hostproto.CompleteImageBuildRequest) {
 		early.Go(func() { publish(pushed) })
 	})
 	early.Wait()
 	if ctx.Err() != nil {
 		return nil
 	}
-	if outcome != nil && !c.isStopping() {
-		publish(outcome)
+	if result.report != nil && !c.isStopping() {
+		publish(result.report)
 	}
-	return exit
+	return result.exit
 }
 
-// newBuildLayers returns the build's layer publish, reading the content
-// store of the BuildKit state in cache, with conversions ahead within ctx.
 func (c *container) newBuildLayers(ctx context.Context, build *hostproto.ImageBuild, cache string, logs buildLogs) (*layerPublish, error) {
 	if err := os.MkdirAll(c.dir, 0o755); err != nil { //nolint:gosec // The builder reads the build's files as another user.
 		return nil, fmt.Errorf("create the build directory: %w", err)
@@ -206,21 +181,35 @@ func (c *container) newBuildLayers(ctx context.Context, build *hostproto.ImageBu
 	return newLayerPublish(ctx, c, build, dir, blobs, logs), nil
 }
 
-// runBuilder runs the builder and returns what to report: an outcome unless
-// the build was stopped, never ran or was handed to pushed, and the
-// container's exit. pushed takes the outcome as soon as the image is in the registry,
-// while the builder exports its cache, and returns at once; runBuilder calls
-// it at most once, before it returns.
+type builderResult struct {
+	report *hostproto.CompleteImageBuildRequest
+	exit   *hostproto.ContainerExit
+}
+
+type pushClaim struct {
+	once   sync.Once
+	byPush bool
+}
+
+func (p *pushClaim) claimPushed(report func()) {
+	p.once.Do(func() {
+		p.byPush = true
+		report()
+	})
+}
+
+func (p *pushClaim) claimedByPush() bool {
+	p.once.Do(func() {})
+	return p.byPush
+}
+
 func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContainer, cache string, logs buildLogs,
-	exported func(manifest string), pushed func(*hostproto.CompleteImageBuildRequest),
-) (*hostproto.CompleteImageBuildRequest, *hostproto.ContainerExit) {
+	exported func(manifest string), reportPushed func(*hostproto.CompleteImageBuildRequest),
+) builderResult {
 	build := spec.GetBuild()
-	startFailed := func(err error) (*hostproto.CompleteImageBuildRequest, *hostproto.ContainerExit) {
-		return nil, c.buildStartFailure(err)
-	}
+	exited := func(exit *hostproto.ContainerExit) builderResult { return builderResult{exit: exit} }
 	logs.add(ctx, "preparing build container")
 	began := time.Now()
-	// The secrets leave the host when the build ends, whatever its outcome.
 	defer func() { _ = os.RemoveAll(filepath.Join(c.dir, "secrets")) }()
 	if err := telemetry.Step(ctx, "agent.build_prepare", func(ctx context.Context) error {
 		builder, err := c.a.platformImage(ctx, platformimages.Builder)
@@ -242,7 +231,7 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 		}
 		return c.a.createBuilder(ctx, c, builder, spec, cache, gpu)
 	}); err != nil {
-		return startFailed(err)
+		return exited(c.buildStartFailure(err))
 	}
 	c.mu.Lock()
 	c.started = true
@@ -253,19 +242,9 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 	defer run.End()
 	c.log.Info("build container started", "build_id", build.GetBuildId(), "attempt", build.GetAttempt(), "prepare_ms", time.Since(began).Milliseconds())
 
-	// The outcome is claimed once: by pushed when builderScript says the
-	// image is in the registry, or at the exit, which first waits for the
-	// output so that line arrives before it.
-	var claim sync.Once
-	early := false
-	defer claim.Do(func() {})
-	claimed := func() bool {
-		claim.Do(func() {})
-		return early
-	}
+	var claim pushClaim
+	defer claim.claimedByPush()
 	metadata := filepath.Join(c.dir, "out", "metadata.json")
-	// manifest is the exported image's, once named; the output is read by
-	// one goroutine.
 	manifest := ""
 	tail := c.a.followBuildOutput(ctx, c.dockerName(), logs, func(line string) {
 		if m := exportedManifest.FindStringSubmatch(line); m != nil {
@@ -285,69 +264,63 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 			c.log.Warn("the builder pushed an image whose metadata is unreadable", "error", err)
 			return
 		}
-		claim.Do(func() {
-			early = true
+		claim.claimPushed(func() {
 			logs.add(ctx, "pushed "+build.GetPushRepository()+"@"+digest)
-			pushed(pushedBuild(c.id, digest))
+			reportPushed(pushedBuild(c.id, digest))
 		})
 	})
-	exited, err := c.a.waitExit(ctx, c.dockerName())
-	if !exited {
-		// Stopped, past the deadline or the agent is stopping: end the builder.
+	if err := c.a.waitNotRunning(ctx, c.dockerName()); err != nil {
 		_ = c.a.stopDocker(context.WithoutCancel(ctx), c.dockerName(), 0)
 		if c.isStopping() {
-			return nil, &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "build stopped"}
+			return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "build stopped"})
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// tail waits for the output, so a push line reaches claimed first.
 			lines := tail()
 			exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, Message: "the build did not finish before its deadline"}
-			if claimed() {
+			if claim.claimedByPush() {
 				exit.Message = "the build cache export did not finish before the build's deadline"
-				return nil, exit
+				return exited(exit)
 			}
-			return failedBuild(c.id, exit.Message, lines), exit
+			return builderResult{report: failedBuild(c.id, exit.Message, lines), exit: exit}
 		}
-		return nil, &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: fmt.Sprintf("waiting for the builder failed: %v", err)}
+		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: fmt.Sprintf("waiting for the builder failed: %v", err)})
 	}
 	state, err := c.a.exitState(context.WithoutCancel(ctx), c.dockerName())
 	if err != nil {
-		return nil, &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: err.Error()}
+		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: err.Error()})
 	}
 	lines := tail()
-	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, ExitCode: int32(state.ExitCode)} //nolint:gosec // exit codes fit
+	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, ExitCode: pick.ClampInt32(state.ExitCode)}
 	switch {
 	case state.OOMKilled:
 		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, "the builder ran out of memory"
-		return nil, exit
-	case claimed():
-		// pushed has the image; only the cache export can have failed.
+		return exited(exit)
+	case claim.claimedByPush():
 		exit.Message = "build finished"
 		if state.ExitCode != 0 {
 			exit.Message = fmt.Sprintf("exporting the build cache failed with exit code %d", state.ExitCode)
 			logs.add(ctx, exit.Message)
 		}
-		return nil, exit
+		return exited(exit)
 	case strconv.Itoa(state.ExitCode) == builderHostFailed:
 		exit.Message = "BuildKit could not run on this host"
 		failure := failedBuild(c.id, exit.Message, lines)
 		failure.FailureTransient = true
-		return failure, exit
+		return builderResult{report: failure, exit: exit}
 	case state.ExitCode != 0:
 		exit.Message = fmt.Sprintf("the build failed with exit code %d", state.ExitCode)
-		return failedBuild(c.id, exit.Message, lines), exit
+		return builderResult{report: failedBuild(c.id, exit.Message, lines), exit: exit}
 	}
 	digest, err := readBuildDigest(metadata)
 	if err != nil {
 		exit.Message = err.Error()
-		return failedBuild(c.id, err.Error(), lines), exit
+		return builderResult{report: failedBuild(c.id, err.Error(), lines), exit: exit}
 	}
 	logs.add(ctx, "pushed "+build.GetPushRepository()+"@"+digest)
 	exit.Message = "build finished"
-	return pushedBuild(c.id, digest), exit
+	return builderResult{report: pushedBuild(c.id, digest), exit: exit}
 }
 
-// buildStartFailure is the exit of a build that err kept from starting.
 func (c *container) buildStartFailure(err error) *hostproto.ContainerExit {
 	reason := hostproto.ExitReason_EXIT_REASON_START_FAILED
 	if c.isStopping() {
@@ -368,8 +341,6 @@ func failedBuild(container, message string, tail []string) *hostproto.CompleteIm
 	return &hostproto.CompleteImageBuildRequest{ContainerId: container, Outcome: &hostproto.CompleteImageBuildRequest_Failure{Failure: message}}
 }
 
-// prepareBuildFiles writes the context, the Dockerfile, the registry logins
-// and an output directory under the container's directory.
 func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.ImageBuild) error {
 	contextDir := filepath.Join(c.dir, "context")
 	if src := build.GetContext(); src != nil {
@@ -390,7 +361,6 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 	if err := os.WriteFile(filepath.Join(dockerfileDir, "Dockerfile"), []byte(build.GetDockerfile()), 0o644); err != nil { //nolint:gosec // As above.
 		return fmt.Errorf("write Dockerfile: %w", err)
 	}
-	// The builder runs as its own unprivileged user.
 	for _, dir := range []string{"out", "docker"} {
 		path := filepath.Join(c.dir, dir)
 		if err := os.MkdirAll(path, 0o700); err != nil {
@@ -410,8 +380,6 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 	if len(build.GetSecrets()) == 0 {
 		return nil
 	}
-	// One file per secret, which the builder hands BuildKit as a secret;
-	// runBuild removes them when the build ends.
 	secrets := filepath.Join(c.dir, "secrets")
 	if err := os.MkdirAll(secrets, 0o700); err != nil {
 		return fmt.Errorf("create build secrets directory: %w", err)
@@ -430,23 +398,17 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 	return nil
 }
 
-// envName is a build secret's name, which is also the environment variable
-// the steps read and a file name.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // buildCDIAnnotation lets BuildKit give the device to a step without a
 // device entitlement.
 const buildCDIAnnotation = "org.mobyproject.buildkit.device.autoallow"
 
-// buildGPU is what the builder container needs for its steps to use the
-// GPUs it holds: the host files and device nodes their CDI spec names, at
-// the same paths.
 type buildGPU struct {
 	mounts  []mount.Mount
 	devices []containertypes.DeviceMapping
 }
 
-// cdiEdits are the parts of CDI container edits that name host paths.
 type cdiEdits struct {
 	DeviceNodes []struct {
 		Path     string `json:"path"`
@@ -455,7 +417,6 @@ type cdiEdits struct {
 	Mounts []cdiMount `json:"mounts"`
 }
 
-// cdiMount is one CDI mount.
 type cdiMount struct {
 	HostPath      string   `json:"hostPath"`
 	ContainerPath string   `json:"containerPath"`
@@ -463,8 +424,6 @@ type cdiMount struct {
 	Options       []string `json:"options,omitempty"`
 }
 
-// sharedObjectName is the soname of the ELF library at path, or "" for any
-// other file.
 func sharedObjectName(path string) string {
 	if !strings.Contains(filepath.Base(path), ".so") {
 		return ""
@@ -536,10 +495,6 @@ func (g *buildGPU) add(raw json.RawMessage) (json.RawMessage, error) {
 	return out, nil
 }
 
-// writeBuildCDI writes a CDI spec into dir naming only the GPUs the build
-// holds, from the host's NVIDIA Container Toolkit, and returns what the
-// builder needs to apply it. BuildKit gives the GPUs to each RUN step that
-// asks for nvidia.com/gpu=*.
 func writeBuildCDI(ctx context.Context, dir string, gpus []string) (*buildGPU, error) {
 	out, err := exec.CommandContext(ctx, "nvidia-ctk", "cdi", "generate", "--format=json", "--device-name-strategy=uuid").Output()
 	if err != nil {
@@ -594,7 +549,6 @@ func writeBuildCDI(ctx context.Context, dir string, gpus []string) (*buildGPU, e
 	return gpu, nil
 }
 
-// dockerConfig is a Docker config with a login per registry host.
 func dockerConfig(auths map[string]*hostproto.RegistryAuth) ([]byte, error) {
 	type entry struct {
 		Auth          string `json:"auth,omitempty"`
@@ -643,8 +597,6 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 		{Type: mount.TypeBind, Source: filepath.Join(c.dir, "docker"), Target: buildDockerConfig, ReadOnly: true},
 		{Type: mount.TypeBind, Source: cache, Target: buildCacheDir},
 	}
-	// Secrets reach BuildKit as files of the builder's secret mount; the
-	// Dockerfile mounts each into the steps that read it.
 	if len(build.GetSecrets()) > 0 {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: filepath.Join(c.dir, "secrets"), Target: buildSecretsDir, ReadOnly: true})
 		for _, name := range slices.Sorted(maps.Keys(build.GetSecrets())) {
@@ -658,8 +610,6 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 	}
 	resources := containerResources(spec.GetResources(), a.capacity, a.topology, int64(pidsLimit), nil)
 	if gpu != nil {
-		// The held GPUs reach the builder as the devices and files of their
-		// CDI spec, which BuildKit then applies to the steps.
 		mounts = append(mounts, gpu.mounts...)
 		resources.Devices = gpu.devices
 		env = append(env, "BUILDKITD_FLAGS=--cdi-spec-dir="+buildCDIDir)
@@ -707,8 +657,6 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 	return nil
 }
 
-// followBuildOutput sends the builder's output as build logs until it ends,
-// passing each line to watch, and returns a function giving the last lines.
 func (a *Agent) followBuildOutput(ctx context.Context, name string, logs buildLogs, watch func(string)) func() []string {
 	var mu sync.Mutex
 	var tail []string
@@ -722,7 +670,6 @@ func (a *Agent) followBuildOutput(ctx context.Context, name string, logs buildLo
 		}
 		defer func() { _ = stream.Close() }()
 		reader, writer := io.Pipe()
-		// The copy ends when the stream does: the builder exited or ctx ended.
 		a.goOwned(func(context.Context) {
 			_, err := stdcopy.StdCopy(writer, writer, stream)
 			writer.CloseWithError(err)
@@ -743,7 +690,6 @@ func (a *Agent) followBuildOutput(ctx context.Context, name string, logs buildLo
 		_ = reader.Close()
 	})
 	return func() []string {
-		// The output ends with the container; wait briefly for its last lines.
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -754,15 +700,10 @@ func (a *Agent) followBuildOutput(ctx context.Context, name string, logs buildLo
 	}
 }
 
-// maxBuildLine bounds one line of build output; the rest of a longer line
-// is dropped.
 const maxBuildLine = 64 << 10
 
-// readBuildLines passes each line of r to line until r ends, and returns
-// the error that ended it.
 func readBuildLines(r io.Reader, line func(string)) error {
 	reader := bufio.NewReaderSize(r, maxBuildLine)
-	// cut is set while the rest of a line already passed on is dropped.
 	cut := false
 	for {
 		chunk, err := reader.ReadSlice('\n')
@@ -803,16 +744,8 @@ func readBuildDigest(path string) (string, error) {
 	return metadata.Digest, nil
 }
 
-// publishBuild reports the outcome. While the server answers with layers
-// of the pushed image it has no converted pair of, it converts them and
-// reports each one's sizes as it is converted, then uploads it to the URLs
-// signed for those sizes and reports it uploaded, within the build's
-// deadline (work). A layer that cannot be converted or stored, or one still
-// missing after a few rounds, fails the build.
 func (c *container) publishBuild(ctx, work context.Context, layers *layerPublish, request *hostproto.CompleteImageBuildRequest, logs buildLogs) {
 	if err := layers.publish(work, request); err != nil {
-		// Only a layer's content fails the image; a store or registry that
-		// stayed unreachable fails this build alone.
 		reason := err.Error()
 		logs.add(ctx, reason)
 		request := failedBuild(c.id, reason, nil)
@@ -821,27 +754,20 @@ func (c *container) publishBuild(ctx, work context.Context, layers *layerPublish
 	}
 }
 
-// completeBuild delivers request until the agent stops and returns the
-// answer, or nil when there is none to act on. The server's recovery
-// covers an outcome never delivered.
 func (c *container) completeBuild(ctx context.Context, request *hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse {
 	var resp *hostproto.CompleteImageBuildResponse
 	deliverOutcome(ctx, c.a.drain, c.log, "build", publishCallTimeout, func(ctx context.Context) error {
 		var err error
-		resp, err = c.a.host.CompleteImageBuild(ctx, request)
+		resp, err = c.a.payload.CompleteImageBuild(ctx, request)
 		return err //nolint:wrapcheck // deliverOutcome reads the call's status.
 	})
 	return resp
 }
 
-// removeBuildContainers removes build containers a previous agent left. A
-// build cannot resume, so the server starts it again in a new container.
 func (a *Agent) removeBuildContainers(ctx context.Context) error {
 	return a.removeLabeled(ctx, labelBuildHost)
 }
 
-// removeHostContainers removes every container the agent created for this
-// host, running or not, their slices and the storage keys it holds.
 func (a *Agent) removeHostContainers(ctx context.Context) error {
 	if err := a.removeLabeled(ctx, labelHost); err != nil {
 		return err
@@ -852,7 +778,6 @@ func (a *Agent) removeHostContainers(ctx context.Context) error {
 	return a.removeBuildContainers(ctx)
 }
 
-// removeLabeled removes every container whose label names this host.
 func (a *Agent) removeLabeled(ctx context.Context, label string) error {
 	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,

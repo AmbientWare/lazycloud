@@ -86,7 +86,6 @@ func (c *Cloudflare) CreateHostname(ctx context.Context, hostname string) (Provi
 	return out.state()
 }
 
-// GetHostname re-reads one hostname.
 func (c *Cloudflare) GetHostname(ctx context.Context, id string) (ProviderHostname, bool, error) {
 	var out cfHostname
 	err := c.do(ctx, http.MethodGet, "/zones/"+url.PathEscape(c.zone)+"/custom_hostnames/"+url.PathEscape(id), nil, &out)
@@ -150,8 +149,6 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, body any, resu
 		if message == "" {
 			message = fmt.Sprintf("Cloudflare rejected the request (%d)", resp.StatusCode)
 		}
-		// A rejected hostname is the caller's input; anything else is the
-		// edge's problem and worth retrying.
 		code := apitypes.Unavailable
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			code = apitypes.InvalidRequest
@@ -184,8 +181,6 @@ func (h cfHostname) state() (ProviderHostname, error) {
 		code := apitypes.DomainErrorCodeCertificateFailed
 		out.ErrorCode = &code
 	}
-	// Only records still outstanding: a satisfied one listed as missing
-	// sends a customer looking for a problem that is not there.
 	for _, r := range h.SSL.ValidationRecords {
 		if r.TxtName != "" && r.TxtValue != "" && r.Status != "active" {
 			out.Records = append(out.Records, apitypes.DnsRecord{Type: "TXT", Name: r.TxtName, Value: r.TxtValue})

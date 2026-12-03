@@ -14,10 +14,10 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// The platform generates every external ID, and a role backs one
-// connection, so one account cannot aim the platform at another's role.
 func TestConnectionsCannotChooseExternalIDsOrShareRoles(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -37,14 +37,11 @@ func TestConnectionsCannotChooseExternalIDsOrShareRoles(t *testing.T) {
 	}
 }
 
-// A cloud host that enrolled but never opened a session, or whose
-// preflight failed, is failed and its instance terminated rather than
-// counted as capacity on the way forever.
 func TestCloudHostsThatNeverServeAreReplaced(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	stuck := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseJoining, Region: "us-east-2", InstanceID: "i-0000000000000d001"})
-	run(t, o.pool, "update hosts set phase_at = now() - interval '1 hour', launched_at = now() - interval '1 hour' where id = $1", uuid.UUID(stuck))
+	stuck := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseJoining, Region: "us-east-2", InstanceID: "i-0000000000000d001"})
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '1 hour', launched_at = now() - interval '1 hour' where id = $1", uuid.UUID(stuck))
 	emulator.on("DescribeInstances", func(call awsCall) awsReply {
 		if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
 			return describeInstancesReply()
@@ -65,16 +62,12 @@ func TestCloudHostsThatNeverServeAreReplaced(t *testing.T) {
 	}
 }
 
-// A terminating host stays terminating until EC2 reports the instance
-// gone, and reconcile leaves its terminate to the actuator; a new instance
-// EC2 does not list yet is not taken for gone; and a configured region
-// without hosts is still swept for orphans.
 func TestReconcileWaitsForEC2AndSweepsEveryRegion(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	terminating := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000e001"})
+	terminating := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000e001"})
 	fresh := cloudHost(t, o, compute.MarketSpot, "i-0000000000000e002")
-	run(t, o.pool, "update hosts set launched_at = now() where id = $1", uuid.UUID(fresh))
+	dbtest.Exec(t, o.pool, "update hosts set launched_at = now() where id = $1", uuid.UUID(fresh))
 	emulator.on("DescribeInstances", func(call awsCall) awsReply {
 		if strings.Contains(call.Header.Get("Authorization"), "/us-west-1/") {
 			return describeInstancesReply(ec2Instance{ID: "i-0000000000000e003", State: "running",
@@ -100,9 +93,6 @@ func TestReconcileWaitsForEC2AndSweepsEveryRegion(t *testing.T) {
 	}
 }
 
-// When the host bought for a container joins and still cannot take it,
-// that offer cools down and the next pass buys another instead of the same
-// one again.
 func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -117,8 +107,7 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 0 {
 		t.Fatalf("pass while the host is on the way %+v, want nothing more bought", result)
 	}
-	// It joins smaller than predicted.
-	run(t, o.pool, `update hosts set phase = 'ready', state = 'online', last_seen_at = now(), token_hash = sha256('t'),
+	dbtest.Exec(t, o.pool, `update hosts set phase = 'ready', state = 'online', last_seen_at = now(), token_hash = sha256('t'),
 	                cpu_millis = 500, memory_bytes = 1 << 30 where id = $1`, bought)
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("pass after the host joined too small %+v, want another host", result)
@@ -129,8 +118,6 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	}
 }
 
-// Agent releases reach a share of hosts, and an updating host is not lost
-// while it restarts.
 func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -142,7 +129,7 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	reached := 0
 	var updating compute.HostID
 	for range 40 {
-		host := newHost(t, o.pool, hostSpec{})
+		host := compute.NewTestHost(t, o.pool, compute.TestHost{})
 		openAgent(t, o, host, "1.0.0", "")
 		update, err := o.compute.UpdateFor(ctx, host)
 		if err != nil {
@@ -159,7 +146,7 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	if err := o.compute.UpdateSent(ctx, updating); err != nil {
 		t.Fatal(err)
 	}
-	run(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(updating))
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(updating))
 	stale, err := compute.StaleHosts(ctx, o.pool, nil, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -178,16 +165,13 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	}
 }
 
-// A host whose agent must move to the target release takes no work until
-// it runs it; one that cannot update itself, or rolled back from the
-// target, keeps serving on the release it runs.
 func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o := newOwners(t, machineConfig())
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	host := newHost(t, o.pool, hostSpec{})
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{})
 	openAgent(t, o, host, "1.0.0", "")
 	if err := o.compute.PublishAgentRelease(ctx, compute.AgentRelease{
 		Version: "2.0.0", SHA256: map[string]string{"amd64": strings.Repeat("c", 64)}, RolloutPercent: 100,
@@ -201,7 +185,6 @@ func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 	if update, err := o.compute.UpdateFor(ctx, host); err != nil || update == nil || update.Version != "2.0.0" {
 		t.Fatalf("update for an old agent: %+v %v", update, err)
 	}
-	// It restarts on the target.
 	openAgent(t, o, host, "2.0.0", "")
 	if n := place(t, o); n != 1 {
 		t.Fatalf("placed %d containers once the host runs the target, want 1", n)
@@ -210,7 +193,7 @@ func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 		t.Fatalf("container on %v, want %s", got, host)
 	}
 
-	rejected := newHost(t, o.pool, hostSpec{})
+	rejected := compute.NewTestHost(t, o.pool, compute.TestHost{})
 	openAgent(t, o, rejected, "1.0.0", "2.0.0")
 	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
 	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 3000, gib)
@@ -219,8 +202,6 @@ func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 	}
 }
 
-// openAgent opens a session for host as an agent of version that can
-// update itself, having rolled back from rejected when it is set.
 func openAgent(t *testing.T, o owners, host compute.HostID, version, rejected string) {
 	t.Helper()
 	open := compute.SessionOpen{BootID: "boot", Capacity: compute.Capacity{CPUMillis: 4000, MemoryBytes: 8 * gib}, AgentVersion: version, AgentUpdatable: true}
@@ -232,9 +213,6 @@ func openAgent(t *testing.T, o owners, host compute.HostID, version, rejected st
 	}
 }
 
-// A fleet that launches instances needs a public install origin and server
-// address they can reach with TLS, and the region of the storage it prices
-// transfer from.
 func TestFleetConfigurationNeedsReachableEndpoints(t *testing.T) {
 	t.Parallel()
 	fleet := compute.Fleet{Regions: []string{"us-east-2"}, StorageRegion: "us-east-1"}
@@ -259,8 +237,6 @@ func TestFleetConfigurationNeedsReachableEndpoints(t *testing.T) {
 	}
 }
 
-// Dropping a workspace from a machine drains that workspace's containers on
-// it, and placement stops sending it more.
 func TestDroppingAWorkspaceDrainsItsWorkOnTheMachine(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -270,12 +246,11 @@ func TestDroppingAWorkspaceDrainsItsWorkOnTheMachine(t *testing.T) {
 	publish(t, o.compute)
 	joinMachine(t, o, alice, dev, lab)
 	pinned := pendingContainer(t, o.pool, lab, newRelease(t, o.pool, lab, `{}`), 1000, gib)
-	run(t, o.pool, "update releases set spec = '{\"placement\": {\"machine\": \"gpu-1\"}}' where id = (select release_id from containers where id = $1)", pinned)
+	dbtest.Exec(t, o.pool, "update releases set spec = '{\"placement\": {\"machine\": \"gpu-1\"}}' where id = (select release_id from containers where id = $1)", pinned)
 	if n := place(t, o); n != 1 {
 		t.Fatalf("placed %d, want the lab container on the machine", n)
 	}
-	// Its workload is deleted, so lab can be dropped.
-	run(t, o.pool, "update workloads set desired_state = 'deleted'")
+	dbtest.Exec(t, o.pool, "update workloads set desired_state = 'deleted'")
 	if _, err := o.compute.UpdateMachineWorkspaces(ctx, alice, "gpu-1", []uuid.UUID{dev}); err != nil {
 		t.Fatal(err)
 	}
@@ -285,14 +260,12 @@ func TestDroppingAWorkspaceDrainsItsWorkOnTheMachine(t *testing.T) {
 
 }
 
-// A connection host launches only when the authorization names the node
-// role its identity proof will be checked against.
 func TestConnectionLaunchesNeedTheNodeRole(t *testing.T) {
 	t.Parallel()
 	o, emulator, customer := connectionFleet(t)
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
-	run(t, o.pool, "update cloud_authorizations set node_role_arn = null where connection_id = $1", conn.ID)
+	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = null where connection_id = $1", conn.ID)
 	publish(t, o.compute)
 	host := scan[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, connection_id, phase, cpu_millis, memory_bytes, region, instance_type, market)
@@ -308,14 +281,12 @@ values ('h', 'offline', 'connection', 'aws', $1, 'requested', 1000, 1 << 30, 'us
 	}
 }
 
-// releaseArchive is a release archive holding version and an agent of
-// bytes agent.
 func releaseArchive(t *testing.T, version, agent string) *bytes.Buffer {
 	t.Helper()
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
-	for name, data := range map[string]string{compute.VersionFile: version + "\n", "lazycloud-agent": agent} {
+	for name, data := range map[string]string{hostproto.ReleaseVersionFile: version + "\n", "lazycloud-agent": agent} {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
@@ -329,9 +300,6 @@ func releaseArchive(t *testing.T, version, agent string) *bytes.Buffer {
 	return &archive
 }
 
-// Releases whose archives differ only in their VERSION file are one build:
-// a host on the older one is on the target, so it is offered no update and
-// takes work. A release of another build updates it.
 func TestAReleaseOfTheSameBuildUpdatesNoHost(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -356,7 +324,7 @@ func TestAReleaseOfTheSameBuildUpdatesNoHost(t *testing.T) {
 		t.Fatal("a release's build follows its VERSION file or misses a change of its agent")
 	}
 	publishBuild("1.0.0", build("1.0.0", "agent"))
-	host := newHost(t, o.pool, hostSpec{})
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{})
 	openAgent(t, o, host, "1.0.0", "")
 	publishBuild("2.0.0", build("2.0.0", "agent"))
 	if update, err := o.compute.UpdateFor(ctx, host); err != nil || update != nil {

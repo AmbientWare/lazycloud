@@ -13,10 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// netfilterTable is the nftables table holding a container's egress policy.
 const netfilterTable = "lazycloud"
 
-// maxAllowedRanges bounds an allow list.
 const maxAllowedRanges = 10
 
 // An untagged Ethernet frame carries its EtherType at byte 12 and its
@@ -105,15 +103,15 @@ func addEgressChain(conn *nftables.Conn, table *nftables.Table, device string, a
 	accept := &expr.Verdict{Kind: expr.VerdictAccept}
 	rule(append(etherType(unix.ETH_P_ARP), accept)...)
 	for _, prefix := range allowed {
-		kind, offset := uint16(unix.ETH_P_IP), uint32(ethernetHeaderBytes+16)
+		kind, offset, length := uint16(unix.ETH_P_IP), uint32(ethernetHeaderBytes+16), uint32(net.IPv4len)
 		if prefix.Addr().Is6() {
-			kind, offset = unix.ETH_P_IPV6, ethernetHeaderBytes+24
+			kind, offset, length = unix.ETH_P_IPV6, ethernetHeaderBytes+24, net.IPv6len
 		}
 		addr := prefix.Addr().AsSlice()
 		mask := net.CIDRMask(prefix.Bits(), len(addr)*8)
 		rule(append(etherType(kind),
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: offset, Len: uint32(len(addr))},              //nolint:gosec // 4 or 16
-			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: uint32(len(addr)), Mask: mask, Xor: make([]byte, len(addr))}, //nolint:gosec // see above
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: offset, Len: length},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: length, Mask: mask, Xor: make([]byte, len(addr))},
 			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr},
 			accept,
 		)...)

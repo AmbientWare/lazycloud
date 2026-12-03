@@ -3,25 +3,16 @@ package identity
 import (
 	"errors"
 	"testing"
-
-	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestWorkspaceAuthorization(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := dbtest.New(t)
-	id := NewIdentity(pool, Config{})
-	for _, u := range []struct {
-		email string
-		admin bool
-	}{{"owner@example.com", false}, {"other@example.com", false}, {"admin@example.com", true}} {
-		user, err := id.CreateUser(ctx, u.email, u.admin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		(&fixture{t: t, pool: pool}).unlimited(user)
-	}
+	f := newFixture(t)
+	id := f.id
+	f.account("owner@example.com", false)
+	f.account("other@example.com", false)
+	f.account("admin@example.com", true)
 	if _, err := id.CreateWorkspace(ctx, "alpha", "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -32,23 +23,11 @@ func TestWorkspaceAuthorization(t *testing.T) {
 		t.Fatalf("duplicate workspace: got %v, want ErrExists", err)
 	}
 
-	principal := func(email, workspace string) Principal {
-		t.Helper()
-		token, err := id.CreateToken(ctx, email, workspace, "test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := id.Authenticate(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	owner := principal("owner@example.com", "")
-	restricted := principal("owner@example.com", "alpha")
-	other := principal("other@example.com", "")
-	admin := principal("admin@example.com", "")
-	adminRestricted := principal("admin@example.com", "alpha")
+	owner := f.tokenPrincipal("owner@example.com", "")
+	restricted := f.tokenPrincipal("owner@example.com", "alpha")
+	other := f.tokenPrincipal("other@example.com", "")
+	admin := f.tokenPrincipal("admin@example.com", "")
+	adminRestricted := f.tokenPrincipal("admin@example.com", "alpha")
 
 	cases := []struct {
 		name      string

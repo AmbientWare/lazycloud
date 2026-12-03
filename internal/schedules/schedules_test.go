@@ -67,7 +67,6 @@ func (f fixture) schedule(t *testing.T) *schedules.Schedule {
 	return s
 }
 
-// due moves the schedule's next occurrence into the past.
 func (f fixture) due(t *testing.T, ago time.Duration) time.Time {
 	t.Helper()
 	at := time.Now().Add(-ago).UTC().Truncate(time.Minute)
@@ -92,8 +91,6 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	deployed := time.Now()
 	f.deploy(t, new("Every 5m"), 10)
 	first := f.schedule(t)
-	// The next occurrence follows the deploy; comparing with a later clock
-	// reading fails when the deploy lands just before a boundary.
 	if first == nil || first.Expression != "*/5 * * * *" || !first.NextRunAt.After(deployed) {
 		t.Fatalf("schedule after deploy: %+v", first)
 	}
@@ -113,7 +110,6 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	if s := f.schedule(t); s.Expression != "@hourly" || s.NextRunAt.Minute() != 0 {
 		t.Fatalf("replaced schedule: %+v", s)
 	}
-	// Removing cron keeps the function but ends its schedule.
 	f.deploy(t, nil, 10)
 	if s := f.schedule(t); s != nil {
 		t.Fatalf("schedule after removing cron: %+v", s)
@@ -182,7 +178,6 @@ func TestRejectedOccurrencesAdvanceWithTheirReason(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.deploy(t, new("every 1m"), 1)
-	// One queued task fills max_pending_tasks.
 	f.due(t, 2*time.Minute)
 	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.scheduledTasks(t) != 1 {
 		t.Fatalf("first occurrence: %d scheduled tasks, %v", f.scheduledTasks(t), err)
@@ -197,7 +192,6 @@ func TestRejectedOccurrencesAdvanceWithTheirReason(t *testing.T) {
 		t.Fatalf("rejected occurrence: %+v", s)
 	}
 
-	// A paused app admits nothing and the schedule keeps advancing.
 	if _, err := f.pool.Exec(t.Context(), "update apps set state = 'paused'"); err != nil {
 		t.Fatal(err)
 	}

@@ -57,7 +57,6 @@ func TestAgentGivesContainersFreeGPUs(t *testing.T) {
 	}
 	busy(s)
 
-	// An adopted container keeps its devices.
 	all.stop()
 	e.startAgent(func(cfg *Config) { cfg.Limits.GPUs = new(len(devices)) })
 	s = e.session()

@@ -6,14 +6,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// startOnHost moves the pod's pending serve containers to starting on host.
-func startOnHost(t *testing.T, e *Execution, f podFixture, host uuid.UUID) []ContainerID {
+func startOnHost(t *testing.T, e *Execution, f releaseFixture, host uuid.UUID) []ContainerID {
 	t.Helper()
 	rows, err := e.pool.Query(t.Context(), `update containers c set state = 'starting', host_id = $2, assigned_at = now()
 from releases r where r.id = c.release_id and r.workload_id = $1 and c.state = 'pending' returning c.id`, f.workload, host)
@@ -91,15 +89,10 @@ func TestExitsBeforeReadyCountAsStartFailures(t *testing.T) {
 			t.Fatalf("after a %s exit before ready, start failures = %d, want %d", exit.Reason, got, n+1)
 		}
 	}
-	var kind string
-	if err := pool.QueryRow(t.Context(), "select coalesce(failure ->> 'kind', '') from tasks where id = $1", uuid.UUID(task.ID)).Scan(&kind); err != nil {
-		t.Fatal(err)
-	}
-	if status(t, pool, task.ID) != TaskFailed || kind != string(FailureStartFailed) {
+	if kind := failureKind(t, pool, task.ID); status(t, pool, task.ID) != TaskFailed || kind != FailureStartFailed {
 		t.Fatalf("at the limit the queued task is %s (%q), want failed as start_failed", status(t, pool, task.ID), kind)
 	}
-	// Past any retry delay, the warm minimum asks for nothing.
-	exec(t, pool, "update containers set stopped_at = now() - interval '1 hour'")
+	dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour'")
 	if created := plan(t, e).Created; created != 0 {
 		t.Fatalf("a release at the start failure limit started %d containers", created)
 	}
@@ -117,7 +110,7 @@ func TestFailedStartsBackOff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for n, delay := range []time.Duration{startRetryBase, 2 * startRetryBase} {
+	for n, delay := range []time.Duration{startBackoffBase, 2 * startBackoffBase} {
 		if created := planPods(t, e).Created; created != 1 {
 			t.Fatalf("attempt %d: planning started %d containers, want 1", n+1, created)
 		}
@@ -128,14 +121,13 @@ func TestFailedStartsBackOff(t *testing.T) {
 		if wait := time.Until(result.RetryAt); result.Created != 0 || wait <= delay-time.Second || wait > delay {
 			t.Fatalf("after failure %d: started %d, retry in %s; want none for %s", n+1, result.Created, wait, delay)
 		}
-		exec(t, pool, "update containers set stopped_at = stopped_at - make_interval(secs => $1)", delay.Seconds())
+		dbtest.Exec(t, pool, "update containers set stopped_at = stopped_at - make_interval(secs => $1)", delay.Seconds())
 	}
 
-	// Functions wait the same way.
-	fn := newRelease(t, pool, `{}`)
+	fn := deployedFunction(t, pool, `{}`)
 	queueTasks(t, pool, fn, 1, 0)
 	container := readyContainer(t, pool, fn, host, 0)
-	exec(t, pool, "update containers set state = 'starting', ready_at = null where id = $1", container)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null where id = $1", container)
 	exited(t, e, host, ContainerID(container), ContainerExit{Reason: StopCrashed})
 	if result := plan(t, e); result.Created != 0 || result.RetryAt.IsZero() {
 		t.Fatalf("a function retried a failed start at once: %+v", result)
@@ -157,12 +149,11 @@ func TestParkStopsStartingAndCrashLoopingPods(t *testing.T) {
 	if created := planPods(t, e).Created; created != 2 {
 		t.Fatalf("a pod scaled to 2 started %d containers", created)
 	}
-	exec(t, pool, `update containers set state = 'starting', host_id = $1, assigned_at = now()
+	dbtest.Exec(t, pool, `update containers set state = 'starting', host_id = $1, assigned_at = now()
 where id = (select id from containers where state = 'pending' order by id limit 1)`, host)
 
-	// A crash-looping pod: an earlier start just failed.
-	failed := podContainerOn(t, pool, f, host)
-	exited(t, e, host, failed, ContainerExit{Reason: StopCrashed, Message: "exit code 3"})
+	failedHost, failed := placedContainer(t, pool, f, ContainerStarting, 1)
+	exited(t, e, uuid.UUID(failedHost), failed, ContainerExit{Reason: StopCrashed, Message: "exit code 3"})
 
 	if err := e.ParkPod(t.Context(), f.workspace, f.workload); err != nil {
 		t.Fatal(err)
@@ -175,7 +166,7 @@ where id = (select id from containers where state = 'pending' order by id limit 
 	if err != nil || len(commands.Stop) != 1 || len(commands.Start) != 0 {
 		t.Fatalf("host commands after a stop: %+v, %v; want one stop", commands, err)
 	}
-	exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where state = 'stopped'")
+	dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where state = 'stopped'")
 	if created := planPods(t, e).Created; created != 0 {
 		t.Fatalf("a stopped pod started %d containers", created)
 	}
@@ -185,17 +176,6 @@ where id = (select id from containers where state = 'pending' order by id limit 
 	if created := planPods(t, e).Created; created != 1 {
 		t.Fatalf("a woken always-on pod started %d containers, want 1", created)
 	}
-}
-
-// podContainerOn inserts a starting serve container of the pod on host.
-func podContainerOn(t *testing.T, pool *pgxpool.Pool, f podFixture, host uuid.UUID) ContainerID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(t.Context(), `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
-values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 1, 500, 1 << 28, now()) returning id`, uuid.UUID(f.workspace), f.release, host).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return ContainerID(id)
 }
 
 // A task submitted to a release that stopped at the start failure limit
@@ -209,9 +189,9 @@ func TestATaskRetriesAReleaseThatStoppedStarting(t *testing.T) {
 	f := deployedFunction(t, pool, `{"resources": {"cpu_millis": 500, "memory_mib": 256}, "max_pending_tasks": 10}`)
 	host := newHost(t, pool)
 	_, failed := placedContainer(t, pool, f, ContainerStopped, 1)
-	exec(t, pool, `update containers set stop_reason = 'start_failed', exit_message = 'pull image: not found',
+	dbtest.Exec(t, pool, `update containers set stop_reason = 'start_failed', exit_message = 'pull image: not found',
 stopped_at = now() - interval '1 hour' where id = $1`, uuid.UUID(failed))
-	exec(t, pool, "update releases set start_failures = $2 where id = $1", f.release, startFailureLimit)
+	dbtest.Exec(t, pool, "update releases set start_failures = $2 where id = $1", f.release, startFailureLimit)
 
 	first := submit(t, e, f, 1)[0]
 	if first.Status != TaskQueued {
@@ -220,7 +200,7 @@ stopped_at = now() - interval '1 hour' where id = $1`, uuid.UUID(failed))
 	if created := plan(t, e).Created; created != 1 {
 		t.Fatalf("the retried release started %d containers, want 1 at once", created)
 	}
-	exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1 and state = 'pending'", f.release, host)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1 and state = 'pending'", f.release, host)
 	var fresh uuid.UUID
 	if err := pool.QueryRow(t.Context(), "select id from containers where release_id = $1 and state = 'starting'", f.release).Scan(&fresh); err != nil {
 		t.Fatal(err)

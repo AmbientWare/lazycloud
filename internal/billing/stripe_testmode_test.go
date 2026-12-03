@@ -160,7 +160,7 @@ func TestStripeTestMode(t *testing.T) {
 		t.Fatalf("expire checkout: %v", err)
 	}
 	deliver(stripe.EventTypeCheckoutSessionExpired, session)
-	if p, err := f.billing.CreditPurchase(ctx, owner, purchase.Id); err != nil || p.Status != apitypes.CreditPaymentStatus(paymentCancelled) {
+	if p, err := f.billing.creditPurchase(ctx, owner, purchase.Id); err != nil || p.Status != apitypes.CreditPaymentStatus(paymentCancelled) {
 		t.Fatalf("abandoned purchase %+v: %v", p, err)
 	}
 

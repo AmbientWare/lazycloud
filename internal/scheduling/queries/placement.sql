@@ -8,12 +8,10 @@ select pg_try_advisory_xact_lock(hashtextextended('placement', 0))::bool;
 -- whose target has a host, in per-workspace round robin: every workspace's
 -- oldest request, then every workspace's second, and so on. A container's
 -- target is its release's machine pin, else its workspace's connection,
--- else the platform; a mirror build always runs on the platform. Reads the
--- containers_pending partial index. Only the batch, after the limit, reads
--- the rest of what placing it needs: its workspace bucket's region and the
--- measured bytes of the platform volumes its release mounts, which its
--- start reads from there, whether it may pack into a fleet GPU host
--- (release_packs), and the host that last held one of its disks. GPU work
+-- else the platform; a mirror build always runs on the platform. Each row
+-- carries its workspace bucket's region and the bytes of the platform
+-- volumes its release mounts, whether it may pack into a fleet GPU host,
+-- and the host whose frame cache likely holds one of its disks. GPU work
 -- may take room it evicts, so only CPU work must fit the largest free host.
 select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.connection_id,
        q.machine,
@@ -23,9 +21,6 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
        array(select jsonb_array_elements_text(coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(q.image_build_id), '[]'::jsonb)))::text[] as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
-       -- The host that last held one of the container's disks, while its
-       -- frame cache likely holds the disk: the disk is still saving there or
-       -- was released within disk_warm_seconds.
        (select hc.host_id
         from disks d
         join containers hc on hc.id = d.holder_container_id
@@ -33,7 +28,7 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
           and d.name in (select jsonb_array_elements(r.spec -> 'disks') ->> 'name')
           and (d.released_at is null or d.released_at > now() - make_interval(secs => @disk_warm_seconds::float8))
         order by d.released_at desc nulls first
-        limit 1) as disk_host,
+        limit 1) as warm_disk_host,
        q.bought, sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes,
        coalesce(q.purpose = 'serve' and release_packs(r.spec), false)::bool as packs
 from (

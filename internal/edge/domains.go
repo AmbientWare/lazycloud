@@ -17,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Provider terminates TLS for customer hostnames. The edge decides when a
@@ -50,14 +51,12 @@ var (
 
 var exactHostname = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
-// recheckInterval paces background re-reads of registrations the provider
-// is still working on.
 const recheckInterval = 5 * time.Minute
 
 func normalizeHostname(value string) (string, error) {
 	hostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
 	if len(hostname) > 253 || !exactHostname.MatchString(hostname) {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "domain must be an exact hostname such as app.acme.com"}
+		return "", apitypes.Invalid("domain must be an exact hostname such as app.acme.com")
 	}
 	return hostname, nil
 }
@@ -77,7 +76,7 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 		return apitypes.Domain{}, err
 	}
 	if base := e.urls.Base(); hostname == base || strings.HasSuffix(hostname, "."+base) {
-		return apitypes.Domain{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: base + " is this platform's own domain; every deployment already has a hostname under it"}
+		return apitypes.Domain{}, apitypes.Invalid("%s is this platform's own domain; every deployment already has a hostname under it", base)
 	}
 	existing, err := e.queries.DomainByHostname(ctx, DomainByHostnameParams{UserID: uuid.UUID(user), Hostname: hostname})
 	if err == nil {
@@ -95,12 +94,11 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 	}); err != nil {
 		return apitypes.Domain{}, fmt.Errorf("admit the domain: %w", err)
 	}
-	// The provider call is a network round trip and holds no lock.
 	state, err := provider.CreateHostname(ctx, hostname)
 	if err != nil {
 		return apitypes.Domain{}, err
 	}
-	records, err := json.Marshal(nonNil(state.Records))
+	records, err := json.Marshal(pick.NonNil(state.Records))
 	if err != nil {
 		return apitypes.Domain{}, fmt.Errorf("encode records: %w", err)
 	}
@@ -109,8 +107,6 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 		RequiredRecords: records, ErrorCode: (*string)(state.ErrorCode), ErrorMessage: state.ErrorMessage,
 	})
 	if database.IsUniqueViolation(err) {
-		// Another account won the name; the provider hostname just made is
-		// this call's to clean up.
 		if derr := provider.DeleteHostname(context.WithoutCancel(ctx), state.ID); derr != nil {
 			e.logger.WarnContext(ctx, "delete provider hostname after a conflict", "hostname", hostname, "error", derr)
 		}
@@ -146,33 +142,36 @@ func (e *Edge) ListDomains(ctx context.Context, user identity.UserID, after stri
 // GetDomain returns one registration, re-read from the provider while it is
 // unsettled. An unreachable provider leaves the last state.
 func (e *Edge) GetDomain(ctx context.Context, user identity.UserID, hostname string) (apitypes.Domain, error) {
-	row, err := e.queries.DomainByHostname(ctx, DomainByHostnameParams{UserID: uuid.UUID(user), Hostname: strings.ToLower(strings.TrimSpace(hostname))})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.Domain{}, ErrDomainNotFound
-	}
+	row, err := e.domain(ctx, user, hostname)
 	if err != nil {
-		return apitypes.Domain{}, fmt.Errorf("read domain: %w", err)
+		return apitypes.Domain{}, err
 	}
 	return e.domainOut(e.refreshed(ctx, row))
+}
+
+func (e *Edge) domain(ctx context.Context, user identity.UserID, hostname string) (CustomDomain, error) {
+	row, err := e.queries.DomainByHostname(ctx, DomainByHostnameParams{UserID: uuid.UUID(user), Hostname: strings.ToLower(strings.TrimSpace(hostname))})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CustomDomain{}, ErrDomainNotFound
+	}
+	if err != nil {
+		return CustomDomain{}, fmt.Errorf("read domain: %w", err)
+	}
+	return row, nil
 }
 
 // RemoveDomain retires a registration and its certificate, refusing while a
 // deployment in any workspace the user owns still serves it.
 func (e *Edge) RemoveDomain(ctx context.Context, user identity.UserID, hostname string) error {
-	row, err := e.queries.DomainByHostname(ctx, DomainByHostnameParams{UserID: uuid.UUID(user), Hostname: strings.ToLower(strings.TrimSpace(hostname))})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrDomainNotFound
-	}
+	row, err := e.domain(ctx, user, hostname)
 	if err != nil {
-		return fmt.Errorf("read domain: %w", err)
+		return err
 	}
 	serving, err := e.queries.DomainServes(ctx, DomainServesParams{UserID: uuid.UUID(user), Hostname: &row.Hostname})
 	if err != nil {
 		return fmt.Errorf("read deployments serving the domain: %w", err)
 	}
 	if len(serving) > 0 {
-		// A route that keeps the hostname must give it up first, or a later
-		// registration of the same name would serve it.
 		var names []string
 		hidden := 0
 		for _, s := range serving {
@@ -219,7 +218,6 @@ func (e *Edge) ReconcileDomains(ctx context.Context) (int, error) {
 	return len(rows), nil
 }
 
-// reconcileDomains runs ReconcileDomains every minute until ctx ends.
 func (e *Edge) reconcileDomains(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -235,8 +233,6 @@ func (e *Edge) reconcileDomains(ctx context.Context) {
 	}
 }
 
-// refreshed re-reads an unsettled registration and records what the
-// provider says, or returns it unchanged.
 func (e *Edge) refreshed(ctx context.Context, row CustomDomain) CustomDomain {
 	phase := apitypes.DomainPhase(row.Phase)
 	if e.domains == nil || (phase != apitypes.DomainPhaseAwaitingVerification && phase != apitypes.DomainPhaseValidating) {
@@ -258,10 +254,9 @@ func (e *Edge) refreshed(ctx context.Context, row CustomDomain) CustomDomain {
 	}
 	records := state.Records
 	if records == nil && state.Phase == phase {
-		// Keep what the provider last asked for.
 		_ = json.Unmarshal(row.RequiredRecords, &records)
 	}
-	encoded, err := json.Marshal(nonNil(records))
+	encoded, err := json.Marshal(pick.NonNil(records))
 	if err != nil {
 		return row
 	}
@@ -293,11 +288,4 @@ func (e *Edge) domainOut(row CustomDomain) (apitypes.Domain, error) {
 		out.ErrorCode = &code
 	}
 	return out, nil
-}
-
-func nonNil(records []apitypes.DnsRecord) []apitypes.DnsRecord {
-	if records == nil {
-		return []apitypes.DnsRecord{}
-	}
-	return records
 }

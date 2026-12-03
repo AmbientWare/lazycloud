@@ -23,48 +23,34 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
-// A container's outbound policy is an nftables filter in its network
-// namespace. The agent installs it from a short-lived helper container that
-// joins that namespace with only NET_ADMIN and runs the supervisor's
-// netfilter subcommand, so workloads never hold the capability themselves.
 const (
-	kindNetfilter = "netfilter"
-	// netfilterTimeout bounds one helper run, image check included.
-	netfilterTimeout = time.Minute
-	// maxNetfilterRuns bounds helpers running at once on the host.
-	maxNetfilterRuns = 8
-	// networkPendingFile holds a policy not yet confirmed applied, so an
-	// agent that restarts mid-update applies it again.
+	kindNetfilter      = "netfilter"
+	netfilterTimeout   = time.Minute
+	maxNetfilterRuns   = 8
 	networkPendingFile = "network.json"
 	netfilterMemory    = 64 << 20
 	netfilterPids      = 64
-	// maxNetfilterOutput bounds the helper output a failure carries.
 	maxNetfilterOutput = 2 << 10
 )
 
-// networkState orders a container's policy changes: the newest requested
-// policy wins, and one goroutine applies at a time. Policies apply only
-// once the container exists; one requested earlier replaces the start's.
 type networkState struct {
-	mu sync.Mutex
-	// want is the newest policy, generation wanted; applied is the
-	// generation last applied or given up on.
+	mu       sync.Mutex
 	want     *hostproto.NetworkPolicy
-	wanted   uint64
-	applied  uint64
+	progress networkProgress
 	applying bool
 	started  bool
-	// wantVersion is the server's version of want; reported is the newest
-	// version applied or failed, with failure when it failed.
-	wantVersion int32
-	reported    int32
-	failure     string
+	failure  string
+}
+
+type networkProgress struct {
+	wantedGeneration, appliedGeneration uint64
+	wantedVersion, reportedVersion      int32
 }
 
 func (n *networkState) reportedVersion() int32 {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.reported
+	return n.progress.reportedVersion
 }
 
 func (n *networkState) reportedFailure() string {
@@ -73,28 +59,21 @@ func (n *networkState) reportedFailure() string {
 	return n.failure
 }
 
-// restricts reports whether policy limits anything; an open policy at start
-// needs no filter.
 func restricts(policy *hostproto.NetworkPolicy) bool {
 	return policy.GetBlock() || len(policy.GetAllow()) > 0
 }
 
-// applyStartNetwork applies the start's policy, or a newer one, before the
-// supervisor is configured. A failure fails the start.
 func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.NetworkPolicy) error {
 	n := &c.network
 	n.mu.Lock()
-	if n.wanted == 0 && restricts(policy) {
-		n.want, n.wanted = policy, 1
+	if n.progress.wantedGeneration == 0 && restricts(policy) {
+		n.want, n.progress.wantedGeneration = policy, 1
 	}
 	n.started, n.applying = true, true
 	n.mu.Unlock()
 	return c.drainNetwork(ctx, true)
 }
 
-// updateNetwork replaces the container's policy with the server's version
-// of it, 0 when unknown. An exited container's update is ignored, and a
-// version already reported is only reported again.
 func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32) {
 	if c.hasExited() {
 		c.log.Info("ignoring a network policy update for an exited container")
@@ -102,13 +81,13 @@ func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32
 	}
 	n := &c.network
 	n.mu.Lock()
-	if version > 0 && version <= n.reported {
+	if version > 0 && version <= n.progress.reportedVersion {
 		n.mu.Unlock()
 		c.report()
 		return
 	}
-	n.want, n.wantVersion = policy, version
-	n.wanted++
+	n.want, n.progress.wantedVersion = policy, version
+	n.progress.wantedGeneration++
 	if !n.started || n.applying {
 		n.mu.Unlock()
 		return
@@ -118,29 +97,26 @@ func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32
 	c.a.goOwned(func(context.Context) { _ = c.drainNetwork(c.work, false) }) //nolint:contextcheck // updates last as long as the container's work
 }
 
-// drainNetwork applies wanted policies until the newest is applied. At start
-// the first failure is returned; later failures are logged, since the
-// container keeps the policy it had.
 func (c *container) drainNetwork(ctx context.Context, starting bool) error {
 	n := &c.network
 	for {
 		n.mu.Lock()
-		if n.applied >= n.wanted {
+		if n.progress.appliedGeneration >= n.progress.wantedGeneration {
 			n.applying = false
 			n.mu.Unlock()
 			return nil
 		}
-		policy, generation, version := n.want, n.wanted, n.wantVersion
+		policy, generation, version := n.want, n.progress.wantedGeneration, n.progress.wantedVersion
 		n.mu.Unlock()
 		err := c.applyNetwork(ctx, policy)
 		n.mu.Lock()
-		n.applied = generation
+		n.progress.appliedGeneration = generation
 		if err != nil && starting {
 			n.applying = false
 		}
-		reported := version > n.reported
+		reported := version > n.progress.reportedVersion
 		if reported {
-			n.reported, n.failure = version, ""
+			n.progress.reportedVersion, n.failure = version, ""
 			if err != nil {
 				n.failure = err.Error()
 			}
@@ -151,18 +127,14 @@ func (c *container) drainNetwork(ctx context.Context, starting bool) error {
 		}
 		switch {
 		case err == nil:
-		case starting:
+		case starting, c.hasExited(), ctx.Err() != nil:
 			return fmt.Errorf("apply network policy: %w", err)
-		case c.hasExited() || ctx.Err() != nil:
-			return nil //nolint:nilerr // an exited container's policy no longer matters
 		default:
 			c.log.Error("applying a network policy update failed; the container keeps its previous policy", "error", err)
 		}
 	}
 }
 
-// applyNetwork records policy as pending, runs the helper and clears the
-// record once it applied.
 func (c *container) applyNetwork(ctx context.Context, policy *hostproto.NetworkPolicy) error {
 	encoded, err := protojson.Marshal(policy)
 	if err != nil {
@@ -185,7 +157,6 @@ func (c *container) applyNetwork(ctx context.Context, policy *hostproto.NetworkP
 	return nil
 }
 
-// resumeNetwork applies again a policy an earlier agent did not confirm.
 func (c *container) resumeNetwork() {
 	c.network.mu.Lock()
 	c.network.started = true
@@ -205,14 +176,11 @@ func (c *container) resumeNetwork() {
 	c.updateNetwork(policy, 0)
 }
 
-// netfilterRules is the netfilter subcommand's argument.
 type netfilterRules struct {
 	Block bool     `json:"block"`
 	Allow []string `json:"allow"`
 }
 
-// runNetfilter runs one policy helper in c's network namespace and waits for
-// it to finish.
 func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostproto.NetworkPolicy) error {
 	select {
 	case a.netfilters <- struct{}{}:
@@ -279,7 +247,6 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 	return nil
 }
 
-// containerOutput is the end of a stopped container's output, for errors.
 func (a *Agent) containerOutput(ctx context.Context, name string) string {
 	logs, err := a.docker.ContainerLogs(ctx, name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: "10"})
 	if err != nil {

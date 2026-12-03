@@ -33,12 +33,6 @@ func newFixture(t *testing.T) *fixture {
 	}})}
 }
 
-// authorize consents on GitHub for start's sign-in.
-func (f *fixture) authorize(start SignInStart, code string, account gitHubAccount) string {
-	return f.gh.Authorize(start.AuthorizeURL, code, account)
-}
-
-// signIn runs a complete GitHub sign-in and returns the session principal.
 func (f *fixture) signIn(account gitHubAccount) Principal {
 	f.t.Helper()
 	token := f.sessionToken(account, "code-"+account.Login)
@@ -50,8 +44,6 @@ func (f *fixture) signIn(account gitHubAccount) Principal {
 	return p
 }
 
-// unlimited waives the account's billing, which gives it Business limits,
-// so these tests are not held to plan limits; billing tests those.
 func (f *fixture) unlimited(user UserID) {
 	f.t.Helper()
 	b := billing.NewBilling(f.pool, billing.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -66,7 +58,7 @@ func (f *fixture) sessionToken(account gitHubAccount, code string) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	state := f.authorize(start, code, account)
+	state := f.gh.Authorize(start.AuthorizeURL, code, account)
 	session, err := f.id.CompleteSignIn(f.t.Context(), start.Cookie, state, code)
 	if err != nil {
 		f.t.Fatalf("sign in %s: %v", account.Login, err)
@@ -74,8 +66,6 @@ func (f *fixture) sessionToken(account gitHubAccount, code string) string {
 	return session.Token
 }
 
-// account creates a user through the admin path and returns an
-// unrestricted token principal for it.
 func (f *fixture) account(email string, admin bool) Principal {
 	f.t.Helper()
 	user, err := f.id.CreateUser(f.t.Context(), email, admin)
@@ -101,7 +91,5 @@ func (f *fixture) tokenPrincipal(email, workspace string) Principal {
 
 func (f *fixture) exec(sql string, args ...any) {
 	f.t.Helper()
-	if _, err := f.pool.Exec(f.t.Context(), sql, args...); err != nil {
-		f.t.Fatalf("%s: %v", sql, err)
-	}
+	dbtest.Exec(f.t, f.pool, sql, args...)
 }

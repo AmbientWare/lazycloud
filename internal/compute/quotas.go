@@ -20,28 +20,18 @@ const (
 	// ZoneOfferingInterval paces the zone offering read, which changes
 	// when AWS adds a type to a zone.
 	ZoneOfferingInterval = time.Hour
-	// quotaRecheck is how often an account's quotas are read again, so an
-	// increase AWS approves counts within it. A newly connected account's
-	// are read once its networks are.
-	quotaRecheck = 15 * time.Minute
-	// quotaFresh is how long a quota read stays good; an older one is
-	// unknown, which bounds nothing.
-	quotaFresh = 3 * time.Hour
+	quotaRecheck         = 15 * time.Minute
+	quotaFresh           = 3 * time.Hour
 )
 
-// QuotaClass is the EC2 vCPU quota an instance type counts against.
 type QuotaClass string
 
 const (
-	// QuotaStandard covers the A, C, D, H, I, M, R, T and Z families.
 	QuotaStandard QuotaClass = "standard"
-	// QuotaG covers the G and VT families.
-	QuotaG QuotaClass = "g"
-	// QuotaP covers the P family.
-	QuotaP QuotaClass = "p"
+	QuotaG        QuotaClass = "g"
+	QuotaP        QuotaClass = "p"
 )
 
-// quotaCodes are the Service Quotas codes of each class and market.
 func quotaCodes() map[QuotaClass]map[Market]string {
 	return map[QuotaClass]map[Market]string{
 		QuotaStandard: {MarketOnDemand: "L-1216C47A", MarketSpot: "L-34B43A08"},
@@ -50,7 +40,6 @@ func quotaCodes() map[QuotaClass]map[Market]string {
 	}
 }
 
-// QuotaClassOf is the quota class of an instance type, by its family.
 func QuotaClassOf(instanceType string) (QuotaClass, bool) {
 	family, _, _ := strings.Cut(instanceType, ".")
 	switch {
@@ -61,7 +50,6 @@ func QuotaClassOf(instanceType string) (QuotaClass, bool) {
 	case family[0] == 'p':
 		return QuotaP, true
 	case strings.HasPrefix(family, "inf") || strings.HasPrefix(family, "trn") || strings.HasPrefix(family, "dl"):
-		// Each has its own quota, which the fleet does not buy.
 		return "", false
 	case strings.ContainsRune("acdhimrtz", rune(family[0])):
 		return QuotaStandard, true
@@ -69,18 +57,12 @@ func QuotaClassOf(instanceType string) (QuotaClass, bool) {
 	return "", false
 }
 
-// QuotaRoom is an account's vCPU quota in one region, class and market as
-// the last read left it. The planner subtracts what the account runs.
 type QuotaRoom struct {
-	Region string
-	Class  QuotaClass
-	Market Market
-	// Known is false when the quota was never read or the read is stale;
-	// VCPUs then bounds nothing.
-	Known bool
-	// VCPUs is the quota; zero while a quota refusal cools the class.
-	VCPUs int64
-	// Refused is a quota refusal cooling the class.
+	Region  string
+	Class   QuotaClass
+	Market  Market
+	Known   bool
+	VCPUs   int64
 	Refused bool
 }
 
@@ -142,7 +124,6 @@ func (c *Compute) RefreshQuotas(ctx context.Context, logger *slog.Logger) (int, 
 	return stored, failed
 }
 
-// readQuotas reads one account's quotas in region.
 func (c *Compute) readQuotas(ctx context.Context, a account, region string) (UpsertQuotasParams, error) {
 	codes := quotaCodes()
 	client := c.aws().serviceQuotas(a.scope, region)
@@ -166,8 +147,6 @@ func (c *Compute) readQuotas(ctx context.Context, a account, region string) (Ups
 	return params, nil
 }
 
-// quotaRooms are each account's vCPU quotas per region, class and market,
-// by owner key, read through q.
 func quotaRooms(ctx context.Context, q *Queries, now time.Time) (map[string][]QuotaRoom, error) {
 	quotas, err := q.Quotas(ctx)
 	if err != nil {
@@ -187,8 +166,6 @@ func quotaRooms(ctx context.Context, q *Queries, now time.Time) (map[string][]Qu
 	return out, nil
 }
 
-// refuseQuota cools the quota class of instanceType in an account's region
-// after EC2 refused it for quota.
 func (c *Compute) refuseQuota(ctx context.Context, q *Queries, owner, region, instanceType string, market Market) error {
 	class, ok := QuotaClassOf(instanceType)
 	if !ok {
@@ -240,8 +217,6 @@ func (c *Compute) BlockedQuotas(ctx context.Context, connection uuid.UUID) ([]Bl
 	return out, nil
 }
 
-// smallestVCPUs is the vCPUs of the smallest catalog type of class sold in
-// region, 0 for none.
 func smallestVCPUs(class QuotaClass, region string) int64 {
 	var smallest int64
 	for _, t := range FleetCatalog() {

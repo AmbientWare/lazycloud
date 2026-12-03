@@ -60,17 +60,6 @@ type BatchWaitsRow struct {
 	WaitSeconds  float64
 }
 
-// How long, in seconds, each owner's arrival batch stays open: until quiet
-// passes after its newest container, and at most max_seconds after its
-// first. An arrival is a container of the lookback, max and quiet seconds
-// that may need a purchase: still pending, or placed on a host bought for
-// it. It belongs to its workspace's connection, a mirror build to the
-// platform (a null connection), as pending demand does; work pinned to a
-// joined machine buys nothing. A batch runs back from its newest arrival
-// through arrivals less than quiet apart; one that may have begun before
-// the lookback, or a sample that fills, holds nothing. The sample follows
-// the primary key, so it reads at most sample_size rows whatever the
-// history or backlog.
 func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]BatchWaitsRow, error) {
 	rows, err := q.db.Query(ctx, batchWaits,
 		arg.QuietSeconds,
@@ -112,9 +101,6 @@ type DrainHostsParams struct {
 	Ids    []uuid.UUID
 }
 
-// Idle serving hosts, and reserves still preparing, drain toward
-// termination; a host that took a container since the snapshot stays.
-// Packed CPU work, which the planner evicts, holds none.
 func (q *Queries) DrainHosts(ctx context.Context, arg DrainHostsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, drainHosts, arg.Reason, arg.Ids)
 	if err != nil {
@@ -150,8 +136,6 @@ type FailPreparingParams struct {
 	Seconds float64
 }
 
-// Reserves whose agent never proved them within the limit terminate with
-// the failure recorded. An agent update in flight waits.
 func (q *Queries) FailPreparing(ctx context.Context, arg FailPreparingParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, failPreparing, arg.Message, arg.Ids, arg.Seconds)
 	if err != nil {
@@ -185,9 +169,7 @@ type FleetMarketsRow struct {
 	ExpiresAt   time.Time
 }
 
-// The published markets. An expired plan is no plan; readers compare
-// expires_at with their clock. The cast gives sqlc a row type apart from
-// the admin FleetMarket.
+// The cast gives sqlc a row type apart from the admin FleetMarket.
 func (q *Queries) FleetMarkets(ctx context.Context) ([]FleetMarketsRow, error) {
 	rows, err := q.db.Query(ctx, fleetMarkets)
 	if err != nil {
@@ -221,8 +203,6 @@ select coalesce((
 ), '')::text as traceparent
 `
 
-// The trace of the longest-waiting pending container the fleet bought or
-// resumed the host for, read through the pending containers.
 func (q *Queries) HostWaitTrace(ctx context.Context, hostID *uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, hostWaitTrace, hostID)
 	var traceparent string
@@ -245,17 +225,12 @@ from jsonb_to_recordset($1::jsonb) as v(
     holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean)
 `
 
-// Hosts to buy, for the launcher. The planner names each id, so container
-// waits can point at a host bought in the same statement. A host's name
-// ends with its id's random last group, unique where the id's leading,
-// time-ordered digits are not.
 func (q *Queries) InsertRequestedHosts(ctx context.Context, hosts []byte) error {
 	_, err := q.db.Exec(ctx, insertRequestedHosts, hosts)
 	return err
 }
 
 const lockFleet = `-- name: LockFleet :one
-
 select pg_try_advisory_xact_lock(hashtextextended('capacity', 0))::bool as locked, now()::timestamptz as now
 `
 
@@ -264,12 +239,7 @@ type LockFleetRow struct {
 	Now    time.Time
 }
 
-// The fleet planning pass: one snapshot read under the capacity lock, then
-// the intents it decides, written in the same transaction. Each statement
-// reads live or recent rows through an index, whatever the backlog or
-// history.
-// One planner decides at a time, so two passes never buy for the same
-// shortfall. now is the transaction's clock, which every write uses.
+// One planning pass at a time, so two never buy for the same shortfall.
 func (q *Queries) LockFleet(ctx context.Context) (LockFleetRow, error) {
 	row := q.db.QueryRow(ctx, lockFleet)
 	var i LockFleetRow
@@ -331,12 +301,6 @@ type PendingDemandRow struct {
 	Created      []time.Time
 }
 
-// The oldest pending containers, up to the batch, grouped by what they need
-// from a host, each with when it was created and the host bought for it
-// (the zero id for none). The
-// batch follows the pending index alone: ordering ties by id would sort a
-// whole backlog created in one statement. A mirror build runs on the
-// platform, as placement puts it, whatever its workspace's connection.
 func (q *Queries) PendingDemand(ctx context.Context, batchSize int32) ([]PendingDemandRow, error) {
 	rows, err := q.db.Query(ctx, pendingDemand, batchSize)
 	if err != nil {
@@ -391,7 +355,6 @@ type PlannerCooldownsRow struct {
 	Until              time.Time
 }
 
-// Offers cooling now.
 func (q *Queries) PlannerCooldowns(ctx context.Context) ([]PlannerCooldownsRow, error) {
 	rows, err := q.db.Query(ctx, plannerCooldowns)
 	if err != nil {
@@ -447,7 +410,6 @@ left join lateral (
            array_agg(c.cpu_millis) filter (where m.moves) as move_cpu,
            array_agg(c.memory_bytes) filter (where m.moves) as move_memory,
            array_agg(c.gpu_count) filter (where m.moves) as move_gpu_count,
-           -- The GPU models each accepts, comma-separated.
            array_agg(array_to_string(array(select jsonb_array_elements_text(coalesce(r.spec -> 'resources' -> 'gpu', '[]'::jsonb))), ','))
                filter (where m.moves) as move_gpus,
            array_agg(coalesce(r.spec -> 'placement' ->> 'region', '')) filter (where m.moves) as move_region,
@@ -513,13 +475,6 @@ type PlannerHostsRow struct {
 	UpdateDue             bool
 }
 
-// Every cloud host the fleet holds or is buying, with what its live
-// containers reserve, what those that could run on Spot reserve, what each
-// of those that could move to a Spot host needs, whether one of them could
-// not, whether its agent must move to the target release first, and
-// whether EC2 refused its start within cooldown_seconds. Packed CPU work
-// counts apart: the containers and the newest placement
-// that keep a GPU host up are its GPU work.
 func (q *Queries) PlannerHosts(ctx context.Context, cooldownSeconds float64) ([]PlannerHostsRow, error) {
 	rows, err := q.db.Query(ctx, plannerHosts, cooldownSeconds)
 	if err != nil {
@@ -605,6 +560,34 @@ with recent as (
     left join releases r on r.id = c.release_id
     left join workspaces ws on ws.id = c.workspace_id
     where c.billing_owner <> 'self_hosted' and c.assigned_at is not null
+), arrivals as (
+    select 'burst'::text as kind, id, owner, (rate_class in ('auto', 'pinned'))::bool as preemptible, gpu_type,
+           cpu_millis, memory_bytes, gpu_count, created_at
+    from recent
+    where id > (select uuidv7(- make_interval(secs => $3::float8)))
+    union all
+    select 'arrived', id, owner, true, '', cpu_millis, memory_bytes, gpu_count, created_at
+    from recent
+    where gpu_count = 0 and rate_class in ('auto', 'pinned')
+      and id > (select uuidv7(- make_interval(secs => $4::float8)))
+), batches as (
+    select kind, owner, preemptible, gpu_type, sum(cpu_millis) as cpu, sum(memory_bytes) as memory, sum(gpu_count) as gpus
+    from (
+        select kind, owner, preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count, run,
+               floor(extract(epoch from created_at - min(created_at) over (partition by kind, owner, preemptible, gpu_type, run))
+                     / $5::float8) as part
+        from (
+            select kind, owner, preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count, created_at,
+                   count(*) filter (where opens) over (partition by kind, owner, preemptible, gpu_type order by created_at, id) as run
+            from (
+                select kind, id, owner, preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count, created_at,
+                       coalesce(created_at - lag(created_at) over (partition by kind, owner, preemptible, gpu_type order by created_at, id),
+                                interval '1 day') >= make_interval(secs => $6::float8) as opens
+                from arrivals
+            ) gaps
+        ) runs
+    ) parts
+    group by kind, owner, preemptible, gpu_type, run, part
 )
 select owner::text as owner, 'recent'::text as kind, (rate_class in ('auto', 'pinned'))::bool as preemptible, gpu_type,
        max(cpu_millis)::bigint as cpu_millis, max(memory_bytes)::bigint as memory_bytes, max(gpu_count)::int as gpus,
@@ -619,52 +602,13 @@ where id > (select uuidv7(- make_interval(secs => $3::float8)))
 group by 1, 3, 4
 union all
 select owner, 'burst', preemptible, gpu_type, max(cpu)::bigint, max(memory)::bigint, max(gpus)::int, 0, 0, 0
-from (
-    select owner, preemptible, gpu_type, sum(cpu_millis) as cpu, sum(memory_bytes) as memory, sum(gpu_count) as gpus
-    from (
-        select owner, preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count, run,
-               floor(extract(epoch from created_at - min(created_at) over (partition by owner, preemptible, gpu_type, run))
-                     / $4::float8) as part
-        from (
-            select owner, preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count, created_at,
-                   count(*) filter (where opens) over (partition by owner, preemptible, gpu_type order by created_at, id) as run
-            from (
-                select id, owner, (rate_class in ('auto', 'pinned'))::bool as preemptible, gpu_type, cpu_millis, memory_bytes, gpu_count,
-                       created_at,
-                       coalesce(created_at - lag(created_at)
-                                over (partition by owner, (rate_class in ('auto', 'pinned')), gpu_type order by created_at, id),
-                                interval '1 day') >= make_interval(secs => $5::float8) as opens
-                from recent
-                where id > (select uuidv7(- make_interval(secs => $3::float8)))
-            ) gaps
-        ) runs
-    ) parts
-    group by owner, preemptible, gpu_type, run, part
-) batches
+from batches
+where kind = 'burst'
 group by owner, preemptible, gpu_type
 union all
 select owner, 'arrived', true, '', (sum(cpu) - max(cpu))::bigint, (sum(memory) - max(memory))::bigint, 0, 0, 0, 0
-from (
-    select owner, sum(cpu_millis) as cpu, sum(memory_bytes) as memory
-    from (
-        select owner, cpu_millis, memory_bytes, run,
-               floor(extract(epoch from created_at - min(created_at) over (partition by owner, run)) / $4::float8) as part
-        from (
-            select owner, cpu_millis, memory_bytes, created_at,
-                   count(*) filter (where opens) over (partition by owner order by created_at, id) as run
-            from (
-                select id, owner, cpu_millis, memory_bytes, created_at,
-                       coalesce(created_at - lag(created_at) over (partition by owner order by created_at, id), interval '1 day')
-                           >= make_interval(secs => $5::float8) as opens
-                from recent
-                where gpu_count = 0
-                  and rate_class in ('auto', 'pinned')
-                  and id > (select uuidv7(- make_interval(secs => $6::float8)))
-            ) gaps
-        ) runs
-    ) parts
-    group by owner, run, part
-) batches
+from batches
+where kind = 'arrived'
 group by owner
 order by 1, 2, 3, 4
 `
@@ -673,9 +617,9 @@ type RecentShapesParams struct {
 	WindowSeconds     float64
 	SampleSize        int32
 	WarmSeconds       float64
+	ArrivalSeconds    float64
 	BatchMaxSeconds   float64
 	BatchQuietSeconds float64
-	ArrivalSeconds    float64
 }
 
 type RecentShapesRow struct {
@@ -691,29 +635,14 @@ type RecentShapesRow struct {
 	Starts      int32
 }
 
-// By account (its owner key: platform or the connection id), purchase market and
-// GPU model: the largest CPU, memory and GPUs placed fleet containers
-// reserved, the most disks one attached, and the bytes of volumes they
-// read with how many started, among the newest
-// containers created within the window, up to the sample (recent); the
-// largest shape among those created within the warm window (started),
-// which sizes the warm floor; the largest batch of them within the warm
-// window (burst), which the market keeps room for; and what the placed
-// Spot-tolerant CPU containers of the sample created within the
-// arrival window reserve, less their largest batch (arrived): a steady rate
-// of work, which a single burst is not. A batch is
-// arrivals less than batch_quiet apart, at most batch_max long, as
-// BatchWaits forms them. The read follows the primary key, so it reads at
-// most sample_size containers whatever the history; the subqueries make
-// its bounds constants the index can use.
 func (q *Queries) RecentShapes(ctx context.Context, arg RecentShapesParams) ([]RecentShapesRow, error) {
 	rows, err := q.db.Query(ctx, recentShapes,
 		arg.WindowSeconds,
 		arg.SampleSize,
 		arg.WarmSeconds,
+		arg.ArrivalSeconds,
 		arg.BatchMaxSeconds,
 		arg.BatchQuietSeconds,
-		arg.ArrivalSeconds,
 	)
 	if err != nil {
 		return nil, err
@@ -752,10 +681,6 @@ where id = any($1::uuid[]) and (phase = 'stopped' or phase = 'stopping' and stop
 returning id
 `
 
-// Starts stopped reserves to serve, their reserve mode cleared; a stopping
-// one whose instance stopped starts once EC2 disables its Spot request, and
-// keeps when it stopped, which bounds that wait. Only a requested resume
-// serves.
 func (q *Queries) ResumeReserves(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, resumeReserves, ids)
 	if err != nil {
@@ -788,9 +713,6 @@ where h.id = any($1::uuid[])
 returning h.id
 `
 
-// Stopped reserves terminate; a host not launched yet, a reserve or one
-// nothing waits for, is removed unless a launcher holds it or a pending
-// container still waits for it.
 func (q *Queries) RetireReserves(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, retireReserves, ids)
 	if err != nil {
@@ -828,9 +750,6 @@ type ReturnToReserveParams struct {
 	Ids          []uuid.UUID
 }
 
-// Idle serving hosts start proving they may stop into the reserve, each in
-// the mode the planner chose; a host that took a container since the
-// snapshot stays. Packed CPU work, which the planner evicts, holds none.
 func (q *Queries) ReturnToReserve(ctx context.Context, arg ReturnToReserveParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, returnToReserve, arg.HibernateIds, arg.Ids)
 	if err != nil {
@@ -866,8 +785,6 @@ type SetCapacityWaitsParams struct {
 	Hosts []uuid.UUID
 }
 
-// Records why each pending container waits; unchanged rows are not
-// written.
 func (q *Queries) SetCapacityWaits(ctx context.Context, arg SetCapacityWaitsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setCapacityWaits, arg.Ids, arg.Waits, arg.Hosts)
 	if err != nil {
@@ -888,8 +805,6 @@ type SetHandsBackParams struct {
 	LendIds []uuid.UUID
 }
 
-// Serving on-demand hosts start handing Spot-tolerant work back, those of
-// @back_ids, or lend to it again; one that started keeps its time.
 func (q *Queries) SetHandsBack(ctx context.Context, arg SetHandsBackParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, setHandsBack, arg.BackIds, arg.LendIds)
 	if err != nil {
@@ -918,7 +833,6 @@ on conflict (market) do update
 set plan = excluded.plan, generated_at = excluded.generated_at, expires_at = excluded.expires_at
 `
 
-// Every platform market's published plan.
 func (q *Queries) UpsertFleetMarkets(ctx context.Context, markets []byte) error {
 	_, err := q.db.Exec(ctx, upsertFleetMarkets, markets)
 	return err

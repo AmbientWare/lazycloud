@@ -102,7 +102,6 @@ update images set reference = @reference, ready_at = now() where digest = @diges
 
 -- name: BuildsToRecover :many
 -- Building builds past their deadline or whose newest container stopped.
--- Reads the image_builds_building partial index.
 select b.id, b.image_digest
 from image_builds b
 where b.state = 'building'

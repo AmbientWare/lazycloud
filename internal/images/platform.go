@@ -27,42 +27,22 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
-
-// Platform images are the images agents run on their own and the managed
-// images. No build can convert them, so the server converts each itself,
-// once per reference and host architecture across its replicas, through
-// the same offers and uploads a build's host is given.
 
 const (
 	// PlatformConverted is the ChannelImageBuild key a platform image
 	// conversion announces its outcome on.
-	PlatformConverted = "platform-images"
-	// platformConversionTimeout bounds one conversion.
+	PlatformConverted         = "platform-images"
 	platformConversionTimeout = 15 * time.Minute
-	// platformLease is how long a conversion's lease lasts unless its owner
-	// renews it, every third of it while it converts: an owner that died
-	// gives the conversion up within about a minute.
-	platformLease = time.Minute
-	// A conversion that failed for something other than the image is tried
-	// again after platformTransientRetry; one that failed for the image,
-	// which only another image fixes, after platformFailureRetry.
-	platformTransientRetry = 30 * time.Second
-	platformFailureRetry   = 10 * time.Minute
-	// maxPlatformImageBytes bounds the compressed layers of a platform
-	// image, which the server converts on its own disk.
-	maxPlatformImageBytes = 4 << 30
-	// platformLayerParallelism bounds the layers one conversion converts or
-	// uploads at once.
-	platformLayerParallelism = 2
-	// platformPullWindow is how long a platform image's pull login stays
-	// valid at least once handed out: longer than a session takes to send
-	// fresh grants, which come with a fresh login.
-	platformPullWindow = 30 * time.Minute
-	// platformTransferAttempts bounds the tries of one registry read or
-	// store write that fails for the network or the service.
-	platformTransferAttempts = 3
+	platformLease             = time.Minute
+	platformTransientRetry    = 30 * time.Second
+	platformFailureRetry      = 10 * time.Minute
+	maxPlatformImageBytes     = 4 << 30
+	platformLayerParallelism  = 2
+	platformPullWindow        = 30 * time.Minute
+	platformTransferAttempts  = 3
 )
 
 // ErrServerDisk means the server could not create the files a platform
@@ -98,7 +78,7 @@ func (i *Images) PlatformPulls(ctx context.Context, host compute.HostID, referen
 	if err != nil {
 		return nil, fmt.Errorf("read platform images: %w", err)
 	}
-	architecture := database.Value(rows[0].HostArchitecture)
+	architecture := pick.Value(rows[0].HostArchitecture)
 	if architecture == "" {
 		return nil, fmt.Errorf("read platform images: host %s does not exist", uuid.UUID(host))
 	}
@@ -116,7 +96,7 @@ func (i *Images) PlatformPulls(ctx context.Context, host compute.HostID, referen
 			continue
 		}
 		row := byReference[reference]
-		out[n].Traceparent = database.Value(row.Traceparent)
+		out[n].Traceparent = pick.Value(row.Traceparent)
 		switch {
 		case row.Converted:
 			pull, err := i.pull(ctx, *row.Mirror, architecture, platformPullWindow)
@@ -133,8 +113,7 @@ func (i *Images) PlatformPulls(ctx context.Context, host compute.HostID, referen
 
 // PlatformCopies returns the converted platform image copies among
 // mirrors, images the host's containers run, with the reference each
-// copies. A copy an agent no longer names still needs its grants while
-// containers run it. Others are left out.
+// copies. Others are left out.
 func (i *Images) PlatformCopies(ctx context.Context, mirrors []string) ([]PlatformPull, error) {
 	if len(mirrors) == 0 {
 		return nil, nil
@@ -155,10 +134,6 @@ func (i *Images) PlatformCopies(ctx context.Context, mirrors []string) ([]Platfo
 	return out, nil
 }
 
-// platformSource parses reference, a platform image an agent named. It
-// must name its digest and come from a public registry, or from the
-// platform registry outside the workload repositories, which hold
-// workspaces' images.
 func (i *Images) platformSource(reference string) (name.Digest, error) {
 	var options []name.Option
 	if strings.HasPrefix(reference, i.config.Registry+"/") && i.config.Insecure {
@@ -166,12 +141,12 @@ func (i *Images) platformSource(reference string) (name.Digest, error) {
 	}
 	parsed, err := name.NewDigest(reference, options...)
 	if err != nil {
-		return name.Digest{}, invalid("platform image %q is not an image by digest", reference)
+		return name.Digest{}, apitypes.Invalid("platform image %q is not an image by digest", reference)
 	}
 	host := parsed.RegistryStr()
 	if host == i.config.Registry {
 		if _, workload := i.config.repositoryOf(reference); workload {
-			return name.Digest{}, invalid("platform image %s is a workload image", reference)
+			return name.Digest{}, apitypes.Invalid("platform image %s is a workload image", reference)
 		}
 		return parsed, nil
 	}
@@ -181,10 +156,6 @@ func (i *Images) platformSource(reference string) (name.Digest, error) {
 	return parsed, nil
 }
 
-// platformConversion is one leased conversion of a platform image for an
-// architecture. Its outcome is recorded only under its token, and every
-// record before that is idempotent, so an owner whose lease lapsed changes
-// nothing another depends on.
 type platformConversion struct {
 	reference, architecture string
 	token                   uuid.UUID
@@ -204,8 +175,6 @@ func (i *Images) convertPlatformImage(ctx context.Context, reference, architectu
 	if err != nil {
 		return err
 	}
-	// The lease keeps one conversion of a reference and architecture at a
-	// time.
 	c := platformConversion{reference: reference, architecture: architecture, token: uuid.New()}
 	claimed, err := i.queries.ClaimPlatformImage(ctx, ClaimPlatformImageParams{
 		Reference: reference, Architecture: architecture, Token: c.token, LeaseSeconds: lease.Seconds(),
@@ -247,13 +216,8 @@ func (i *Images) convertPlatformImage(ctx context.Context, reference, architectu
 	return errors.Join(fmt.Errorf("convert platform image %s: %w", reference, err), failed)
 }
 
-// errLeaseLost ends a conversion whose lease another owner took.
 var errLeaseLost = errors.New("another owner took the conversion's lease")
 
-// renewPlatform renews c's lease every third of lease until ctx ends, and
-// ends the conversion with errLeaseLost once the lease is another's. A
-// failed renewal is tried again at the next tick; the lease outlasts two
-// of them.
 func (i *Images) renewPlatform(ctx context.Context, lost context.CancelCauseFunc, c platformConversion, lease time.Duration) {
 	ticker := time.NewTicker(lease / 3)
 	defer ticker.Stop()
@@ -273,8 +237,6 @@ func (i *Images) renewPlatform(ctx context.Context, lost context.CancelCauseFunc
 	}
 }
 
-// finish records mirror as the converted copy under c's token, in tx, and
-// announces it.
 func (c platformConversion) finish(ctx context.Context, tx pgx.Tx, mirror string) error {
 	if err := New(tx).FinishPlatformImage(ctx, FinishPlatformImageParams{
 		Reference: c.reference, Architecture: c.architecture, Token: c.token, Mirror: mirror,
@@ -284,10 +246,6 @@ func (c platformConversion) finish(ctx context.Context, tx pgx.Tx, mirror string
 	return database.Notify(ctx, tx, database.ChannelImageBuild, PlatformConverted)
 }
 
-// convertPlatform copies source's image for c's architecture into the
-// platform registry, converts and uploads each layer no shared pair holds
-// yet, and records the copy's layers. The uploads are keyed by c's token
-// as a build's are by its container.
 func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c platformConversion) (err error) {
 	sourceAuth, _, err := i.registryLogin(ctx, source.RegistryStr())
 	if err != nil {
@@ -298,7 +256,6 @@ func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c plat
 	if err != nil {
 		return registryError(c.reference, err)
 	}
-	// The copy has the same manifest, so these are its layers too.
 	layers, err := imageLayers(c.reference, img)
 	var rejected *apitypes.Error
 	if errors.As(err, &rejected) && rejected.Code == apitypes.InvalidRequest {
@@ -343,8 +300,6 @@ func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c plat
 		}
 	}
 	pushed := publication{reference: mirror, owner: c.token, deadline: time.Now().Add(platformConversionTimeout), layers: layers}
-	// What the conversion's uploads stored and no pair recorded is deleted
-	// by the sweep once their URLs lapse.
 	defer func() { err = errors.Join(err, i.endUploads(context.WithoutCancel(ctx), c.token)) }()
 	offers, err := i.platformRound(ctx, c, pushed, nil, nil)
 	if err != nil || len(offers) == 0 {
@@ -398,10 +353,6 @@ func (i *Images) convertPlatform(ctx context.Context, source name.Digest, c plat
 	return nil
 }
 
-// platformRound records the checked conversions and the reported sizes of
-// pushed's layers, as a build's completion does, and returns the uploads
-// still missing. With none, the reference's layers are recorded and c
-// finishes in the same transaction.
 func (i *Images) platformRound(ctx context.Context, c platformConversion, pushed publication, converted []RecordLayerParams, sizes []ConvertedLayer) ([]offer, error) {
 	var offers []offer
 	var failure string
@@ -422,8 +373,6 @@ func (i *Images) platformRound(ctx context.Context, c platformConversion, pushed
 	return offers, nil
 }
 
-// convertPlatformLayers converts the layers offers name, read from image's
-// repository, a few at a time, into data files under dir.
 func (i *Images) convertPlatformLayers(ctx context.Context, image name.Digest, auth *Auth, dir string, offers []offer, blobBytes map[string]int64) (map[string]*imagefs.ConvertedFile, error) {
 	out := make([]*imagefs.ConvertedFile, len(offers))
 	g, ctx := errgroup.WithContext(ctx)
@@ -455,9 +404,6 @@ func (i *Images) convertPlatformLayers(ctx context.Context, image name.Digest, a
 	return files, nil
 }
 
-// convertPlatformLayer downloads blob, of size bytes, and converts it once
-// its digest checks. A download cut short is the registry's failure; only
-// a blob that holds its digest's bytes can fail as content.
 func (i *Images) convertPlatformLayer(ctx context.Context, blob name.Digest, auth *Auth, dir, diffID string, size int64) (*imagefs.ConvertedFile, error) {
 	fetchCtx, fetch := telemetry.Start(ctx, "images.download_layer")
 	path, mediaType, err := i.fetchPlatformBlob(fetchCtx, blob, auth, dir, size)
@@ -489,8 +435,6 @@ func (i *Images) convertPlatformLayer(ctx context.Context, blob name.Digest, aut
 	return l, nil
 }
 
-// fetchPlatformBlob downloads blob, of size bytes, into a file under dir
-// and returns its path and media type once the bytes hold the digest.
 func (i *Images) fetchPlatformBlob(ctx context.Context, blob name.Digest, auth *Auth, dir string, size int64) (string, types.MediaType, error) {
 	layer, err := remote.Layer(blob, remote.WithContext(ctx), remote.WithAuth(auth.authenticator()), remote.WithTransport(i.resolver.transport))
 	if err != nil {
@@ -528,8 +472,6 @@ func (i *Images) fetchPlatformBlob(ctx context.Context, blob name.Digest, auth *
 	return file.Name(), mediaType, nil
 }
 
-// uploadPlatformLayers PUTs each layer's data parts, then its index, to
-// the URLs uploads carry, and returns the parts' ETags.
 func (i *Images) uploadPlatformLayers(ctx context.Context, uploads []LayerUpload, files map[string]*imagefs.ConvertedFile) ([]UploadedLayer, error) {
 	for _, u := range uploads {
 		if files[u.Blob] == nil || u.Index == "" {
@@ -559,8 +501,6 @@ func (i *Images) uploadPlatformLayers(ctx context.Context, uploads []LayerUpload
 	return out, nil
 }
 
-// retryPlatform runs fn until it succeeds, fails for the image, the
-// server's disk or the store's refusal, or uses its attempts.
 func (i *Images) retryPlatform(ctx context.Context, fn func() error) error {
 	final := func(err error) bool {
 		var unconvertible *ConversionError

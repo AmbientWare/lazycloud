@@ -24,12 +24,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/supervisor"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// The agent's link directory lets a container user other than the agent's
-// create the supervisor's sockets, as when a root agent runs a non-root
-// image.
 func TestNonRootContainerUsersCreateTheirSupervisorSockets(t *testing.T) {
 	t.Parallel()
 	_, c := newForwardingAgent(t)
@@ -38,7 +38,7 @@ func TestNonRootContainerUsersCreateTheirSupervisorSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.close(time.Second) })
-	out, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--runtime", testRuntime(), "--user", "65534:65534", "--label", "lazycloud.agent="+c.id,
+	out, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--runtime", imagefstest.OCIRuntime(), "--user", "65534:65534", "--label", "lazycloud.agent="+c.id,
 		"-v", c.linkDir()+":"+containerLinkDir, copies[testImage], "python3", "-c",
 		"import socket; s = socket.socket(socket.AF_UNIX); s.bind('"+containerControlSocket+"'); print('bound')").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "bound") {
@@ -46,8 +46,6 @@ func TestNonRootContainerUsersCreateTheirSupervisorSockets(t *testing.T) {
 	}
 }
 
-// podCommand starts a pod running command in the test image with the test
-// workspace.
 func (e *env) podCommand(pod *hostproto.PodWorkload) *hostproto.ServerMessage {
 	return &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Start{Start: &hostproto.StartContainer{
 		ContainerId: uuid.NewString(),
@@ -60,9 +58,6 @@ func (e *env) podCommand(pod *hostproto.PodWorkload) *hostproto.ServerMessage {
 	}}}
 }
 
-// A pod runs its command in the source workspace: its port answers through
-// the supervisor's tunnel and its files and processes through the control
-// API, and it never claims tasks.
 func TestPodServesItsPortAndControlAPI(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -72,7 +67,6 @@ func TestPodServesItsPortAndControlAPI(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	began := time.Now()
 	session.send(t, start)
-	// Each stage is reported as it ends, while the container prepares.
 	session.until(t, time.Minute, func(m *hostproto.HostMessage) bool {
 		r := m.GetContainer()
 		return r.GetContainerId() == id && r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING &&
@@ -104,9 +98,6 @@ func TestPodServesItsPortAndControlAPI(t *testing.T) {
 	}
 }
 
-// A command that ends on its own exits the pod as EXITED with its code and
-// its output in the container log; an empty command runs the image's own,
-// here python3 reading an empty stdin.
 func TestPodCommandExitReportsItsCode(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -116,7 +107,6 @@ func TestPodCommandExitReportsItsCode(t *testing.T) {
 	imageOwn := e.podCommand(&hostproto.PodWorkload{})
 	session.send(t, failing)
 	session.send(t, imageOwn)
-	// The two exit in either order.
 	want := map[string]int32{failing.GetStart().GetContainerId(): 7, imageOwn.GetStart().GetContainerId(): 0}
 	exits := map[string]*hostproto.ContainerExit{}
 	session.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
@@ -131,16 +121,9 @@ func TestPodCommandExitReportsItsCode(t *testing.T) {
 			t.Fatalf("pod %s exit %v, want EXITED with %d", id, exit, code)
 		}
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(e.server.containerLog(failing.GetStart().GetContainerId()), "pod says bye") {
-		if time.Now().After(deadline) {
-			t.Fatalf("pod output missing from the log: %q", e.server.containerLog(failing.GetStart().GetContainerId()))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitLog(t, e.server, failing.GetStart().GetContainerId(), "pod says bye")
 }
 
-// A container learns its workspace from the environment the SDK reads.
 func TestContainersNameTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -151,18 +134,9 @@ func TestContainersNameTheirWorkspace(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(e.server.containerLog(id), "ws=acme sdk=acme") {
-		if time.Now().After(deadline) {
-			t.Fatalf("workspace missing from the environment: %q", e.server.containerLog(id))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	waitLog(t, e.server, id, "ws=acme sdk=acme")
 }
 
-// A blocked pod reaches nothing from its first instruction on; an update
-// allowing one address opens exactly that once the host reports it, and an
-// update for an exited container is ignored.
 func TestNetworkPolicyBlocksEgressUntilAllowed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -190,7 +164,6 @@ while True:
 	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
 		ContainerId: id, Policy: &hostproto.NetworkPolicy{Allow: []string{target + "/32"}}, Version: 1,
 	}}})
-	// The host reports the version once the filter is in place.
 	session.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
 		r := m.GetContainer()
 		return r.GetContainerId() == id && r.GetNetworkVersion() == 1 && r.GetNetworkError() == ""
@@ -203,17 +176,16 @@ while True:
 	}}})
 }
 
-// A pod adopted by a restarted agent is configured as it started: its
-// command keeps serving and its SSH server keeps its identity, whose host
-// key the agent kept out of the container's labels.
 func TestAdoptedPodKeepsItsConfiguration(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	first := e.startAgent()
 	session := e.session()
+	hostKey, _ := sshKey(t)
+	_, authority := sshKey(t)
 	start := e.podCommand(&hostproto.PodWorkload{
 		Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000},
-		Ssh: &hostproto.SshServer{HostKey: sshKey(t, "host"), UserAuthority: string(sshPublicKey(t, "authority"))},
+		Ssh: &hostproto.SshServer{HostKey: hostKey, UserAuthority: string(authority)},
 	})
 	id := start.GetStart().GetContainerId()
 	session.send(t, start)
@@ -231,7 +203,7 @@ func TestAdoptedPodKeepsItsConfiguration(t *testing.T) {
 		t.Fatalf("port 8000 after adoption: %+v", listing)
 	}
 	head := controlHead(id, http.MethodGet, "/ssh")
-	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: tunnelProtocol}}
+	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: supervisor.TunnelProtocol}}
 	call := e.server.data.tunnel(t, head)
 	m, err := call.stream.Recv()
 	if err != nil || !strings.HasPrefix(string(m.GetData()), "SSH-2.0-") {
@@ -239,9 +211,6 @@ func TestAdoptedPodKeepsItsConfiguration(t *testing.T) {
 	}
 }
 
-// A checkpointable pod runs in its network holder's namespace: its start
-// policy is in place before it runs and updates reach it through the
-// holder; a restarted agent adopts both, and a stop removes both.
 func TestCheckpointablePodsShareTheirHoldersNetwork(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -274,8 +243,6 @@ while True:
 	if err != nil || string(pod.Container.HostConfig.NetworkMode) != "container:"+holder.Container.ID {
 		t.Fatalf("pod network %q: %v", pod.Container.HostConfig.NetworkMode, err)
 	}
-	// The pod may burst to the host's 2 CPUs, as the machine's hardware
-	// threads count them.
 	topology, err := detectTopology(cpuRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -295,47 +262,32 @@ while True:
 
 	session.send(t, stopCommand(id, 0))
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	e.eventually("the pod and its holder are removed", func() bool {
+	testkit.Eventually(e.t, "the pod and its holder are removed", func() bool {
 		_, podErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id, client.ContainerInspectOptions{})
 		_, holderErr := e.docker.ContainerInspect(t.Context(), "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
 		return cerrdefs.IsNotFound(podErr) && cerrdefs.IsNotFound(holderErr)
 	})
 }
 
-// sshKey is a new ed25519 private key in OpenSSH PEM form.
-func sshKey(t *testing.T, name string) []byte {
+func sshKey(t *testing.T) (private, public []byte) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), "key")
 	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen: %v: %s", err, out)
 	}
-	key, err := os.ReadFile(path)
+	private, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key
-}
-
-// sshPublicKey is a new ed25519 public key as an authorized_keys line.
-func sshPublicKey(t *testing.T, name string) []byte {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v: %s", err, out)
-	}
-	key, err := os.ReadFile(path + ".pub")
+	public, err = os.ReadFile(path + ".pub")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key
+	return private, public
 }
 
-// testDockerImage has dockerd and the docker CLI.
 const testDockerImage = "docker.io/library/docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd"
 
-// A runc host runs no Docker daemon unless its operator allowed privileged
-// containers, nor one beside a network policy the nested containers would
-// bypass.
 func TestDockerPodsNeedPrivilegeAllowedAndNoPolicy(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -361,7 +313,6 @@ func TestDockerPodsNeedPrivilegeAllowedAndNoPolicy(t *testing.T) {
 	}
 }
 
-// A pod with docker runs its command against a Docker daemon of its own.
 func TestDockerPodRunsADaemon(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -380,14 +331,12 @@ func TestDockerPodRunsADaemon(t *testing.T) {
 	waitLog(t, e.server, id, "daemon 28.5.1")
 }
 
-// startTargetServer runs a web server container, the mount image's copy in
-// the test registry, on the default bridge and returns its address.
 func startTargetServer(t *testing.T, label string) string {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "docker", "run", "-d", "--rm", "--label", "lazycloud.agent="+label,
 		copies[platformimages.Mount], "httpd", "-f", "-p", "80").Output()
 	if err != nil {
-		t.Fatalf("start target: %v", withStderr(err))
+		t.Fatalf("start target: %v", imagefstest.WithStderr(err))
 	}
 	id := strings.TrimSpace(string(out))
 	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", id).Run() })
@@ -400,22 +349,14 @@ func startTargetServer(t *testing.T, label string) string {
 
 func waitLog(t *testing.T, s *hostServer, container, text string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !strings.Contains(s.containerLog(container), text) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%q never appeared in the container log: %q", text, s.containerLog(container))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testkit.Eventually(t, fmt.Sprintf("%q appears in the container log", text), func() bool {
+		return strings.Contains(s.containerLog(container), text)
+	})
 }
 
-// A snapshot waits for its readiness probe through the port tunnel, then
-// reports unsupported with the runtime's reason on runc without CRIU, and
-// the container keeps running. A probe that never answers fails the
-// snapshot instead.
 func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 	t.Parallel()
-	if testRuntime() != "runc" {
+	if imagefstest.OCIRuntime() != "runc" {
 		t.Skip("this runtime checkpoints")
 	}
 	e := newEnv(t)
@@ -450,8 +391,6 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 	}
 	began := time.Now()
 	r := snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: 30, IntervalSeconds: 0.2})
-	// No CRIU, Docker's experimental mode off: either way the host cannot
-	// checkpoint.
 	if !r.GetUnsupported() {
 		t.Fatalf("snapshot outcome %v", r)
 	}
@@ -470,8 +409,6 @@ func TestSnapshotWithoutCheckpointSupportIsUnsupported(t *testing.T) {
 	}
 }
 
-// countingPod counts and probes target in a loop and serves port 8000, so
-// a restored copy shows it resumed where the snapshot left it.
 func countingPod(target string) []string {
 	return []string{"python3", "-c", fmt.Sprintf(`import http.server, socket, threading, time
 threading.Thread(target=http.server.HTTPServer(("", 8000), http.server.SimpleHTTPRequestHandler).serve_forever, daemon=True).start()
@@ -487,7 +424,6 @@ while True:
 `, target)}
 }
 
-// lastCount is the highest count a counting pod logged.
 func lastCount(log string) int {
 	high := 0
 	for _, line := range strings.Split(log, "\n") {
@@ -500,13 +436,9 @@ func lastCount(log string) int {
 	return high
 }
 
-// Under gVisor a running pod checkpoints once its supervisor closed its
-// host sockets and keeps serving afterwards. The agent uploads it and
-// restores it, twice on the same host, into new pods whose count resumes
-// past the snapshot's, behind the restored pod's own block policy.
 func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	t.Parallel()
-	if testRuntime() != "runsc" {
+	if imagefstest.OCIRuntime() != "runsc" {
 		t.Skip("needs LAZYCLOUD_TEST_OCI_RUNTIME=runsc")
 	}
 	e := newEnv(t)
@@ -555,21 +487,13 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	}
 	t.Logf("checkpoint of %d bytes uploaded in %s", r.GetSizeBytes(), time.Since(began))
 
-	// The supervisor reopens its sockets once the link is back.
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	testkit.Eventually(t, "the control API and port serve after the snapshot", func() bool {
 		files := e.server.data.forward(t, controlHead(id, http.MethodGet, "/files?path=/workspace"), "")
 		port := e.server.data.forward(t, portHead(id, 8000, "/"), "")
-		if files.status == http.StatusOK && port.status == http.StatusOK {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("after the snapshot: control %+v, port %+v", files, port)
-		}
-	}
+		return files.status == http.StatusOK && port.status == http.StatusOK
+	})
 	t.Logf("serving again %s after the snapshot began", time.Since(began))
 
-	// Restoring the same snapshot twice on the host that took it reaches
-	// Docker with a checkpoint whose content containerd may already hold.
 	for range 2 {
 		restored := e.podCommand(&hostproto.PodWorkload{Command: countingPod(target), Ports: []int32{8000}, Network: &hostproto.NetworkPolicy{Block: true}})
 		restored.GetStart().Checkpointable = true
@@ -583,9 +507,6 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 		}
 		t.Logf("restored to ready in %s", time.Since(began))
 		waitLog(t, e.server, restoredID, "blocked")
-		// The count resumes rather than restarting at 1, and every count after
-		// the snapshot's is blocked; earlier lines may be ones the source
-		// printed and the restored supervisor delivers.
 		log := e.server.containerLog(restoredID)
 		low := 0
 		for _, line := range strings.Split(log, "\n") {
@@ -610,8 +531,6 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	}
 }
 
-// An automatic snapshot that does not restore starts the container cold and
-// says so; a requested one fails the start.
 func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -658,8 +577,6 @@ func TestFailedRestoreStartsColdOnlyForAutomaticSnapshots(t *testing.T) {
 	}
 }
 
-// A pod's filesystem becomes an image in the registry with the source
-// image's configuration, and the local copy is gone afterwards.
 func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	t.Parallel()
 	registry := startTestRegistry(t)
@@ -703,9 +620,6 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 	}
 }
 
-// readableImage builds, on the mount image's copy in the test registry, an
-// image whose whole filesystem the test's unprivileged pod user can read,
-// as an archive of / needs, with its own working directory to carry over.
 func readableImage(t *testing.T, label string) string {
 	t.Helper()
 	tag := "lazycloud-agent-test-fs:" + uuid.NewString()[:8]

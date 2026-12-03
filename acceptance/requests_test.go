@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // Endpoint requests run as no task; each gets an X-Request-Id, a record
@@ -37,7 +38,7 @@ func TestEndpointRequestsAreRecordedWithTheirOutput(t *testing.T) {
 	}
 
 	var list apitypes.HttpRequestList
-	waitFor(t, "the request's record", func() bool {
+	testkit.Eventually(t, "the request's record", func() bool {
 		if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/apps/api_demo/requests?name=count_words", nil, &list); status != http.StatusOK {
 			t.Fatalf("list requests: %d", status)
 		}
@@ -50,7 +51,7 @@ func TestEndpointRequestsAreRecordedWithTheirOutput(t *testing.T) {
 	}
 
 	var logs apitypes.ContainerLogList
-	waitFor(t, "the request's output", func() bool {
+	testkit.Eventually(t, "the request's output", func() bool {
 		if status := p.apiCall(http.MethodGet, fmt.Sprintf("/v1/workspaces/ws/requests/%s/logs", id), nil, &logs); status != http.StatusOK {
 			t.Fatalf("request logs: %d", status)
 		}

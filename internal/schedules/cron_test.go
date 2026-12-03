@@ -12,7 +12,6 @@ type cronCase struct {
 	err        string
 }
 
-// croniterStarts are the times each case's next occurrences follow.
 var croniterStarts = []time.Time{ //nolint:gochecknoglobals // test table
 	time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC),
 	time.Date(2026, 12, 31, 23, 59, 30, 0, time.UTC),

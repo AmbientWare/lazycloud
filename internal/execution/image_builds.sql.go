@@ -27,7 +27,6 @@ type BuildContainersRow struct {
 	ExitMessage *string
 }
 
-// A build's containers, oldest first; the last one is the current attempt.
 func (q *Queries) BuildContainers(ctx context.Context, imageBuildID *uuid.UUID) ([]BuildContainersRow, error) {
 	rows, err := q.db.Query(ctx, buildContainers, imageBuildID)
 	if err != nil {
@@ -95,7 +94,6 @@ type DrainBuildContainersRow struct {
 	HostID *uuid.UUID
 }
 
-// Live build containers stop claiming nothing and are stopped by their host.
 func (q *Queries) DrainBuildContainers(ctx context.Context, imageBuildID *uuid.UUID) ([]DrainBuildContainersRow, error) {
 	rows, err := q.db.Query(ctx, drainBuildContainers, imageBuildID)
 	if err != nil {
@@ -133,7 +131,6 @@ type LiveBuildContainerRow struct {
 	Attempt      int32
 }
 
-// The build attempt a live container on the host runs.
 func (q *Queries) LiveBuildContainer(ctx context.Context, arg LiveBuildContainerParams) (LiveBuildContainerRow, error) {
 	row := q.db.QueryRow(ctx, liveBuildContainer, arg.ID, arg.HostID)
 	var i LiveBuildContainerRow

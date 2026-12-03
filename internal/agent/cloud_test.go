@@ -27,8 +27,6 @@ const (
 	testRegion    = "us-east-2"
 )
 
-// imdsEmulator answers the IMDSv2 calls the agent makes: session tokens,
-// the region, instance-profile credentials and the Spot notice.
 type imdsEmulator struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -88,7 +86,6 @@ func (m *imdsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// expireTokens invalidates every session token, as their TTL would.
 func (m *imdsEmulator) expireTokens() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -107,8 +104,6 @@ func (m *imdsEmulator) refusals() int {
 	return m.refused
 }
 
-// presignedSignature recomputes the SigV4 query signature of a presigned
-// request with the given host id header, the way STS validates it.
 func presignedSignature(t *testing.T, identity *hostproto.CloudIdentity, hostID string) string {
 	t.Helper()
 	u, err := url.Parse(identity.GetUrl())

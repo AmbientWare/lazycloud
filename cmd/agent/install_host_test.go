@@ -11,11 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 )
 
-// A foreground join installs the release, then the snapshotter, then runs
-// the agent. It installs into /opt/lazycloud/agent, so it runs as root on a
-// host without an agent, as in CI's host-runtime job.
 func TestInstallScriptInstallsAReleaseAndRunsTheAgent(t *testing.T) {
 	if out, err := exec.CommandContext(context.Background(), "uname", "-m").Output(); err != nil || strings.TrimSpace(string(out)) != "x86_64" {
 		t.Skip("the fake gateway serves linux/amd64")
@@ -28,7 +27,7 @@ func TestInstallScriptInstallsAReleaseAndRunsTheAgent(t *testing.T) {
 		t.Skipf("%s exists; this test installs only where nothing is", filepath.Dir(root))
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(root)) })
-	archive := fakeRelease(t, "1.2.3")
+	archive := agenttest.Release(t, "1.2.3")
 	sum := sha256.Sum256(archive)
 	url := gateway(t, "1.2.3", archive, nil)
 	home := t.TempDir()
@@ -64,10 +63,7 @@ func TestInstallScriptInstallsAReleaseAndRunsTheAgent(t *testing.T) {
 		t.Fatalf("agent arguments:\n%s\nwant:\n%s", args, want)
 	}
 
-	// A second install of the server's default release, with the
-	// placeholders left unfilled, learns the version from the agent and
-	// keeps the first as previous.
-	archive = fakeRelease(t, "1.3.0")
+	archive = agenttest.Release(t, "1.3.0")
 	url = gateway(t, "", archive, nil)
 	if out, err := runInstall(t, home, "--gateway", url, "--server", "127.0.0.1:1", "--cloud-host-id", "h-1", "--state-dir", state); err != nil {
 		t.Fatalf("second install failed: %v\n%s", err, out)

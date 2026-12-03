@@ -13,7 +13,6 @@ select state from containers where id = @id and workspace_id = @workspace_id;
 -- line may still commit.
 
 -- name: LogCursor :one
--- The (writer, id) position of an entry id a client resumes after.
 select writer::text::bigint as writer from task_logs where id = @id;
 
 -- name: TaskLogsAfter :many
@@ -41,7 +40,6 @@ order by writer, id
 limit @max_entries;
 
 -- name: TaskLogTail :one
--- The position of the oldest of the last @tail lines.
 select writer::text::bigint as writer, id from task_logs
 where task_id = @key
 order by writer desc, id desc
@@ -49,7 +47,6 @@ offset @tail - 1
 limit 1;
 
 -- name: WorkloadLogTail :one
--- The position of the oldest of the last @tail lines.
 select writer::text::bigint as writer, id from task_logs
 where workload_id = @key
 order by writer desc, id desc
@@ -57,7 +54,6 @@ offset @tail - 1
 limit 1;
 
 -- name: ContainerLogTail :one
--- The position of the oldest of the last @tail lines.
 select writer::text::bigint as writer, id from task_logs
 where container_id = @key
 order by writer desc, id desc
@@ -65,8 +61,6 @@ offset @tail - 1
 limit 1;
 
 -- name: InsertLogs :many
--- Lines keep their order. Lines for attempts outside the container or host
--- are dropped. Returns the tasks and the workload that received lines.
 with line as (
     select i as ord, (@attempt_ids::uuid[])[i] as attempt_id, (@streams::text[])[i] as stream,
            (@data::text[])[i] as data, (@logged_at::timestamptz[])[i] as logged_at

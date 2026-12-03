@@ -34,12 +34,9 @@ var names atomic.Int64 //nolint:gochecknoglobals // Unique names across one test
 
 func (f *fixture) exec(sql string, args ...any) {
 	f.t.Helper()
-	if _, err := f.pool.Exec(f.t.Context(), sql, args...); err != nil {
-		f.t.Fatalf("%s: %v", sql, err)
-	}
+	dbtest.Exec(f.t, f.pool, sql, args...)
 }
 
-// user inserts a user.
 func (f *fixture) user() uuid.UUID {
 	f.t.Helper()
 	var id uuid.UUID

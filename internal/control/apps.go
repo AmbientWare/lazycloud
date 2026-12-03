@@ -15,9 +15,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// ErrInvalidCursor means a page cursor did not come from this listing.
-var ErrInvalidCursor error = &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from this listing"}
-
 // AppState is an app's desired state.
 type AppState string
 
@@ -27,14 +24,12 @@ const (
 	AppDeleted AppState = "deleted"
 )
 
-// AppFilter narrows an app listing.
 type AppFilter struct {
 	State *AppState
 	// Search matches part of the app name.
 	Search *string
 }
 
-// lowered is a search term in the lowercase the names are compared in.
 func lowered(term *string) *string {
 	if term == nil {
 		return nil
@@ -53,8 +48,12 @@ type AppPage struct {
 // ListApps returns live apps with a deployed workload by name, narrowed by
 // the filter, starting after the cursor.
 func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, filter AppFilter, limit int, cursor string) (AppPage, error) {
-	size := pageSize(limit)
-	params := ListAppsParams{WorkspaceID: uuid.UUID(workspace), Search: lowered(filter.Search), After: cursor, MaxRows: size + 1}
+	after := ""
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return AppPage{}, err
+	}
+	size := database.PageSize[int](limit)
+	params := ListAppsParams{WorkspaceID: uuid.UUID(workspace), Search: lowered(filter.Search), After: after, MaxRows: int64(size) + 1}
 	if filter.State != nil {
 		s := string(*filter.State)
 		params.State = &s
@@ -64,9 +63,9 @@ func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, 
 		return AppPage{}, fmt.Errorf("list apps: %w", err)
 	}
 	var page AppPage
-	if len(rows) > int(size) {
+	if len(rows) > size {
 		rows = rows[:size]
-		page.Next = rows[len(rows)-1].Name
+		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].Name)
 	}
 	page.Apps = make([]apitypes.App, len(rows))
 	for n, row := range rows {
@@ -102,8 +101,6 @@ func (c *Control) DeleteApp(ctx context.Context, workspace identity.WorkspaceID,
 	return c.setAppState(ctx, workspace, ref, AppDeleted)
 }
 
-// setAppState moves a live app to state under its row lock and wakes
-// planning, which applies the change to containers and tasks.
 func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceID, ref string, state AppState) (apitypes.App, error) {
 	var out apitypes.App
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
@@ -131,7 +128,6 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 			}
 		}
 		if state == AppActive {
-			// A resume retries releases that stopped starting.
 			releases, err := q.ActiveReleasesOfApp(ctx, id)
 			if err != nil {
 				return fmt.Errorf("list active releases: %w", err)
@@ -149,8 +145,6 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 	return out, nil
 }
 
-// resolveApp turns an app name or id into the id. A name resolves only a live
-// app.
 func (c *Control) resolveApp(ctx context.Context, q *Queries, workspace identity.WorkspaceID, ref string) (uuid.UUID, error) {
 	if id, err := uuid.Parse(ref); err == nil {
 		return id, nil
@@ -181,14 +175,4 @@ func appOut(row AppViewRow) apitypes.App {
 		Id: row.ID, Name: row.Name, State: apitypes.AppState(row.State), Workloads: int(row.Workloads),
 		RunningContainers: int(row.RunningContainers), CreatedAt: row.CreatedAt,
 	}
-}
-
-// maxPage bounds every page of a listing.
-const maxPage = 1000
-
-func pageSize(limit int) int32 {
-	if limit <= 0 {
-		return 100
-	}
-	return int32(min(limit, maxPage)) //nolint:gosec // Bounded by maxPage.
 }

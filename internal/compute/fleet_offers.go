@@ -10,10 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/billing"
 )
 
-// OfferCooldown is a refusal that cools one offer until Until: in the zone
-// ZoneID, or in every zone of its region when ZoneID is empty. A quota
-// refusal cools every type of the offer's quota class in its region and
-// market.
 type OfferCooldown struct {
 	Region       string
 	ZoneID       string
@@ -23,23 +19,17 @@ type OfferCooldown struct {
 	Quota        bool
 }
 
-// QuotaKey names one EC2 vCPU quota: a class of types in a region and
-// market.
 type QuotaKey struct {
 	Region string
 	Class  QuotaClass
 	Market Market
 }
 
-// VCPUQuota is an EC2 vCPU quota's value as Service Quotas last reported
-// it. A quota never read is no limit.
 type VCPUQuota struct {
 	Key   QuotaKey
 	VCPUs int64
 }
 
-// QuotaUse counts the vCPUs hosts count against each quota: every instance
-// EC2 may run, which excludes stopped reserves.
 func QuotaUse(hosts []FleetHost, catalog []CatalogType) map[QuotaKey]int64 {
 	used := map[QuotaKey]int64{}
 	for _, h := range hosts {
@@ -54,7 +44,6 @@ func QuotaUse(hosts []FleetHost, catalog []CatalogType) map[QuotaKey]int64 {
 	return used
 }
 
-// quotaRoom is what each known quota leaves after used.
 func quotaRoom(quotas []VCPUQuota, used map[QuotaKey]int64) map[QuotaKey]int64 {
 	room := map[QuotaKey]int64{}
 	for _, q := range quotas {
@@ -63,43 +52,23 @@ func quotaRoom(quotas []VCPUQuota, used map[QuotaKey]int64) map[QuotaKey]int64 {
 	return room
 }
 
-// OfferInputs are what offers are ranked from.
 type OfferInputs struct {
-	Now     time.Time
-	Catalog []CatalogType
-	// Networks are the account's launchable regions.
-	Networks  map[string]Network
-	Spot      []SpotQuote
-	Cooldowns []OfferCooldown
-	// Rates are the platform fleet's compute rates in force at Now.
-	Rates []billing.ComputeRate
-	// ReportedMemory is the memory hosts of each type advertise, once one
-	// has reported.
-	ReportedMemory map[string]int64
-	// ZoneHosts counts live hosts per availability zone id.
-	ZoneHosts map[string]int
-	// ZoneTypes are the types EC2 offers in each zone, by region and zone
-	// id. A zone of a region it holds offers only what it lists; a region
-	// it lacks limits nothing.
-	ZoneTypes map[string]map[string][]string
-	// Quotas are the EC2 vCPU quotas and QuotaUsed what live hosts count
-	// against them.
-	Quotas    []VCPUQuota
-	QuotaUsed map[QuotaKey]int64
-	// OwnerPays is set for a connected account's offers: the account pays
-	// its own hosts, so no purchase margin applies. WaiveMargin sets the
-	// margin aside for a purchase the policy makes at a loss.
+	Now                    time.Time
+	Catalog                []CatalogType
+	Networks               map[string]Network
+	Spot                   []SpotQuote
+	Cooldowns              []OfferCooldown
+	Rates                  []billing.ComputeRate
+	ReportedMemory         map[string]int64
+	ZoneHosts              map[string]int
+	ZoneTypes              map[string]map[string][]string
+	Quotas                 []VCPUQuota
+	QuotaUsed              map[QuotaKey]int64
 	OwnerPays, WaiveMargin bool
-	// StorageRegion holds the platform's registry, object store and
-	// workspace buckets, and ReadBytes is what a start of each market reads
-	// from its workspace's bucket, on average over the market's starts
-	// within the LargestShape window.
-	StorageRegion string
-	ReadBytes     map[ReserveMarket]int64
+	StorageRegion          string
+	ReadBytes              map[ReserveMarket]int64
 }
 
-// marketRead is what a start of market m reads, nil when its starts read
-// nothing.
 func (in OfferInputs) marketRead(m ReserveMarket) *VolumeRead {
 	bytes, ok := in.ReadBytes[m]
 	if !ok {
@@ -108,77 +77,43 @@ func (in OfferInputs) marketRead(m ReserveMarket) *VolumeRead {
 	return &VolumeRead{Region: in.StorageRegion, Bytes: bytes}
 }
 
-// FleetOffer is one way to buy a host: a type in a zone and market.
 type FleetOffer struct {
-	Type   CatalogType
-	Region string
-	Zone   string
-	ZoneID string
-	Market Market
-	Usable FleetCapacity
-	// Hibernate is set on a reserve offer whose host hibernates.
-	Hibernate bool
-	// HourlyMicros is compute, root disk and public IPv4 while running, the
-	// price a host bought from the offer records; StoppedMicros is the root
-	// disk alone, what a stopped reserve costs.
-	HourlyMicros  int64
-	StoppedMicros int64
-	// TransferMicros is the expected hourly transfer to and from the
-	// platform's storage region of a host serving from the offer, and
-	// ReadMicros what the start it serves reads from its bucket, spread over
-	// the cost horizon. They are estimates, so only ranking weighs them.
+	Type                       CatalogType
+	Region                     string
+	Zone                       string
+	ZoneID                     string
+	Market                     Market
+	Usable                     FleetCapacity
+	Hibernate                  bool
+	HourlyMicros               int64
+	StoppedMicros              int64
 	TransferMicros, ReadMicros int64
-	// PlacementPenalty is the percent a Spot offer ranks above its cost for
-	// its pool's placement score, placementPenaltyPercent for each point
-	// below the best pool of its shape. A pool of a scored shape without a
-	// score of its own ranks at the shape's worst.
-	PlacementPenalty int64
-	// Quota is the vCPU quota a host bought from the offer counts against.
-	Quota QuotaKey
+	PlacementPenalty           int64
+	Quota                      QuotaKey
 }
 
-// placementPenaltyPercent is the policy weight of a Spot placement score:
-// each point a pool scores below the best pool of its shape ranks it as 4%
-// dearer. A pool AWS scores 1 against a best of 9 ranks 32% dearer, so a
-// pool that is likely to fill wins up to about a third above the price of
-// one that is not (one pinned pool refused 3 of 5 launches), while
-// a point of difference between pools both likely to fill weighs less
-// than ordinary Spot price spread.
-const placementPenaltyPercent = 4
+const placementPenaltyPercentPerPoint = 4
 
-// placementFloor is the highest placement score of a Spot pool the fleet
-// does not buy: EC2 refuses launches in pools AWS scores 1, so one there
-// wastes a try and the walk after it.
-const placementFloor = 1
+const placementScoreEC2Refuses = 1
 
-// Key names the offer.
 func (o FleetOffer) Key() string {
 	return o.Region + "/" + o.ZoneID + "/" + o.Type.Name + "/" + string(o.Market)
 }
 
-// ranked is micros of the offer's cost as ranking weighs it, with its
-// placement penalty.
 func (o FleetOffer) ranked(micros int64) int64 { return micros * (100 + o.PlacementPenalty) / 100 }
 
-// running is micros an hour of a host serving from the offer, with its
-// expected transfer and read.
 func (o FleetOffer) running() int64 { return o.HourlyMicros + o.TransferMicros + o.ReadMicros }
 
-// servingCost ranks a host bought to serve over the cost horizon.
 func servingCost(p Policy) func(FleetOffer) int64 {
 	return func(o FleetOffer) int64 { return o.ranked(o.running() * int64(p.CostHorizon/time.Second)) }
 }
 
-// reserveCost ranks a reserve: held stopped over the cost horizon, after
-// running while it is prepared, and the read of the start it serves.
-// Preparing serves nothing, so it moves no image or volume bytes.
 func reserveCost(p Policy) func(FleetOffer) int64 {
 	return func(o FleetOffer) int64 {
 		return o.ranked((o.StoppedMicros+o.ReadMicros)*int64(p.CostHorizon/time.Second) + o.HourlyMicros*int64(p.Provision/time.Second))
 	}
 }
 
-// purchaseRejection says why the margin check refused an offer.
 type purchaseRejection string
 
 const (
@@ -199,11 +134,6 @@ func indexRates(rates []billing.ComputeRate) rateIndex {
 	return index
 }
 
-// marginRejection checks an offer's hourly price against at most
-// 100-MarginPercent of what its usable resources earn at the rate class
-// the work pays: pinned to a region or zone or not, and Spot-tolerant work
-// keeps its lower rate on an on-demand host. Revenue is in nanodollars an
-// hour, cost in microdollars.
 func marginRejection(p Policy, rates rateIndex, o FleetOffer, need Requirement) (purchaseRejection, bool) {
 	class := billing.RateClassFor(need.Region != "" || need.Zone != "", need.Preemptible || o.Market == MarketSpot)
 	rate, ok := rates[class][billing.GPUType(o.Type.GPU)]
@@ -220,15 +150,12 @@ func marginRejection(p Policy, rates rateIndex, o FleetOffer, need Requirement) 
 	return "", false
 }
 
-// hourRevenue is what capacity bills an hour at rate, in thousandths of a
-// micro.
 func hourRevenue(rate billing.ComputeRate, capacity FleetCapacity) int64 {
 	return int64(capacity.CPUMillis)*rate.CPUHour/1000 +
 		capacity.MemoryBytes/gib*rate.MemoryGiBHour + capacity.MemoryBytes%gib*rate.MemoryGiBHour/gib +
 		int64(capacity.GPUs)*rate.GPUCardHour
 }
 
-// cooled reports whether a cooldown holds an offer in a zone back at now.
 func cooled(cooldowns []OfferCooldown, now time.Time, region, zoneID, instanceType string, market Market) bool {
 	class, _ := QuotaClassOf(instanceType)
 	return slices.ContainsFunc(cooldowns, func(c OfferCooldown) bool {
@@ -240,11 +167,8 @@ func cooled(cooldowns []OfferCooldown, now time.Time, region, zoneID, instanceTy
 	})
 }
 
-// spotPool names a Spot pool: an instance type in a zone.
 type spotPool struct{ region, zoneID, instanceType string }
 
-// freshSpot is the freshest quote within the policy's age of each pool
-// quoted.
 func freshSpot(p Policy, quotes []SpotQuote, now time.Time) map[spotPool]SpotQuote {
 	fresh := make(map[spotPool]SpotQuote, len(quotes))
 	for _, q := range quotes {
@@ -259,11 +183,8 @@ func freshSpot(p Policy, quotes []SpotQuote, now time.Time) map[spotPool]SpotQuo
 	return fresh
 }
 
-// scoreRange is the best and worst placement score of a shape's pools.
 type scoreRange struct{ best, worst int }
 
-// placementRanges are the score ranges of each shape the fresh quotes
-// score in any zone.
 func placementRanges(p Policy, in OfferInputs) map[string]scoreRange {
 	shapes := map[string]string{}
 	for _, t := range in.Catalog {
@@ -284,8 +205,6 @@ func placementRanges(p Policy, in OfferInputs) map[string]scoreRange {
 	return ranges
 }
 
-// placementPenalty is the ranking penalty of a pool of shape scored score,
-// 0 for none: the shape's worst when the shape is scored elsewhere.
 func placementPenalty(ranges map[string]scoreRange, shape string, score int) int64 {
 	r, scored := ranges[shape]
 	if !scored {
@@ -294,21 +213,15 @@ func placementPenalty(ranges map[string]scoreRange, shape string, score int) int
 	if score == 0 {
 		score = r.worst
 	}
-	return placementPenaltyPercent * int64(r.best-score)
+	return placementPenaltyPercentPerPoint * int64(r.best-score)
 }
 
-// RankOffers lists the offers that can host need, best first. A reserve
-// offer prices the root disk a hibernating reserve needs. It keeps offers
-// sold in the region, in a market the need allows, not cooling, with a
-// complete cost, whose usable capacity and disk slots cover the need, whose GPUs the need
-// accepts (GPU hosts only for GPU work), and, unless the owner pays, whose
-// GPU model the platform fleet offers and that keep the purchase margin. A
-// reserve offer hibernates where hibernates allows and is no larger than
-// the policy's LargestShape.Cap.
-// Order: the need's GPU preference, a reserve's reserveCost, hourly cost
-// with expected transfer and read and its placement penalty, fewest hosts
-// in the zone, key. An offer whose host would exceed a known vCPU quota is
-// skipped.
+// RankOffers lists the offers that can host need, best first: by the need's
+// GPU preference, a reserve's held cost, ranked hourly cost, fewest hosts in
+// the zone, then key. It drops offers that are cooling, over a known vCPU
+// quota, outside the need's region, zone or market, or below the purchase
+// margin unless the owner pays or the loss is waived. A reserve offer is no
+// larger than LargestShape.Cap.
 func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []FleetOffer {
 	rates := indexRates(in.Rates)
 	scores := placementRanges(p, in)
@@ -352,7 +265,7 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 						if !quoted {
 							continue
 						}
-						if q.PlacementScore != 0 && q.PlacementScore <= placementFloor {
+						if q.PlacementScore != 0 && q.PlacementScore <= placementScoreEC2Refuses {
 							continue
 						}
 						compute = q.HourlyMicros
@@ -378,8 +291,6 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 			}
 		}
 	}
-	// Each offer's ordering is computed once: the comparison runs
-	// n log n times and every argument of cmp.Or is evaluated.
 	type rankedOffer struct {
 		gpu, zoneHosts int
 		kept, cost     int64
@@ -406,8 +317,6 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 	return sorted
 }
 
-// sizeRefs are, by market and type, a GPU offer that can host need with
-// cooldowns and quotas set aside: the sizes the size rule climbs.
 func sizeRefs(p Policy, need Requirement, reserve bool, in OfferInputs) []FleetOffer {
 	if len(need.GPUs) == 0 {
 		return nil
@@ -422,49 +331,41 @@ func sizeRefs(p Policy, need Requirement, reserve bool, in OfferInputs) []FleetO
 	return refs
 }
 
-// availableSoon are the offer inputs as of the end of the batch window,
-// which purchases already wait out: a pool whose cooldown ends within it,
-// seconds after another walk's, still counts as available, so the size
-// rule does not step up for the difference.
 func availableSoon(p Policy, in OfferInputs) OfferInputs {
-	in.Now = in.Now.Add(p.Batch.Max)
+	batchEnd := in.Now.Add(p.Batch.Max)
+	in.Now = batchEnd
 	return in
 }
 
-// sized is the size rule every purchase, reserve and launch fallback
-// keeps for a GPU offer o bought to hold holds and disks: o has the fewest
-// cards a type of its model and market among refs fits them with, lies
-// within the size cap where such a type does, and is larger than such a
-// type only while every pool of it is cooling past the batch window or
-// over quota, as available, the offers that can host holds soon, says. A larger type serves the work
-// when smaller ones refuse, and its spare room serves packed CPU work. CPU
-// types cost about the same per core at every size, so the cover sizes CPU
-// hosts to their work and headroom, and the cap bounds reserves
-// (RankOffers).
 func (p Policy) sized(o FleetOffer, holds FleetCapacity, disks int, refs, available []FleetOffer) bool {
-	limit := p.LargestShape.Cap.Upper(holds)
-	return o.Type.GPU == "" || !slices.ContainsFunc(refs, func(r FleetOffer) bool {
-		if r.Type.Name == o.Type.Name || r.Market != o.Market || r.Type.GPU != o.Type.GPU || !r.Usable.Covers(holds) || r.Type.DiskSlots() < disks {
+	if o.Type.GPU == "" {
+		return true
+	}
+	sizeCap := p.LargestShape.Cap.Upper(holds)
+	alternativeFits := func(r FleetOffer) bool {
+		sameModelOtherType := r.Type.Name != o.Type.Name && r.Market == o.Market && r.Type.GPU == o.Type.GPU
+		return sameModelOtherType && r.Usable.Covers(holds) && r.Type.DiskSlots() >= disks
+	}
+	offeredSoon := func(r FleetOffer) bool {
+		return slices.ContainsFunc(available, func(a FleetOffer) bool { return a.Type.Name == r.Type.Name && a.Market == r.Market })
+	}
+	return !slices.ContainsFunc(refs, func(r FleetOffer) bool {
+		if !alternativeFits(r) {
 			return false
 		}
-		return r.Type.GPUCount < o.Type.GPUCount || limit.Covers(r.Usable) && !limit.Covers(o.Usable) ||
-			o.Usable.Covers(r.Usable) && slices.ContainsFunc(available, func(a FleetOffer) bool { return a.Type.Name == r.Type.Name && a.Market == r.Market })
+		fewerCards := r.Type.GPUCount < o.Type.GPUCount
+		withinCapWhereOfferIsNot := sizeCap.Covers(r.Usable) && !sizeCap.Covers(o.Usable)
+		smallerAvailableSoon := o.Usable.Covers(r.Usable) && offeredSoon(r)
+		return fewerCards || withinCapWhereOfferIsNot || smallerAvailableSoon
 	})
 }
 
-// hibernationRAMLimit is the most RAM a reserve hibernates. EC2 writes it
-// to the gp3 root at 125 MiB/s: 32 GiB takes about 4.5 minutes of the
-// 10-minute providerDeadline, while 128 GiB would outlast it.
 const hibernationRAMLimit = 32 * gib
 
-// hibernates reports whether a reserve of type t hibernates instead of
-// stopping: Spot or on-demand, the type supports it and has at most
-// hibernationRAMLimit of RAM.
 func hibernates(t CatalogType) bool {
 	return t.Hibernates && t.MemoryBytes <= hibernationRAMLimit
 }
 
-// boolOrder sorts false before true.
 func boolOrder(a, b bool) int {
 	switch {
 	case a == b:

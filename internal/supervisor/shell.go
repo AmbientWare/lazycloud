@@ -20,17 +20,15 @@ import (
 )
 
 const (
-	defaultTerm = "xterm-256color"
-	// hangupGrace is how long a hung-up shell has before SIGKILL, and how
-	// long a finished shell's output may keep draining.
-	hangupGrace = time.Second
-	// maxShellMessage bounds one WebSocket message from the client.
+	defaultTerm     = "xterm-256color"
+	hangupGrace     = time.Second
 	maxShellMessage = 1 << 20
 )
 
+const originCheckedByAgent = true
+
 var termPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`) //nolint:gochecknoglobals // constant pattern
 
-// shellMessage is a text message on the shell WebSocket.
 type shellMessage struct {
 	Type    string  `json:"type"`
 	Cols    *int    `json:"cols,omitempty"`
@@ -54,7 +52,7 @@ func openTerminal(cols, rows uint16) (*terminal, error) {
 	// pty.Open switched the master to blocking mode through File.Fd; a
 	// blocking read would hold the terminal and its session open after
 	// the client leaves. Fd is not called again.
-	if err := unix.SetNonblock(int(master.Fd()), true); err != nil { //nolint:gosec // descriptors fit in int
+	if err := unix.SetNonblock(int(master.Fd()), true); err != nil {
 		_ = master.Close()
 		_ = tty.Close()
 		return nil, fmt.Errorf("make the terminal non-blocking: %w", err)
@@ -72,11 +70,10 @@ func resizeTerminal(master *os.File, cols, rows uint16) {
 		return
 	}
 	_ = raw.Control(func(fd uintptr) {
-		_ = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Col: cols, Row: rows}) //nolint:gosec // descriptors fit in int
+		_ = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Col: cols, Row: rows})
 	})
 }
 
-// attach makes the terminal cmd's controlling terminal in a new session.
 func (t *terminal) attach(cmd *exec.Cmd) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = t.tty, t.tty, t.tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
@@ -106,19 +103,18 @@ func (p *groupLeader) signalGroup(sig unix.Signal) {
 	}
 }
 
-func shellSize(r *http.Request, name string, def int) (uint16, error) {
+func shellSize(r *http.Request, name string, def uint16) (uint16, error) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {
-		return uint16(def), nil //nolint:gosec // defaults are small
+		return def, nil
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil || v < 1 || v > 1000 {
 		return 0, invalid("%s must be an integer from 1 to 1000", name)
 	}
-	return uint16(v), nil //nolint:gosec // validated above
+	return uint16(v), nil
 }
 
-// openShell runs the login shell on a PTY and carries it over a WebSocket.
 func (c *control) openShell(w http.ResponseWriter, r *http.Request) error {
 	cols, err := shellSize(r, "cols", 80)
 	if err != nil {
@@ -135,11 +131,9 @@ func (c *control) openShell(w http.ResponseWriter, r *http.Request) error {
 	if !termPattern.MatchString(term) {
 		return invalid("term must match %s", termPattern)
 	}
-	// The socket is reachable only by the agent, which checks the origin.
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: originCheckedByAgent})
 	if err != nil {
-		// Accept answered the request.
-		return nil //nolint:nilerr // see above
+		return errAlreadyAnswered
 	}
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(maxShellMessage)
@@ -175,7 +169,6 @@ func writeShellMessage(ctx context.Context, conn *websocket.Conn, m shellMessage
 	}
 }
 
-// runShell pumps the terminal until the shell exits or the client leaves.
 func (c *control) runShell(ctx context.Context, conn *websocket.Conn, master *os.File, cmd *exec.Cmd) {
 	proc := &groupLeader{pid: cmd.Process.Pid}
 	var pumps sync.WaitGroup
@@ -210,12 +203,12 @@ func (c *control) runShell(ctx context.Context, conn *websocket.Conn, master *os
 			var m shellMessage
 			if json.Unmarshal(data, &m) == nil && m.Type == "resize" && m.Cols != nil && m.Rows != nil &&
 				*m.Cols > 0 && *m.Cols <= 1000 && *m.Rows > 0 && *m.Rows <= 1000 {
-				resizeTerminal(master, uint16(*m.Cols), uint16(*m.Rows)) //nolint:gosec // validated above
+				resizeTerminal(master, uint16(*m.Cols), uint16(*m.Rows))
 			}
 		}
 	})
 	exited := make(chan int, 1)
-	pumps.Go(func() { exited <- exitCode(c.children.wait(cmd, proc.markExited)) })
+	pumps.Go(func() { exited <- int(exitCode(c.children.wait(cmd, proc.markExited))) })
 
 	select {
 	case code := <-exited:

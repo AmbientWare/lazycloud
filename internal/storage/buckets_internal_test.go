@@ -23,9 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// TestBucketNamesFitS3: the longest prefix a connection role allows, a
-// 12-digit account id and any workspace id make a valid S3 bucket name
-// within 63 characters, distinct for every account and workspace.
 func TestBucketNamesFitS3(t *testing.T) {
 	t.Parallel()
 	prefix := strings.Repeat("p", maxPrefix)
@@ -49,11 +46,6 @@ func TestBucketNamesFitS3(t *testing.T) {
 	}
 }
 
-// TestHostPolicyReachesOnlyVolumeAndDiskObjects: an AWS host grant can read
-// and write objects under volumes/ and disks/ and nothing else, lists only
-// those prefixes, and lists multipart uploads, which S3 conditions on no
-// prefix, without one. Each holds only on a bucket the expected account
-// owns, so a bucket of the name in another account is out of reach.
 func TestHostPolicyReachesOnlyVolumeAndDiskObjects(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(hostPolicy("lc-ws-1", "123456789012"))
@@ -100,9 +92,6 @@ func TestHostPolicyReachesOnlyVolumeAndDiskObjects(t *testing.T) {
 	}
 }
 
-// TestRequestsNameTheBucketOwner: every request of a client that expects
-// an owner names it, presigned URLs included, except CreateBucket, which
-// S3 does not accept it on.
 func TestRequestsNameTheBucketOwner(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -143,9 +132,6 @@ func TestRequestsNameTheBucketOwner(t *testing.T) {
 	}
 }
 
-// TestBucketsReachAnExplicitEndpoint: a bucket without an endpoint is AWS S3
-// in its region, addressed by subdomain unless forced path-style or its
-// name holds a dot; deploy refuses an AWS bucket without a region.
 func TestBucketsReachAnExplicitEndpoint(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -172,22 +158,16 @@ func TestBucketsReachAnExplicitEndpoint(t *testing.T) {
 	if err := ValidateVolumes([]apitypes.VolumeMountSpec{noRegion}); err == nil {
 		t.Fatal("deployed an AWS bucket without a region")
 	}
-	// The preload library gets the volume paths colon separated.
 	colon := apitypes.VolumeMountSpec{Name: "models", MountPath: aws.String("/mnt/a:b")}
 	if err := ValidateVolumes([]apitypes.VolumeMountSpec{colon}); err == nil {
 		t.Fatal("deployed a platform volume on a path with ':'")
 	}
-	// The cache tree binds each volume's path read-only, so a volume
-	// cannot mount below another.
 	nested := []apitypes.VolumeMountSpec{{Name: "a", MountPath: aws.String("/mnt/a")}, {Name: "b", MountPath: aws.String("/mnt/a/b")}}
 	if err := ValidateVolumes(nested); err == nil {
 		t.Fatal("deployed a platform volume below another")
 	}
 }
 
-// TestCloudBucketPrefixesStayBelowTheRoot: deploy accepts a cloud bucket
-// prefix of key segments each ending in /, and refuses one that is
-// absolute, unterminated, or holds an empty, . or .. segment.
 func TestCloudBucketPrefixesStayBelowTheRoot(t *testing.T) {
 	t.Parallel()
 	for prefix, ok := range map[string]bool{
@@ -203,10 +183,6 @@ func TestCloudBucketPrefixesStayBelowTheRoot(t *testing.T) {
 	}
 }
 
-// TestOnlyTheStoresLastingRefusalsAreTyped: a 4xx the object store gives
-// for good, such as access denied or a missing bucket, is a
-// *StoreRefusedError with its code; throttling, a timeout, a 5xx or a
-// failure to reach the store stays a plain error the caller retries.
 func TestOnlyTheStoresLastingRefusalsAreTyped(t *testing.T) {
 	t.Parallel()
 	aws := func(status int, code string) error {

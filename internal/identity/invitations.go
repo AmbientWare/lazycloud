@@ -13,8 +13,8 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // InvitationTTL is how long an invitation link works after it is sent.
@@ -25,7 +25,6 @@ const (
 	invitationPrefix = "lci_"
 )
 
-// InvitationID identifies an invitation.
 type InvitationID uuid.UUID
 
 func (id InvitationID) String() string { return uuid.UUID(id).String() }
@@ -56,7 +55,7 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 		return Invitation{}, err
 	}
 	if role != RoleAdministrator && role != RoleMember {
-		return Invitation{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "an invitation offers administrator or member"}
+		return Invitation{}, apitypes.Invalid("an invitation offers administrator or member")
 	}
 	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleAdministrator)
 	if err != nil {
@@ -65,10 +64,8 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 	var inv Invitation
 	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		if _, err := q.LockActiveWorkspace(ctx, uuid.UUID(ws.ID)); errors.Is(err, pgx.ErrNoRows) {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workspace is being deleted"}
-		} else if err != nil {
-			return fmt.Errorf("lock workspace: %w", err)
+		if err := lockWorkspaceActive(ctx, q, ws.ID); err != nil {
+			return err
 		}
 		member, err := q.MemberWithEmail(ctx, MemberWithEmailParams{WorkspaceID: uuid.UUID(ws.ID), Email: address})
 		if err != nil {
@@ -77,8 +74,6 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 		if member {
 			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("%s is already a member of this workspace", address)}
 		}
-		// Billing applies the owner's member limit; an open invitation
-		// holds a seat.
 		if err := billing.AdmitMember(ctx, tx, uuid.UUID(ws.ID), billing.Candidate{Email: address}); err != nil {
 			return err
 		}
@@ -88,7 +83,7 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 		}
 		inviterName := inviter.DisplayName
 		if inviterName == "" {
-			inviterName = database.Value(inviter.Email)
+			inviterName = pick.Value(inviter.Email)
 		}
 		token, digest, err := newSecret(invitationPrefix)
 		if err != nil {
@@ -140,10 +135,8 @@ func (i *Identity) ResendInvitation(ctx context.Context, p Principal, workspace 
 		if err != nil {
 			return err
 		}
-		if row.MessageID != nil {
-			if err := notifications.Discard(ctx, tx, []notifications.MessageID{notifications.MessageID(*row.MessageID)}); err != nil {
-				return err
-			}
+		if err := notifications.Discard(ctx, tx, messageIDs([]*uuid.UUID{row.MessageID})); err != nil {
+			return err
 		}
 		messageID := uuid.UUID(message)
 		updated, err := q.ReissueInvitation(ctx, ReissueInvitationParams{TokenHash: digest, MessageID: &messageID, ExpiresAt: expires, ID: row.ID})
@@ -163,19 +156,10 @@ func (i *Identity) ResendInvitation(ctx context.Context, p Principal, workspace 
 // RevokeInvitation withdraws an offer and its unsent email.
 func (i *Identity) RevokeInvitation(ctx context.Context, p Principal, workspace string, id InvitationID) error {
 	return i.changeInvitation(ctx, p, workspace, id, func(tx pgx.Tx, q *Queries, _ Workspace, row LockInvitationRow) error {
-		if err := q.DeleteInvitation(ctx, row.ID); err != nil {
-			return fmt.Errorf("delete invitation: %w", err)
-		}
-		if row.MessageID == nil {
-			return nil
-		}
-		return notifications.Discard(ctx, tx, []notifications.MessageID{notifications.MessageID(*row.MessageID)})
+		return withdraw(ctx, tx, q, row.ID, row.MessageID)
 	})
 }
 
-// changeInvitation runs change on a locked invitation of an active
-// workspace the caller administers. An invitation of another workspace is
-// reported as not found.
 func (i *Identity) changeInvitation(ctx context.Context, p Principal, workspace string, id InvitationID,
 	change func(pgx.Tx, *Queries, Workspace, LockInvitationRow) error,
 ) error {
@@ -185,10 +169,8 @@ func (i *Identity) changeInvitation(ctx context.Context, p Principal, workspace 
 	}
 	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		if _, err := q.LockActiveWorkspace(ctx, uuid.UUID(ws.ID)); errors.Is(err, pgx.ErrNoRows) {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workspace is being deleted"}
-		} else if err != nil {
-			return fmt.Errorf("lock workspace: %w", err)
+		if err := lockWorkspaceActive(ctx, q, ws.ID); err != nil {
+			return err
 		}
 		row, err := q.LockInvitation(ctx, LockInvitationParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(ws.ID)})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -286,7 +268,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 	)
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		inv, active, err := redeemable(ctx, q, token)
+		inv, active, err := lockWorkspaceThenInvitation(ctx, q, token)
 		if err != nil {
 			return err
 		}
@@ -312,7 +294,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 				return fmt.Errorf("raise member role: %w", err)
 			}
 		}
-		if err := answer(ctx, tx, q, inv); err != nil {
+		if err := withdraw(ctx, tx, q, inv.ID, inv.MessageID); err != nil {
 			return err
 		}
 		profile, err := q.UserProfile(ctx, uuid.UUID(p.User))
@@ -320,7 +302,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 			return fmt.Errorf("read member: %w", err)
 		}
 		ws = Workspace{ID: WorkspaceID(active.ID), Name: active.Name, State: WorkspaceActive, Role: role, CreatedAt: active.CreatedAt}
-		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: database.Value(profile.Email), Role: role, CreatedAt: since}
+		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: pick.Value(profile.Email), Role: role, CreatedAt: since}
 		return nil
 	})
 	if err != nil {
@@ -333,11 +315,11 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 func (i *Identity) DeclineInvitation(ctx context.Context, token string) error {
 	err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
-		inv, _, err := redeemable(ctx, q, token)
+		inv, _, err := lockWorkspaceThenInvitation(ctx, q, token)
 		if err != nil {
 			return err
 		}
-		return answer(ctx, tx, q, inv)
+		return withdraw(ctx, tx, q, inv.ID, inv.MessageID)
 	})
 	if err != nil {
 		return fmt.Errorf("decline invitation: %w", err)
@@ -345,14 +327,7 @@ func (i *Identity) DeclineInvitation(ctx context.Context, token string) error {
 	return nil
 }
 
-// redeemable locks the offer a link opens. An unknown link and a spent one
-// answer the same, because a redeemed offer leaves no row.
-//
-// Lock order is workspace, then invitation, as in DeleteWorkspace, so a
-// deletion and an answer to one of its invitations cannot deadlock. The
-// workspace is read unlocked first; an offer of a deleting workspace is
-// gone.
-func redeemable(ctx context.Context, q *Queries, token string) (LockInvitationByTokenRow, LockActiveWorkspaceRow, error) {
+func lockWorkspaceThenInvitation(ctx context.Context, q *Queries, token string) (LockInvitationByTokenRow, LockActiveWorkspaceRow, error) {
 	var (
 		inv    LockInvitationByTokenRow
 		active LockActiveWorkspaceRow
@@ -385,36 +360,27 @@ func redeemable(ctx context.Context, q *Queries, token string) (LockInvitationBy
 	return inv, active, nil
 }
 
-// answer removes an offer that was accepted or declined, and its email if
-// it has not gone yet.
-func answer(ctx context.Context, tx pgx.Tx, q *Queries, inv LockInvitationByTokenRow) error {
-	if err := q.DeleteInvitation(ctx, inv.ID); err != nil {
+func withdraw(ctx context.Context, tx pgx.Tx, q *Queries, id uuid.UUID, message *uuid.UUID) error {
+	if err := q.DeleteInvitation(ctx, id); err != nil {
 		return fmt.Errorf("delete invitation: %w", err)
 	}
-	if inv.MessageID == nil {
-		return nil
-	}
-	return notifications.Discard(ctx, tx, []notifications.MessageID{notifications.MessageID(*inv.MessageID)})
+	return notifications.Discard(ctx, tx, messageIDs([]*uuid.UUID{message}))
 }
 
 func (i *Identity) invitationLink(token string) string {
 	return i.cfg.PublicURL + "/invitations/" + token
 }
 
-// normalizeEmail folds an address and checks it is one mailbox.
 func normalizeEmail(value string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(value))
 	local, domain, ok := strings.Cut(email, "@")
 	if len(email) > 320 || !ok || strings.Contains(domain, "@") || strings.ContainsAny(email, " \t\r\n") ||
 		local == "" || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "invitation email must be a single address such as name@example.com"}
+		return "", apitypes.Invalid("invitation email must be a single address such as name@example.com")
 	}
 	return email, nil
 }
 
-// invitationEmail is what the invited person reads: who asked, into what,
-// and the link that joins. The link joins whichever account opens it, so
-// the message says to keep it private.
 func invitationEmail(to string, role Role, expires time.Time, workspace, inviter, link string) notifications.Email {
 	who := inviter
 	if who == "" {

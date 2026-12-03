@@ -1,6 +1,3 @@
--- Cost queries read only the ledger, through ledger_entries_payer, and place
--- each entry by when its interval started.
-
 -- name: CostRows :many
 -- One page of cost groups, most expensive first, then by key. Groups are
 -- the workspace, app and category, and by_workload splits app rows by
@@ -8,7 +5,7 @@
 -- group. by_task also splits a container's cost among the attempts that ran
 -- in it, each by the time it overlapped an entry; time no attempt used
 -- (starting, keeping warm) stays with the workload, and attempts running at
--- once share by their overlap. Components sum in the same pass.
+-- once share by their overlap.
 with entries as (
     select e.*
     from ledger_entries e
@@ -21,9 +18,6 @@ with entries as (
            or (@category::text = 'disk' and e.category = 'disk')
            or (@category::text = 'unattributed' and e.app_id is null and coalesce(e.category, '') not in ('image-build', 'disk')))
 ), attempt_spans as (
-    -- Each entry reads its own container's attempts: finished ones through
-    -- (container_id, finished_at) from the entry's start, running ones
-    -- through the running partial index, never attempt history at large.
     select e.id, a.task_id,
            extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
     from entries e

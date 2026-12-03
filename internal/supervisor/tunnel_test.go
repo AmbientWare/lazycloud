@@ -26,7 +26,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// tunnelConn reads through the buffer that held the upgrade response.
 type tunnelConn struct {
 	*net.UnixConn
 	reader *bufio.Reader
@@ -34,8 +33,6 @@ type tunnelConn struct {
 
 func (c *tunnelConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
-// dialTunnel upgrades GET target to a tunnel, or returns the refusal's
-// status and body.
 func (h *controlHarness) dialTunnel(target string) (*tunnelConn, int, []byte) {
 	h.t.Helper()
 	raw, err := (&net.Dialer{}).DialContext(h.t.Context(), "unix", h.socket)
@@ -71,7 +68,6 @@ func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		// Answer only after the client's half-close arrives.
 		data, _ := io.ReadAll(conn)
 		_, _ = fmt.Fprintf(conn, "got %d bytes", len(data))
 	}()
@@ -102,7 +98,6 @@ func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 	h.expectError(http.MethodGet, "/ports/70000", nil, http.StatusBadRequest, apitypes.InvalidRequest)
 }
 
-// sshKeys is an SSH identity and a workspace authority signed into a test.
 type sshKeys struct {
 	identity *hostproto.SshServer
 	ca       ssh.Signer
@@ -143,13 +138,12 @@ func newSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
-// certificate signs a user certificate for principals with ca.
 func certificate(t *testing.T, ca ssh.Signer, principals ...string) ssh.Signer {
 	t.Helper()
 	user := newSigner(t)
 	cert := &ssh.Certificate{
 		Key: user.PublicKey(), CertType: ssh.UserCert, KeyId: "test", ValidPrincipals: principals,
-		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Hour).Unix()), //nolint:gosec // positive times
+		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -23,29 +23,19 @@ import (
 const APISocketEnv = "LAZYCLOUD_CONTAINER_API"
 
 const (
-	// maxAPIBody bounds one request body; the agent and server enforce it
-	// too.
-	maxAPIBody = 32 << 20
-	// maxAPICalls bounds calls in flight to the agent; later callers wait.
+	maxAPIBody  = 32 << 20
 	maxAPICalls = 32
-	apiChunk    = 256 << 10
+
+	anyUserSocketMode = 0o666
 )
 
-// hopHeaders are connection-scoped and never forwarded. Authorization is
-// dropped too: the container's identity comes from its socket.
-var hopHeaders = []string{ //nolint:gochecknoglobals // constant set
-	"Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding",
-	"Te", "Trailer", "Upgrade", "Proxy-Authorization", "Authorization",
+const identifiedBySocketNotCredential = "Authorization"
+
+func dropUnforwardedHeaders(h http.Header) {
+	hostproto.DropHopHeaders(h)
+	h.Del(identifiedBySocketNotCredential)
 }
 
-func dropHopHeaders(h http.Header) {
-	for _, name := range hopHeaders {
-		h.Del(name)
-	}
-}
-
-// serveAPI serves the container API on a Unix socket at path until ctx
-// ends. Each request becomes one ContainerLink.API call.
 func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto.ContainerLinkClient) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale API socket: %w", err)
@@ -54,8 +44,7 @@ func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto
 	if err != nil {
 		return fmt.Errorf("listen on API socket: %w", err)
 	}
-	// Workload code may run as any user in the container.
-	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // see above
+	if err := os.Chmod(path, anyUserSocketMode); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("chmod API socket: %w", err)
 	}
@@ -74,15 +63,9 @@ type apiProxy struct {
 	calls  chan struct{}
 }
 
-func writeAPIError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message}) //nolint:errchkjson // The caller is gone if this fails.
-}
-
 func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > maxAPIBody {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body exceeds 32 MiB")
+		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request body exceeds 32 MiB")
 		return
 	}
 	select {
@@ -98,15 +81,14 @@ func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatusError(w, err)
 		return
 	}
-	dropHopHeaders(r.Header)
+	dropUnforwardedHeaders(r.Header)
 	head := &hostproto.APIRequestHead{Method: r.Method, Target: r.URL.RequestURI(), Headers: hostproto.HeadersOut(r.Header)}
-	if err := sendBody(stream, head, r.Body); err != nil {
+	if err := sendBody(stream, head, http.MaxBytesReader(w, r.Body, maxAPIBody)); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body exceeds 32 MiB")
+			apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request body exceeds 32 MiB")
 			return
 		}
-		// A failed send ends the call; its status explains why.
 		if _, recvErr := stream.Recv(); recvErr != nil {
 			writeStatusError(w, recvErr)
 			return
@@ -120,7 +102,7 @@ func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostproto.HeadersIn(w.Header(), first.GetHead().GetHeaders())
-	dropHopHeaders(w.Header())
+	dropUnforwardedHeaders(w.Header())
 	w.WriteHeader(int(first.GetHead().GetStatus()))
 	flush := http.NewResponseController(w)
 	for msg := first; ; {
@@ -133,58 +115,48 @@ func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if msg, err = stream.Recv(); err != nil {
-			// The status is sent, so an error only ends the body early.
 			return
 		}
 	}
 }
 
-// sendBody sends the head with the first body chunk, the rest in chunks,
-// then half-closes.
 func sendBody(stream hostproto.ContainerLink_APIClient, head *hostproto.APIRequestHead, body io.Reader) error {
-	buf := make([]byte, apiChunk)
-	total := 0
 	msg := &hostproto.APIRequest{Head: head}
-	for {
-		n, err := io.ReadFull(body, buf)
-		total += n
-		if total > maxAPIBody {
-			return &http.MaxBytesError{Limit: maxAPIBody}
+	send := func(chunk []byte) error {
+		msg.Body = chunk
+		if err := stream.Send(msg); err != nil {
+			return fmt.Errorf("send request: %w", err)
 		}
-		end := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-		if err != nil && !end {
-			return fmt.Errorf("read request body: %w", err)
-		}
-		if n > 0 || msg.Head != nil {
-			msg.Body = buf[:n]
-			if err := stream.Send(msg); err != nil {
-				return fmt.Errorf("send request: %w", err)
-			}
-			msg = &hostproto.APIRequest{}
-		}
-		if end {
-			if err := stream.CloseSend(); err != nil {
-				return fmt.Errorf("close request: %w", err)
-			}
-			return nil
+		msg = &hostproto.APIRequest{}
+		return nil
+	}
+	if err := hostproto.SendChunks(body, hostproto.APIChunk, send); err != nil {
+		return err
+	}
+	if msg.Head != nil {
+		if err := send(nil); err != nil {
+			return err
 		}
 	}
+	if err := stream.CloseSend(); err != nil {
+		return fmt.Errorf("close request: %w", err)
+	}
+	return nil
 }
 
-// writeStatusError answers a call that failed before the server responded.
 func writeStatusError(w http.ResponseWriter, err error) {
 	st, _ := status.FromError(err)
 	message := st.Message()
 	switch st.Code() {
 	case codes.PermissionDenied:
-		writeAPIError(w, http.StatusForbidden, "forbidden", message)
+		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, message)
 	case codes.InvalidArgument:
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", message)
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
 	case codes.Unauthenticated:
-		writeAPIError(w, http.StatusUnauthorized, "unauthenticated", message)
+		apitypes.WriteError(w, http.StatusUnauthorized, apitypes.Unauthenticated, message)
 	case codes.OK, codes.Canceled, codes.Unknown, codes.DeadlineExceeded, codes.NotFound, codes.AlreadyExists,
 		codes.ResourceExhausted, codes.FailedPrecondition, codes.Aborted, codes.OutOfRange, codes.Unimplemented,
 		codes.Internal, codes.Unavailable, codes.DataLoss:
-		writeAPIError(w, http.StatusServiceUnavailable, "internal", "container API unavailable: "+message)
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Internal, "container API unavailable: "+message)
 	}
 }

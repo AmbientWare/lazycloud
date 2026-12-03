@@ -15,45 +15,36 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// errImageUnpinned means a release names an image without the reference
-// it pinned at deploy.
 var errImageUnpinned = errors.New("the image has no pinned reference")
 
-// maxBuildLogLine bounds one stored line of build output.
 const maxBuildLogLine = 16 << 10
 
-// pullKey names one image pull a sync resolves: a workspace's image by
-// id and pinned reference, or, with no id, the managed image for a Python
-// version, which every workspace shares.
 type pullKey struct {
 	workspace     identity.WorkspaceID
 	id, reference string
-	python        string
+	managedPython string
 }
+
+func managedPullKey(python string) pullKey { return pullKey{managedPython: python} }
 
 type pulled struct {
 	pull images.Pull
 	err  error
 }
 
-// imagePull is how the host pulls the image of a container of workspace,
-// once per sync: the image by digest its release pinned, or the platform's
-// image for its Python version. Either waits while the image converts: the
-// first with images.BuildWaitError, the second with
-// images.PlatformWaitError.
 func (sess *session) imagePull(ctx context.Context, cache *syncCache, workspace identity.WorkspaceID, spec apitypes.ImageSpec) (images.Pull, error) {
-	key := pullKey{python: string(spec.PythonVersion)}
+	key := managedPullKey(string(spec.PythonVersion))
 	if spec.ImageId != nil {
-		key = pullKey{workspace: workspace, id: *spec.ImageId, reference: database.Value(spec.Reference)}
+		key = pullKey{workspace: workspace, id: *spec.ImageId, reference: pick.Value(spec.Reference)}
 	}
 	if p, ok := cache.pulls[key]; ok {
 		return p.pull, p.err
@@ -61,7 +52,7 @@ func (sess *session) imagePull(ctx context.Context, cache *syncCache, workspace 
 	var p pulled
 	switch {
 	case spec.ImageId == nil:
-		p.pull, p.err = sess.server.images.ManagedPull(ctx, sess.host, key.python)
+		p.pull, p.err = sess.server.images.ManagedPull(ctx, sess.host, key.managedPython)
 	case spec.Reference == nil:
 		p.err = fmt.Errorf("release names image %s: %w", key.id, errImageUnpinned)
 	default:
@@ -78,8 +69,6 @@ func registryAuthOut(auth *images.Auth) *hostproto.RegistryAuth {
 	return &hostproto.RegistryAuth{Username: auth.Username, Password: auth.Password, IdentityToken: auth.IdentityToken}
 }
 
-// syncBuilds sends start commands for the build containers starting on the
-// host that this session has not sent yet, and records them in derived.
 func (sess *session) syncBuilds(ctx context.Context, derived map[string]bool) error {
 	starts, err := sess.server.execution.BuildStarts(ctx, sess.host)
 	if err != nil {
@@ -93,7 +82,6 @@ func (sess *session) syncBuilds(ctx context.Context, derived map[string]bool) er
 		}
 		msg, err := sess.server.buildStartMessage(ctx, sess.host, id, start)
 		if errors.Is(err, images.ErrStaleBuild) {
-			// The build failed before it could start; its container stops.
 			continue
 		}
 		if err != nil {

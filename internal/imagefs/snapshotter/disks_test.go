@@ -22,19 +22,16 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// storedDisk is generation 1 of a disk in the test store: frame i holds
-// frames[i], or zeros where it is nil.
 type storedDisk struct {
 	id    string
 	index imagefs.DiskIndex
 	sum   string
 }
 
-// serveRequest serves the disk's generation, its index kept at a path of
-// the test's.
 func (sd storedDisk) serveRequest(t *testing.T, prefetch bool) *imagefsproto.ServeDiskRequest {
 	t.Helper()
 	return &imagefsproto.ServeDiskRequest{DiskId: sd.id, Generation: 1, IndexSha256: sd.sum, IndexPath: filepath.Join(t.TempDir(), "index"), Prefetch: prefetch}
@@ -66,8 +63,6 @@ func (ts *testStore) disk(t *testing.T, id string, frames [][]byte, start []uint
 	return storedDisk{id: id, index: ix, sum: hex.EncodeToString(sum[:])}
 }
 
-// putRoot stores body at key outside the store's prefix, where disks are:
-// the test's bucket is its own.
 func (ts *testStore) putRoot(t *testing.T, key string, body []byte) {
 	t.Helper()
 	if _, err := ts.client.PutObject(t.Context(), &s3.PutObjectInput{Bucket: aws.String(ts.bucket), Key: aws.String(key), Body: bytes.NewReader(body)}); err != nil {
@@ -75,7 +70,6 @@ func (ts *testStore) putRoot(t *testing.T, key string, body []byte) {
 	}
 }
 
-// serveDisks mounts a disk directory over a cache of bound bytes.
 func serveDisks(t *testing.T, transport http.RoundTripper) *disks {
 	t.Helper()
 	if os.Geteuid() != 0 {
@@ -118,9 +112,6 @@ func readFile(t *testing.T, path string, off int64, n int) []byte {
 	return p
 }
 
-// A served generation fetches a frame on its first read and no other: a
-// frame of zeros is a hole that reads without a fetch, and a cached frame
-// reads again without one.
 func TestDiskReadsFetchOnlyTheTouchedFrames(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -166,8 +157,6 @@ func TestDiskReadsFetchOnlyTheTouchedFrames(t *testing.T) {
 	}
 }
 
-// Serving to attach fetches the start frames in the background, and the
-// disk's reads come back as its next start trace and recent frames.
 func TestDiskServePrefetchesAndTraces(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -222,9 +211,6 @@ func TestDiskServePrefetchesAndTraces(t *testing.T) {
 	}
 }
 
-// Only reads of stored frames through the disk's own opens make its start
-// trace: not a frame of zeros, nor a read through a file opened with
-// O_NOATIME, as a publish opens it.
 func TestDiskTraceCountsOnlyTheDisksStoredReads(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -237,7 +223,7 @@ func TestDiskTraceCountsOnlyTheDisksStoredReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	readFile(t, d.path(g), imagefs.FrameSize, 10)
-	quiet, err := os.OpenFile(d.path(g), os.O_RDONLY|unix.O_NOATIME, 0)
+	quiet, err := os.OpenFile(d.path(g), os.O_RDONLY|layersource.UntracedOpen, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +242,6 @@ func TestDiskTraceCountsOnlyTheDisksStoredReads(t *testing.T) {
 	}
 }
 
-// A snapshotter that died serving disks leaves their directory a mount whose
-// connection is gone; the next one detaches it and starts.
 func TestStaleDiskDirectoryIsDetached(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -285,7 +269,6 @@ func TestStaleDiskDirectoryIsDetached(t *testing.T) {
 	}
 }
 
-// delayedTransport counts requests and holds each for delay first.
 type delayedTransport struct {
 	countingTransport
 	delay time.Duration
@@ -296,8 +279,6 @@ func (d *delayedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.countingTransport.RoundTrip(r)
 }
 
-// Releasing a generation stops its prefetch, and serving it again to attach
-// starts no second one.
 func TestDiskReleaseStopsItsPrefetch(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)

@@ -90,7 +90,6 @@ type ContainerRouteRow struct {
 	CreatedByContainer *uuid.UUID
 }
 
-// A live container with what routing to it needs.
 func (q *Queries) ContainerRoute(ctx context.Context, id uuid.UUID) (ContainerRouteRow, error) {
 	row := q.db.QueryRow(ctx, containerRoute, id)
 	var i ContainerRouteRow
@@ -119,7 +118,6 @@ where c.id = l.container_id
   and (c.state = 'stopped' or l.expires_at < now() - interval '8 days')
 `
 
-// Leases of stopped containers, and leases past any keep-warm window.
 func (q *Queries) DeleteOldContainerLeases(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, deleteOldContainerLeases)
 	return err
@@ -154,10 +152,6 @@ type DrainExcessContainersRow struct {
 	HostID *uuid.UUID
 }
 
-// Idle ready containers first, then the newest: the oldest active ones are
-// the warmest and hold connections. Supervisors finish requests in flight
-// before they exit, and the edge stops routing to a container once it sees
-// the drain.
 func (q *Queries) DrainExcessContainers(ctx context.Context, arg DrainExcessContainersParams) ([]DrainExcessContainersRow, error) {
 	rows, err := q.db.Query(ctx, drainExcessContainers, arg.ReleaseID, arg.Count)
 	if err != nil {
@@ -202,8 +196,6 @@ type DrainIdleInstancesRow struct {
 	HostID *uuid.UUID
 }
 
-// Ready instances and shell containers past their lifetime with no
-// connection inside its window drain; their hosts stop them.
 func (q *Queries) DrainIdleInstances(ctx context.Context, batchSize int32) ([]DrainIdleInstancesRow, error) {
 	rows, err := q.db.Query(ctx, drainIdleInstances, batchSize)
 	if err != nil {
@@ -273,8 +265,6 @@ type DrainUnservedInstancesRow struct {
 	HostID *uuid.UUID
 }
 
-// Running instances and shell containers of such workloads drain; their
-// hosts stop them.
 func (q *Queries) DrainUnservedInstances(ctx context.Context) ([]DrainUnservedInstancesRow, error) {
 	rows, err := q.db.Query(ctx, drainUnservedInstances)
 	if err != nil {
@@ -305,8 +295,6 @@ type EndContainerLeasesParams struct {
 	ContainerIds []uuid.UUID
 }
 
-// The connections ended now. The rows stay so a container stays active for
-// its keep-warm window after the last one; the sweep deletes them later.
 func (q *Queries) EndContainerLeases(ctx context.Context, arg EndContainerLeasesParams) error {
 	_, err := q.db.Exec(ctx, endContainerLeases, arg.HolderID, arg.ContainerIds)
 	return err
@@ -415,13 +403,12 @@ type InstanceReleaseRow struct {
 	Name        string
 	AppName     string
 	WorkspaceID uuid.UUID
-	Version     *int32
+	Version     *int
 	Spec        apitypes.WorkloadSpec
 	Mounters    int32
 	Live        bool
 }
 
-// The release an instance runs, with its workload, in the workspace.
 func (q *Queries) InstanceRelease(ctx context.Context, arg InstanceReleaseParams) (InstanceReleaseRow, error) {
 	row := q.db.QueryRow(ctx, instanceRelease, arg.ReleaseID, arg.WorkspaceID)
 	var i InstanceReleaseRow
@@ -476,7 +463,6 @@ type InstanceViewRow struct {
 	Spec            apitypes.WorkloadSpec
 }
 
-// A container as an instance: its release, workload and lifetime.
 func (q *Queries) InstanceView(ctx context.Context, arg InstanceViewParams) (InstanceViewRow, error) {
 	row := q.db.QueryRow(ctx, instanceView, arg.ID, arg.WorkspaceID)
 	var i InstanceViewRow
@@ -540,7 +526,6 @@ type ListSandboxesRow struct {
 	Spec         apitypes.WorkloadSpec
 }
 
-// Sandbox containers newest first below the cursor.
 func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([]ListSandboxesRow, error) {
 	rows, err := q.db.Query(ctx, listSandboxes,
 		arg.WorkspaceID,
@@ -604,8 +589,6 @@ type LockPodWorkloadRow struct {
 	AlwaysOn        bool
 }
 
-// A pod in the workspace with its app, locked so a scale, wake or park is
-// decided against its current state.
 func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams) (LockPodWorkloadRow, error) {
 	row := q.db.QueryRow(ctx, lockPodWorkload, arg.ID, arg.WorkspaceID)
 	var i LockPodWorkloadRow
@@ -634,8 +617,6 @@ type NetworkPoliciesOnHostRow struct {
 	NetworkVersion int32
 }
 
-// Live containers on the host whose policy changed after their start, which
-// carried the first one.
 func (q *Queries) NetworkPoliciesOnHost(ctx context.Context, hostID *uuid.UUID) ([]NetworkPoliciesOnHostRow, error) {
 	rows, err := q.db.Query(ctx, networkPoliciesOnHost, hostID)
 	if err != nil {
@@ -666,7 +647,6 @@ insert into pod_states (workload_id, woken_at, parked) values ($1, null, true)
 on conflict (workload_id) do update set woken_at = null, parked = true, replicas = null
 `
 
-// A stop overrides an earlier scale.
 func (q *Queries) ParkPod(ctx context.Context, workloadID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, parkPod, workloadID)
 	return err
@@ -692,7 +672,6 @@ type PodReleaseRow struct {
 	Accepting     bool
 }
 
-// A pod or sandbox release with what routing to it needs.
 func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, error) {
 	row := q.db.QueryRow(ctx, podRelease, id)
 	var i PodReleaseRow
@@ -769,8 +748,6 @@ cross join lateral (
            count(*) filter (where c.state = 'starting') as starting,
            count(*) filter (where c.state = 'ready') as ready,
            count(*) filter (where c.state = 'draining') as draining,
-           -- Starting containers and ready ones still inside their
-           -- keep-warm window or holding a connection.
            count(*) filter (where c.state = 'starting' or (c.state = 'ready' and (
                c.keep_warm_seconds is null or c.active_until is null or c.active_until > now()
                or exists (
@@ -811,9 +788,6 @@ type PodReleasesRow struct {
 	Warm            int32
 }
 
-// Pod releases after @after_id that need a decision: live serve
-// containers, a wake or a count, or an always-on active release. Each source
-// reads live rows only.
 func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]PodReleasesRow, error) {
 	rows, err := q.db.Query(ctx, podReleases, arg.StartFailureLimit, arg.AfterID, arg.BatchSize)
 	if err != nil {
@@ -895,7 +869,6 @@ type RecordNetworkAppliedParams struct {
 	HostID  *uuid.UUID
 }
 
-// Keeps the newest version a host reports for a container it holds.
 func (q *Queries) RecordNetworkApplied(ctx context.Context, arg RecordNetworkAppliedParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, recordNetworkApplied,
 		arg.Version,
@@ -1055,7 +1028,6 @@ type SetContainerTTLRow struct {
 	ActiveUntil     *time.Time
 }
 
-// ttl seconds from now become the instance's idle window; null never idles.
 func (q *Queries) SetContainerTTL(ctx context.Context, arg SetContainerTTLParams) (SetContainerTTLRow, error) {
 	row := q.db.QueryRow(ctx, setContainerTTL, arg.KeepWarmSeconds, arg.ID, arg.WorkspaceID)
 	var i SetContainerTTLRow
@@ -1117,8 +1089,6 @@ where r.id = c.release_id and c.purpose <> 'serve' and c.state = 'pending'
 returning c.id
 `
 
-// Pending instances and shell containers whose workload stopped, app
-// paused or workspace is being deleted never start.
 func (q *Queries) StopUnservedPendingInstances(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, stopUnservedPendingInstances)
 	if err != nil {
@@ -1146,8 +1116,6 @@ where id = $1 and keep_warm_seconds is not null and state <> 'stopped'
   and (active_until is null or active_until < now() + make_interval(secs => keep_warm_seconds / 2.0))
 `
 
-// A call on the container is activity: it stays active for its keep-warm
-// window. Writes only when that moves active_until by a meaningful amount.
 func (q *Queries) TouchContainer(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, touchContainer, id)
 	return err
@@ -1165,7 +1133,6 @@ type UpsertContainerLeasesParams struct {
 	TtlSeconds   float64
 }
 
-// Holder keeps the containers active for ttl_seconds more.
 func (q *Queries) UpsertContainerLeases(ctx context.Context, arg UpsertContainerLeasesParams) error {
 	_, err := q.db.Exec(ctx, upsertContainerLeases, arg.ContainerIds, arg.HolderID, arg.TtlSeconds)
 	return err
@@ -1176,7 +1143,6 @@ insert into pod_states (workload_id, woken_at, parked) values ($1, now(), false)
 on conflict (workload_id) do update set woken_at = now(), parked = false
 `
 
-// A connection or Start asks for a container now.
 func (q *Queries) WakePod(ctx context.Context, workloadID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, wakePod, workloadID)
 	return err

@@ -17,31 +17,22 @@ import (
 )
 
 const (
-	readChunk = 32 << 10
-	// drainLimit bounds one synchronous drain, so a runner that keeps writing
-	// cannot hold a slot's output lock.
+	readChunk  = 32 << 10
 	drainLimit = 256 << 10
 )
 
-// outputPipe is the read end of a runner's stdout or stderr. Reads happen
-// under the slot's output lock, which is also held while the slot switches
-// attempts, so every chunk carries the attempt that was current when it left
-// the pipe. The runner flushes before it replies, so an attempt's output is
-// in the pipe before its result is in the socket.
 type outputPipe struct {
 	file    *os.File
 	raw     syscall.RawConn
 	stream  hostproto.LogStream
 	pending []byte
-	// held is decoded output that may begin a secret value.
-	held string
-	// partial is the start of a line not yet ended.
+	held    string
 	partial string
 }
 
-// partialWait is how long the start of a line waits for its end before it
-// is emitted alone, so a prompt or progress output still arrives.
 const partialWait = 50 * time.Millisecond
+
+const unattributedOutput = ""
 
 func newOutputPipe(file *os.File, stream hostproto.LogStream) (*outputPipe, error) {
 	raw, err := file.SyscallConn()
@@ -51,8 +42,6 @@ func newOutputPipe(file *os.File, stream hostproto.LogStream) (*outputPipe, erro
 	return &outputPipe{file: file, raw: raw, stream: stream}, nil
 }
 
-// readOutput copies a pipe to the outbox until the pipe closes. It waits for
-// outbox space between reads, which pushes back on the runner.
 func (sl *slot) readOutput(ctx context.Context, pipe *outputPipe) {
 	for {
 		var done bool
@@ -93,11 +82,18 @@ func (sl *slot) readOutput(ctx context.Context, pipe *outputPipe) {
 	}
 }
 
-// drainLocked emits what the current runner's pipes hold now. flush also
-// emits an incomplete UTF-8 sequence, which happens when an attempt ends.
-func (sl *slot) drainLocked(flush bool) {
-	// A shared runner's pipes carry no attempt's output; its own slot reads
-	// them.
+func (sl *slot) switchAttemptLocked(next string) (endedCancelled bool) {
+	sl.flushPipesLocked()
+	endedCancelled = sl.cancelled
+	sl.attempt, sl.cancelled = next, false
+	return endedCancelled
+}
+
+func (sl *slot) runningAttemptLocked() (string, bool) {
+	return sl.attempt, sl.attempt != "" && !sl.cancelled
+}
+
+func (sl *slot) flushPipesLocked() {
 	if sl.proc == nil || sl.shared {
 		return
 	}
@@ -112,14 +108,10 @@ func (sl *slot) drainLocked(flush bool) {
 				sl.emitLocked(pipe, sl.buf[:n], false)
 			}
 		})
-		if flush {
-			sl.emitLocked(pipe, nil, true)
-		}
+		sl.emitLocked(pipe, nil, true)
 	}
 }
 
-// emitLocked sends each completed line of data without its newline, and
-// with flush the start of a line too, which happens when an attempt ends.
 func (sl *slot) emitLocked(pipe *outputPipe, data []byte, flush bool) {
 	text := pipe.partial + sl.sup.redact.stream(&pipe.held, pipe.decode(data, flush), flush)
 	pipe.partial = ""
@@ -147,7 +139,10 @@ func (sl *slot) emitPartialLocked(pipe *outputPipe) {
 func (sl *slot) pushLineLocked(pipe *outputPipe, line string) {
 	attempt := sl.attempt
 	if sl.soleAttempt != nil {
-		attempt = sl.soleAttempt()
+		attempt = unattributedOutput
+		if sole, ok := sl.soleAttempt(); ok {
+			attempt = sole
+		}
 	}
 	sl.sup.out.push(outputMessage(attempt, pipe.stream, line))
 }
@@ -161,8 +156,6 @@ func outputMessage(attempt string, stream hostproto.LogStream, text string) *hos
 	}}}
 }
 
-// decode returns data as valid UTF-8. It holds back an incomplete trailing
-// sequence for the next read unless flush is set.
 func (p *outputPipe) decode(data []byte, flush bool) string {
 	buf := append(p.pending, data...)
 	cut := len(buf)
@@ -173,7 +166,6 @@ func (p *outputPipe) decode(data []byte, flush bool) string {
 	return strings.ToValidUTF8(string(buf[:cut]), "�")
 }
 
-// completeUTF8 returns the length of b without an incomplete final rune.
 func completeUTF8(b []byte) int {
 	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
 		if utf8.RuneStart(b[i]) {

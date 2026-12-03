@@ -19,8 +19,6 @@ import (
 // ResendAPIURL is Resend's API base URL.
 const ResendAPIURL = "https://api.resend.com"
 
-// sendTimeout bounds one send; a slow provider delays a message, never a
-// person's request, because the message is already committed.
 const sendTimeout = 10 * time.Second
 
 // ResendConfig holds the Resend credentials. APIURL is ResendAPIURL in
@@ -38,7 +36,6 @@ type Resend struct {
 	client *http.Client
 }
 
-// NewResend returns a sender for cfg.
 func NewResend(cfg ResendConfig) *Resend {
 	return &Resend{cfg: cfg, client: &http.Client{Timeout: sendTimeout}}
 }
@@ -106,7 +103,6 @@ func (r *Resend) Send(ctx context.Context, id MessageID, email Email) (string, e
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(data, &accepted); err != nil || accepted.ID == "" {
-		// Without the id no delivery report can find the message.
 		return "", errors.New("resend accepted the message without an id")
 	}
 	return accepted.ID, nil
@@ -117,9 +113,7 @@ const (
 	WebhookIDHeader        = "svix-id"
 	WebhookTimestampHeader = "svix-timestamp"
 	WebhookSignatureHeader = "svix-signature"
-	// webhookTolerance is how far a delivery's timestamp may be from now;
-	// it stops a captured delivery from being replayed later.
-	webhookTolerance = 5 * time.Minute
+	webhookTolerance       = 5 * time.Minute
 )
 
 // ErrBadSignature means a webhook delivery is not provably from Resend.
@@ -153,7 +147,6 @@ func VerifyWebhook(secret, id, timestamp, signatures string, body []byte, now ti
 	return ErrBadSignature
 }
 
-// webhookStates maps the Resend events delivery records follow.
 var webhookStates = map[string]DeliveryState{ //nolint:gochecknoglobals // Constant lookup table.
 	"email.sent":       StateSent,
 	"email.delivered":  StateDelivered,

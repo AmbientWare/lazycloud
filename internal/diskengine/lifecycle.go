@@ -22,7 +22,7 @@ import (
 func (e *Engine) Seal(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, requireState, func(p diskPaths, state *diskState) error {
 		if state.Attachment == nil {
-			if state.HeadFresh {
+			if state.Head == headEmpty {
 				return nil
 			}
 			return sealOrphanedHead(ctx, p, state)
@@ -39,8 +39,6 @@ func (e *Engine) Seal(ctx context.Context, diskID string) error {
 	})
 }
 
-// attachmentLost says what of a recorded attachment is gone, as an
-// ErrAttachmentLost, or nil while all of it runs.
 func attachmentLost(p diskPaths, state *diskState) error {
 	a := state.Attachment
 	if err := baseLost(a); err != nil {
@@ -93,7 +91,6 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 		if state.Stalled == stall || state.Attachment == nil || !state.Attachment.Mounted {
 			return nil
 		}
-		// Recorded first: a thaw of a filesystem not frozen succeeds.
 		state.Stalled = stall
 		if err := saveState(p, state); err != nil {
 			return err
@@ -105,16 +102,10 @@ func (e *Engine) Stall(ctx context.Context, diskID string, stall bool) error {
 	})
 }
 
-// seal flushes the mounted filesystem and, when the head took writes, freezes
-// it, so everything it wrote reaches the head and nothing more arrives,
-// switches the daemon to a new head and thaws. Writes still in the page cache
-// reach the device in the flush, so an idle disk is never frozen. A stalled
-// disk is frozen already and stays so.
 func seal(ctx context.Context, p diskPaths, state *diskState) error {
 	return withMonitor(ctx, p, state, func(client *qmpClient) error {
 		if state.Stalled {
-			_, err := sealFrozen(ctx, p, state, client)
-			return err
+			return sealFrozen(ctx, p, state, client)
 		}
 		mountpoint := state.Attachment.Mountpoint
 		if err := syncFilesystem(mountpoint); err != nil {
@@ -124,45 +115,40 @@ func seal(ctx context.Context, p diskPaths, state *diskState) error {
 		if err != nil {
 			return err
 		}
-		if !written && state.HeadFresh {
+		if !written && state.Head == headEmpty {
 			return nil
 		}
 		if err := freezeFilesystem(mountpoint); err != nil {
 			return err
 		}
-		_, err = sealFrozen(ctx, p, state, client)
-		return errors.Join(err, thawFilesystem(mountpoint))
+		return errors.Join(sealFrozen(ctx, p, state, client), thawFilesystem(mountpoint))
 	})
 }
 
-// sealFrozen runs while nothing writes to the head. It reports whether it
-// sealed the head under a new one.
-func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpClient) (bool, error) {
+func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpClient) error {
 	head := state.head()
 	written, err := headWritten(ctx, client, head.node())
 	if err != nil {
-		return false, err
+		return err
 	}
-	if !written && state.HeadFresh {
-		return false, nil
+	if !written && state.Head == headEmpty {
+		return nil
 	}
 	next := state.newLayer()
 	path := p.layerPath(next)
 	if err := createLayer(ctx, path, state.SizeBytes); err != nil {
-		return false, err
+		return err
 	}
-	// Recorded before the switch; reconcileHead drops it again if the switch
-	// never happened.
 	state.Layers = append(state.Layers, next)
-	wasFresh := state.HeadFresh
-	state.HeadFresh = true
+	previous := state.Head
+	state.Head = headEmpty
 	if err := saveState(p, state); err != nil {
-		return false, errors.Join(err, removeIfExists(path))
+		return errors.Join(err, removeIfExists(path))
 	}
-	rollback := func(cause error) (bool, error) {
+	rollback := func(cause error) error {
 		state.Layers = state.Layers[:len(state.Layers)-1]
-		state.HeadFresh = wasFresh
-		return false, errors.Join(cause, saveState(p, state), removeIfExists(path))
+		state.Head = previous
+		return errors.Join(cause, saveState(p, state), removeIfExists(path))
 	}
 	if err := client.execute(ctx, "blockdev-add", layerBlockdev(p, next, nil, true), nil); err != nil {
 		return rollback(err)
@@ -177,7 +163,7 @@ func sealFrozen(ctx context.Context, p diskPaths, state *diskState, client *qmpC
 		delErr := client.execute(context.WithoutCancel(ctx), "blockdev-del", map[string]any{"node-name": next.node()}, nil)
 		return rollback(errors.Join(err, delErr))
 	}
-	return true, nil
+	return nil
 }
 
 // Detach unmounts the disk, disconnects its device, stops its daemon and
@@ -209,7 +195,7 @@ func (e *Engine) Detach(ctx context.Context, diskID string) error {
 // empty, needs nothing.
 func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	return e.withDisk(ctx, diskID, loadState, func(p diskPaths, state *diskState) error {
-		if state == nil || (state.Attachment == nil && state.HeadFresh) {
+		if state == nil || (state.Attachment == nil && state.Head == headEmpty) {
 			return nil
 		}
 		if state.Attachment != nil {
@@ -224,19 +210,14 @@ func (e *Engine) Recover(ctx context.Context, diskID string) error {
 	})
 }
 
-// releaseAttachment tears down an attachment whose holder is gone or broken
-// and seals, with no daemon running, whatever reached its head. The daemon's
-// write statistics may have gone with it, so the seal does not trust them.
 func releaseAttachment(ctx context.Context, p diskPaths, state *diskState) error {
-	state.HeadFresh = false
+	state.Head = headMayHoldWrites
 	if err := teardown(ctx, p, state); err != nil {
 		return err
 	}
 	return sealOrphanedHead(ctx, p, state)
 }
 
-// sealOrphanedHead seals, with no daemon running, a head that holds writes
-// nobody sealed.
 func sealOrphanedHead(ctx context.Context, p diskPaths, state *diskState) error {
 	held, err := layerHoldsData(ctx, p, state.head())
 	if err != nil {
@@ -249,12 +230,10 @@ func sealOrphanedHead(ctx context.Context, p diskPaths, state *diskState) error 
 		}
 		state.Layers = append(state.Layers, next)
 	}
-	state.HeadFresh = true
+	state.Head = headEmpty
 	return saveState(p, state)
 }
 
-// layerHoldsData reports whether a layer maps any range of its own, data or
-// zeroes, instead of passing it through to the layer below.
 func layerHoldsData(ctx context.Context, p diskPaths, l layer) (bool, error) {
 	extents, err := mapLayers(ctx, p, []layer{l})
 	if err != nil {

@@ -32,10 +32,8 @@ const SocketEnv = "LAZYCLOUD_SUPERVISOR_SOCKET"
 const MaxMessageBytes = 64 << 20
 
 const (
-	minBackoff = 50 * time.Millisecond
-	maxBackoff = 2 * time.Second
-	// flushTimeout bounds delivery of the final messages after a drain or a
-	// load failure.
+	minBackoff   = 50 * time.Millisecond
+	maxBackoff   = 2 * time.Second
 	flushTimeout = 30 * time.Second
 )
 
@@ -61,30 +59,24 @@ type Supervisor struct {
 	out      *outbox
 	children *children
 
-	mu        sync.Mutex
-	configure *hostproto.Configure
-	// redact is set by Configure, before any slot runs.
-	redact *redactor
-	slots  []*slot
-	loaded map[*slot]bool
-	runs   chan *hostproto.RunAttempt
-	// queued maps attempts waiting for a slot to whether they were cancelled.
+	mu             sync.Mutex
+	configure      *hostproto.Configure
+	redact         *redactor
+	slots          []*slot
+	loaded         map[*slot]bool
+	runs           chan *hostproto.RunAttempt
 	queued         map[string]bool
 	ready          bool
 	loadFailedSent bool
 	draining       bool
 
-	// workers are the HTTP workers of an HTTP workload.
 	workers httpWorkers
 
-	// sockets are the ones served on the host's side of the container;
-	// detached says a Detach closed them until the next connection.
 	sockets  []hostSocket
 	detached atomic.Bool
 
 	configured chan struct{}
 	drain      chan struct{}
-	// finishing is closed once nothing more will be pushed to out.
 	finishing  chan struct{}
 	finishOnce sync.Once
 	flushed    atomic.Bool
@@ -106,8 +98,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	conn, err := grpc.NewClient("unix:"+cfg.Socket,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		// The link comes back within seconds of an agent restart or a
-		// checkpoint.
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: minBackoff, Multiplier: 1.6, Jitter: 0.2, MaxDelay: maxBackoff},
 			MinConnectTimeout: time.Second,
@@ -153,7 +143,6 @@ func Run(ctx context.Context, cfg Config) error {
 	return result
 }
 
-// work runs the slots once the agent configures them.
 func (s *Supervisor) work(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
@@ -170,8 +159,7 @@ func (s *Supervisor) work(ctx context.Context) error {
 			s.loadFailed(&hostproto.RunnerError{Type: "DevboxRootError", Message: err.Error()})
 			return ErrLoadFailed
 		}
-		// A Docker daemon keeps the privileged container's capabilities.
-		if !cfg.GetDocker() {
+		if dockerdKeepsMountPrivilege := cfg.GetDocker(); !dockerdKeepsMountPrivilege {
 			if err := dropMountPrivilege(); err != nil {
 				s.loadFailed(&hostproto.RunnerError{Type: "DevboxRootError", Message: err.Error()})
 				return ErrLoadFailed
@@ -216,7 +204,6 @@ func (s *Supervisor) work(ctx context.Context) error {
 		s.holdSocket(front)
 	}
 	g, gctx := errgroup.WithContext(ctx)
-	// HTTP workers admit concurrent requests themselves.
 	if cfg.GetInProcess() && len(slots) > 1 && front == nil {
 		g.Go(func() error { return s.runShared(gctx, cfg, slots, runs) })
 	} else {
@@ -226,7 +213,6 @@ func (s *Supervisor) work(ctx context.Context) error {
 	}
 	err := g.Wait()
 	if front != nil {
-		// Every slot has finished its requests.
 		s.dropSocket(front)
 		serveErr = front.close()
 	}
@@ -236,10 +222,8 @@ func (s *Supervisor) work(ctx context.Context) error {
 	return serveErr
 }
 
-// link keeps a ContainerLink stream open, reconnecting after the agent
-// restarts, until the final messages are delivered or ctx ends.
 func (s *Supervisor) link(ctx context.Context, client hostproto.ContainerLinkClient) error {
-	delay := minBackoff
+	retry := hostproto.NewBackoff(minBackoff, maxBackoff)
 	for {
 		connected, err := s.connect(ctx, client)
 		if s.flushed.Load() {
@@ -249,13 +233,12 @@ func (s *Supervisor) link(ctx context.Context, client hostproto.ContainerLinkCli
 			return fmt.Errorf("agent link: %w", ctx.Err())
 		}
 		if connected {
-			delay = minBackoff
+			retry.Reset()
 		}
 		s.log.Warn("agent link lost", "error", err)
-		if !hostproto.Sleep(ctx, delay) {
+		if !hostproto.Sleep(ctx, retry.Next()) {
 			return fmt.Errorf("agent link: %w", ctx.Err())
 		}
-		delay = min(delay*2, maxBackoff)
 	}
 }
 
@@ -294,8 +277,6 @@ func (s *Supervisor) connect(ctx context.Context, client hostproto.ContainerLink
 	return true, nil
 }
 
-// send delivers the outbox in order. After the last message it half-closes
-// the stream and waits for the agent to finish reading it.
 func (s *Supervisor) send(ctx context.Context, stream hostproto.ContainerLink_ConnectClient, recvDone <-chan struct{}) error {
 	for {
 		m := s.out.front()
@@ -365,9 +346,6 @@ func (s *Supervisor) dropSocket(h hostSocket) {
 	s.sockets = slices.DeleteFunc(s.sockets, func(held hostSocket) bool { return held == h })
 }
 
-// onDetach closes the host sockets and their connections for a checkpoint.
-// The agent closes the link once Detached arrives, and the next connection
-// opens the sockets again.
 func (s *Supervisor) onDetach() {
 	s.mu.Lock()
 	sockets := slices.Clone(s.sockets)
@@ -380,7 +358,6 @@ func (s *Supervisor) onDetach() {
 	s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Detached{Detached: &hostproto.Detached{}}})
 }
 
-// reattach opens again the sockets a Detach closed.
 func (s *Supervisor) reattach(ctx context.Context) {
 	if !s.detached.Swap(false) {
 		return
@@ -396,8 +373,6 @@ func (s *Supervisor) reattach(ctx context.Context) {
 	s.log.Info("reattached after a checkpoint")
 }
 
-// onConfigure creates the slots. The agent sends Configure on every
-// connection, so a repeat is ignored.
 func (s *Supervisor) onConfigure(c *hostproto.Configure) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -407,7 +382,6 @@ func (s *Supervisor) onConfigure(c *hostproto.Configure) {
 	s.configure = c
 	s.redact = newRedactor(c.GetSecretEnv())
 	if c.GetPod() != nil {
-		// A pod runs its command instead of runner slots.
 		close(s.configured)
 		return
 	}
@@ -423,8 +397,6 @@ func (s *Supervisor) onConfigure(c *hostproto.Configure) {
 	close(s.configured)
 }
 
-// onReload restarts every runner once its current work finishes, so source
-// synced into the workspace takes effect.
 func (s *Supervisor) onReload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -469,9 +441,6 @@ func (s *Supervisor) onDrain() {
 	}
 }
 
-// begin assigns a dequeued attempt to a slot unless it was cancelled while
-// queued. It holds s.mu so a concurrent cancel finds the attempt either
-// queued or running.
 func (s *Supervisor) begin(sl *slot, attempt string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -481,13 +450,11 @@ func (s *Supervisor) begin(sl *slot, attempt string) bool {
 		return false
 	}
 	sl.outMu.Lock()
-	sl.drainLocked(true)
-	sl.attempt, sl.cancelled = attempt, false
+	sl.switchAttemptLocked(attempt)
 	sl.outMu.Unlock()
 	return true
 }
 
-// cancel kills the slot running attempt, or drops it if it is still queued.
 func (s *Supervisor) cancel(attempt string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -528,7 +495,6 @@ func (s *Supervisor) slotLoaded(sl *slot) {
 	}
 }
 
-// readyMessage restates readiness and occupied slots for a new connection.
 func (s *Supervisor) readyMessage() *hostproto.SupervisorMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -543,14 +509,11 @@ func (s *Supervisor) readyMessage() *hostproto.SupervisorMessage {
 	}
 	for _, sl := range s.slots {
 		sl.outMu.Lock()
-		if sl.attempt != "" && !sl.cancelled {
-			running = append(running, sl.attempt)
+		if attempt, ok := sl.runningAttemptLocked(); ok {
+			running = append(running, attempt)
 		}
 		sl.outMu.Unlock()
 	}
-	// A slot pushes its outcome as it clears its attempt, so reading slots
-	// first finds every attempt in one place or the other. The agent accepts
-	// outcomes only for attempts it counts as running.
 	running = append(running, s.out.unreportedAttempts()...)
 	return &hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{RunningAttempts: running}}}
 }

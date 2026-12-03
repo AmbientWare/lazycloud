@@ -43,7 +43,6 @@ func function(name string) apitypes.WorkloadSpec {
 	}
 }
 
-// functionRelease reads the release the live function name of app reports runs.
 func functionRelease(t *testing.T, c *Control, ws identity.WorkspaceID, name string) (apitypes.Release, error) {
 	t.Helper()
 	id, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: name})
@@ -75,7 +74,6 @@ func TestDeployVersionsOnlyChangedSpecs(t *testing.T) {
 		t.Fatalf("defaults not resolved: %+v", spec)
 	}
 
-	// Stating a default explicitly is the same spec.
 	explicit := function("summarize")
 	timeout := 3600
 	explicit.TimeoutSeconds = &timeout
@@ -106,7 +104,6 @@ func TestDeployVersionsOnlyChangedSpecs(t *testing.T) {
 	if _, err := functionRelease(t, c, ws, "export"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pruned function read error %v, want not found", err)
 	}
-	// A pruned function is deleted, so deploying it again starts over.
 	again := deploy(t, c, ws, false, function("export"))
 	if again.Releases[0].Id == first.Releases[1].Id || *again.Releases[0].Version != 1 {
 		t.Fatalf("redeploying a pruned function reused %v at v%d", again.Releases[0].Id, *again.Releases[0].Version)
@@ -168,9 +165,6 @@ func TestDeployRequiresRegisteredSourceAndChangesNothing(t *testing.T) {
 	}
 }
 
-// A workload only the platform fleet can serve is refused when it names
-// only models the fleet does not offer; one pinned to a joined machine, or
-// in a connected account's workspace, deploys any model.
 func TestDeployRefusesGPUModelsOnlyWhereTheFleetMustServeThem(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
@@ -208,8 +202,6 @@ update workspaces set connection_id = (select id from conn) where id = $1`, uuid
 	}
 }
 
-// comingSoonGPU is a model the rate card lists but the fleet does not
-// offer, and the first model it offers.
 func comingSoonGPU(t *testing.T) (soon, offered apitypes.GpuType) {
 	t.Helper()
 	for _, m := range billing.GPUModels() {

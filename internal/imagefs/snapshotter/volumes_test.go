@@ -30,8 +30,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// upstream counts what the endpoint asks of the store, and runs before on
-// each request first and after once the store answered it.
 type upstream struct {
 	mu      sync.Mutex
 	gets    int
@@ -75,14 +73,11 @@ func (u *upstream) counts() (int, int) {
 	return u.gets, u.refused
 }
 
-// testKey is the key the test's requests to the endpoint sign with, as
-// the mount of testContainer.
 const (
 	testKey       = "test-key-0123456789abcdef"
 	testContainer = "6b8f3c64-0d1e-4b8e-9a51-2a3c9f0e7d11"
 )
 
-// testGrant reaches bucket of the test store for an hour.
 func testGrant(t *testing.T, bucket string) *imagefsproto.BucketGrant {
 	t.Helper()
 	cfg := storagetest.Config(t)
@@ -92,15 +87,11 @@ func testGrant(t *testing.T, bucket string) *imagefsproto.BucketGrant {
 	}
 }
 
-// volumeEndpoint serves the test store's bucket through volumes over a
-// cache of 32 MiB, its keys under a volume's prefix.
 func volumeEndpoint(t *testing.T, ts *testStore, up *upstream) (*volumes, string) {
 	t.Helper()
 	return serveVolumes(t, ts, up, newTestCache(t, up, 32<<20))
 }
 
-// serveVolumes serves the test store's bucket through volumes over c, its
-// keys under a volume's prefix, to testContainer's mount.
 func serveVolumes(t *testing.T, ts *testStore, up *upstream, c *frameCache) (*volumes, string) {
 	t.Helper()
 	ts.prefix = "volumes/" + uuid.NewString() + "/"
@@ -119,21 +110,17 @@ func randomBytes(seed byte, n int) []byte {
 	return p
 }
 
-// get reads url with a Range header, empty for none.
 func get(t *testing.T, url, byteRange string) (answer, []byte) {
 	t.Helper()
 	return send(t, http.MethodGet, url, byteRange, testKey)
 }
 
-// answer is a response read whole.
 type answer struct {
 	StatusCode int
 	Status     string
 	Header     http.Header
 }
 
-// send sends a request signed with key, as GeeseFS signs, with header's
-// pairs and body.
 func send(t *testing.T, method, url, byteRange, key string, header ...string) (answer, []byte) {
 	t.Helper()
 	var payload io.Reader
@@ -163,18 +150,10 @@ func send(t *testing.T, method, url, byteRange, key string, header ...string) (a
 	return answer{StatusCode: resp.StatusCode, Status: resp.Status, Header: resp.Header}, body
 }
 
-// A read of a large object is served from one version of it: the object's
-// headers come back as the store gave them, a second read reaches no store,
-// and a frame fetched after the object changed is refused by the store's
-// If-Match, so the read fails rather than mix versions, and the next read
-// returns the new version.
 func TestVolumeReadsServeOneVersion(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
 	up := &upstream{}
-	// The object fits the cache and is over a quarter of it, so it is read
-	// by frame, never whole, and its last frame lies past the read-ahead of
-	// a read of its first.
 	c := newTestCache(t, up, 64<<20)
 	_, base := serveVolumes(t, ts, up, c)
 	frames := readAheadFrames + 3
@@ -229,10 +208,6 @@ func TestVolumeReadsServeOneVersion(t *testing.T) {
 	}
 }
 
-// A read whose HEAD the store answered before an overwrite, but which
-// reached the endpoint only after a listing named the new version, answers
-// the new version: the client that listed it keeps what the read returns
-// as that version's bytes.
 func TestAReadAfterAListingAnswersTheListedVersion(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -287,10 +262,6 @@ func TestAReadAfterAListingAnswersTheListedVersion(t *testing.T) {
 	}
 }
 
-// Writes reach the store intact through the endpoint, as GeeseFS makes
-// them: small files, a multipart upload, a copy in parts as a rename of a
-// large file makes, and a delete; and a read right after a write returns
-// what was written.
 func TestVolumeWritesPassThrough(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -385,7 +356,6 @@ func TestVolumeWritesPassThrough(t *testing.T) {
 	}
 }
 
-// endpointClient signs requests to the endpoint base serves with testKey.
 func endpointClient(base string, ts *testStore) *s3.Client {
 	return s3.New(s3.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(base[:len(base)-len("/"+ts.bucket+"/"+ts.prefix)]), UsePathStyle: true,
@@ -395,8 +365,6 @@ func endpointClient(base string, ts *testStore) *s3.Client {
 	})
 }
 
-// Keys with spaces, plus signs and non-ASCII letters read through the
-// cache and write through the endpoint like any other.
 func TestVolumeKeysKeepTheirNames(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -423,8 +391,6 @@ func TestVolumeKeysKeepTheirNames(t *testing.T) {
 	}
 }
 
-// Writes of other keys leave a cached object's version standing, so its
-// reads ask the store nothing.
 func TestCachedReadsHitUnderSteadyWrites(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -465,15 +431,11 @@ func TestCachedReadsHitUnderSteadyWrites(t *testing.T) {
 	writes.Wait()
 	up.mu.Lock()
 	defer up.mu.Unlock()
-	// The version is asked again once a second, however slow the reads.
 	if asked := up.heads - heads; up.gets != gets || asked > int(elapsed/observationLife)+1 {
 		t.Fatalf("%d reads in %v under writes of other keys asked the store %d HEADs and %d GETs", reads, elapsed, asked, up.gets-gets)
 	}
 }
 
-// The endpoint answers only requests signed with the bucket's key, so one
-// workspace's mounts cannot reach another's bucket, and only for keys
-// under volumes/: a workspace's grant reaches its disks too.
 func TestTheVolumeEndpointRefusesOtherKeysAndPrefixes(t *testing.T) {
 	t.Parallel()
 	ts := newTestStore(t)
@@ -508,16 +470,12 @@ func TestTheVolumeEndpointRefusesOtherKeysAndPrefixes(t *testing.T) {
 	}
 }
 
-// Each container's mount records the objects of 1 MiB or more it reads,
-// each version once in first-read order, apart from the other mounts of its
-// workspace's bucket and at most MaxVolumeReads of them. Reads after its
-// record ended, and the mount's key once released, count for nothing.
 func TestVolumeTracesArePerContainerAndBounded(t *testing.T) {
 	ts := newTestStore(t)
 	v, base := volumeEndpoint(t, ts, &upstream{})
 	sources := volumeSources{volumes: v}
 	other, otherKey := uuid.NewString(), "other-container-key-0123"
-	if err := v.grant(v.buckets[ts.bucket].grant.workspace, testGrant(t, ts.bucket), other, otherKey, nil); err != nil {
+	if err := v.grant(v.locked.buckets[ts.bucket].grant.workspace, testGrant(t, ts.bucket), other, otherKey, nil); err != nil {
 		t.Fatal(err)
 	}
 	volume := strings.TrimSuffix(strings.TrimPrefix(ts.prefix, volumesPrefix), "/")
@@ -572,16 +530,11 @@ func TestVolumeTracesArePerContainerAndBounded(t *testing.T) {
 	}
 }
 
-// volumeRead names the object name of the test store's volume.
 func volumeRead(ts *testStore, name string) *imagefsproto.VolumeRead {
 	volume := strings.TrimSuffix(strings.TrimPrefix(ts.prefix, volumesPrefix), "/")
 	return &imagefsproto.VolumeRead{VolumeId: volume, Path: name}
 }
 
-// A warm fills the objects a trace names in its order at their current
-// versions, so their reads reach no store, an object overwritten since the
-// trace included; it stops where the host's warms would pass half the
-// cache, leaving later objects to their readers.
 func TestWarmingFillsTheTraceAtCurrentVersions(t *testing.T) {
 	ts := newTestStore(t)
 	up := &upstream{}
@@ -594,7 +547,7 @@ func TestWarmingFillsTheTraceAtCurrentVersions(t *testing.T) {
 	objects["b"] = randomBytes(6, 6<<20)
 	ts.put(t, "b", objects["b"])
 	if _, err := (volumeSources{volumes: v}).WarmVolumes(t.Context(), &imagefsproto.WarmVolumesRequest{
-		WorkspaceId: v.buckets[ts.bucket].grant.workspace, Reads: []*imagefsproto.VolumeRead{traced, volumeRead(ts, "a"), volumeRead(ts, "c")},
+		WorkspaceId: v.locked.buckets[ts.bucket].grant.workspace, Reads: []*imagefsproto.VolumeRead{traced, volumeRead(ts, "a"), volumeRead(ts, "c")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -616,16 +569,10 @@ func TestWarmingFillsTheTraceAtCurrentVersions(t *testing.T) {
 	}
 }
 
-// A read that starts an object fetches the frames after it, so the reads
-// that follow it reach no store, a read that jumps elsewhere fetches
-// nothing past itself, and the frames one read spans are fetched in
-// parallel. The object is larger than a quarter of the cache, so no fill
-// fetches it whole.
 func TestSequentialReadsFetchAheadIntoMemory(t *testing.T) {
 	ts := newTestStore(t)
 	var mu sync.Mutex
 	fetched := map[int]int{}
-	// A fetch of frame 6 waits for one of frame 7 to begin.
 	seven := make(chan struct{})
 	var parallel atomic.Bool
 	up := &upstream{before: func(r *http.Request) {

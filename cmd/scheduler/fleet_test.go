@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // A launch that EC2 never answers holds up no other fleet pass: the
@@ -52,12 +53,7 @@ func TestALaunchHoldsUpNoPreemption(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
+	exec := func(sql string, args ...any) { dbtest.Exec(t, pool, sql, args...) }
 	exec(`insert into fleet_networks (owner, region, network, checked_at) values ('platform', 'us-east-2',
 '{"vpc_id": "vpc-1", "security_group_id": "sg-1", "subnets": [{"id": "subnet-1", "zone": "us-east-2a", "zone_id": "use2-az1"}]}', now())`)
 	exec(`insert into agent_releases (version, sha256_amd64, target) values ('1.0.0', repeat('a', 64), true)`)
@@ -92,16 +88,11 @@ returning id`).Scan(&container); err != nil {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no launch reached EC2")
 	}
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	testkit.Await(t, "the reclaimed host's container stops while a launch waits on EC2", func() (string, bool) {
 		var state string
 		if err := pool.QueryRow(t.Context(), "select state from containers where id = $1", container).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
-		if state == "stopped" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the reclaimed host's container is %s while a launch waits on EC2, want stopped", state)
-		}
-	}
+		return state, state == "stopped"
+	})
 }

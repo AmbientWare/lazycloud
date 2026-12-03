@@ -16,11 +16,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// deletionBatch bounds the workspaces one deletion pass advances.
 const deletionBatch = 20
 
-// accountLoops deliver email, prune identity state and finish workspace
-// deletions.
 type accountLoops struct {
 	identity      *identity.Identity
 	notifications *notifications.Notifications
@@ -33,8 +30,6 @@ type accountLoops struct {
 	logger        *slog.Logger
 }
 
-// newAccountLoops reads the Resend settings from the environment. Without
-// LAZYCLOUD_RESEND_API_KEY emails stay queued.
 func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.Images, store *storage.Storage, listener *database.Listener, logger *slog.Logger) (*accountLoops, func()) {
 	var sender *notifications.Resend
 	if key := os.Getenv("LAZYCLOUD_RESEND_API_KEY"); key != "" {
@@ -66,8 +61,7 @@ func (a *accountLoops) loops(t ticks) []loop {
 	out := []loop{
 		{name: "housekeeping", cadence: cadence{every: t.housekeeping}, watch: tracked, pass: steps(a.logger,
 			step{what: "identity housekeeping", do: a.identity.Housekeeping},
-			step{what: "email purge", do: discardContext(a.notifications.Purge)})},
-		// A workspace with objects left reruns the pass at once.
+			step{what: "email purge", do: discardNoLogger(a.notifications.Purge)})},
 		{name: "workspace deletion", cadence: cadence{every: t.deletion, quiet: true}, wake: a.deletionWake, watch: tracked, pass: a.deleteWorkspaces},
 	}
 	if a.deliver {
@@ -82,15 +76,6 @@ func (a *accountLoops) loops(t ticks) []loop {
 	return out
 }
 
-// deleteWorkspaces advances each deleting workspace: images fails the
-// builds it started and hands finished ones to another workspace, execution
-// cancels its running tasks while planning drains its containers, and once none is
-// live, storage deletes its objects and identity removes its rows. Every
-// step is idempotent, so a crash or a second scheduler replica repeats work
-// without harm. An upload presigned before the deletion and finished after
-// it leaves bytes under the deleted workspace's prefix. Each workspace
-// deletes a bounded chunk of objects per pass; deleteWorkspaces reports
-// whether one has objects left.
 func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 	deleting, err := a.identity.DeletingWorkspaces(ctx, deletionBatch)
 	if err != nil {
@@ -111,12 +96,12 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 		if live > 0 {
 			continue
 		}
-		empty, err := a.storage.DeleteWorkspaceStorage(ctx, a.logger, ws.ID)
+		emptyBarLatePresignedUploads, err := a.storage.DeleteWorkspaceStorage(ctx, a.logger, ws.ID)
 		if err != nil {
 			a.logger.ErrorContext(ctx, "delete workspace storage", "workspace", ws.Name, "error", err)
 			continue
 		}
-		if !empty {
+		if !emptyBarLatePresignedUploads {
 			more = true
 			continue
 		}
@@ -126,7 +111,7 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 			continue
 		}
 		if !removed {
-			continue // A container became live; the next pass stops it.
+			continue
 		}
 		a.logger.InfoContext(ctx, "workspace deleted", "workspace", ws.Name, "workspace_id", ws.ID.String(),
 			"seconds", time.Since(ws.RequestedAt).Seconds())

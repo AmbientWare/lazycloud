@@ -10,11 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestPlanOnProdSnapshot runs PlanFleet on a live stack's snapshot, read
-// only, and prints its decisions: the way to see why prod's planner did
-// what it did. It needs PROD_DB (the stack's database URL) and the
-// scheduler's LAZYCLOUD_FLEET_* and LAZYCLOUD_OBJECT_STORE_REGION
-// environment, and skips without them.
 func TestPlanOnProdSnapshot(t *testing.T) {
 	url := os.Getenv("PROD_DB")
 	if url == "" {

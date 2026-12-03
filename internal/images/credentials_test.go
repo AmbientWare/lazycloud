@@ -8,7 +8,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// The documented credential names per registry, as users set them.
 func TestRegistryCredentialNames(t *testing.T) {
 	t.Parallel()
 	account := `{"type":"service_account","client_email":"a@b.iam","private_key":"k"}`

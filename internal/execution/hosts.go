@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -95,7 +94,7 @@ func (e *Execution) WakeReleasesOnHosts(ctx context.Context, tx pgx.Tx, hosts []
 // GPU work takes their room at once. Their running attempts are preempted
 // and retried. It stops them in id order.
 func (e *Execution) EvictContainers(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) error {
-	for _, id := range slices.SortedFunc(slices.Values(ids), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+	for _, id := range slices.SortedFunc(slices.Values(ids), compareUUID) {
 		if err := e.containerExited(ctx, tx, ContainerID(id), ContainerExit{
 			Reason: StopRequested, Message: "evicted for GPU work", Preempted: true,
 		}); err != nil {

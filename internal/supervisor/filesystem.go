@@ -17,8 +17,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// mountSet is the mount points other than /, which an archive or a seed of
-// the root filesystem leaves out.
 func mountSet(mounts []hostproto.Mount) map[string]bool {
 	set := make(map[string]bool, len(mounts))
 	for _, m := range mounts {
@@ -29,7 +27,6 @@ func mountSet(mounts []hostproto.Mount) map[string]bool {
 	return set
 }
 
-// archiveFilesystem streams a tar of / without its mounts as it walks.
 func (c *control) archiveFilesystem(w http.ResponseWriter, _ *http.Request) error {
 	mounts, err := hostproto.ReadMounts()
 	if err != nil {
@@ -43,23 +40,16 @@ func (c *control) archiveFilesystem(w http.ResponseWriter, _ *http.Request) erro
 	w.WriteHeader(http.StatusOK)
 	if err := writeArchive(w, "/", skip); err != nil {
 		c.log.Error("filesystem archive failed", "error", err)
-		// The status is sent; an aborted body keeps a partial archive from
-		// looking complete.
 		panic(http.ErrAbortHandler)
 	}
 	return nil
 }
 
-// writeArchive writes root's tree to w with paths relative to root, leaving
-// out the paths in skip and sockets, and keeping hardlinks and extended
-// attributes. Entries that vanish during the walk are left out.
 func writeArchive(w io.Writer, root string, skip map[string]bool) error {
 	archive := tar.NewWriter(w)
 	hardlinks := make(map[[2]uint64]string)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			// A directory the container's user cannot read is left out,
-			// as a non-root container's /root is.
 			if errors.Is(walkErr, fs.ErrNotExist) || errors.Is(walkErr, fs.ErrPermission) {
 				return nil
 			}
@@ -115,8 +105,6 @@ func archiveEntry(archive *tar.Writer, root, path string, info fs.FileInfo, hard
 	if info.IsDir() {
 		header.Name += "/"
 	}
-	// Numeric owners only: the image's names may differ from the
-	// supervisor's view of them.
 	header.Uname, header.Gname = "", ""
 	if info.Mode()&os.ModeSymlink == 0 {
 		if header.PAXRecords, err = extendedAttributes(path); err != nil {
@@ -133,8 +121,6 @@ func archiveEntry(archive *tar.Writer, root, path string, info fs.FileInfo, hard
 	}
 	var file *os.File
 	if header.Typeflag == tar.TypeReg {
-		// A file the container's user cannot read, such as /etc/shadow for
-		// a non-root user, is left out rather than failing the image.
 		file, err = os.Open(path) //nolint:gosec // the archive reads the whole filesystem
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -150,8 +136,6 @@ func archiveEntry(archive *tar.Writer, root, path string, info fs.FileInfo, hard
 	if file == nil {
 		return nil
 	}
-	// The header holds the size at stat; a file that grew is cut there and
-	// one that shrank fails the archive.
 	if _, err := io.CopyN(archive, file, header.Size); err != nil {
 		return fmt.Errorf("archive %s: %w", path, err)
 	}

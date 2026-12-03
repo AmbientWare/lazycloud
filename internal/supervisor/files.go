@@ -22,8 +22,6 @@ const (
 	maxListEntries  = 10000
 	maxDownloadSize = 64 << 20
 	maxFindMatches  = 10000
-	// maxSearchedFile is the largest file find and replace read; larger
-	// files are skipped so a search cannot exhaust the container's memory.
 	maxSearchedFile = 64 << 20
 	// TruncatedHeader marks a download cut at max_bytes.
 	TruncatedHeader = "Lazycloud-Truncated"
@@ -42,7 +40,6 @@ func containerFile(info fs.FileInfo) apitypes.ContainerFile {
 	return f
 }
 
-// queryInt reads an integer query parameter within [lo, hi].
 func queryInt(r *http.Request, name string, def, lo, hi int64) (int64, error) {
 	raw := r.URL.Query().Get(name)
 	if raw == "" {
@@ -53,21 +50,6 @@ func queryInt(r *http.Request, name string, def, lo, hi int64) (int64, error) {
 		return 0, invalid("%s must be an integer from %d to %d", name, lo, hi)
 	}
 	return v, nil
-}
-
-// fileMode turns permission bits such as 0o4755 into an os.FileMode.
-func fileMode(bits int64) os.FileMode {
-	mode := os.FileMode(bits & 0o777) //nolint:gosec // bits is validated to 0..4095
-	if bits&0o4000 != 0 {
-		mode |= os.ModeSetuid
-	}
-	if bits&0o2000 != 0 {
-		mode |= os.ModeSetgid
-	}
-	if bits&0o1000 != 0 {
-		mode |= os.ModeSticky
-	}
-	return mode
 }
 
 func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
@@ -86,10 +68,10 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 	list := apitypes.ContainerFileList{Files: []apitypes.ContainerFile{}}
 	if !info.IsDir() {
 		list.Files = append(list.Files, containerFile(info))
-		writeJSON(w, http.StatusOK, list)
+		apitypes.WriteJSON(w, http.StatusOK, list)
 		return nil
 	}
-	dir, err := os.Open(path) //nolint:gosec // see above
+	dir, err := os.Open(path) //nolint:gosec // the control API reaches any path in the container
 	if err != nil {
 		return fileError(err)
 	}
@@ -98,18 +80,16 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fileError(err)
 	}
-	// Sorting needs every name, which is cheap; only listed names are
-	// stat'ed.
 	slices.Sort(names)
 	if int64(len(names)) > limit {
 		names, list.Truncated = names[:limit], true
 	}
 	for _, name := range names {
 		child := filepath.Join(path, name)
-		info, err := os.Stat(child) //nolint:gosec // see above
+		info, err := os.Stat(child) //nolint:gosec // the control API reaches any path in the container
 		if err != nil {
 			// A link whose target is gone is still an entry.
-			info, err = os.Lstat(child) //nolint:gosec // see above
+			info, err = os.Lstat(child) //nolint:gosec // the control API reaches any path in the container
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -119,7 +99,7 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 		}
 		list.Files = append(list.Files, containerFile(info))
 	}
-	writeJSON(w, http.StatusOK, list)
+	apitypes.WriteJSON(w, http.StatusOK, list)
 	return nil
 }
 
@@ -132,12 +112,10 @@ func (c *control) statFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fileError(err)
 	}
-	writeJSON(w, http.StatusOK, containerFile(info))
+	apitypes.WriteJSON(w, http.StatusOK, containerFile(info))
 	return nil
 }
 
-// remove deletes path, which must be a directory when dir is set and must
-// not be one otherwise. A missing path is not an error.
 func remove(path string, dir bool) error {
 	info, err := os.Lstat(path) //nolint:gosec // and deletes any
 	if errors.Is(err, fs.ErrNotExist) {
@@ -152,9 +130,9 @@ func remove(path string, dir bool) error {
 	case !dir && info.IsDir():
 		return apiErr(http.StatusConflict, apitypes.Conflict, "%s is a directory", path)
 	case dir:
-		err = os.RemoveAll(path) //nolint:gosec // see above
+		err = os.RemoveAll(path) //nolint:gosec // the control API reaches any path in the container
 	default:
-		err = os.Remove(path) //nolint:gosec // see above
+		err = os.Remove(path) //nolint:gosec // the control API reaches any path in the container
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fileError(err)
@@ -198,12 +176,12 @@ func (c *control) createDirectory(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	mode := fileMode(bits)
+	mode := hostproto.FileMode(uint32(bits))        //nolint:gosec // queryInt bounds bits to 0o7777.
 	if err := os.MkdirAll(path, mode); err != nil { //nolint:gosec // the control API writes any path in the container
 		return fileError(err)
 	}
 	// MkdirAll applies the umask and leaves an existing directory alone.
-	if err := os.Chmod(path, mode); err != nil { //nolint:gosec // see above
+	if err := os.Chmod(path, mode); err != nil { //nolint:gosec // the control API reaches any path in the container
 		return fileError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -240,8 +218,6 @@ func (c *control) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	var body io.Reader
 	var size int64
 	if info.Mode().IsRegular() && info.Size() > 0 {
-		// The size at open is the download: a file growing while it is read
-		// sends what it held then.
 		size, body = info.Size(), io.LimitReader(file, info.Size())
 	} else {
 		// /proc and device files report no size, so they are read, one byte
@@ -264,7 +240,6 @@ func (c *control) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, body); err != nil {
-		// The status is sent; a short body tells the client.
 		panic(http.ErrAbortHandler)
 	}
 	return nil
@@ -279,16 +254,15 @@ func (c *control) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := writeUpload(path, r.Body, fileMode(bits)); err != nil {
+	if err := writeUpload(path, r.Body, hostproto.FileMode(uint32(bits))); err != nil { //nolint:gosec // queryInt bounds bits to 0o7777.
 		return fileError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-// writeUpload replaces path with body, creating the parent directories.
 func writeUpload(path string, body io.Reader, mode os.FileMode) error {
-	if info, err := os.Stat(path); err == nil && info.IsDir() { //nolint:gosec // see above
+	if info, err := os.Stat(path); err == nil && info.IsDir() { //nolint:gosec // the control API reaches any path in the container
 		return apiErr(http.StatusConflict, apitypes.Conflict, "%s is a directory", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // directories in the container are world-readable as with mkdir -p
@@ -302,9 +276,6 @@ func writeUpload(path string, body io.Reader, mode os.FileMode) error {
 	return err
 }
 
-// eachTextFile calls fn with every regular UTF-8 file under root that could
-// hold a match. Entries that vanish or cannot be read during the walk are
-// skipped; a missing root is an error.
 func eachTextFile(root string, fn func(path string, info fs.FileInfo, content string) (bool, error)) error {
 	if _, err := os.Stat(root); err != nil {
 		return fileError(err)
@@ -319,17 +290,11 @@ func eachTextFile(root string, fn func(path string, info fs.FileInfo, content st
 		if entry.IsDir() {
 			return nil
 		}
-		info, err := os.Stat(path)
-		// Pseudo-files such as /proc's report size 0 and may block; an
-		// empty file holds no match.
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxSearchedFile {
-			return nil //nolint:nilerr // vanished and unreadable entries are skipped
+		info, text, ok := searchableText(path)
+		if !ok {
+			return nil
 		}
-		data, err := os.ReadFile(path) //nolint:gosec // see above
-		if err != nil || !utf8.Valid(data) {
-			return nil //nolint:nilerr // see above
-		}
-		more, err := fn(path, info, string(data))
+		more, err := fn(path, info, text)
 		if err != nil {
 			return err
 		}
@@ -342,6 +307,20 @@ func eachTextFile(root string, fn func(path string, info fs.FileInfo, content st
 		return fileError(err)
 	}
 	return nil
+}
+
+func searchableText(path string) (os.FileInfo, string, bool) {
+	info, err := os.Stat(path)
+	// Pseudo-files such as /proc's report size 0 and may block; an
+	// empty file holds no match.
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxSearchedFile {
+		return nil, "", false
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // the control API reads any path in the container
+	if err != nil || !utf8.Valid(data) {
+		return nil, "", false
+	}
+	return info, string(data), true
 }
 
 func (c *control) findInFiles(w http.ResponseWriter, r *http.Request) error {
@@ -369,7 +348,6 @@ func (c *control) findInFiles(w http.ResponseWriter, r *http.Request) error {
 				found.Truncated = true
 				return false, nil
 			}
-			// Lines and columns advance incrementally over the file.
 			between := content[scanned:at]
 			if n := strings.Count(between, "\n"); n > 0 {
 				line += n
@@ -385,7 +363,7 @@ func (c *control) findInFiles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, found)
+	apitypes.WriteJSON(w, http.StatusOK, found)
 	return nil
 }
 
@@ -419,6 +397,6 @@ func (c *control) replaceInFiles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, replaced)
+	apitypes.WriteJSON(w, http.StatusOK, replaced)
 	return nil
 }

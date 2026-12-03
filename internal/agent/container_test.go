@@ -20,10 +20,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// newTestContainer is a ready container whose agent talks to a test server
-// and has no Docker container or supervisor behind it.
 func newTestContainer(t *testing.T, server *hostServer) *container {
 	t.Helper()
 	grpcServer, address := server.serve(t, "127.0.0.1:0")
@@ -31,17 +30,17 @@ func newTestContainer(t *testing.T, server *hostServer) *container {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := shortDir(t)
+	dir := testkit.ShortDir(t)
 	layers, _ := testLayerSources(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
-		cfg:    Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
-		log:    slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		host:   hostproto.NewHostServiceClient(conn),
-		http:   http.DefaultClient,
-		layers: layers,
-		ctx:    ctx,
-		drain:  ctx,
+		cfg:     Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
+		log:     slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		payload: hostproto.NewHostServiceClient(conn),
+		http:    http.DefaultClient,
+		layers:  layers,
+		ctx:     ctx,
+		drain:   ctx,
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -66,8 +65,6 @@ func (c *container) setRunning(attempts ...string) {
 	}
 }
 
-// An outcome is retried through a server outage until the server records
-// it, and its attempt keeps its slot until then.
 func TestCompletionOutlastsAServerOutage(t *testing.T) {
 	t.Parallel()
 	server := newHostServer()
@@ -84,11 +81,7 @@ func TestCompletionOutlastsAServerOutage(t *testing.T) {
 	server.mu.Unlock()
 
 	c.onFinished(succeeded(attempt))
-	for deadline := time.Now().Add(30 * time.Second); refused() < 3; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the outcome was tried %d times during the outage", refused())
-		}
-	}
+	testkit.Eventually(t, "the outcome is tried three times during the outage", func() bool { return refused() >= 3 })
 	if running := c.snapshot().GetRunningAttempts(); !slices.Equal(running, []string{attempt}) {
 		t.Fatalf("running attempts during the outage %v", running)
 	}
@@ -109,9 +102,6 @@ func TestCompletionOutlastsAServerOutage(t *testing.T) {
 	}
 }
 
-// An outcome call in flight when the agent stops keeps going, so the
-// outcome still lands, until the drain ends it, so the agent exits inside
-// its stop timeout; an outcome whose window ends makes no call past it.
 func TestOutcomeCallsEndWithTheirBound(t *testing.T) {
 	t.Parallel()
 	calls := 0
@@ -158,8 +148,6 @@ func TestOutcomeCallsEndWithTheirBound(t *testing.T) {
 	}
 }
 
-// The supervisor is untrusted: an outcome counts once, and only for an
-// attempt the agent runs.
 func TestContainerAcceptsOneOutcomePerRunningAttempt(t *testing.T) {
 	t.Parallel()
 	server := newHostServer()
@@ -190,8 +178,6 @@ func TestContainerAcceptsOneOutcomePerRunningAttempt(t *testing.T) {
 	}
 }
 
-// A supervisor that reconnects while commands flow receives every command on
-// one of its connections, and no reconnect panics the agent.
 func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	t.Parallel()
 	const commands, reconnects = 2000, 40
@@ -253,23 +239,13 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	<-enqueued
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testkit.Eventually(t, "the supervisor receives every command", func() bool {
 		mu.Lock()
-		n := len(received)
-		mu.Unlock()
-		if n == commands {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("supervisor received %d of %d commands; %d still queued", n, commands, len(l.queuedAttempts()))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return len(received) == commands
+	})
 }
 
-// A link closed before it served, as when the container fails to start,
-// releases its socket.
 func TestLinkClosedBeforeServingReleasesItsListener(t *testing.T) {
 	t.Parallel()
 	c := newTestContainer(t, newHostServer())

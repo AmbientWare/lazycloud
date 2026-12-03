@@ -18,38 +18,20 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// maxPlatformConversions bounds the platform image conversions one server
-// runs at once. Each runs once per reference and architecture across the
-// replicas, so this bounds only the work hosts naming new images can ask
-// for.
 const maxPlatformConversions = 2
 
-// maxHelloPlatformImages bounds both the platform images a Hello names and
-// the copies it says the host's containers run: a few releases' worth. It
-// bounds the work, not what a host may read.
 const maxHelloPlatformImages = 16
 
-// unknownPlatformImage is the failure of a platform image the agent names
-// that this server's release does not, as an agent of another release
-// does until it updates. The session stays open so the agent gets its
-// update.
 const unknownPlatformImage = "not a platform image of this release"
 
-// platformConversions runs the platform image conversions sessions and the
-// server's start ask for, one per reference and architecture, under the
-// server's lifetime. slots holds one token per conversion running.
 type platformConversions struct {
-	mu      sync.Mutex
-	running map[string]bool
-	slots   chan struct{}
-	wg      sync.WaitGroup
-	// failures counts the conversions that failed, by cause.
+	mu       sync.Mutex
+	running  map[string]bool
+	slots    chan struct{}
+	wg       sync.WaitGroup
 	failures *prometheus.CounterVec
 }
 
-// claim takes a slot and the key of reference and architecture, waiting for
-// a slot until ctx ends when wait is set. It reports false when it took
-// neither: the slots are full, or this server converts the image already.
 func (c *platformConversions) claim(ctx context.Context, key string, wait bool) bool {
 	select {
 	case c.slots <- struct{}{}:
@@ -73,7 +55,6 @@ func (c *platformConversions) claim(ctx context.Context, key string, wait bool) 
 	return true
 }
 
-// release frees the slot and key claim took.
 func (c *platformConversions) release(key string) {
 	c.mu.Lock()
 	delete(c.running, key)
@@ -81,9 +62,6 @@ func (c *platformConversions) release(key string) {
 	<-c.slots
 }
 
-// convertPlatform starts converting reference for architecture unless this
-// server already is, or runs maxPlatformConversions. A session that still
-// waits asks again at its next sync.
 func (s *Server) convertPlatform(reference, architecture, traceparent string) {
 	key := reference + " " + architecture
 	if s.platform.claim(s.lifetime, key, false) {
@@ -93,11 +71,7 @@ func (s *Server) convertPlatform(reference, architecture, traceparent string) {
 
 // ConvertAtStart converts platform, the platform images agents of this
 // release name, and the managed Python image of every Python version, for
-// each of architectures, in the background and within
-// maxPlatformConversions, so the first starts after a deploy find them
-// converted. Images converted or converting elsewhere cost one claim each;
-// a failure is logged, and a start that needs the image, or a host of
-// another architecture, converts it on demand. Wait waits for it.
+// each of architectures, in the background. Wait waits for it.
 func (s *Server) ConvertAtStart(platform, architectures []string) {
 	s.platform.wg.Go(func() {
 		references := slices.Clone(platform)
@@ -126,9 +100,6 @@ func (s *Server) ConvertAtStart(platform, architectures []string) {
 	})
 }
 
-// runPlatform converts reference for architecture, then releases its
-// claim. The conversion is a child of the start traceparent names that
-// asked for it, or a trace of its own.
 func (s *Server) runPlatform(key, reference, architecture, traceparent string) {
 	defer s.platform.release(key)
 	ctx, span := telemetry.StartIn(s.lifetime, s.tracer, traceparent, "images.convert_platform", trace.WithAttributes(
@@ -151,36 +122,34 @@ func (s *Server) runPlatform(key, reference, architecture, traceparent string) {
 	log(s.lifetime, msg, "image", reference, "architecture", architecture, "error", err)
 }
 
-// platformState is what a session answered for the platform images its
-// Hello named and the copies it said its containers run. answers holds,
-// per named reference or copy, when to look at it again: the renewal of
-// the grants sent or the retry of the failure sent. One not answered, such
-// as an image still converting or grants that could not be issued, is
-// due. failed holds the failure last sent per named reference. running
-// keeps only the copies that need grants of their own once the first
-// answer showed which.
 type platformState struct {
 	named   []string
 	running []string
-	answers map[string]layerGrant
-	failed  map[string]string
+	granted map[string]layerGrant
+	failed  map[string]platformFailure
+}
+
+type platformFailure struct {
+	reason  string
+	retryAt time.Time
 }
 
 func (p *platformState) due(now time.Time) bool {
 	for _, key := range slices.Concat(p.named, p.running) {
-		if _, ok := p.answers[key]; !ok {
+		_, granted := p.granted[key]
+		_, failed := p.failed[key]
+		if !granted && !failed {
 			return true
 		}
 	}
-	return anyDue(p.answers, now)
+	for _, f := range p.failed {
+		if !now.Before(f.retryAt) {
+			return true
+		}
+	}
+	return anyDue(p.granted, now)
 }
 
-// syncPlatform sends the platform images the host named once each is
-// converted, with grants and a pull login, and again before the grants
-// are due; and the reason of each that cannot be converted. It starts the
-// conversion of each still converting and waits for its outcome. The
-// copies the host's containers run get their grants renewed the same way,
-// under the reference each copies.
 func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 	p := &sess.platform
 	now := time.Now()
@@ -191,15 +160,14 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 	defer span.End()
 	var out []*hostproto.PlatformImage
 	fail := func(reference, reason string, retryAt time.Time) {
-		if p.failed[reference] != reason {
+		if p.failed[reference].reason != reason {
 			out = append(out, &hostproto.PlatformImage{Reference: reference, Failure: reason})
 		}
-		p.failed[reference] = reason
 		if retryAt.IsZero() {
-			// No conversion accepts it.
 			retryAt = now.AddDate(100, 0, 0)
 		}
-		p.answers[reference] = layerGrant{renewAt: retryAt}
+		p.failed[reference] = platformFailure{reason: reason, retryAt: retryAt}
+		delete(p.granted, reference)
 	}
 	var known []string
 	for _, reference := range p.named {
@@ -220,8 +188,6 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 	if err != nil {
 		return sess.server.grpcError(ctx, err)
 	}
-	// A copy that is a named image's current pull is answered under that
-	// name, and one the server never recorded gets nothing.
 	current := map[string]bool{}
 	for _, pull := range pulls {
 		if pull.Pull != nil {
@@ -251,8 +217,7 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 			fail(key, pull.Failure, pull.RetryAt)
 			continue
 		}
-		// A failure may be converted elsewhere before its retry.
-		if g, ok := p.answers[key]; ok && !g.due(now) && p.failed[key] == "" {
+		if g, ok := p.granted[key]; ok && !g.due(now) {
 			continue
 		}
 		answer = append(answer, due{key, pull})
@@ -281,14 +246,13 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 			}
 			continue
 		}
-		p.answers[key] = grant
+		p.granted[key] = grant
 		delete(p.failed, key)
 		used = append(used, pull.Pull.Reference)
 		out = append(out, &hostproto.PlatformImage{
 			Reference: pull.Reference, Image: pull.Pull.Reference, Auth: registryAuthOut(pull.Pull.Auth), Platform: pull.Pull.Platform, Layers: layers,
 		})
 	}
-	// Grants keep the copies live through the layer sweep while hosts run.
 	if err := sess.server.images.RecordUses(ctx, used); err != nil {
 		return sess.server.grpcError(ctx, err)
 	}

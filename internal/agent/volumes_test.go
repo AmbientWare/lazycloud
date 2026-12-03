@@ -40,10 +40,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// testGeeseFS is the pinned GeeseFS binary deploy/local/fetch-geesefs.sh
-// installs.
 func testGeeseFS(t *testing.T) string {
 	t.Helper()
 	path, err := filepath.Abs("../../bin/geesefs")
@@ -56,7 +55,6 @@ func testGeeseFS(t *testing.T) string {
 	return path
 }
 
-// testStore is the test object store's bucket and keys.
 type testStore struct {
 	endpoint, region, bucket, accessKey, secretKey string
 }
@@ -67,7 +65,6 @@ func newTestStore(t *testing.T) testStore {
 	return testStore{endpoint: cfg.Endpoint, region: cfg.Region, bucket: cfg.Bucket, accessKey: cfg.AccessKeyID, secretKey: cfg.SecretAccessKey}
 }
 
-// grant gives workspace the store's bucket for an hour.
 func (s testStore) grant(workspace string) *hostproto.ServerMessage {
 	return &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_StorageGrant{StorageGrant: &hostproto.StorageGrant{
 		WorkspaceId: workspace, Endpoint: s.endpoint, Region: s.region, Bucket: s.bucket, ForcePathStyle: true,
@@ -75,8 +72,6 @@ func (s testStore) grant(workspace string) *hostproto.ServerMessage {
 	}}}
 }
 
-// reserveMounters adds the memory of n mounters to start's, as the server
-// does.
 func reserveMounters(start *hostproto.ServerMessage, n int64) {
 	r := start.GetStart().GetResources()
 	r.MountReserveBytes = n * hostproto.MounterMemoryBytes
@@ -100,7 +95,6 @@ func volumeStart(e *env, source *hostproto.Source, workspace, volume string, rea
 	return start
 }
 
-// startVolume starts a container on the volume and waits until it is ready.
 func (e *env) startVolume(s *serverSession, source *hostproto.Source, workspace, volume string) string {
 	e.t.Helper()
 	start := volumeStart(e, source, workspace, volume, false)
@@ -109,7 +103,6 @@ func (e *env) startVolume(s *serverSession, source *hostproto.Source, workspace,
 	return start.GetStart().GetContainerId()
 }
 
-// write writes text to path in container through a task.
 func (e *env) write(container, path, text string) {
 	e.t.Helper()
 	attempt := e.task(container, `{"args": ["write", "`+path+`", "`+text+`"]}`)
@@ -118,14 +111,11 @@ func (e *env) write(container, path, text string) {
 	}
 }
 
-// read reads path in container through a task.
 func (e *env) read(container, path string) string {
 	e.t.Helper()
 	return result(e.t, e.completion(e.task(container, `{"args": ["read", "`+path+`"]}`)))
 }
 
-// mounters lists the mount containers of container, with stopped ones when
-// all is set.
 func (e *env) mounters(all bool, container string) []containertypes.Summary {
 	e.t.Helper()
 	filters := client.Filters{}.Add("label", "lazycloud.agent="+e.id).Add("label", labelKind+"="+kindMount).
@@ -137,7 +127,6 @@ func (e *env) mounters(all bool, container string) []containertypes.Summary {
 	return list.Items
 }
 
-// mounter is container's one running mount container.
 func (e *env) mounter(container string) containertypes.Summary {
 	e.t.Helper()
 	mounters := e.mounters(false, container)
@@ -147,14 +136,11 @@ func (e *env) mounter(container string) containertypes.Summary {
 	return mounters[0]
 }
 
-// sliceDir is the cgroup of container's slice.
 func (e *env) sliceDir(container string) string {
 	a := &Agent{identity: identity{HostID: e.server.hostID}}
 	return filepath.Join(cgroupRoot, "lazycloud.slice", "lazycloud-workloads.slice", a.workloadSlice(container))
 }
 
-// plantSlice makes a slice of this host's that names no container and
-// returns its cgroup.
 func (e *env) plantSlice() string {
 	e.t.Helper()
 	v := newVolumes(&Agent{identity: identity{HostID: e.server.hostID}})
@@ -170,7 +156,6 @@ func (e *env) plantSlice() string {
 	return dir
 }
 
-// cgroupOf is the cgroup of the Docker container id's first process.
 func (e *env) cgroupOf(id string) string {
 	e.t.Helper()
 	inspect, err := e.docker.ContainerInspect(context.Background(), id, client.ContainerInspectOptions{})
@@ -184,8 +169,6 @@ func (e *env) cgroupOf(id string) string {
 	return dir
 }
 
-// killGeeseFS kills the GeeseFS of a mount container, as the kernel's OOM
-// killer would.
 func (e *env) killGeeseFS(id string) {
 	e.t.Helper()
 	kill, err := e.docker.ExecCreate(context.Background(), id, client.ExecCreateOptions{Cmd: []string{"killall", "-KILL", "geesefs"}})
@@ -197,8 +180,6 @@ func (e *env) killGeeseFS(id string) {
 	}
 }
 
-// adoptedExit is how an adopted container exited: in the Hello, in a report
-// an earlier wait passed over, or in a later one.
 func (s *serverSession) adoptedExit(t *testing.T, container string) *hostproto.ContainerExit {
 	t.Helper()
 	for _, r := range s.hello.GetContainers() {
@@ -212,7 +193,6 @@ func (s *serverSession) adoptedExit(t *testing.T, container string) *hostproto.C
 	return s.phase(t, container, exited).GetExit()
 }
 
-// copyFile copies src to a new file in a new directory, with extra appended.
 func copyFile(t *testing.T, src string, extra string) string {
 	t.Helper()
 	data, err := os.ReadFile(src) //nolint:gosec // Test inputs.
@@ -226,12 +206,9 @@ func copyFile(t *testing.T, src string, extra string) string {
 	return dst
 }
 
-// volumeEnv starts an agent that mounts volumes, configured by configure,
-// and returns its session and the test's object store.
 func volumeEnv(t *testing.T, configure ...func(*Config)) (*env, *serverSession, testStore) {
 	t.Helper()
 	geesefs := testGeeseFS(t)
-	// Made first so that the mounts stop before the bucket goes.
 	store := newTestStore(t)
 	e := newEnv(t)
 	t.Cleanup(e.stopMounts)
@@ -240,11 +217,6 @@ func volumeEnv(t *testing.T, configure ...func(*Config)) (*env, *serverSession, 
 	return e, e.session(), store
 }
 
-// TestVolumesMountThroughWorkspaceBucket runs two containers on one volume:
-// what one writes lands in the workspace bucket under the volume's prefix
-// and the other reads it, while neither sees a credential. Each has a mount
-// of its own in its slice. The workload is limited to the memory it asked
-// for and the slice to that plus its mounter's reserve.
 func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -307,9 +279,6 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 	}
 }
 
-// TestLargeVolumeFilesReadWhole: model weights read whole through a volume
-// mount, one file alone and three at once, and the mounter stays inside its
-// memory.
 func TestLargeVolumeFilesReadWhole(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -362,7 +331,6 @@ func TestLargeVolumeFilesReadWhole(t *testing.T) {
 	}
 }
 
-// list lists the directory path in container through a task.
 func (e *env) list(container, path string) []string {
 	e.t.Helper()
 	var names []string
@@ -372,9 +340,6 @@ func (e *env) list(container, path string) []string {
 	return names
 }
 
-// TestPlatformVolumesShareOneMounter: a container's two volumes run on one
-// mounter of the workspace's volumes, and the container sees those two
-// only, each at its own path, not a third volume in the same bucket.
 func TestPlatformVolumesShareOneMounter(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -414,23 +379,19 @@ func TestPlatformVolumesShareOneMounter(t *testing.T) {
 	if _, err := storagetest.Client().HeadObject(t.Context(), &s3.HeadObjectInput{
 		Bucket: aws.String(store.bucket), Key: aws.String("volumes/" + first + "/a.txt"),
 	}); err != nil {
-		e.dumpMounts()
 		t.Fatalf("the first volume's file is not under its prefix: %v", err)
 	}
 }
 
-// dockerProxy passes the agent's Docker connections through to the daemon;
-// cut drops those open, as a daemon restart does.
 type dockerProxy struct {
 	mu    sync.Mutex
 	conns []net.Conn
 }
 
-// proxyDocker points the agents the test starts at a new dockerProxy.
 func proxyDocker(t *testing.T) *dockerProxy {
 	t.Helper()
 	daemon := strings.TrimPrefix(cmp.Or(os.Getenv("DOCKER_HOST"), "unix:///var/run/docker.sock"), "unix://")
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(shortDir(t), "docker.sock"))
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(testkit.ShortDir(t), "docker.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,11 +434,6 @@ func (p *dockerProxy) cut() {
 	p.conns = nil
 }
 
-// TestAMountThatDiesFailsOnlyItsContainer: two containers on one volume each
-// have a mount of their own. One's mount dying, as an out-of-memory kill
-// would, stops that container only, also after the agent lost its watch on
-// Docker; the other reads and writes on, and its mount and slice go when it
-// stops.
 func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	var docker *dockerProxy
 	e, s, store := volumeEnv(t, func(*Config) { docker = proxyDocker(t) })
@@ -497,23 +453,19 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	if got := e.read(other, "/volumes/data/shared.txt"); got != `"shared"` {
 		t.Fatalf("the other container reads %s", got)
 	}
-	e.eventually("the dead mount and its slice go", func() bool {
+	testkit.Eventually(e.t, "the dead mount and its slice go", func() bool {
 		_, err := os.Stat(e.sliceDir(heavy))
 		return len(e.mounters(true, heavy)) == 0 && os.IsNotExist(err)
 	})
 
 	s.send(t, stopCommand(other, 1))
 	s.phase(t, other, exited)
-	e.eventually("the mount and slice go with their container", func() bool {
+	testkit.Eventually(e.t, "the mount and slice go with their container", func() bool {
 		_, err := os.Stat(e.sliceDir(other))
 		return len(e.mounters(true, other)) == 0 && os.IsNotExist(err)
 	})
 }
 
-// TestMountsVerifyTheirStoreAgainstTheTrustBundle: a mount that reaches its
-// store itself, as a cloud bucket's does, trusts only the agent's CA
-// bundle: a store it does not trust fails the start at once, with the
-// certificate's error, and one it trusts mounts.
 func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	t.Parallel()
 	geesefs := testGeeseFS(t)
@@ -522,11 +474,9 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Made before the agent so that the mounts stop before the proxy goes.
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
 	t.Cleanup(proxy.Close)
 	store.endpoint = proxy.URL
-	// A CA that signed none of the store's certificates.
 	bundle, _, _ := writeCertificate(t)
 	e := newEnv(t)
 	t.Cleanup(e.stopMounts)
@@ -553,7 +503,7 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	if took > 10*time.Second {
 		t.Fatalf("start on an untrusted store failed after %s", took)
 	}
-	e.eventually("the mount that never mounted is removed", func() bool {
+	testkit.Eventually(e.t, "the mount that never mounted is removed", func() bool {
 		return len(e.mounters(true, untrusted.GetStart().GetContainerId())) == 0
 	})
 
@@ -568,10 +518,6 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	}
 }
 
-// TestVolumeMountsSurviveAnAgentUpgrade: an agent restarted with another
-// GeeseFS and trust bundle keeps the old mount for the workload on it, which
-// reads and writes on, and mounts a new start with its own. The old mount
-// stops with its workload; the new one's runs on.
 func TestVolumeMountsSurviveAnAgentUpgrade(t *testing.T) {
 	t.Parallel()
 	var before string
@@ -609,14 +555,13 @@ func TestVolumeMountsSurviveAnAgentUpgrade(t *testing.T) {
 
 	s.send(t, stopCommand(old, 1))
 	s.phase(t, old, exited)
-	e.eventually("the old mount stops with its workload", func() bool { return len(e.mounters(true, old)) == 0 })
+	testkit.Eventually(e.t, "the old mount stops with its workload", func() bool { return len(e.mounters(true, old)) == 0 })
 	e.write(current, "/volumes/data/later.txt", "later")
 	if got := e.read(current, "/volumes/data/before.txt"); got != `"before"` {
 		t.Fatalf("the new workload reads %s after the old mount stopped", got)
 	}
 }
 
-// bucketMount mounts prefix of the store's bucket read-only at path.
 func (s testStore) bucketMount(path, prefix string) *hostproto.VolumeMount {
 	return &hostproto.VolumeMount{
 		MountPath: path, ReadOnly: true,
@@ -627,7 +572,6 @@ func (s testStore) bucketMount(path, prefix string) *hostproto.VolumeMount {
 	}
 }
 
-// cloudBucketStart starts a container on mounts of one bucket.
 func cloudBucketStart(e *env, mounts ...*hostproto.VolumeMount) *hostproto.ServerMessage {
 	start := e.startCommand("app:handle", 1)
 	start.GetStart().Source = serveSource(e.t, "testdata/volumes")
@@ -636,7 +580,6 @@ func cloudBucketStart(e *env, mounts ...*hostproto.VolumeMount) *hostproto.Serve
 	return start
 }
 
-// settle waits until container is ready or has exited.
 func (s *serverSession) settle(t *testing.T, container string) *hostproto.ContainerReport {
 	t.Helper()
 	return s.until(t, 120*time.Second, func(m *hostproto.HostMessage) bool {
@@ -645,10 +588,6 @@ func (s *serverSession) settle(t *testing.T, container string) *hostproto.Contai
 	}).GetContainer()
 }
 
-// TestABucketPrefixStaysInsideItsMount: a container's mounts of one bucket
-// share a mounter, and each binds its own directory of the mount. A prefix
-// that climbs out of the mount, or runs through an object GeeseFS shows as
-// a link to the host's root, fails the start instead of binding the host.
 func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -673,11 +612,6 @@ func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 	}
 }
 
-// TestAdoptKeepsLiveMountsAndRemovesOrphans: a restarted agent keeps a
-// running container's mount, fails a container whose mount died while it
-// was away, and removes the mount, keys and slice of a container that went,
-// a slice that names no container and a mount directory without a mounter,
-// the mounts after the start.
 func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -707,8 +641,6 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	}
 	planted := e.plantSlice()
 
-	// The agent comes back without GeeseFS, which adopting needs no more
-	// than removing does.
 	e.geesefs = ""
 	e.startAgent()
 	s = e.session()
@@ -723,9 +655,7 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
 		t.Fatalf("%s was left: %v", stray, err)
 	}
-	// Mounts the agent did not adopt stop after the start, once they have
-	// stored what they hold, and their slices after them.
-	e.eventually("the orphaned mount, its keys, binds and slice and the planted slice go", func() bool {
+	testkit.Eventually(e.t, "the orphaned mount, its keys, binds and slice and the planted slice go", func() bool {
 		for _, left := range []string{keys, e.sliceDir(gone), filepath.Join(e.stateDir, "binds", mounterName(gone, 0)), planted} {
 			if _, err := os.Stat(left); !os.IsNotExist(err) {
 				return false
@@ -733,13 +663,9 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 		}
 		return len(e.mounters(true, gone)) == 0
 	})
-	e.eventually("the dead mount goes with its container", func() bool { return len(e.mounters(true, lost)) == 0 })
+	testkit.Eventually(e.t, "the dead mount goes with its container", func() bool { return len(e.mounters(true, lost)) == 0 })
 }
 
-// TestCloudBucketMountsWithItsKeys mounts two prefixes of a user's bucket
-// through one mounter with keys from the start, one of them empty, where a
-// link resolves in the container, and removes the mount, its binds and its
-// keys when the container goes.
 func TestCloudBucketMountsWithItsKeys(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
@@ -759,7 +685,6 @@ func TestCloudBucketMountsWithItsKeys(t *testing.T) {
 	s.send(t, start)
 	s.phase(t, id, ready)
 	e.mounter(id)
-	// A link inside a volume resolves in the container, as caches' links do.
 	for _, path := range []string{"/models/weights.txt", "/models/latest"} {
 		if got := e.read(id, path); got != `"from the bucket"` {
 			t.Fatalf("read %s: %s", path, got)
@@ -772,15 +697,13 @@ func TestCloudBucketMountsWithItsKeys(t *testing.T) {
 	s.send(t, stopCommand(id, 1))
 	s.phase(t, id, exited)
 	keys, binds := filepath.Join(e.stateDir, "storage", "buckets", mounterName(id, 0)), filepath.Join(e.stateDir, "binds", mounterName(id, 0))
-	e.eventually("the bucket's mount, binds and keys go with its container", func() bool {
+	testkit.Eventually(e.t, "the bucket's mount, binds and keys go with its container", func() bool {
 		_, err := os.Stat(keys)
 		_, bindsErr := os.Stat(binds)
 		return os.IsNotExist(err) && os.IsNotExist(bindsErr) && len(e.mounters(true, id)) == 0
 	})
 }
 
-// TestAStorageGrantTheHostCannotStoreIsNotAcknowledged: the server sends a
-// grant until the host acknowledges it, so only a stored grant is.
 func TestAStorageGrantTheHostCannotStoreIsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -791,7 +714,6 @@ func TestAStorageGrantTheHostCannotStoreIsNotAcknowledged(t *testing.T) {
 	stored := store.grant(uuid.NewString())
 	s.send(t, refused)
 	s.send(t, stored)
-	// Commands are acknowledged in the order they arrive.
 	s.until(t, 30*time.Second, func(m *hostproto.HostMessage) bool {
 		if acked(refused.GetCommandId())(m) {
 			t.Fatal("the host acknowledged a grant it could not store")
@@ -800,11 +722,6 @@ func TestAStorageGrantTheHostCannotStoreIsNotAcknowledged(t *testing.T) {
 	})
 }
 
-// stopMounts removes this test's binds and its other containers, then
-// stops its mount containers so GeeseFS unmounts before the state
-// directory is removed, then its slices. The other containers go first: a
-// mount whose copy a workload still holds keeps serving after its stop
-// signal, and Docker waits out the stop timeout before killing it.
 func (e *env) stopMounts() {
 	ctx := context.Background()
 	binds, _ := os.ReadDir(filepath.Join(e.stateDir, "binds"))
@@ -824,7 +741,6 @@ func (e *env) stopMounts() {
 			mounts = append(mounts, c.ID)
 			continue
 		}
-		// The agent may be removing a container it saw exit.
 		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
 			e.t.Errorf("remove test container: %v", err)
 		}
@@ -847,13 +763,9 @@ func (e *env) stopMounts() {
 	}
 }
 
-// TestAMountThatDiesDuringItsStartFailsIt: a mount that dies while the start
-// waits for another fails the start, so the workload never runs on its dead
-// bind.
 func TestAMountThatDiesDuringItsStartFailsIt(t *testing.T) {
 	t.Parallel()
 	e, s, store := volumeEnv(t)
-	// The bucket mounts; the volume waits for a grant that never comes.
 	start := e.startCommand("app:handle", 1)
 	start.GetStart().Source = serveSource(t, "testdata/volumes")
 	start.GetStart().Volumes = []*hostproto.VolumeMount{
@@ -864,9 +776,7 @@ func TestAMountThatDiesDuringItsStartFailsIt(t *testing.T) {
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
 	bucket := filepath.Join(e.stateDir, "mounts", mounterName(id, 0))
-	e.eventually("the bucket mounts", func() bool { return mounted(bucket) })
-	// The start sees the mount within a poll; a mount that dies sooner fails
-	// it as one that never came up.
+	testkit.Eventually(e.t, "the bucket mounts", func() bool { return mounted(bucket) })
 	time.Sleep(3 * mountPoll)
 
 	e.killGeeseFS(e.mounter(id).ID)
@@ -875,8 +785,6 @@ func TestAMountThatDiesDuringItsStartFailsIt(t *testing.T) {
 	}
 }
 
-// TestSlicesOutliveADroppedSystemdConnection: the agent connects to systemd
-// again once its connection drops.
 func TestSlicesOutliveADroppedSystemdConnection(t *testing.T) {
 	t.Parallel()
 	v := newVolumes(&Agent{identity: identity{HostID: uuid.NewString()}})
@@ -891,8 +799,6 @@ func TestSlicesOutliveADroppedSystemdConnection(t *testing.T) {
 	}
 }
 
-// testVolumeCacheLib builds the preload library workloads open cached
-// volume objects through.
 func testVolumeCacheLib(t *testing.T) string {
 	t.Helper()
 	src, err := filepath.Abs("../../deploy/agent/volume-cache/volume_cache.c")
@@ -906,13 +812,6 @@ func testVolumeCacheLib(t *testing.T) string {
 	return lib
 }
 
-// TestPlatformVolumesMountThroughTheSnapshotter: the mount container of a
-// container's platform volumes reaches only the snapshotter's loopback
-// endpoint and holds only its container's key, no store credential. What
-// one container writes, another container's mount reads, symlinks
-// included; a file read whole is linked for the workload, which opens the
-// host's copy in place of the mount's; and a file overwritten in the
-// bucket reads anew once listed again.
 func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	e, s, store := volumeEnv(t, func(c *Config) { c.VolumeCacheLib = testVolumeCacheLib(t) })
 	source := serveSource(t, "testdata/volumes")
@@ -959,16 +858,14 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 		t.Fatalf("readlink: %s", got)
 	}
 	linked := filepath.Join(layersource.VolumeLinkDir, workspace, volume, "model.bin")
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if body, err := os.ReadFile(linked); err == nil { //nolint:gosec // The test's own volume.
-			if got := sha256.Sum256(body); `"`+hex.EncodeToString(got[:])+`"` != sum {
-				t.Fatal("the linked file differs from the volume's")
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s is not linked 30 s after it was read whole", linked)
-		}
+	var body []byte
+	testkit.Eventually(t, linked+" is linked once read whole", func() bool {
+		var err error
+		body, err = os.ReadFile(linked) //nolint:gosec // The test's own volume.
+		return err == nil
+	})
+	if got := sha256.Sum256(body); `"`+hex.EncodeToString(got[:])+`"` != sum {
+		t.Fatal("the linked file differs from the volume's")
 	}
 	if got := result(t, e.completion(e.task(reader, `{"args": ["opened", "/volumes/data/model.bin"]}`))); got != "true" {
 		t.Fatalf("a read of the linked file opens the mount's copy: %s", got)
@@ -981,40 +878,22 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The reader reads at once, while its mount's stat cache may still hold
-	// the old version, and reads the new bytes once its mount has seen them,
-	// within the stat cache's TTL.
 	want := sha256.Sum256(rewritten)
 	sum = `"` + hex.EncodeToString(want[:]) + `"`
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	testkit.Await(t, "the container reads the overwrite "+sum, func() (string, bool) {
 		if names := e.list(reader, "/volumes/data"); !slices.Contains(names, "model.bin") {
 			t.Fatalf("the volume lists %v", names)
 		}
 		got := result(t, e.completion(e.task(reader, `{"args": ["sum", "/volumes/data/model.bin"]}`)))
-		if got == sum {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("5 s after the overwrite the container reads %s, want %s", got, sum)
-		}
-	}
+		return got, got == sum
+	})
 }
 
-// mountStops waits until container's mounts stopped, within their flush
-// window.
 func (e *env) mountStops(container string) {
 	e.t.Helper()
-	for deadline := time.Now().Add(mounterFlushSeconds * time.Second); len(e.mounters(true, container)) > 0; time.Sleep(time.Second) {
-		if time.Now().After(deadline) {
-			e.dumpMounts()
-			e.t.Fatal("the mount did not stop within its flush window")
-		}
-	}
+	testkit.Eventually(e.t, "the mount stops", func() bool { return len(e.mounters(true, container)) == 0 })
 }
 
-// dumpMounts logs, for a test that mounts volumes and timed out, what
-// names the cause: each mount container's output and processes, with
-// their states, and the agent's goroutines.
 func (e *env) dumpMounts() {
 	if e.geesefs == "" {
 		return
@@ -1045,11 +924,6 @@ func (e *env) dumpMounts() {
 	_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
 }
 
-// TestWritesJustBeforeAStopAreStored: a container that writes many small
-// files and renames a large one, then stops at once, leaves every file in
-// the bucket under its name once its mount stopped, on a platform volume
-// through the snapshotter and on a cloud bucket its mount reaches itself,
-// though storing them takes a while.
 func TestWritesJustBeforeAStopAreStored(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1074,8 +948,6 @@ func TestWritesJustBeforeAStopAreStored(t *testing.T) {
 				t.Fatal(err)
 			}
 			forward := httputil.NewSingleHostReverseProxy(target)
-			// Uploads take as long as from another region; the writes do not
-			// wait for them.
 			distant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPut {
 					time.Sleep(200 * time.Millisecond)
@@ -1129,9 +1001,6 @@ func TestWritesJustBeforeAStopAreStored(t *testing.T) {
 	}
 }
 
-// TestAStartReportsTheVolumeObjectsItRead: a start asked to record its
-// volume reads reports, once its first task ends, the objects that task
-// read.
 func TestAStartReportsTheVolumeObjectsItRead(t *testing.T) {
 	e, s, store := volumeEnv(t)
 	source := serveSource(t, "testdata/volumes")

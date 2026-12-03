@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 // reloadingAccount is an account with automatic reload on, a card and a
@@ -105,9 +107,8 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 	go func() { _, err := f.billing.Meter(t.Context()); done <- err }()
 	// Metering queues on the balance the rollup holds.
 	for len(done) == 0 {
-		var waiting int
-		if err := f.pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+		waiting, err := dbtest.LockWaits(t.Context(), f.pool)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if waiting > 0 {

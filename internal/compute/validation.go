@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -19,20 +18,15 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// validationFailure is why an authorization failed its check.
 type validationFailure struct {
 	code    AuthorizationError
 	message string
-	// step is where the setup's stack stands when the failure is the
-	// customer still setting it up, so a connection without a working
-	// authorization keeps waiting.
-	step *SetupStep
+	step    *SetupStep
 }
 
-// setupFailure is a failure of an authorization that has never validated,
-// at step.
 func setupFailure(step SetupStep, code AuthorizationError, format string, args ...any) *validationFailure {
 	f := fail(code, format, args...)
 	f.step = &step
@@ -45,10 +39,8 @@ func fail(code AuthorizationError, format string, args ...any) *validationFailur
 	return &validationFailure{code: code, message: database.Truncate(fmt.Sprintf(format, args...), maxMessage)}
 }
 
-// maxMessage bounds the error and phase messages stored for users.
 const maxMessage = 512
 
-// validated is what a passing check learned.
 type validated struct {
 	stackID         string
 	nodeRoleARN     string
@@ -61,7 +53,7 @@ type validated struct {
 func (c *Compute) Validate(ctx context.Context, account identity.UserID) (Connection, error) {
 	row, err := c.queries.ConnectionOfAccount(ctx, uuid.UUID(account))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Connection{}, &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
+		return Connection{}, connectionNotFound()
 	}
 	if err != nil {
 		return Connection{}, fmt.Errorf("read connection: %w", err)
@@ -72,27 +64,17 @@ func (c *Compute) Validate(ctx context.Context, account identity.UserID) (Connec
 	return c.connectionByID(ctx, row.ID)
 }
 
-// validateConnection runs one validation. The connection moves to
-// validating in one transaction, AWS is checked outside any, and the
-// outcome applies only if no other change bumped the revision meanwhile.
 func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual bool) error {
 	var target Authorization
 	var conn Connection
 	var revision int32
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, err := q.LockConnection(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
-		}
+		row, locked, err := lockedConnection(ctx, q, q.LockConnection, id)
 		if err != nil {
-			return fmt.Errorf("lock connection: %w", err)
+			return err
 		}
-		auths, err := q.ConnectionAuthorizations(ctx, id)
-		if err != nil {
-			return fmt.Errorf("read authorizations: %w", err)
-		}
-		conn = connectionOf(row, auths)
+		conn = locked
 		switch conn.Phase {
 		case ConnDraining, ConnRevoking, ConnVerifying, ConnActionRequire, ConnRetiring:
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "AWS account connection is being removed"}
@@ -149,7 +131,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 		if row.Revision != revision {
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "AWS account connection validation was superseded"}
 		}
-		attempts := int(row.StepAttempts) + 1
+		attempts := row.StepAttempts + 1
 		if failure != nil {
 			if err := q.AuthorizationFailed(ctx, AuthorizationFailedParams{
 				ID: target.ID, ErrorCode: new(string(failure.code)), ErrorMessage: &failure.message, SetupStep: (*string)(failure.step),
@@ -166,8 +148,8 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			return setPhase(ctx, q, id, phase, new(time.Now().Add(nextCheck(target, failure, attempts))), attempts, nil)
 		}
 		if err := q.AuthorizationValidated(ctx, AuthorizationValidatedParams{
-			ID: target.ID, StackID: nilIfEmpty(result.stackID),
-			NodeRoleArn: nilIfEmpty(result.nodeRoleARN), NodeInstanceProfile: nilIfEmpty(result.instanceProfile),
+			ID: target.ID, StackID: pick.NilIfZero(result.stackID),
+			NodeRoleArn: pick.NilIfZero(result.nodeRoleARN), NodeInstanceProfile: pick.NilIfZero(result.instanceProfile),
 		}); err != nil {
 			return fmt.Errorf("record validation: %w", err)
 		}
@@ -196,39 +178,17 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 	return nil
 }
 
-func nilIfEmpty(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-// checkAuthorization proves the platform can act through the role: it
-// assumes the role with the external ID, confirms the role refuses
-// AssumeRole without it, and reads the stack's outputs.
 func (c *Compute) checkAuthorization(ctx context.Context, conn Connection, a Authorization) (validated, error) {
 	clients := c.aws()
 	session := "lazycloud-validate-" + conn.ID.String()[:8]
 	assumed := clients.assume(a.RoleARN, a.externalID, session, conn.ID.String())
 	identity, err := clients.sts(assumed, a.Region).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		if (accessDenied(err) || awsCode(err) == "") && a.SetupStep != nil {
-			// The stack makes the role early and a rollback deletes it, so
-			// a role refused after the stack was seen means the stack failed.
-			// A failed stack keeps its name, so the console link cannot
-			// create it again until it is deleted.
-			if *a.SetupStep == SetupWaitingForStack {
-				return validated{}, setupFailure(SetupWaitingForStack, ErrAssumeRoleDenied,
-					"AWS refused AssumeRole on %s: stack %s is not created yet: %s", a.RoleARN, a.StackName, describeAWSError(err))
-			}
-			if *a.SetupStep == SetupStackFailed && a.ErrorCode != nil {
-				// The reason recorded when the stack was seen failing stays.
-				return validated{}, setupFailure(SetupStackFailed, *a.ErrorCode, "%s", a.ErrorMessage)
-			}
-			return validated{}, setupFailure(SetupStackFailed, ErrAssumeRoleDenied,
-				"stack %s failed and AWS deleted its role; delete the stack in CloudFormation, then create it again", a.StackName)
-		}
-		if accessDenied(err) || awsCode(err) == "" {
+		refused := accessDenied(err) || awsCode(err) == ""
+		switch {
+		case refused && a.SetupStep != nil:
+			return validated{}, roleRefusedDuringSetup(a, err)
+		case refused:
 			return validated{}, fail(ErrAssumeRoleDenied, "AWS refused AssumeRole on %s with its external ID: %s", a.RoleARN, describeAWSError(err))
 		}
 		return validated{}, fail(ErrUpstreamUnavailabl, "AWS STS: %s", describeAWSError(err))
@@ -254,12 +214,28 @@ func (c *Compute) checkAuthorization(ctx context.Context, conn Connection, a Aut
 	}, nil
 }
 
+func roleRefusedDuringSetup(a Authorization, err error) *validationFailure {
+	stackNotCreatedYet := *a.SetupStep == SetupWaitingForStack
+	stackSeenFailing := *a.SetupStep == SetupStackFailed && a.ErrorCode != nil
+	switch {
+	case stackNotCreatedYet:
+		return setupFailure(SetupWaitingForStack, ErrAssumeRoleDenied,
+			"AWS refused AssumeRole on %s: stack %s is not created yet: %s", a.RoleARN, a.StackName, describeAWSError(err))
+	case stackSeenFailing:
+		return setupFailure(SetupStackFailed, *a.ErrorCode, "%s", a.ErrorMessage)
+	}
+	return rollbackDeletedRole(a)
+}
+
+func rollbackDeletedRole(a Authorization) *validationFailure {
+	return setupFailure(SetupStackFailed, ErrAssumeRoleDenied,
+		"stack %s failed and AWS deleted its role; delete the stack in CloudFormation, then create it again", a.StackName)
+}
+
 func (c *Compute) assumeWithoutExternalID(role, session string) awsScope {
 	return awsScope{credentials: aws.NewCredentialsCache(stsAssume{client: c.sts, role: role, session: session})}
 }
 
-// stsAssume assumes a role without an external ID, to prove the role
-// demands one.
 type stsAssume struct {
 	client  *sts.Client
 	role    string
@@ -314,7 +290,6 @@ func (c *Compute) checkStack(ctx context.Context, clients awsClients, scope awsS
 	}, nil
 }
 
-// advanceConnection runs a connection's due background step.
 func (c *Compute) advanceConnection(ctx context.Context, id uuid.UUID) error {
 	conn, err := c.connectionByID(ctx, id)
 	if apitypes.CodeOf(err) == apitypes.NotFound {
@@ -344,7 +319,6 @@ func (c *Compute) advanceConnection(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// accountOfRole is the account id in a role ARN.
 func accountOfRole(arn string) string {
 	if m := roleARNPattern.FindStringSubmatch(arn); m != nil {
 		return m[2]
@@ -352,28 +326,17 @@ func accountOfRole(arn string) string {
 	return ""
 }
 
-// setupChecks is how long after it starts a setup is checked every
-// setupCheck; later checks back off. CloudFormation creates the stack in
-// about three minutes once the customer starts it.
 const setupChecks = 30 * time.Minute
 
-// setupCheck is how often a setup is checked while the customer sets up
-// the stack, so each step shows within seconds of AWS reaching it. A
-// check before the role exists is one refused AssumeRole.
 const setupCheck = 2 * time.Second
 
-// nextCheck is when a failed validation runs again: every setupCheck
-// while the customer sets up the stack, and otherwise backing off up to
-// five minutes apart.
-func nextCheck(a Authorization, failure *validationFailure, attempts int) time.Duration {
+func nextCheck(a Authorization, failure *validationFailure, attempts int32) time.Duration {
 	if failure.step != nil && time.Since(a.CreatedAt) < setupChecks {
 		return setupCheck
 	}
-	return time.Duration(math.Min(math.Pow(2, float64(attempts-1)), 300)) * time.Second
+	return pick.Doubled(time.Second, 300*time.Second, int(attempts-1))
 }
 
-// stackProgress says what CloudFormation is creating in stack: the
-// resource whose newest event is CREATE_IN_PROGRESS.
 func stackProgress(ctx context.Context, cf *cloudformation.Client, stack cftypes.Stack) string {
 	creating := "AWS is creating the stack"
 	out, err := cf.DescribeStackEvents(ctx, &cloudformation.DescribeStackEventsInput{StackName: stack.StackId})
@@ -404,8 +367,6 @@ func stackProgress(ctx context.Context, cf *cloudformation.Client, stack cftypes
 	return creating
 }
 
-// stackFailure is why CloudFormation failed to create stack: its earliest
-// failed event, or the stack's own reason when its events cannot be read.
 func stackFailure(ctx context.Context, cf *cloudformation.Client, stack cftypes.Stack) string {
 	reason := cmp.Or(aws.ToString(stack.StackStatusReason), string(stack.StackStatus))
 	out, err := cf.DescribeStackEvents(ctx, &cloudformation.DescribeStackEventsInput{StackName: stack.StackId})

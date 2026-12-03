@@ -14,28 +14,16 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// Pods, devboxes, sandboxes and shell containers run a command under the
-// supervisor instead of runner slots, and never claim tasks.
 const (
-	// controlSocketName is where every supervisor serves its control API,
-	// beside the link socket.
 	controlSocketName      = "control.sock"
 	containerControlSocket = containerLinkDir + "/" + controlSocketName
-	// devboxRoot is where a devbox's root disk is mounted; the supervisor
-	// makes it the root of the command and every session.
-	devboxRoot       = "/lazycloud/root"
-	devboxWorkingDir = "/root"
-	// labelPod holds the container's PodProcess without its SSH host key,
-	// so an adopted pod is configured the same way again; the key is in
-	// sshHostKeyFile in the container's directory.
-	labelPod       = "lazycloud.pod"
-	labelDocker    = "lazycloud.docker"
-	sshHostKeyFile = "ssh_host_key"
+	devboxRoot             = "/lazycloud/root"
+	devboxWorkingDir       = "/root"
+	labelPod               = "lazycloud.pod"
+	labelDocker            = "lazycloud.docker"
+	sshHostKeyFile         = "ssh_host_key"
 )
 
-// podProcess resolves what the supervisor runs for a pod start: the given
-// command, or else the image's own entrypoint and command, unless the pod
-// idles.
 func (a *Agent) podProcess(ctx context.Context, spec *hostproto.StartContainer) (*hostproto.PodProcess, error) {
 	pod := spec.GetPod()
 	process := &hostproto.PodProcess{
@@ -68,9 +56,6 @@ func (a *Agent) podProcess(ctx context.Context, spec *hostproto.StartContainer) 
 	return process, nil
 }
 
-// podLabels records a pod's process for adoption. The SSH host key goes to
-// a file only the agent reads, not to a label anyone with Docker access
-// sees.
 func (c *container) podLabels(labels map[string]string) error {
 	if c.docker {
 		labels[labelDocker] = "true"
@@ -102,7 +87,6 @@ func (c *container) podLabels(labels map[string]string) error {
 	return nil
 }
 
-// podFromLabels restores what podLabels recorded.
 func (c *container) podFromLabels(labels map[string]string) error {
 	c.docker = labels[labelDocker] == "true"
 	c.checkpointable = labels[labelCheckpointable] == "true"
@@ -125,8 +109,6 @@ func (c *container) podFromLabels(labels map[string]string) error {
 	return nil
 }
 
-// onCommandExited records that a pod's command ended on its own; the
-// supervisor exits with its code next.
 func (c *container) onCommandExited(exited *hostproto.CommandExited) {
 	if c.pod == nil {
 		c.log.Warn("ignoring a command exit from a container that runs no command")

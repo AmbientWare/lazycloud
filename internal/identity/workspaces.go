@@ -28,10 +28,7 @@ type PlaceWorkspace func(ctx context.Context, tx pgx.Tx) (uuid.UUID, error)
 // is nil. Only platform administrators create workspaces, with an account
 // credential.
 func (i *Identity) CreateOwnedWorkspace(ctx context.Context, p Principal, name string, place PlaceWorkspace) (Workspace, error) {
-	if !p.IsAdmin {
-		return Workspace{}, ErrAdminRequired
-	}
-	if err := p.RequireAccount("create workspaces"); err != nil {
+	if err := requireAccountAdmin(p, "create workspaces"); err != nil {
 		return Workspace{}, err
 	}
 	var ws Workspace
@@ -74,7 +71,7 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 		return Workspace{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace name %s is already in use", newName)}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Workspace{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace %s is being deleted", ws.Name)}
+		return Workspace{}, errWorkspaceDeleting(ws.Name)
 	}
 	if err != nil {
 		return Workspace{}, fmt.Errorf("rename workspace: %w", err)
@@ -90,10 +87,7 @@ func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newNa
 // scheduler finishes the deletion. Only platform administrators delete
 // workspaces, and the last active workspace stays.
 func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	if !p.IsAdmin {
-		return Workspace{}, ErrAdminRequired
-	}
-	if err := p.RequireAccount("delete workspaces"); err != nil {
+	if err := requireAccountAdmin(p, "delete workspaces"); err != nil {
 		return Workspace{}, err
 	}
 	var ws Workspace
@@ -111,7 +105,6 @@ func (i *Identity) DeleteWorkspace(ctx context.Context, p Principal, name string
 		}
 		ws = Workspace{ID: WorkspaceID(row.ID), Name: row.Name, State: WorkspaceState(row.State), CreatedAt: row.CreatedAt}
 		if ws.State == WorkspaceDeleting {
-			// Resuming: wake the scheduler, which retries on its own too.
 			return database.Notify(ctx, tx, ChannelWorkspace, ws.ID.String())
 		}
 		others, err := q.CountOtherActiveWorkspaces(ctx, row.ID)

@@ -5,33 +5,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 )
 
-// An event reaches each enabled webhook of its workspace that takes its type
-// and either names its app among others or names none, signed with the workspace signing key;
-// each webhook records its delivery.
 func TestWebhookEventsReachTheWebhooksThatTakeThem(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := dbtest.New(t)
-	vault := newSecrets(t, pool)
+	vault := secretstest.New(t, pool)
 	srv := &target{statuses: []int{http.StatusBadGateway}}
 	server := httptest.NewServer(srv)
 	defer server.Close()
-	var ws, other uuid.UUID
-	if err := pool.QueryRow(ctx, "insert into workspaces (name) values ('ws') returning id").Scan(&ws); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, "insert into workspaces (name) values ('other') returning id").Scan(&other); err != nil {
-		t.Fatal(err)
-	}
+	const workspaceName = "acme"
+	ws, other := dbtest.NewWorkspace(t, pool, workspaceName), dbtest.NewWorkspace(t, pool, "other")
 	hooks := NewWebhooks(pool)
 	create := func(workspace uuid.UUID, path string, apps []string, enabled bool, events ...apitypes.WebhookEvent) apitypes.Webhook {
 		t.Helper()
@@ -59,20 +51,7 @@ func TestWebhookEventsReachTheWebhooksThatTakeThem(t *testing.T) {
 	}
 
 	c := newCallbacks(t, pool, vault, true)
-	deadline := time.Now().Add(time.Minute)
-	for len(srv.requests()) < 3 {
-		if _, err := c.Deliver(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d requests arrived, want 2 deliveries and 1 retry", len(srv.requests()))
-		}
-		if next, ok, err := c.NextDue(ctx); err != nil {
-			t.Fatal(err)
-		} else if ok {
-			time.Sleep(time.Until(next))
-		}
-	}
+	deliverUntil(t, c, func() bool { return len(srv.requests()) >= 3 })
 
 	key, err := vault.SigningKey(ctx, identity.WorkspaceID(ws))
 	if err != nil {
@@ -92,7 +71,7 @@ func TestWebhookEventsReachTheWebhooksThatTakeThem(t *testing.T) {
 		if err := json.Unmarshal(got.body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Type != "task.failed" || got.header.Get("X-Webhook-Event") != body.Type || body.Workspace != "ws" || body.Data["task_id"] != "t1" || got.header.Get("X-Webhook-ID") != body.ID {
+		if body.Type != "task.failed" || got.header.Get("X-Webhook-Event") != body.Type || body.Workspace != workspaceName || body.Data["task_id"] != "t1" || got.header.Get("X-Webhook-ID") != body.ID {
 			t.Fatalf("delivered %s with headers %v", got.body, got.header)
 		}
 		if eventID != "" && body.ID != eventID {

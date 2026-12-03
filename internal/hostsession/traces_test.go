@@ -13,14 +13,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// TestStartupTracesStayWithTheirWorkspace: a start of an image the
-// workspace has no trace of asks the host to record one; the trace the
-// host reports for its container comes with the workspace's next start of
-// that image, and with no start of another workspace's; a trace naming a
-// frame the image does not have, or a container the host does not run, is
-// dropped.
 func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -51,12 +46,13 @@ func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 	report(uuid.New(), &imagefsproto.FrameRead{Layer: 0, Frame: 0})
 	traced := []*imagefsproto.FrameRead{{Layer: 1, Frame: 0}, {Layer: 0, Frame: 0}}
 	report(mine, traced...)
-	var stored int
-	for deadline := time.Now().Add(5 * time.Second); stored == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	stored := testkit.Await(t, "a trace is stored", func() (int, bool) {
+		var stored int
 		if err := h.pool.QueryRow(t.Context(), `select count(*) from image_traces where reference = $1`, ref).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
-	}
+		return stored, stored > 0
+	})
 	if stored != 1 {
 		t.Fatalf("%d traces stored, want the valid one", stored)
 	}
@@ -92,10 +88,6 @@ func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 	}
 }
 
-// TestVolumeTracesComeBackWithTheirWorkload: a workload's first start that
-// mounts a volume asks the host to record what it reads, and the trace the
-// host reports for its container comes with the workload's next start. A
-// trace for a container another host runs is dropped.
 func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
@@ -129,12 +121,13 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 	report(theirs, theirMounts[0].Volume.String(), "theirs.bin")
 	volume := first.GetVolumes()[0].GetVolume().GetVolumeId()
 	report(mine, volume, "model.bin", "vae.bin")
-	var stored int
-	for deadline := time.Now().Add(5 * time.Second); stored == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	stored := testkit.Await(t, "a trace is stored", func() (int, bool) {
+		var stored int
 		if err := h.pool.QueryRow(t.Context(), `select count(*) from volume_traces`).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
-	}
+		return stored, stored > 0
+	})
 	if stored != 1 {
 		t.Fatalf("%d volume traces stored, want the host's own container's", stored)
 	}
@@ -154,7 +147,6 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 	}
 }
 
-// openPeer opens a session whose Hello names the host's volume peer address.
 func openPeer(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, address string) hostStream {
 	t.Helper()
 	stream, err := client.Session(ctx)
@@ -169,12 +161,6 @@ func openPeer(t *testing.T, ctx context.Context, client hostproto.HostServiceCli
 	return stream
 }
 
-// TestVolumePeersStayInTheirRegionAndWorkspace: a start that mounts a
-// platform volume names the other hosts of its region that run the
-// workspace's containers and serve a volume cache, not the host itself, a
-// host of another region or one running another workspace's containers,
-// and the workspace's storage grant carries the same peer key on every
-// host of the workspace.
 func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -191,8 +177,6 @@ func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	}
 	h.startingWith(other, spec)
 
-	// The others are online with their addresses before the host syncs:
-	// each has sent its first command.
 	grant := func(ctx context.Context, address string) *hostproto.StorageGrant {
 		t.Helper()
 		in := commands(t, openPeer(t, ctx, h.client, address))

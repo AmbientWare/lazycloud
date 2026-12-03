@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,11 +30,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// maxRequestBytes bounds a request body. A submit of large inputs is the
-// biggest request; one 16 MiB cloudpickle input is about 22 MiB as base64.
-const maxRequestBytes = 64 << 20
+const (
+	base64InputBytes        = (execution.MaxPayloadBytes + 2) / 3 * 4
+	largestInputsPerRequest = 3
+	maxRequestBytes         = largestInputsPerRequest * base64InputBytes
+)
 
-// Owners are the domain owners the API invokes.
 type Owners struct {
 	Identity      *identity.Identity
 	Control       *control.Control
@@ -49,19 +49,13 @@ type Owners struct {
 	Billing       *billing.Billing
 	Compute       *compute.Compute
 	Observability *observability.Observability
-	// Changes fans out the workspace change streams.
-	Changes *observability.Changes
-	// Listener wakes waits on task, image build and queue changes. It must
-	// listen on database.ChannelTask, ChannelTaskFinished, ChannelImageBuild,
-	// ChannelImageBuildLog and storage.ChannelQueue.
+	Changes       *observability.Changes
+	// Listener must listen on Channels.
 	Listener *database.Listener
-	// Edge describes HTTP workloads and owns custom domains.
-	Edge *edge.Edge
-	// SSH signs certificates and lists the pods that serve SSH.
-	SSH *execution.SSHKeys
+	Edge     *edge.Edge
+	SSH      *execution.SSHKeys
 }
 
-// Config is what the transport needs beyond the owners.
 type Config struct {
 	// PublicURL is the dashboard origin. Cookie-authenticated requests that
 	// change state must send it as their Origin, and device logins point
@@ -76,45 +70,54 @@ type Config struct {
 	AgentDistDir string
 }
 
-// recommendedClientHeader carries Config.ClientReleaseVersion.
+// Channels are the notification channels Owners.Listener must listen on.
+func Channels() []database.Channel {
+	return []database.Channel{
+		database.ChannelTask, database.ChannelTaskFinished, database.ChannelLogs, database.ChannelClaim, database.ChannelContainerOp,
+		database.ChannelImageBuild, database.ChannelImageBuildLog, execution.ChannelContainerLog, storage.ChannelQueue,
+	}
+}
+
 const recommendedClientHeader = "X-Lazycloud-Recommended-Client-Version"
 
-// NewHandler serves the public API: it limits the body, authenticates the
-// bearer token or session cookie, validates the request against document,
-// the parsed OpenAPI document from GetSpec, and dispatches to the
-// operation. Browser sign-in and provider webhooks are served beside it.
-// Parsing the document costs hundreds of milliseconds, so a process parses
-// it once and shares it between its handlers; they only read it.
-func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) http.Handler {
-	s, ops := newServer(document, owners, cfg, logger, requireScheme)
+// NewHandler serves the public API, browser sign-in and provider webhooks.
+// document is the parsed OpenAPI document from GetSpec; handlers only read
+// it, so one parse may serve every handler of a process.
+func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) (http.Handler, error) {
+	s, ops, err := newServer(document, owners, cfg, logger, requireScheme)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+signInStartPath, s.startSignIn)
 	mux.HandleFunc("GET "+identity.GitHubCallbackPath, s.completeSignIn)
 	mux.HandleFunc("POST /webhooks/resend", s.receiveResendWebhook)
 	mux.HandleFunc("POST /webhooks/stripe", s.receiveStripeWebhook)
 	s.installRoutes(mux)
-	// Download links carry their own signature; GET also serves HEAD.
+	// net/http routes HEAD to a GET pattern.
 	mux.HandleFunc("GET "+LinksPath+"{token}", s.openLink)
 	mux.Handle("/", s.authenticate(ops))
-	// Workload routes stream past the API's body limit.
 	outer := http.NewServeMux()
 	s.workloadRoutes(outer)
 	outer.Handle("/", s.limitBody(mux))
-	return s.recommendClient(outer)
+	return s.recommendClient(outer), nil
 }
 
 // NewContainerHandler serves the same operations to container API requests.
 // Their context carries the container principal from WithContainer; they
 // have no bearer token or session.
-func NewContainerHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) http.Handler {
-	s, ops := newServer(document, owners, cfg, logger, requireContainerScheme)
-	return s.limitBody(s.requireContainer(ops))
+func NewContainerHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger) (http.Handler, error) {
+	s, ops, err := newServer(document, owners, cfg, logger, requireContainerScheme)
+	if err != nil {
+		return nil, err
+	}
+	return s.limitBody(s.requireContainer(ops)), nil
 }
 
-// newServer returns the server and the validated operation handler, whose
-// security requirements authenticated applies.
-func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger, authenticated openapi3filter.AuthenticationFunc) (*server, http.Handler) {
-	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Logger, authenticated openapi3filter.AuthenticationFunc) (*server, http.Handler, error) {
+	if err := owners.Listener.Require(Channels()...); err != nil {
+		return nil, nil, fmt.Errorf("api owners: %w", err)
+	}
 	s := &server{owners: owners, cfg: cfg, logger: logger}
 	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{s.authorizeWorkspace, nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -124,9 +127,6 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 	})
 	validate := middleware.OapiRequestValidatorWithOptions(document, &middleware.Options{
 		Options: openapi3filter.Options{
-			// authenticate resolves credentials first; this applies each
-			// operation's security requirement, so an operation is
-			// authenticated unless the document says otherwise.
 			AuthenticationFunc: authenticated,
 		},
 		SilenceServersWarning: true,
@@ -138,13 +138,13 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 			case opts.StatusCode == http.StatusUnauthorized:
 				s.writeError(w, r, identity.ErrUnauthenticated)
 			case opts.StatusCode == http.StatusNotFound || opts.StatusCode == http.StatusMethodNotAllowed:
-				writeJSONError(w, opts.StatusCode, apitypes.NotFound, "no such operation")
+				apitypes.WriteError(w, opts.StatusCode, apitypes.NotFound, "no such operation")
 			case opts.StatusCode >= http.StatusInternalServerError:
 				s.writeError(w, r, err)
 			default:
 				// kin-openapi puts the useful sentence on the first line.
 				message, _, _ := strings.Cut(err.Error(), "\n")
-				writeJSONError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
+				apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, message)
 			}
 		},
 	})
@@ -153,10 +153,9 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))
 		},
 	})
-	return s, validate(handler)
+	return s, validate(handler), nil
 }
 
-// nameOperation labels the request's metrics and span with its operation.
 func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		telemetry.SetRoute(ctx, operationID)
@@ -183,8 +182,6 @@ func containerFrom(ctx context.Context) (identity.ContainerPrincipal, bool) {
 	return p, ok
 }
 
-// requireContainerScheme lets a container principal through operations a
-// bearer token may call; it holds no browser session.
 func requireContainerScheme(ctx context.Context, input *openapi3filter.AuthenticationInput) error {
 	if _, ok := containerFrom(ctx); ok && input.SecuritySchemeName == "bearer" {
 		return nil
@@ -192,7 +189,6 @@ func requireContainerScheme(ctx context.Context, input *openapi3filter.Authentic
 	return identity.ErrUnauthenticated
 }
 
-// requireContainer admits only requests carrying a container principal.
 func (s *server) requireContainer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := containerFrom(r.Context())
@@ -200,24 +196,23 @@ func (s *server) requireContainer(next http.Handler) http.Handler {
 			s.writeError(w, r, identity.ErrUnauthenticated)
 			return
 		}
-		// Pods, devboxes, sandboxes, instances and shell containers run code
-		// their owner did not deploy as a function; they hold no workspace
-		// authority.
 		route, err := s.owners.Execution.Route(r.Context(), execution.ContainerID(p.Container))
 		if err != nil {
 			s.writeError(w, r, err)
 			return
 		}
-		if route.Purpose != execution.PurposeServe || route.Kind == apitypes.WorkloadKindPod || route.Kind == apitypes.WorkloadKindSandbox {
-			writeJSONError(w, http.StatusForbidden, apitypes.Forbidden, "this container has no access to the platform API")
+		if !runsDeployedFunctionCode(route) {
+			apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, "this container has no access to the platform API")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// requireScheme accepts a security scheme when authenticate resolved a
-// principal from that kind of credential. ctx is the request's context.
+func runsDeployedFunctionCode(route execution.ContainerRoute) bool {
+	return route.Purpose == execution.PurposeServe && route.Kind != apitypes.WorkloadKindPod && route.Kind != apitypes.WorkloadKindSandbox
+}
+
 func requireScheme(ctx context.Context, input *openapi3filter.AuthenticationInput) error {
 	p, ok := principalFrom(ctx)
 	switch {
@@ -247,12 +242,9 @@ func (s *server) recommendClient(next http.Handler) http.Handler {
 	})
 }
 
-// authenticate resolves the request's credential to a principal: a bearer
-// token, or else the session cookie. A presented token that does not
-// authenticate is refused at once; an expired session cookie is ignored, so
-// the operation's security requirement decides. A cookie-authenticated
-// request that changes state must come from the dashboard's origin, because
-// browsers attach the cookie to requests other sites start.
+// Browsers attach the session cookie to requests other sites start, so a
+// cookie-authenticated request that changes state must come from the
+// dashboard's origin.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if header := r.Header.Get("Authorization"); header != "" {
@@ -283,23 +275,27 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			s.writeError(w, r, err)
 			return
 		}
-		if !safeMethod(r.Method) && (s.cfg.PublicURL == "" || r.Header.Get("Origin") != s.cfg.PublicURL) {
-			writeJSONError(w, http.StatusForbidden, apitypes.Forbidden, "a browser request must come from the dashboard")
+		if !safeMethod(r.Method) && s.refuseCrossOrigin(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	})
 }
 
+func (s *server) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.PublicURL != "" && r.Header.Get("Origin") == s.cfg.PublicURL {
+		return false
+	}
+	apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, "a browser request must come from the dashboard")
+	return true
+}
+
 func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
-// errInvalidRequest marks request problems found outside schema validation.
 var errInvalidRequest = errors.New("invalid request")
 
-// writeError maps an owner error to the Error schema. Unexpected errors are
-// logged and reported without detail.
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
 		refused       *control.RefusedError
@@ -313,38 +309,35 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &refused):
 		writeRefused(w, refused)
 	case errors.Is(err, observability.ErrTooManyStreams):
-		writeJSONError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
+		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
 	case errors.As(err, &owner):
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(errorStatus(owner.Code))
-		_ = json.NewEncoder(w).Encode(owner) //nolint:errchkjson // The client is gone if this fails.
+		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
 	case errors.Is(err, identity.ErrExists):
-		writeJSONError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
+		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),
 		errors.Is(err, observability.ErrInvalidRange), errors.Is(err, edge.ErrSyncRefused), errors.Is(err, edge.ErrInvalidArguments),
 		errors.As(err, &unconvertible):
-		writeJSONError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
+		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, err.Error())
 	case errors.Is(err, images.ErrNotReady):
-		writeJSONError(w, http.StatusConflict, apitypes.Conflict, err.Error())
+		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, err.Error())
 	case errors.Is(err, images.ErrRegistryUnavailable):
-		writeJSONError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	case errors.As(err, &tooLarge), errors.Is(err, execution.ErrPayloadTooLarge):
-		writeJSONError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
+		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
 	case errors.Is(err, storage.ErrBucketsUnconfigured):
-		writeJSONError(w, http.StatusNotImplemented, apitypes.Unsupported, "this server has no workspace bucket provider")
+		apitypes.WriteError(w, http.StatusNotImplemented, apitypes.Unsupported, "this server has no workspace bucket provider")
 	case errors.As(err, &unsupported):
-		writeJSONError(w, http.StatusNotImplemented, apitypes.Unsupported, unsupported.Error())
+		apitypes.WriteError(w, http.StatusNotImplemented, apitypes.Unsupported, unsupported.Error())
 	case errors.As(err, &secretMissing):
-		writeJSONError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, secretMissing.Error())
 	case errors.Is(err, edge.ErrContainerUnreachable):
-		writeJSONError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the container is not running")
 	default:
 		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeJSONError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
+		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "internal error")
 	}
 }
 
-// errorStatus is the HTTP status of an error code.
 func errorStatus(code apitypes.ErrorCode) int {
 	switch code {
 	case apitypes.InvalidRequest, apitypes.Unsupported:
@@ -370,39 +363,36 @@ func errorStatus(code apitypes.ErrorCode) int {
 	return http.StatusInternalServerError
 }
 
-func writeJSONError(w http.ResponseWriter, status int, code apitypes.ErrorCode, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(apitypes.Error{Code: code, Message: message}) //nolint:errchkjson // The client is gone if this fails.
-}
+type refusalUrgency int
 
-// writeRefused answers a refused deploy with every refusal. Its code is the
-// one the account most needs to act on: a payment or plan change, then a
-// limit, then a GPU model the fleet does not offer, then the definition.
+const (
+	fixTheDefinition refusalUrgency = iota
+	pickAnOfferedGPU
+	raiseALimit
+	payOrChangePlan
+)
+
 func writeRefused(w http.ResponseWriter, refused *control.RefusedError) {
 	type answer struct {
-		rank   int
-		status int
-		code   apitypes.ErrorCode
+		urgency refusalUrgency
+		status  int
+		code    apitypes.ErrorCode
 	}
-	out := answer{0, http.StatusBadRequest, apitypes.InvalidRequest}
+	out := answer{fixTheDefinition, http.StatusBadRequest, apitypes.InvalidRequest}
 	for _, r := range refused.Refusals {
-		gate := answer{0, http.StatusBadRequest, apitypes.InvalidRequest}
+		gate := answer{fixTheDefinition, http.StatusBadRequest, apitypes.InvalidRequest}
 		switch r.Gate {
 		case apitypes.RegionSelection, apitypes.GpuModel:
-			gate = answer{3, http.StatusPaymentRequired, apitypes.PaymentRequired}
+			gate = answer{payOrChangePlan, http.StatusPaymentRequired, apitypes.PaymentRequired}
 		case apitypes.DiskAllowance, apitypes.GpuCount, apitypes.WarmFloor:
-			gate = answer{2, http.StatusConflict, apitypes.LimitReached}
+			gate = answer{raiseALimit, http.StatusConflict, apitypes.LimitReached}
 		case apitypes.GpuUnavailable:
-			gate = answer{1, http.StatusBadRequest, apitypes.Unsupported}
+			gate = answer{pickAnOfferedGPU, http.StatusBadRequest, apitypes.Unsupported}
 		case apitypes.DiskImage, apitypes.DiskMinimum, apitypes.MissingSecrets:
 		}
-		if gate.rank > out.rank {
+		if gate.urgency > out.urgency {
 			out = gate
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(out.status)
-	//nolint:errchkjson // The client is gone if this fails.
-	_ = json.NewEncoder(w).Encode(apitypes.Error{Code: out.code, Message: refused.Error(), Refusals: &refused.Refusals})
+	apitypes.WriteJSON(w, out.status, apitypes.Error{Code: out.code, Message: refused.Error(), Refusals: &refused.Refusals})
 }

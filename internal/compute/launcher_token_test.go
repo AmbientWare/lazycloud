@@ -6,11 +6,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// A launch's client token follows its arguments once its walk has moved it:
-// a launch retried as it was reuses its token, so EC2 runs one instance for
-// it; one moved to another pool, or launched from another image, gets a new
-// token, so EC2 does not refuse it as an idempotent request with other
-// arguments (prod failed a host that way on 2026-10-15).
 func TestALaunchTokenFollowsTheLaunchArguments(t *testing.T) {
 	t.Parallel()
 	h := ClaimHostActionsRow{ID: uuid.New(), InstanceType: "g6.xlarge", AvailabilityZone: "us-east-2a", LaunchPools: 1}

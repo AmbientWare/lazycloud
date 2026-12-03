@@ -19,7 +19,6 @@ where id = any($1::uuid[]) and status = 'queued'
 returning id
 `
 
-// The caller holds the rows from LockQueuedWithDependents.
 func (q *Queries) CancelQueuedTasks(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, cancelQueuedTasks, ids)
 	if err != nil {
@@ -65,8 +64,6 @@ type CancelRunningTasksOfReleaseRow struct {
 	HostID           *uuid.UUID
 }
 
-// Up to batch_size running tasks of the release, locked in id order and
-// cancelled, with their current attempts and the hosts that run them.
 func (q *Queries) CancelRunningTasksOfRelease(ctx context.Context, arg CancelRunningTasksOfReleaseParams) ([]CancelRunningTasksOfReleaseRow, error) {
 	rows, err := q.db.Query(ctx, cancelRunningTasksOfRelease, arg.ReleaseID, arg.BatchSize)
 	if err != nil {
@@ -116,8 +113,6 @@ type CreatePendingContainersParams struct {
 	ReleaseID       uuid.UUID
 }
 
-// Placement records the GPU model and whose machine a container got. The
-// first containers replace those @replaces names, one each.
 func (q *Queries) CreatePendingContainers(ctx context.Context, arg CreatePendingContainersParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, createPendingContainers,
 		arg.WorkspaceID,
@@ -164,8 +159,6 @@ type DrainAllContainersRow struct {
 	HostID *uuid.UUID
 }
 
-// Starting and ready containers stop claiming; hosts stop them once their
-// running attempts finish.
 func (q *Queries) DrainAllContainers(ctx context.Context, releaseID uuid.UUID) ([]DrainAllContainersRow, error) {
 	rows, err := q.db.Query(ctx, drainAllContainers, releaseID)
 	if err != nil {
@@ -246,7 +239,6 @@ type DrainLeavingContainersRow struct {
 	HostID *uuid.UUID
 }
 
-// Leaving containers stop claiming; attempts running on them finish there.
 // SKIP LOCKED passes over one a claim holds; the next pass drains it.
 func (q *Queries) DrainLeavingContainers(ctx context.Context, ids []uuid.UUID) ([]DrainLeavingContainersRow, error) {
 	rows, err := q.db.Query(ctx, drainLeavingContainers, ids)
@@ -308,9 +300,6 @@ type LeavingContainersRow struct {
 	ReplacementReady bool
 }
 
-// The release's starting and ready serve containers that leave their host,
-// oldest first, with the attempts each runs, and whether a replacement of
-// it starts or is ready.
 func (q *Queries) LeavingContainers(ctx context.Context, releaseID uuid.UUID) ([]LeavingContainersRow, error) {
 	rows, err := q.db.Query(ctx, leavingContainers, releaseID)
 	if err != nil {
@@ -356,7 +345,6 @@ type LockIdleContainersParams struct {
 	Count           int32
 }
 
-// Ready containers idle for longer than keep_warm_seconds, most idle first.
 // SKIP LOCKED passes over containers a claim holds FOR SHARE: they are about
 // to run a task. DrainIdleContainers rechecks idleness after these locks.
 func (q *Queries) LockIdleContainers(ctx context.Context, arg LockIdleContainersParams) ([]uuid.UUID, error) {
@@ -408,8 +396,6 @@ with recursive queued (release_id) as (
       and (r.spec -> 'autoscaler' ->> 'min_containers')::int > 0
 ),
 batch as (
-    -- HTTP workloads and previews follow traffic instead; ServingReleases
-    -- plans them.
     select c.release_id
     from candidates c
     join releases cr on cr.id = c.release_id
@@ -421,12 +407,8 @@ batch as (
 select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
-       -- A deleted app or workload and a deleting workspace wind down; a
-       -- paused app's or stopped workload's deployed versions do too, while
-       -- their working-tree releases keep running.
        (a.state = 'deleted' or w.desired_state = 'deleted' or ws.state = 'deleting'
         or (r.version is not null and (a.state <> 'active' or w.desired_state = 'stopped')))::bool as stopping,
-       -- Deletion also cancels running tasks.
        (a.state = 'deleted' or w.desired_state = 'deleted')::bool as retiring,
        shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at,
        coalesce((r.spec -> 'autoscaler' ->> 'min_containers')::int, 0)::int as min_containers,
@@ -503,15 +485,6 @@ type PlanningReleasesRow struct {
 	LoadFailed        bool
 }
 
-// Releases after @after_id that need a planning decision: queued or running
-// tasks, live containers, or a warm minimum on an active release. Each source
-// reads a partial index of live rows, so retained history costs nothing. The
-// queued releases are found by skipping through tasks_queued one release at
-// a time, so a deep backlog costs one probe per release, not per task.
-// Demand past max_containers * tasks_per_container changes no decision, so
-// the count stops there and a deep backlog reads a bounded prefix.
-// A task running on a container that drains as it leaves its host
-// finishes there; it asks for no other container.
 func (q *Queries) PlanningReleases(ctx context.Context, arg PlanningReleasesParams) ([]PlanningReleasesRow, error) {
 	rows, err := q.db.Query(ctx, planningReleases, arg.AfterID, arg.BatchSize)
 	if err != nil {
@@ -579,10 +552,6 @@ type ScaleUpTraceParams struct {
 	RolloutSeconds float64
 }
 
-// The trace a scale-up of the release joins: the queued task that has
-// waited longest, read through tasks_queued. Else, when @rollout says only
-// the warm minimum asks for containers, the deploy's, for a release created
-// within rollout_seconds.
 func (q *Queries) ScaleUpTrace(ctx context.Context, arg ScaleUpTraceParams) (string, error) {
 	row := q.db.QueryRow(ctx, scaleUpTrace, arg.ReleaseID, arg.Rollout, arg.RolloutSeconds)
 	var traceparent string
@@ -617,7 +586,7 @@ func (q *Queries) StopAllPendingContainers(ctx context.Context, releaseID uuid.U
 	return items, nil
 }
 
-const stopPendingContainers = `-- name: StopPendingContainers :many
+const stopNewestPendingContainers = `-- name: StopNewestPendingContainers :many
 update containers
 set state = 'stopped', stop_reason = 'stopped', exit_message = 'demand ended', stopped_at = now()
 where id in (
@@ -631,15 +600,13 @@ where id in (
 returning id
 `
 
-type StopPendingContainersParams struct {
+type StopNewestPendingContainersParams struct {
 	ReleaseID uuid.UUID
 	Count     int32
 }
 
-// Newest first, because the oldest are closest to placement. The state check
-// loses to a concurrent assignment.
-func (q *Queries) StopPendingContainers(ctx context.Context, arg StopPendingContainersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, stopPendingContainers, arg.ReleaseID, arg.Count)
+func (q *Queries) StopNewestPendingContainers(ctx context.Context, arg StopNewestPendingContainersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, stopNewestPendingContainers, arg.ReleaseID, arg.Count)
 	if err != nil {
 		return nil, err
 	}
@@ -659,13 +626,11 @@ func (q *Queries) StopPendingContainers(ctx context.Context, arg StopPendingCont
 }
 
 const tryPlanningLock = `-- name: TryPlanningLock :one
-select pg_try_advisory_xact_lock(hashtextextended('execution-planning', 0))::bool
+select pg_try_advisory_xact_lock(hashtextextended($1::text, 0))::bool
 `
 
-// Serializes planners for the rest of the transaction, so container creation
-// respects max_containers across scheduler replicas.
-func (q *Queries) TryPlanningLock(ctx context.Context) (bool, error) {
-	row := q.db.QueryRow(ctx, tryPlanningLock)
+func (q *Queries) TryPlanningLock(ctx context.Context, lockName string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryPlanningLock, lockName)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

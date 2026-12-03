@@ -12,8 +12,6 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
-// Every layer of python:3.12-slim reads back as the tar holds it, and its
-// index names the layer by the image's diff_id.
 func TestPythonLayersRoundTrip(t *testing.T) {
 	t.Parallel()
 	const image = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const previewApp = `
@@ -92,18 +93,17 @@ func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != "{\"removed\":1,\"written\":2}\n" {
 		t.Fatalf("sync: %d %s", resp.StatusCode, body)
 	}
-	waitFor(t, "the edited handler to answer", func() bool {
+	testkit.Eventually(t, "the edited handler to answer", func() bool {
 		status, _, body := p.call(http.MethodPost, preview.Url, `{"name": "ada"}`)
 		return status == http.StatusOK && body == "hello ada v2"
 	})
 
-	// The container's output is the preview's output.
 	outReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, p.api+"/v1/workspaces/ws/previews/"+preview.Id.String()+"/output", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	outReq.Header.Set("Authorization", "Bearer "+p.token)
-	waitFor(t, "the preview's output", func() bool {
+	testkit.Eventually(t, "the preview's output", func() bool {
 		resp, err := http.DefaultClient.Do(outReq)
 		if err != nil {
 			t.Fatal(err)
@@ -119,7 +119,7 @@ func TestServePreviewSyncsSourceAndStops(t *testing.T) {
 	if status, _, _ := p.call(http.MethodPost, preview.Url, `{}`); status != http.StatusNotFound {
 		t.Fatalf("request to a stopped preview: %d", status)
 	}
-	waitFor(t, "the stopped preview to stop its container", func() bool { return liveContainers(t, p.pool, preview.Id) == 0 })
+	testkit.Eventually(t, "the stopped preview to stop its container", func() bool { return liveContainers(t, p.pool, preview.Id) == 0 })
 }
 
 // A function preview takes the function's tasks submitted to it and HTTP
@@ -135,8 +135,6 @@ func TestFunctionPreviewTakesTasksAndLapsesWithoutAFollower(t *testing.T) {
 	input := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson}
 	value := []byte(`{"args": [2, 3], "kwargs": {}}`)
 	input.Value = (*json.RawMessage)(&value)
-	// A preview is a release of its function, so the function's submit
-	// targets it by id.
 	var submitted apitypes.SubmitTasksResponse
 	request := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{input}, ReleaseId: &preview.Id}
 	if status := p.apiCall(http.MethodPost, "/v1/workspaces/ws/apps/demo/workloads/function/add/tasks", request, &submitted); status != http.StatusCreated {
@@ -146,15 +144,13 @@ func TestFunctionPreviewTakesTasksAndLapsesWithoutAFollower(t *testing.T) {
 	if status := p.apiCall(http.MethodGet, "/v1/workspaces/ws/tasks/"+submitted.Tasks[0].Id.String()+"?wait_seconds=60", nil, &task); status != http.StatusOK || task.Status != apitypes.TaskStatusSucceeded || task.ReleaseId != preview.Id {
 		t.Fatalf("preview task: %d %+v", status, task)
 	}
-	// The release URL invokes the preview over HTTP too.
 	status, _, body := p.call(http.MethodPost, preview.Url, `{"a": 20, "b": 22}`)
 	if status != http.StatusOK || !strings.Contains(body, `"result":42`) {
 		t.Fatalf("invoke the preview over HTTP: %d %s", status, body)
 	}
 
-	// Without a follower renewing it the lease lapses and the container goes.
 	if _, err := p.pool.Exec(t.Context(), `update previews set lease_expires_at = now() - interval '1 second' where release_id = $1`, preview.Id); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the lapsed preview to stop its container", func() bool { return liveContainers(t, p.pool, preview.Id) == 0 })
+	testkit.Eventually(t, "the lapsed preview to stop its container", func() bool { return liveContainers(t, p.pool, preview.Id) == 0 })
 }

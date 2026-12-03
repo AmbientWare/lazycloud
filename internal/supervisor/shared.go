@@ -13,30 +13,18 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
 
-// sharedProcess is one runner process whose threads run the attempts of
-// every slot (in_process). Each slot sends its invoke and waits for the
-// outcome frame with its attempt id; one reader dispatches frames in order,
-// so an attempt's output frames reach the outbox before its outcome.
 type sharedProcess struct {
 	p       *runnerProcess
 	writeMu sync.Mutex
 
 	mu      sync.Mutex
 	waiting map[string]chan runnerproto.Frame
-	// dead is closed once the reader stops: the process exited or broke
-	// the protocol.
 	dead    chan struct{}
 	readErr error
 }
 
-// runShared runs the slots on one runner process, restarting it after it
-// dies, until the slots drain or ctx ends. Killing the process to cancel
-// one attempt ends the attempts of the other slots too; they report a
-// crash, as they would if the process had died.
 func (s *Supervisor) runShared(ctx context.Context, cfg *hostproto.Configure, slots []*slot, runs <-chan *hostproto.RunAttempt) error {
-	// The process slot reads the runner's own stdout and stderr, which hold
-	// output outside any attempt.
-	process := &slot{sup: s, buf: make([]byte, readChunk), soleAttempt: func() string { return soleAttempt(slots) }}
+	process := &slot{sup: s, buf: make([]byte, readChunk), soleAttempt: func() (string, bool) { return soleAttempt(slots) }}
 	for {
 		p, err := process.start(ctx, cfg)
 		if err != nil {
@@ -69,7 +57,6 @@ func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, 
 	var reader sync.WaitGroup
 	reader.Go(func() { shared.read(ctx, s) })
 	defer reader.Wait()
-	// A reader that stops ends the process, so the slots see it die.
 	defer p.terminate()
 
 	for _, sl := range slots {
@@ -101,8 +88,6 @@ func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, 
 	return len(restart) > 0, nil
 }
 
-// serveThread runs attempts on the shared process until it dies (restart),
-// the slots drain or ctx ends.
 func (sl *slot) serveThread(ctx context.Context, shared *sharedProcess, runs <-chan *hostproto.RunAttempt) (bool, error) {
 	for {
 		select {
@@ -126,7 +111,6 @@ func (sl *slot) serveThread(ctx context.Context, shared *sharedProcess, runs <-c
 	}
 }
 
-// call runs one attempt and reports whether the process is still alive.
 func (sp *sharedProcess) call(run *hostproto.RunAttempt) (*hostproto.AttemptFinished, bool) {
 	attempt := run.GetAttemptId()
 	invoke, err := invokeFrame(run)
@@ -142,8 +126,6 @@ func (sp *sharedProcess) call(run *hostproto.RunAttempt) (*hostproto.AttemptFini
 		delete(sp.waiting, attempt)
 		sp.mu.Unlock()
 	}()
-	// Dependency frames apply to the next invoke, so they go out with it
-	// under the write lock.
 	sp.writeMu.Lock()
 	err = sp.p.sendDependencies(run.GetDependencies())
 	if err == nil {
@@ -169,8 +151,6 @@ func (sp *sharedProcess) call(run *hostproto.RunAttempt) (*hostproto.AttemptFini
 	return crashed(attempt, "RunnerCrashed", message), false
 }
 
-// read dispatches frames until the process closes its socket: output goes
-// to the outbox under its attempt, outcomes to the waiting slot.
 func (sp *sharedProcess) read(ctx context.Context, s *Supervisor) {
 	defer close(sp.dead)
 	held := heldOutput{}
@@ -218,23 +198,17 @@ func (sp *sharedProcess) read(ctx context.Context, s *Supervisor) {
 	}
 }
 
-// soleAttempt is the attempt the shared process runs when it runs exactly
-// one. Output written to the process's own stdout and stderr, as by a
-// subprocess or a C extension, belongs to it then; with several running it
-// belongs to none.
-func soleAttempt(slots []*slot) string {
-	sole := ""
+func soleAttempt(slots []*slot) (string, bool) {
+	var running []string
 	for _, sl := range slots {
 		sl.outMu.Lock()
-		attempt, cancelled := sl.attempt, sl.cancelled
+		if attempt, ok := sl.runningAttemptLocked(); ok {
+			running = append(running, attempt)
+		}
 		sl.outMu.Unlock()
-		if attempt == "" || cancelled {
-			continue
-		}
-		if sole != "" {
-			return ""
-		}
-		sole = attempt
 	}
-	return sole
+	if len(running) != 1 {
+		return "", false
+	}
+	return running[0], true
 }

@@ -75,9 +75,6 @@ type LockStoppedReleasesRow struct {
 	Reason        string
 }
 
-// The releases among the ids that stopped starting, on a load error or
-// the start failure limit, locked, with when and why their newest serve
-// container stopped.
 func (q *Queries) LockStoppedReleases(ctx context.Context, arg LockStoppedReleasesParams) ([]LockStoppedReleasesRow, error) {
 	rows, err := q.db.Query(ctx, lockStoppedReleases, arg.Ids, arg.StartFailureLimit)
 	if err != nil {
@@ -134,8 +131,6 @@ type ReleaseHasPlacedContainerParams struct {
 	ID        uuid.UUID
 }
 
-// Whether a container of the release other than this one holds a host, and
-// so takes the release's queued work.
 func (q *Queries) ReleaseHasPlacedContainer(ctx context.Context, arg ReleaseHasPlacedContainerParams) (bool, error) {
 	row := q.db.QueryRow(ctx, releaseHasPlacedContainer, arg.ReleaseID, arg.ID)
 	var column_1 bool

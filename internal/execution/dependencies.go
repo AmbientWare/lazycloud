@@ -15,8 +15,6 @@ import (
 // receives, so one attempt stays within the container link's message limit.
 const MaxDependentInputBytes = 48 << 20
 
-// dependenciesTooLarge fails a task whose input and upstream results exceed
-// MaxDependentInputBytes.
 func dependenciesTooLarge() Failure {
 	return Failure{
 		Kind:    FailureDependencyFailed,
@@ -28,7 +26,6 @@ func dependenciesTooLarge() Failure {
 // MaxDependencies caps the upstream tasks one input may name.
 const MaxDependencies = 100
 
-// upstreamOutcome is how an upstream task ended.
 type upstreamOutcome bool
 
 const (
@@ -36,12 +33,13 @@ const (
 	upstreamUnsuccessful upstreamOutcome = false
 )
 
-// resolveDependents applies the terminal outcome of upstream tasks to the
-// queued tasks that wait on them, in tx. Success lowers each dependent's
-// unmet count, and a dependent that reaches zero becomes claimable unless its
-// inputs exceed MaxDependentInputBytes. A failed or cancelled upstream fails
-// every queued task that depends on it, directly or transitively. Dependents
-// lock in id order after the upstream rows the caller holds.
+type dependentCascade bool
+
+const (
+	cascadeDependents dependentCascade = true
+	dependentsCovered dependentCascade = false
+)
+
 func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream []uuid.UUID, outcome upstreamOutcome) error {
 	if len(upstream) == 0 {
 		return nil
@@ -64,8 +62,7 @@ func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream [
 		for n, row := range closure {
 			ids[n], releases[n] = row.ID, row.ReleaseID
 		}
-		// The closure already holds every transitive dependent.
-		return e.failQueued(ctx, tx, ids, releases, Failure{Kind: FailureDependencyFailed, Message: message}, false)
+		return e.failQueued(ctx, tx, ids, releases, Failure{Kind: FailureDependencyFailed, Message: message}, dependentsCovered)
 	}
 
 	dependents, err := q.LockQueuedDependents(ctx, upstream)
@@ -93,7 +90,7 @@ func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream [
 		ready = append(ready, row.ReleaseID.String())
 	}
 	if len(tooLarge) > 0 {
-		if err := e.failQueued(ctx, tx, tooLarge, tooLargeReleases, dependenciesTooLarge(), true); err != nil {
+		if err := e.failQueued(ctx, tx, tooLarge, tooLargeReleases, dependenciesTooLarge(), cascadeDependents); err != nil {
 			return err
 		}
 	}
@@ -103,9 +100,7 @@ func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream [
 	return database.NotifyAll(ctx, tx, database.ChannelExecution, ready)
 }
 
-// failQueued fails queued tasks with failure and wakes their waiters and
-// the planning of releases. With cascade their own dependents fail too.
-func (e *Execution) failQueued(ctx context.Context, tx pgx.Tx, ids, releases []uuid.UUID, failure Failure, cascade bool) error {
+func (e *Execution) failQueued(ctx context.Context, tx pgx.Tx, ids, releases []uuid.UUID, failure Failure, cascade dependentCascade) error {
 	encoded, err := json.Marshal(failure)
 	if err != nil {
 		return fmt.Errorf("encode failure: %w", err)
@@ -119,10 +114,7 @@ func (e *Execution) failQueued(ctx context.Context, tx pgx.Tx, ids, releases []u
 	return e.finishTasks(ctx, tx, CallbackFailed, ids, cascade)
 }
 
-// finishTasks records event's callback for each of ids, tasks that failed
-// or were cancelled in tx, and wakes their waiters. With cascade the queued
-// tasks that depend on them fail.
-func (e *Execution) finishTasks(ctx context.Context, tx pgx.Tx, event CallbackEvent, ids []uuid.UUID, cascade bool) error {
+func (e *Execution) finishTasks(ctx context.Context, tx pgx.Tx, event CallbackEvent, ids []uuid.UUID, cascade dependentCascade) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -135,15 +127,12 @@ func (e *Execution) finishTasks(ctx context.Context, tx pgx.Tx, event CallbackEv
 	if err := notifyFinished(ctx, tx, ids); err != nil {
 		return err
 	}
-	if !cascade {
+	if cascade == dependentsCovered {
 		return nil
 	}
 	return e.resolveDependents(ctx, tx, ids, upstreamUnsuccessful)
 }
 
-// lockQueuedWithDependents locks up to limit queued tasks of the release
-// with their queued dependents in one id-ordered statement and returns the
-// release's own tasks among them.
 func (e *Execution) lockQueuedWithDependents(ctx context.Context, q *Queries, release uuid.UUID, limit int32) ([]uuid.UUID, error) {
 	rows, err := q.LockQueuedWithDependents(ctx, LockQueuedWithDependentsParams{ReleaseID: release, BatchSize: limit})
 	if err != nil {
@@ -158,8 +147,6 @@ func (e *Execution) lockQueuedWithDependents(ctx context.Context, q *Queries, re
 	return own, nil
 }
 
-// notifyFinished wakes WaitTasks callers waiting on tasks that reached a
-// terminal status. Every terminal transition calls it.
 func notifyFinished(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) error {
 	return database.NotifyAll(ctx, tx, database.ChannelTaskFinished, uuidStrings(ids))
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
@@ -41,11 +42,6 @@ func openRunning(t *testing.T, ctx context.Context, client hostproto.HostService
 	return stream
 }
 
-// TestSessionsSendPlatformImagesOnceConverted: a session answers the
-// platform images its Hello names with each converted copy and its grants,
-// and the reason of one that cannot be converted; once another replica
-// records that one's copy the session sends it, and grants are renewed
-// before they expire.
 func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	t.Parallel()
 	const lifetime = 1500 * time.Millisecond
@@ -114,9 +110,6 @@ func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	}
 }
 
-// An agent of another release names a builder this server does not know:
-// its session stays open, the image gets a failure and nothing converts,
-// and the agent's update reaches it.
 func TestAnAgentOfAnotherReleaseGetsItsUpdate(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -157,17 +150,11 @@ func TestAnAgentOfAnotherReleaseGetsItsUpdate(t *testing.T) {
 	}
 }
 
-// A platform image whose failure the session sent is read again once its
-// retry period passes, with no other image's grants due, and is sent once
-// converted.
 func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
 	mirror, layer := reference("mount-copy"), h.storeLayer("mount")
-	// The session's open waits on the host row, so the failure is recorded,
-	// its retry due retryIn later, moments before the session first reads
-	// it.
 	const retryIn = time.Second
 	hold, err := h.pool.Begin(t.Context())
 	if err != nil {
@@ -178,7 +165,7 @@ func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := commands(t, openNaming(t, ctx, h.client, platformimages.Mount))
-	waitForLockWait(t, h.pool)
+	dbtest.WaitForLockWaits(t, h.pool, 1)
 	if _, err := hold.Exec(t.Context(), `insert into platform_images (reference, architecture, failure, failed_at)
 		values ($1, 'amd64', 'a layer cannot be converted', clock_timestamp() - interval '10 minutes' + make_interval(secs => $2))`,
 		platformimages.Mount, retryIn.Seconds()); err != nil {
@@ -191,8 +178,6 @@ func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
 	if len(first) != 1 || first[0].GetFailure() == "" {
 		t.Fatalf("the failure is sent: %v", first)
 	}
-	// Another replica converted it meanwhile, announcing nothing this
-	// session hears.
 	h.publish(mirror, layer)
 	if _, err := h.pool.Exec(t.Context(), "update platform_images set mirror = $2, failure = null, failed_at = null where reference = $1",
 		platformimages.Mount, mirror); err != nil {
@@ -204,9 +189,6 @@ func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
 	}
 }
 
-// The copies a Hello says the host's containers run get grants renewed for
-// as long as the session lasts, even when the agent names another image
-// now; a copy the server never recorded gets none.
 func TestRunningPlatformCopiesKeepTheirGrants(t *testing.T) {
 	t.Parallel()
 	const lifetime = 1500 * time.Millisecond
@@ -222,8 +204,6 @@ func TestRunningPlatformCopiesKeepTheirGrants(t *testing.T) {
 	}
 	unknown := reference("unknown-copy")
 	in := commands(t, openRunning(t, ctx, h.client, []string{platformimages.Mount}, []string{old, current, unknown}))
-	// The copies are granted at the open and renewed a third of a lifetime
-	// later, together.
 	grants := map[string]int{}
 	for grants[old] < 2 || grants[current] < 2 {
 		m := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil })
@@ -239,9 +219,6 @@ func TestRunningPlatformCopiesKeepTheirGrants(t *testing.T) {
 	}
 }
 
-// A copy the host's containers run gets grants though the Hello names no
-// platform image, and grants that cannot be issued at first are issued at
-// a later sync.
 func TestARunningCopyIsGrantedWithNoNamedImages(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -249,7 +226,6 @@ func TestARunningCopyIsGrantedWithNoNamedImages(t *testing.T) {
 	mirror, layer := reference("mount-copy"), h.storeLayer("mount")
 	h.publish(mirror, layer)
 	h.exec(`insert into platform_images (reference, architecture, mirror) values ($1, 'amd64', $2)`, platformimages.Mount, mirror)
-	// Signing reads the layer rows, so hiding them fails it.
 	h.exec("alter table image_layers rename to image_layers_hidden")
 	in := commands(t, openRunning(t, ctx, h.client, nil, []string{mirror}))
 	select {

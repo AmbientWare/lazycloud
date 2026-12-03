@@ -6,11 +6,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestAccountAdministrationNeedsAnAdministratorAccount(t *testing.T) {
@@ -31,7 +31,6 @@ func TestAccountAdministrationNeedsAnAdministratorAccount(t *testing.T) {
 		t.Fatalf("restricted disable: %v", err)
 	}
 
-	// Nobody changes their own account, so the last administrator stays.
 	if _, err := f.id.SetUserRole(ctx, admin, admin.User, PlatformMember); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("self demote: %v", err)
 	}
@@ -62,7 +61,6 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Approved in the browser, not yet collected by the CLI.
 	start, err := f.id.StartDeviceLogin(ctx, "cli")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +77,6 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	if err != nil || enabled.Status != UserActive {
 		t.Fatalf("enable: %+v %v", enabled, err)
 	}
-	// Enabling again restores none of the credentials disabling ended.
 	if _, err := f.id.Authenticate(ctx, apiToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("token after re-enable: %v", err)
 	}
@@ -103,7 +100,6 @@ func TestConcurrentMutualDemotionKeepsAnAdministrator(t *testing.T) {
 	a := f.account("a@example.com", true)
 	b := f.account("b@example.com", true)
 
-	// Hold both rows so the two demotions queue on the locks together.
 	holder, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -117,20 +113,7 @@ func TestConcurrentMutualDemotionKeepsAnAdministrator(t *testing.T) {
 	for n, pair := range [][2]Principal{{a, b}, {b, a}} {
 		wg.Go(func() { _, errs[n] = f.id.SetUserRole(ctx, pair[0], pair[1].User, PlatformMember) })
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		var waiting int
-		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d demotions waiting", waiting)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	dbtest.WaitForLockWaits(t, f.pool, 2)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -220,9 +203,6 @@ func TestFeedbackIsReadAndDeletedOnlyByAdministrators(t *testing.T) {
 	}
 }
 
-// Concurrent submissions count each other, so a burst cannot pass the
-// hourly limit; deleting feedback does not refund its sender; one account's
-// limit leaves another's alone; and the daily limit holds across hours.
 func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -256,8 +236,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	if accepted != FeedbackPerHour || limit != burst-FeedbackPerHour {
 		t.Fatalf("accepted %d and limited %d of %d", accepted, limit, burst)
 	}
-	// Deleting the burst does not hand its sender more sends until
-	// housekeeping removes it a day later.
 	sent, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, burst)
 	if err != nil {
 		t.Fatal(err)
@@ -291,8 +269,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 		t.Fatalf("another account: %v", err)
 	}
 
-	// A day's worth sent earlier today fills the daily limit, though none
-	// of it is from the last hour.
 	if _, err := f.pool.Exec(ctx, `insert into feedback (user_id, kind, message, created_at)
 		select $1, 'support', 'help', now() - interval '2 hours' from generate_series(1, $2)`,
 		uuid.UUID(other.User), FeedbackPerDay); err != nil {

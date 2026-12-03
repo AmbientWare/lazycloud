@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"time"
 
@@ -16,10 +14,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// DefaultJoinTTL is how long a machine join command works.
 const DefaultJoinTTL = 30 * time.Minute
 
 // Machine is a joined machine as its account sees it.
@@ -71,7 +69,6 @@ type PreflightCheck struct {
 	Remediation string `json:"remediation"`
 }
 
-// JoinCommand is what a host runs to join as a machine.
 type JoinCommand struct {
 	Command   string
 	ExpiresAt time.Time
@@ -167,24 +164,24 @@ func (c *Compute) CreateMachineJoin(ctx context.Context, req MachineJoin) (JoinC
 	return JoinCommand{Command: c.joinCommand(token, release), ExpiresAt: expires, Machine: machine}, nil
 }
 
-// joinCommand is the shell command that installs the release and joins with
-// token. It reruns the script under sudo when not root, which the install
-// needs to reconfigure Docker for the snapshotter.
 func (c *Compute) joinCommand(token string, release TargetReleaseRow) string {
-	gateway := strings.TrimRight(c.config.InstallURL, "/")
-	args := []string{"--gateway", shellQuote(gateway), "--server", shellQuote(c.config.ServerAddress)}
+	args := append(c.installArgs(release.Version), "--join-token", hostproto.ShellQuote(token))
+	if release.Sha256Amd64 != nil {
+		args = append(args, "--agent-amd64-sha256", hostproto.ShellQuote(*release.Sha256Amd64))
+	}
+	if release.Sha256Arm64 != nil {
+		args = append(args, "--agent-arm64-sha256", hostproto.ShellQuote(*release.Sha256Arm64))
+	}
+	return "curl -fsSL " + hostproto.ShellQuote(c.config.InstallURL+"/install/agent") + " | " + `sh -c 'if [ "$(id -u)" -eq 0 ]; then exec sh -s -- "$@"; else exec sudo sh -s -- "$@"; fi' -- ` +
+		strings.Join(args, " ")
+}
+
+func (c *Compute) installArgs(version string) []string {
+	args := []string{"--gateway", hostproto.ShellQuote(c.config.InstallURL), "--server", hostproto.ShellQuote(c.config.ServerAddress)}
 	if c.config.ServerPlaintext {
 		args = append(args, "--server-plaintext")
 	}
-	args = append(args, "--join-token", shellQuote(token), "--agent-version", shellQuote(release.Version))
-	if release.Sha256Amd64 != nil {
-		args = append(args, "--agent-amd64-sha256", shellQuote(*release.Sha256Amd64))
-	}
-	if release.Sha256Arm64 != nil {
-		args = append(args, "--agent-arm64-sha256", shellQuote(*release.Sha256Arm64))
-	}
-	return "curl -fsSL " + shellQuote(gateway+"/install/agent") + " | " + `sh -c 'if [ "$(id -u)" -eq 0 ]; then exec sh -s -- "$@"; else exec sudo sh -s -- "$@"; fi' -- ` +
-		strings.Join(args, " ")
+	return append(args, "--agent-version", hostproto.ShellQuote(version))
 }
 
 // PlaintextAgents reports whether agents dial address without TLS: only
@@ -192,32 +189,7 @@ func (c *Compute) joinCommand(token string, release TargetReleaseRow) string {
 // Behind an ingress that terminates TLS the address is not loopback, so
 // agents use TLS.
 func PlaintextAgents(address string, serverTLS bool) bool {
-	if serverTLS {
-		return false
-	}
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		host = address
-	}
-	ip := net.ParseIP(host)
-	return host == "localhost" || (ip != nil && ip.IsLoopback())
-}
-
-func loopback(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return !serverTLS && hostproto.LoopbackAddress(address)
 }
 
 // AccountMachines lists the account's machines by name after the cursor
@@ -230,7 +202,11 @@ func (c *Compute) AccountMachines(ctx context.Context, account identity.UserID, 
 	}
 	out := make([]Machine, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, machineOf(MachineByIDRow(row)))
+		m, err := machineOf(MachineByIDRow(row))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, nil
 }
@@ -245,7 +221,11 @@ func (c *Compute) WorkspaceMachines(ctx context.Context, workspace identity.Work
 	}
 	out := make([]Machine, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, machineOf(MachineByIDRow(row)))
+		m, err := machineOf(MachineByIDRow(row))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, nil
 }
@@ -258,14 +238,14 @@ func (c *Compute) machine(ctx context.Context, id HostID) (Machine, error) {
 	if err != nil {
 		return Machine{}, fmt.Errorf("read machine: %w", err)
 	}
-	return machineOf(row), nil
+	return machineOf(row)
 }
 
-func machineOf(row MachineByIDRow) Machine {
+func machineOf(row MachineByIDRow) (Machine, error) {
 	m := Machine{
 		ID: HostID(row.ID), Name: row.Name, Workspaces: row.Workspaces,
 		Phase: Phase(row.Phase), PhaseMessage: row.PhaseMessage, PhaseAt: row.PhaseAt,
-		Connected: connected(row.State, row.LastSeenAt),
+		Connected: connected(row.State, row.LastSeenAt, time.Now()),
 		CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, GPUType: row.GpuType, GPUCount: int(row.GpuCount),
 		CapacityState: CapacityState(row.CapacityState), CapacityReason: row.CapacityReason,
 		AgentVersion: row.AgentVersion, LastSeenAt: row.LastSeenAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -274,16 +254,17 @@ func machineOf(row MachineByIDRow) Machine {
 		f := Failure(*row.Failure)
 		m.Failure = &f
 	}
-	// The column holds what Enroll wrote, so it always decodes.
-	_ = json.Unmarshal(row.Preflight, &m.Preflight)
+	if err := json.Unmarshal(row.Preflight, &m.Preflight); err != nil {
+		return Machine{}, fmt.Errorf("decode the preflight of machine %s: %w", row.Name, err)
+	}
 	if m.Workspaces == nil {
 		m.Workspaces = []string{}
 	}
-	return m
+	return m, nil
 }
 
-func connected(state string, lastSeen *time.Time) bool {
-	return HostState(state) == HostOnline && lastSeen != nil && time.Since(*lastSeen) < LivenessTimeout
+func connected(state string, lastSeen *time.Time, now time.Time) bool {
+	return HostState(state) == HostOnline && lastSeen != nil && now.Sub(*lastSeen) < LivenessTimeout
 }
 
 // UpdateMachineWorkspaces replaces the workspaces a machine serves. A
@@ -329,7 +310,6 @@ func (c *Compute) UpdateMachineWorkspaces(ctx context.Context, account identity.
 		if err := q.ReplaceMachineWorkspaces(ctx, ReplaceMachineWorkspacesParams{HostID: host, WorkspaceIds: workspaces}); err != nil {
 			return fmt.Errorf("set machine workspaces: %w", err)
 		}
-		// Work of a workspace the machine no longer serves leaves it.
 		if err := c.containers.DrainHostWorkspaces(ctx, tx, HostID(host), dropped); err != nil {
 			return err
 		}
@@ -388,7 +368,6 @@ func containsUUID(list []uuid.UUID, id uuid.UUID) bool {
 	return false
 }
 
-// notifyMachines wakes dashboards and the host's session.
 func notifyMachines(ctx context.Context, tx pgx.Tx, host uuid.UUID) error {
 	if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
 		return err

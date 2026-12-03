@@ -34,8 +34,6 @@ type FreshSpotPricesRow struct {
 	PlacementScore     int16
 }
 
-// Spot prices observed recently enough to buy on, with their placement
-// scores while those are fresh; 0 is no fresh score.
 func (q *Queries) FreshSpotPrices(ctx context.Context, arg FreshSpotPricesParams) ([]FreshSpotPricesRow, error) {
 	rows, err := q.db.Query(ctx, freshSpotPrices, arg.ScoreAgeSeconds, arg.MaxAgeSeconds)
 	if err != nil {
@@ -76,7 +74,6 @@ type PoolScoreParams struct {
 	InstanceType string
 }
 
-// The fresh placement score of one Spot pool; 0 when none is fresh.
 func (q *Queries) PoolScore(ctx context.Context, arg PoolScoreParams) (int32, error) {
 	row := q.db.QueryRow(ctx, poolScore, arg.FreshSeconds, arg.ZoneID, arg.InstanceType)
 	var column_1 int32
@@ -98,9 +95,7 @@ type ScoreSpotPoolsParams struct {
 	Scores        []int16
 }
 
-// Spot placement scores per zone id and type, in one statement, on the
-// prices stored. A zone id names one zone in one region. The arrays have
-// one element per score.
+// A zone id names one zone in one region.
 func (q *Queries) ScoreSpotPools(ctx context.Context, arg ScoreSpotPoolsParams) error {
 	_, err := q.db.Exec(ctx, scoreSpotPools, arg.ZoneIds, arg.InstanceTypes, arg.Scores)
 	return err
@@ -111,8 +106,6 @@ select (exists (select 1 from spot_prices)
         and not exists (select 1 from spot_prices where observed_at > now() - make_interval(secs => $1::float8)))::bool
 `
 
-// Whether Spot prices were refreshed once but none is fresh now, as after
-// the scheduler was down longer than max_age_seconds.
 func (q *Queries) SpotPricesStale(ctx context.Context, maxAgeSeconds float64) (bool, error) {
 	row := q.db.QueryRow(ctx, spotPricesStale, maxAgeSeconds)
 	var column_1 bool
@@ -136,8 +129,6 @@ type UpsertSpotPricesParams struct {
 	EffectiveAt   []time.Time
 }
 
-// One region's latest Spot price per zone and type, in one statement. The
-// arrays have one element per price.
 func (q *Queries) UpsertSpotPrices(ctx context.Context, arg UpsertSpotPricesParams) error {
 	_, err := q.db.Exec(ctx, upsertSpotPrices,
 		arg.Region,

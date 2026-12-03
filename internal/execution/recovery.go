@@ -14,19 +14,12 @@ import (
 )
 
 const (
-	// recoveryBatch bounds the rows one recovery scan reads. A scan pages
-	// through every due row, so items that keep failing never hide the rest.
 	recoveryBatch = 100
 	// StartTimeout is how long an assigned container may take to become ready
 	// before it counts as a start failure.
 	StartTimeout = 10 * time.Minute
 )
 
-// sweep pages through the due rows list returns after the last one it
-// read, recoveryBatch at a time, so rows that keep failing never hide the
-// rest. step handles each row in its own transaction and reports whether it
-// changed it, and done logs one that changed. A row whose step fails is
-// logged under key and id and the rest proceed, unless ctx ended.
 func sweep[R any](ctx context.Context, e *Execution, logger *slog.Logger, what, key string, id func(R) any,
 	list func(last *R) ([]R, error), step func(pgx.Tx, R) (bool, error), done func(R),
 ) error {
@@ -73,7 +66,7 @@ func (e *Execution) TimeOutAttempts(ctx context.Context, logger *slog.Logger) er
 			return e.queries.OverdueAttempts(ctx, params)
 		},
 		func(tx pgx.Tx, attempt OverdueAttemptsRow) (bool, error) {
-			stale, err := e.finishAttempts(ctx, tx, nil, nil, []AttemptOutcome{{
+			stale, err := e.finishAttempts(ctx, tx, []AttemptOutcome{{
 				Attempt: AttemptID(attempt.ID),
 				State:   AttemptTimedOut,
 				Failure: &Failure{Kind: FailureTimeout, Message: "attempt exceeded its timeout"},
@@ -82,7 +75,6 @@ func (e *Execution) TimeOutAttempts(ctx context.Context, logger *slog.Logger) er
 			case err != nil:
 				return false, err
 			case stale[0]:
-				// It finished after the scan.
 				return false, nil
 			case attempt.HostID == nil:
 				return true, nil
@@ -102,15 +94,13 @@ func (e *Execution) TimeOutStarts(ctx context.Context, logger *slog.Logger) erro
 		if ctx.Err() != nil {
 			return err
 		}
-		// Starts time out on their own.
 		logger.ErrorContext(ctx, "pending timeout pass", "error", err)
 	}
 	return sweep(ctx, e, logger, "time out container start", "container_id", func(c StuckStartingContainersRow) any { return c.ID },
 		func(last *StuckStartingContainersRow) ([]StuckStartingContainersRow, error) {
 			params := StuckStartingContainersParams{TimeoutSeconds: StartTimeout.Seconds(), BatchSize: recoveryBatch}
 			if last != nil {
-				// The query filters on assigned_at, so it is never null here.
-				params.AfterAssignedAt, params.AfterID = *last.AssignedAt, last.ID
+				params.AfterAssignedAt, params.AfterID = last.AssignedAt, last.ID
 			}
 			return e.queries.StuckStartingContainers(ctx, params)
 		},
@@ -173,9 +163,6 @@ func (e *Execution) ReleaseLostHosts(ctx context.Context, logger *slog.Logger) e
 		})
 }
 
-// timeOutPending stops as start failures the fleet containers pending past
-// the queue timeout that no launched host will take, each naming why the
-// planner last said it waits.
 func (e *Execution) timeOutPending(ctx context.Context, logger *slog.Logger) error {
 	timeout := compute.DefaultPolicy().QueueTimeout
 	return sweep(ctx, e, logger, "time out pending container", "container_id", func(c StalePendingContainersRow) any { return c.ID },

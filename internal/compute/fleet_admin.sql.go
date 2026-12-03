@@ -14,30 +14,27 @@ import (
 )
 
 const fleetRollout = `-- name: FleetRollout :many
-select (case
-    when h.phase = 'draining' or (h.phase = 'ready' and (h.capacity_state <> 'available'
-        or (h.state = 'online' and coalesce(h.last_seen_at > $1::timestamptz, false))))
-        then case when on_target(h.rollout_bucket, h.agent_version) then 'current' else 'updating' end
-    when h.phase in ('preparing', 'stopping', 'stopped') then 'reserve'
-    when h.token_hash is not null then 'offline'
-    else ''
-end)::text as phase, count(*)::int as hosts
+select h.phase, h.capacity_state, h.image_evidence, h.reserve_mode,
+       (h.state = 'online' and coalesce(h.last_seen_at > $1::timestamptz, false))::bool as connected,
+       (h.token_hash is not null)::bool as enrolled,
+       on_target(h.rollout_bucket, h.agent_version)::bool as agent_current,
+       count(*)::int as hosts
 from hosts h
 where h.kind = 'platform' and h.phase not in ('deleted', 'failed')
-group by 1
-order by 1
+group by 1, 2, 3, 4, 5, 6, 7
 `
 
 type FleetRolloutRow struct {
-	Phase string
-	Hosts int32
+	Phase         string
+	CapacityState string
+	ImageEvidence string
+	ReserveMode   *string
+	Connected     bool
+	Enrolled      bool
+	AgentCurrent  bool
+	Hosts         int32
 }
 
-// Live platform hosts by where they stand on the agent release: connected
-// serving or draining hosts that run what they should (current) or not
-// (updating),
-// reserves, and other enrolled hosts (offline). Draining and serving match
-// fleetStateOf.
 func (q *Queries) FleetRollout(ctx context.Context, liveAfter time.Time) ([]FleetRolloutRow, error) {
 	rows, err := q.db.Query(ctx, fleetRollout, liveAfter)
 	if err != nil {
@@ -47,7 +44,16 @@ func (q *Queries) FleetRollout(ctx context.Context, liveAfter time.Time) ([]Flee
 	var items []FleetRolloutRow
 	for rows.Next() {
 		var i FleetRolloutRow
-		if err := rows.Scan(&i.Phase, &i.Hosts); err != nil {
+		if err := rows.Scan(
+			&i.Phase,
+			&i.CapacityState,
+			&i.ImageEvidence,
+			&i.ReserveMode,
+			&i.Connected,
+			&i.Enrolled,
+			&i.AgentCurrent,
+			&i.Hosts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -61,30 +67,34 @@ func (q *Queries) FleetRollout(ctx context.Context, liveAfter time.Time) ([]Flee
 const platformHostSpend = `-- name: PlatformHostSpend :many
 with platform as (
     select id from hosts
-    where kind = 'platform' and provider = 'aws' and (phase not in ('deleted', 'failed') or phase_at > $1::timestamptz)
+    where kind = 'platform' and provider = 'aws' and (phase not in ('deleted', 'failed') or phase_at > $2::timestamptz)
 ), changes as (
     select c.host_id, c.at, c.phase
-    from platform p join host_phase_changes c on c.host_id = p.id and c.at >= $1::timestamptz
+    from platform p join host_phase_changes c on c.host_id = p.id and c.at >= $2::timestamptz
     union all
     select p.id, b.at, b.phase
     from platform p
     cross join lateral (select at, phase from host_phase_changes
-                        where host_id = p.id and at < $1::timestamptz order by at desc limit 1) b
+                        where host_id = p.id and at < $2::timestamptz order by at desc limit 1) b
 ), spans as (
-    select host_id, phase, greatest(at, $1::timestamptz) as began,
+    select host_id, phase, greatest(at, $2::timestamptz) as began,
            lead(at, 1, now()) over (partition by host_id order by at) as until
     from changes
 )
 select h.id, h.instance_type, h.region, h.hibernation_configured, h.phase,
        coalesce(h.hourly_micros, 0)::bigint as hourly_micros,
-       coalesce(sum(extract(epoch from s.until - s.began)) filter (where s.phase in
-           ('provisioning', 'booting', 'joining', 'ready', 'draining', 'preparing', 'stopping', 'resuming')), 0)::float8 as running_seconds,
+       coalesce(sum(extract(epoch from s.until - s.began)) filter (where s.phase = any($1::text[])), 0)::float8 as running_seconds,
        coalesce(sum(extract(epoch from s.until - s.began)) filter (where s.phase = 'stopped'), 0)::float8 as stopped_seconds
 from hosts h
 join spans s on s.host_id = h.id
 group by h.id
 order by h.id
 `
+
+type PlatformHostSpendParams struct {
+	BilledPhases []string
+	Since        time.Time
+}
 
 type PlatformHostSpendRow struct {
 	ID                    uuid.UUID
@@ -97,12 +107,8 @@ type PlatformHostSpendRow struct {
 	StoppedSeconds        float64
 }
 
-// Each platform cloud host live now or since @since: what prices it, its
-// phase now, and the seconds since @since it ran (a billed phase, as in
-// AtLossSpentToday) and lay stopped. Reads each host's changes since @since
-// and the last one before it, so the cost follows live hosts, not history.
-func (q *Queries) PlatformHostSpend(ctx context.Context, since time.Time) ([]PlatformHostSpendRow, error) {
-	rows, err := q.db.Query(ctx, platformHostSpend, since)
+func (q *Queries) PlatformHostSpend(ctx context.Context, arg PlatformHostSpendParams) ([]PlatformHostSpendRow, error) {
+	rows, err := q.db.Query(ctx, platformHostSpend, arg.BilledPhases, arg.Since)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +189,6 @@ type PlatformHostsRow struct {
 	Containers      int32
 }
 
-// Live platform hosts with an instance and their live containers'
-// reservations, by id after the cursor.
 func (q *Queries) PlatformHosts(ctx context.Context, arg PlatformHostsParams) ([]PlatformHostsRow, error) {
 	rows, err := q.db.Query(ctx, platformHosts, arg.AfterID, arg.MaxRows)
 	if err != nil {

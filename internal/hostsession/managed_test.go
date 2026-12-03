@@ -13,13 +13,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// A start that needs the managed image waits while another server converts
-// it, its syncs writing nothing and building nothing, and is sent with the
-// converted copy once that server records it. The wait is the start's
-// conversion stage from the container's assignment: stored up to the end of
-// the session that ended during it, then until the start is sent.
 func TestStartWaitsForTheManagedImageConversion(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -65,16 +61,13 @@ union all select string_agg(xmin::text, ',') from managed_images`).Scan(&v); err
 	h.conversionStage(ws, container, func(s apitypes.LifecycleStage) bool { return s.FinishedAt.After(reopened) })
 }
 
-// conversionStage waits for container's conversion stage to begin at its
-// assignment and satisfy done.
 func (h *harness) conversionStage(ws identity.WorkspaceID, container execution.ContainerID, done func(apitypes.LifecycleStage) bool) apitypes.LifecycleStage {
 	h.t.Helper()
 	var assigned time.Time
 	if err := h.pool.QueryRow(h.t.Context(), "select assigned_at from containers where id = $1", uuid.UUID(container)).Scan(&assigned); err != nil {
 		h.t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	return testkit.Await(h.t, "a conversion stage", func() (apitypes.LifecycleStage, bool) {
 		lifecycles, err := h.obs.ContainerLifecycles(h.t.Context(), ws, []execution.ContainerID{container})
 		if err != nil || len(lifecycles) != 1 {
 			h.t.Fatalf("lifecycles %+v %v", lifecycles, err)
@@ -86,21 +79,15 @@ func (h *harness) conversionStage(ws identity.WorkspaceID, container execution.C
 		if i >= 0 && !lifecycle.Stages[i].StartedAt.Equal(assigned) {
 			h.t.Fatalf("the conversion stage began at %s, assigned at %s", lifecycle.Stages[i].StartedAt, assigned)
 		}
-		if i >= 0 && done(lifecycle.Stages[i]) {
-			return lifecycle.Stages[i]
+		if i < 0 {
+			return apitypes.LifecycleStage{}, false
 		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("no conversion stage: %+v", lifecycle.Stages)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return lifecycle.Stages[i], done(lifecycle.Stages[i])
+	})
 }
 
-// assignedAgo is how long before the test a waiting start was assigned.
 const assignedAgo = 10 * time.Second
 
-// waitingManagedStart is a starting container on host, assigned
-// assignedAgo, whose managed image another server is converting.
 func (h *harness) waitingManagedStart(host compute.HostID) (identity.WorkspaceID, execution.ContainerID) {
 	h.t.Helper()
 	recordManagedSource(h.t, h.pool, "3.11")
@@ -111,10 +98,6 @@ func (h *harness) waitingManagedStart(host compute.HostID) (identity.WorkspaceID
 	return ws, container
 }
 
-// synced returns once the session whose commands in carries finished a
-// sync that began after the call, with the commands it received meanwhile.
-// It starts a container and, once that is sent, another: a later sync
-// sends the second.
 func (h *harness) synced(host compute.HostID, in <-chan *hostproto.ServerMessage) []*hostproto.ServerMessage {
 	h.t.Helper()
 	var seen []*hostproto.ServerMessage
@@ -128,9 +111,6 @@ func (h *harness) synced(host compute.HostID, in <-chan *hostproto.ServerMessage
 	return seen
 }
 
-// A start that waited in a session that ended, sent by the next one with
-// no wait, has a conversion stage that ends at the send, not at the
-// disconnect.
 func TestAWaitEndsWhereItsStartIsSent(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -148,8 +128,6 @@ func TestAWaitEndsWhereItsStartIsSent(t *testing.T) {
 	h.conversionStage(ws, container, func(s apitypes.LifecycleStage) bool { return s.FinishedAt.After(reopened) })
 }
 
-// A start whose wait ended but whose image reference cannot be recorded
-// ends the session and keeps its wait as its conversion stage.
 func TestAWaitSurvivesAFailedSend(t *testing.T) {
 	t.Parallel()
 	h := start(t)

@@ -5,8 +5,6 @@ package secrets
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,7 +23,6 @@ import (
 // rotate.
 const CallbackSigningKey = "LAZYCLOUD_CALLBACK_SIGNING_KEY"
 
-// reservedPrefix marks platform variables; only CallbackSigningKey uses it.
 const reservedPrefix = "LAZYCLOUD_"
 
 // NotFoundError names a secret the workspace does not have.
@@ -46,9 +43,6 @@ func (e *UnreadableError) Error() string {
 
 func (e *UnreadableError) Unwrap() error { return e.Err }
 
-// ErrInvalidCursor means a list cursor was not produced by List.
-var ErrInvalidCursor error = &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from a previous page"}
-
 // Secret is a secret's metadata; values leave the owner only through Reveal
 // and Resolve.
 type Secret struct {
@@ -66,7 +60,6 @@ type Use struct {
 	Workload string
 }
 
-// withUsers fills in the workloads that receive each secret.
 func (s *Secrets) withUsers(ctx context.Context, workspace identity.WorkspaceID, secrets []Secret) ([]Secret, error) {
 	if len(secrets) == 0 {
 		return secrets, nil
@@ -97,7 +90,6 @@ func (s *Secrets) oneWithUsers(ctx context.Context, workspace identity.Workspace
 	return out[0], nil
 }
 
-// Secrets is the secrets owner.
 type Secrets struct {
 	pool    *pgxpool.Pool
 	queries *Queries
@@ -115,7 +107,6 @@ func additionalData(workspace identity.WorkspaceID, name string) []byte {
 	return []byte("lazycloud-secret:v1\x00" + workspace.String() + "\x00" + name)
 }
 
-// seal returns the row that stores value under name.
 func (s *Secrets) seal(workspace identity.WorkspaceID, name, value string) (InsertSecretParams, error) {
 	e, err := s.keys.seal([]byte(value), additionalData(workspace, name))
 	if err != nil {
@@ -138,7 +129,7 @@ func (s *Secrets) open(workspace identity.WorkspaceID, row SealedSecretsRow) (st
 
 func checkName(name string) error {
 	if strings.HasPrefix(name, reservedPrefix) && name != CallbackSigningKey {
-		return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf("secret name %s is reserved: names starting with %s belong to the platform", name, reservedPrefix)}
+		return apitypes.Invalid("secret name %s is reserved: names starting with %s belong to the platform", name, reservedPrefix)
 	}
 	return nil
 }
@@ -247,12 +238,8 @@ func (s *Secrets) Delete(ctx context.Context, workspace identity.WorkspaceID, na
 // cursor of the next page when more follow.
 func (s *Secrets) List(ctx context.Context, workspace identity.WorkspaceID, cursor string, limit int) ([]Secret, string, error) {
 	after := ""
-	if cursor != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-		if err != nil {
-			return nil, "", ErrInvalidCursor
-		}
-		after = string(decoded)
+	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
+		return nil, "", err
 	}
 	rows, err := s.queries.ListSecrets(ctx, ListSecretsParams{
 		WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int32(limit) + 1, //nolint:gosec // The API caps limit at 1000.
@@ -263,7 +250,7 @@ func (s *Secrets) List(ctx context.Context, workspace identity.WorkspaceID, curs
 	next := ""
 	if len(rows) > limit {
 		rows = rows[:limit]
-		next = base64.RawURLEncoding.EncodeToString([]byte(rows[limit-1].Name))
+		next = apitypes.EncodeCursor(rows[limit-1].Name)
 	}
 	out := make([]Secret, len(rows))
 	for n, row := range rows {
@@ -326,16 +313,15 @@ func (s *Secrets) SigningKey(ctx context.Context, workspace identity.WorkspaceID
 	if !errors.As(err, &missing) {
 		return "", err
 	}
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); err != nil {
+	random, err := identity.RandomSecret(32)
+	if err != nil {
 		return "", fmt.Errorf("generate signing key: %w", err)
 	}
-	key := "whsec_" + base64.RawURLEncoding.EncodeToString(random)
+	key := "whsec_" + random
 	if _, err := s.Create(ctx, workspace, CallbackSigningKey, key); err != nil {
 		if apitypes.CodeOf(err) != apitypes.Conflict {
 			return "", err
 		}
-		// A concurrent delivery created it first.
 		values, err := s.Resolve(ctx, workspace, []string{CallbackSigningKey})
 		if err != nil {
 			return "", err

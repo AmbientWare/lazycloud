@@ -18,17 +18,15 @@ import (
 
 // Device-code login timing, after RFC 8628.
 const (
-	DeviceCodeTTL        = 15 * time.Minute
-	DevicePollInterval   = 5 * time.Second
-	devicePollSlowDown   = 5 * time.Second
-	userCodeAttempts     = 5
-	clientNameMaxRunes   = 120
-	devicePrefix         = "dc_"
-	userCodeAlphabet     = "BCDFGHJKLMNPQRSTVWXZ"
-	userCodeGroupLength  = 4
-	defaultDeviceClient  = "cli"
-	deviceStatusApproved = "approved"
-	deviceStatusDenied   = "denied"
+	DeviceCodeTTL       = 15 * time.Minute
+	DevicePollInterval  = 5 * time.Second
+	devicePollSlowDown  = 5 * time.Second
+	userCodeAttempts    = 5
+	clientNameMaxRunes  = 120
+	devicePrefix        = "dc_"
+	userCodeAlphabet    = "BCDFGHJKLMNPQRSTVWXZ"
+	userCodeGroupLength = 4
+	defaultDeviceClient = "cli"
 )
 
 // DeviceStatus is where a device-code login stands.
@@ -80,7 +78,7 @@ func (i *Identity) StartDeviceLogin(ctx context.Context, clientName string) (Dev
 			PollIntervalSeconds: int32(DevicePollInterval / time.Second), ExpiresAt: time.Now().Add(DeviceCodeTTL),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			continue // The user code is taken; draw another.
+			continue
 		}
 		if err != nil {
 			return DeviceStart{}, fmt.Errorf("insert device code: %w", err)
@@ -90,8 +88,6 @@ func (i *Identity) StartDeviceLogin(ctx context.Context, clientName string) (Dev
 	return DeviceStart{}, &apitypes.Error{Code: apitypes.Conflict, Message: "could not allocate a unique user code; try again"}
 }
 
-// newUserCode draws XXXX-XXXX from consonants that are unambiguous to read
-// aloud and type.
 func newUserCode() (string, error) {
 	var b strings.Builder
 	limit := big.NewInt(int64(len(userCodeAlphabet)))
@@ -118,7 +114,7 @@ func NormalizeUserCode(value string) (string, error) {
 		}
 	}
 	if len(compact) != 2*userCodeGroupLength {
-		return "", &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the code has eight letters, such as BCDF-GHJK"}
+		return "", apitypes.Invalid("the code has eight letters, such as BCDF-GHJK")
 	}
 	return string(compact[:userCodeGroupLength]) + "-" + string(compact[userCodeGroupLength:]), nil
 }
@@ -175,7 +171,7 @@ func (i *Identity) ApproveDeviceLogin(ctx context.Context, p Principal, userCode
 		return DeviceCode{}, err
 	}
 	user := uuid.UUID(p.User)
-	return i.decideDeviceLogin(ctx, userCode, deviceStatusApproved, &user)
+	return i.decideDeviceLogin(ctx, userCode, DeviceApproved, &user)
 }
 
 // DenyDeviceLogin refuses the waiting client. Like approval it takes an
@@ -185,15 +181,15 @@ func (i *Identity) DenyDeviceLogin(ctx context.Context, p Principal, userCode st
 	if err := p.RequireAccount("deny a device sign-in"); err != nil {
 		return DeviceCode{}, err
 	}
-	return i.decideDeviceLogin(ctx, userCode, deviceStatusDenied, nil)
+	return i.decideDeviceLogin(ctx, userCode, DeviceDenied, nil)
 }
 
-func (i *Identity) decideDeviceLogin(ctx context.Context, userCode, status string, user *uuid.UUID) (DeviceCode, error) {
+func (i *Identity) decideDeviceLogin(ctx context.Context, userCode string, status DeviceStatus, user *uuid.UUID) (DeviceCode, error) {
 	code, err := NormalizeUserCode(userCode)
 	if err != nil {
 		return DeviceCode{}, err
 	}
-	row, err := i.queries.DecideDeviceCode(ctx, DecideDeviceCodeParams{Status: status, UserID: user, UserCode: code})
+	row, err := i.queries.DecideDeviceCode(ctx, DecideDeviceCodeParams{Status: string(status), UserID: user, UserCode: code})
 	if err == nil {
 		return deviceCodeOut(DeviceCodeByUserCodeRow(row)), nil
 	}
@@ -253,7 +249,7 @@ func (i *Identity) PollDeviceLogin(ctx context.Context, deviceCode string) (Devi
 			return nil
 		}
 		switch row.Status {
-		case deviceStatusApproved:
+		case string(DeviceApproved):
 			if row.UserID == nil {
 				return errors.New("approved device code has no user")
 			}
@@ -262,7 +258,7 @@ func (i *Identity) PollDeviceLogin(ctx context.Context, deviceCode string) (Devi
 				return err
 			}
 			poll.Status, poll.Token = DeviceApproved, token
-		case deviceStatusDenied:
+		case string(DeviceDenied):
 			poll.Status = DeviceDenied
 		default:
 			poll.Status = DevicePending

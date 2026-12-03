@@ -15,7 +15,6 @@ const (
 	Currency = "USD"
 )
 
-// Credit terms.
 const (
 	// TrialNanos is the one-time trial credit of a new account.
 	TrialNanos = 2 * NanosPerUSD
@@ -39,7 +38,6 @@ const (
 	noCardMaxGPUs          = 1
 )
 
-// PlanID names a plan.
 type PlanID string
 
 // Plans, cheapest first.
@@ -99,7 +97,6 @@ func GPUEnabled(model string) bool {
 	return slices.Contains(enabledGPUs(), GPUType(model))
 }
 
-// gpuModels are every priced model.
 func gpuModels() []GPUType {
 	models := GPUModels()
 	out := make([]GPUType, len(models))
@@ -193,7 +190,6 @@ type Entitlements struct {
 	MaxWorkspaceDiskGiB int
 }
 
-// Plan is one published plan.
 type Plan struct {
 	ID            PlanID
 	Name          string
@@ -257,7 +253,6 @@ func Plans() []Plan {
 	}
 }
 
-// PlanFor returns the plan with id.
 func PlanFor(id PlanID) (Plan, error) {
 	for _, plan := range Plans() {
 		if plan.ID == id {
@@ -267,7 +262,6 @@ func PlanFor(id PlanID) (Plan, error) {
 	return Plan{}, fmt.Errorf("no published plan %q", id)
 }
 
-// planOfTerms returns the plan whose current terms are v.
 func planOfTerms(v TermsVersion) (Plan, error) {
 	for _, plan := range Plans() {
 		if plan.Terms == v {
@@ -543,7 +537,6 @@ type RateCard struct {
 	Disk       *DiskRate
 }
 
-// rates holds the published history, built once by the owner.
 type rates struct {
 	history []rateChange
 }
@@ -590,7 +583,6 @@ func (r rates) changesBetween(from, to time.Time) []time.Time {
 	return out
 }
 
-// compute returns the rate for one kind of container.
 func (c RateCard) computeRate(owner BillingOwner, class RateClass, gpu GPUType) (ComputeRate, error) {
 	rate, ok := c.compute[rateKey{owner, class, gpu}]
 	if !ok {

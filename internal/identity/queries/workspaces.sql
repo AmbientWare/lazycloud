@@ -40,7 +40,7 @@ limit @row_limit;
 
 -- name: LockDeletingWorkspace :one
 -- Waits for transactions inserting rows that reference the workspace, and
--- holds off new ones, so the check below sees every container.
+-- holds off new ones, so DeleteDeletingWorkspace sees every container.
 select id from workspaces where id = @id and state = 'deleting' for update;
 
 -- name: DeleteDeletingWorkspace :execrows

@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,6 +18,10 @@ import (
 // a different day.
 const recentCostWindow = 30 * 24 * time.Hour
 
+func recentCostSince() time.Time {
+	return time.Now().Add(-recentCostWindow).UTC().Truncate(time.Hour)
+}
+
 // AccountFilter narrows the administrator's account list.
 type AccountFilter struct {
 	Search string
@@ -33,18 +36,14 @@ type AccountFilter struct {
 // for platform administrators. The caller authorizes.
 func (b *Billing) Accounts(ctx context.Context, f AccountFilter) (apitypes.BillingAccountAdminPage, error) {
 	after := uuid.Nil
-	if f.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(f.Cursor)
-		if err != nil || len(raw) != len(after) {
-			return apitypes.BillingAccountAdminPage{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "the cursor is not from a previous page"}
-		}
-		copy(after[:], raw)
+	if err := apitypes.DecodeCursor(f.Cursor, &after); err != nil {
+		return apitypes.BillingAccountAdminPage{}, err
 	}
 	pattern := ""
 	if f.Search != "" {
 		pattern = "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.Search) + "%"
 	}
-	since := time.Now().Add(-recentCostWindow).UTC().Truncate(time.Hour)
+	since := recentCostSince()
 	params := AdminAccountsParams{Since: since, After: after, Pattern: pattern, IsAdmin: f.Admin, RowLimit: int32(f.Limit + 1)} //nolint:gosec // The API bounds the limit to 200.
 	if f.Status != nil {
 		status := string(*f.Status)
@@ -57,7 +56,7 @@ func (b *Billing) Accounts(ctx context.Context, f AccountFilter) (apitypes.Billi
 	out := apitypes.BillingAccountAdminPage{Accounts: []apitypes.BillingAccountAdmin{}}
 	for n, row := range rows {
 		if n == f.Limit {
-			next := base64.RawURLEncoding.EncodeToString(rows[n-1].ID[:])
+			next := apitypes.EncodeCursor(rows[n-1].ID)
 			out.NextCursor = &next
 			break
 		}
@@ -73,7 +72,7 @@ func (b *Billing) Accounts(ctx context.Context, f AccountFilter) (apitypes.Billi
 // SetComplimentary waives the user's usage charges from now, or stops
 // waiving them. Usage keeps its price either way. The caller authorizes.
 func (b *Billing) SetComplimentary(ctx context.Context, user uuid.UUID, complimentary bool) (apitypes.BillingAccountAdmin, error) {
-	since := time.Now().Add(-recentCostWindow).UTC().Truncate(time.Hour)
+	since := recentCostSince()
 	var row AdminAccountRow
 	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		q := b.queries.WithTx(tx)
@@ -96,20 +95,6 @@ func (b *Billing) SetComplimentary(ctx context.Context, user uuid.UUID, complime
 		return apitypes.BillingAccountAdmin{}, fmt.Errorf("set complimentary: %w", err)
 	}
 	return adminAccountOut(row, since)
-}
-
-// SetComplimentaryByEmail is SetComplimentary for the user with email. The
-// local stack waives its development account, which has no way to pay.
-func (b *Billing) SetComplimentaryByEmail(ctx context.Context, email string, complimentary bool) error {
-	user, err := b.queries.UserByEmail(ctx, &email)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("user %s: %w", email, ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("read user: %w", err)
-	}
-	_, err = b.SetComplimentary(ctx, user, complimentary)
-	return err
 }
 
 func adminAccountOut(row AdminAccountRow, since time.Time) (apitypes.BillingAccountAdmin, error) {

@@ -13,10 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// Only errors no retry can fix, and the storage owner's refusals, fail a
-// container, with a reason fit for its owner that holds none of the
-// platform's own error text. A temporary storage failure, like any other
-// error, returns to the session, which builds the start again.
 func TestOnlyStartErrorsOfTheContainerFailIt(t *testing.T) {
 	t.Parallel()
 	denied := &storage.StoreRefusedError{Code: "AccessDenied", Err: &smithy.GenericAPIError{

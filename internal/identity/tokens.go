@@ -50,7 +50,7 @@ func (i *Identity) CreateAccountToken(ctx context.Context, p Principal, name str
 	var expires *time.Time
 	if lifetime != nil {
 		if *lifetime < MinTokenLifetime || *lifetime > MaxTokenLifetime {
-			return "", Token{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "a token expires after 1 to 90 days, or never"}
+			return "", Token{}, apitypes.Invalid("a token expires after 1 to 90 days, or never")
 		}
 		at := time.Now().Add(*lifetime)
 		expires = &at

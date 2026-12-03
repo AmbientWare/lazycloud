@@ -18,12 +18,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 )
 
-// TestRealEC2Network makes a fleet network in a real account, checks its
-// shape, makes it again without creating anything new, and deletes it. It
-// runs only with LAZYCLOUD_EC2_ACCEPTANCE_PROFILE naming an AWS profile, in
-// acceptanceRegion(), under a fleet name of its own or
-// LAZYCLOUD_EC2_ACCEPTANCE_FLEET, the one a connection role's tag conditions
-// name; cleanup deletes whatever of the network is left.
 func TestRealEC2Network(t *testing.T) {
 	t.Parallel()
 	profile := os.Getenv("LAZYCLOUD_EC2_ACCEPTANCE_PROFILE")
@@ -72,7 +66,6 @@ func TestRealEC2Network(t *testing.T) {
 	}
 }
 
-// deleteUntilGone deletes the network until it is gone or ctx ends.
 func deleteUntilGone(ctx context.Context, t *testing.T, c *compute.Compute, region string) {
 	t.Helper()
 	for attempt := 1; ; attempt++ {
@@ -94,9 +87,6 @@ func deleteUntilGone(ctx context.Context, t *testing.T, c *compute.Compute, regi
 	}
 }
 
-// checkNetworkShape checks the network has a public subnet per available
-// zone routed to an internet gateway, the node group's peer rule and egress,
-// and the S3 endpoint on the route table.
 func checkNetworkShape(t *testing.T, client *ec2.Client, region, fleet string, network compute.Network) {
 	t.Helper()
 	ctx := t.Context()

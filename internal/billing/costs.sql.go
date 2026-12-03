@@ -64,7 +64,6 @@ func (q *Queries) CostBuckets(ctx context.Context, arg CostBucketsParams) ([]Cos
 }
 
 const costRows = `-- name: CostRows :many
-
 with entries as (
     select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos
     from ledger_entries e
@@ -77,9 +76,6 @@ with entries as (
            or ($7::text = 'disk' and e.category = 'disk')
            or ($7::text = 'unattributed' and e.app_id is null and coalesce(e.category, '') not in ('image-build', 'disk')))
 ), attempt_spans as (
-    -- Each entry reads its own container's attempts: finished ones through
-    -- (container_id, finished_at) from the entry's start, running ones
-    -- through the running partial index, never attempt history at large.
     select e.id, a.task_id,
            extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
     from entries e
@@ -219,15 +215,13 @@ type CostRowsRow struct {
 	DiskName         *string
 }
 
-// Cost queries read only the ledger, through ledger_entries_payer, and place
-// each entry by when its interval started.
 // One page of cost groups, most expensive first, then by key. Groups are
 // the workspace, app and category, and by_workload splits app rows by
 // workload and an app's artifact storage into its own row. Each disk is one
 // group. by_task also splits a container's cost among the attempts that ran
 // in it, each by the time it overlapped an entry; time no attempt used
 // (starting, keeping warm) stays with the workload, and attempts running at
-// once share by their overlap. Components sum in the same pass.
+// once share by their overlap.
 // A deleted app, workspace or disk shows no name.
 func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsRow, error) {
 	rows, err := q.db.Query(ctx, costRows,

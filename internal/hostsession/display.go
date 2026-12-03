@@ -24,11 +24,6 @@ const (
 
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
-// resultDisplay checks the display a runner sent with a cloudpickle result
-// and returns it re-encoded. The runner runs beside user code, so the
-// display is untrusted: it must be valid UTF-8 text within the limits and at
-// most one rendering, a PNG image or an HTML fragment. The dashboard shows
-// the HTML in a sandboxed frame; nothing here or there loads the pickle.
 func resultDisplay(raw []byte) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -81,19 +76,13 @@ var (
 		"script", "iframe", "frame", "frameset", "object", "applet", "noscript", "template", "form", "portal",
 		"set", "animate", "animatemotion", "animatetransform",
 	}
-	droppedAlone = []string{"meta", "base", "link", "embed"} //nolint:gochecknoglobals // constant table
-	// droppedAttributes navigate, load or submit; src is kept only for
-	// inline images, and every on* handler is dropped too.
-	droppedAttributes = []string{ //nolint:gochecknoglobals // constant table
+	droppedAlone      = []string{"meta", "base", "link", "embed"} //nolint:gochecknoglobals // constant table
+	droppedAttributes = []string{                                 //nolint:gochecknoglobals // constant table
 		"href", "xlink:href", "action", "formaction", "srcset", "ping", "http-equiv", "srcdoc", "background",
 		"poster", "data", "codebase", "manifest", "target",
 	}
 )
 
-// inertHTML is an HTML fragment with everything that can navigate the frame
-// it is shown in, load a resource from the network or run code removed. The
-// dashboard frame forbids scripts and network loads as well; this keeps a
-// result from redirecting it, as a refresh <meta> or a link would.
 func inertHTML(fragment string) string {
 	var out strings.Builder
 	tokens := html.NewTokenizer(strings.NewReader(fragment))

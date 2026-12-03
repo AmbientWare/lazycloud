@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Channel wakes delivery when a message is queued; the payload is empty.
@@ -67,9 +68,6 @@ func Page(heading, inner string) string {
 		`<h1 style="font-size:20px;font-weight:600;margin:0 0 16px">` + html.EscapeString(heading) + `</h1>` + inner + `</div>`
 }
 
-// Delivery policy. With these values a message gets about 20 minutes of
-// retries; the failures that outlast that (a rejected key, an unverified
-// domain) need an operator, not more waiting.
 const (
 	MaxAttempts   = 8
 	BodyRetention = 48 * time.Hour
@@ -179,7 +177,7 @@ func (n *Notifications) Deliver(ctx context.Context) (DeliverResult, error) {
 			return nil
 		})
 	}
-	_ = group.Wait() // deliverOne records failures in its outcome.
+	_ = group.Wait()
 	result := DeliverResult{More: len(claimed) == batchSize}
 	var errs []error
 	for _, o := range outcomes {
@@ -198,7 +196,6 @@ func (n *Notifications) Deliver(ctx context.Context) (DeliverResult, error) {
 	return result, errors.Join(errs...)
 }
 
-// maxError bounds the errors and details stored with messages.
 const maxError = 500
 
 type verdict int
@@ -217,8 +214,6 @@ type outcome struct {
 func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome {
 	id := MessageID(row.ID)
 	providerID, sendErr := n.sender.Send(ctx, id, Email{To: row.Recipient, Subject: row.Subject, HTML: row.Html, Text: row.BodyText})
-	// Settle even when the pass is stopping: the provider may have accepted
-	// the message.
 	settleCtx := context.WithoutCancel(ctx)
 	var refused *RefusedError
 	switch {
@@ -248,17 +243,8 @@ func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome
 	}
 }
 
-// retryDelay is the wait after the given number of failed attempts:
-// exponential from 10 seconds, capped at 10 minutes.
 func retryDelay(attempts int) time.Duration {
-	delay := retryBase
-	for range max(attempts-1, 0) {
-		delay *= 2
-		if delay >= retryCap {
-			return retryCap
-		}
-	}
-	return delay
+	return pick.Doubled(retryBase, retryCap, attempts-1)
 }
 
 // Purge empties the bodies of messages settled more than BodyRetention ago

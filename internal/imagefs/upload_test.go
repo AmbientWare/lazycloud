@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-// convertedFile is a ConvertedFile of data and index, written under a test
-// directory.
 func convertedFile(t *testing.T, data []byte, index string) *ConvertedFile {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "data")
@@ -29,8 +27,6 @@ func convertedFile(t *testing.T, data []byte, index string) *ConvertedFile {
 
 func once(_ context.Context, fn func() error) error { return fn() }
 
-// A pair's data parts go up uploadParts at once, never more, and the index
-// only after every part is stored.
 func TestUploadPutsPartsInParallelAndTheIndexLast(t *testing.T) {
 	t.Parallel()
 	const parts, partBytes = 10, 1000
@@ -57,8 +53,6 @@ func TestUploadPutsPartsInParallelAndTheIndexLast(t *testing.T) {
 			}
 		}
 		mu.Unlock()
-		// Parts wait until uploadParts are in flight, which only parallel
-		// PUTs reach.
 		if r.URL.Path != "/index" {
 			select {
 			case <-full:
@@ -97,9 +91,6 @@ func TestUploadPutsPartsInParallelAndTheIndexLast(t *testing.T) {
 	}
 }
 
-// A part the store refuses fails the pair without a retry, its error keeps
-// the store's code but not the signature the store echoes, and the index
-// never goes up.
 func TestUploadStopsAtARefusedPart(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

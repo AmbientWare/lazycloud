@@ -16,16 +16,16 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// podWorkload is what a pod, devbox, sandbox or shell container runs.
 func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) (*hostproto.PodWorkload, error) {
 	spec := start.Spec
 	out := &hostproto.PodWorkload{
 		Network: &hostproto.NetworkPolicy{Block: start.Network.Block, Allow: start.Network.Allow},
 	}
 	if start.Purpose == execution.PurposeShell {
-		// A shell container of any release runs nothing of its own.
 		out.Idle = true
 		return out, nil
 	}
@@ -39,13 +39,7 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 	}
 	out.Devbox = p.Kind == apitypes.PodKindDevbox
 	out.Idle = out.Devbox && len(out.Command) == 0
-	// A pod is ready once its first port answers. A sandbox is ready once
-	// its command started: its ports are for what runs in it later.
-	if p.Kind != apitypes.PodKindSandbox {
-		for _, port := range execution.PodPorts(spec) {
-			out.Ports = append(out.Ports, int32(port)) //nolint:gosec // The schema bounds ports.
-		}
-	}
+	out.Ports = readinessPorts(p.Kind, spec)
 	if h := p.HealthCheck; h != nil && h.Port != nil {
 		out.Health = &hostproto.HealthCheck{Path: h.Path, Port: int32(*h.Port)} //nolint:gosec // The schema bounds ports.
 	}
@@ -66,7 +60,18 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 	return out, nil
 }
 
-// restoreOut is the snapshot a start restores, with a URL to fetch it.
+func readinessPorts(kind apitypes.PodKind, spec apitypes.WorkloadSpec) []int32 {
+	readyOnceCommandStarts := kind == apitypes.PodKindSandbox
+	if readyOnceCommandStarts {
+		return nil
+	}
+	var ports []int32
+	for _, port := range execution.PodPorts(spec) {
+		ports = append(ports, int32(port)) //nolint:gosec // The schema bounds ports.
+	}
+	return ports
+}
+
 func (s *Server) restoreOut(ctx context.Context, container execution.ContainerID) (*hostproto.SnapshotRestore, error) {
 	restore, err := s.execution.RestoreFor(ctx, container)
 	if err != nil || restore == nil {
@@ -92,8 +97,6 @@ func disksOut(spec apitypes.WorkloadSpec) []*hostproto.DiskAttachment {
 	return out
 }
 
-// syncWorkloads sends the snapshot, publish and network commands durable
-// state implies that this session has not sent.
 func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostCommands, derived map[string]bool) error {
 	for _, snap := range commands.Snapshot {
 		id := "snapshot:" + snap.Snapshot.String()
@@ -111,9 +114,9 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 		}
 		if r := snap.Ready; r != nil {
 			msg.Ready = &hostproto.ReadinessProbe{
-				Path: *r.ReadinessPath, Port: int32(*r.ReadinessPort), //nolint:gosec // The schema bounds ports.
-				TimeoutSeconds:  int32(valueOr(r.ReadinessTimeoutSeconds, 600)), //nolint:gosec // The schema bounds timeouts.
-				IntervalSeconds: valueOr(r.ReadinessIntervalSeconds, 1),
+				Path: *r.ReadinessPath, Port: pick.ClampInt32(*r.ReadinessPort),
+				TimeoutSeconds:  pick.ClampInt32(pick.Or(r.ReadinessTimeoutSeconds, 600)),
+				IntervalSeconds: pick.Or(r.ReadinessIntervalSeconds, 1),
 			}
 		}
 		if err := sess.send(&hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Snapshot{Snapshot: msg}}); err != nil {
@@ -155,25 +158,6 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 	return nil
 }
 
-func isHexDigest(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func valueOr[T any](v *T, def T) T {
-	if v == nil {
-		return def
-	}
-	return *v
-}
-
 // CompleteSnapshot records how a host's snapshot ended.
 func (s *Server) CompleteSnapshot(ctx context.Context, req *hostproto.CompleteSnapshotRequest) (*hostproto.CompleteSnapshotResponse, error) {
 	container, err := parseContainer(req.GetContainerId())
@@ -188,7 +172,7 @@ func (s *Server) CompleteSnapshot(ctx context.Context, req *hostproto.CompleteSn
 		Snapshot: snapshot, Container: container, SizeBytes: req.GetSizeBytes(), SHA256: req.GetSha256(),
 		Failure: req.GetFailure(), Unsupported: req.GetUnsupported(),
 	}
-	if outcome.Failure == "" && (outcome.SizeBytes <= 0 || len(outcome.SHA256) != 64) {
+	if outcome.Failure == "" && (outcome.SizeBytes <= 0 || !hostproto.IsSHA256(outcome.SHA256)) {
 		return nil, status.Error(codes.InvalidArgument, "a stored snapshot needs its size and sha256")
 	}
 	if outcome.Unsupported && outcome.Failure == "" {
@@ -229,11 +213,9 @@ func (s *Server) CompleteFilesystemImage(ctx context.Context, req *hostproto.Com
 		architecture = "amd64"
 	}
 	err = s.execution.FinishFilesystemImage(ctx, hostFrom(ctx), container, request, failure, func(ws identity.WorkspaceID) (string, error) {
-		// The host names only a digest in the repository this workspace's
-		// images go to.
 		repository := s.images.FilesystemRepository(ws)
-		digest, ok := strings.CutPrefix(req.GetReference(), repository+"@sha256:")
-		if !ok || !isHexDigest(digest) {
+		digest, ok := strings.CutPrefix(req.GetReference(), repository+"@")
+		if !ok || imagefs.Digest(digest).Check() != nil {
 			return "", fmt.Errorf("the host reported %q, not an image in %s", req.GetReference(), repository)
 		}
 		return s.images.RegisterFilesystem(ctx, ws, req.GetReference(), architecture, python)

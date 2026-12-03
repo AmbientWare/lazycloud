@@ -3,10 +3,10 @@ package billing
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
@@ -50,10 +50,7 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		return apitypes.BillingAccount{}, err
 	}
 	month := monthStart(row.Now)
-	spent := row.AccruedNanos
-	if row.MonthStartedAt.Equal(month) {
-		spent += row.MonthSpentNanos
-	}
+	spent := spentThisMonth(row.Now, row.MonthStartedAt, row.MonthSpentNanos, row.AccruedNanos)
 	budget := apitypes.UsageBudget{MonthStartedAt: month, MonthEndedAt: month.AddDate(0, 1, 0), SpentNanos: spent, LimitNanos: row.MonthlyUsageLimitNanos}
 	if row.MonthlyUsageLimitNanos != nil {
 		available := max(0, *row.MonthlyUsageLimitNanos-spent)
@@ -81,8 +78,8 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 		AutomaticReload: apitypes.AutomaticReload{
 			MonthStartedAt: month, MonthEndedAt: month.AddDate(0, 1, 0),
 			MonthlyPaymentCommittedCents: row.MonthAutomaticNanos / nanosPerCent,
-			PausedPurchaseId:             uuidOut(row.ReloadPausedPurchaseID),
-			PendingPurchaseId:            uuidOut(row.PendingPurchaseID),
+			PausedPurchaseId:             row.ReloadPausedPurchaseID,
+			PendingPurchaseId:            row.PendingPurchaseID,
 		},
 		PlanChangePending: row.PlanChangePending,
 	}
@@ -97,12 +94,11 @@ func viewAccount(ctx context.Context, q *Queries, user uuid.UUID) (apitypes.Bill
 	return out, nil
 }
 
-func uuidOut(id *uuid.UUID) *openapi_types.UUID {
-	if id == nil {
-		return nil
+func spentThisMonth(now, rolledMonth time.Time, rolledSpent, accrued int64) int64 {
+	if rolledMonth.Equal(monthStart(now)) {
+		return rolledSpent + accrued
 	}
-	out := *id
-	return &out
+	return accrued
 }
 
 // entitlementUsage is what the account holds of each limit across every
@@ -137,16 +133,7 @@ func entitlementUsage(ctx context.Context, q *Queries, user uuid.UUID) (apitypes
 // SetPreferences sets the monthly usage limit and automatic reload.
 // Turning reload on needs a saved card.
 func (b *Billing) SetPreferences(ctx context.Context, user uuid.UUID, p apitypes.BillingPreferences) (apitypes.BillingAccount, error) {
-	var out apitypes.BillingAccount
-	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
-		q := b.queries.WithTx(tx)
-		if err := ensureAccount(ctx, q, user); err != nil {
-			return err
-		}
-		account, err := q.LockAccount(ctx, user)
-		if err != nil {
-			return fmt.Errorf("lock account: %w", err)
-		}
+	return b.changeAccount(ctx, user, "set billing preferences", func(q *Queries, account LockAccountRow) error {
 		if p.ReloadEnabled && account.PaymentMethodAttachedAt == nil {
 			return &apitypes.Error{Code: apitypes.PaymentRequired, Message: "add a payment method before turning on automatic reload"}
 		}
@@ -156,39 +143,51 @@ func (b *Billing) SetPreferences(ctx context.Context, user uuid.UUID, p apitypes
 		}); err != nil {
 			return fmt.Errorf("set preferences: %w", err)
 		}
-		out, err = viewAccount(ctx, q, user)
-		return err
+		return nil
 	})
-	if err != nil {
-		return apitypes.BillingAccount{}, fmt.Errorf("set billing preferences: %w", err)
-	}
-	return out, nil
 }
 
 // ResumeReload resumes automatic reload after a declined or unauthenticated
 // payment. The next reload pass charges the card on file again.
 func (b *Billing) ResumeReload(ctx context.Context, user uuid.UUID) (apitypes.BillingAccount, error) {
-	var out apitypes.BillingAccount
-	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
-		q := b.queries.WithTx(tx)
-		if err := ensureAccount(ctx, q, user); err != nil {
-			return err
-		}
-		account, err := q.LockAccount(ctx, user)
-		if err != nil {
-			return fmt.Errorf("lock account: %w", err)
-		}
+	return b.changeAccount(ctx, user, "resume automatic reload", func(q *Queries, account LockAccountRow) error {
 		if account.PaymentMethodAttachedAt == nil {
 			return &apitypes.Error{Code: apitypes.PaymentRequired, Message: "add a payment method before resuming automatic reload"}
 		}
 		if err := q.ResumeReload(ctx, user); err != nil {
 			return fmt.Errorf("resume reload: %w", err)
 		}
+		return nil
+	})
+}
+
+func (b *Billing) changeAccount(ctx context.Context, user uuid.UUID, what string, change func(*Queries, LockAccountRow) error) (apitypes.BillingAccount, error) {
+	var out apitypes.BillingAccount
+	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
+		q := b.queries.WithTx(tx)
+		account, err := lockedAccount(ctx, q, user)
+		if err != nil {
+			return err
+		}
+		if err := change(q, account); err != nil {
+			return err
+		}
 		out, err = viewAccount(ctx, q, user)
 		return err
 	})
 	if err != nil {
-		return apitypes.BillingAccount{}, fmt.Errorf("resume automatic reload: %w", err)
+		return apitypes.BillingAccount{}, fmt.Errorf("%s: %w", what, err)
 	}
 	return out, nil
+}
+
+func lockedAccount(ctx context.Context, q *Queries, user uuid.UUID) (LockAccountRow, error) {
+	if err := ensureAccount(ctx, q, user); err != nil {
+		return LockAccountRow{}, err
+	}
+	account, err := q.LockAccount(ctx, user)
+	if err != nil {
+		return LockAccountRow{}, fmt.Errorf("lock account: %w", err)
+	}
+	return account, nil
 }

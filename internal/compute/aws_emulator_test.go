@@ -20,13 +20,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 )
 
-// platformAccessKey signs calls made with the platform's own credentials.
 const platformAccessKey = "AKIAPLATFORM0000TEST"
 
-// awsEmulator answers the AWS Query APIs compute calls, EC2 2016-11-15, STS
-// 2011-06-15 and CloudFormation 2010-05-15, in the XML shapes AWS returns.
-// It routes by the form Action to handlers each test installs, records every
-// call, and fails the test on an action without a handler.
 type awsEmulator struct {
 	t   *testing.T
 	url string
@@ -36,18 +31,13 @@ type awsEmulator struct {
 	log      []awsCall
 }
 
-// awsCall is one request the emulator received.
 type awsCall struct {
-	Action string
-	Form   url.Values
-	Header http.Header
-	// Host is the Host header, which an identity proof keeps from its
-	// original STS URL.
-	Host string
-	// AccessKey is the access key id in the request's SigV4 credential.
+	Action    string
+	Form      url.Values
+	Header    http.Header
+	Host      string
 	AccessKey string
-	// Body is a JSON protocol call's input.
-	Body []byte
+	Body      []byte
 }
 
 type awsReply struct {
@@ -63,8 +53,6 @@ func newAWS(t *testing.T) *awsEmulator {
 	server := httptest.NewServer(http.HandlerFunc(a.serve))
 	t.Cleanup(server.Close)
 	a.url = server.URL
-	// Reconcile lists the platform's persistent Spot requests in every
-	// region; tests that hold some answer with their own handler.
 	a.on("DescribeSpotInstanceRequests", func(awsCall) awsReply {
 		return ok(`<DescribeSpotInstanceRequestsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><spotInstanceRequestSet/></DescribeSpotInstanceRequestsResponse>`)
 	})
@@ -112,21 +100,18 @@ func (a *awsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(reply.body))
 }
 
-// on answers action with h from now on.
 func (a *awsEmulator) on(action string, h awsHandler) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.handlers[action] = h
 }
 
-// handler is the handler action answers with now.
 func (a *awsEmulator) handler(action string) awsHandler {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.handlers[action]
 }
 
-// calls returns the recorded calls of action in arrival order.
 func (a *awsEmulator) calls(action string) []awsCall {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -139,8 +124,6 @@ func (a *awsEmulator) calls(action string) []awsCall {
 	return out
 }
 
-// fleet points f at the emulator with static platform credentials. The SDK
-// does not retry, so each launch or check is one call.
 func (a *awsEmulator) fleet(f compute.Fleet) compute.Fleet {
 	f.AWS = aws.Config{
 		Region:      "us-east-2",
@@ -151,7 +134,6 @@ func (a *awsEmulator) fleet(f compute.Fleet) compute.Fleet {
 	return f
 }
 
-// list reads a query-protocol list such as InstanceId.1, InstanceId.2.
 func list(form url.Values, prefix string) []string {
 	var out []string
 	for n := 1; ; n++ {
@@ -163,11 +145,8 @@ func list(form url.Values, prefix string) []string {
 	}
 }
 
-// instanceTags reads the instance tag specification of a RunInstances call.
 func instanceTags(form url.Values) map[string]string { return specTags(form, "instance") }
 
-// specTags reads the tag specification of resource kind in a RunInstances
-// call; nil without one.
 func specTags(form url.Values, kind string) map[string]string {
 	for s := 1; ; s++ {
 		prefix := fmt.Sprintf("TagSpecification.%d.", s)
@@ -193,14 +172,8 @@ func esc(s string) string { return html.EscapeString(s) }
 
 func ok(body string) awsReply { return awsReply{status: http.StatusOK, body: body} }
 
-// dropped closes the connection without an answer, as a network failure or
-// a timeout leaves a call. net/http reports the closed connection as
-// io.EOF, which the SDK wraps in its operation error with no AWS error
-// code, and the emulator's fleet uses aws.NopRetryer, so the step sees it
-// at once.
 func dropped() awsReply { return awsReply{} }
 
-// ec2Error is EC2's error document.
 func ec2Error(status int, code, message string) awsReply {
 	return awsReply{status: status, body: fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <Response><Errors><Error><Code>%s</Code><Message>%s</Message></Error></Errors><RequestID>req-0000</RequestID></Response>`,
@@ -212,7 +185,6 @@ func queryErrorBody(code, message string) string {
 		esc(code), esc(message))
 }
 
-// queryError is the error document of STS and CloudFormation.
 func queryError(status int, code, message string) awsReply {
 	return awsReply{status: status, body: queryErrorBody(code, message)}
 }
@@ -236,7 +208,6 @@ func runInstancesReply(instanceID, instanceType, zone string) awsReply {
 </RunInstancesResponse>`, esc(instanceID), esc(instanceType), esc(zone)))
 }
 
-// ec2Instance is one instance DescribeInstances reports.
 type ec2Instance struct {
 	ID    string
 	State string
@@ -324,7 +295,6 @@ func callerIdentityReply(account, arn, userID string) awsReply {
 </GetCallerIdentityResponse>`, esc(arn), esc(userID), esc(account)))
 }
 
-// cfnStack is one stack DescribeStacks reports.
 type cfnStack struct {
 	Name    string
 	ID      string
@@ -376,7 +346,6 @@ func deleteStackReply() awsReply {
 	return ok(`<DeleteStackResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><ResponseMetadata><RequestId>req-0000</RequestId></ResponseMetadata></DeleteStackResponse>`)
 }
 
-// describeImagesReply is EC2's DescribeImages answer listing ids.
 func describeImagesReply(ids ...string) awsReply {
 	var b strings.Builder
 	b.WriteString(`<DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><imagesSet>`)

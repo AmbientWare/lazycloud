@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,9 +16,6 @@ import (
 )
 
 const (
-	// traceAge is when a stored startup trace is recorded again: a
-	// release's code decides what its containers read at startup, and
-	// changes with deploys while the image stays.
 	traceAge = 24 * time.Hour
 )
 
@@ -38,11 +36,13 @@ func (i *Images) StartupTrace(ctx context.Context, workspace identity.WorkspaceI
 	if err != nil {
 		return nil, false, fmt.Errorf("read startup trace: %w", err)
 	}
-	// The table keeps the arrays of one length, and the record keeps them
-	// non-negative.
 	reads := make([]*imagefsproto.FrameRead, len(row.Layers))
 	for n := range reads {
-		reads[n] = &imagefsproto.FrameRead{Layer: uint32(row.Layers[n]), Frame: uint32(row.Frames[n])} //nolint:gosec // See above.
+		layer, frame := row.Layers[n], row.Frames[n]
+		if layer < 0 || frame < 0 {
+			return nil, false, fmt.Errorf("stored startup trace of %s reads layer %d frame %d", reference, layer, frame)
+		}
+		reads[n] = &imagefsproto.FrameRead{Layer: uint32(layer), Frame: uint32(frame)}
 	}
 	return reads, time.Since(row.RecordedAt) >= traceAge, nil
 }
@@ -63,8 +63,11 @@ func (i *Images) RecordTrace(ctx context.Context, workspace identity.WorkspaceID
 		Layers: make([]int32, len(reads)), Frames: make([]int32, len(reads)),
 	}
 	for n, r := range reads {
-		// A read past the int32 range turns negative, which the query refuses.
-		params.Layers[n], params.Frames[n] = int32(r.GetLayer()), int32(r.GetFrame()) //nolint:gosec // Checked by the query.
+		layer, frame := r.GetLayer(), r.GetFrame()
+		if layer > math.MaxInt32 || frame > math.MaxInt32 {
+			return fmt.Errorf("%w: layer %d frame %d", ErrInvalidTrace, layer, frame)
+		}
+		params.Layers[n], params.Frames[n] = int32(layer), int32(frame)
 	}
 	fits, err := i.queries.RecordTrace(ctx, params)
 	if err != nil {

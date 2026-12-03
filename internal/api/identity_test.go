@@ -20,9 +20,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
 )
 
-// browser sends requests the way the dashboard does: with cookies the
-// server set and the dashboard's Origin on state-changing requests. The
-// cookies are Secure, so they are carried by hand over the test's HTTP.
+// net/http's cookie jar withholds Secure cookies over plain HTTP, so browser
+// carries them by hand.
 type browser struct {
 	e       *env
 	cookies map[string]string
@@ -33,7 +32,6 @@ func (e *env) browser() *browser {
 	return &browser{e: e, cookies: map[string]string{}, origin: dashboardURL}
 }
 
-// answer is a response with its body already read and closed.
 type answer struct {
 	StatusCode int
 	Header     http.Header
@@ -87,8 +85,6 @@ func (b *browser) do(method, path string, body any, out any) answer {
 	return answer{StatusCode: resp.StatusCode, Header: resp.Header}
 }
 
-// signIn follows the GitHub redirect flow and returns where the browser
-// landed.
 func (b *browser) signIn(returnTo string, account identitytest.Account) string {
 	b.e.t.Helper()
 	resp := b.do("GET", "/auth/github/start?return_to="+url.QueryEscape(returnTo), nil, nil)
@@ -121,7 +117,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("me: %d %+v", resp.StatusCode, me)
 	}
 
-	// A signed-in browser that follows a sign-in link goes straight back.
 	if resp := b.do("GET", "/auth/github/start?return_to=/w/dana/apps", nil, nil); resp.StatusCode != http.StatusSeeOther ||
 		resp.Header.Get("Location") != "/w/dana/apps" {
 		t.Fatalf("signed-in start: %d %s", resp.StatusCode, resp.Header.Get("Location"))
@@ -130,7 +125,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("signed-in start to another host: %s", resp.Header.Get("Location"))
 	}
 
-	// The CLI side needs no credential.
 	cli := e.browser()
 	var start apitypes.DeviceLogin
 	if resp := cli.do("POST", "/v1/device-codes", map[string]string{"client_name": "cli@laptop"}, &start); resp.StatusCode != 201 ||
@@ -143,7 +137,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("poll: %d %+v", resp.StatusCode, poll)
 	}
 
-	// A cookie request that changes state must come from the dashboard.
 	var apiErr apitypes.Error
 	b.origin = "https://evil.test"
 	if resp := b.do("POST", "/v1/device-codes/"+start.UserCode+"/approve", nil, &apiErr); resp.StatusCode != 403 {
@@ -172,7 +165,6 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 		t.Fatalf("device token me: %d %+v", status, cliMe)
 	}
 
-	// Signing out is for browser sessions, and ends only this one.
 	if status := e.do("DELETE", "/v1/sessions/current", *poll.Token, nil, &apiErr); status != 401 {
 		t.Fatalf("token sign-out: %d %+v", status, apiErr)
 	}
@@ -202,11 +194,9 @@ func TestSignInFailuresRedirect(t *testing.T) {
 			t.Errorf("%s: %d %s", c.path, resp.StatusCode, resp.Header.Get("Location"))
 		}
 	}
-	// The browser lands on the dashboard by default.
 	if landed := b.signIn("", identitytest.Account{ID: 1, Login: "x", Email: "x@example.com", Verified: true}); landed != "/dashboard" {
 		t.Fatalf("default landing %q", landed)
 	}
-	// Disabled accounts are told so.
 	if _, err := e.pool.Exec(t.Context(), "update users set status = 'disabled' where github_user_id = 1"); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +237,6 @@ func TestIdentityOperationsOverHTTP(t *testing.T) {
 		t.Fatalf("revoked token: %d", status)
 	}
 
-	// Roles map to forbidden with their reason.
 	if status := e.do("POST", "/v1/workspaces", e.owner, map[string]string{"name": "more"}, &apiErr); status != 403 || !strings.Contains(apiErr.Message, "administrator") {
 		t.Fatalf("member creates workspace: %d %+v", status, apiErr)
 	}
@@ -315,8 +304,6 @@ func TestResendWebhook(t *testing.T) {
 	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || detail != "Suppressed on the suppression list" {
 		t.Fatalf("recorded %s %q %v", state, detail, err)
 	}
-	// An older event does not undo a newer one; unknown types are
-	// acknowledged.
 	older := bytes.Replace(body, []byte(`"email.bounced","created_at":"2026-09-30T12:00:00Z"`), []byte(`"email.delivered","created_at":"2026-09-30T11:00:00Z"`), 1)
 	if status := send(older, true); status != 204 {
 		t.Fatalf("older: %d", status)

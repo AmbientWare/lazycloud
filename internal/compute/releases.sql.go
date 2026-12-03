@@ -71,7 +71,6 @@ type MarkUpdatingParams struct {
 	ID      uuid.UUID
 }
 
-// An agent told to update restarts; until this passes it is not lost.
 func (q *Queries) MarkUpdating(ctx context.Context, arg MarkUpdatingParams) error {
 	_, err := q.db.Exec(ctx, markUpdating, arg.Seconds, arg.ID)
 	return err
@@ -131,7 +130,6 @@ type UpsertAgentReleaseParams struct {
 	Build          *string
 }
 
-// A version is immutable: republishing it with other digests changes no row.
 func (q *Queries) UpsertAgentRelease(ctx context.Context, arg UpsertAgentReleaseParams) (int64, error) {
 	result, err := q.db.Exec(ctx, upsertAgentRelease,
 		arg.Version,

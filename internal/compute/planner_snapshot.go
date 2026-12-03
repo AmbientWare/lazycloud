@@ -13,22 +13,16 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
-// offerRead is what offers rank from, read with a fixed number of
-// statements, each bounded by live rows or a sample. A reserve whose start
-// EC2 refused within cooldown reads as refused.
 type offerRead struct {
-	now   time.Time
-	hosts []PlannerHostsRow
-	// recent and quotas are by account key.
+	now       time.Time
+	hosts     []PlannerHostsRow
 	recent    map[string][]RecentShapesRow
 	cooldowns []PlannerCooldownsRow
 	spot      []SpotQuote
 	zoneTypes map[string]map[string][]string
 	quotas    map[string][]QuotaRoom
 	rates     []billing.ComputeRate
-	// reported is the memory hosts of each type advertise, once one has
-	// reported.
-	reported map[string]int64
+	reported  map[string]int64
 }
 
 func readOffers(ctx context.Context, q *Queries, p Policy, now time.Time, cooldown time.Duration) (offerRead, error) {
@@ -68,8 +62,6 @@ func readOffers(ctx context.Context, q *Queries, p Policy, now time.Time, cooldo
 	return r, nil
 }
 
-// inputs are what an account's offers rank from in its networks with its
-// hosts: its cooldowns, quotas and demand.
 func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) OfferInputs {
 	zones := map[string]int{}
 	for _, h := range hosts {
@@ -84,22 +76,16 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 	}
 }
 
-// fleetRead is what one planning pass reads, all in its transaction.
 type fleetRead struct {
 	offerRead
-	// atLossSpent is what the platform's hosts bought at a loss cost to
-	// run today, in micros.
 	atLossSpent int64
 	pending     []PendingDemandRow
-	markets     map[string]FleetMarketsRow
+	markets     map[string]storedMarket
 	accounts    []account
-	// batchWaits are how long each account's arrival batch stays open, by
-	// account key.
-	batchWaits map[string]time.Duration
+	batchWaits  map[string]time.Duration
+	unreadable  []error
 }
 
-// readFleet reads one pass's snapshot with a fixed number of statements,
-// each bounded by live rows or the pending batch.
 func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.Time) (fleetRead, error) {
 	r, err := readMarkets(ctx, q, p, now, c.fleet.CapacityCooldown)
 	if err != nil {
@@ -111,14 +97,13 @@ func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.
 	return r, nil
 }
 
-// readMarkets reads what a pass plans every account from.
 func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, cooldown time.Duration) (fleetRead, error) {
 	offers, err := readOffers(ctx, q, p, now, cooldown)
 	if err != nil {
 		return fleetRead{}, err
 	}
-	r := fleetRead{offerRead: offers, markets: map[string]FleetMarketsRow{}, batchWaits: map[string]time.Duration{}}
-	if r.atLossSpent, err = q.AtLossSpentToday(ctx); err != nil {
+	r := fleetRead{offerRead: offers, markets: map[string]storedMarket{}, batchWaits: map[string]time.Duration{}}
+	if r.atLossSpent, err = q.AtLossSpentToday(ctx, billedPhases()); err != nil {
 		return r, fmt.Errorf("read today's spend at a loss: %w", err)
 	}
 	if r.pending, err = q.PendingDemand(ctx, demandBatch); err != nil {
@@ -139,29 +124,35 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 		return r, fmt.Errorf("read fleet markets: %w", err)
 	}
 	for _, m := range markets {
-		r.markets[m.Market] = m
+		stored := storedMarket{generatedAt: m.GeneratedAt}
+		if err := json.Unmarshal(m.Plan, &stored.plan); err != nil {
+			r.unreadable = append(r.unreadable, fmt.Errorf("decode the plan of market %s: %w", m.Market, err))
+			continue
+		}
+		r.markets[m.Market] = stored
 	}
 	return r, nil
 }
 
-// hostStanding is what a cloud host's fleet state derives from, for the
-// planner and the admin Nodes list alike.
-type hostStanding struct {
-	Phase, State, CapacityState, ImageEvidence string
-	LastSeenAt                                 *time.Time
-	ReserveMode                                *string
+type storedMarket struct {
+	generatedAt time.Time
+	plan        PublishedMarket
 }
 
-func (h PlannerHostsRow) standing() hostStanding {
+type hostStanding struct {
+	Phase, CapacityState, ImageEvidence string
+	ReserveMode                         *string
+	Connected                           bool
+}
+
+func (h PlannerHostsRow) standing(now time.Time) hostStanding {
 	return hostStanding{
-		Phase: h.Phase, State: h.State, CapacityState: h.CapacityState, ImageEvidence: h.ImageEvidence,
-		LastSeenAt: h.LastSeenAt, ReserveMode: h.ReserveMode,
+		Phase: h.Phase, CapacityState: h.CapacityState, ImageEvidence: h.ImageEvidence,
+		ReserveMode: h.ReserveMode, Connected: connected(h.State, h.LastSeenAt, now),
 	}
 }
 
-// fleetStateOf is where a cloud host stands in the fleet. A host bought for
-// the reserve or refreshing prepares until it stops.
-func fleetStateOf(h hostStanding, now time.Time) FleetState {
+func fleetStateOf(h hostStanding) FleetState {
 	reserve := h.ReserveMode != nil
 	switch Phase(h.Phase) {
 	case PhaseRequested, PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseResuming:
@@ -173,7 +164,7 @@ func fleetStateOf(h hostStanding, now time.Time) FleetState {
 		if CapacityState(h.CapacityState) != CapacityAvailable {
 			return FleetDraining
 		}
-		if HostState(h.State) == HostOnline && h.LastSeenAt != nil && now.Sub(*h.LastSeenAt) < LivenessTimeout {
+		if h.Connected {
 			return FleetServing
 		}
 		return FleetUnavailable
@@ -195,16 +186,11 @@ func fleetStateOf(h hostStanding, now time.Time) FleetState {
 		}
 		return FleetStopped
 	case PhaseTerminating, PhaseDeleted, PhaseFailed:
-		// The planner and the Nodes list read no deleted or failed host.
 		return FleetTerminating
 	}
 	return FleetUnavailable
 }
 
-// fleetHostOf is a cloud host as PlanFleet sees it. Only an on-demand host
-// or a Spot host on a persistent request can stop. A host whose agent
-// refused to prove a stop serves with its reserve mode still set; it is not
-// asked again, so retention drains it.
 func fleetHostOf(h PlannerHostsRow, now time.Time) FleetHost {
 	market := marketOf(h.Market)
 	moves := make([]Requirement, len(h.MoveCpu))
@@ -217,14 +203,14 @@ func fleetHostOf(h PlannerHostsRow, now time.Time) FleetHost {
 	}
 	return FleetHost{
 		ID: HostID(h.ID), InstanceType: h.InstanceType, Region: h.Region, Zone: h.AvailabilityZone, ZoneID: h.AvailabilityZoneID,
-		Market: market, GPU: h.GpuType, State: fleetStateOf(h.standing(), now),
+		Market: market, GPU: h.GpuType, State: fleetStateOf(h.standing(now)),
 		Usable:     FleetCapacity{CPUMillis: h.CpuMillis, MemoryBytes: h.MemoryBytes, GPUs: int(h.GpuCount)},
 		Load:       FleetCapacity{CPUMillis: cpu.Millis(h.UsedCpu), MemoryBytes: h.UsedMemory, GPUs: int(h.UsedGpus)},
 		Containers: int(h.Containers), UsedDisks: int(h.UsedDisks), Protected: h.InterruptionAt != nil,
 		Requested: Phase(h.Phase) == PhaseRequested,
 		UpdateDue: h.UpdateDue, ReserveMode: (*ReserveMode)(h.ReserveMode),
 		HibernationConfigured: h.HibernationConfigured,
-		Stoppable:             (market == MarketOnDemand || h.SpotRequestID != nil) && !refusedReserve(h),
+		Stoppable:             ec2CanStop(h, market) && !agentRefusedStop(h),
 		HourlyMicros:          h.HourlyMicros, PhaseAt: h.PhaseAt,
 		StartRefused: h.StartRefused, Replaces: (*HostID)(h.Replaces), Slept: h.PreparedAgentVersion != nil, RightsizeRefusedAt: h.RightsizeRefusedAt,
 		HandsBack: h.HandsBackAt != nil, Moves: moves, Stays: h.Stays, StoppedAt: h.StoppedAt,
@@ -232,27 +218,25 @@ func fleetHostOf(h PlannerHostsRow, now time.Time) FleetHost {
 	}
 }
 
-// refusedReserve reports a host serving after its agent refused to prove a
-// stop into the reserve.
-func refusedReserve(h PlannerHostsRow) bool {
+func ec2CanStop(h PlannerHostsRow, market Market) bool {
+	onPersistentSpotRequest := h.SpotRequestID != nil
+	return market == MarketOnDemand || onPersistentSpotRequest
+}
+
+func agentRefusedStop(h PlannerHostsRow) bool {
 	return Phase(h.Phase) == PhaseReady && h.ReserveMode != nil
 }
 
-// stuckPreparing reports a host whose agent has not proved it may
-// stop within preparingLimit, outside an agent update.
 func stuckPreparing(h PlannerHostsRow, now time.Time) bool {
 	return Phase(h.Phase) == PhasePreparing && now.Sub(h.PhaseAt) >= preparingLimit &&
 		(h.UpdatingUntil == nil || !h.UpdatingUntil.After(now))
 }
 
-// pendingGroup is pending containers with one requirement and owner.
 type pendingGroup struct {
 	connection *uuid.UUID
 	group      DemandGroup
 }
 
-// pendingGroups decodes the pending batch. Containers pinned to a joined
-// machine wait for it, not for the fleet, and are left out.
 func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, error) {
 	var out []pendingGroup
 	for _, r := range rows {
@@ -287,9 +271,6 @@ func recentShapesParams(p Policy) RecentShapesParams {
 	}
 }
 
-// market is the market a RecentShapes row measures: GPU work belongs to
-// its model's market of its tolerance, as its demand does, and GPU work
-// without a model to none.
 func (r RecentShapesRow) market() (ReserveMarket, bool) {
 	switch {
 	case r.GpuType != "":
@@ -300,9 +281,6 @@ func (r RecentShapesRow) market() (ReserveMarket, bool) {
 	return ReserveMarket{Preemptible: r.Preemptible}, true
 }
 
-// readsByMarket is what a start of each market read from its workspace's
-// bucket on average over its recent starts, for the markets whose starts
-// read any.
 func readsByMarket(rows []RecentShapesRow) map[ReserveMarket]int64 {
 	reads := map[ReserveMarket]int64{}
 	for _, r := range rows {
@@ -313,7 +291,6 @@ func readsByMarket(rows []RecentShapesRow) map[ReserveMarket]int64 {
 	return reads
 }
 
-// shapeKind is what a RecentShapes row measures.
 type shapeKind string
 
 const (
@@ -323,9 +300,6 @@ const (
 	shapeArrived shapeKind = "arrived"
 )
 
-// shapesByMarket are, by market, the largest shape placed containers
-// reserved and the most disks one attached, and what arrived
-// within the arrival window.
 func shapesByMarket(rows []RecentShapesRow) (recent, started, burst, arrived map[ReserveMarket]FleetCapacity, disks map[ReserveMarket]int) {
 	recent, started, burst, arrived = map[ReserveMarket]FleetCapacity{}, map[ReserveMarket]FleetCapacity{}, map[ReserveMarket]FleetCapacity{}, map[ReserveMarket]FleetCapacity{}
 	disks = map[ReserveMarket]int{}
@@ -349,11 +323,6 @@ func shapesByMarket(rows []RecentShapesRow) (recent, started, burst, arrived map
 	return recent, started, burst, arrived, disks
 }
 
-// offerCooldowns are the cooldowns an account, by its key, launches under:
-// its own, and every account's in a zone. EC2 has the same capacity in a
-// zone, by zone id, for every account, so a pool one account was refused
-// in cools for all; a cooldown of a whole region is a quota refusal or a
-// launch whose zone was unknown, and stays the account's.
 func offerCooldowns(rows []PlannerCooldownsRow, owner string) []OfferCooldown {
 	var out []OfferCooldown
 	for _, r := range rows {
@@ -365,8 +334,6 @@ func offerCooldowns(rows []PlannerCooldownsRow, owner string) []OfferCooldown {
 	return out
 }
 
-// vcpuQuotas are an account's known vCPU quotas as PlanFleet takes them;
-// it subtracts what the snapshot's hosts run.
 func vcpuQuotas(rooms []QuotaRoom) []VCPUQuota {
 	var out []VCPUQuota
 	for _, r := range rooms {

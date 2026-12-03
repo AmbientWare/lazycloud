@@ -16,40 +16,23 @@ import (
 )
 
 const (
-	// completionBatch bounds the completions one transaction writes.
-	completionBatch = 200
-	// completionBacklog bounds the completions of one host waiting for a
-	// write. Past it a call fails with RESOURCE_EXHAUSTED and the agent
-	// retries it.
-	completionBacklog = 2000
-	// completionWriteTimeout bounds one batch's transaction. The agent
-	// waits no longer for a CompleteTask call.
+	completionBatch        = 200
+	completionBacklog      = 2000
 	completionWriteTimeout = 15 * time.Second
 )
 
-// completions are the hosts' queues of completions waiting to be written.
-// A host has a queue while its writer runs. The writer takes everything
-// queued, up to completionBatch, writes it in one transaction and repeats
-// until the queue is empty. Completions that arrive during a write share
-// the next one, and a completion that arrives alone is written at once.
 type completions struct {
-	mu     sync.Mutex
-	queues map[compute.HostID][]*pendingCompletion
-	// writers are the hosts' writer goroutines. Each ends once its queue
-	// is empty.
+	mu      sync.Mutex
+	queues  map[compute.HostID][]*pendingCompletion
 	writers sync.WaitGroup
 }
 
 type pendingCompletion struct {
 	completion execution.Completion
 	done       chan error
-	// batch is how many completions its write wrote, set before done.
-	batch int
+	batch      int
 }
 
-// complete queues c behind host's other completions and waits for its write
-// or for ctx to end. A completion whose caller stopped waiting is still
-// written.
 func (s *Server) complete(ctx context.Context, host compute.HostID, c execution.Completion) error {
 	p := &pendingCompletion{completion: c, done: make(chan error, 1)}
 	w := &s.completions
@@ -73,9 +56,6 @@ func (s *Server) complete(ctx context.Context, host compute.HostID, c execution.
 	}
 }
 
-// writeCompletions writes host's queued completions until none are left.
-// It outlives the calls that queued them, so each write has its own
-// deadline rather than a caller's context.
 func (s *Server) writeCompletions(host compute.HostID) {
 	w := &s.completions
 	for {

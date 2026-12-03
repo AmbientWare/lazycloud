@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +18,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// hostServer is the server's side of HostService for focused agent tests.
-// Integration with the real server happens in the integrated slice.
 type hostServer struct {
 	hostproto.UnimplementedHostServiceServer
 	joinToken, hostID, hostToken string
@@ -33,38 +30,26 @@ type hostServer struct {
 	filesystems chan *hostproto.CompleteFilesystemImageRequest
 	data        *dataServer
 
-	mu      sync.Mutex
-	queued  map[string][]*hostproto.ClaimedTask
-	changed chan struct{}
-	logs    []*hostproto.LogLine
-	// containerLogs holds each container's logged lines.
-	containerLogs map[string][]string
-	// buildLogs holds image build output in arrival order.
-	buildLogs []string
-	// appendDelay makes AppendLogs a slow consumer.
-	appendDelay time.Duration
-	// releases answers ReleaseDisk in disk tests.
-	releases *releases
-	// completeOutage fails CompleteTask as unavailable while set;
-	// refusedCompletions counts the calls it failed.
+	mu                 sync.Mutex
+	queued             map[string][]*hostproto.ClaimedTask
+	changed            chan struct{}
+	logs               []*hostproto.LogLine
+	containerLogs      map[string][]string
+	buildLogs          []string
+	appendDelay        time.Duration
+	releases           *releases
 	completeOutage     bool
 	refusedCompletions int
-	// answerBuild answers CompleteImageBuild when set.
-	answerBuild func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
-	// answerPlatform gives the platform images a session sends at open,
-	// none when it returns none or is unset.
-	answerPlatform func(named []string) []*hostproto.PlatformImage
+	answerBuild        func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
+	answerPlatform     func(named []string) []*hostproto.PlatformImage
 }
 
 type serverSession struct {
 	hello  *hostproto.Hello
 	stream hostproto.HostService_SessionServer
 	msgs   chan *hostproto.HostMessage
-	// end ends the session from the server's side.
-	end chan struct{}
-	// exits holds the exit reports until passed over while waiting for
-	// other messages, by container.
-	exits map[string]*hostproto.ContainerExit
+	end    chan struct{}
+	exits  map[string]*hostproto.ContainerExit
 }
 
 func newHostServer() *hostServer {
@@ -134,7 +119,6 @@ func (s *hostServer) Enroll(_ context.Context, r *hostproto.EnrollRequest) (*hos
 	return &hostproto.EnrollResponse{HostId: s.hostID, HostToken: s.hostToken}, nil
 }
 
-// revoke replaces the host token, as removing the machine does.
 func (s *hostServer) revoke() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,8 +131,6 @@ func (s *hostServer) Session(stream hostproto.HostService_SessionServer) error {
 		return err
 	}
 	session := &serverSession{hello: first.GetHello(), stream: stream, msgs: make(chan *hostproto.HostMessage, 1024), end: make(chan struct{}), exits: map[string]*hostproto.ContainerExit{}}
-	// As the server does once it converted them, the session answers the
-	// platform images the Hello names with their grants.
 	s.mu.Lock()
 	answer := s.answerPlatform
 	s.mu.Unlock()
@@ -243,7 +225,6 @@ func (s *hostServer) AppendLogs(_ context.Context, r *hostproto.AppendLogsReques
 	return &hostproto.AppendLogsResponse{}, nil
 }
 
-// output joins the logged lines of one attempt.
 func (s *hostServer) output(attempt string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,18 +237,6 @@ func (s *hostServer) output(attempt string) string {
 	return b.String()
 }
 
-// shortDir is a directory removed when the test ends, short enough to hold
-// Unix sockets, which a test's own directory may not be.
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "lca")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 func (s *serverSession) send(t *testing.T, m *hostproto.ServerMessage) {
 	t.Helper()
 	if err := s.stream.Send(m); err != nil {
@@ -275,7 +244,6 @@ func (s *serverSession) send(t *testing.T, m *hostproto.ServerMessage) {
 	}
 }
 
-// until reads host messages until match accepts one.
 func (s *serverSession) until(t *testing.T, timeout time.Duration, match func(*hostproto.HostMessage) bool) *hostproto.HostMessage {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -298,8 +266,6 @@ func (s *serverSession) until(t *testing.T, timeout time.Duration, match func(*h
 	}
 }
 
-// dataServer is the edge's side of HostData: each Forward stream the agent
-// opens waits in calls until a test assigns it a request.
 type dataServer struct {
 	hostproto.UnimplementedHostDataServer
 	calls chan *forwardCall
@@ -329,14 +295,12 @@ func (d *dataServer) Forward(stream hostproto.HostData_ForwardServer) error {
 	return nil
 }
 
-// forwarded is what the agent answered on one stream.
 type forwarded struct {
 	status int32
 	body   string
 	err    *hostproto.ForwardError
 }
 
-// forward sends one request on an idle stream and reads the answer.
 func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body string) forwarded {
 	t.Helper()
 	call := d.assign(t, head)
@@ -372,8 +336,6 @@ func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body str
 	}
 }
 
-// assign sends head on an idle stream of a live agent; streams of a
-// stopped agent may still wait in calls.
 func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardCall {
 	t.Helper()
 	deadline := time.After(30 * time.Second)
@@ -391,8 +353,6 @@ func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardC
 	}
 }
 
-// tunnel sends an upgrade request and returns the stream once the agent
-// answered 101, to exchange raw bytes over.
 func (d *dataServer) tunnel(t *testing.T, head *hostproto.RequestHead) *forwardCall {
 	t.Helper()
 	call := d.assign(t, head)
@@ -427,7 +387,6 @@ func (s *hostServer) CompleteFilesystemImage(_ context.Context, r *hostproto.Com
 	return &hostproto.CompleteFilesystemImageResponse{}, nil
 }
 
-// containerLog joins the output the container logged outside attempts.
 func (s *hostServer) containerLog(container string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -460,8 +419,6 @@ func (s *hostServer) buildOutput() string {
 	return strings.Join(s.buildLogs, "\n")
 }
 
-// releases records ReleaseDisk calls and fails the first failures of them,
-// and records the failures the agent reports.
 type releases struct {
 	mu       sync.Mutex
 	failures int

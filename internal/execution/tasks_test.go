@@ -40,7 +40,6 @@ func TestCancelQueuedAndRunningTasks(t *testing.T) {
 	if AttemptState(attempt) != AttemptCancelled {
 		t.Fatalf("attempt %s, want cancelled", attempt)
 	}
-	// The host is told to kill the slot, and its late completion is stale.
 	commands, err := e.HostCommands(t.Context(), host)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +79,7 @@ func TestGetTaskWaitWakesOnCompletion(t *testing.T) {
 		task Task
 		err  error
 	}
-	wait := waiting(t, pool, func(e *Execution) {
+	wait := afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.GetTask(t.Context(), l, f.workspace, tasks[0].ID, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +156,6 @@ func TestFollowLogsEndsWhenTaskFinishes(t *testing.T) {
 		t.Fatal("follow did not end after the task finished")
 	}
 
-	// Another host cannot write into the attempt's log.
 	other, _ := placedContainer(t, pool, f, ContainerReady, 1)
 	if err := e.AppendLogs(t.Context(), other, container, []LogLine{line("forged\n")}); err != nil {
 		t.Fatal(err)

@@ -58,8 +58,6 @@ func LoadFleet(ctx context.Context, getenv func(string) string) (Fleet, error) {
 	if f.MaxHosts, err = intEnv(getenv, "LAZYCLOUD_FLEET_MAX_HOSTS"); err != nil {
 		return Fleet{}, err
 	}
-	// Without regions or a principal the platform makes no AWS call, so it
-	// reads no AWS credentials either.
 	if len(f.Regions) == 0 && f.PrincipalARN == "" {
 		return f, nil
 	}

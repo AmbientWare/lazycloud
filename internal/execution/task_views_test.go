@@ -2,6 +2,7 @@ package execution
 
 import (
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func pendingReason(t *testing.T, e *Execution, f functionFixture, id TaskID) PendingReason {
+func pendingReason(t *testing.T, e *Execution, f releaseFixture, id TaskID) PendingReason {
 	t.Helper()
 	task, err := e.readTask(t.Context(), f.workspace, id)
 	if err != nil {
@@ -33,7 +34,7 @@ func TestPendingReasonFollowsTheReleaseContainers(t *testing.T) {
 		t.Fatalf("without containers %s, want queued", got)
 	}
 
-	exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
 	               values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 28)`, uuid.UUID(f.workspace), f.release)
 	if got := pendingReason(t, e, f, task.ID); got != PendingCapacityUnavailable {
 		t.Fatalf("with an unplaced container %s, want capacity_unavailable", got)
@@ -44,13 +45,13 @@ func TestPendingReasonFollowsTheReleaseContainers(t *testing.T) {
 		t.Fatalf("with a starting container %s, want starting_container", got)
 	}
 
-	exec(t, pool, `delete from containers where state = 'pending'`)
-	exec(t, pool, `update containers set state = 'ready', ready_at = now() where release_id = $1`, f.release)
+	dbtest.Exec(t, pool, `delete from containers where state = 'pending'`)
+	dbtest.Exec(t, pool, `update containers set state = 'ready', ready_at = now() where release_id = $1`, f.release)
 	if got := pendingReason(t, e, f, task.ID); got != PendingCapacityBusy {
 		t.Fatalf("with ready containers %s, want capacity_busy", got)
 	}
 
-	exec(t, pool, `update tasks set attempt_count = 1, available_at = now() + interval '1 hour' where id = $1`, uuid.UUID(task.ID))
+	dbtest.Exec(t, pool, `update tasks set attempt_count = 1, available_at = now() + interval '1 hour' where id = $1`, uuid.UUID(task.ID))
 	view, err := e.readTask(t.Context(), f.workspace, task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +63,7 @@ func TestPendingReasonFollowsTheReleaseContainers(t *testing.T) {
 		t.Fatalf("pending since %v, want the submit time %v", view.Pending.PendingSince, view.CreatedAt)
 	}
 
-	exec(t, pool, `update tasks set status = 'running' where id = $1`, uuid.UUID(task.ID))
+	dbtest.Exec(t, pool, `update tasks set status = 'running' where id = $1`, uuid.UUID(task.ID))
 	if got := pendingReason(t, e, f, task.ID); got != "" {
 		t.Fatalf("running task pending %s, want none", got)
 	}
@@ -115,12 +116,10 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 	if _, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{Function: &fn}, 10, ""); !errors.Is(err, ErrInvalidFilter) {
 		t.Fatalf("function without app error %v", err)
 	}
-	if _, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{}, 10, "nope"); !errors.Is(err, ErrInvalidCursor) {
+	if _, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{}, 10, "nope"); !errors.Is(err, apitypes.ErrInvalidCursor) {
 		t.Fatalf("bad cursor error %v", err)
 	}
 
-	// Search matches an id prefix or the function name on the server, and
-	// a LIKE wildcard in it is a literal character.
 	prefix := tasks[2].ID.String()[:35]
 	for _, filter := range []TaskFilter{{Search: &prefix}, {App: &app, Search: &prefix}} {
 		page, err := e.ListTasks(t.Context(), f.workspace, filter, 10, "")
@@ -146,8 +145,7 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 		t.Fatalf("wildcard search %d %v, want none", len(page.Tasks), err)
 	}
 
-	// A task another task spawned is left out of a root-only listing.
-	exec(t, pool, `update tasks set parent_task_id = $1 where id = $2`, uuid.UUID(tasks[0].ID), uuid.UUID(tasks[1].ID))
+	dbtest.Exec(t, pool, `update tasks set parent_task_id = $1 where id = $2`, uuid.UUID(tasks[0].ID), uuid.UUID(tasks[1].ID))
 	for _, filter := range []TaskFilter{{RootOnly: true}, {App: &app, RootOnly: true}} {
 		page, err := e.ListTasks(t.Context(), f.workspace, filter, 10, "")
 		if err != nil || len(page.Tasks) != 4 {
@@ -161,15 +159,13 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 	}
 }
 
-// A version's page holds its own tasks, however many a newer version ran
-// since.
 func TestListTasksOfAVersionBeneathNewerOnes(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	older := submit(t, e, f, 2)
-	exec(t, pool, `
+	dbtest.Exec(t, pool, `
 with rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select workload_id, 2, spec, spec_digest, source_sha256 from releases where id = $1 returning id, workload_id)
 insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
@@ -234,7 +230,6 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	}
 }
 
-// Lineage itself is proven in workload_runtime_test.go.
 func TestSubmitRejectsAParentOutsideTheWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -300,8 +295,7 @@ func TestStopContainerLosesItsAttemptsForRetry(t *testing.T) {
 	if page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{Workload: &otherWorkload}, 10, ""); err != nil || len(page.Containers) != 0 {
 		t.Fatalf("another workload's containers %+v %v", page.Containers, err)
 	}
-	// A container shows the image its release runs.
-	exec(t, pool, `update releases set spec = spec || '{"image": {"python_version": "3.12", "reference": "registry.example/fn@sha256:ab"}}'`)
+	dbtest.Exec(t, pool, `update releases set spec = spec || '{"image": {"python_version": "3.12", "reference": "registry.example/fn@sha256:ab"}}'`)
 	if c, err := e.GetContainer(t.Context(), f.workspace, container); err != nil || c.Image != "registry.example/fn@sha256:ab" {
 		t.Fatalf("container image %q %v", c.Image, err)
 	}
@@ -319,17 +313,16 @@ func TestDeletedWorkloadCancelsRunningAndQueuedTasks(t *testing.T) {
 		t.Fatalf("claim %v %v", claimed, err)
 	}
 
-	// A stopped workload lets its running task finish.
-	exec(t, pool, `update workloads set desired_state = 'stopped'`)
-	if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
+	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	if status(t, pool, tasks[0].ID) != TaskRunning || status(t, pool, tasks[1].ID) != TaskCancelled {
 		t.Fatalf("stopped workload tasks %s %s, want running and cancelled", status(t, pool, tasks[0].ID), status(t, pool, tasks[1].ID))
 	}
 
-	exec(t, pool, `update workloads set desired_state = 'deleted', deleted_at = now()`)
-	if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+	dbtest.Exec(t, pool, `update workloads set desired_state = 'deleted', deleted_at = now()`)
+	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	if s := status(t, pool, tasks[0].ID); s != TaskCancelled {
@@ -351,7 +344,7 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 	    select workload_id, spec, sha256('run'), source_sha256 from releases where id = $1 returning id`, f.release).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, pool, `update workloads set desired_state = 'stopped'`)
+	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
 	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
 		t.Fatalf("deployed submit to a stopped workload %v", err)
 	}
@@ -362,19 +355,18 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 	if err != nil || tasks[0].Release != run || tasks[0].Version != nil {
 		t.Fatalf("working-tree submit %+v %v", tasks, err)
 	}
-	result, err := e.Plan(t.Context(), discardLogger())
+	result, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
 	if err != nil || result.Created != 1 {
 		t.Fatalf("plan %+v %v, want one container for the working-tree release", result, err)
 	}
-	// Pausing the app stops what was deployed, not the caller's own code.
-	exec(t, pool, `update apps set state = 'paused'`)
+	dbtest.Exec(t, pool, `update apps set state = 'paused'`)
 	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
 		t.Fatalf("deployed submit to a paused app %v", err)
 	}
 	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &run, Inputs: jsonInputs(1)}); err != nil {
 		t.Fatalf("working-tree submit to a paused app %v", err)
 	}
-	if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	var live int
@@ -414,7 +406,6 @@ func TestLogReadersNeverSkipLinesThatCommitOutOfOrder(t *testing.T) {
 		return []LogLine{{Attempt: claimed[n].Attempt, Stream: LogStdout, Data: data, Time: time.Now()}}
 	}
 
-	// The first writer takes the lower id and commits last.
 	slow, err := pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -422,17 +413,13 @@ func TestLogReadersNeverSkipLinesThatCommitOutOfOrder(t *testing.T) {
 	defer func() { _ = slow.Rollback(t.Context()) }()
 	if _, err := New(slow).InsertLogs(t.Context(), InsertLogsParams{
 		AttemptIds: []uuid.UUID{uuid.UUID(claimed[0].Attempt)}, Streams: []string{"stdout"}, Data: []string{"first"},
-		LoggedAt: []time.Time{time.Now()}, ContainerID: uuid.UUID(container), HostID: hostUUID(host),
+		LoggedAt: []time.Time{time.Now()}, ContainerID: uuid.UUID(container), HostID: host.Ref(),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.AppendLogs(t.Context(), host, container, line(1, "second")); err != nil {
 		t.Fatal(err)
 	}
-	// A read while the older writer runs holds the later line back until
-	// its settle wait ends. Any transaction on the server holds lines back,
-	// other tests' too, so the reads that expect lines wait longer; they
-	// return once their lines settle.
 	e.LogSettle = 100 * time.Millisecond
 	if got := read(0); len(got) != 0 {
 		t.Fatalf("read while an older writer runs returned %+v", got)
@@ -448,8 +435,6 @@ func TestLogReadersNeverSkipLinesThatCommitOutOfOrder(t *testing.T) {
 	if err := e.AppendLogs(t.Context(), host, container, line(0, "third")); err != nil {
 		t.Fatal(err)
 	}
-	// Resuming after the last entry, whose id is below the first's, yields
-	// only the newer line.
 	if got := read(first[1].ID); len(got) != 1 || got[0].Data != "third" {
 		t.Fatalf("resumed lines %+v, want third", got)
 	}
@@ -459,8 +444,6 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	// Any transaction on the server, other tests' too, holds lines back;
-	// reads return once their lines settle.
 	e.LogSettle = time.Minute
 	l := listen(t, pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)

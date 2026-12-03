@@ -14,10 +14,6 @@ var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not f
 // ErrTooLarge means a queue message or map value exceeds its limit.
 var ErrTooLarge error = &apitypes.Error{Code: apitypes.PayloadTooLarge, Message: "a value is larger than 1 MiB"}
 
-func invalid(format string, args ...any) error {
-	return &apitypes.Error{Code: apitypes.InvalidRequest, Message: fmt.Sprintf(format, args...)}
-}
-
 func conflict(format string, args ...any) error {
 	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(format, args...)}
 }

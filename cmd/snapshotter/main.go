@@ -26,12 +26,7 @@ import (
 )
 
 const (
-	// fetches bounds the frames read from the stores at once, half of them
-	// in the background: 32 parallel 8 MiB reads fill a volume object at the
-	// store's full speed.
-	fetches = 64
-	// fillBytes is the largest layer, uncompressed, fetched whole in the
-	// background once mounted.
+	fetches   = 64
 	fillBytes = 256 << 20
 )
 
@@ -44,55 +39,30 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: lazycloud-snapshotter")
 		return 2
 	}
-	format, err := telemetry.LogFormatFromEnv(telemetry.LogText)
+	logger, err := telemetry.LoggerFromEnv("snapshotter", telemetry.LogText)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "snapshotter:", err)
 		return 2
 	}
-	logger := telemetry.NewLogger(os.Stderr, format, "snapshotter")
 	if os.Geteuid() != 0 {
 		logger.Error("the snapshotter mounts layers and needs root")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	telemetryConfig, err := telemetry.ConfigFromEnv("snapshotter", "")
-	if err != nil {
-		logger.Error("invalid configuration", "error", err)
-		return 2
-	}
-	if telemetryConfig.OTLPEndpoint == "" {
-		// The agent sends the snapshotter's spans, all in traces the server
-		// sampled, to the server over its session.
-		telemetryConfig.OTLPEndpoint, telemetryConfig.OTLPInsecure = "unix://"+telemetry.HostTraceSocket, true
-	}
-	tel, err := telemetry.New(ctx, telemetryConfig)
+	tel, err := telemetry.StartOnHost(ctx, "snapshotter", "", nil)
 	if err != nil {
 		logger.Error("telemetry failed", "error", err)
 		return 1
 	}
 	defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
-	// Every fetch slot keeps its connection to the store between frames.
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the standard library's transport
 	transport.MaxIdleConnsPerHost = fetches
-	// Each disk's writes stall at its dirty budget, so the cache keeps the
-	// budget of every disk slot the volume's free space holds free for
-	// them. The cache starts empty; what else the volume holds, such as
-	// disks' writes or, off a data volume, the host's own files, stays.
-	var volume unix.Statfs_t
-	if err := os.RemoveAll(layersource.CacheDir); err != nil {
-		logger.Error("clearing the frame cache failed", "error", err)
+	reserve, err := wipeFrameCacheAndReserveDiskSlots()
+	if err != nil {
+		logger.Error("preparing the frame cache failed", "error", err)
 		return 1
 	}
-	if err := os.MkdirAll(layersource.CacheDir, 0o700); err != nil {
-		logger.Error("creating the frame cache directory failed", "error", err)
-		return 1
-	}
-	if err := unix.Statfs(layersource.CacheDir, &volume); err != nil {
-		logger.Error("reading the data volume's free space failed", "error", err)
-		return 1
-	}
-	reserve := hostproto.DiskSlots(int64(volume.Bavail)*volume.Bsize) * hostproto.DiskDirtyBytes //nolint:gosec // Block counts fit an int64.
 	cfg := snapshotter.Config{
 		Root: layersource.Root, CacheDir: layersource.CacheDir, CacheBytes: hostproto.FrameCacheBytes,
 		ReserveBytes: reserve, Fetches: fetches, FillBytes: fillBytes, VolumeAddr: layersource.VolumeEndpoint,
@@ -110,6 +80,20 @@ func run(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func wipeFrameCacheAndReserveDiskSlots() (int64, error) {
+	if err := os.RemoveAll(layersource.CacheDir); err != nil {
+		return 0, fmt.Errorf("clear the frame cache: %w", err)
+	}
+	if err := os.MkdirAll(layersource.CacheDir, 0o700); err != nil {
+		return 0, fmt.Errorf("create the frame cache directory: %w", err)
+	}
+	var volume unix.Statfs_t
+	if err := unix.Statfs(layersource.CacheDir, &volume); err != nil {
+		return 0, fmt.Errorf("read the data volume's free space: %w", err)
+	}
+	return hostproto.DiskSlots(int64(volume.Bavail)*volume.Bsize) * hostproto.DiskDirtyBytes, nil //nolint:gosec // Block counts fit an int64.
 }
 
 // notifyReady tells systemd the socket accepts calls, so containerd and

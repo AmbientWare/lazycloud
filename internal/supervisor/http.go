@@ -32,10 +32,6 @@ const (
 	BusyDraining = "draining"
 )
 
-// serveHTTP loads the handler, then lets the front forward requests to the
-// runner until it exits (restart), the container drains (nil) or a reload
-// asks for a fresh runner (restart). Draining and reloading stop admitting
-// and wait for the requests in flight.
 func (sl *slot) serveHTTP(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
@@ -46,8 +42,6 @@ func (sl *slot) serveHTTP(ctx context.Context, p *runnerProcess, cfg *hostproto.
 		sl.sup.loadFailed(loadErr)
 		return false, ErrLoadFailed
 	}
-	// stop closes the runner's socket, which ends the reader, then waits
-	// for it.
 	p.readers.Go(func() { sl.readHTTPOutput(ctx, p) })
 	sl.http.open(p.httpAddr, max(1, int(cfg.GetHttp().GetConcurrency())))
 	defer sl.http.stopAccepting()
@@ -73,9 +67,6 @@ func (sl *slot) serveHTTP(ctx context.Context, p *runnerProcess, cfg *hostproto.
 	}
 }
 
-// readHTTPOutput sends what an HTTP worker writes while serving requests,
-// which arrives as output frames, one line per message under the request's
-// id, until the runner closes its socket.
 func (sl *slot) readHTTPOutput(ctx context.Context, p *runnerProcess) {
 	held := heldOutput{}
 	for {
@@ -98,9 +89,6 @@ func (sl *slot) readHTTPOutput(ctx context.Context, p *runnerProcess) {
 	sl.sup.flushHeld(held, func(heldKey) bool { return true })
 }
 
-// heldOutput is output per attempt or request and stream that may begin a
-// secret value continued in the next frame. Only the goroutine reading the
-// frames touches it.
 type heldOutput map[heldKey]string
 
 type heldKey struct {
@@ -108,8 +96,6 @@ type heldKey struct {
 	stream           hostproto.LogStream
 }
 
-// pushOutputFrame redacts an output frame's text and queues its lines under
-// key's attempt or request, holding back a possible secret's start.
 func (s *Supervisor) pushOutputFrame(held heldOutput, key heldKey, stream runnerproto.OutputStream, payload []byte) {
 	key.stream = hostproto.LogStream_LOG_STREAM_STDOUT
 	if stream == runnerproto.Stderr {
@@ -125,7 +111,6 @@ func (s *Supervisor) pushOutputFrame(held heldOutput, key heldKey, stream runner
 	s.pushOutputLines(key.attempt, key.request, key.stream, text)
 }
 
-// flushHeld queues and forgets the held output of the keys match selects.
 func (s *Supervisor) flushHeld(held heldOutput, match func(heldKey) bool) {
 	for key, text := range held {
 		if match(key) {
@@ -135,9 +120,6 @@ func (s *Supervisor) flushHeld(held heldOutput, match func(heldKey) bool) {
 	}
 }
 
-// pushOutputLines queues output a runner framed for an attempt or a request,
-// a line per message without its newline, as a slot's own pipes are. A
-// runner frames whole lines, or the start of one when it flushes.
 func (s *Supervisor) pushOutputLines(attempt, request string, stream hostproto.LogStream, text string) {
 	if text == "" {
 		return
@@ -149,8 +131,6 @@ func (s *Supervisor) pushOutputLines(attempt, request string, stream hostproto.L
 	}
 }
 
-// httpFront serves HTTP on the container's socket and forwards each request
-// to the worker with the fewest requests in flight.
 type httpFront struct {
 	sup         *Supervisor
 	concurrency int
@@ -158,7 +138,6 @@ type httpFront struct {
 
 	mu     sync.Mutex
 	server *http.Server
-	// err is the first failure to serve.
 	err    error
 	served sync.WaitGroup
 }
@@ -175,7 +154,6 @@ func (s *Supervisor) listenHTTP(ctx context.Context, cfg *hostproto.Configure) (
 	return f, nil
 }
 
-// reopen listens on the front's socket and serves it until release.
 func (f *httpFront) reopen(ctx context.Context) error {
 	if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale http socket: %w", err)
@@ -184,8 +162,7 @@ func (f *httpFront) reopen(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen on http socket: %w", err)
 	}
-	// The agent connects from the host, possibly as another user.
-	if err := os.Chmod(f.path, 0o666); err != nil { //nolint:gosec // only the agent reaches this directory
+	if err := os.Chmod(f.path, anyUserSocketMode); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("chmod http socket: %w", err)
 	}
@@ -205,7 +182,6 @@ func (f *httpFront) reopen(ctx context.Context) error {
 	return nil
 }
 
-// release closes the socket and every connection on it.
 func (f *httpFront) release() {
 	f.mu.Lock()
 	server := f.server
@@ -217,8 +193,6 @@ func (f *httpFront) release() {
 	f.served.Wait()
 }
 
-// close stops serving, once the slots have finished their requests, and
-// returns the first failure to serve.
 func (f *httpFront) close() error {
 	f.release()
 	f.mu.Lock()
@@ -282,23 +256,17 @@ func (b *requestBody) Close() error {
 	return nil
 }
 
-// httpWorker is the serving state of one slot's runner. Its fields are
-// guarded by workers.mu, one lock for every worker, so admission compares
-// loads in one pass.
 type httpWorker struct {
 	workers   *httpWorkers
 	accepting bool
 	inflight  int
 	proxy     *httputil.ReverseProxy
-	// idle receives a value when inflight drops to zero.
-	idle chan struct{}
+	idle      chan struct{}
 }
 
-// httpWorkers is the set of a container's workers.
 type httpWorkers struct {
 	mu   sync.Mutex
 	list []*httpWorker
-	// next numbers the runners' listening sockets.
 	next uint64
 }
 
@@ -327,8 +295,6 @@ func (w *httpWorkers) listener() (*net.UnixListener, string, error) {
 	return listener, addr, nil
 }
 
-// acquire admits a request to the accepting worker with the fewest in
-// flight, or names why none can take it.
 func (w *httpWorkers) acquire(concurrency int) *httpWorker {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -344,7 +310,6 @@ func (w *httpWorkers) acquire(concurrency int) *httpWorker {
 	return best
 }
 
-// open starts admitting requests to a runner listening at addr.
 func (h *httpWorker) open(addr string, concurrency int) {
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -358,7 +323,6 @@ func (h *httpWorker) open(addr string, concurrency int) {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
-			// The edge set these for the original client.
 			pr.Out.Host = pr.In.Host
 			for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
 				if values := pr.In.Header.Values(name); len(values) > 0 {
@@ -375,7 +339,6 @@ func (h *httpWorker) open(addr string, concurrency int) {
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			var opErr *net.OpError
 			if errors.As(err, &opErr) && opErr.Op == "dial" {
-				// The runner went away before the request reached it.
 				w.Header().Set(BusyHeader, BusyFull)
 				http.Error(w, "the worker is restarting", http.StatusServiceUnavailable)
 				return
@@ -388,7 +351,6 @@ func (h *httpWorker) open(addr string, concurrency int) {
 	h.workers.mu.Unlock()
 }
 
-// stopAccepting refuses new requests; requests in flight finish.
 func (h *httpWorker) stopAccepting() {
 	h.workers.mu.Lock()
 	h.accepting = false
@@ -408,8 +370,6 @@ func (h *httpWorker) release() {
 	}
 }
 
-// waitIdle returns once no request is in flight, the runner exited or ctx
-// ended. Call it after stopAccepting.
 func (h *httpWorker) waitIdle(ctx context.Context, exited <-chan struct{}) {
 	for {
 		h.workers.mu.Lock()

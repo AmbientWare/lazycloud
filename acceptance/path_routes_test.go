@@ -13,13 +13,12 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-// dashboardOrigin is the PublicURL the harness's API is configured with.
 const dashboardOrigin = "http://127.0.0.1"
 
-// session opens a browser session for the workspace's owner.
 func (p *platform) session() string {
 	p.t.Helper()
 	token := "lcs_acceptance-" + p.t.Name()
@@ -31,8 +30,6 @@ select id, $1, now() + interval '1 hour' from users where email = 'dev@lazycloud
 	return token
 }
 
-// browser sends what the dashboard sends: the session cookie, and its
-// origin on anything but a read.
 func (p *platform) browser(method, path, session, body string, origin bool) *http.Response {
 	p.t.Helper()
 	var reader io.Reader
@@ -91,13 +88,10 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || body != `{"words": 3}` || resp.Header.Get("X-Request-Id") == "" {
 		t.Fatalf("POST %s with the session: %d %s", endpoint.InvokePath, resp.StatusCode, body)
 	}
-	// A mutation without the dashboard's origin is refused, as on every
-	// cookie-authenticated operation.
 	resp = p.browser(http.MethodPost, endpoint.InvokePath+"/word-count", session, `{"text": "a"}`, false)
 	if readAll(t, resp); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("POST without the dashboard origin: %d", resp.StatusCode)
 	}
-	// Without a credential there is nothing to authorize.
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, p.api+endpoint.InvokePath+"/word-count", strings.NewReader("{}"))
 	anonymous, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -107,8 +101,6 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		t.Fatalf("POST without a credential: %d", anonymous.StatusCode)
 	}
 
-	// An ASGI route sees neither the session nor a token, only the app's own
-	// cookies and where it is mounted.
 	base := "/v1/workspaces/ws/apps/web/workloads/asgi/service/invoke"
 	resp = p.browser(http.MethodGet, base+"/headers", session, "", false)
 	body := readAll(t, resp)
@@ -122,13 +114,10 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		seen.Headers["authorization"] != "" || seen.Headers["x-forwarded-prefix"] != base {
 		t.Fatalf("the app saw %v", seen.Headers)
 	}
-	// A bearer token works too, and is stripped the same way.
 	if status, _, body := p.apiRaw(http.MethodGet, base+"/headers"); status != http.StatusOK || strings.Contains(body, p.token) {
 		t.Fatalf("GET headers with a token: %d %s", status, body)
 	}
 
-	// Server-sent events stream through the API host: the first arrives
-	// before the app's sleeps between the rest are over.
 	resp = p.browser(http.MethodGet, base+"/events", session, "", false)
 	reader := bufio.NewReader(resp.Body)
 	first, err := reader.ReadString('\n')
@@ -142,17 +131,13 @@ func TestWorkloadsAnswerOnTheAPIHostWithTheSession(t *testing.T) {
 		t.Fatalf("events %q %s after the first: %v", rest, time.Since(firstAt), err)
 	}
 
-	// Another workspace's path is refused, whatever its app is called.
-	if _, err := p.pool.Exec(t.Context(), `insert into workspaces (name) values ('other')`); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.NewWorkspace(t, p.pool, "other")
 	resp = p.browser(http.MethodGet, "/v1/workspaces/other/apps/web/workloads/asgi/service/invoke/headers", session, "", false)
 	if readAll(t, resp); resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("another workspace's path: %d", resp.StatusCode)
 	}
 }
 
-// apiRaw sends a request to the API host with the platform token.
 func (p *platform) apiRaw(method, path string) (int, http.Header, string) {
 	p.t.Helper()
 	req, err := http.NewRequestWithContext(p.t.Context(), method, p.api+path, nil)

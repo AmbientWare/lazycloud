@@ -31,8 +31,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// removeImage deletes image from Docker's containerd and collects the
-// snapshots no other image uses.
 func removeImage(t *testing.T, ctrd *containerd.Client, image string) {
 	t.Helper()
 	named, err := reference.ParseDockerRef(image)
@@ -45,12 +43,6 @@ func removeImage(t *testing.T, ctrd *containerd.Client, image string) {
 	}
 }
 
-// TestPlatformAndTenantImagesReadThroughTheirOwnGrants: a tenant's image
-// on the mount image's base is pulled first, so the snapshot of the shared
-// base layer is the one its pull committed. Once the tenant's pairs are
-// gone, a network holder, which runs the mount image, still starts: it
-// reads the base through the grant the session gave for the platform
-// image, which outlives the tenant's.
 func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
@@ -58,14 +50,12 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Registered first, so it runs after the cleanups that use the client.
 	t.Cleanup(func() { _ = ctrd.Close() })
 
 	base, err := imagefstest.Image(ctx, platformimages.Mount, v1.Platform{OS: "linux", Architecture: "amd64"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The tenant adds a layer TestMain converted, so its pairs are copies.
 	alpine, err := imagefstest.Image(ctx, alpineImage, v1.Platform{OS: "linux", Architecture: "amd64"})
 	if err != nil {
 		t.Fatal(err)
@@ -91,14 +81,12 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	// A single layer's chain ID is its diff_id.
 	shared := config.RootFS.DiffIDs[0].String()
 
-	// No snapshot of the base may stay from an earlier test.
 	removeImage(t, ctrd, copies[platformimages.Mount])
 	snapshots := ctrd.SnapshotService(layersource.Snapshotter)
 	if _, err := snapshots.Stat(ctx, shared); !cerrdefs.IsNotFound(err) {
 		t.Fatalf("a snapshot of the shared base stayed: %v", err)
 	}
 
-	// The tenant's grants read a copy of its pairs of their own.
 	store, bucket := storagetest.Client(), layerBucket
 	prefix := "agent-test/tenant-" + uuid.NewString()[:8] + "/"
 	expires := time.Now().Add(time.Hour)
@@ -126,7 +114,6 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	if _, err := snapshots.Stat(ctx, shared); err != nil {
 		t.Fatalf("the tenant's pull committed no snapshot of the base: %v", err)
 	}
-	// A read of the base through the tenant's grant now fails.
 	for _, g := range grants {
 		key := prefix + strings.TrimPrefix(g.GetDiffId(), "sha256:")
 		for _, object := range []string{"/index", "/data"} {
@@ -148,8 +135,6 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 		t.Fatalf("network holder %+v: %v", holder.Container, err)
 	}
 
-	// A restarted agent names the copy its holder runs, so its grants keep
-	// coming whatever image the agent now names.
 	close(session.end)
 	session = e.session()
 	if running := session.hello.GetRunningPlatformImages(); len(running) != 1 || !strings.Contains(running[0], "busybox") {
@@ -159,8 +144,6 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 }
 
-// copyGrant copies the pair of diffID that TestMain converted under prefix
-// in bucket and returns a grant of the copy until expires.
 func copyGrant(t *testing.T, store *s3.Client, bucket, prefix, diffID string, expires time.Time) *imagefsproto.LayerGrant {
 	t.Helper()
 	key := prefix + strings.TrimPrefix(diffID, "sha256:")
@@ -183,15 +166,12 @@ func copyGrant(t *testing.T, store *s3.Client, bucket, prefix, diffID string, ex
 	return &imagefsproto.LayerGrant{DiffId: diffID, IndexUrl: urls["index"], DataUrl: urls["data"], ExpiresAt: timestamppb.New(expires)}
 }
 
-// withPlatformAnswer makes sessions open with answer's platform images.
 func (e *env) withPlatformAnswer(answer func(named []string) []*hostproto.PlatformImage) {
 	e.server.mu.Lock()
 	defer e.server.mu.Unlock()
 	e.server.answerPlatform = answer
 }
 
-// A start that fails while its network holder waits for the mount image
-// ends at once, not when the image comes.
 func TestAFailedStartDoesNotWaitForItsHoldersImage(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -213,8 +193,6 @@ func TestAFailedStartDoesNotWaitForItsHoldersImage(t *testing.T) {
 	}
 }
 
-// A platform image failure one session sent does not fail starts on the
-// next: they wait for that session's answer.
 func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -253,7 +231,6 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 }
 
-// pushTestImage pushes img to repository and returns it by digest.
 func pushTestImage(t *testing.T, repository string, img v1.Image) string {
 	t.Helper()
 	ref, err := name.ParseReference(repository+":test", name.Insecure)

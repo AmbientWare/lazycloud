@@ -9,9 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-// readRegions are two regions, us-east-1 with two zones and us-west-2 with
-// one, with Spot g6.2xlarge quotes cheapest in us-west-2, the work's 16 GB read
-// from a us-east-1 bucket and the offer inputs over them.
 func readRegions(t *testing.T) (OfferInputs, *VolumeRead) {
 	in := offerInputs(t)
 	in.Networks = map[string]Network{
@@ -29,9 +26,6 @@ func readRegions(t *testing.T) (OfferInputs, *VolumeRead) {
 	return in, &VolumeRead{Region: "us-east-1", Bytes: 16_000_000_000}
 }
 
-// A read from us-east-1 ranks a us-east-1 L4 offer first, where without
-// it the cheaper us-west-2 one ranks first, and a launch refused in one
-// us-east-1 zone falls back to the other.
 func TestReadsRankOffersInTheBucketsRegionFirst(t *testing.T) {
 	t.Parallel()
 	in, read := readRegions(t)
@@ -51,12 +45,6 @@ func TestReadsRankOffersInTheBucketsRegionFirst(t *testing.T) {
 	}
 }
 
-// A Spot L4 reserve outside the region its market's starts read from holds
-// the stopped target like any other: the market buys no replacement for it,
-// whether it is ready or still preparing after its launch walk landed it
-// there (prod bought one every pass on 2026-10-15 until the GPU quota
-// filled). Once the market holds more than it needs, the reserve outside
-// the read region retires first; each step is stable.
 func TestAReserveFollowsItsMarketsReads(t *testing.T) {
 	t.Parallel()
 	in, read := readRegions(t)
@@ -94,8 +82,6 @@ func TestAReserveFollowsItsMarketsReads(t *testing.T) {
 	}
 }
 
-// A market's read is what its recent starts read on average: one of two
-// L4 starts mounting 16 GB of volumes makes it 8 GB.
 func TestAMarketsReadIsItsStartsAverage(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

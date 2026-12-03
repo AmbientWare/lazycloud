@@ -10,9 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// The plan tests use two shapes: m.small (8 CPU, 16 GiB) and m.large
-// (32 CPU, 64 GiB, four smalls' usable capacity), in the standard quota
-// class like the M family.
 var (
 	planSmall = CatalogType{Name: "m.small", Topology: twoPerCore(16), MemoryBytes: 16 * gib, prices: [4]int64{100_000, 100_000, 100_000, 100_000}}
 	planLarge = CatalogType{Name: "m.large", Topology: twoPerCore(64), MemoryBytes: 64 * gib, prices: [4]int64{300_000, 300_000, 300_000, 300_000}}
@@ -21,8 +18,6 @@ var (
 	onDemand  = ReserveMarket{}
 )
 
-// planPolicy keeps warm and stopped floors in the on-demand CPU market and
-// nothing anywhere else.
 func planPolicy(warm, stopped FleetCapacity) Policy {
 	p := DefaultPolicy()
 	p.Spot = MarketReserve{}
@@ -50,8 +45,6 @@ func planHost(id byte, typ CatalogType, state FleetState) FleetHost {
 	return h
 }
 
-// idle makes a serving host one that became ready an hour ago and runs
-// nothing.
 func idle(h FleetHost) FleetHost {
 	h.PhaseAt = offerNow.Add(-time.Hour)
 	return h
@@ -86,7 +79,6 @@ func boughtTypes(plan FleetPlan) []string {
 	return names
 }
 
-// boughtForWork are the types bought for pending containers.
 func boughtForWork(plan FleetPlan) []string {
 	var names []string
 	for _, a := range actionsOf(plan, ActionBuy) {
@@ -125,8 +117,6 @@ func TestPlanBuysTheLowerTotalCostForTheWarmTarget(t *testing.T) {
 	}
 }
 
-// A serving host due an agent update takes no work until it runs the
-// target, so pending work it would fit buys a host instead of waiting.
 func TestPendingWorkBuysPastAHostDueAnAgentUpdate(t *testing.T) {
 	t.Parallel()
 	buys := func(due bool) int {
@@ -150,9 +140,6 @@ func TestPendingWorkBuysPastAHostDueAnAgentUpdate(t *testing.T) {
 	}
 }
 
-// A reserve stopped after its reclaim notice never resumes: it retires and
-// holds none of the stopped target, which a reserve bought in its place
-// takes up.
 func TestPlanRetiresAnInterruptedReserveAndBuysItsPlace(t *testing.T) {
 	t.Parallel()
 	interrupted := planHost(1, planSmall, FleetStopped)
@@ -225,11 +212,6 @@ func TestSpotWorkBorrowsAnOnDemandReserveOnlyAboveItsTarget(t *testing.T) {
 	}
 }
 
-// An on-demand host whose work could all move starts handing it back once
-// a Spot offer can host it and no Spot pool of its region cools after a
-// refusal, and lends again once no Spot offer can. A host that runs work
-// that cannot move lends its room, even once it hands back, and an empty
-// one never starts handing back.
 func TestOnDemandHostsHandSpotWorkBackWhileSpotCanHostIt(t *testing.T) {
 	t.Parallel()
 	quoted := func(s FleetSnapshot) FleetSnapshot {
@@ -354,8 +336,6 @@ func TestPlanCapsGrowthPerMarketAndPass(t *testing.T) {
 	}
 }
 
-// A reserve runs while it is prepared, so buying one takes host room: a
-// full fleet buys none, however short the reserve.
 func TestPlanBuysReservesOnlyWithinTheHostLimit(t *testing.T) {
 	t.Parallel()
 	for _, room := range []int{0, 100} {
@@ -403,7 +383,6 @@ func TestGPUWorkFallsThroughToTheModelItListsNext(t *testing.T) {
 	t.Parallel()
 	s := planSnapshot(t)
 	s.Offers.Catalog = FleetCatalog()
-	// The fleet does not offer the coming-soon model, so the L4 serves.
 	g, _ := pendingOne(Requirement{GPUs: []string{comingSoonGPU(t), "L4"}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 8 * gib}, nil)
 	s.Pending = []DemandGroup{g}
 	plan := PlanFleet(planPolicy(FleetCapacity{}, FleetCapacity{}), s)
@@ -427,16 +406,11 @@ func TestPlanDrainsAOneTimeSpotHostInsteadOfStoppingIt(t *testing.T) {
 	}
 }
 
-// planFast is a small shape that hibernates; planRoomy can hibernate but
-// has more RAM than a reserve hibernates.
 var (
 	planFast  = CatalogType{Name: "fast", Topology: twoPerCore(16), MemoryBytes: 16 * gib, Hibernates: true, prices: [4]int64{100_000, 100_000, 100_000, 100_000}}
 	planRoomy = CatalogType{Name: "roomy", Topology: twoPerCore(16), MemoryBytes: 64 * gib, Hibernates: true, prices: [4]int64{200_000, 200_000, 200_000, 200_000}}
 )
 
-// Headroom and reserves follow the work: while a market's work waits
-// without a host coming for it, as it does in an open arrival batch, the
-// market buys neither.
 func TestPlanKeepsHeadroomGrowthOutOfDemand(t *testing.T) {
 	t.Parallel()
 	s := planSnapshot(t)
@@ -449,8 +423,6 @@ func TestPlanKeepsHeadroomGrowthOutOfDemand(t *testing.T) {
 	}
 }
 
-// Pending work that fits ready room takes it, so that room is no longer
-// headroom: an idle host the warm target needs once the work lands stays.
 func TestPlanCountsRoomPendingWorkTakesAgainstTheWarmTarget(t *testing.T) {
 	t.Parallel()
 	need := Requirement{CPUMillis: 6000, MemoryBytes: 8 * gib}
@@ -477,10 +449,6 @@ func TestPlanReleasesTheCostliestIdleHostFirst(t *testing.T) {
 	}
 }
 
-// At zero load the warm floor converges on the cheapest host that meets it:
-// an idle c6a.2xlarge ($0.32/h) is replaced by an m7i.large ($0.12/h) and
-// leaves once the replacement serves. A host running work is not replaced,
-// nor one whose replacement EC2 refused within the cost horizon.
 func TestPlanWarmFloorConvergesOnTheCheapestHost(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -515,9 +483,6 @@ func TestPlanWarmFloorConvergesOnTheCheapestHost(t *testing.T) {
 	}
 }
 
-// An idle host goes back to the reserve while the reserve is short: an
-// host of at most 32 GiB launched able to hibernate does, any other
-// stops plainly. Once the reserve is held, it drains.
 func TestPlanReturnsALeavingHostToTheReserveWhileTheReserveFallsShort(t *testing.T) {
 	t.Parallel()
 	p := planPolicy(FleetCapacity{}, small)
@@ -550,9 +515,6 @@ func TestPlanReturnsALeavingHostToTheReserveWhileTheReserveFallsShort(t *testing
 	}
 }
 
-// Headroom that resumes a reserve on its own takes one whose absence
-// leaves a reserve that fits the largest shape, though it is not the
-// smallest.
 func TestHeadroomResumesAReserveThatLeavesTheLargeOneStopped(t *testing.T) {
 	t.Parallel()
 	narrow := CatalogType{Name: "narrow", Topology: twoPerCore(8), MemoryBytes: 32 * gib, prices: [4]int64{90_000, 90_000, 90_000, 90_000}}
@@ -568,10 +530,6 @@ func TestHeadroomResumesAReserveThatLeavesTheLargeOneStopped(t *testing.T) {
 	}
 }
 
-// Headroom resumes a reserve only when running it costs no more than
-// buying for it, and never the reserve that fits the largest shape
-// when no other would: an idle fleet whose only reserve has 16 CPUs buys a
-// small host for its 1-CPU slot and keeps the reserve stopped.
 func TestHeadroomBuysASmallHostRatherThanResumeTheLargeReserve(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -587,9 +545,6 @@ func TestHeadroomBuysASmallHostRatherThanResumeTheLargeReserve(t *testing.T) {
 	}
 }
 
-// A market without a stopped floor holds its largest recent shape: on-demand
-// T4 work, running or done within the window, keeps a stopped target of
-// one card.
 func TestRecentCardWorkKeepsAStoppedTargetOfOneCard(t *testing.T) {
 	t.Parallel()
 	p := planPolicy(FleetCapacity{}, FleetCapacity{})
@@ -609,10 +564,6 @@ func TestRecentCardWorkKeepsAStoppedTargetOfOneCard(t *testing.T) {
 	}
 }
 
-// While load sets the Spot market's stopped target, a reserve bought for a
-// small shortfall still holds the target up to the default largest shape,
-// the size that hibernates, so a target that grows a little each pass is
-// held by a few large reserves.
 func TestALoadedSpotMarketBuysLargeReserves(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -627,7 +578,6 @@ func TestALoadedSpotMarketBuysLargeReserves(t *testing.T) {
 		}
 		return h
 	}
-	// 48 busy CPU keep a 24 CPU stopped target; the reserves hold 20.
 	s := planSnapshot(t, host(1, "c6a.8xlarge", FleetServing), host(2, "c6a.8xlarge", FleetServing), host(3, "c6a.8xlarge", FleetServing),
 		host(4, "c6a.8xlarge", FleetStopped), host(5, "c6a.2xlarge", FleetStopped))
 	s.Offers.Catalog = FleetCatalog()
@@ -646,10 +596,6 @@ func TestALoadedSpotMarketBuysLargeReserves(t *testing.T) {
 	}
 }
 
-// Load is the market's whose host runs it: Spot-tolerant work borrowing an
-// on-demand host is the on-demand market's, so that host is held once the
-// work ends. CPU work packed into a GPU host is the CPU Spot market's: it
-// never holds the GPU host.
 func TestLoadIsTheMarketsWhoseHostRunsItExceptPackedCPUWork(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -670,9 +616,6 @@ func TestLoadIsTheMarketsWhoseHostRunsItExceptPackedCPUWork(t *testing.T) {
 	}
 }
 
-// A large idle host that holds the warm floor does not stand in for the
-// reserve: the floor never lapses, so the market buys a reserve that fits
-// the largest shape.
 func TestALargeWarmHostDoesNotStandInForTheReserve(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -690,9 +633,6 @@ func TestALargeWarmHostDoesNotStandInForTheReserve(t *testing.T) {
 	}
 }
 
-// A reserve resumed for work holds headroom after the hosts that serve
-// it: busy with spare room, it does not push the idle warm host out, so it
-// can go back into the reserve once its work ends.
 func TestAResumedReserveLeavesTheWarmSlotsToTheWarmHost(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -707,9 +647,6 @@ func TestAResumedReserveLeavesTheWarmSlotsToTheWarmHost(t *testing.T) {
 	}
 }
 
-// A rightsize's replacement holds the floor once it serves, even when
-// work landed on the host it replaces meanwhile: the replacement stays,
-// and the replaced host leaves once its work ends.
 func TestARightsizeReplacementKeepsTheSlotWhenWorkLandsOnTheReplacedHost(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -733,11 +670,6 @@ func TestARightsizeReplacementKeepsTheSlotWhenWorkLandsOnTheReplacedHost(t *test
 	}
 }
 
-// A reserve resumed for a build goes back into the reserve: while it is the
-// host that keeps the floor free, the reserve waits for it rather than
-// buying its like. Within the keep window of its resume the market
-// replaces nothing; once steady, rightsize replaces it with a cheaper type,
-// and it returns as soon as the replacement serves.
 func TestAResumedReserveReturnsOnceACheaperHostTakesItsSlot(t *testing.T) {
 	t.Parallel()
 	p := DefaultPolicy()
@@ -768,8 +700,6 @@ func TestAResumedReserveReturnsOnceACheaperHostTakesItsSlot(t *testing.T) {
 	}
 }
 
-// A reserve shortfall held for a host that may return names the hold, not
-// an offer exclusion; with no host that could return it is bought at once.
 func TestAHeldReserveShortfallNamesTheHold(t *testing.T) {
 	t.Parallel()
 	back := planHost(1, planSmall, FleetServing)
@@ -784,8 +714,6 @@ func TestAHeldReserveShortfallNamesTheHold(t *testing.T) {
 	}
 }
 
-// Headroom no offer covers names what keeps the offers out: a cooldown,
-// a vCPU quota, the purchase margin, or none at all.
 func TestUncoveredHeadroomNamesTheExclusion(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -813,10 +741,6 @@ func TestUncoveredHeadroomNamesTheExclusion(t *testing.T) {
 	}
 }
 
-// While containers keep arriving a pass buys nothing and says how long the
-// batch stays open, then buys once it closes. A container a stopped reserve
-// fits resumes it, and one a starting host fits waits for that host, at
-// once.
 func TestPurchasesWaitForArrivalsToSettleButResumesDoNot(t *testing.T) {
 	t.Parallel()
 	need := Requirement{CPUMillis: 4000, MemoryBytes: 4 * gib}
@@ -853,8 +777,6 @@ func TestPurchasesWaitForArrivalsToSettleButResumesDoNot(t *testing.T) {
 	}
 }
 
-// gpuPlanSnapshot is the plan tests' zone with the fleet catalog, L4 and
-// A10G Spot quotes and the hosts.
 func gpuPlanSnapshot(t *testing.T, hosts ...FleetHost) FleetSnapshot {
 	s := planSnapshot(t, hosts...)
 	s.Offers.Catalog = FleetCatalog()
@@ -864,15 +786,12 @@ func gpuPlanSnapshot(t *testing.T, hosts ...FleetHost) FleetSnapshot {
 	return s
 }
 
-// gpuReserve is a stopped g6.xlarge L4 reserve in market.
 func gpuReserve(t *testing.T, id byte, market Market) FleetHost {
 	h := planHost(id, mustType(t, "g6.xlarge"), FleetStopped)
 	h.Market, h.GPU = market, "L4"
 	return h
 }
 
-// marginOnlyOnSpot sells s's Spot at a thousandth of its quotes, so under
-// a 90 percent margin a Spot host clears it and no on-demand host does.
 func marginOnlyOnSpot(s FleetSnapshot) FleetSnapshot {
 	s.Offers.Spot = slices.Clone(s.Offers.Spot)
 	for i := range s.Offers.Spot {
@@ -881,7 +800,6 @@ func marginOnlyOnSpot(s FleetSnapshot) FleetSnapshot {
 	return s
 }
 
-// spotCooled cools every Spot pool of model's types in the plan zone.
 func spotCooled(model string) []OfferCooldown {
 	var out []OfferCooldown
 	for _, typ := range FleetCatalog() {
@@ -898,8 +816,6 @@ func gpuPolicy() Policy {
 	return p
 }
 
-// GPU work resumes a reserve of its own market: Spot-tolerant work the
-// Spot reserve, work that cannot run on Spot the on-demand one.
 func TestGPUWorkResumesAReserveOfItsMarket(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -916,9 +832,6 @@ func TestGPUWorkResumesAReserveOfItsMarket(t *testing.T) {
 	}
 }
 
-// Spot-tolerant work for any card borrows the on-demand reserve once the
-// Spot pools of every reserved card refuse it: a Spot offer of a card it
-// would not buy, as L40S, keeps none of it on Spot.
 func TestAnyCardSpotWorkBorrowsWhileEveryReservedCardsSpotRefuses(t *testing.T) {
 	t.Parallel()
 	s := gpuPlanSnapshot(t, gpuReserve(t, 2, MarketOnDemand))
@@ -934,9 +847,6 @@ func TestAnyCardSpotWorkBorrowsWhileEveryReservedCardsSpotRefuses(t *testing.T) 
 	}
 }
 
-// Spot-tolerant GPU work buys Spot of each model it accepts before
-// on-demand of any: with its first model's Spot pools refusing it buys
-// its next model on Spot, and only with every model's refusing on-demand.
 func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -962,9 +872,6 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 	}
 }
 
-// A Spot GPU market whose reserve serves waits for it to return rather than
-// buy another, however long it has served; the CPU Spot market buys once
-// its host has served past the keep window.
 func TestASpotGPUReserveThatServesIsAwaitedNotReplaced(t *testing.T) {
 	t.Parallel()
 	for _, gpu := range []bool{true, false} {
@@ -991,9 +898,6 @@ func TestASpotGPUReserveThatServesIsAwaitedNotReplaced(t *testing.T) {
 	}
 }
 
-// An offer cools only when the host bought from it is too small ever to
-// take its container: a full host whose container a starting host covers
-// cools nothing, a host of a type smaller than its container does.
 func TestPlanCoolsOnlyOffersTooSmallForTheirContainer(t *testing.T) {
 	t.Parallel()
 	full := planHost(1, planLarge, FleetServing)
@@ -1011,11 +915,6 @@ func TestPlanCoolsOnlyOffersTooSmallForTheirContainer(t *testing.T) {
 	}
 }
 
-// A smaller size whose pools stop cooling within the batch window still
-// holds the size rule's step: with every g6.xlarge pool cooling for two
-// more seconds, the L4 job buys no g6.2xlarge or g6.4xlarge, and buys the
-// g6.xlarge once it frees. Spot sells at a thousandth of on-demand and the
-// policy keeps 90 percent, so only Spot clears the margin.
 func TestASizeCoolingForSecondsHoldsTheStepUp(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -1038,18 +937,14 @@ func TestASizeCoolingForSecondsHoldsTheStepUp(t *testing.T) {
 	}
 }
 
-// demandOnly is the policy without headroom or reserves: the fleet buys
-// only for pending work.
 func demandOnly() Policy {
 	p := DefaultPolicy()
 	p.Spot, p.OnDemand, p.GPU = MarketReserve{}, MarketReserve{}, nil
 	return p
 }
 
-// l4Job is the Spot-tolerant L4 function prod ran on 2026-10-13.
 var l4Job = Requirement{Preemptible: true, GPUs: []string{"L4"}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 13056 << 20}
 
-// spotQuoted adds a Spot quote of each type in the plan zone.
 func spotQuoted(s FleetSnapshot, micros int64, types ...string) FleetSnapshot {
 	for _, typ := range types {
 		s.Offers.Spot = append(s.Offers.Spot, SpotQuote{Region: "us-east-2", ZoneID: "use2-az1", InstanceType: typ, HourlyMicros: micros, ObservedAt: offerNow})
@@ -1057,7 +952,6 @@ func spotQuoted(s FleetSnapshot, micros int64, types ...string) FleetSnapshot {
 	return s
 }
 
-// cooling cools the Spot pools of each type in the plan region for an hour.
 func cooling(types ...string) []OfferCooldown {
 	var out []OfferCooldown
 	for _, typ := range types {
@@ -1066,11 +960,6 @@ func cooling(types ...string) []OfferCooldown {
 	return out
 }
 
-// An L4 job's purchase keeps the size rule while L4 Spot pools refuse, as
-// every one did on 2026-10-13: it steps up one size while the smallest
-// cools, though a larger one quotes less, and never past the size cap or
-// to a type of more cards, however many smaller sizes cool. One job keeps
-// no warm card beside it.
 func TestAnL4JobBuysTheSmallestSizeItsPoolsAllow(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1096,17 +985,6 @@ func TestAnL4JobBuysTheSmallestSizeItsPoolsAllow(t *testing.T) {
 	}
 }
 
-// A GPU market keeps its warm share in whole cards: four running L4 jobs
-// keep one idle card beside them, one job keeps none, so a lone GPU job
-// never holds a second GPU host (prod held one beside every on-demand GPU
-// job on 2026-10-15), not even for the CPU and memory beside its card
-// while its own host still starts (prod bought three g5.2xlarge for a
-// quarter CPU of headroom the same day). The card is bought within the
-// size rule.
-// The warm floor follows the shapes that start: a market whose largest
-// start within the warm window was larger than its floor keeps room for
-// that shape, and keeps only the floor once nothing that large has started
-// for the window.
 func TestTheWarmFloorFollowsTheShapesThatStartedWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	p := planPolicy(small, FleetCapacity{})
@@ -1128,11 +1006,6 @@ func TestTheWarmFloorFollowsTheShapesThatStartedWithinTheWindow(t *testing.T) {
 	}
 }
 
-// A market with a floor keeps room for the largest batch that arrived
-// within the warm window, so a burst that recurs lands on free room: after
-// a batch of eight 1 CPU starts the on-demand market holds 8 CPU of
-// headroom beside its floor and buys hosts for it (two bursts of 31 and 39
-// tasks each waited a launch in the 2026-10-15 replay).
 func TestTheWarmHeadroomHoldsRoomForTheLargestRecentBurst(t *testing.T) {
 	t.Parallel()
 	p := planPolicy(small, FleetCapacity{})
@@ -1174,9 +1047,6 @@ func TestGPUWarmShareIsWholeCards(t *testing.T) {
 	}
 }
 
-// No GPU reserve is bought above the size cap while the pools within it
-// cool, as every GPU Spot pool refused on 2026-10-12: the Spot L4 market
-// waits for them, though larger types quote far less.
 func TestAGPUReserveStaysWithinTheCapWhileSmallerPoolsCool(t *testing.T) {
 	t.Parallel()
 	spotL4 := ReserveMarket{Preemptible: true, GPU: "L4"}
@@ -1194,14 +1064,6 @@ func TestAGPUReserveStaysWithinTheCapWhileSmallerPoolsCool(t *testing.T) {
 	}
 }
 
-// Work resumes a reserve that cannot serve at once only when it serves
-// sooner than a purchase. EC2 starts a stopped Spot instance only once it
-// disables the persistent request, 38-165 s after the stop (2026-10-13):
-// L4 work waits for a Spot L4 reserve that stopped 33 s ago, since the
-// rest of that wait and a GPU resume beat a GPU launch, while CPU work
-// buys past a CPU one; past SpotDisableMax the L4 work stops waiting and
-// buys. A reserve stopped on an older agent build updates it first, which
-// a GPU launch still outlasts.
 func TestWorkResumesAReserveOnlyWhenItServesSoonerThanAPurchase(t *testing.T) {
 	t.Parallel()
 	p := gpuPolicy()
@@ -1236,9 +1098,6 @@ func TestWorkResumesAReserveOnlyWhenItServesSoonerThanAPurchase(t *testing.T) {
 	}
 }
 
-// GPU capacity bought for work is kept: once an L4 job's Spot host, on a
-// persistent request, idles, it stops into the reserve its market lacks
-// instead of the market buying one.
 func TestAnIdleGPUWorkHostBecomesItsMarketsMissingReserve(t *testing.T) {
 	t.Parallel()
 	h := idle(planHost(1, mustType(t, "g6.4xlarge"), FleetServing))
@@ -1255,11 +1114,6 @@ func TestAnIdleGPUWorkHostBecomesItsMarketsMissingReserve(t *testing.T) {
 	}
 }
 
-// Recurring bursts keep their reserves: within the cost horizon of the
-// market's peak load, the reserves a burst needed stay stopped and a host
-// woken from the reserve for it goes back, so the next burst resumes them
-// rather than the market retiring and buying them again. Past the horizon
-// they retire and the host drains.
 func TestReservesForALoadPeakStayForTheCostHorizon(t *testing.T) {
 	t.Parallel()
 	p := planPolicy(FleetCapacity{}, FleetCapacity{})
@@ -1280,11 +1134,6 @@ func TestReservesForALoadPeakStayForTheCostHorizon(t *testing.T) {
 	}
 }
 
-// Spot headroom that follows the arrival rate is bought with the work it
-// arrives beside rather than after it, so a ramp's next arrivals find
-// room instead of waiting a launch: eight pending 1-CPU containers and a
-// steady 12 CPU of arrivals buy hosts that hold the work and the 13 CPU
-// warm target at once.
 func TestSpotHeadroomIsBoughtWithTheWork(t *testing.T) {
 	t.Parallel()
 	spot := ReserveMarket{Preemptible: true}
@@ -1309,9 +1158,6 @@ func TestSpotHeadroomIsBoughtWithTheWork(t *testing.T) {
 	}
 }
 
-// CPU work that packs takes the spare room of a fleet GPU host running GPU
-// work, which the GPU work already pays for, instead of buying a CPU host;
-// work that cannot pack buys one.
 func TestPackedCPUWorkBuysNoHostWhileAGPUHostHasRoom(t *testing.T) {
 	t.Parallel()
 	h := planHost(1, mustType(t, "g6.4xlarge"), FleetServing)
@@ -1328,8 +1174,6 @@ func TestPackedCPUWorkBuysNoHostWhileAGPUHostHasRoom(t *testing.T) {
 	}
 }
 
-// A pool cooling after refusals costs what its absence would: the pass
-// buys exactly what it buys were that pool never quoted.
 func TestARefusedPoolBuysWhatItsAbsenceWould(t *testing.T) {
 	t.Parallel()
 	g, _ := pendingOne(Requirement{Preemptible: true, CPUMillis: 4000, MemoryBytes: 8 * gib}, nil)
@@ -1353,9 +1197,6 @@ func TestARefusedPoolBuysWhatItsAbsenceWould(t *testing.T) {
 	}
 }
 
-// Spot-tolerant GPU work no Spot offer can host buys an on-demand host at a
-// loss only once it has waited the Spot wait; until then it waits on the
-// cooling Spot pools.
 func TestSpotGPUWorkBuysOnDemandOnceItHasWaitedTheSpotWait(t *testing.T) {
 	p := gpuPolicy()
 	p.MarginPercent, p.LossCapPercent = 90, 100
@@ -1384,10 +1225,6 @@ func TestSpotGPUWorkBuysOnDemandOnceItHasWaitedTheSpotWait(t *testing.T) {
 	}
 }
 
-// Past the Spot wait the platform buys at a loss only a host the waiting
-// work alone bills at least 100-LossCapPercent percent of the cost of, and
-// none once today's at-loss hosts could lose LossBudget; the work then
-// keeps waiting.
 func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -1399,8 +1236,6 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 		{"loss under the cap", 100, 0, 1, true},
 		{"loss over the cap", 1, 0, 1, false},
 		{"budget spent", 100, 1_000_000_000, 1, false},
-		// Four cards bill four times one; valued as one card, no host for
-		// them would pass the cap.
 		{"four cards under the cap", 60, 0, 4, true},
 	} {
 		p := gpuPolicy()
@@ -1417,9 +1252,6 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 	}
 }
 
-// Spot-tolerant GPU work whose Spot offers only fail the margin buys Spot
-// at a loss once it has waited the Spot wait, where Spot costs less than
-// on-demand.
 func TestSpotGPUWorkAtALossBuysSpotFirst(t *testing.T) {
 	s := gpuPlanSnapshot(t)
 	s.Offers.Spot = nil
@@ -1444,9 +1276,6 @@ func TestSpotGPUWorkAtALossBuysSpotFirst(t *testing.T) {
 	}
 }
 
-// A deploy that marks the host holding the warm floor due an agent update
-// buys nothing: the host holds the floor while it updates, and only
-// pending work, which placement gives it no room for, buys past it.
 func TestADeployBuysNothingForAHostUpdatingItsAgent(t *testing.T) {
 	h := planHost(1, planSmall, FleetServing)
 	h.UpdateDue = true

@@ -16,10 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// Frames read back from Garage through presigned range URLs, and a URL
-// swapped in after the first one expired serves the next read.
 func TestHTTPObjectReadsFramesThroughPresignedURLs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -56,14 +55,12 @@ func TestHTTPObjectReadsFramesThroughPresignedURLs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refused *StatusError
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+	testkit.Eventually(t, "the store refuses the expired URL", func() bool {
 		_, err = frameReader(t).Read(ctx, ix, object, 1)
-		if errors.As(err, &refused) || time.Now().After(deadline) {
-			break
-		}
-	}
+		return errors.As(err, &refused)
+	})
 	// S3 refuses an expired URL with 403, Garage with 400.
-	if refused == nil || refused.StatusCode != http.StatusForbidden && refused.StatusCode != http.StatusBadRequest {
+	if refused.StatusCode != http.StatusForbidden && refused.StatusCode != http.StatusBadRequest {
 		t.Fatalf("a read through the expired URL: %v", err)
 	}
 	current = presign(time.Hour)
@@ -90,8 +87,6 @@ func refusingStore(t *testing.T) *httptest.Server {
 	return server
 }
 
-// A refused read keeps the store's error code and drops the rest of its
-// answer, which echoes the URL's signature.
 func TestRefusedReadsKeepOnlyTheStoreErrorCode(t *testing.T) {
 	t.Parallel()
 	server := refusingStore(t)
@@ -107,8 +102,6 @@ func TestRefusedReadsKeepOnlyTheStoreErrorCode(t *testing.T) {
 	}
 }
 
-// A stored index may be larger than the decoded bound it is held to,
-// since zstd stores incompressible input with a few bytes of framing.
 func TestFetchIndexReadsAnIndexAtTheDecodedBound(t *testing.T) {
 	t.Parallel()
 	ix := Index{Layer: Digest("sha256:" + strings.Repeat("ab", 32))}

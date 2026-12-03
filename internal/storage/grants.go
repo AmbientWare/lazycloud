@@ -41,9 +41,6 @@ func (s *Storage) HostGrant(ctx context.Context, host compute.HostID, workspace 
 	return WorkspaceGrant{Grant: grant, PeerKey: key}, nil
 }
 
-// peerKey returns the workspace's peer key, making it the first time: every
-// server proposes a random one, and the row keeps the first written. Later
-// grants only read it.
 func (s *Storage) peerKey(ctx context.Context, workspace identity.WorkspaceID) ([]byte, error) {
 	key, err := s.queries.ReadWorkspacePeerKey(ctx, uuid.UUID(workspace))
 	if err == nil && len(key) == 0 {
@@ -62,11 +59,6 @@ func (s *Storage) peerKey(ctx context.Context, workspace identity.WorkspaceID) (
 	return key, nil
 }
 
-// grant issues host a credential for store, the bucket of workspace, that
-// reads and writes its volumes and disks, or with readPrefix reads the
-// objects under it. A connected account's bucket is granted through its
-// connection role. A key that outlives its expiry reaches nothing;
-// recording it lets the sweep delete it from the provider.
 func (s *Storage) grant(ctx context.Context, host compute.HostID, store bucketClient, workspace uuid.UUID, readPrefix string) (Grant, error) {
 	provider, err := s.providerOf(ctx, store)
 	if err != nil {
@@ -83,7 +75,6 @@ func (s *Storage) grant(ctx context.Context, host compute.HostID, store bucketCl
 			return Grant{}, fmt.Errorf("record storage grant: %w", err)
 		}
 	}
-	// Hosts address the bucket as the server's own client does.
 	o := store.client.Options()
 	location, err := locate(aws.ToString(o.BaseEndpoint), store.region, store.name, o.UsePathStyle)
 	if err != nil {
@@ -98,7 +89,7 @@ func (s *Storage) grant(ctx context.Context, host compute.HostID, store bucketCl
 // HostMountWorkspaces lists the workspaces whose volumes or disks the host's
 // live containers use; the host needs a grant for each.
 func (s *Storage) HostMountWorkspaces(ctx context.Context, host compute.HostID) ([]identity.WorkspaceID, error) {
-	rows, err := s.queries.HostMountWorkspaces(ctx, hostRef(host))
+	rows, err := s.queries.HostMountWorkspaces(ctx, host.Ref())
 	if err != nil {
 		return nil, fmt.Errorf("list host mount workspaces: %w", err)
 	}
@@ -107,10 +98,4 @@ func (s *Storage) HostMountWorkspaces(ctx context.Context, host compute.HostID) 
 		out[n] = identity.WorkspaceID(id)
 	}
 	return out, nil
-}
-
-// hostRef is a host id for a nullable host column.
-func hostRef(host compute.HostID) *uuid.UUID {
-	id := uuid.UUID(host)
-	return &id
 }

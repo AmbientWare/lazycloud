@@ -9,14 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
 )
 
-// A startup trace lasts as long as its reference's converted layers, not
-// its last recorded use: a workload that starts less than once a grace
-// period still prefetches. It goes when the sweep retires the layers. A
-// trace naming a frame the image does not have is refused.
 func TestStartupTracesLastAsLongAsTheirLayers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -43,7 +40,6 @@ func TestStartupTracesLastAsLongAsTheirLayers(t *testing.T) {
 		return len(reads)
 	}
 
-	// The use lapses and the layers start their grace period.
 	if _, err := f.pool.Exec(ctx, "update image_reference_uses set used_at = now() - interval '25 hours'"); err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +61,6 @@ func TestStartupTracesLastAsLongAsTheirLayers(t *testing.T) {
 	}
 }
 
-// A trace recorded while the sweep retires its reference's layer is not
-// stored: it would outlive the layers it reads.
 func TestATraceRacingItsLayersRetirementIsDropped(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -88,7 +82,7 @@ func TestATraceRacingItsLayersRetirementIsDropped(t *testing.T) {
 	}
 	recorded := make(chan error, 1)
 	go func() { recorded <- f.images.RecordTrace(ctx, ws, reference, []*imagefsproto.FrameRead{{}}) }()
-	waitForLockWait(t, f)
+	dbtest.WaitForLockWaits(t, f.pool, 1)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -34,26 +34,16 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// The test Garage's region, and the development key and admin token its
-// bootstrap sets up.
 const (
 	region          = "garage"
 	accessKeyID     = "GK1a2b3c4d5e6f708192a3b4c5"
 	secretAccessKey = "6c6f63616c2d6c617a79636c6f75642d6465762d7365637265742d6b65792d31" //nolint:gosec // Development key.
 	adminToken      = "local-garage-admin"                                               //nolint:gosec // Development token.
-	// namePrefix starts every test bucket's name.
-	namePrefix = "lazycloud-test-"
-	// platformAccount is the account id the platform's workspace buckets
-	// are named with.
+	namePrefix      = "lazycloud-test-"
 	platformAccount = "100000000000"
-	// staleAfter outlasts any test binary. A binary's first Open removes
-	// test buckets older than that, left by a binary that panicked or timed
-	// out before its cleanup ran.
-	staleAfter = 24 * time.Hour
+	staleAfter      = 24 * time.Hour
 )
 
-// swept is the removal of stale test buckets, which the first Open of a
-// binary runs.
 var swept struct { //nolint:gochecknoglobals // One sweep per test binary.
 	sync.Once
 	err error
@@ -176,8 +166,7 @@ func Client() *s3.Client {
 type HTTPS struct {
 	Endpoint string
 	// CA is a PEM file holding the store's root certificate.
-	CA string
-	// pool holds CA's certificate.
+	CA   string
 	pool *x509.CertPool
 }
 
@@ -234,9 +223,6 @@ func (h HTTPS) Client(pathStyle bool) *s3.Client {
 	})
 }
 
-// endpoint is the test Garage's S3 API and adminURL its admin API.
-// LAZYCLOUD_TEST_OBJECT_STORE_ENDPOINT and LAZYCLOUD_TEST_GARAGE_ADMIN_URL
-// name another Garage with the same development key and admin token.
 func endpoint() string {
 	if endpoint := os.Getenv("LAZYCLOUD_TEST_OBJECT_STORE_ENDPOINT"); endpoint != "" {
 		return endpoint
@@ -251,7 +237,6 @@ func adminURL() string {
 	return "http://127.0.0.1:15903"
 }
 
-// garage calls the Garage admin API.
 type garage struct {
 	url  string
 	http *http.Client
@@ -299,7 +284,6 @@ func (g garage) call(ctx context.Context, method, op string, query url.Values, b
 	return nil
 }
 
-// createBucket creates bucket and lets the development key own it.
 func (g garage) createBucket(ctx context.Context, bucket string) error {
 	var created struct {
 		ID string `json:"id"`
@@ -406,12 +390,10 @@ func (g garage) removeBucket(ctx context.Context, objects *s3.Client, id, alias 
 	return errors.Join(errs...)
 }
 
-// notFoundError is the admin API's answer for a bucket or key that is gone.
 type notFoundError struct{ op string }
 
 func (e notFoundError) Error() string { return "garage " + e.op + ": not found" }
 
-// present is err, or nil when err says the bucket or key is already gone.
 func present(err error) error {
 	var missing notFoundError
 	var api smithy.APIError
@@ -421,7 +403,6 @@ func present(err error) error {
 	return err
 }
 
-// empty deletes every object in bucket and aborts its multipart uploads.
 func empty(ctx context.Context, objects *s3.Client, bucket string) error {
 	listing := s3.NewListObjectsV2Paginator(objects, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
 	for listing.HasMorePages() {

@@ -22,15 +22,9 @@ import (
 const (
 	containerdConfig = "/etc/containerd/config.toml"
 	dockerConfig     = "/etc/docker/daemon.json"
-	// minDockerMajor is the first Docker with the containerd image store
-	// and its snapshotter as storage driver.
-	minDockerMajor = 25
+	minDockerMajor   = 25
 )
 
-// snapshotterUnit runs the snapshotter before containerd and Docker. Its
-// FUSE mounts die with its process, so stopping or restarting the unit
-// kills that process only, and only an agent on a host that runs no
-// container restarts it.
 const snapshotterUnit = `[Unit]
 Description=LazyCloud snapshotter: lazily read image layers for containerd
 Before=containerd.service docker.service
@@ -48,7 +42,6 @@ OOMScoreAdjust=-999
 WantedBy=multi-user.target containerd.service
 `
 
-// containerdProxy registers the snapshotter with containerd.
 const containerdProxy = `
 [proxy_plugins.` + layersource.Snapshotter + `]
   type = "snapshot"
@@ -57,14 +50,6 @@ const containerdProxy = `
     root = "` + layersource.Root + `"
 `
 
-// installSnapshotter installs the snapshotter beside the agent executable
-// and points containerd and Docker at it: the containerd image store, the
-// snapshotter as storage driver and live-restore. A running snapshotter is
-// left alone, since restarting it breaks every container on the host; the
-// agent replaces it when it starts on a host that runs none.
-// containerd and Docker restart only when their settings change, which
-// stops containers that run then; Docker images pulled under another
-// storage driver stay hidden while this one is set.
 func installSnapshotter(executable string, out io.Writer) error {
 	if err := checkDocker(); err != nil {
 		return err
@@ -76,7 +61,7 @@ func installSnapshotter(executable string, out io.Writer) error {
 	if active {
 		_, _ = fmt.Fprintln(out, "lazycloud-snapshotter is running; the agent replaces it once the host runs no container")
 	} else if _, err := layersource.Install(executable); err != nil {
-		return err //nolint:wrapcheck // It names the step.
+		return err
 	}
 	if _, err := writeIfChanged(filepath.Join(systemdUnits, layersource.Unit), []byte(snapshotterUnit), 0o644); err != nil {
 		return err
@@ -115,8 +100,6 @@ func checkDocker() error {
 	return nil
 }
 
-// addContainerdProxy appends the snapshotter's proxy plugin to containerd's
-// configuration unless it is there, and reports whether it changed.
 func addContainerdProxy(path string) (bool, error) {
 	current, err := os.ReadFile(path) //nolint:gosec // containerd's fixed configuration path
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -128,9 +111,6 @@ func addContainerdProxy(path string) (bool, error) {
 	return writeIfChanged(path, append(current, containerdProxy...), 0o644)
 }
 
-// setDockerStorage sets the containerd image store, the snapshotter as
-// storage driver and live-restore in Docker's daemon.json, keeping its
-// other settings, and reports whether it changed.
 func setDockerStorage(path string) (bool, error) {
 	current, err := os.ReadFile(path) //nolint:gosec // Docker's fixed configuration path
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -162,7 +142,6 @@ func setDockerStorage(path string) (bool, error) {
 	return writeIfChanged(path, append(next, '\n'), 0o644)
 }
 
-// writeIfChanged replaces path with data unless it holds it already.
 func writeIfChanged(path string, data []byte, perm os.FileMode) (bool, error) {
 	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) { //nolint:gosec // fixed configuration paths
 		return false, nil
@@ -176,8 +155,6 @@ func writeIfChanged(path string, data []byte, perm os.FileMode) (bool, error) {
 	return true, nil
 }
 
-// installSnapshotterCommand installs the snapshotter found beside the
-// running executable.
 func installSnapshotterCommand() error {
 	exe, err := os.Executable()
 	if err != nil {

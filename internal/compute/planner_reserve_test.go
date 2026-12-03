@@ -2,7 +2,6 @@ package compute_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"slices"
@@ -14,11 +13,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
+	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/images"
 )
 
-// fleetHost is an on-demand platform instance of a catalog type in
-// us-east-2a with the usable capacity its agent advertises.
 func fleetHost(t *testing.T, o owners, phase compute.Phase, typ, instance string) compute.HostID {
 	t.Helper()
 	ct, ok := compute.CatalogTypeNamed(typ)
@@ -26,46 +25,37 @@ func fleetHost(t *testing.T, o owners, phase compute.Phase, typ, instance string
 		t.Fatalf("no catalog type %s", typ)
 	}
 	usable := ct.Usable(0)
-	host := newHost(t, o.pool, hostSpec{
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{
 		Provider: compute.ProviderAWS, Phase: phase, Market: compute.MarketOnDemand, Region: "us-east-2", Zone: "us-east-2a", ZoneID: "use2-az1",
 		InstanceID: instance, CPU: int64(usable.CPUMillis), Memory: usable.MemoryBytes,
 	})
 	price, _ := ct.OnDemandMicros("us-east-2")
-	run(t, o.pool, "update hosts set instance_type = $2, hourly_micros = $3 where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set instance_type = $2, hourly_micros = $3 where id = $1",
 		uuid.UUID(host), typ, price)
 	return host
 }
 
-// stoppedReserve is an on-demand reserve stopped plainly, prepared for
-// agent 1.0.0.
 func stoppedReserve(t *testing.T, o owners, typ, instance string) compute.HostID {
 	t.Helper()
 	host := fleetHost(t, o, compute.PhaseStopped, typ, instance)
-	run(t, o.pool, `update hosts set state = 'offline', reserve_mode = 'stop', prepared_agent_version = '1.0.0', image_evidence = 'unavailable',
+	dbtest.Exec(t, o.pool, `update hosts set state = 'offline', reserve_mode = 'stop', prepared_agent_version = '1.0.0', image_evidence = 'unavailable',
 	                stopped_at = now() - interval '10 minutes' where id = $1`, uuid.UUID(host))
 	return host
 }
 
-// keepWindowPassed ages a market's held running target past the keep
-// window, as waiting it out would.
 func keepWindowPassed(t *testing.T, o owners, market string) {
 	t.Helper()
-	run(t, o.pool, `update fleet_markets set plan = jsonb_set(plan, '{holds,running,at}', to_jsonb(now() - make_interval(secs => $2)))
+	dbtest.Exec(t, o.pool, `update fleet_markets set plan = jsonb_set(plan, '{holds,running,at}', to_jsonb(now() - make_interval(secs => $2)))
 where market = $1`, market, (3 * compute.DefaultPolicy().Keep).Seconds())
 }
 
-// idleHost is a serving on-demand host idle for an hour.
 func idleHost(t *testing.T, o owners, typ, instance string) compute.HostID {
 	t.Helper()
 	host := fleetHost(t, o, compute.PhaseReady, typ, instance)
-	run(t, o.pool, "update hosts set phase_at = now() - interval '1 hour' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '1 hour' where id = $1", uuid.UUID(host))
 	return host
 }
 
-// A market's load is what runs on its hosts: Spot-tolerant containers on
-// an on-demand host are the on-demand market's, so the host that ran them
-// is held once they end; CPU work packed on a GPU host is the CPU Spot
-// market's, and never holds the GPU host.
 func TestAPassCountsLoadWhereItRuns(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{Regions: []string{}}))
@@ -77,17 +67,15 @@ func TestAPassCountsLoadWhereItRuns(t *testing.T) {
 		class string
 		cpu   int64
 	}{{"auto", 1000}, {"pinned", 500}, {"non_preemptible", 2000}} {
-		run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, rate_class, assigned_at, ready_at)
+		dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, rate_class, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, $4, 1 << 30, $5, now(), now())`, ws, release, uuid.UUID(host), c.cpu, c.class)
 	}
-	// Spot-tolerant L4 work on an on-demand L4 host is the L4 Spot market's.
 	gpuHost := fleetHost(t, o, compute.PhaseReady, "g6.xlarge", "i-0000000000000a002")
-	run(t, o.pool, "update hosts set gpu_type = 'L4', gpu_count = 1 where id = $1", uuid.UUID(gpuHost))
+	dbtest.Exec(t, o.pool, "update hosts set gpu_type = 'L4', gpu_count = 1 where id = $1", uuid.UUID(gpuHost))
 	gpuRelease := newRelease(t, o.pool, ws, `{"resources": {"gpu": ["L4"], "gpu_count": 1}}`)
-	run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, rate_class, assigned_at, ready_at)
+	dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, rate_class, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1 << 30, 1, 'auto', now(), now())`, ws, gpuRelease, uuid.UUID(gpuHost))
-	// CPU work packed on a GPU host is the CPU Spot market's.
-	run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, rate_class, assigned_at, ready_at)
+	dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, rate_class, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 250, 1 << 30, 'auto', now(), now())`, ws, release, uuid.UUID(gpuHost))
 	if _, err := o.compute.Plan(t.Context(), discard()); err != nil {
 		t.Fatal(err)
@@ -114,12 +102,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1
 	}
 }
 
-// The Spot market keeps warm what a steady stream of work placed within
-// the arrival window, less its largest batch, and room for the largest
-// batch within the warm window: four batches of four one-CPU containers 20
-// seconds apart keep twelve beside the floor, while one burst of sixteen,
-// arriving over a second and a half across a clock's five-second boundary,
-// keeps room for sixteen.
 func TestSpotHeadroomFollowsASteadyArrivalRateAndTheLargestBurst(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -132,11 +114,11 @@ func TestSpotHeadroomFollowsASteadyArrivalRateAndTheLargestBurst(t *testing.T) {
 	} {
 		o := newOwners(t, fleetConfig(compute.Fleet{Regions: []string{}}))
 		host := fleetHost(t, o, compute.PhaseReady, "c6a.8xlarge", "i-0000000000000b001")
-		run(t, o.pool, "update hosts set market = 'spot' where id = $1", uuid.UUID(host))
+		dbtest.Exec(t, o.pool, "update hosts set market = 'spot' where id = $1", uuid.UUID(host))
 		alice := newUser(t, o.pool, "alice@example.com")
 		ws := newWorkspace(t, o.pool, "dev", alice)
 		release := newRelease(t, o.pool, ws, `{}`)
-		run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at, created_at)
+		dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at, created_at)
 select $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1 << 30, now(), now(), `+c.created+`
 from generate_series(0, 15) n`, ws, release, uuid.UUID(host))
 		if _, err := o.compute.Plan(t.Context(), discard()); err != nil {
@@ -154,11 +136,9 @@ from generate_series(0, 15) n`, ws, release, uuid.UUID(host))
 	}
 }
 
-// staleMarkets makes the published plan old enough that the next pass
-// publishes it again.
 func staleMarkets(t *testing.T, o owners) {
 	t.Helper()
-	run(t, o.pool, "update fleet_markets set generated_at = now() - interval '61 seconds'")
+	dbtest.Exec(t, o.pool, "update fleet_markets set generated_at = now() - interval '61 seconds'")
 }
 
 type hostRow struct {
@@ -197,17 +177,11 @@ func TestPendingWorkResumesAReadyReserveBeforeBuying(t *testing.T) {
 	if got := scan[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(reserve) {
 		t.Fatalf("container waits for %s, want the resumed reserve", got)
 	}
-	// The reserve stopped ten minutes ago, so its start is no Spot disable
-	// to wait out: the container keeps waiting for it.
 	if r := planCapacity(t, o); r.Resumed != 0 || r.Requested != 0 {
 		t.Fatalf("pass after the resume %+v, want the container waiting for the reserve", r)
 	}
 }
 
-// Spot work resumes an on-demand reserve only while no Spot offer can host
-// it and the on-demand reserves left behind still meet the stopped target
-// this pass computes, the floor and the 8 CPU largest shape; otherwise it
-// waits for Spot.
 func TestSpotWorkResumesAnOnDemandReserveOnlyWhileSpotCannotHostItAboveTheTarget(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -235,8 +209,6 @@ func TestSpotWorkResumesAnOnDemandReserveOnlyWhileSpotCannotHostItAboveTheTarget
 	}
 }
 
-// A host still launching is not running free room, so it never lets a
-// serving host leave.
 func TestPendingLaunchesNeverJustifyRetiringServingHosts(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -251,9 +223,6 @@ func TestPendingLaunchesNeverJustifyRetiringServingHosts(t *testing.T) {
 	}
 }
 
-// An idle host the warm target can spare stops into the reserve while the
-// reserve falls short, hibernating since it launched able to, and its
-// session is woken to ask the agent at once.
 func TestAnIdleHostReturnsToTheReserveWhileTheReserveIsShort(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -261,15 +230,8 @@ func TestAnIdleHostReturnsToTheReserveWhileTheReserveIsShort(t *testing.T) {
 	publish(t, o.compute)
 	a := idleHost(t, o, "m7i.2xlarge", "i-0000000000000f301")
 	b := idleHost(t, o, "m7i.2xlarge", "i-0000000000000f302")
-	run(t, o.pool, "update hosts set hibernation_configured = true where id = any($1)", []uuid.UUID{uuid.UUID(a), uuid.UUID(b)})
-	conn, err := o.pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(t.Context(), "listen lc_host"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, o.pool, "update hosts set hibernation_configured = true where id = any($1)", []uuid.UUID{uuid.UUID(a), uuid.UUID(b)})
+	next := dbtest.Listen(t, o.pool, database.ChannelHost)
 
 	if r := plan(t, o); r.Returned != 1 || r.Drained != 0 {
 		t.Fatalf("plan %+v, want one host returned to the reserve", r)
@@ -284,16 +246,11 @@ func TestAnIdleHostReturnsToTheReserveWhileTheReserveIsShort(t *testing.T) {
 	if h := hostRowOf(t, o, kept); h.Phase != string(compute.PhaseReady) {
 		t.Fatalf("the warm target's host is %s, want ready", h.Phase)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	n, err := conn.Conn().WaitForNotification(ctx)
-	if err != nil || n.Payload != returned.String() {
-		t.Fatalf("host notification %+v %v, want one naming the returned host", n, err)
+	if n := next(); n.Payload != returned.String() {
+		t.Fatalf("host notification %+v, want one naming the returned host", n)
 	}
 }
 
-// Growth stops at sixteen actions per market and pass; the next pass
-// continues.
 func TestGrowthStopsAtSixteenActionsPerMarketAndPass(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{MaxHosts: 30}))
@@ -311,8 +268,6 @@ func TestGrowthStopsAtSixteenActionsPerMarketAndPass(t *testing.T) {
 	}
 }
 
-// A return to the reserve whose agent never answers terminates with its
-// failure after the limit; an agent update in flight waits.
 func TestAReserveWhoseAgentNeverAnswersFails(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -320,10 +275,10 @@ func TestAReserveWhoseAgentNeverAnswersFails(t *testing.T) {
 	stuck := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f601")
 	updating := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f602")
 	recent := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f603")
-	run(t, o.pool, "update hosts set phase_at = now() - interval '16 minutes', reserve_mode = 'stop' where id = any($1)",
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '16 minutes', reserve_mode = 'stop' where id = any($1)",
 		[]uuid.UUID{uuid.UUID(stuck), uuid.UUID(updating)})
-	run(t, o.pool, "update hosts set updating_until = now() + interval '1 minute' where id = $1", uuid.UUID(updating))
-	run(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(recent))
+	dbtest.Exec(t, o.pool, "update hosts set updating_until = now() + interval '1 minute' where id = $1", uuid.UUID(updating))
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(recent))
 
 	if r := planCapacity(t, o); r.Failed != 1 {
 		t.Fatalf("plan %+v, want one reserve failed", r)
@@ -341,17 +296,12 @@ func TestAReserveWhoseAgentNeverAnswersFails(t *testing.T) {
 	}
 }
 
-// offerCooled reports whether the platform's on-demand offer of typ in
-// us-east-2 cools.
 func offerCooled(t *testing.T, o owners, typ string) bool {
 	t.Helper()
 	return scan[bool](t, o.pool, `select exists (select 1 from capacity_cooldowns where connection_key = 'platform'
 and region = 'us-east-2' and instance_type = $1 and market = 'on_demand' and until > now())`, typ)
 }
 
-// A host whose agent refused to prove a stop serves with its reserve mode
-// set. It is never asked again, so once idle it drains, and its offer cools
-// so the replacement reserve comes from another one.
 func TestARefusedReserveDrainsAndCoolsItsOffer(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -359,10 +309,8 @@ func TestARefusedReserveDrainsAndCoolsItsOffer(t *testing.T) {
 	publish(t, o.compute)
 	refused := idleHost(t, o, "m7i.2xlarge", "i-0000000000000fc01")
 	other := idleHost(t, o, "c6a.2xlarge", "i-0000000000000fc02")
-	run(t, o.pool, "update hosts set hibernation_configured = true where id = any($1)", []uuid.UUID{uuid.UUID(refused), uuid.UUID(other)})
-	// The agent's refusal returned it to ready just now. The other host
-	// costs less, so it keeps the floor and the refused one leaves.
-	run(t, o.pool, "update hosts set reserve_mode = 'hibernate', phase_at = now() where id = $1", uuid.UUID(refused))
+	dbtest.Exec(t, o.pool, "update hosts set hibernation_configured = true where id = any($1)", []uuid.UUID{uuid.UUID(refused), uuid.UUID(other)})
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'hibernate', phase_at = now() where id = $1", uuid.UUID(refused))
 
 	if r := plan(t, o); r.Drained != 1 || r.Returned != 0 {
 		t.Fatalf("plan %+v, want the refused host drained, not asked again", r)
@@ -379,8 +327,6 @@ and region = 'us-east-2' and market = 'on_demand'`); n != 0 {
 	}
 }
 
-// A reserve being prepared runs, so it holds host room: with the limit
-// reached, pending work waits for the limit instead of buying past it.
 func TestReservesBeingPreparedHoldHostRoom(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{MaxHosts: 2}))
@@ -388,7 +334,7 @@ func TestReservesBeingPreparedHoldHostRoom(t *testing.T) {
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	fleetHost(t, o, compute.PhaseReady, "m7i.2xlarge", "i-0000000000000fd01")
 	preparing := fleetHost(t, o, compute.PhasePreparing, "m7i.2xlarge", "i-0000000000000fd02")
-	run(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(preparing))
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(preparing))
 	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 40_000, 64*gib)
 
 	if r := planCapacity(t, o); r.Requested != 0 || r.Limited != 1 {
@@ -396,17 +342,14 @@ func TestReservesBeingPreparedHoldHostRoom(t *testing.T) {
 	}
 }
 
-// The pass reads raw quotas on its own transaction and counts its own
-// snapshot's hosts against them, so a reserve it fails in the same pass no
-// longer holds quota there.
 func TestQuotaUseIsTheSnapshotsHosts(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	run(t, o.pool, `insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'on_demand', 8, now())`)
+	dbtest.Exec(t, o.pool, `insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'on_demand', 8, now())`)
 	stuck := fleetHost(t, o, compute.PhasePreparing, "m7i.2xlarge", "i-0000000000000fe01")
-	run(t, o.pool, "update hosts set reserve_mode = 'stop', phase_at = now() - interval '16 minutes' where id = $1", uuid.UUID(stuck))
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop', phase_at = now() - interval '16 minutes' where id = $1", uuid.UUID(stuck))
 	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, gib)
 
 	if r := planCapacity(t, o); r.Failed != 1 || r.Requested != 1 {
@@ -417,15 +360,13 @@ func TestQuotaUseIsTheSnapshotsHosts(t *testing.T) {
 	}
 }
 
-// The snapshot reads the quota rooms and Spot prices their refresh loops
-// write: a Spot quota with no room moves Spot buying to the next region.
 func TestQuotaRoomsAndSpotPricesSteerPurchases(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
-	run(t, o.pool, `insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'spot', 0, now())`)
+	dbtest.Exec(t, o.pool, `insert into fleet_quotas (owner, region, quota_class, market, vcpus, observed_at) values ('platform', 'us-east-2', 'standard', 'spot', 0, now())`)
 
 	if r := planCapacity(t, o); r.Requested != 1 {
 		t.Fatalf("plan %+v, want one host", r)
@@ -435,9 +376,6 @@ func TestQuotaRoomsAndSpotPricesSteerPurchases(t *testing.T) {
 	}
 }
 
-// A pass publishes every market's plan with a five-minute expiry when it
-// acts or the plan is a minute old, and logs a market's decision only when
-// it changed.
 func TestThePassPublishesEachMarketAndLogsOnlyChangedDecisions(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{Regions: []string{}}))
@@ -488,18 +426,14 @@ func TestThePassPublishesEachMarketAndLogsOnlyChangedDecisions(t *testing.T) {
 	}
 }
 
-// The warm target shares the load containers hold now: what the market's
-// hosts run and what its pending containers ask for. The stopped target is
-// the floor beside the largest shape, 8 CPU by default, in Spot as well as
-// on-demand. The market's load peak carries to the passes after.
 func TestTargetsFollowRunningAndPendingLoad(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{Regions: []string{}}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	host := newHost(t, o.pool, hostSpec{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16_000, Memory: 64 * gib})
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16_000, Memory: 64 * gib})
 	release := newRelease(t, o.pool, dev, `{}`)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 select $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 4000, 4::bigint << 30, now(), now() from generate_series(1, 4)`, dev, release, uuid.UUID(host))
 	for range 8 {
@@ -513,10 +447,7 @@ select $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1,
 	if od := publishedMarket(t, o, false); od.WarmTarget.CPUMillis != 1000 || od.StoppedTarget.CPUMillis != 3000+8000 {
 		t.Fatalf("on-demand market %+v, want its floors", od)
 	}
-	// The held running target outlives the load: the next pass reads it
-	// back from the published plan, so the hosts a burst needed stay for the
-	// next one.
-	run(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now()")
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now()")
 	staleMarkets(t, o)
 	plan(t, o)
 	if spot := publishedMarket(t, o, true); spot.Load.CPUMillis != 0 || spot.Holds.Running.Load.CPUMillis < 48_000 {
@@ -524,8 +455,6 @@ select $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1,
 	}
 }
 
-// A pending container resumes a stopped reserve, the actuator starts it,
-// the host says Hello, and placement gives it the container.
 func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 	t.Parallel()
 	o, _, ec2 := reserveFleet(t)
@@ -559,30 +488,27 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 	}
 }
 
-// Once no active workspace uses an account, its idle hosts leave at once,
-// warm ones and those whose work just ended alike.
 func TestAnAccountNoWorkspaceUsesKeepsNoHosts(t *testing.T) {
 	t.Parallel()
 	o, _, customer := connectionFleet(t)
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	run(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, dev)
+	dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, dev)
 	recent := idleHost(t, o, "m7i.large", "i-0000000000000f903")
-	run(t, o.pool, "update hosts set kind = 'connection', connection_id = $1 where id = $2", conn.ID, uuid.UUID(recent))
+	dbtest.Exec(t, o.pool, "update hosts set kind = 'connection', connection_id = $1 where id = $2", conn.ID, uuid.UUID(recent))
 	work := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, gib)
 	placeOn(t, o, work, recent)
 	planCapacity(t, o)
 
-	run(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", work)
-	run(t, o.pool, "update workspaces set state = 'deleting', deletion_requested_at = now() where id = $1", dev)
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", work)
+	dbtest.Exec(t, o.pool, "update workspaces set state = 'deleting', deletion_requested_at = now() where id = $1", dev)
 	planCapacity(t, o)
 	if phase, _ := hostPhase(t, o.pool, recent); phase != string(compute.PhaseDraining) {
 		t.Fatalf("connection host after its workspace was deleted is %s, want draining", phase)
 	}
 }
 
-// publishedMarket is the plan the last pass published for a CPU market.
 func publishedMarket(t *testing.T, o owners, preemptible bool) compute.PublishedMarket {
 	t.Helper()
 	markets, err := o.compute.PublishedPlan(t.Context())
@@ -598,8 +524,6 @@ func publishedMarket(t *testing.T, o owners, preemptible bool) compute.Published
 	return compute.PublishedMarket{}
 }
 
-// Planned capacity uses the memory hosts of a type reported, nominal until
-// one has.
 func TestPlannedCapacityUsesTheMemoryHostsOfTheTypeReported(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -613,9 +537,9 @@ func TestPlannedCapacityUsesTheMemoryHostsOfTheTypeReported(t *testing.T) {
 	if got := requested(t, o); len(got) != 1 || !strings.HasPrefix(got[0], "m7i.large ") {
 		t.Fatalf("requested %v, want an m7i.large by its nominal memory", got)
 	}
-	run(t, o.pool, "delete from hosts")
+	dbtest.Exec(t, o.pool, "delete from hosts")
 	reported := fleetHost(t, o, compute.PhaseReady, "m7i.large", "i-0000000000000fa01")
-	run(t, o.pool, "update hosts set memory_bytes = 3 * (1::bigint << 30), session_epoch = 1 where id = $1", uuid.UUID(reported))
+	dbtest.Exec(t, o.pool, "update hosts set memory_bytes = 3 * (1::bigint << 30), session_epoch = 1 where id = $1", uuid.UUID(reported))
 	if r := planCapacity(t, o); r.Requested != 1 {
 		t.Fatalf("plan %+v, want one host", r)
 	}
@@ -624,10 +548,6 @@ func TestPlannedCapacityUsesTheMemoryHostsOfTheTypeReported(t *testing.T) {
 	}
 }
 
-// A pass in an empty fleet buys the CPU warm floors to serve and the CPU
-// stopped floors as reserves that hibernate, and one Spot reserve of each
-// GPU model, which stops, as no GPU type hibernates. On-demand GPU work
-// keeps no reserve until it runs.
 func TestAnEmptyFleetBuysTheFloorsAsServingHostsAndReserves(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -654,7 +574,6 @@ where phase = 'requested' and gpu_count > 0 and market = 'spot' and reserve_mode
 	}
 }
 
-// Reserves beyond the targets retire.
 func TestSurplusReservesRetire(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -669,9 +588,6 @@ func TestSurplusReservesRetire(t *testing.T) {
 	for _, instance := range []string{"i-0000000000000fb01", "i-0000000000000fb02", "i-0000000000000fb03", "i-0000000000000fb04"} {
 		reserves = append(reserves, uuid.UUID(stoppedReserve(t, o, "c6a.4xlarge", instance)))
 	}
-	// Two keep the stopped target, the floor and the 8 CPU largest shape,
-	// and two retire. The floor, free on no host, buys a small one: running
-	// a 16-CPU reserve for it costs more.
 	if r := plan(t, o); r.Retired != 2 || r.Resumed != 0 || r.Requested != 1 {
 		t.Fatalf("plan %+v, want two of four reserves retired and a host bought for the slot", r)
 	}
@@ -682,14 +598,11 @@ func TestSurplusReservesRetire(t *testing.T) {
 	}
 }
 
-// settledFleet runs a pass on an empty fleet and brings up what it bought
-// an hour ago: serving hosts ready, reserves stopped, hibernated ones with
-// their image saved.
 func settledFleet(t *testing.T, o owners) {
 	t.Helper()
 	plan(t, o)
 	plan(t, o)
-	run(t, o.pool, `
+	dbtest.Exec(t, o.pool, `
 update hosts set phase = case when reserve_mode is null then 'ready' else 'stopped' end,
        state = case when reserve_mode is null then 'online' else 'offline' end, last_seen_at = now(),
        phase_at = now() - interval '1 hour', prepared_agent_version = case when reserve_mode is null then null else '1.0.0' end,
@@ -698,8 +611,6 @@ update hosts set phase = case when reserve_mode is null then 'ready' else 'stopp
 where phase = 'requested'`)
 }
 
-// onDemandReserves are the on-demand floor and large-shape reserves of a
-// settled fleet.
 func onDemandReserves(t *testing.T, o owners) (floor, large compute.HostID) {
 	t.Helper()
 	ids := scan[[]uuid.UUID](t, o.pool, `select coalesce(array_agg(id order by cpu_millis, id), '{}') from hosts
@@ -710,29 +621,23 @@ where reserve_mode is not null and market = 'on_demand'`)
 	return compute.HostID(ids[0]), compute.HostID(ids[1])
 }
 
-// largeBought counts the on-demand hosts requested that fit 8 CPU.
 func largeBought(t *testing.T, o owners) int {
 	t.Helper()
 	return scan[int](t, o.pool, "select count(*)::int from hosts where phase = 'requested' and market = 'on_demand' and cpu_millis >= 8000")
 }
 
-// serveFromReserve brings a resumed reserve up ready now.
 func serveFromReserve(t *testing.T, o owners, host compute.HostID) {
 	t.Helper()
-	run(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now(), phase_at = now(), reserve_mode = null where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now(), phase_at = now(), reserve_mode = null where id = $1",
 		uuid.UUID(host))
 }
 
-// placeOn makes a container ready on host.
 func placeOn(t *testing.T, o owners, container uuid.UUID, host compute.HostID) {
 	t.Helper()
-	run(t, o.pool, "update containers set state = 'ready', host_id = $2, assigned_at = now(), ready_at = now() where id = $1",
+	dbtest.Exec(t, o.pool, "update containers set state = 'ready', host_id = $2, assigned_at = now(), ready_at = now() where id = $1",
 		container, uuid.UUID(host))
 }
 
-// At zero load each CPU market keeps a reserve sized for the stopped floor
-// and one beside it that fits the default 8 CPU largest shape, and the
-// next pass changes nothing.
 func TestAtZeroLoadEachCPUMarketHoldsAFloorReserveAndALargeShapeReserve(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -751,9 +656,6 @@ where reserve_mode is not null and market = $1 and gpu_count = 0`, string(market
 	}
 }
 
-// The large-shape reserve has a disk slot for each disk recent work
-// attached: after a container with twelve disks the Spot market's reserve
-// is a type of at least twelve cores.
 func TestTheLargeShapeReserveHoldsTheDisksRecentWorkAttached(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -761,7 +663,7 @@ func TestTheLargeShapeReserveHoldsTheDisksRecentWorkAttached(t *testing.T) {
 	ws := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 	disks := strings.TrimSuffix(strings.Repeat("{}, ", 12), ", ")
 	release := newRelease(t, o.pool, ws, `{"disks": [`+disks+`]}`)
-	run(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, rate_class, billing_owner,
+	dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, rate_class, billing_owner,
     assigned_at, ready_at, stopped_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'stopped', 1, 1000, 1 << 30, 'auto', 'platform_fleet', now(), now(), now())`, ws, release)
 	plan(t, o)
@@ -771,8 +673,6 @@ where reserve_mode is not null and market = 'spot' and gpu_count = 0`); cpus < 1
 	}
 }
 
-// A burst of 1 CPU work beyond the warm room resumes the floor reserve; the
-// large-shape reserve stays stopped and nothing of its size is bought.
 func TestASmallBurstResumesTheFloorReserveAndBuysNoLargeOne(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -796,9 +696,6 @@ func TestASmallBurstResumesTheFloorReserveAndBuysNoLargeOne(t *testing.T) {
 	}
 }
 
-// An 8 CPU request resumes the large-shape reserve, and the pass replaces
-// it once the host has served past the keep window and the reserve has
-// lacked it as long.
 func TestAnEightCPURequestResumesTheLargeShapeReserve(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -821,15 +718,12 @@ func TestAnEightCPURequestResumesTheLargeShapeReserve(t *testing.T) {
 	if plan(t, o); largeBought(t, o) != 0 {
 		t.Fatal("bought a large host while the resumed one may still return")
 	}
-	run(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(large))
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(large))
 	if plan(t, o); largeBought(t, o) != 1 {
 		t.Fatalf("%d large hosts bought once the resumed one served past the keep window, want 1", largeBought(t, o))
 	}
 }
 
-// Small work that nothing else fits resumes the large-shape reserve. While
-// the host may return, busy within the keep window or idle, no replacement
-// is bought, and once idle for the timeout it returns to the reserve.
 func TestABurstOnTheLargeShapeReserveBuysNoReplacementWithinTheKeepWindow(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -839,8 +733,6 @@ func TestABurstOnTheLargeShapeReserveBuysNoReplacementWithinTheKeepWindow(t *tes
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	release := newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`)
-	// The floor reserve already serves earlier work, and the burst needs
-	// more memory than the warm host has.
 	serveFromReserve(t, o, floor)
 	placeOn(t, o, pendingContainer(t, o.pool, dev, release, 4000, 8*gib), floor)
 	burst := pendingContainer(t, o.pool, dev, release, 1000, 8*gib)
@@ -853,8 +745,8 @@ func TestABurstOnTheLargeShapeReserveBuysNoReplacementWithinTheKeepWindow(t *tes
 	if plan(t, o); largeBought(t, o) != 0 {
 		t.Fatal("bought a large host while the resumed one serves within the keep window")
 	}
-	run(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
-	run(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(large))
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(large))
 	if plan(t, o); largeBought(t, o) != 0 {
 		t.Fatal("bought a large host while the resumed one idles")
 	}
@@ -865,16 +757,12 @@ func TestABurstOnTheLargeShapeReserveBuysNoReplacementWithinTheKeepWindow(t *tes
 	}
 }
 
-// floorBought counts the on-demand floor-sized reserves requested.
 func floorBought(t *testing.T, o owners) int {
 	t.Helper()
 	return scan[int](t, o.pool, `select count(*) from hosts
 where market = 'on_demand' and reserve_mode is not null and phase = 'requested' and cpu_millis < 16000`)
 }
 
-// A burst that resumes the floor reserve buys no replacement: not while the
-// host runs the burst within the keep window, and not while the host, done
-// and idle, is due back; once the keep window has passed it returns.
 func TestABurstOnTheFloorReserveBuysNoReplacementWhileItCanReturn(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -894,7 +782,7 @@ func TestABurstOnTheFloorReserveBuysNoReplacementWhileItCanReturn(t *testing.T) 
 	if plan(t, o); floorBought(t, o) != 0 {
 		t.Fatal("bought a floor reserve as soon as the floor went short")
 	}
-	run(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
 	plan(t, o)
 	if plan(t, o); floorBought(t, o) != 0 {
 		t.Fatal("bought a floor reserve while the idle resumed host is due back")
@@ -906,10 +794,6 @@ func TestABurstOnTheFloorReserveBuysNoReplacementWhileItCanReturn(t *testing.T) 
 	}
 }
 
-// After a burst the warm host stays to hold the warm target while the
-// resumed floor reserve, idle since the burst ended, is held with it for
-// the keep window; once the window has passed the resumed host returns to
-// the reserve. Nothing is bought or drained.
 func TestAfterABurstTheResumedHostReturnsAndTheWarmHostStays(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -924,7 +808,7 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	serveFromReserve(t, o, floor)
 	placeOn(t, o, burst, floor)
 	plan(t, o)
-	run(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
+	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", burst)
 	if r := plan(t, o); r.Returned != 0 || r.Requested != 0 || r.Drained != 0 || hostRowOf(t, o, warm).Phase != string(compute.PhaseReady) {
 		t.Fatalf("plan %+v, warm host %s; want the warm host kept and nothing else done yet", r, hostRowOf(t, o, warm).Phase)
 	}
@@ -937,9 +821,6 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	}
 }
 
-// A floor reserve resumed for work that runs past the keep window is
-// replaced: the host, busy since it became ready that long ago, is not due
-// back.
 func TestAFloorReserveBusyPastTheKeepWindowIsReplaced(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -954,15 +835,12 @@ func TestAFloorReserveBusyPastTheKeepWindowIsReplaced(t *testing.T) {
 	serveFromReserve(t, o, floor)
 	placeOn(t, o, work, floor)
 	plan(t, o)
-	run(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(floor))
+	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '6 minutes' where id = $1", uuid.UUID(floor))
 	if plan(t, o); floorBought(t, o) != 1 {
 		t.Fatalf("%d floor reserves bought while the resumed host stays busy past the keep window, want 1", floorBought(t, o))
 	}
 }
 
-// An agent release leaves the reserves in place whether or not its build
-// changed: a reserve stopped on an older build updates its agent when it
-// resumes, so nothing is bought or retired for a release.
 func TestAnAgentReleaseKeepsTheReserves(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -988,9 +866,6 @@ func TestAnAgentReleaseKeepsTheReserves(t *testing.T) {
 	}
 }
 
-// Five 1 CPU starts in a burst leave at most two hosts: the warm host takes
-// one, and one reserve resumes for the other four and the floor, so
-// nothing is bought and no floor refill follows once they run.
 func TestABurstOfFiveSmallStartsLeavesAtMostTwoHosts(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -1024,8 +899,6 @@ and phase in ('requested', 'provisioning', 'booting', 'joining', 'resuming', 're
 	}
 }
 
-// buildShape is what a build container reserves at LAZYCLOUD_BUILD_CPU's
-// default of 4 CPUs.
 func buildShape(t *testing.T) (cpuMillis, memoryBytes int64) {
 	t.Helper()
 	im, err := images.NewImages(nil, nil, nil, nil, images.Config{BuildCPU: 4000, PlatformTransferBackoff: images.PlatformTransferBackoff})
@@ -1036,16 +909,11 @@ func buildShape(t *testing.T) (cpuMillis, memoryBytes int64) {
 	return int64(reserved), memory
 }
 
-// pendingBuild is a pending platform build container in workspace, of the
-// shape builds reserve.
 func pendingBuild(t *testing.T, o owners, workspace uuid.UUID) uuid.UUID {
 	t.Helper()
 	return buildContainer(t, o, workspace, "pending", 0)
 }
 
-// buildContainer is a build container of the shape builds reserve, in
-// state, whose build began age ago; one not pending was placed when it
-// began.
 func buildContainer(t *testing.T, o owners, workspace uuid.UUID, state string, age time.Duration) uuid.UUID {
 	t.Helper()
 	seed := uuid.NewString()
@@ -1065,9 +933,6 @@ select $2, id, $3, 1, $5, $6,
 from build returning id`, []byte(seed), workspace, state, age, cpuMillis, memory)
 }
 
-// A build after an idle spell resumes a stopped reserve that fits it, at
-// once, while arrivals still batch, and nothing is launched for it then or
-// once they settle.
 func TestABuildAfterIdleResumesAReserveAndLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -1094,9 +959,6 @@ func TestABuildAfterIdleResumesAReserveAndLaunchesNothing(t *testing.T) {
 	}
 }
 
-// A connected account an active workspace uses keeps what the platform
-// keeps in the same networks: the same hosts and reserves, of the same
-// types, markets and sleep modes, in the same zones.
 func TestAConnectedAccountKeepsThePlatformsReserves(t *testing.T) {
 	t.Parallel()
 	bought := func(o owners) []string {
@@ -1115,7 +977,7 @@ from hosts where phase = 'requested'`)
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	run(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, dev)
+	dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, dev)
 	want, got := bought(platform), bought(o)
 	if len(want) == 0 || !slices.Equal(got, want) {
 		t.Fatalf("connected account bought %v, want the platform's %v", got, want)

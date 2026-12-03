@@ -2,7 +2,6 @@ package execution
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"sync"
 	"testing"
@@ -14,38 +13,11 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
-type releaseFixture struct {
-	workspace, app, workload, release uuid.UUID
-}
-
-// newRelease inserts an active app, an active workload and its active release
-// with spec. Resources default to 1000 millicores and 512 MiB.
-func newRelease(t *testing.T, pool *pgxpool.Pool, spec string) releaseFixture {
-	t.Helper()
-	var f releaseFixture
-	err := pool.QueryRow(t.Context(), `
-with ws as (insert into workspaces (name) values ('ws-' || substr(md5(random()::text), 1, 8)) returning id),
-     app as (insert into apps (workspace_id, name, state) select id, 'app', 'active' from ws returning id),
-     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
-     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-             select id, 1, '{"resources": {"cpu_millis": 1000, "memory_mib": 512}}'::jsonb || $1::jsonb,
-                    sha256('spec'), sha256('src') from wl returning id)
-select ws.id, app.id, wl.id, rel.id from ws, app, wl, rel`, spec).Scan(&f.workspace, &f.app, &f.workload, &f.release)
-	if err != nil {
-		t.Fatalf("insert release: %v", err)
-	}
-	dbtest.OwnWorkspaces(t, pool)
-	exec(t, pool, "update workloads set active_release_id = $1 where id = $2", f.release, f.workload)
-	return f
-}
-
-// newVersion adds a second release to f's workload without activating it.
 func newVersion(t *testing.T, pool *pgxpool.Pool, f releaseFixture, spec string) releaseFixture {
 	t.Helper()
 	next := f
@@ -59,36 +31,14 @@ returning id`, f.workload, spec).Scan(&next.release)
 	return next
 }
 
-func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
-// queueTasks inserts n queued tasks that become available after delay.
 func queueTasks(t *testing.T, pool *pgxpool.Pool, f releaseFixture, n int, delay time.Duration) {
 	t.Helper()
-	exec(t, pool, `
+	dbtest.Exec(t, pool, `
 insert into tasks (workspace_id, workload_id, release_id, status, max_attempts, available_at)
 select $1, $2, $3, 'queued', 1, now() + make_interval(secs => $5)
 from generate_series(1, $4)`, f.workspace, f.workload, f.release, n, delay.Seconds())
 }
 
-func newHost(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	err := pool.QueryRow(t.Context(), `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('h', sha256(random()::text::bytea), 'online', 64000, 1::bigint << 36, now()) returning id`).Scan(&id)
-	if err != nil {
-		t.Fatalf("insert host: %v", err)
-	}
-	return id
-}
-
-// readyContainer inserts a ready container of f on host that became ready
-// readyFor ago.
 func readyContainer(t *testing.T, pool *pgxpool.Pool, f releaseFixture, host uuid.UUID, readyFor time.Duration) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
@@ -102,8 +52,6 @@ returning id`, f.workspace, f.release, host, readyFor.Seconds()).Scan(&id)
 	return id
 }
 
-// attemptOn inserts a task of f with one attempt on container. A zero
-// finishedAgo leaves the attempt and task running.
 func attemptOn(t *testing.T, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, f releaseFixture, container uuid.UUID, finishedAgo time.Duration,
@@ -139,6 +87,17 @@ returning id, task_id`,
 	return attempt
 }
 
+func runningOn(t *testing.T, pool *pgxpool.Pool, f releaseFixture, container ContainerID, maxAttempts int) (TaskID, AttemptID) {
+	t.Helper()
+	attempt := attemptOn(t, pool, f, uuid.UUID(container), 0)
+	var task uuid.UUID
+	if err := pool.QueryRow(t.Context(), "update tasks t set max_attempts = $2 from attempts a where a.id = $1 and t.id = a.task_id returning t.id",
+		attempt, maxAttempts).Scan(&task); err != nil {
+		t.Fatal(err)
+	}
+	return TaskID(task), AttemptID(attempt)
+}
+
 func containerStates(t *testing.T, pool *pgxpool.Pool, release uuid.UUID) map[ContainerState]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select state, count(*) from containers where release_id = $1 group by state", release)
@@ -171,7 +130,7 @@ func containerState(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) ContainerSta
 
 func plan(t *testing.T, e *Execution) PlanResult {
 	t.Helper()
-	result, err := e.Plan(t.Context(), discardLogger())
+	result, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
@@ -182,10 +141,9 @@ func TestPlanScalesWithDemandWithinLimits(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"concurrency": 2, "autoscaler": {"tasks_per_container": 4, "max_containers": 3}}`)
+	f := deployedFunction(t, pool, `{"concurrency": 2, "autoscaler": {"tasks_per_container": 4, "max_containers": 3}}`)
 
 	queueTasks(t, pool, f, 5, 0)
-	// A retry waiting for its delay is not demand yet.
 	queueTasks(t, pool, f, 20, time.Hour)
 	plan(t, e)
 	if got := containerStates(t, pool, f.release)[ContainerPending]; got != 2 {
@@ -205,8 +163,7 @@ func TestPlanScalesWithDemandWithinLimits(t *testing.T) {
 		t.Fatalf("demand above the maximum: %d pending, want max_containers 3", got)
 	}
 
-	// Demand vanishes before placement: pending containers stop directly.
-	exec(t, pool, "update tasks set status = 'cancelled', finished_at = now() where release_id = $1", f.release)
+	dbtest.Exec(t, pool, "update tasks set status = 'cancelled', finished_at = now() where release_id = $1", f.release)
 	plan(t, e)
 	var stopped int
 	if err := pool.QueryRow(t.Context(), "select count(*) from containers where release_id = $1 and state = 'stopped' and stop_reason = 'stopped'", f.release).Scan(&stopped); err != nil {
@@ -229,7 +186,7 @@ func TestContainersReserveMemoryForTheirMounters(t *testing.T) {
 		return `{"name": "` + name + `", "cloud_bucket": {"bucket": "` + bucket + `", "prefix": "` + prefix +
 			`", "access_key_secret": "K", "secret_key_secret": "S"}}`
 	}
-	f := newRelease(t, pool, `{"volumes": [{"name": "a"}, {"name": "b"}, `+
+	f := deployedFunction(t, pool, `{"volumes": [{"name": "a"}, {"name": "b"}, `+
 		bucket("m1", "models", "x/")+`, `+bucket("m2", "models", "y/")+`, `+bucket("o", "other", "")+`]}`)
 	queueTasks(t, pool, f, 1, 0)
 	plan(t, e)
@@ -258,7 +215,7 @@ func TestMinimumAppliesOnlyToTheActiveRelease(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	spec := `{"autoscaler": {"min_containers": 2, "max_containers": 5}}`
-	active := newRelease(t, pool, spec)
+	active := deployedFunction(t, pool, spec)
 	inactive := newVersion(t, pool, active, spec)
 	queueTasks(t, pool, inactive, 1, 0)
 
@@ -270,8 +227,7 @@ func TestMinimumAppliesOnlyToTheActiveRelease(t *testing.T) {
 		t.Fatalf("inactive release with one task: %d pending, want 1 (no minimum)", got)
 	}
 
-	// A stopped workload keeps no minimum.
-	exec(t, pool, "update workloads set desired_state = 'stopped' where id = $1", active.workload)
+	dbtest.Exec(t, pool, "update workloads set desired_state = 'stopped' where id = $1", active.workload)
 	plan(t, e)
 	states := containerStates(t, pool, active.release)
 	if states[ContainerPending] != 0 || states[ContainerStopped] != 2 {
@@ -285,7 +241,7 @@ func TestConcurrentPlannersRespectMaxContainers(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"autoscaler": {"max_containers": 5}}`)
+	f := deployedFunction(t, pool, `{"autoscaler": {"max_containers": 5}}`)
 	queueTasks(t, pool, f, 100, 0)
 
 	for round := range 20 {
@@ -293,7 +249,7 @@ func TestConcurrentPlannersRespectMaxContainers(t *testing.T) {
 		errs := make(chan error, 4)
 		for range 4 {
 			wg.Go(func() {
-				if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+				if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 					errs <- err
 				}
 			})
@@ -306,7 +262,7 @@ func TestConcurrentPlannersRespectMaxContainers(t *testing.T) {
 		if got := containerStates(t, pool, f.release)[ContainerPending]; got != 5 {
 			t.Fatalf("round %d: %d live containers, want max_containers 5", round, got)
 		}
-		exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where release_id = $1", f.release)
+		dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where release_id = $1", f.release)
 	}
 }
 
@@ -314,7 +270,7 @@ func TestIdleDrainRespectsKeepWarmAndRunningAttempts(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"keep_warm_seconds": 60, "autoscaler": {"max_containers": 5}}`)
+	f := deployedFunction(t, pool, `{"keep_warm_seconds": 60, "autoscaler": {"max_containers": 5}}`)
 	host := newHost(t, pool)
 	idle := readyContainer(t, pool, f, host, 5*time.Minute)
 	recent := readyContainer(t, pool, f, host, 5*time.Minute)
@@ -323,14 +279,7 @@ func TestIdleDrainRespectsKeepWarmAndRunningAttempts(t *testing.T) {
 	busy := readyContainer(t, pool, f, host, 5*time.Minute)
 	attemptOn(t, pool, f, busy, 0)
 
-	listen, err := pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listen.Release()
-	if _, err := listen.Exec(t.Context(), "listen lc_host"); err != nil {
-		t.Fatal(err)
-	}
+	next := dbtest.Listen(t, pool, database.ChannelHost)
 
 	plan(t, e)
 	if state := containerState(t, pool, idle); state != ContainerDraining {
@@ -341,11 +290,8 @@ func TestIdleDrainRespectsKeepWarmAndRunningAttempts(t *testing.T) {
 			t.Fatalf("container %s is %s, want ready", id, state)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	notification, err := listen.Conn().WaitForNotification(ctx)
-	if err != nil || notification.Payload != host.String() {
-		t.Fatalf("host wake: %v %v; want lc_host for the drained container's host", notification, err)
+	if n := next(); n.Payload != host.String() {
+		t.Fatalf("host wake: %v; want lc_host for the drained container's host", n)
 	}
 }
 
@@ -356,7 +302,7 @@ func TestDrainSkipsAContainerBeingClaimed(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"keep_warm_seconds": 0, "autoscaler": {"max_containers": 5}}`)
+	f := deployedFunction(t, pool, `{"keep_warm_seconds": 0, "autoscaler": {"max_containers": 5}}`)
 	host := newHost(t, pool)
 	container := readyContainer(t, pool, f, host, time.Minute)
 
@@ -373,7 +319,7 @@ func TestDrainSkipsAContainerBeingClaimed(t *testing.T) {
 
 	planned := make(chan PlanResult, 1)
 	go func() {
-		result, err := e.Plan(t.Context(), discardLogger())
+		result, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Error(err)
 		}
@@ -390,9 +336,7 @@ func TestDrainSkipsAContainerBeingClaimed(t *testing.T) {
 	if err := claim.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// One running task is demand for one container, so lift the floor to
-	// show the running attempt alone keeps it.
-	exec(t, pool, "update releases set spec = jsonb_set(spec, '{autoscaler,tasks_per_container}', '100') where id = $1", f.release)
+	dbtest.Exec(t, pool, "update releases set spec = jsonb_set(spec, '{autoscaler,tasks_per_container}', '100') where id = $1", f.release)
 	readyContainer(t, pool, f, host, time.Minute)
 	plan(t, e)
 	if state := containerState(t, pool, container); state != ContainerReady {
@@ -407,7 +351,7 @@ func TestDrainNeverOverlapsConcurrentClaims(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"keep_warm_seconds": 0, "autoscaler": {"max_containers": 100, "tasks_per_container": 1000}}`)
+	f := deployedFunction(t, pool, `{"keep_warm_seconds": 0, "autoscaler": {"max_containers": 100, "tasks_per_container": 1000}}`)
 	host := newHost(t, pool)
 	containers := make([]uuid.UUID, 40)
 	for i := range containers {
@@ -439,7 +383,7 @@ func TestDrainNeverOverlapsConcurrentClaims(t *testing.T) {
 	}
 	wg.Go(func() {
 		for range 20 {
-			if _, err := e.Plan(ctx, discardLogger()); err != nil {
+			if _, err := e.Plan(ctx, slog.New(slog.DiscardHandler)); err != nil {
 				t.Error(err)
 			}
 		}
@@ -472,14 +416,14 @@ func TestStoppedWorkloadOrPausedAppWindsDown(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
 			e := NewExecution(pool)
-			f := newRelease(t, pool, `{"autoscaler": {"max_containers": 5}}`)
+			f := deployedFunction(t, pool, `{"autoscaler": {"max_containers": 5}}`)
 			host := newHost(t, pool)
 			busy := readyContainer(t, pool, f, host, time.Minute)
 			attempt := attemptOn(t, pool, f, busy, 0)
 			queueTasks(t, pool, f, 3, 0)
-			plan(t, e) // requests pending containers for the queued tasks
+			plan(t, e)
 
-			exec(t, pool, stop, f.workload)
+			dbtest.Exec(t, pool, stop, f.workload)
 			plan(t, e)
 			states := containerStates(t, pool, f.release)
 			if states[ContainerPending] != 0 || states[ContainerDraining] != 1 || states[ContainerReady] != 0 {
@@ -505,16 +449,13 @@ from tasks where release_id = $1`, f.release).Scan(&queued, &cancelled); err != 
 	}
 }
 
-// handingBack inserts a host that hands Spot-tolerant work back and one
-// that does not.
 func handingBack(t *testing.T, pool *pgxpool.Pool) (onDemand, spot uuid.UUID) {
 	t.Helper()
 	onDemand, spot = newHost(t, pool), newHost(t, pool)
-	exec(t, pool, "update hosts set market = 'on_demand', hands_back_at = now() where id = $1", onDemand)
+	dbtest.Exec(t, pool, "update hosts set market = 'on_demand', hands_back_at = now() where id = $1", onDemand)
 	return onDemand, spot
 }
 
-// replacements are the live containers that replace old.
 func replacements(t *testing.T, pool *pgxpool.Pool, old uuid.UUID) []uuid.UUID {
 	t.Helper()
 	var ids []uuid.UUID
@@ -540,14 +481,14 @@ func TestALeavingContainerServesUntilItsReplacementIsReady(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
 			e := NewExecution(pool)
-			f := newRelease(t, pool, c.spec)
-			exec(t, pool, "update workloads set kind = $2 where id = $1", f.workload, c.kind)
+			f := deployedFunction(t, pool, c.spec)
+			dbtest.Exec(t, pool, "update workloads set kind = $2 where id = $1", f.workload, c.kind)
 			plan := func() {
 				t.Helper()
-				if _, err := e.Plan(t.Context(), discardLogger()); err != nil {
+				if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := e.PlanServing(t.Context(), discardLogger()); err != nil {
+				if _, err := e.PlanServing(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -559,8 +500,8 @@ func TestALeavingContainerServesUntilItsReplacementIsReady(t *testing.T) {
 			if state := containerState(t, pool, old); state != ContainerReady || len(next) != 1 {
 				t.Fatalf("leaving container is %s with replacements %v; want ready with one", state, next)
 			}
-			exec(t, pool, "update hosts set hands_back_at = null where id = $1", onDemand)
-			exec(t, pool, "update containers set state = 'ready', host_id = $2, assigned_at = now(), ready_at = now() where id = $1", next[0], spot)
+			dbtest.Exec(t, pool, "update hosts set hands_back_at = null where id = $1", onDemand)
+			dbtest.Exec(t, pool, "update containers set state = 'ready', host_id = $2, assigned_at = now(), ready_at = now() where id = $1", next[0], spot)
 			plan()
 			if state := containerState(t, pool, old); state != ContainerDraining {
 				t.Fatalf("container with a ready replacement is %s, want draining", state)
@@ -575,7 +516,7 @@ func TestABusyLeavingContainerDrainsAndKeepsItsAttempts(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"kind": "function", "autoscaler": {"max_containers": 5, "tasks_per_container": 2}}`)
+	f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"max_containers": 5, "tasks_per_container": 2}}`)
 	onDemand, _ := handingBack(t, pool)
 	busy := readyContainer(t, pool, f, onDemand, time.Minute)
 	attempt := attemptOn(t, pool, f, busy, 0)
@@ -600,20 +541,19 @@ func TestALeavingContainerTheAccountHasNoRoomToReplaceDrains(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := newRelease(t, pool, `{"kind": "function", "autoscaler": {"min_containers": 1}}`)
+	f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"min_containers": 1}}`)
 	unwaive(t, pool, f, billing.NanosPerUSD)
 	onDemand, _ := handingBack(t, pool)
 	old := readyContainer(t, pool, f, onDemand, time.Minute)
-	// Nine more containers of the account fill its limit of ten.
 	other := newVersion(t, pool, f, `{"kind": "function"}`)
-	exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
 select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29 from generate_series(1, 9)`, f.workspace, other.release)
 
 	plan(t, e)
 	if state := containerState(t, pool, old); state != ContainerDraining || len(replacements(t, pool, old)) != 0 {
 		t.Fatalf("leaving container at the account's limit is %s; want draining, unreplaced", state)
 	}
-	exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", old)
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", old)
 	plan(t, e)
 	if states := containerStates(t, pool, f.release); states[ContainerPending] != 1 {
 		t.Fatalf("containers %v once it stopped; want its replacement pending", states)
@@ -634,9 +574,9 @@ func TestContainersThatCannotMoveStayOnAHostHandingWorkBack(t *testing.T) {
 		{`{"kind": "function", "placement": {"availability_zone": "us-east-2a"}}`, "pinned"},
 		{`{"kind": "function", "placement": {"preemptible": false}}`, "non_preemptible"},
 	} {
-		f := newRelease(t, pool, c.spec)
+		f := deployedFunction(t, pool, c.spec)
 		id := readyContainer(t, pool, f, host, time.Minute)
-		exec(t, pool, "update containers set rate_class = $2 where id = $1", id, c.class)
+		dbtest.Exec(t, pool, "update containers set rate_class = $2 where id = $1", id, c.class)
 		attemptOn(t, pool, f, id, 0)
 		stay = append(stay, id)
 	}

@@ -11,9 +11,6 @@ import (
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// A download is a link that lasts as long as it was asked to, since each
-// use is presigned afresh; HEAD follows it too. Links the server did not
-// sign, changed ones and expired ones open nothing.
 func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -61,8 +58,6 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 		}
 	}
 
-	// A link names the file it was made for, not whatever is at its path
-	// later; a link made before a file existed never serves one.
 	before, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{
 		Path: "b.txt", Method: apitypes.PresignVolumeFileRequestMethodGet,
 	})
@@ -86,8 +81,6 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 		t.Fatalf("a new link to the new file: %d %q", status, body)
 	}
 
-	// A link opens nothing once the expiry it was given passes; a longer
-	// link to the same file still opens.
 	<-time.After(time.Until(short.ExpiresAt))
 	if _, err := s.OpenLink(ctx, short.Url[strings.LastIndex(short.Url, "/")+1:], false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired link: %v, want ErrNotFound", err)

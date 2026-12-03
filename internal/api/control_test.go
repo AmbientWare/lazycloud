@@ -12,9 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
 
-// The control routes share the public API's authorization, schema
-// validation and typed errors. Owner behavior is proven in the control and
-// execution packages; this covers what only the HTTP surface adds.
 func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -72,7 +69,6 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("GET", "/v1/workspaces/acme/tasks?cursor=nope", e.owner, nil, &apiErr); status != http.StatusBadRequest {
 		t.Fatalf("bad cursor: %d %+v", status, apiErr)
 	}
-	// stop is a literal segment beside the {task} routes.
 	var stopped apitypes.StopTasksResponse
 	if status := e.do("POST", "/v1/workspaces/acme/tasks/stop", e.owner,
 		apitypes.StopTasksRequest{TaskIds: []uuid.UUID{task.Id}}, &stopped); status != 200 || len(stopped.Stopped) != 1 {
@@ -113,12 +109,7 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("POST", deployment+"/start", e.owner, nil, &started); status != 200 || started.State != apitypes.WorkloadStateActive {
 		t.Fatalf("start without a body: %d %+v", status, started)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), "GET", e.url+deployment+"/logs?tail=5", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+e.owner)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.send("GET", deployment+"/logs?tail=5", e.owner, nil, nil)
 	if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/x-ndjson" {
 		t.Fatalf("workload logs: %v %v", resp, err)
 	}
@@ -135,10 +126,6 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	}
 }
 
-// A refused deploy answers with the code of the refusal its account most
-// needs to act on and every refusal in the body; a GPU model the fleet does
-// not offer stays unsupported. The deployment plan reports the same
-// refusals without deploying.
 func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -168,8 +155,6 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 		t.Fatalf("an unoffered GPU model: %d %+v", status, apiErr)
 	}
 
-	// On the Free plan, a GPU model the plan leaves out needs a payment,
-	// and a secret the workspace lacks is the definition's fault.
 	if _, err := e.pool.Exec(t.Context(), `update billing_accounts set complimentary_since = null
 		where user_id = (select id from users where email = 'owner@example.com')`); err != nil {
 		t.Fatal(err)

@@ -1,18 +1,14 @@
-// Command convert converts the platform images and the managed image for
+// Package convert converts the platform images and the managed image for
 // this host's architecture into a database, as a server whose host named
-// them does. The acceptance tests, built with the race detector, run it
-// against their template database: conversion under the instrumentation
-// takes many times longer, and every test's database clones the result.
-//
-// It reads a JSON spec on standard input: the database URL, the object
-// store, the images owner's settings and the managed Python version.
-package main
+// them does. The acceptance tests, built with the race detector, run its
+// command against their template database: conversion under the
+// instrumentation takes many times longer, and every test's database
+// clones the result.
+package convert
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"runtime"
 	"time"
 
@@ -27,7 +23,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// Spec is what the command reads on standard input.
+// Spec is what Run converts into: the database URL, the object store, the
+// images owner's settings and the managed Python version.
 type Spec struct {
 	Database string
 	Store    storage.Config
@@ -35,18 +32,8 @@ type Spec struct {
 	Python   string
 }
 
-func main() {
-	if err := run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "convert:", err)
-		os.Exit(1)
-	}
-}
-
-func run(ctx context.Context) error {
-	var spec Spec
-	if err := json.NewDecoder(os.Stdin).Decode(&spec); err != nil {
-		return fmt.Errorf("read the spec: %w", err)
-	}
+// Run converts the images spec names into its database.
+func Run(ctx context.Context, spec Spec) error {
 	pool, err := database.Open(ctx, spec.Database)
 	if err != nil {
 		return err

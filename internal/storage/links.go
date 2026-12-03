@@ -23,11 +23,8 @@ import (
 // to. Uploads and host transfers stay presigned and last at most an hour,
 // capped at what the signing credentials have left (signedLifetime).
 
-// linkRedirect is how long the presigned URL a link redirects to lasts; the
-// client follows it at once.
 const linkRedirect = 5 * time.Minute
 
-// Links configures download links.
 type Links struct {
 	// URL is where the API serves links, ending in "/".
 	URL string
@@ -35,10 +32,6 @@ type Links struct {
 	Key []byte
 }
 
-// link is what a link names: one version of one object, the response
-// headers its reads get, and when the link ends. ETag is the object's when
-// the link was made, empty when nothing was there, so a link never serves
-// what is written at its key later.
 type link struct {
 	Bucket      string `json:"b"`
 	Key         string `json:"k"`
@@ -48,8 +41,6 @@ type link struct {
 	Expires     int64  `json:"e"`
 }
 
-// linkURL returns the link for l in bucket b, bound to the object's
-// current version.
 func (s *Storage) linkURL(ctx context.Context, b bucketClient, l link) (string, error) {
 	if s.config.Links.URL == "" || len(s.config.Links.Key) == 0 {
 		return "", errors.New("download links are not configured")
@@ -98,8 +89,6 @@ func (s *Storage) OpenLink(ctx context.Context, token string, headOnly bool) (st
 	if err != nil {
 		return "", err
 	}
-	// The object must still be the one the link was made for. It could be
-	// replaced in the moments before the client follows the redirect.
 	o, err := head(ctx, b, l.Key)
 	if err != nil {
 		return "", err
@@ -133,8 +122,6 @@ func (s *Storage) OpenLink(ctx context.Context, token string, headOnly bool) (st
 	return r.URL, nil
 }
 
-// linkBucket is the bucket a link names: the platform bucket or a
-// workspace bucket. A workspace bucket that is gone is ErrNotFound.
 func (s *Storage) linkBucket(ctx context.Context, name string) (bucketClient, error) {
 	if name == s.platform.name {
 		return s.platform, nil

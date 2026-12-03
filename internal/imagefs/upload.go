@@ -12,15 +12,14 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// errStoreRefused marks a request the store refused for itself, such as a
-// signature that does not match; trying again does not help.
 var errStoreRefused = errors.New("the store refused the request")
 
-// uploadParts bounds the data parts one Upload PUTs at once. Parts stream
-// from the data file, so each holds no more than a request's buffers.
 const uploadParts = 4
 
 // Upload PUTs f's data in parts of partBytes to partURLs, up to uploadParts
@@ -30,7 +29,7 @@ const uploadParts = 4
 func (f *ConvertedFile) Upload(ctx context.Context, client *http.Client, partURLs []string, partBytes int64, indexURL string,
 	retry func(context.Context, func() error) error,
 ) ([]string, error) {
-	if partBytes <= 0 || int64(len(partURLs)) != ceilDiv(f.DataBytes, partBytes) {
+	if partBytes <= 0 || int64(len(partURLs)) != pick.CeilDiv(f.DataBytes, partBytes) {
 		return nil, fmt.Errorf("%d parts of %d bytes cannot hold %d bytes", len(partURLs), partBytes, f.DataBytes)
 	}
 	data, err := os.Open(f.Path)
@@ -69,8 +68,6 @@ func (f *ConvertedFile) Upload(ctx context.Context, client *http.Client, partURL
 	return etags, nil
 }
 
-// putObject PUTs size bytes of body to a presigned URL and returns the
-// object's ETag, keeping the URL's signature out of its errors.
 func putObject(ctx context.Context, client *http.Client, url string, body io.Reader, size int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, body)
 	if err != nil {
@@ -96,18 +93,14 @@ func putObject(ctx context.Context, client *http.Client, url string, body io.Rea
 // waits backoff after the first failure and twice as long after each next
 // one.
 func Retry(ctx context.Context, attempts int, backoff time.Duration, final func(error) bool, fn func() error) error {
+	delay := hostproto.NewBackoff(backoff, backoff<<attempts)
 	for attempt := 1; ; attempt++ {
 		err := fn()
 		if err == nil || errors.Is(err, errStoreRefused) || final(err) || attempt >= attempts || ctx.Err() != nil {
 			return err
 		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !hostproto.Sleep(ctx, delay.Next()) {
 			return err
-		case <-timer.C:
 		}
-		backoff *= 2
 	}
 }

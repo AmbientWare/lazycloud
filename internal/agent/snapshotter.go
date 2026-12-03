@@ -10,10 +10,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
-// replaceSnapshotter installs the release's snapshotter in place of the one
-// the host runs when nothing uses it: no container of the host runs, mount
-// containers still storing writes included, and no disk is attached.
-// Restarting it ends every FUSE mount it serves.
 func (a *Agent) replaceSnapshotter(ctx context.Context) error {
 	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID)})
 	if err != nil {

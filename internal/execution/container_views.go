@@ -65,14 +65,10 @@ type ContainerPage struct {
 // ones or one app's or workload's when the filter says so.
 func (e *Execution) ListContainers(ctx context.Context, workspace identity.WorkspaceID, filter ContainerFilter, limit int, cursor string) (ContainerPage, error) {
 	before := uuid.Max
-	if cursor != "" {
-		id, err := uuid.Parse(cursor)
-		if err != nil {
-			return ContainerPage{}, ErrInvalidCursor
-		}
-		before = id
+	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
+		return ContainerPage{}, err
 	}
-	size := pageSize(limit)
+	size := database.PageSize[int32](limit)
 	ids, err := e.containerIDs(ctx, workspace, filter, before, size+1)
 	if err != nil {
 		return ContainerPage{}, fmt.Errorf("list containers: %w", err)
@@ -80,7 +76,7 @@ func (e *Execution) ListContainers(ctx context.Context, workspace identity.Works
 	page := ContainerPage{Containers: []Container{}}
 	if len(ids) > int(size) {
 		ids = ids[:size]
-		page.Next = ids[len(ids)-1].String()
+		page.Next = apitypes.EncodeCursor(ids[len(ids)-1])
 	}
 	if len(ids) == 0 {
 		return page, nil
@@ -91,9 +87,6 @@ func (e *Execution) ListContainers(ctx context.Context, workspace identity.Works
 	return page, nil
 }
 
-// containerIDs reads the ids of a page of the filter's containers below
-// before, newest first, from one index range for the workspace or per
-// workload.
 func (e *Execution) containerIDs(ctx context.Context, workspace identity.WorkspaceID, filter ContainerFilter, before uuid.UUID, rows int32) ([]uuid.UUID, error) {
 	ws := uuid.UUID(workspace)
 	byWorkload := filter.App != nil || filter.Workload != nil
@@ -125,8 +118,6 @@ func (e *Execution) GetContainer(ctx context.Context, workspace identity.Workspa
 	return containers[0], nil
 }
 
-// containerViews reads the workspace's function containers of ids, newest
-// first.
 func (e *Execution) containerViews(ctx context.Context, workspace identity.WorkspaceID, ids []uuid.UUID) ([]Container, error) {
 	rows, err := e.queries.ContainerViews(ctx, ContainerViewsParams{Ids: ids, WorkspaceID: uuid.UUID(workspace)})
 	if err != nil {
@@ -142,10 +133,10 @@ func (e *Execution) containerViews(ctx context.Context, workspace identity.Works
 func containerFrom(row ContainerViewsRow) Container {
 	c := Container{
 		ID: ContainerID(row.ID), App: row.AppName, Function: row.FunctionName, Release: row.ReleaseID,
-		Version: versionOf(row.Version), State: ContainerState(row.State), ExitMessage: row.ExitMessage,
+		Version: row.Version, State: ContainerState(row.State), ExitMessage: row.ExitMessage,
 		Slots: int(row.Slots), RunningTasks: int(row.Running), CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes,
 		CreatedAt: row.CreatedAt, ReadyAt: row.ReadyAt, StoppedAt: row.StoppedAt,
-		Kind: apitypes.WorkloadKind(row.Kind), Purpose: ContainerPurpose(row.Purpose), ExitCode: intOf(row.ExitCode),
+		Kind: apitypes.WorkloadKind(row.Kind), Purpose: ContainerPurpose(row.Purpose), ExitCode: database.IntOf(row.ExitCode),
 		GPUCount: int(row.GpuCount), Host: row.HostName, Image: row.Image,
 	}
 	if row.StopReason != nil {
@@ -172,7 +163,6 @@ func (e *Execution) StopContainer(ctx context.Context, workspace identity.Worksp
 	return e.GetContainer(ctx, workspace, id)
 }
 
-// stopCause is what a stop tells the container's exit and its attempts.
 type stopCause struct{ exit, lost string }
 
 func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, id ContainerID, cause stopCause) error {
@@ -205,13 +195,8 @@ func (e *Execution) stopContainer(ctx context.Context, tx pgx.Tx, workspace iden
 			Failure: &Failure{Kind: FailureLost, Message: cause.lost},
 		}
 	}
-	if _, err := e.finishAttempts(ctx, tx, nil, nil, outcomes); err != nil {
+	if _, err := e.finishAttempts(ctx, tx, outcomes); err != nil {
 		return err
 	}
-	if row.HostID != nil {
-		if err := database.Notify(ctx, tx, database.ChannelHost, row.HostID.String()); err != nil {
-			return err
-		}
-	}
-	return database.Notify(ctx, tx, database.ChannelExecution, row.ReleaseID.String())
+	return e.notifyStopped(ctx, tx, row.HostID, database.ChannelExecution, row.ReleaseID.String())
 }

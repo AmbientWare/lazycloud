@@ -37,8 +37,6 @@ import (
 
 const mountImage = "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 
-// env is run.sh's: the platform account, the role host grants assume, the
-// prefix every bucket of the run starts with, the run's tag and the region.
 type env struct {
 	account, role, prefix, run, region string
 }
@@ -56,8 +54,6 @@ func checkEnv(t *testing.T) env {
 	return e
 }
 
-// platformClient is S3 with the caller's own credentials, as the server
-// runs with its own.
 func platformClient(t *testing.T, region string) *s3.Client {
 	t.Helper()
 	cfg, err := config.LoadDefaultConfig(t.Context(), config.WithRegion(region))
@@ -67,7 +63,6 @@ func platformClient(t *testing.T, region string) *s3.Client {
 	return s3.NewFromConfig(cfg)
 }
 
-// tag marks a bucket with the run, so a cleanup that failed finds it.
 func tag(t *testing.T, client *s3.Client, bucket, run string) {
 	t.Helper()
 	if _, err := client.PutBucketTagging(t.Context(), &s3.PutBucketTaggingInput{
@@ -80,7 +75,6 @@ func tag(t *testing.T, client *s3.Client, bucket, run string) {
 	}
 }
 
-// removeBucket empties and deletes bucket with the platform's credentials.
 func removeBucket(client *s3.Client, bucket string) error {
 	ctx := context.Background()
 	var errs []error
@@ -129,10 +123,7 @@ func TestHostGrantMountsAVolume(t *testing.T) {
 		DeleteChunk: storage.DefaultDeleteChunk,
 		Workspaces:  storage.WorkspaceBuckets{Provider: storage.ProviderAWS, Prefix: e.prefix, AccountID: e.account, RoleARN: e.role},
 	}, compute.NewCompute(pool, nil, compute.Config{}))
-	var ws uuid.UUID
-	if err := pool.QueryRow(ctx, "insert into workspaces (name) values ('aws-check') returning id").Scan(&ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := dbtest.NewWorkspace(t, pool, "aws-check")
 	platform := platformClient(t, e.region)
 	grant, err := store.HostGrant(ctx, compute.HostID(uuid.New()), identity.WorkspaceID(ws))
 	if err != nil {
@@ -322,8 +313,6 @@ func grantCredentials(t *testing.T, g storage.Grant) string {
 	return writeCredentials(t, g.AccessKeyID, g.SecretAccessKey, g.SessionToken)
 }
 
-// writeCredentials writes keys where GeeseFS reads them, as the agent
-// does, and returns the directory.
 func writeCredentials(t *testing.T, access, secret, session string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -340,8 +329,6 @@ func writeCredentials(t *testing.T, access, secret, session string) string {
 	return dir
 }
 
-// mount runs GeeseFS on source at /mnt/v in a container as hosts' mount
-// containers do, with the host's CA bundle, and runs script against it.
 func mount(t *testing.T, creds string, loc storage.Location, source, script string) {
 	t.Helper()
 	geesefs, err := filepath.Abs("../../bin/geesefs")

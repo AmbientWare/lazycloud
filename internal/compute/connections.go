@@ -3,10 +3,8 @@ package compute
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,22 +23,17 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 //go:embed connection_template.json
 var connectionTemplate string
 
-// TemplateVersion names the connection template; validation refuses stacks
-// made from another one.
 const TemplateVersion = "2026-10-17.v1"
 
-// connectionRegion is where connection stacks are created; the stack holds
-// only IAM, which is global.
 const connectionRegion = "us-east-2"
 
-// TemplateSHA256 is the hex digest of the connection template.
 func TemplateSHA256() string {
 	sum := sha256.Sum256([]byte(connectionTemplate))
 	return hex.EncodeToString(sum[:])
@@ -62,7 +55,6 @@ const (
 	ConnActionRequire ConnectionPhase = "action_required"
 )
 
-// Detail is the sentence users see for the phase.
 func (p ConnectionPhase) Detail() string {
 	switch p {
 	case ConnAwaiting:
@@ -134,8 +126,6 @@ const (
 	ActionForget          ConnectionAction = "forget"
 )
 
-// authorizationSlot is the place an authorization holds in its connection;
-// a retired one holds none.
 type authorizationSlot string
 
 const (
@@ -178,9 +168,7 @@ type Authorization struct {
 	nodeRoleARN        string
 	nodeInstanceProfle string
 	expiresAt          *time.Time
-	// deleteRequested is when the platform last asked CloudFormation to
-	// delete the stack.
-	deleteRequested *time.Time
+	deleteRequested    *time.Time
 }
 
 // Connection is an account's AWS connection as users see it.
@@ -212,22 +200,15 @@ type CustomerStep struct {
 
 // HostsWorkloads reports whether new workloads can be placed in the account.
 func (c Connection) HostsWorkloads() bool {
-	return c.Active != nil && acceptsWork(c.Phase, c.Active.Phase)
+	return c.Active != nil && hostsWorkloads(c.Phase, c.Active.Phase)
 }
 
-// removing reports whether the connection is being disconnected, or its
-// removal waits on the customer.
 func (c Connection) removing() bool {
 	return c.Phase == ConnDraining || c.Phase == ConnRevoking || c.Phase == ConnVerifying ||
 		(c.Phase == ConnActionRequire && c.Retiring == nil)
 }
 
-// acceptsWork decides whether a connection in phase, whose active
-// authorization is in active, takes new workspaces and hosts: the active
-// authorization works and the connection is neither being removed nor
-// waiting on the customer. ConnectionAccounts applies the same rule in
-// SQL.
-func acceptsWork(phase ConnectionPhase, active AuthorizationPhase) bool {
+func hostsWorkloads(phase ConnectionPhase, active AuthorizationPhase) bool {
 	switch phase {
 	case ConnDraining, ConnRevoking, ConnVerifying, ConnActionRequire:
 		return false
@@ -236,16 +217,17 @@ func acceptsWork(phase ConnectionPhase, active AuthorizationPhase) bool {
 	return active == AuthReady
 }
 
-// awaitsStack reports whether the pending authorization waits for the
-// customer to create its stack.
+func managesCapacity(phase ConnectionPhase, active AuthorizationPhase, retiring bool) bool {
+	return hostsWorkloads(phase, active) || active == AuthReady &&
+		(phase == ConnDraining || phase == ConnActionRequire && retiring)
+}
+
 func (c Connection) awaitsStack() bool {
 	waiting := c.Phase == ConnAwaiting || c.Phase == ConnReconnecting || c.Phase == ConnDegraded ||
 		c.Phase == ConnValidating && c.settingUp()
 	return waiting && c.Pending != nil && c.Pending.Mode == ModeManagedStack
 }
 
-// settingUp reports whether the pending authorization's stack has not
-// validated yet.
 func (c Connection) settingUp() bool {
 	return c.Pending != nil && c.Pending.SetupStep != nil
 }
@@ -271,8 +253,7 @@ func (c Connection) Detail() string {
 // ManagesCapacity reports whether the platform still runs the account's
 // existing instances.
 func (c Connection) ManagesCapacity() bool {
-	return c.HostsWorkloads() || c.Active != nil && c.Active.Phase == AuthReady &&
-		(c.Phase == ConnDraining || c.Phase == ConnActionRequire && c.Retiring != nil)
+	return c.Active != nil && managesCapacity(c.Phase, c.Active.Phase, c.Retiring != nil)
 }
 
 // Actions lists what the user may do in the current phase.
@@ -327,18 +308,15 @@ var roleARNPattern = regexp.MustCompile(`^arn:(aws|aws-us-gov|aws-cn):iam::([0-9
 // role returns it again.
 func (c *Compute) Connect(ctx context.Context, account identity.UserID, req ConnectRequest) (Connection, error) {
 	if req.ExternalID != "" {
-		// A caller-chosen external ID would let one account aim the platform
-		// at a role another account set up.
-		return Connection{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "LazyCloud generates the external ID; make the role require the one it returns"}
+		return Connection{}, apitypes.Invalid("LazyCloud generates the external ID; make the role require the one it returns")
 	}
 	if req.AWSAccountID == c.fleet.AccountID {
-		// The platform's own fleet and its networks run there.
-		return Connection{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "LazyCloud's own AWS account cannot be connected"}
+		return Connection{}, apitypes.Invalid("LazyCloud's own AWS account cannot be connected")
 	}
 	if req.RoleARN != "" {
 		m := roleARNPattern.FindStringSubmatch(req.RoleARN)
 		if m == nil || m[2] != req.AWSAccountID {
-			return Connection{}, &apitypes.Error{Code: apitypes.InvalidRequest, Message: "AWS role ARN must belong to account_id"}
+			return Connection{}, apitypes.Invalid("AWS role ARN must belong to account_id")
 		}
 	}
 	if c.fleet.PrincipalARN == "" {
@@ -347,17 +325,12 @@ func (c *Compute) Connect(ctx context.Context, account identity.UserID, req Conn
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		existing, err := q.LockConnectionOfAccount(ctx, uuid.UUID(account))
+		existing, view, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case apitypes.CodeOf(err) == apitypes.NotFound:
 		case err != nil:
-			return fmt.Errorf("lock connection: %w", err)
+			return err
 		default:
-			auths, err := q.ConnectionAuthorizations(ctx, existing.ID)
-			if err != nil {
-				return fmt.Errorf("read authorizations: %w", err)
-			}
-			view := connectionOf(existing, auths)
 			if view.removing() {
 				return &apitypes.Error{Code: apitypes.Conflict, Message: "this account's AWS connection is being removed; connect again once `lazycloud cloud status` shows none"}
 			}
@@ -388,18 +361,16 @@ func (c *Compute) Connect(ctx context.Context, account identity.UserID, req Conn
 	return c.connectionByID(ctx, id)
 }
 
-// insertAuthorization adds generation gen as the pending authorization.
-func (c *Compute) insertAuthorization(ctx context.Context, q *Queries, conn CloudConnection, gen int, req ConnectRequest) error {
+func (c *Compute) insertAuthorization(ctx context.Context, q *Queries, conn CloudConnection, gen int32, req ConnectRequest) error {
 	externalID := req.ExternalID
 	if externalID == "" {
-		raw := make([]byte, 48)
-		if _, err := rand.Read(raw); err != nil {
+		var err error
+		if externalID, err = identity.RandomSecret(48); err != nil {
 			return fmt.Errorf("generate external id: %w", err)
 		}
-		externalID = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	params := InsertAuthorizationParams{
-		ConnectionID: conn.ID, Generation: int32(gen), ExternalID: externalID, Region: connectionRegion, //nolint:gosec // Generations are small.
+		ConnectionID: conn.ID, Generation: gen, ExternalID: externalID, Region: connectionRegion,
 	}
 	if req.RoleARN != "" {
 		params.Mode, params.RoleArn = string(ModeExistingRole), req.RoleARN
@@ -420,7 +391,6 @@ func (c *Compute) insertAuthorization(ctx context.Context, q *Queries, conn Clou
 	return nil
 }
 
-// roleFree refuses an existing role another connection already uses.
 func roleFree(ctx context.Context, q *Queries, role string, connection *uuid.UUID) error {
 	if role == "" {
 		return nil
@@ -435,8 +405,6 @@ func roleFree(ctx context.Context, q *Queries, role string, connection *uuid.UUI
 	return nil
 }
 
-// existingRoleNodeProfile names the role and instance profile an
-// existing-role account provides for its instances.
 const existingRoleNodeProfile = "lazycloud-node"
 
 func connectionSuffix(conn CloudConnection) string {
@@ -466,19 +434,9 @@ func (c *Compute) connectionByID(ctx context.Context, id uuid.UUID) (Connection,
 	var conn Connection
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, err := q.LockConnection(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
-		}
-		if err != nil {
-			return fmt.Errorf("read connection: %w", err)
-		}
-		auths, err := q.ConnectionAuthorizations(ctx, id)
-		if err != nil {
-			return fmt.Errorf("read authorizations: %w", err)
-		}
-		conn = connectionOf(row, auths)
-		return nil
+		var err error
+		_, conn, err = lockedConnection(ctx, q, q.LockConnection, id)
+		return err
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("read connection: %w", err)
@@ -496,7 +454,7 @@ func connectionOf(row CloudConnection, auths []CloudAuthorization) Connection {
 	}
 	for _, a := range auths {
 		auth := authorizationOf(a)
-		switch authorizationSlot(database.Value(a.Slot)) {
+		switch authorizationSlot(pick.Value(a.Slot)) {
 		case slotActive:
 			conn.Active = &auth
 		case slotPending:
@@ -518,11 +476,11 @@ func roleName(arn string) string {
 func authorizationOf(a CloudAuthorization) Authorization {
 	auth := Authorization{
 		ID: a.ID, Generation: int(a.Generation), Mode: AuthorizationMode(a.Mode), Phase: AuthorizationPhase(a.Phase),
-		RoleARN: a.RoleArn, Region: a.Region, StackName: database.Value(a.StackName), StackID: database.Value(a.StackID),
-		TemplateVersion: database.Value(a.TemplateVersion), TemplateSHA256: database.Value(a.TemplateSha256),
-		ErrorMessage: database.Value(a.ErrorMessage), ValidationStarted: a.LastValidationStartedAt, LastValidated: a.LastValidatedAt,
+		RoleARN: a.RoleArn, Region: a.Region, StackName: pick.Value(a.StackName), StackID: pick.Value(a.StackID),
+		TemplateVersion: pick.Value(a.TemplateVersion), TemplateSHA256: pick.Value(a.TemplateSha256),
+		ErrorMessage: pick.Value(a.ErrorMessage), ValidationStarted: a.LastValidationStartedAt, LastValidated: a.LastValidatedAt,
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
-		externalID: a.ExternalID, nodeRoleARN: database.Value(a.NodeRoleArn), nodeInstanceProfle: database.Value(a.NodeInstanceProfile),
+		externalID: a.ExternalID, nodeRoleARN: pick.Value(a.NodeRoleArn), nodeInstanceProfle: pick.Value(a.NodeInstanceProfile),
 		expiresAt: a.ExpiresAt, deleteRequested: a.StackDeleteRequestedAt,
 	}
 	if a.SetupStep != nil {
@@ -550,10 +508,6 @@ func (c *Compute) View(conn Connection) Connection {
 	return conn
 }
 
-// quickCreateURL opens the AWS Console's quick-create page for a's stack
-// from the published template, with every template parameter filled. The
-// customer signs in to the account, acknowledges the IAM capability and
-// creates the stack.
 func (c *Compute) quickCreateURL(account string, a Authorization) string {
 	q := url.Values{
 		"templateURL":                   {c.templateURL()},
@@ -572,12 +526,8 @@ func (c *Compute) quickCreateURL(account string, a Authorization) string {
 		a.Region, a.Region, q.Encode())
 }
 
-// templateKey is where the template's exact bytes are published. The key
-// names their digest, so a published object never changes.
 func templateKey() string { return "connection/" + TemplateSHA256() + ".json" }
 
-// templateURL is the published template's public S3 URL, which
-// CloudFormation reads the template from.
 func (c *Compute) templateURL() string {
 	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", c.fleet.TemplateBucket, c.fleet.AWS.Region, templateKey())
 }
@@ -602,9 +552,6 @@ func (c *Compute) RunTemplatePublisher(ctx context.Context, logger *slog.Logger)
 	}
 }
 
-// PublishConnectionTemplate uploads the connection template to the
-// template bucket unless an earlier start already did. Without a platform
-// principal no connection can be made and nothing is published.
 func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	if c.fleet.PrincipalARN == "" {
 		return nil
@@ -627,9 +574,8 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	return nil
 }
 
-// setPhase moves the connection to phase, scheduling its background step.
-func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Time, attempts int, action *CustomerStep) error {
-	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), NextStepAt: next, StepAttempts: int32(attempts)} //nolint:gosec // Attempts are bounded.
+func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Time, attempts int32, action *CustomerStep) error {
+	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), NextStepAt: next, StepAttempts: attempts}
 	if action != nil {
 		params.ActionUrl, params.ActionLabel = &action.URL, &action.Label
 	}
@@ -647,12 +593,11 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, auths, err := lockAccountConnection(ctx, q, account)
+		row, conn, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		if err != nil {
 			return err
 		}
 		id = row.ID
-		conn := connectionOf(row, auths)
 		if conn.Phase == ConnReconnecting && conn.Pending != nil {
 			return nil
 		}
@@ -664,7 +609,7 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 		}
 		if (roleARN != "") != (conn.Active.Mode == ModeExistingRole) {
 			if roleARN == "" {
-				return &apitypes.Error{Code: apitypes.InvalidRequest, Message: "existing-role reconnect must revalidate the connected role"}
+				return apitypes.Invalid("existing-role reconnect must revalidate the connected role")
 			}
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "AWS reconnect must preserve its authorization mode"}
 		}
@@ -679,7 +624,7 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 		if roleARN != "" {
 			req.ExternalID = conn.Active.externalID
 		}
-		if err := c.insertAuthorization(ctx, q, row, int(gen), req); err != nil {
+		if err := c.insertAuthorization(ctx, q, row, gen, req); err != nil {
 			return err
 		}
 		return setPhase(ctx, q, row.ID, ConnReconnecting, now(), 0, nil)
@@ -697,12 +642,11 @@ func (c *Compute) CancelReconnect(ctx context.Context, account identity.UserID) 
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, auths, err := lockAccountConnection(ctx, q, account)
+		row, conn, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		if err != nil {
 			return err
 		}
 		id = row.ID
-		conn := connectionOf(row, auths)
 		switch {
 		case conn.Pending == nil && (conn.Phase == ConnReady || conn.Phase == ConnRetiring):
 			return nil
@@ -730,7 +674,7 @@ func (c *Compute) Disconnect(ctx context.Context, account identity.UserID) (*Con
 	removed := false
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, auths, err := lockAccountConnection(ctx, q, account)
+		row, conn, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		if apitypes.CodeOf(err) == apitypes.NotFound {
 			removed = true
 			return nil
@@ -739,7 +683,6 @@ func (c *Compute) Disconnect(ctx context.Context, account identity.UserID) (*Con
 			return err
 		}
 		id = row.ID
-		conn := connectionOf(row, auths)
 		if conn.removing() {
 			return nil
 		}
@@ -766,12 +709,6 @@ func (c *Compute) Disconnect(ctx context.Context, account identity.UserID) (*Con
 	return &conn, nil
 }
 
-// beginRemoval starts removing conn, in the caller's transaction holding
-// its lock, and reports whether the connection went at once. A connected
-// account drains its instances first; its pending and retiring
-// authorizations leave their slots, and their stacks go with the active
-// one's. A setup that never finished launched nothing, so its removal
-// starts at its stacks, and one with no stack goes at once.
 func beginRemoval(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) (bool, error) {
 	phase := ConnDraining
 	if conn.Active == nil {
@@ -836,7 +773,7 @@ func (c *Compute) Forget(ctx context.Context, account identity.UserID) ([]Leftov
 	case err != nil:
 		return nil, err
 	case conn == nil:
-		return nil, &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
+		return nil, connectionNotFound()
 	}
 	if err := stuck(*conn); err != nil {
 		return nil, err
@@ -847,11 +784,11 @@ func (c *Compute) Forget(ctx context.Context, account identity.UserID) ([]Leftov
 	left := []Leftover{}
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, auths, err := lockAccountConnection(ctx, q, account)
+		row, conn, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		if err != nil {
 			return err
 		}
-		if err := stuck(connectionOf(row, auths)); err != nil {
+		if err := stuck(conn); err != nil {
 			return err
 		}
 		stacks, err := q.RemainingStacks(ctx, row.ID)
@@ -860,8 +797,8 @@ func (c *Compute) Forget(ctx context.Context, account identity.UserID) ([]Leftov
 		}
 		for _, s := range stacks {
 			left = append(left, Leftover{
-				Kind: LeftoverStack, ID: cmp.Or(database.Value(s.StackID), s.StackName), Region: s.Region,
-				ConsoleURL: stackURL(s.Region, database.Value(s.StackID), s.StackName),
+				Kind: LeftoverStack, ID: cmp.Or(pick.Value(s.StackID), s.StackName), Region: s.Region,
+				ConsoleURL: stackURL(s.Region, pick.Value(s.StackID), s.StackName),
 			})
 		}
 		instances, err := q.LiveConnectionInstances(ctx, &row.ID)
@@ -890,16 +827,13 @@ func (c *Compute) Retry(ctx context.Context, account identity.UserID) (Connectio
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, auths, err := lockAccountConnection(ctx, q, account)
+		row, conn, err := lockedConnection(ctx, q, q.LockConnectionOfAccount, uuid.UUID(account))
 		if err != nil {
 			return err
 		}
 		id = row.ID
-		conn := connectionOf(row, auths)
 		switch conn.Phase {
 		case ConnActionRequire:
-			// A removal starts over from its drain, which passes at once
-			// without hosts.
 			next := ConnDraining
 			if conn.Retiring != nil {
 				next = ConnRetiring
@@ -922,19 +856,23 @@ func (c *Compute) Retry(ctx context.Context, account identity.UserID) (Connectio
 	return c.connectionByID(ctx, id)
 }
 
-func lockAccountConnection(ctx context.Context, q *Queries, account identity.UserID) (CloudConnection, []CloudAuthorization, error) {
-	row, err := q.LockConnectionOfAccount(ctx, uuid.UUID(account))
+func lockedConnection(ctx context.Context, q *Queries, lock func(context.Context, uuid.UUID) (CloudConnection, error), key uuid.UUID) (CloudConnection, Connection, error) {
+	row, err := lock(ctx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return CloudConnection{}, nil, &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
+		return CloudConnection{}, Connection{}, connectionNotFound()
 	}
 	if err != nil {
-		return CloudConnection{}, nil, fmt.Errorf("lock connection: %w", err)
+		return CloudConnection{}, Connection{}, fmt.Errorf("lock connection: %w", err)
 	}
 	auths, err := q.ConnectionAuthorizations(ctx, row.ID)
 	if err != nil {
-		return CloudConnection{}, nil, fmt.Errorf("read authorizations: %w", err)
+		return CloudConnection{}, Connection{}, fmt.Errorf("read authorizations: %w", err)
 	}
-	return row, auths, nil
+	return row, connectionOf(row, auths), nil
+}
+
+func connectionNotFound() error {
+	return &apitypes.Error{Code: apitypes.NotFound, Message: "AWS account connection not found"}
 }
 
 // PlaceWorkspace returns the connection a new workspace of account goes
@@ -944,18 +882,14 @@ func lockAccountConnection(ctx context.Context, q *Queries, account identity.Use
 // sees the workspace or the workspace sees the removal.
 func (c *Compute) PlaceWorkspace(ctx context.Context, tx pgx.Tx, account identity.UserID) (uuid.UUID, error) {
 	q := c.queries.WithTx(tx)
-	row, err := q.LockWorkspaceConnection(ctx, uuid.UUID(account))
-	if errors.Is(err, pgx.ErrNoRows) {
+	row, conn, err := lockedConnection(ctx, q, q.LockWorkspaceConnection, uuid.UUID(account))
+	if apitypes.CodeOf(err) == apitypes.NotFound {
 		return uuid.UUID{}, &apitypes.Error{Code: apitypes.Conflict, Message: "no AWS account is connected; run `lazycloud cloud connect aws` first"}
 	}
 	if err != nil {
-		return uuid.UUID{}, fmt.Errorf("lock connection: %w", err)
+		return uuid.UUID{}, err
 	}
-	auths, err := q.ConnectionAuthorizations(ctx, row.ID)
-	if err != nil {
-		return uuid.UUID{}, fmt.Errorf("read authorizations: %w", err)
-	}
-	if conn := connectionOf(row, auths); !conn.HostsWorkloads() {
+	if !conn.HostsWorkloads() {
 		return uuid.UUID{}, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
 			"the connected AWS account is %s; a workspace can be created there once `lazycloud cloud status` reports ready", conn.Phase)}
 	}
@@ -982,8 +916,8 @@ func (c *Compute) ConnectedAccount(ctx context.Context, connection uuid.UUID) (C
 	if err != nil {
 		return ConnectedAccount{}, fmt.Errorf("read connection access: %w", err)
 	}
-	if AuthorizationPhase(row.Phase) == AuthDegraded && database.Value(row.ErrorCode) == string(ErrAssumeRoleDenied) {
-		return ConnectedAccount{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the connected AWS account refuses LazyCloud its role: " + database.Value(row.ErrorMessage)}
+	if AuthorizationPhase(row.Phase) == AuthDegraded && pick.Value(row.ErrorCode) == string(ErrAssumeRoleDenied) {
+		return ConnectedAccount{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the connected AWS account refuses LazyCloud its role: " + pick.Value(row.ErrorMessage)}
 	}
 	return ConnectedAccount{AWSAccountID: row.AwsAccountID, Region: row.Region, role: row.RoleArn, externalID: row.ExternalID}, nil
 }

@@ -13,8 +13,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
-// The platform's ECR login is minted from AWS credentials, reused while it
-// has more than ecrRefresh left and replaced before it expires.
 func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -51,12 +49,10 @@ func TestPlatformECRLoginIsMintedAndReplacedBeforeItExpires(t *testing.T) {
 		}
 		return a.Password
 	}
-	// A token with less than ecrRefresh left is replaced on each use.
 	lifetime.Store(int64(ecrRefresh - time.Minute))
 	if first, second := auth(), auth(); first != "token-1" || second != "token-2" {
 		t.Fatalf("short-lived logins %s then %s, want a new token each time", first, second)
 	}
-	// A fresh one is reused.
 	lifetime.Store(int64(12 * time.Hour))
 	if first, second := auth(), auth(); first != "token-3" || second != "token-3" || calls.Load() != 3 {
 		t.Fatalf("fresh logins %s then %s after %d requests, want one new token reused", first, second, calls.Load())

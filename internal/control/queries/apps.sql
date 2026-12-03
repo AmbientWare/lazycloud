@@ -18,13 +18,12 @@ where a.workspace_id = @workspace_id
   and exists (select 1 from workloads w
               where w.app_id = a.id and w.desired_state <> 'deleted' and w.active_release_id is not null)
 order by a.name
-limit @max_rows;
+limit sqlc.arg(max_rows)::bigint;
 
 -- name: AppByName :one
 select id from apps where workspace_id = @workspace_id and name = @name and state <> 'deleted';
 
 -- name: LockApp :one
--- An id names a deleted app too; a name only a live one.
 select id, name, state, created_at
 from apps
 where workspace_id = @workspace_id and id = @id

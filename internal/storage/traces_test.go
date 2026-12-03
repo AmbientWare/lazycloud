@@ -12,10 +12,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
 
-// A workload's volume trace keeps only the reads under volumes its
-// reporting container mounted in its workspace, in their order. It stands
-// for a day, then the next start records it again, and no other
-// workspace's start of the workload reads it.
 func TestVolumeTracesStayWithTheirWorkload(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t, volumeSpec)
@@ -75,8 +71,6 @@ func TestVolumeTracesStayWithTheirWorkload(t *testing.T) {
 	}
 }
 
-// A report of more reads than a trace holds stores its first
-// MaxVolumeReads, in their order.
 func TestAVolumeTraceKeepsItsFirstReads(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t, volumeSpec)

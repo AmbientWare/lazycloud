@@ -26,9 +26,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/snapshotter"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// frameCount counts the disk's stored frames.
 func frameCount(t *testing.T, store Store, diskID string) int {
 	t.Helper()
 	prefix := imagefs.DiskPrefix(diskID) + "frames/"
@@ -39,8 +39,6 @@ func frameCount(t *testing.T, store Store, diskID string) int {
 	return len(out.Contents)
 }
 
-// storeRemover deletes with the test store's own credentials, as the control
-// plane does for a lease holder.
 func storeRemover(store Store) Remover {
 	return func(ctx context.Context, _ int64, keys []string, _ int64) error {
 		for _, key := range keys {
@@ -68,19 +66,6 @@ func run(t *testing.T, name string, args ...string) {
 	}
 }
 
-// shortRoot is a directory whose socket paths fit a unix socket, which a
-// t.TempDir path does not.
-func shortRoot(t *testing.T) string {
-	t.Helper()
-	root, err := os.MkdirTemp("", "de")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	return root
-}
-
-// countingTransport counts the requests a snapshotter sends its store.
 type countingTransport struct{ requests atomic.Int64 }
 
 func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -88,21 +73,16 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// host is a disk engine with its own snapshotter and frame cache, as one
-// host runs them.
 type host struct {
 	engine *Engine
 	bases  imagefsproto.DiskSourcesClient
 	store  *countingTransport
-	// stop ends the snapshotter; its FUSE mounts go with it.
-	stop func()
+	stop   func()
 }
 
-// newHost serves a snapshotter whose frame cache holds cacheBytes and
-// returns an engine using it. Both stop when the test ends.
 func newHost(t *testing.T, cacheBytes int64) *host {
 	t.Helper()
-	dir := shortRoot(t)
+	dir := testkit.ShortDir(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	counting := &countingTransport{}
 	cfg := snapshotter.Config{
@@ -134,15 +114,12 @@ func newHost(t *testing.T, cacheBytes int64) *host {
 		if err := <-served; err != nil {
 			t.Error(err)
 		}
-		// The snapshotter leaves its mounts for the next start; a dead
-		// FUSE mount must go before its directory can.
 		_ = unix.Unmount(filepath.Join(cfg.Root, "disks"), unix.MNT_DETACH)
 	}
 	t.Cleanup(stop)
 	return &host{engine: New(filepath.Join(dir, "d"), client.Disks, logger), bases: client.Disks, store: counting, stop: stop}
 }
 
-// grant gives the host's snapshotter the test store's credentials for disk.
 func (h *host) grant(t *testing.T, store Store, diskID string) {
 	t.Helper()
 	creds, err := store.Credentials.Retrieve(t.Context())
@@ -159,14 +136,11 @@ func (h *host) grant(t *testing.T, store Store, diskID string) {
 
 func nbdURI(p diskPaths) string { return "nbd+unix:///" + exportName + "?socket=" + p.nbdSocket() }
 
-// writeExport writes length bytes of pattern at offset through the running
-// daemon's NBD export.
 func writeExport(t *testing.T, p diskPaths, offset, length int64, pattern byte) {
 	t.Helper()
 	run(t, "qemu-io", "-f", "raw", "-c", fmt.Sprintf("write -P 0x%02x %d %d", pattern, offset, length), nbdURI(p))
 }
 
-// readExport reads the whole disk through the running daemon's NBD export.
 func readExport(t *testing.T, p diskPaths) []byte {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "disk.raw")
@@ -192,9 +166,6 @@ func requireSameDisk(t *testing.T, got, want []byte) {
 	}
 }
 
-// attachUnmounted attaches as Attach does but connects no NBD device; the
-// test reads and writes the daemon's export. The daemon is stopped when the
-// test ends.
 func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (diskPaths, *diskState) {
 	t.Helper()
 	h.grant(t, store, req.DiskID)
@@ -219,7 +190,6 @@ func attachUnmounted(t *testing.T, h *host, store Store, req AttachRequest) (dis
 	return p, state
 }
 
-// sealUnmounted seals as Seal does, with nothing mounted to freeze.
 func sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	t.Helper()
 	client, err := dialQMP(t.Context(), p.qmpSocket())
@@ -230,15 +200,13 @@ func sealUnmounted(t *testing.T, p diskPaths, state *diskState) bool {
 	if err := reconcileHead(t.Context(), p, state, client); err != nil {
 		t.Fatal(err)
 	}
-	sealed, err := sealFrozen(t.Context(), p, state, client)
-	if err != nil {
+	layers := len(state.Layers)
+	if err := sealFrozen(t.Context(), p, state, client); err != nil {
 		t.Fatal(err)
 	}
-	return sealed
+	return len(state.Layers) > layers
 }
 
-// publishAndCommit publishes what is sealed and commits it as the control
-// plane's record would.
 func publishAndCommit(t *testing.T, e *Engine, diskID string, store Store, final bool) *Published {
 	t.Helper()
 	published, err := e.Publish(t.Context(), diskID, store, final)
