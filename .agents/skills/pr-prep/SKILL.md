@@ -1,6 +1,6 @@
 ---
 name: pr-prep
-description: Final review of the current branch before a PR, then put the PR up; run it before opening or proposing any PR. A short numbered checklist the agent works top to bottom and ticks off with evidence (bugs and architecture reviewed, bad comments removed, duplicate code merged, dead code and files removed, docs updated, CI's checks passing, PR up). Use when the user asks to review, clean up or prep a branch for a PR, or to "put up a PR" after feature work.
+description: Final review of the current branch before a PR, then put the PR up; run it before opening or proposing any PR. A short numbered checklist the agent works top to bottom and ticks off with evidence (bugs and architecture reviewed, bad comments removed, duplicate code merged, dead code and files removed, tests held to the Acceptance rules, docs updated, CI's checks passing, PR up). Use when the user asks to review, clean up or prep a branch for a PR, or to "put up a PR" after feature work.
 ---
 
 # PR prep
@@ -103,14 +103,31 @@ committed and uncommitted. `/pr-prep [title]` gives the PR title.
    path deleted or its live caller named, both tool outputs, and `git status`
    and `git diff origin/main --stat -- '*.md'` showing no stray files.
 
-6. **Docs.** For each behavior, rule, command, route or setting the branch
+6. **Tests.** Hold every test the branch added or changed to the Acceptance
+   rules in the root AGENTS.md. For each one, name the failure a user, an
+   operator or another owner would see if it broke; a test with no answer is
+   deleted. Then check each:
+   - it calls an entry point its owner's callers use, not an internal;
+   - it is a row in an existing test where one guards the same rule;
+   - it pins no setting, exact message, call count, fake or implementation
+     detail, and tests no library, SDK, framework or generated code;
+   - it has no fixed sleep, wall-time comparison, machine-size or speed
+     assumption, or live network call;
+   - a test of code the branch deleted is deleted with it.
+
+   Evidence: one line per added or changed test with the failure it guards,
+   and `git diff origin/main -- '*_test.go' '*test_*.py' '*.test.ts*' '*.spec.ts'
+   | grep -nE '^\+.*(time\.Sleep|time\.Since|time\.sleep|waitForTimeout|setTimeout)'`
+   showing nothing the branch added.
+
+7. **Docs.** For each behavior, rule, command, route or setting the branch
    changed, grep the README files, the AGENTS.md nearest the code and any
    other docs for text that describes it, and update what is now wrong. Add a
    line only for a rule or behavior a reader needs later, never a note about
    this change.
    Evidence: the greps, and each stale line fixed.
 
-7. **Checks and PR.** Run `./check.sh`, then the steps in the workflows under
+8. **Checks and PR.** Run `./check.sh`, then the steps in the workflows under
    `.github/workflows/` whose paths the branch touched (`go.yml`, `web.yml`,
    `python.yml`, `deploy-checks.yml`) and see each pass. A contract change
    also regenerates every binding. Then, only when asked for a PR:
@@ -133,7 +150,7 @@ evidence yourself.
 
 ## Report
 
-One line with the PR link and "N of 7 steps ticked", then at most three
+One line with the PR link and "N of 8 steps ticked", then at most three
 bullets: what the review found and fixed, what the cleanup cut with the net
 lines from `git diff origin/main --shortstat`, and each unticked step with
 why.

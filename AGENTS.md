@@ -111,13 +111,24 @@ constraints.
 
 ## Acceptance
 
-- Tests guard behavior users see, authorization, data integrity and contracts
-  between owners. Test an owner through its entry points. No tests that pin
-  one change's implementation, settings, call counts, fakes or deleted code.
-- Not every change needs a test. Add one only for behavior worth guarding long
-  term, and prefer extending an existing test to adding a new one.
-- Tests wait on the state they expect, never a fixed sleep, and never compare
-  wall time. Tests that share no state run in parallel.
+- A test earns its place when its failure means the product is broken: a
+  user, an operator or another owner would notice. Delete a test when nobody
+  can name the failure it prevents.
+- Test an owner through the entry points its callers use. A rewrite that
+  keeps the behavior keeps every test passing.
+- One test per rule. Its name states the rule, a failure points at that rule,
+  and variants are rows in its table, not new tests.
+- Spend tests on what is costly to get wrong: authorization, money, data
+  loss, concurrency, limits and contracts between owners. Not every case and
+  not every change needs one; prefer a row in an existing test.
+- No tests of internals, call counts, fakes or deleted code. No tests of
+  settings: prices, limits, timeouts and exact messages change on purpose.
+  No tests of the standard library, an SDK, a framework or generated code.
+- A test gives the same result on every run and every machine. It waits on
+  the state it expects, never a fixed sleep; never compares wall time; never
+  assumes the machine's size or speed; never reaches the live network.
+  Tests that share no state run in parallel.
+- Owner tests are fast enough to run before every push.
 - Fakes of outside systems reproduce recorded provider behavior, never assumed
   behavior. Missing services or credentials are gaps to name, not a reason to
   mock.
