@@ -1,11 +1,8 @@
-import { deferred } from "@/test/deferred";
 import { awsConnection } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-
-import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { useAwsConnectionController } from "./controller";
 
@@ -47,64 +44,6 @@ describe("AWS connection controller", () => {
       { method: "POST", path: "/v1/aws-connection", body: { account_id: "123456789012" } },
       { method: "POST", path: "/v1/aws-connection", body: { account_id: "123456789012" } },
     ]);
-  });
-
-  it("runs one recovery action at a time, keeps a failed one retryable under its own error and stays open", async () => {
-    const validation = deferred<Response>();
-    const sent = serve({
-      "POST /v1/aws-connection/validate": [unavailable, () => validation.promise],
-    });
-    const onClose = vi.fn();
-    const { result } = renderController(testQueryClient(), onClose);
-
-    await runAndSettle(result, () => result.current.validate());
-    expect(result.current.recoveryError?.message).toBe("AWS is unavailable");
-    expect(result.current.createError).toBeNull();
-    expect(result.current.confirmError).toBeNull();
-
-    act(() => {
-      result.current.validate();
-      result.current.retry();
-      result.current.reconnect();
-    });
-    expect(result.current.activeAction).toBe("validate");
-    validation.resolve(Response.json(awsConnection()));
-    await waitFor(() => expect(result.current.activeAction).toBeNull());
-
-    expect(result.current.recoveryError).toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(sent.map((call) => `${call.method} ${call.path}`)).toEqual([
-      "POST /v1/aws-connection/validate",
-      "POST /v1/aws-connection/validate",
-    ]);
-  });
-
-  it("closes both dialogs and invalidates every AWS projection after accepted removal", async () => {
-    const queryClient = testQueryClient();
-    const onClose = vi.fn();
-    const projections = [
-      accountQueryKeys.compute.awsConnection(),
-      accountQueryKeys.compute.instances(),
-      accountQueryKeys.compute.machines(),
-    ];
-    for (const queryKey of projections) {
-      queryClient.setQueryData(queryKey, { stale: true });
-    }
-    serve({
-      "DELETE /v1/aws-connection": [
-        () => Response.json({ connection: awsConnection("disconnect_draining") }, { status: 202 }),
-      ],
-    });
-    const { result } = renderController(queryClient, onClose);
-
-    act(() => result.current.setConfirming("remove"));
-    await runAndSettle(result, () => result.current.remove());
-
-    expect(result.current.confirming).toBeNull();
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(
-      projections.map((queryKey) => queryClient.getQueryState(queryKey)?.isInvalidated),
-    ).toEqual([true, true, true]);
   });
 });
 

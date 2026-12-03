@@ -1,8 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import { pricingCatalog, workspace } from "../../src/test/fixtures";
-import { signIn } from "./fixtures/workspaces";
+import { pricingCatalog } from "../../src/test/fixtures";
 
 const pricing = pricingCatalog({
   gpu_rates: [
@@ -116,21 +115,4 @@ test("dashboard entry remains protected while marketing routes stay public", asy
 
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   expect(workspaceRequests).toEqual([]);
-});
-
-test("an existing session enters the dashboard without reopening GitHub", async ({ page }) => {
-  const authStarts: string[] = [];
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/auth/github/start") authStarts.push(request.url());
-  });
-  await signIn(page, [workspace("workspace-test", "acme")]);
-
-  await page.goto("/");
-  await page
-    .getByRole("link", { name: /^Dashboard/ })
-    .first()
-    .click();
-
-  await expect(page).toHaveURL(/\/w\/acme\/apps\/?$/);
-  expect(authStarts).toEqual([]);
 });

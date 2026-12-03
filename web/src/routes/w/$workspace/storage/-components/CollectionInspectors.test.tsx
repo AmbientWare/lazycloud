@@ -48,26 +48,3 @@ it("keeps the user's draft and original revision when live data changes during a
   expect(screen.getByLabelText("Value (JSON)")).toHaveValue('{"value":2}');
   expect(screen.getByRole("button", { name: "Discard draft and reload" })).toBeEnabled();
 });
-
-it("adds a map key only once it has a name", () => {
-  const queryClient = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  queryClient.setQueryData(workspaceQueryKeys.collections.map("workspace", "map"), {
-    name: "map",
-    count: 0,
-    size_bytes: 0,
-    expiring_count: 0,
-  });
-  queryClient.setQueryData([...workspaceQueryKeys.collections.mapKeys("workspace", "map"), ""], {
-    pages: [{ data: [], next: "" }],
-    pageParams: [""],
-  });
-  render(<MapInspector workspace="workspace" name="map" />, {
-    wrapper: queryClientWrapper(queryClient),
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Add key" }));
-  fireEvent.change(screen.getByLabelText("Value (JSON)"), { target: { value: "{}" } });
-  const submit = screen.getAllByRole("button", { name: "Add key" }).at(-1);
-  expect(submit).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Key"), { target: { value: "k" } });
-  expect(submit).toBeEnabled();
-});

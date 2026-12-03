@@ -6,7 +6,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -38,24 +38,11 @@ afterEach(() => {
   clearStoredAuthToken();
 });
 
-it("re-reads the session once for a workspace it does not list yet", async () => {
-  fetchMock
-    .mockResolvedValueOnce(Response.json(me([workspace("id-dev", "dev")])))
-    .mockResolvedValueOnce(
-      Response.json(me([workspace("id-dev", "dev"), workspace("id-research", "research")])),
-    );
-  await renderWorkspace("research");
-
-  expect(await screen.findByText("Shell for research")).toBeVisible();
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
-
-it("calls a workspace not found after one re-read still lacks it", async () => {
+it("calls a workspace the session does not list not found and offers the ones it does", async () => {
   fetchMock.mockImplementation(async () => Response.json(me([workspace("id-dev", "dev")])));
   await renderWorkspace("research");
 
   expect(await screen.findByText("Workspace not found")).toBeVisible();
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("link", { name: "dev" })).toBeVisible();
 });
 

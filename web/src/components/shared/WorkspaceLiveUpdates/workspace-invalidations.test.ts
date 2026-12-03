@@ -1,118 +1,127 @@
-import { describe, expect, it } from "vitest";
+import type { QueryKey } from "@tanstack/react-query";
+import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { accountQueryKeys, workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { workspaceInvalidationTargets } from "./workspace-invalidations";
 
-function change(
-  topic: Schemas["ChangeTopic"],
-  fields: Partial<Schemas["ResourceChange"]> = {},
-): Schemas["ResourceChange"] {
-  return { topic, change: "updated", resource_id: "resource-1", ...fields };
-}
+type Change = Omit<Partial<Schemas["ResourceChange"]>, "topic"> & { topic: string };
 
-describe("workspace live invalidation ownership", () => {
-  it("refreshes task graph, aggregates, and joined container context", () => {
-    const targets = workspaceInvalidationTargets(
-      "dev",
-      change("tasks", {
-        resource_id: "task-2",
-        task_id: "task-2",
-        root_task_id: "task-1",
-        container_id: "container-1",
-        deployment_id: "workload-1",
-      }),
-    );
+const keys = workspaceQueryKeys;
+const usage = accountQueryKeys.usage.root();
+const grouped = { resource_id: undefined, count: 40 };
 
-    expect(targets).toEqual([
-      { queryKey: workspaceQueryKeys.tasks.lists("dev") },
-      { queryKey: workspaceQueryKeys.tasks.detail("dev", "task-2") },
-      { queryKey: workspaceQueryKeys.tasks.callGraph("dev", "task-1") },
-      { queryKey: workspaceQueryKeys.containers.detail("dev", "container-1") },
-      { queryKey: workspaceQueryKeys.containers.lifecycle("dev", "container-1") },
-      { queryKey: workspaceQueryKeys.tasks.aggregates("dev"), expensive: true },
-      { queryKey: workspaceQueryKeys.apps.summaries("dev"), expensive: true },
-      { queryKey: workspaceQueryKeys.apps.activities("dev"), expensive: true },
-      { queryKey: workspaceQueryKeys.workloads.activity("dev", "workload-1"), expensive: true },
-    ]);
-  });
+const rows: { name: string; change: Change; refreshes: QueryKey[] }[] = [
+  {
+    name: "a task",
+    change: {
+      topic: "tasks",
+      resource_id: "task-2",
+      task_id: "task-2",
+      root_task_id: "task-1",
+      container_id: "container-1",
+      deployment_id: "workload-1",
+    },
+    refreshes: [
+      keys.tasks.lists("dev"),
+      keys.tasks.detail("dev", "task-2"),
+      keys.tasks.callGraph("dev", "task-1"),
+      keys.containers.detail("dev", "container-1"),
+      keys.containers.lifecycle("dev", "container-1"),
+      keys.tasks.aggregates("dev"),
+      keys.apps.summaries("dev"),
+      keys.apps.activities("dev"),
+      keys.workloads.activity("dev", "workload-1"),
+    ],
+  },
+  {
+    name: "many tasks at once",
+    change: { topic: "tasks", ...grouped },
+    refreshes: [
+      keys.tasks.lists("dev"),
+      keys.tasks.details("dev"),
+      keys.tasks.callGraphs("dev"),
+      keys.tasks.aggregates("dev"),
+      keys.apps.summaries("dev"),
+      keys.apps.activities("dev"),
+      keys.workloads.activities("dev"),
+    ],
+  },
+  {
+    name: "requests recorded for one workload",
+    change: { topic: "requests", ...grouped, deployment_id: "workload-1" },
+    refreshes: [keys.requests.lists("dev"), keys.workloads.activity("dev", "workload-1")],
+  },
+  {
+    name: "requests recorded across workloads",
+    change: { topic: "requests", ...grouped },
+    refreshes: [keys.requests.lists("dev"), keys.workloads.activities("dev")],
+  },
+  {
+    name: "a container running a task",
+    change: {
+      topic: "containers",
+      resource_id: "container-1",
+      task_id: "task-1",
+      deployment_id: "workload-1",
+    },
+    refreshes: [
+      keys.containers.lists("dev"),
+      keys.containers.detail("dev", "container-1"),
+      keys.containers.lifecycle("dev", "container-1"),
+      keys.tasks.detail("dev", "task-1"),
+      keys.tasks.callGraphs("dev"),
+      keys.workloads.lists("dev"),
+      keys.workloads.details("dev"),
+      keys.apps.details("dev"),
+      keys.apps.summaries("dev"),
+    ],
+  },
+  {
+    name: "a cold start",
+    change: {
+      topic: "containers",
+      change: "created",
+      resource_id: "container-1",
+      deployment_id: "workload-1",
+    },
+    refreshes: [
+      keys.containers.lists("dev"),
+      keys.containers.detail("dev", "container-1"),
+      keys.containers.lifecycle("dev", "container-1"),
+      keys.tasks.callGraphs("dev"),
+      keys.workloads.lists("dev"),
+      keys.workloads.details("dev"),
+      keys.apps.details("dev"),
+      keys.apps.summaries("dev"),
+      keys.workloads.activity("dev", "workload-1"),
+    ],
+  },
+  {
+    name: "a volume",
+    change: { topic: "storage.volumes" },
+    refreshes: [keys.storage.volumes("dev")],
+  },
+  {
+    name: "a deleted volume",
+    change: { topic: "storage.volumes", change: "deleted" },
+    refreshes: [keys.storage.volumes("dev"), usage],
+  },
+  { name: "charges", change: { topic: "usage", ...grouped }, refreshes: [usage] },
+  { name: "a topic newer than the page", change: { topic: "future" }, refreshes: [] },
+];
 
-  it("refreshes request lists and the serving workload's activity once requests are recorded", () => {
-    const recorded = { resource_id: undefined, count: 3 };
-    expect(
-      workspaceInvalidationTargets(
-        "dev",
-        change("requests", { ...recorded, deployment_id: "workload-1" }),
-      ),
-    ).toEqual([
-      { queryKey: workspaceQueryKeys.requests.lists("dev") },
-      { queryKey: workspaceQueryKeys.workloads.activity("dev", "workload-1"), expensive: true },
-    ]);
-    expect(workspaceInvalidationTargets("dev", change("requests", recorded))).toContainEqual({
-      queryKey: workspaceQueryKeys.workloads.activities("dev"),
-      expensive: true,
-    });
-  });
+it.each(rows)("refreshes the views that show $name", ({ change, refreshes }) => {
+  const targets = workspaceInvalidationTargets("dev", {
+    change: "updated",
+    resource_id: "resource-1",
+    ...change,
+  } as Schemas["ResourceChange"]);
 
-  it("refreshes running counts on a container change, and activity on a cold start", () => {
-    const stopped = workspaceInvalidationTargets(
-      "dev",
-      change("containers", { container_id: "container-1", deployment_id: "workload-1" }),
-    );
-    for (const queryKey of [
-      workspaceQueryKeys.workloads.lists("dev"),
-      workspaceQueryKeys.workloads.details("dev"),
-      workspaceQueryKeys.apps.details("dev"),
-    ]) {
-      expect(stopped).toContainEqual({ queryKey });
-    }
-    const activity = {
-      queryKey: workspaceQueryKeys.workloads.activity("dev", "workload-1"),
-      expensive: true,
-    };
-    expect(stopped).not.toContainEqual(activity);
-    expect(
-      workspaceInvalidationTargets(
-        "dev",
-        change("containers", { change: "created", deployment_id: "workload-1" }),
-      ),
-    ).toContainEqual(activity);
-  });
-
-  it("ignores a topic newer than the page", () => {
-    const future = change("future" as Schemas["ChangeTopic"]);
-    expect(workspaceInvalidationTargets("dev", future)).toEqual([]);
-  });
-
-  it("refreshes every detail of a grouped change and no container metrics", () => {
-    const grouped = workspaceInvalidationTargets(
-      "dev",
-      change("tasks", { resource_id: undefined, count: 40 }),
-    );
-    expect(grouped).toContainEqual({ queryKey: workspaceQueryKeys.tasks.details("dev") });
-    expect(grouped).toContainEqual({ queryKey: workspaceQueryKeys.tasks.callGraphs("dev") });
-
-    const containerTargets = workspaceInvalidationTargets(
-      "dev",
-      change("containers", { resource_id: "container-1", task_id: "task-1" }),
-    );
-    expect(containerTargets).toContainEqual({
-      queryKey: workspaceQueryKeys.tasks.detail("dev", "task-1"),
-    });
-    expect(JSON.stringify(containerTargets)).not.toContain("metrics");
-  });
-
-  it("refreshes the volume list, and usage once charges or a deletion land", () => {
-    const usage = { queryKey: accountQueryKeys.usage.root(), expensive: true };
-    expect(workspaceInvalidationTargets("dev", change("storage.volumes"))).toEqual([
-      { queryKey: workspaceQueryKeys.storage.volumes("dev") },
-    ]);
-    expect(
-      workspaceInvalidationTargets("dev", change("storage.volumes", { change: "deleted" })),
-    ).toEqual([{ queryKey: workspaceQueryKeys.storage.volumes("dev") }, usage]);
-    expect(
-      workspaceInvalidationTargets("dev", change("usage", { resource_id: undefined, count: 3 })),
-    ).toEqual([usage]);
-  });
+  expect(viewSet(targets.map((target) => target.queryKey))).toEqual(viewSet(refreshes));
 });
+
+function viewSet(queryKeys: readonly QueryKey[]): Set<string> {
+  return new Set(queryKeys.map((queryKey) => JSON.stringify(queryKey)));
+}

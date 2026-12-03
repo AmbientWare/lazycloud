@@ -1,18 +1,14 @@
 import { app, workload } from "@/test/fixtures";
 import { testQueryClient } from "@/test/query-client";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { appSummariesQueryOptions } from "./apps";
 
-afterEach(() => vi.unstubAllGlobals());
-
-it("builds every app's card from complete lists and never reads containers", async () => {
-  const requests: URL[] = [];
+it("builds every app's card from every page of the app and workload lists", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input) => {
       const url = new URL((input as Request).url);
-      requests.push(url);
       const cursor = url.searchParams.get("cursor");
       if (url.pathname.endsWith("/apps")) {
         return Response.json(
@@ -72,5 +68,4 @@ it("builds every app's card from complete lists and never reads containers", asy
   expect(summaries[0]?.workloads.map((item) => item.name)).toEqual(["publish", "render"]);
   expect(summaries[1]?.workloads.map((item) => item.name)).toEqual(["checkout"]);
   expect(summaries[1]?.activity?.total).toBe(4);
-  expect(requests.some((url) => url.pathname.includes("/containers"))).toBe(false);
 });

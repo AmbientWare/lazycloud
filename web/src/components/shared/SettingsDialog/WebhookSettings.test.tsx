@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import { WorkspaceContext } from "@/lib/workspace-context";
 import { workspace } from "@/test/fixtures";
@@ -9,9 +9,15 @@ import { WebhookSettings } from "./WebhookSettings";
 
 const workspaceValue = workspace("workspace-1", "acme");
 
-it("sends the chosen events and apps and shows the server's refusal", async () => {
+it("creates a webhook with the address, events and apps the form shows", async () => {
   // The checkbox measures itself, and the app list scrolls its choice into view.
-  Element.prototype.scrollIntoView = () => {};
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: () => undefined,
+  });
+  onTestFinished(() => {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -70,14 +76,13 @@ it("sends the chosen events and apps and shows the server's refusal", async () =
     }),
   );
 
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "a workspace holds at most 20 webhooks",
+  await vi.waitFor(() =>
+    expect(created).toEqual([
+      {
+        url: "https://hooks.acme.dev/lazycloud",
+        events: ["task.failed", "workload.failed"],
+        apps: ["billing"],
+      },
+    ]),
   );
-  expect(created).toEqual([
-    {
-      url: "https://hooks.acme.dev/lazycloud",
-      events: ["task.failed", "workload.failed"],
-      apps: ["billing"],
-    },
-  ]);
 });

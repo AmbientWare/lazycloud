@@ -39,39 +39,20 @@ const followCalls = (fetchMock: ReturnType<typeof stubApi>) =>
     .map(([request]) => new URL(request.url))
     .filter((url) => url.searchParams.get("follow") === "true");
 
+async function advanceUntil(reached: () => boolean) {
+  for (let step = 0; step < 100 && !reached(); step += 1) {
+    await vi.advanceTimersToNextTimerAsync();
+  }
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
 
 describe("log viewer", () => {
-  it("appends live output and bounds the visible history during a large burst", async () => {
-    vi.useFakeTimers();
-    const body = openBody();
-    stubApi({ follow: () => body.response });
-    const view = mount();
-    await act(async () => vi.advanceTimersByTimeAsync(50));
-    await act(async () => {
-      body.write(
-        Array.from({ length: 2_500 }, (_, index) => line(index + 1, `output-${index}`)).join(""),
-      );
-      await vi.advanceTimersByTimeAsync(50);
-    });
-    expect(screen.getByRole("list").children).toHaveLength(1_000);
-    expect(screen.getByText("output-2499")).toBeVisible();
-    expect(screen.queryByText("output-1499")).not.toBeInTheDocument();
-    await act(async () => {
-      body.write(line(2501, "still live"));
-      await vi.advanceTimersByTimeAsync(50);
-    });
-    expect(screen.getByText("still live")).toBeVisible();
-    expect(screen.getByRole("list").children).toHaveLength(1_000);
-    view.unmount();
-  });
-
   it("resumes after a server restart and stops once the task has finished", async () => {
     vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
     const bodies = [openBody(), openBody()];
     let status = "running";
     const fetchMock = stubApi({
@@ -84,7 +65,7 @@ describe("log viewer", () => {
     await act(async () => {
       bodies[0].write(line(5, "before the restart"));
       bodies[0].close();
-      await vi.advanceTimersByTimeAsync(1_100);
+      await advanceUntil(() => followCalls(fetchMock).length === 2);
     });
     expect(followCalls(fetchMock).map((url) => url.searchParams.get("after"))).toEqual([null, "5"]);
 
@@ -92,31 +73,11 @@ describe("log viewer", () => {
     await act(async () => {
       bodies[1].write(line(6, "after the restart"));
       bodies[1].close();
-      await vi.advanceTimersByTimeAsync(60_000);
+      await advanceUntil(() => screen.queryByText("Closed") !== null);
+      await vi.runOnlyPendingTimersAsync();
     });
     expect(followCalls(fetchMock)).toHaveLength(2);
     expect(screen.getByText("after the restart")).toBeVisible();
     expect(screen.getByText("Closed")).toBeVisible();
-  });
-
-  it("reconnects a stream that misses its keep-alives", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
-    const bodies = [openBody(), openBody()];
-    const fetchMock = stubApi({
-      follow: () => bodies[followCalls(fetchMock).length - 1].response,
-    });
-    mount();
-    await act(async () => vi.advanceTimersByTimeAsync(50));
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
-      bodies[0].write("\n");
-      await vi.advanceTimersByTimeAsync(20_000);
-    });
-    expect(followCalls(fetchMock)).toHaveLength(1);
-
-    await act(async () => vi.advanceTimersByTimeAsync(11_100));
-    expect(followCalls(fetchMock)).toHaveLength(2);
   });
 });

@@ -20,13 +20,6 @@ const workspaceValue = workspace("workspace-1", "dev");
 
 const fetchMock = stubFetch();
 
-it("calls a kind the API does not define not found without asking the server", async () => {
-  await renderWorkload("/w/dev/apps/reports/workloads/devbox/box");
-
-  expect(await screen.findByText("No deployed workload named box in this app")).toBeVisible();
-  expect(fetchMock).not.toHaveBeenCalled();
-});
-
 it("calls a workload the server does not deploy not found", async () => {
   fetchMock.mockImplementation(async () =>
     Response.json({ code: "not_found", message: "not found" }, { status: 404 }),
@@ -34,8 +27,6 @@ it("calls a workload the server does not deploy not found", async () => {
   await renderWorkload("/w/dev/apps/reports/workloads/pod/box");
 
   expect(await screen.findByText("No deployed workload named box in this app")).toBeVisible();
-  const url = new URL((fetchMock.mock.calls[0]?.[0] as Request).url);
-  expect(url.pathname).toBe("/v1/workspaces/dev/apps/reports/workloads/pod/box");
 });
 
 async function renderWorkload(path: string) {

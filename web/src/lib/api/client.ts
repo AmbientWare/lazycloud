@@ -35,7 +35,7 @@ export class ApiProtocolError extends Error {
   }
 }
 
-export function responseErrorMessage(status: number, statusText: string, body: string): string {
+function responseErrorMessage(status: number, statusText: string, body: string): string {
   const fallback = `${status} ${statusText}`;
   if (!body) return fallback;
   try {

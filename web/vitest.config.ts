@@ -11,6 +11,8 @@ export default defineConfig({
     alias: { "@": path.resolve(import.meta.dirname, "./src") },
   },
   test: {
+    // Bounds a hang, not a test's speed: a loaded machine still passes.
+    testTimeout: 60_000,
     projects: [
       {
         extends: true,

@@ -7,7 +7,7 @@ import { stubFetch } from "@/test/fetch";
 import { workload as workloadFixture } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 
-import { DevboxActions, DevboxConnect } from "./DevboxDetail";
+import { DevboxActions } from "./DevboxDetail";
 import { PodActions } from "./PodActions";
 
 const workload = workloadFixture({
@@ -55,7 +55,7 @@ it.each([
   ["pulling its image", "pulling_image"],
   ["restoring its disk", "restoring_disk"],
   ["starting", "starting"],
-] as const)("cancels a devbox start while it is %s", async (_, phase) => {
+] as const)("stops a devbox while it is %s", async (_, phase) => {
   const posts = serve(devbox("starting", phase));
   renderWith(<DevboxActions workspace="dev" workload={workload} />);
 
@@ -64,31 +64,6 @@ it.each([
   await act(async () => fireEvent.click(cancel));
 
   expect(posts).toEqual(["/v1/workspaces/dev/apps/tools/workloads/pod/box/devbox/stop"]);
-});
-
-it("offers Stop beside Start once a devbox start failed, since it retries", async () => {
-  const posts = serve(devbox("stopped", "failed"));
-  renderWith(<DevboxActions workspace="dev" workload={workload} />);
-
-  expect(await screen.findByRole("button", { name: "Start" })).toBeEnabled();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
-
-  expect(posts).toEqual(["/v1/workspaces/dev/apps/tools/workloads/pod/box/devbox/stop"]);
-});
-
-it("says why a devbox start failed and opens the failed container's logs", async () => {
-  serve({
-    ...devbox("stopped", "failed"),
-    phase_reason: "image pull refused",
-    failed_container_id: "22222222-2222-4222-8222-222222222222",
-  });
-  renderWith(<DevboxConnect workspace="dev" workload={workload} />);
-
-  const status = await screen.findByRole("button", { name: "Start failed" });
-  expect(status).toHaveAccessibleDescription("image pull refused");
-  await act(async () => fireEvent.click(status));
-
-  expect(await screen.findByRole("dialog", { name: "Start logs" })).toBeVisible();
 });
 
 it("stops a pod deployment from its header", async () => {

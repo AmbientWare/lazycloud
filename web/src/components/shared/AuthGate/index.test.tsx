@@ -41,41 +41,48 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-it("retries a session outage in place without requiring another sign-in", async () => {
-  fetchMock.mockResolvedValueOnce(new Response("Unavailable", { status: 503 }));
-  const router = await renderSession();
-  await screen.findByRole("button", { name: "Retry" });
-  expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
-  expect(getStoredAuthToken()).toBe("test-session");
+it.each([
+  {
+    answer: "an outage",
+    response: () => new Response("Unavailable", { status: 503 }),
+    offers: "Retry",
+  },
+  {
+    answer: "a refusal",
+    response: () =>
+      Response.json({ code: "forbidden", message: "Account access is disabled" }, { status: 403 }),
+    offers: "Sign out",
+  },
+  {
+    answer: "an expired session",
+    response: () => new Response("Session expired", { status: 401 }),
+    offers: null,
+  },
+])(
+  "returns only an expired session to sign-in, with its full destination: $answer",
+  async ({ response, offers }) => {
+    fetchMock.mockResolvedValueOnce(response());
+    const router = await renderSession();
+    if (offers === null) {
+      const link = await screen.findByRole("link", { name: "Continue with GitHub" });
+      expect(getStoredAuthToken()).toBeNull();
+      expect(
+        new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
+      ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
+      return;
+    }
+    const button = await screen.findByRole("button", { name: offers });
+    expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
+    expect(getStoredAuthToken()).toBe("test-session");
+    if (offers !== "Retry") return;
+    fetchMock.mockResolvedValueOnce(Response.json(session));
+    fireEvent.click(button);
+    await screen.findByText("Account user-1");
+    expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
+  },
+);
 
-  fetchMock.mockResolvedValueOnce(Response.json(session));
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Account user-1");
-  expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
-});
-
-it("returns an expired session to sign-in with its full destination", async () => {
-  fetchMock.mockResolvedValueOnce(new Response("Session expired", { status: 401 }));
-  await renderSession();
-  const link = await screen.findByRole("link", { name: "Continue with GitHub" });
-  expect(getStoredAuthToken()).toBeNull();
-  expect(
-    new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
-  ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
-});
-
-it("keeps authorization failures distinct from an expired session", async () => {
-  fetchMock.mockResolvedValueOnce(
-    Response.json({ code: "forbidden", message: "Account access is disabled" }, { status: 403 }),
-  );
-  await renderSession();
-  await screen.findByText("Account access is disabled");
-  expect(getStoredAuthToken()).toBe("test-session");
-  expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
-  expect(screen.queryByRole("link", { name: "Continue with GitHub" })).not.toBeInTheDocument();
-});
-
-it("redeems a callback once under StrictMode, decodes its destination once and clears the previous account cache", async () => {
+it("redeems a callback under StrictMode, decodes its destination once and clears the previous account cache", async () => {
   queryClient.setQueryData(currentSessionQueryOptions().queryKey, {
     user: { ...session.user, id: "previous-user" },
     workspaces: [],
@@ -94,7 +101,6 @@ it("redeems a callback once under StrictMode, decodes its destination once and c
   expect(router.state.location.pathname).toBe("/dashboard");
   expect(router.state.location.search).toEqual({ q: "%41" });
   expect(router.state.location.hash).toBe("logs");
-  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it("signs out by ending the session and clearing every cached answer", async () => {

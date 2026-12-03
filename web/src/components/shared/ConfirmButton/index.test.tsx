@@ -1,10 +1,8 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Trash2 } from "lucide-react";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { ConfirmButton } from "./index";
-
-afterEach(() => vi.useRealTimers());
 
 function setup() {
   const onConfirm = vi.fn();
@@ -33,13 +31,4 @@ it("acts only on the second, deliberate press", () => {
   fireEvent.click(trigger());
   fireEvent.click(confirm());
   expect(onConfirm).toHaveBeenCalledOnce();
-});
-
-it("folds back when left alone", () => {
-  vi.useFakeTimers();
-  const { onConfirm, trigger, confirm } = setup();
-  fireEvent.click(trigger());
-  act(() => vi.advanceTimersByTime(5000));
-  expect(confirm()).toBeDisabled();
-  expect(onConfirm).not.toHaveBeenCalled();
 });

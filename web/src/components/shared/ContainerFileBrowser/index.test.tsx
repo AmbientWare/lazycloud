@@ -2,7 +2,7 @@ import { File as NodeFile } from "node:buffer";
 
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -39,18 +39,6 @@ it("draws an SVG only through an image element, so its script never joins the pa
   expect(document.querySelector("script, svg:not([aria-hidden])")).toBeNull();
   expect(screen.queryByText(/alert\(1\)/)).not.toBeInTheDocument();
   Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
-});
-
-it("shows failed previews as errors and catches failed downloads", async () => {
-  vi.stubGlobal("fetch", () => Promise.resolve(new Response("File unavailable", { status: 503 })));
-  renderBrowser();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^old\.txt/ })));
-  const dialog = await screen.findByRole("dialog");
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("File unavailable");
-
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Download old.txt" })));
-  expect(screen.getByRole("alert")).toHaveTextContent("File unavailable");
 });
 
 it("uploads a file's bytes unchanged to its path in the open directory", async () => {

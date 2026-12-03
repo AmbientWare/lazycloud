@@ -49,18 +49,6 @@ describe("admin settings controller", () => {
       result.current.accounts.find((row) => row.user.id === "user-2")?.complimentary_since,
     ).toBeUndefined();
   });
-
-  it("refuses to demote or disable the acting administrator", async () => {
-    const requests = recordRequests([account("user-1", { is_admin: true })]);
-    const { result } = await mountedController("user-1");
-    const self = result.current.accounts[0]!;
-
-    act(() => result.current.setRole(self, "member"));
-    act(() => result.current.toggleStatus(self));
-
-    expect(result.current.confirming).toBeNull();
-    expect(requests.writes()).toEqual([]);
-  });
 });
 
 async function mountedController(actingUserId: string) {

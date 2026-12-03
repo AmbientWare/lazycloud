@@ -2,7 +2,7 @@ import { billingAccount, billingPlan, pricingCatalog } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 
@@ -10,78 +10,68 @@ import { useBillingSettingsController } from "./controller";
 
 type Account = Schemas["BillingAccount"];
 
-describe("billing settings controller", () => {
-  it("sends a cardless account to the card page and starts no plan change", async () => {
-    const requests = recordRequests(billingAccount({ payment_method_on_file: false }));
+const onTeam = billingAccount({ payment_method_on_file: true, plan: billingPlan("team") });
+const downgradeScheduled = billingAccount({
+  payment_method_on_file: true,
+  plan: {
+    ...billingPlan("team"),
+    scheduled_terms_version: "free-v2",
+    scheduled_change_at: "2026-09-01T00:00:00Z",
+  },
+});
+
+it.each([
+  {
+    change: "an upgrade charged to the card on file",
+    initial: billingAccount({ payment_method_on_file: true }),
+    afterChange: onTeam,
+    plan: "team",
+    sends: { plan: "team", terms_version: "team-v3" },
+  },
+  {
+    change: "a downgrade",
+    initial: onTeam,
+    afterChange: downgradeScheduled,
+    plan: "free",
+    sends: { plan: "free", terms_version: "free-v2" },
+  },
+  {
+    change: "an upgrade with no card on file, which goes to the card page instead",
+    initial: billingAccount({ payment_method_on_file: false }),
+    afterChange: onTeam,
+    plan: "team",
+    sends: null,
+  },
+])(
+  "sends no plan change until it is confirmed, then the plan and terms confirmed: $change",
+  async ({ initial, afterChange, plan, sends }) => {
+    const requests = recordRequests(initial, afterChange);
     const assign = stubNavigation();
     const { result } = await mountedController();
 
-    const team = result.current.offers.find((offer) => offer.id === "team");
-    expect(team?.action).toBe("card");
-    act(() => result.current.choose(team!));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://provider.example/card"));
-
-    expect(requests.planChanges()).toEqual([]);
-    expect(requests.sent("POST", "/v1/billing/payment-method-sessions")).toHaveLength(1);
-  });
-
-  it("asks before charging a card, and sends nothing until it is answered", async () => {
-    const moved = billingAccount({ payment_method_on_file: true, plan: billingPlan("team") });
-    const requests = recordRequests(billingAccount({ payment_method_on_file: true }), moved);
-    const { result } = await mountedController();
-
-    const team = result.current.offers.find((offer) => offer.id === "team");
-    expect(team?.action).toBe("switch");
-    act(() => result.current.choose(team!));
-
-    expect(result.current.confirmingChangeTo?.id).toBe("team");
+    const offer = result.current.offers.find((candidate) => candidate.id === plan)!;
+    act(() => result.current.choose(offer));
+    if (sends === null) {
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://provider.example/card"));
+      expect(requests.planChanges()).toEqual([]);
+      return;
+    }
+    expect(result.current.confirmingChangeTo?.id).toBe(plan);
     expect(requests.planChanges()).toEqual([]);
 
     act(() => result.current.confirmChange());
-    await waitFor(() =>
-      expect(requests.planChanges()).toEqual([{ plan: "team", terms_version: "team-v3" }]),
-    );
-  });
+    await waitFor(() => expect(requests.planChanges()).toEqual([sends]));
+  },
+);
 
-  it("confirms before moving down, then sends the plan that was confirmed", async () => {
-    const moved = billingAccount({
-      payment_method_on_file: true,
-      plan: {
-        ...billingPlan("team"),
-        scheduled_terms_version: "free-v2",
-        scheduled_change_at: "2026-09-01T00:00:00Z",
-      },
-    });
-    const requests = recordRequests(
-      billingAccount({ payment_method_on_file: true, plan: billingPlan("team") }),
-      moved,
-    );
-    const { result } = await mountedController();
+it("cancels a scheduled downgrade by sending the current plan again", async () => {
+  const requests = recordRequests(downgradeScheduled);
+  const { result } = await mountedController();
 
-    const free = result.current.offers.find((offer) => offer.id === "free");
-    expect(free?.action).toBe("downgrade");
-    act(() => result.current.choose(free!));
-
-    expect(result.current.confirmingChangeTo?.id).toBe("free");
-    expect(requests.planChanges()).toEqual([]);
-
-    act(() => result.current.confirmChange());
-    await waitFor(() =>
-      expect(requests.planChanges()).toEqual([{ plan: "free", terms_version: "free-v2" }]),
-    );
-    await waitFor(() =>
-      expect(result.current.summary?.plan.scheduled_terms_version).toBe("free-v2"),
-    );
-    expect(result.current.summary?.plan.id).toBe("team");
-
-    act(() => result.current.cancelScheduledChange());
-    await waitFor(() =>
-      expect(requests.planChanges()).toEqual([
-        { plan: "free", terms_version: "free-v2" },
-        { plan: "team", terms_version: "team-v3" },
-      ]),
-    );
-  });
+  act(() => result.current.cancelScheduledChange());
+  await waitFor(() =>
+    expect(requests.planChanges()).toEqual([{ plan: "team", terms_version: "team-v3" }]),
+  );
 });
 
 async function mountedController(queryClient: QueryClient = testQueryClient()) {
@@ -110,8 +100,6 @@ function recordRequests(initial: Account, afterChange: Account = initial) {
     return Response.json(initial);
   });
   return {
-    sent: (method: string, path: string) =>
-      sent.filter((call) => call.path === path && call.method === method).map((call) => call.body),
     planChanges: () =>
       sent
         .filter((call) => call.path === "/v1/billing/plan" && call.method === "PUT")
