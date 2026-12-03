@@ -93,7 +93,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	labels := a.hostLabels()
 	labels[labelContainer] = c.id
 	labels[labelHandler] = c.handler
-	labels[labelSlots] = strconv.Itoa(c.slots)
+	labels[labelSlots] = strconv.Itoa(c.attempts.slots)
 	httpLabels(labels, c.http)
 	if err := c.podLabels(labels); err != nil {
 		return err
@@ -264,8 +264,8 @@ func (a *Agent) adopt(ctx context.Context) error {
 	}
 	var holders []containertypes.Summary
 	for _, summary := range list {
-		switch summary.Labels[labelKind] {
-		case kindMount:
+		switch summary.Labels[hostproto.KindLabel] {
+		case hostproto.MountKind:
 			continue
 		case kindHolder:
 			holders = append(holders, summary)
@@ -289,12 +289,12 @@ func (a *Agent) adopt(ctx context.Context) error {
 			if err := c.podFromLabels(summary.Labels); err != nil {
 				c.log.Error("container has no readable pod configuration", "error", err)
 			}
-			l, err := listenLink(ctx, c, c.linkDir())
+			l, err := c.listenLink(ctx)
 			if err != nil {
 				return err
 			}
 			c.link, c.started = l, true
-			a.holdGPUs(c, parseGPULabel(summary.Labels[labelGPUs]))
+			a.gpus.hold(c.id, parseGPULabel(summary.Labels[labelGPUs]))
 			disks, err := a.loadLeases(c.id)
 			if err != nil {
 				c.log.Error("reading disk leases failed", "error", err)

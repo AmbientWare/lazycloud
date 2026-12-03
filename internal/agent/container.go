@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"go.opentelemetry.io/otel/attribute"
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -32,8 +33,6 @@ import (
 const (
 	claimWaitSeconds    = 20
 	completeCallTimeout = 15 * time.Second
-	cancelledRetention  = 10 * time.Minute
-	maxCancelled        = 4096
 	exitSettle          = 10 * time.Second
 	stopKillSeconds     = 5
 )
@@ -58,7 +57,6 @@ type container struct {
 	id             string
 	dir            string
 	handler        string
-	slots          int
 	runtime        containerRuntime
 	logs           *logBatcher[*hostproto.LogLine]
 	http           *hostproto.HttpServing
@@ -70,7 +68,6 @@ type container struct {
 	ports          *http.Transport
 	network        networkState
 	disks          diskSet
-	apiCalls       chan struct{}
 	detached       chan struct{}
 
 	work         context.Context
@@ -81,6 +78,7 @@ type container struct {
 	gone         chan struct{}
 	completions  sync.WaitGroup
 	firstServed  chan struct{}
+	attempts     *attempts
 	served       func()
 
 	mu            sync.Mutex
@@ -89,9 +87,6 @@ type container struct {
 	exitedAt      time.Time
 	cleaned       bool
 	started       bool
-	running       map[string]struct{}
-	completing    map[string]struct{}
-	cancelled     cancelledAttempts
 	stopping      bool
 	grace         time.Duration
 	loadError     *hostproto.RunnerError
@@ -102,9 +97,6 @@ type container struct {
 	claiming      bool
 	isBuild       bool
 
-	underAgentMu struct {
-		gpus []string
-	}
 	startup   []*hostproto.StartupStage
 	created   time.Time
 	startSpan trace.Span
@@ -120,22 +112,18 @@ type attemptTrace struct {
 
 func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostproto.HttpServing, phase hostproto.ContainerPhase) *container {
 	c := &container{
-		a:          a,
-		log:        a.log.With("container_id", id),
-		id:         id,
-		dir:        filepath.Join(a.cfg.StateDir, "containers", id),
-		handler:    handler,
-		slots:      max(1, slots),
-		http:       httpServing,
-		phase:      phase,
-		running:    make(map[string]struct{}),
-		completing: make(map[string]struct{}),
-		traces:     make(map[string]attemptTrace),
-		cancelled:  cancelledAttempts{at: make(map[string]time.Time)},
-		slotFree:   make(chan struct{}, 1),
-		gone:       make(chan struct{}),
-		apiCalls:   make(chan struct{}, maxContainerAPICalls),
-		detached:   make(chan struct{}, 1),
+		a:        a,
+		log:      a.log.With("container_id", id),
+		id:       id,
+		dir:      filepath.Join(a.cfg.StateDir, "containers", id),
+		handler:  handler,
+		attempts: newAttempts(max(1, slots)),
+		http:     httpServing,
+		phase:    phase,
+		traces:   make(map[string]attemptTrace),
+		slotFree: make(chan struct{}, 1),
+		gone:     make(chan struct{}),
+		detached: make(chan struct{}, 1),
 	}
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
@@ -161,6 +149,17 @@ func (c *container) workspaceDir() string { return filepath.Join(c.dir, "workspa
 func (c *container) linkDir() string      { return filepath.Join(c.a.cfg.SocketDir, c.id) }
 func (c *container) dockerName() string   { return "lazycloud-" + c.id }
 
+func (c *container) listenLink(ctx context.Context) (*link, error) {
+	return listenLink(ctx, c.linkDir(), linkInputs{
+		container:   c.id,
+		log:         c.log,
+		payload:     c.a.payload,
+		configure:   c.configure,
+		onMessage:   c.onSupervisorMessage,
+		taskContext: c.taskContext,
+	})
+}
+
 func (c *container) configure() *hostproto.Configure {
 	configure := &hostproto.Configure{
 		SecretEnv:     c.runtime.SecretEnv,
@@ -173,7 +172,7 @@ func (c *container) configure() *hostproto.Configure {
 		return configure
 	}
 	configure.Handler = c.handler
-	configure.Slots = arith.ClampInt32(c.slots)
+	configure.Slots = arith.ClampInt32(c.attempts.slots)
 	configure.RunnerCommand = []string{"python3", "-m", "runner"}
 	configure.WorkingDirectory = containerWorkspace
 	configure.InProcess = c.runtime.InProcess
@@ -188,17 +187,12 @@ func (c *container) configure() *hostproto.Configure {
 func (c *container) snapshot() *hostproto.ContainerReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	running := make([]string, 0, len(c.running))
-	for attempt := range c.running {
-		running = append(running, attempt)
-	}
-	slices.Sort(running)
 	return &hostproto.ContainerReport{
 		ContainerId:     c.id,
 		Phase:           c.phase,
 		Exit:            c.exit,
 		ObservedAt:      timestamppb.Now(),
-		RunningAttempts: running,
+		RunningAttempts: c.attempts.running(),
 		Startup:         slices.Clone(c.startup),
 		RestoreFailed:   c.restoreFailed,
 		NetworkVersion:  c.network.reportedVersion(),
@@ -289,17 +283,25 @@ func (h *pendingHolder) settle(prepareErr error) {
 	h.cancel()
 }
 
-func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer) (err error) {
+func startRefusal(spec *hostproto.StartContainer, ociRuntime string, allowPrivilegedDocker bool) error {
 	pod := spec.GetPod()
 	if pod == nil && spec.GetFunction().GetHandler() == "" {
 		return fmt.Errorf("start has neither a function handler nor a pod")
 	}
-	if spec.GetDocker() && c.a.cfg.OCIRuntime != runtimeRunsc && !c.a.cfg.AllowPrivilegedDocker {
-		return fmt.Errorf("this host runs containers with %s, where a Docker daemon needs host privilege; it runs docker_enabled containers only under runsc or with -allow-privileged-docker", c.a.cfg.OCIRuntime)
+	if spec.GetDocker() && ociRuntime != runtimeRunsc && !allowPrivilegedDocker {
+		return fmt.Errorf("this host runs containers with %s, where a Docker daemon needs host privilege; it runs docker_enabled containers only under runsc or with -allow-privileged-docker", ociRuntime)
 	}
 	if spec.GetDocker() && restricts(pod.GetNetwork()) {
 		return fmt.Errorf("a container with docker_enabled cannot limit its network: nested containers would bypass the policy")
 	}
+	return nil
+}
+
+func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer) (err error) {
+	if err := startRefusal(spec, c.a.cfg.OCIRuntime, c.a.cfg.AllowPrivilegedDocker); err != nil {
+		return err
+	}
+	pod := spec.GetPod()
 	var holder *pendingHolder
 	if c.checkpointable {
 		holder = c.startHolderAlongside(ctx)
@@ -315,7 +317,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	var gpus []string
 	if n := int(spec.GetResources().GetGpuCount()); n > 0 {
 		var err error
-		if gpus, err = c.a.allocateGPUs(c, n); err != nil {
+		if gpus, err = c.a.gpus.allocate(c.id, n); err != nil {
 			return err
 		}
 	}
@@ -378,7 +380,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_DISK, diskStart, stageEnd, false)
 	}
 
-	l, err := listenLink(ctx, c, c.linkDir())
+	l, err := c.listenLink(ctx)
 	if err != nil {
 		return err
 	}
@@ -509,6 +511,20 @@ func (c *container) observeExit(ctx context.Context) {
 	c.logs.waitFlushed(flushCtx, c.logs.mark())
 	cancel()
 
+	c.mu.Lock()
+	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, volumeLost: c.volumeLost}
+	c.mu.Unlock()
+	c.exited(exitOf(state, inspectErr, causes))
+}
+
+type exitCauses struct {
+	stopping    bool
+	loadError   *hostproto.RunnerError
+	commandExit *int32
+	volumeLost  string
+}
+
+func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *hostproto.ContainerExit {
 	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED}
 	if inspectErr != nil {
 		exit.Message = inspectErr.Error()
@@ -519,25 +535,23 @@ func (c *container) observeExit(ctx context.Context) {
 			exit.Message += ": " + state.Error
 		}
 	}
-	c.mu.Lock()
 	switch {
-	case c.stopping:
+	case causes.stopping:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_STOPPED
-	case c.loadError != nil:
+	case causes.loadError != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_LOAD_ERROR
-		exit.Error = c.loadError
-		exit.Message = c.loadError.GetMessage()
+		exit.Error = causes.loadError
+		exit.Message = causes.loadError.GetMessage()
 	case inspectErr == nil && state.OOMKilled:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY
-	case c.commandExit != nil:
+	case causes.commandExit != nil:
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_EXITED
-		exit.ExitCode = *c.commandExit
-		exit.Message = fmt.Sprintf("the command exited with code %d", *c.commandExit)
-	case c.volumeLost != "":
-		exit.Message = c.volumeLost
+		exit.ExitCode = *causes.commandExit
+		exit.Message = fmt.Sprintf("the command exited with code %d", *causes.commandExit)
+	case causes.volumeLost != "":
+		exit.Message = causes.volumeLost
 	}
-	c.mu.Unlock()
-	c.exited(exit)
+	return exit
 }
 
 func (c *container) exited(exit *hostproto.ContainerExit) {
@@ -549,7 +563,7 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 	c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
 	c.exit = exit
 	c.exitedAt = time.Now()
-	c.running = map[string]struct{}{}
+	c.attempts.clear()
 	l := c.link
 	span := c.startSpan
 	c.startSpan = nil
@@ -559,6 +573,7 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 		delete(c.traces, attempt)
 	}
 	c.mu.Unlock()
+	c.a.gpus.release(c.id)
 	if span != nil {
 		span.SetStatus(otelcodes.Error, "exited before it was ready: "+exit.GetMessage())
 		span.End()
@@ -738,20 +753,8 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 		c.mu.Unlock()
 		return
 	}
-	running := map[string]struct{}{}
 	now := time.Now()
-	for _, attempt := range ready.GetRunningAttempts() {
-		if !c.cancelled.has(attempt, now) {
-			running[attempt] = struct{}{}
-		}
-	}
-	for _, attempt := range c.link.queuedAttempts() {
-		running[attempt] = struct{}{}
-	}
-	for attempt := range c.completing {
-		running[attempt] = struct{}{}
-	}
-	c.running = running
+	running := c.attempts.reconcile(ready.GetRunningAttempts(), c.link.queuedAttempts(), now)
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_READY
 	var span trace.Span
@@ -771,7 +774,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	}
 	c.signalSlotFree()
 	if changed {
-		c.log.Info("container ready", "running", len(running))
+		c.log.Info("container ready", "running", running)
 		c.report()
 	}
 	if startClaims {
@@ -786,16 +789,10 @@ func (c *container) signalSlotFree() {
 	}
 }
 
-func (c *container) freeSlots() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.slots - len(c.running)
-}
-
 func (c *container) claimLoop(ctx context.Context) {
 	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for ctx.Err() == nil {
-		free := c.freeSlots()
+		free := c.attempts.free()
 		if free <= 0 {
 			select {
 			case <-ctx.Done():
@@ -840,12 +837,11 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 		c.mu.Unlock()
 		return
 	}
-	if c.cancelled.has(attempt, time.Now()) {
+	if !c.attempts.claim(attempt, time.Now()) {
 		c.mu.Unlock()
 		c.log.Info("dropping claimed attempt that was already cancelled", "attempt_id", attempt)
 		return
 	}
-	c.running[attempt] = struct{}{}
 	_, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes( // Completion or cancel ends it.
 		telemetry.Task(task.GetTaskId()), attribute.String("lazycloud."+telemetry.KeyAttempt, attempt),
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID)))
@@ -868,8 +864,7 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 
 func (c *container) cancelAttempt(attempt string) {
 	c.mu.Lock()
-	c.cancelled.add(attempt, time.Now())
-	delete(c.running, attempt)
+	c.attempts.cancel(attempt, time.Now())
 	if t, ok := c.traces[attempt]; ok {
 		t.span.SetStatus(otelcodes.Error, "cancelled")
 		t.span.End()
@@ -885,26 +880,17 @@ func (c *container) cancelAttempt(attempt string) {
 
 func (c *container) onFinished(finished *hostproto.AttemptFinished) {
 	attempt := finished.GetAttemptId()
-	c.mu.Lock()
-	_, running := c.running[attempt]
-	_, completing := c.completing[attempt]
-	if !running || completing {
-		c.mu.Unlock()
+	if wanted, completing := c.attempts.finish(attempt); !wanted {
 		c.log.Debug("ignoring outcome for an attempt that awaits none", "attempt_id", attempt, "completing", completing)
 		return
 	}
-	c.completing[attempt] = struct{}{}
-	c.mu.Unlock()
 	c.served()
 	seq := c.logs.mark()
 	c.completions.Add(1)
 	c.a.goOwned(func(context.Context) {
 		defer c.completions.Done()
 		c.complete(c.work, seq, finished) //nolint:contextcheck // delivery lasts as long as the container's work
-		c.mu.Lock()
-		delete(c.running, attempt)
-		delete(c.completing, attempt)
-		c.mu.Unlock()
+		c.attempts.done(attempt)
 		c.signalSlotFree()
 	})
 }
@@ -986,26 +972,4 @@ func (c *container) taskContext(ctx context.Context, task string) context.Contex
 		}
 	}
 	return ctx
-}
-
-type cancelledAttempts struct {
-	at    map[string]time.Time
-	order []string
-}
-
-func (s *cancelledAttempts) add(attempt string, now time.Time) {
-	if _, known := s.at[attempt]; known {
-		return
-	}
-	for len(s.order) > 0 && (len(s.order) >= maxCancelled || now.Sub(s.at[s.order[0]]) >= cancelledRetention) {
-		delete(s.at, s.order[0])
-		s.order = s.order[1:]
-	}
-	s.at[attempt] = now
-	s.order = append(s.order, attempt)
-}
-
-func (s *cancelledAttempts) has(attempt string, now time.Time) bool {
-	at, known := s.at[attempt]
-	return known && now.Sub(at) < cancelledRetention
 }

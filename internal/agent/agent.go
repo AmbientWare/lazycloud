@@ -60,9 +60,6 @@ const maxSocketPath = 107
 
 const maxMessageBytes = 512 << 20
 
-// ContainerdSocket is the containerd Docker runs on.
-const ContainerdSocket = "/run/containerd/containerd.sock"
-
 const dockerWait = 30 * time.Second
 
 // StopTimeout is how long the agent has to exit once told to stop: its
@@ -182,7 +179,7 @@ type Agent struct {
 	serverConns     []*grpc.ClientConn
 	conns           *connTracker
 	http            *http.Client
-	gpus            []gpuDevice
+	gpus            gpuPool
 	metadata        *imds.Client
 	updatable       bool
 	committed       chan struct{}
@@ -251,8 +248,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("create docker client: %w", err)
 	}
 	defer func() { _ = docker.Close() }()
-	// Docker keeps its images in containerd's moby namespace.
-	ctrd, err := containerd.New(ContainerdSocket, containerd.WithDefaultNamespace("moby"))
+	ctrd, err := containerd.New(layersource.ContainerdSocket, containerd.WithDefaultNamespace(layersource.DockerNamespace))
 	if err != nil {
 		return fmt.Errorf("create containerd client: %w", err)
 	}
@@ -322,7 +318,7 @@ func Run(ctx context.Context, cfg Config) error {
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,
-		gpus:            offered.gpus,
+		gpus:            gpuPool{offered: offered.gpus},
 		bootID:          bootID(),
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},
 		buildCaches:     newBuildCaches(filepath.Join(cfg.StateDir, "build-cache"), buildCacheBytes, cfg.Logger.With("component", "build-cache")),

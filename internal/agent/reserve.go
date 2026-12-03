@@ -124,7 +124,7 @@ func (a *Agent) reserveBlocker(ctx context.Context) string {
 		return err.Error()
 	}
 	for _, summary := range list {
-		if summary.Labels[labelKind] == kindMount {
+		if summary.Labels[hostproto.KindLabel] == hostproto.MountKind {
 			return "a volume is mounted"
 		}
 	}
@@ -151,7 +151,7 @@ func (a *Agent) reserveBlocker(ctx context.Context) string {
 func (a *Agent) driverGPUs(ctx context.Context) int32 {
 	found := int32(0)
 	for _, gpu := range detectGPUs(ctx) {
-		if slices.ContainsFunc(a.gpus, func(offered gpuDevice) bool { return offered.UUID == gpu.UUID }) {
+		if slices.ContainsFunc(a.gpus.offered, func(offered gpuDevice) bool { return offered.UUID == gpu.UUID }) {
 			found++
 		}
 	}

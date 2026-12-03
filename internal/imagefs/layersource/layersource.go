@@ -40,6 +40,11 @@ const (
 	// Snapshotter is the snapshotter's name in containerd's proxy plugins
 	// and Docker's storage driver.
 	Snapshotter = "lazycloud"
+	// ContainerdSocket is the containerd Docker runs on, and
+	// DockerNamespace the containerd namespace Docker keeps its images,
+	// snapshots and leases in.
+	ContainerdSocket = "/run/containerd/containerd.sock"
+	DockerNamespace  = "moby"
 	// Binary is the snapshotter the host runs, a copy of the Executable of
 	// an agent release outside the releases, which updates prune; Unit is
 	// its systemd unit.

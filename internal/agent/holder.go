@@ -7,6 +7,7 @@ import (
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
@@ -41,7 +42,7 @@ func (a *Agent) startHolder(ctx context.Context, c *container) error {
 		return fmt.Errorf("network holder: %w", err)
 	}
 	labels := a.hostLabels()
-	labels[labelKind] = kindHolder
+	labels[hostproto.KindLabel] = kindHolder
 	labels[labelContainer] = c.id
 	pids := int64(holderPids)
 	options := client.ContainerCreateOptions{

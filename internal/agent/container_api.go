@@ -20,8 +20,8 @@ const (
 
 func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 	select {
-	case l.c.apiCalls <- struct{}{}:
-		defer func() { <-l.c.apiCalls }()
+	case l.apiCalls <- struct{}{}:
+		defer func() { <-l.apiCalls }()
 	default:
 		return status.Errorf(codes.ResourceExhausted, "more than %d container API calls are in flight", maxContainerAPICalls)
 	}
@@ -32,13 +32,13 @@ func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 	if first.GetHead() == nil {
 		return status.Error(codes.InvalidArgument, "the first message must carry the request head")
 	}
-	first.Head.ContainerId = l.c.id
+	first.Head.ContainerId = l.container
 	if len(first.GetBody()) > maxContainerAPIBody {
 		return status.Error(codes.ResourceExhausted, "the request body is too large")
 	}
-	ctx, cancel := context.WithCancel(l.c.taskContext(stream.Context(), taskOf(first.GetHead())))
+	ctx, cancel := context.WithCancel(l.taskContext(stream.Context(), taskOf(first.GetHead())))
 	defer cancel()
-	up, err := l.c.a.payload.ContainerAPI(ctx)
+	up, err := l.payload.ContainerAPI(ctx)
 	if err != nil {
 		return fmt.Errorf("open container API call: %w", err)
 	}

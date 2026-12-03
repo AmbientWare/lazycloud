@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/AmbientWare/lazycloud/internal/agent"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
@@ -54,8 +53,8 @@ func installSnapshotter(executable string, out io.Writer) error {
 	if err := checkDocker(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(agent.ContainerdSocket); err != nil {
-		return fmt.Errorf("the snapshotter needs Docker on the system containerd at %s: %w", agent.ContainerdSocket, err)
+	if _, err := os.Stat(layersource.ContainerdSocket); err != nil {
+		return fmt.Errorf("the snapshotter needs Docker on the system containerd at %s: %w", layersource.ContainerdSocket, err)
 	}
 	active := exec.CommandContext(context.Background(), "systemctl", "is-active", "--quiet", layersource.Unit).Run() == nil
 	if active {

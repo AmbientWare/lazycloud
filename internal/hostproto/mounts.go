@@ -11,6 +11,13 @@ import (
 // runs; the agent caps each mounter at it.
 const MounterMemoryBytes = 768 << 20
 
+// KindLabel is the Docker label an agent puts on each container it runs
+// beside a workload, and MountKind its value on a volume mounter.
+const (
+	KindLabel = "lazycloud.kind"
+	MountKind = "volume-mount"
+)
+
 // MaxVolumeReads bounds the objects one volume trace records. The server
 // stores traces under the same bound.
 const MaxVolumeReads = 256

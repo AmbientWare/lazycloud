@@ -199,7 +199,7 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 		return fmt.Errorf("encode netfilter rules: %w", err)
 	}
 	labels := a.hostLabels()
-	labels[labelKind] = kindNetfilter
+	labels[hostproto.KindLabel] = kindNetfilter
 	name := "lazycloud-net-" + c.id + "-" + uuid.NewString()[:8]
 	pids := int64(netfilterPids)
 	options := client.ContainerCreateOptions{

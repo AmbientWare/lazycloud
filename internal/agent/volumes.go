@@ -35,9 +35,7 @@ import (
 )
 
 const (
-	labelKind       = "lazycloud.kind"
 	labelWorkspace  = "lazycloud.workspace"
-	kindMount       = "volume-mount"
 	grantWait       = time.Minute
 	mountWait       = 30 * time.Second
 	mountPoll       = 100 * time.Millisecond
@@ -816,7 +814,7 @@ while kill -0 $pid 2>/dev/null; do wait $pid; done
 umount -l %[1]s 2>/dev/null
 exit 1`, target, strings.Join(quoted, " "))
 	labels := v.a.hostLabels()
-	labels[labelKind] = kindMount
+	labels[hostproto.KindLabel] = hostproto.MountKind
 	labels[labelContainer] = m.container
 	if m.workspace != "" {
 		labels[labelWorkspace] = m.workspace
@@ -963,7 +961,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	live := map[string]*mounter{}
 	var dead []*mounter
 	for _, s := range summaries {
-		if s.Labels[labelKind] != kindMount || len(s.Names) == 0 {
+		if s.Labels[hostproto.KindLabel] != hostproto.MountKind || len(s.Names) == 0 {
 			continue
 		}
 		m := v.newMounter(strings.TrimPrefix(s.Names[0], "/"), s.Labels[labelContainer], s.Labels[labelWorkspace])
@@ -979,7 +977,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	var lost []string
 	for _, s := range summaries {
 		id := s.Labels[labelContainer]
-		if s.Labels[labelKind] != "" || s.State != containertypes.StateRunning || v.a.lookup(id) == nil {
+		if s.Labels[hostproto.KindLabel] != "" || s.State != containertypes.StateRunning || v.a.lookup(id) == nil {
 			continue
 		}
 	points:

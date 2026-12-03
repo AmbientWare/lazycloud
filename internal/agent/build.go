@@ -221,7 +221,7 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 		}
 		var gpu *buildGPU
 		if n := int(spec.GetResources().GetGpuCount()); n > 0 {
-			gpus, err := c.a.allocateGPUs(c, n)
+			gpus, err := c.a.gpus.allocate(c.id, n)
 			if err != nil {
 				return err
 			}

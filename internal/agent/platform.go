@@ -63,8 +63,8 @@ func (a *Agent) runningPlatformImages(ctx context.Context) ([]string, error) {
 	}
 	var out []string
 	for _, summary := range list {
-		switch summary.Labels[labelKind] {
-		case kindMount, kindHolder:
+		switch summary.Labels[hostproto.KindLabel] {
+		case hostproto.MountKind, kindHolder:
 			if !slices.Contains(out, summary.Image) {
 				out = append(out, summary.Image)
 			}

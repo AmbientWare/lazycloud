@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,12 +22,22 @@ const (
 	anyUserLinkDirMode = os.ModeSticky | 0o777
 )
 
+type linkInputs struct {
+	container   string
+	log         *slog.Logger
+	payload     hostproto.HostServiceClient
+	configure   func() *hostproto.Configure
+	onMessage   func(context.Context, *hostproto.SupervisorMessage)
+	taskContext func(ctx context.Context, task string) context.Context
+}
+
 type link struct {
 	hostproto.UnimplementedContainerLinkServer
-	c        *container
+	linkInputs
 	path     string
 	listener net.Listener
 	server   *grpc.Server
+	apiCalls chan struct{}
 
 	mu     sync.Mutex
 	queue  []*hostproto.SupervisorCommand
@@ -37,14 +48,14 @@ type link struct {
 	goroutines sync.WaitGroup
 }
 
-func listenLink(ctx context.Context, c *container, dir string) (*link, error) {
+func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create link directory: %w", err)
 	}
 	if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
-	l := &link{c: c, path: filepath.Join(dir, linkSocketName)}
+	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls)}
 	listener, err := l.listen(ctx)
 	if err != nil {
 		return nil, err
@@ -165,7 +176,7 @@ func (l *link) enqueue(command *hostproto.SupervisorCommand) {
 	if l.closed || len(l.queue) >= maxLinkQueue {
 		closed := l.closed
 		l.mu.Unlock()
-		l.c.log.Warn("dropping supervisor command", "closed", closed)
+		l.log.Warn("dropping supervisor command", "closed", closed)
 		return
 	}
 	l.queue = append(l.queue, command)
@@ -231,7 +242,7 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 		l.mu.Unlock()
 	}()
 
-	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.c.configure()}}); err != nil {
+	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.configure()}}); err != nil {
 		return fmt.Errorf("send configure: %w", err)
 	}
 	l.goroutines.Go(func() {
@@ -241,7 +252,7 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 			if err != nil {
 				return
 			}
-			l.c.onSupervisorMessage(ctx, message)
+			l.onMessage(ctx, message)
 		}
 	})
 	for {
