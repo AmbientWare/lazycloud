@@ -41,7 +41,7 @@ func (q *Queries) InsertFeedback(ctx context.Context, arg InsertFeedbackParams) 
 
 const listFeedback = `-- name: ListFeedback :many
 select f.id, f.kind, f.message, f.created_at,
-       u.id as user_id, u.email, u.display_name, u.avatar_url, u.github_login, u.is_admin, u.status,
+       u.id as user_id, u.email, u.display_name, u.avatar_url, u.is_admin, u.status,
        u.created_at as user_created_at
 from feedback f
 join users u on u.id = f.user_id
@@ -49,7 +49,7 @@ where f.deleted_at is null
   and ($1::uuid is null or f.id < $1::uuid)
   and ($2::text is null or f.kind = $2::text)
   and ($3::text = '' or f.message ilike $3::text or u.email ilike $3::text
-       or u.display_name ilike $3::text or u.github_login ilike $3::text)
+       or u.display_name ilike $3::text)
 order by f.id desc
 limit $4
 `
@@ -70,7 +70,6 @@ type ListFeedbackRow struct {
 	Email         *string
 	DisplayName   string
 	AvatarUrl     string
-	GithubLogin   string
 	IsAdmin       bool
 	Status        string
 	UserCreatedAt time.Time
@@ -100,7 +99,6 @@ func (q *Queries) ListFeedback(ctx context.Context, arg ListFeedbackParams) ([]L
 			&i.Email,
 			&i.DisplayName,
 			&i.AvatarUrl,
-			&i.GithubLogin,
 			&i.IsAdmin,
 			&i.Status,
 			&i.UserCreatedAt,

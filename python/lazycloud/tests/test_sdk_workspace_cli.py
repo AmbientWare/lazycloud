@@ -54,7 +54,6 @@ class _Workspaces:
             "email": "dev@example.com",
             "display_name": "Dev",
             "avatar_url": "",
-            "github_login": "dev",
             "is_admin": False,
             "status": "active",
             "created_at": "2026-09-01T00:00:00Z",

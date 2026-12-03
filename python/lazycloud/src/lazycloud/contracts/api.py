@@ -2841,14 +2841,9 @@ class SshHostPage(APIModel):
 
 class User(APIModel):
     id: UUID
-    email: Annotated[
-        str, Field(description="Empty when GitHub reported no verified primary address.")
-    ]
+    email: Annotated[str, Field(description="Empty when sign-in reported no verified address.")]
     display_name: str
     avatar_url: str
-    github_login: Annotated[
-        str, Field(description="Empty for accounts that have not signed in with GitHub.")
-    ]
     is_admin: Annotated[bool, Field(description="Platform administrators reach every workspace.")]
     status: UserStatus
     created_at: AwareDatetime

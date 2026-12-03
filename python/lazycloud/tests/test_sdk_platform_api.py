@@ -1032,7 +1032,6 @@ def _me(*workspaces: str, owned: str = "") -> Reply:
                 "email": "dev@example.com",
                 "display_name": "Dev",
                 "avatar_url": "",
-                "github_login": "dev",
                 "is_admin": False,
                 "status": "active",
                 "created_at": NOW,

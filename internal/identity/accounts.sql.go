@@ -68,36 +68,6 @@ func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const insertGitHubUser = `-- name: InsertGitHubUser :one
-insert into users (email, display_name, avatar_url, github_user_id, github_login)
-select case when exists (select 1 from users o where o.email = $1::text) then null
-            else $1::text end,
-       $2, $3, $4, $5
-returning id
-`
-
-type InsertGitHubUserParams struct {
-	Email        *string
-	DisplayName  string
-	AvatarUrl    string
-	GithubUserID *int64
-	GithubLogin  string
-}
-
-// The account takes the email unless another account already holds it.
-func (q *Queries) InsertGitHubUser(ctx context.Context, arg InsertGitHubUserParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, insertGitHubUser,
-		arg.Email,
-		arg.DisplayName,
-		arg.AvatarUrl,
-		arg.GithubUserID,
-		arg.GithubLogin,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const insertSession = `-- name: InsertSession :one
 with signed_in as (insert into sign_ins (user_id) values ($1))
 insert into sessions (user_id, token_hash, expires_at)
@@ -119,13 +89,41 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (u
 	return id, err
 }
 
-const lockGitHubSubject = `-- name: LockGitHubSubject :exec
-select pg_advisory_xact_lock(hashtextextended('github-user:' || $1::bigint, 0))
+const insertSignedInUser = `-- name: InsertSignedInUser :one
+insert into users (email, display_name, avatar_url, workos_user_id)
+select case when exists (select 1 from users o where lower(o.email) = lower($1::text)) then null
+            else $1::text end,
+       coalesce($2::text, ''), coalesce($3::text, ''), $4::text
+returning id
 `
 
-// Serializes first sign-ins of one GitHub account, so it gets one user.
-func (q *Queries) LockGitHubSubject(ctx context.Context, githubUserID int64) error {
-	_, err := q.db.Exec(ctx, lockGitHubSubject, githubUserID)
+type InsertSignedInUserParams struct {
+	Email        *string
+	DisplayName  *string
+	AvatarUrl    *string
+	WorkosUserID string
+}
+
+// The account takes the email unless another account already holds it.
+func (q *Queries) InsertSignedInUser(ctx context.Context, arg InsertSignedInUserParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertSignedInUser,
+		arg.Email,
+		arg.DisplayName,
+		arg.AvatarUrl,
+		arg.WorkosUserID,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSignInSubject = `-- name: LockSignInSubject :exec
+select pg_advisory_xact_lock(hashtextextended('workos-user:' || $1::text, 0))
+`
+
+// Serializes first sign-ins of one WorkOS user, so it gets one account.
+func (q *Queries) LockSignInSubject(ctx context.Context, workosUserID string) error {
+	_, err := q.db.Exec(ctx, lockSignInSubject, workosUserID)
 	return err
 }
 
@@ -188,7 +186,7 @@ func (q *Queries) TakenWorkspaceNames(ctx context.Context, names []string) ([]st
 }
 
 const unlinkedUserByEmail = `-- name: UnlinkedUserByEmail :one
-select id, status from users where lower(email) = lower($1::text) and github_user_id is null for update
+select id, status from users where lower(email) = lower($1::text) and workos_user_id is null for update
 `
 
 type UnlinkedUserByEmailRow struct {
@@ -196,7 +194,6 @@ type UnlinkedUserByEmailRow struct {
 	Status string
 }
 
-// An account made by the admin command that GitHub has not reached yet.
 func (q *Queries) UnlinkedUserByEmail(ctx context.Context, email string) (UnlinkedUserByEmailRow, error) {
 	row := q.db.QueryRow(ctx, unlinkedUserByEmail, email)
 	var i UnlinkedUserByEmailRow
@@ -204,60 +201,57 @@ func (q *Queries) UnlinkedUserByEmail(ctx context.Context, email string) (Unlink
 	return i, err
 }
 
-const updateGitHubProfile = `-- name: UpdateGitHubProfile :exec
+const updateSignInProfile = `-- name: UpdateSignInProfile :exec
 update users u
-set display_name = $1, avatar_url = $2,
-    github_user_id = $3, github_login = $4,
+set display_name = coalesce($1::text, u.display_name),
+    avatar_url = coalesce($2::text, u.avatar_url),
+    workos_user_id = $3::text,
     email = case
-        when $5::text is null then u.email
-        when exists (select 1 from users o where o.email = $5::text and o.id <> u.id) then u.email
-        else $5::text
+        when $4::text is null then u.email
+        when exists (select 1 from users o where lower(o.email) = lower($4::text) and o.id <> u.id) then u.email
+        else $4::text
     end,
     updated_at = now()
-where u.id = $6
+where u.id = $5
 `
 
-type UpdateGitHubProfileParams struct {
-	DisplayName  string
-	AvatarUrl    string
-	GithubUserID *int64
-	GithubLogin  string
+type UpdateSignInProfileParams struct {
+	DisplayName  *string
+	AvatarUrl    *string
+	WorkosUserID string
 	Email        *string
 	ID           uuid.UUID
 }
 
-// The email follows GitHub's verified primary address unless another
-// account holds it.
-func (q *Queries) UpdateGitHubProfile(ctx context.Context, arg UpdateGitHubProfileParams) error {
-	_, err := q.db.Exec(ctx, updateGitHubProfile,
+func (q *Queries) UpdateSignInProfile(ctx context.Context, arg UpdateSignInProfileParams) error {
+	_, err := q.db.Exec(ctx, updateSignInProfile,
 		arg.DisplayName,
 		arg.AvatarUrl,
-		arg.GithubUserID,
-		arg.GithubLogin,
+		arg.WorkosUserID,
 		arg.Email,
 		arg.ID,
 	)
 	return err
 }
 
-const userByGitHubID = `-- name: UserByGitHubID :one
-select id, status from users where github_user_id = $1 for update
+const userByWorkOSID = `-- name: UserByWorkOSID :one
+select id, status from users where workos_user_id = $1::text for update
 `
 
-type UserByGitHubIDRow struct {
+type UserByWorkOSIDRow struct {
 	ID     uuid.UUID
 	Status string
 }
 
-func (q *Queries) UserByGitHubID(ctx context.Context, githubUserID *int64) (UserByGitHubIDRow, error) {
-	row := q.db.QueryRow(ctx, userByGitHubID, githubUserID)
-	var i UserByGitHubIDRow
+func (q *Queries) UserByWorkOSID(ctx context.Context, workosUserID string) (UserByWorkOSIDRow, error) {
+	row := q.db.QueryRow(ctx, userByWorkOSID, workosUserID)
+	var i UserByWorkOSIDRow
 	err := row.Scan(&i.ID, &i.Status)
 	return i, err
 }
 
 const userProfile = `-- name: UserProfile :one
-select id, email, display_name, avatar_url, github_login, is_admin, status, created_at
+select id, email, display_name, avatar_url, is_admin, status, created_at
 from users where id = $1
 `
 
@@ -266,7 +260,6 @@ type UserProfileRow struct {
 	Email       *string
 	DisplayName string
 	AvatarUrl   string
-	GithubLogin string
 	IsAdmin     bool
 	Status      string
 	CreatedAt   time.Time
@@ -280,7 +273,6 @@ func (q *Queries) UserProfile(ctx context.Context, id uuid.UUID) (UserProfileRow
 		&i.Email,
 		&i.DisplayName,
 		&i.AvatarUrl,
-		&i.GithubLogin,
 		&i.IsAdmin,
 		&i.Status,
 		&i.CreatedAt,

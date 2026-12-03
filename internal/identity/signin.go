@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -33,25 +34,24 @@ const (
 	SessionMaxAge  = 30 * 24 * time.Hour
 	sessionRenewal = 24 * time.Hour
 	SignInTTL      = 10 * time.Minute
-	// GitHubCallbackPath is where GitHub returns the browser, under the
+	// SignInCallbackPath is where WorkOS returns the browser, under the
 	// public URL.
-	GitHubCallbackPath = "/auth/github/callback"
+	SignInCallbackPath = "/auth/callback"
 	sessionPrefix      = "lcs_"
 )
 
-// GitHubConfig is the GitHub App people sign in through. OAuthURL and
-// APIURL default to github.com and api.github.com.
-type GitHubConfig struct {
-	ClientID     string
-	ClientSecret string
-	OAuthURL     string
-	APIURL       string
+// WorkOSConfig is the WorkOS environment people sign in through. Its hosted
+// page offers every method the environment enables, an organization's
+// single sign-on included. APIURL defaults to api.workos.com.
+type WorkOSConfig struct {
+	ClientID string
+	APIKey   string
+	APIURL   string
 }
 
 // Sign-in failures the browser is told about by name.
 var (
-	// ErrSignInUnavailable means GitHub sign-in is not configured.
-	ErrSignInUnavailable = errors.New("github sign-in is not configured")
+	ErrSignInUnavailable = errors.New("sign-in is not configured")
 	// ErrSignInState means the sign-in expired, was replayed or did not
 	// start in this browser.
 	ErrSignInState = errors.New("sign-in state is invalid")
@@ -61,29 +61,29 @@ var (
 	ErrAccountDisabled = errors.New("account is disabled")
 )
 
-// GitHubError is a failed call to GitHub. Refused means GitHub rejected
-// this request and the same attempt will be rejected again; otherwise
-// GitHub failed and a later attempt may succeed.
-type GitHubError struct {
+// WorkOSError is a failed call to WorkOS. Refused means WorkOS rejected
+// this sign-in and the same attempt will be rejected again; otherwise
+// WorkOS failed or rejected our credentials, and a later attempt may
+// succeed.
+type WorkOSError struct {
 	Refused bool
 	Message string
 }
 
-func (e *GitHubError) Error() string { return "github: " + e.Message }
+func (e *WorkOSError) Error() string { return "workos: " + e.Message }
 
-type gitHub struct {
-	cfg         GitHubConfig
+type workOS struct {
+	cfg         WorkOSConfig
 	redirectURI string
 	client      *http.Client
 }
 
-func newGitHub(cfg GitHubConfig, redirectURI string) *gitHub {
-	cfg.OAuthURL = strings.TrimRight(cmp.Or(cfg.OAuthURL, "https://github.com"), "/")
-	cfg.APIURL = strings.TrimRight(cmp.Or(cfg.APIURL, "https://api.github.com"), "/")
-	return &gitHub{cfg: cfg, redirectURI: redirectURI, client: &http.Client{Timeout: 10 * time.Second}}
+func newWorkOS(cfg WorkOSConfig, redirectURI string) *workOS {
+	cfg.APIURL = strings.TrimRight(cmp.Or(cfg.APIURL, "https://api.workos.com"), "/")
+	return &workOS{cfg: cfg, redirectURI: redirectURI, client: &http.Client{Timeout: 10 * time.Second}}
 }
 
-func (g *gitHub) configured() bool { return g.cfg.ClientID != "" && g.cfg.ClientSecret != "" }
+func (w *workOS) configured() bool { return w.cfg.ClientID != "" && w.cfg.APIKey != "" }
 
 // SignInStart is where to send the browser and the cookie to set first.
 type SignInStart struct {
@@ -93,12 +93,12 @@ type SignInStart struct {
 	Cookie string
 }
 
-// BeginSignIn starts a GitHub sign-in that returns to returnTo, a path on
-// this origin. The state travels through GitHub and back; the verifier and
+// BeginSignIn starts a sign-in that returns to returnTo, a path on this
+// origin. The state travels through WorkOS and back; the verifier and
 // return path stay in the browser's cookie, so nothing is stored until the
 // sign-in completes.
 func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
-	if !i.github.configured() {
+	if !i.workos.configured() {
 		return SignInStart{}, ErrSignInUnavailable
 	}
 	if err := CheckReturnPath(returnTo); err != nil {
@@ -114,14 +114,20 @@ func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
 	}
 	challenge := sha256.Sum256([]byte(verifier))
 	query := url.Values{
-		"client_id":             {i.github.cfg.ClientID},
-		"redirect_uri":          {i.github.redirectURI},
+		"response_type":         {"code"},
+		"client_id":             {i.workos.cfg.ClientID},
+		"redirect_uri":          {i.workos.redirectURI},
+		"provider":              {"authkit"},
 		"state":                 {state},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
+		// The LazyCloud session is the only one that keeps a person signed
+		// in. Without this a WorkOS session left from an earlier sign-in
+		// would sign the same person back in after they signed out.
+		"max_age": {"0"},
 	}
 	return SignInStart{
-		AuthorizeURL: i.github.cfg.OAuthURL + "/login/oauth/authorize?" + query.Encode(),
+		AuthorizeURL: i.workos.cfg.APIURL + "/user_management/authorize?" + query.Encode(),
 		Cookie:       state + "." + verifier + "." + base64.RawURLEncoding.EncodeToString([]byte(returnTo)),
 	}, nil
 }
@@ -162,11 +168,11 @@ type Session struct {
 	ReturnTo string
 }
 
-// CompleteSignIn finishes a GitHub sign-in: it checks state against the
-// cookie BeginSignIn set, redeems code with GitHub, finds or creates the
-// account and its owned workspace, and opens a session.
+// CompleteSignIn finishes a sign-in: it checks state against the cookie
+// BeginSignIn set, redeems code with WorkOS, finds or creates the account
+// and its owned workspace, and opens a session.
 func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code string) (Session, error) {
-	if !i.github.configured() {
+	if !i.workos.configured() {
 		return Session{}, ErrSignInUnavailable
 	}
 	parts := strings.Split(cookie, ".")
@@ -178,7 +184,7 @@ func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code strin
 	if err != nil || CheckReturnPath(string(returnTo)) != nil {
 		return Session{}, ErrSignInState
 	}
-	profile, err := i.github.identify(ctx, code, parts[1])
+	profile, err := i.workos.identify(ctx, code, parts[1])
 	if err != nil {
 		return Session{}, err
 	}
@@ -195,7 +201,7 @@ func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code strin
 			}
 		}
 		if _, err := q.OwnedWorkspace(ctx, uuid.UUID(user)); errors.Is(err, pgx.ErrNoRows) {
-			name, err := availableWorkspaceName(ctx, q, profile.Login, user)
+			name, err := availableWorkspaceName(ctx, q, profile.claimedMailbox(), user)
 			if err != nil {
 				return err
 			}
@@ -215,27 +221,24 @@ func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code strin
 	return session, nil
 }
 
-func resolveAccount(ctx context.Context, q *Queries, profile gitHubProfile) (UserID, bool, error) {
-	if err := q.LockGitHubSubject(ctx, profile.ID); err != nil {
-		return UserID{}, false, fmt.Errorf("lock github identity: %w", err)
+func resolveAccount(ctx context.Context, q *Queries, profile signInProfile) (UserID, bool, error) {
+	if err := q.LockSignInSubject(ctx, profile.WorkOSUserID); err != nil {
+		return UserID{}, false, fmt.Errorf("lock sign-in subject: %w", err)
 	}
-	var email *string
-	if profile.Email != "" {
-		email = &profile.Email
-	}
+	email := profile.VerifiedEmail
 	update := func(id uuid.UUID, status string) (UserID, error) {
 		if UserStatus(status) != UserActive {
 			return UserID{}, ErrAccountDisabled
 		}
-		if err := q.UpdateGitHubProfile(ctx, UpdateGitHubProfileParams{
-			DisplayName: profile.DisplayName, AvatarUrl: profile.AvatarURL, GithubUserID: &profile.ID,
-			GithubLogin: profile.Login, Email: email, ID: id,
+		if err := q.UpdateSignInProfile(ctx, UpdateSignInProfileParams{
+			DisplayName: profile.DisplayName, AvatarUrl: profile.AvatarURL, WorkosUserID: profile.WorkOSUserID,
+			Email: email, ID: id,
 		}); err != nil {
 			return UserID{}, fmt.Errorf("update account profile: %w", err)
 		}
 		return UserID(id), nil
 	}
-	existing, err := q.UserByGitHubID(ctx, &profile.ID)
+	existing, err := q.UserByWorkOSID(ctx, profile.WorkOSUserID)
 	if err == nil {
 		id, err := update(existing.ID, existing.Status)
 		return id, false, err
@@ -253,9 +256,8 @@ func resolveAccount(ctx context.Context, q *Queries, profile gitHubProfile) (Use
 			return UserID{}, false, fmt.Errorf("read account by email: %w", err)
 		}
 	}
-	id, err := q.InsertGitHubUser(ctx, InsertGitHubUserParams{
-		Email: email, DisplayName: profile.DisplayName, AvatarUrl: profile.AvatarURL,
-		GithubUserID: &profile.ID, GithubLogin: profile.Login,
+	id, err := q.InsertSignedInUser(ctx, InsertSignedInUserParams{
+		Email: email, DisplayName: profile.DisplayName, AvatarUrl: profile.AvatarURL, WorkosUserID: profile.WorkOSUserID,
 	})
 	if err != nil {
 		return UserID{}, false, fmt.Errorf("insert account: %w", err)
@@ -263,23 +265,19 @@ func resolveAccount(ctx context.Context, q *Queries, profile gitHubProfile) (Use
 	return UserID(id), true, nil
 }
 
-func signUpAlert(p gitHubProfile) notifications.Alert {
-	email := p.Email
-	if email == "" {
-		email = "None verified"
-	}
-	facts := []notifications.Fact{{Label: "GitHub", Value: p.Login, Link: "https://github.com/" + p.Login}}
-	if p.DisplayName != "" {
-		facts = append(facts, notifications.Fact{Label: "Name", Value: p.DisplayName})
+func signUpAlert(p signInProfile) notifications.Alert {
+	var facts []notifications.Fact
+	if p.DisplayName != nil {
+		facts = append(facts, notifications.Fact{Label: "Name", Value: *p.DisplayName})
 	}
 	return notifications.Alert{
-		Subject: "New sign-up: " + p.Login,
-		Facts:   append(facts, notifications.Fact{Label: "Email", Value: email}),
+		Subject: "New sign-up: " + p.ClaimedAddress,
+		Facts:   append(facts, notifications.Fact{Label: "Email", Value: pick.Or(p.VerifiedEmail, "None verified")}),
 	}
 }
 
-func availableWorkspaceName(ctx context.Context, q *Queries, login string, user UserID) (string, error) {
-	base := workspaceNameFrom(login)
+func availableWorkspaceName(ctx context.Context, q *Queries, mailbox string, user UserID) (string, error) {
+	base := workspaceNameFrom(mailbox)
 	var candidates []string
 	if base != "" {
 		candidates = append(candidates, base)
@@ -303,9 +301,9 @@ func availableWorkspaceName(ctx context.Context, q *Queries, login string, user 
 	return "workspace-" + user.String(), nil
 }
 
-func workspaceNameFrom(login string) string {
+func workspaceNameFrom(mailbox string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(login) {
+	for _, r := range strings.ToLower(mailbox) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 		} else {
@@ -368,7 +366,6 @@ type User struct {
 	Email       string
 	DisplayName string
 	AvatarURL   string
-	GitHubLogin string
 	IsAdmin     bool
 	Status      UserStatus
 	CreatedAt   time.Time
@@ -386,108 +383,82 @@ func (i *Identity) Me(ctx context.Context, p Principal) (User, error) {
 	return userFrom(row), nil
 }
 
-type gitHubProfile struct {
-	ID          int64
-	Login       string
-	DisplayName string
-	AvatarURL   string
-	// Email is the verified primary address, or empty.
-	Email string
+type signInProfile struct {
+	WorkOSUserID   string
+	VerifiedEmail  *string
+	ClaimedAddress string
+	DisplayName    *string
+	AvatarURL      *string
 }
 
-func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubProfile, error) {
-	form := url.Values{
-		"client_id": {g.cfg.ClientID}, "client_secret": {g.cfg.ClientSecret}, "code": {code},
-		"redirect_uri": {g.redirectURI}, "code_verifier": {verifier},
-	}
-	var exchanged struct {
-		AccessToken      string `json:"access_token"`
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.cfg.OAuthURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return gitHubProfile{}, fmt.Errorf("build github token request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	if err := g.do(req, &exchanged); err != nil {
-		return gitHubProfile{}, err
-	}
-	// GitHub answers a rejected code with 200 and an error field.
-	if exchanged.Error != "" {
-		return gitHubProfile{}, &GitHubError{Refused: true, Message: "authorization rejected: " + exchanged.Error}
-	}
-	if exchanged.AccessToken == "" {
-		return gitHubProfile{}, &GitHubError{Message: "no access token returned"}
-	}
-	var account struct {
-		ID        int64   `json:"id"`
-		Login     string  `json:"login"`
-		Name      *string `json:"name"`
-		AvatarURL string  `json:"avatar_url"`
-	}
-	if err := g.get(ctx, "/user", exchanged.AccessToken, &account); err != nil {
-		return gitHubProfile{}, err
-	}
-	if account.ID <= 0 {
-		return gitHubProfile{}, &GitHubError{Message: "account has no id"}
-	}
-	var emails []struct {
-		Email    string `json:"email"`
-		Primary  bool   `json:"primary"`
-		Verified bool   `json:"verified"`
-	}
-	if err := g.get(ctx, "/user/emails", exchanged.AccessToken, &emails); err != nil {
-		var ghErr *GitHubError
-		if errors.As(err, &ghErr) && ghErr.Refused {
-			// The App lacks the "Email addresses (read-only)" permission;
-			// treating that as "no email" would hide a deployment mistake.
-			return gitHubProfile{}, &GitHubError{Message: "email addresses refused; the GitHub App needs the Email addresses (read-only) permission"}
-		}
-		return gitHubProfile{}, err
-	}
-	profile := gitHubProfile{ID: account.ID, Login: account.Login, DisplayName: account.Login, AvatarURL: account.AvatarURL}
-	if account.Name != nil && *account.Name != "" {
-		profile.DisplayName = *account.Name
-	}
-	for _, e := range emails {
-		if e.Primary && e.Verified {
-			profile.Email = e.Email
-		}
-	}
-	return profile, nil
+func (p signInProfile) claimedMailbox() string {
+	mailbox, _, _ := strings.Cut(p.ClaimedAddress, "@")
+	return mailbox
 }
 
-func (g *gitHub) get(ctx context.Context, path, accessToken string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.cfg.APIURL+path, nil)
+func (w *workOS) identify(ctx context.Context, code, verifier string) (signInProfile, error) {
+	body, err := json.Marshal(map[string]string{
+		"client_id": w.cfg.ClientID, "client_secret": w.cfg.APIKey, "grant_type": "authorization_code",
+		"code": code, "code_verifier": verifier,
+	})
 	if err != nil {
-		return fmt.Errorf("build github request: %w", err)
+		return signInProfile{}, fmt.Errorf("encode workos authentication: %w", err)
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	return g.do(req, out)
-}
-
-func (g *gitHub) do(req *http.Request, out any) error {
-	resp, err := g.client.Do(req)
+	const path = "/user_management/authenticate"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.cfg.APIURL+path, bytes.NewReader(body))
 	if err != nil {
-		return &GitHubError{Message: "request failed: " + err.Error()}
+		return signInProfile{}, fmt.Errorf("build workos authentication: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return signInProfile{}, &WorkOSError{Message: "request failed: " + err.Error()}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return &GitHubError{Message: "read answer: " + err.Error()}
+		return signInProfile{}, &WorkOSError{Message: "read answer: " + err.Error()}
 	}
 	if resp.StatusCode >= 300 {
-		return &GitHubError{
-			Refused: resp.StatusCode >= 400 && resp.StatusCode < 500,
-			Message: req.URL.Path + " answered " + strconv.Itoa(resp.StatusCode),
+		// WorkOS names an OAuth failure in error and others in code.
+		var failure struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		reason := "with an unreadable body"
+		if json.Unmarshal(data, &failure) == nil {
+			reason = cmp.Or(failure.Error, failure.Code)
+		}
+		ourCredentialsRejected := reason == "invalid_client" || resp.StatusCode == http.StatusUnauthorized
+		retryLater := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout
+		return signInProfile{}, &WorkOSError{
+			Refused: resp.StatusCode >= 400 && resp.StatusCode < 500 && !ourCredentialsRejected && !retryLater,
+			Message: strings.TrimSpace(path + " answered " + strconv.Itoa(resp.StatusCode) + " " + reason),
 		}
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return &GitHubError{Message: req.URL.Path + " answered unreadable JSON"}
+	var answer struct {
+		User struct {
+			ID                string  `json:"id"`
+			Email             string  `json:"email"`
+			EmailVerified     bool    `json:"email_verified"`
+			FirstName         *string `json:"first_name"`
+			LastName          *string `json:"last_name"`
+			ProfilePictureURL *string `json:"profile_picture_url"`
+		} `json:"user"`
 	}
-	return nil
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return signInProfile{}, &WorkOSError{Message: path + " answered unreadable JSON"}
+	}
+	if answer.User.ID == "" {
+		return signInProfile{}, &WorkOSError{Message: "user has no id"}
+	}
+	name := strings.TrimSpace(pick.Value(answer.User.FirstName) + " " + pick.Value(answer.User.LastName))
+	profile := signInProfile{
+		WorkOSUserID: answer.User.ID, ClaimedAddress: answer.User.Email,
+		DisplayName: pick.NilIfZero(name), AvatarURL: pick.NilIfZero(pick.Value(answer.User.ProfilePictureURL)),
+	}
+	if answer.User.EmailVerified && answer.User.Email != "" {
+		profile.VerifiedEmail = &answer.User.Email
+	}
+	return profile, nil
 }

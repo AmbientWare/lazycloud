@@ -15,27 +15,27 @@ import (
 
 const publicURL = "https://dashboard.test"
 
-type gitHubAccount = identitytest.Account
+type signInAccount = identitytest.Account
 
 type fixture struct {
 	t    *testing.T
 	pool *pgxpool.Pool
 	id   *Identity
-	gh   *identitytest.GitHub
+	wos  *identitytest.WorkOS
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool := dbtest.New(t)
-	gh := identitytest.NewGitHub(t, publicURL+GitHubCallbackPath)
-	return &fixture{t: t, pool: pool, gh: gh, id: NewIdentity(pool, Config{PublicURL: publicURL, GitHub: GitHubConfig{
-		ClientID: identitytest.ClientID, ClientSecret: identitytest.ClientSecret, OAuthURL: gh.URL, APIURL: gh.URL,
+	wos := identitytest.NewWorkOS(t, publicURL+SignInCallbackPath)
+	return &fixture{t: t, pool: pool, wos: wos, id: NewIdentity(pool, Config{PublicURL: publicURL, WorkOS: WorkOSConfig{
+		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
 	}})}
 }
 
-func (f *fixture) signIn(account gitHubAccount) Principal {
+func (f *fixture) signIn(account signInAccount) Principal {
 	f.t.Helper()
-	token := f.sessionToken(account, "code-"+account.Login)
+	token := f.sessionToken(account, "code-"+account.ID)
 	p, err := f.id.AuthenticateSession(f.t.Context(), token)
 	if err != nil {
 		f.t.Fatal(err)
@@ -52,16 +52,16 @@ func (f *fixture) unlimited(user UserID) {
 	}
 }
 
-func (f *fixture) sessionToken(account gitHubAccount, code string) string {
+func (f *fixture) sessionToken(account signInAccount, code string) string {
 	f.t.Helper()
 	start, err := f.id.BeginSignIn("")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	state := f.gh.Authorize(start.AuthorizeURL, code, account)
+	state := f.wos.Authorize(start.AuthorizeURL, code, account)
 	session, err := f.id.CompleteSignIn(f.t.Context(), start.Cookie, state, code)
 	if err != nil {
-		f.t.Fatalf("sign in %s: %v", account.Login, err)
+		f.t.Fatalf("sign in %s: %v", account.Email, err)
 	}
 	return session.Token
 }

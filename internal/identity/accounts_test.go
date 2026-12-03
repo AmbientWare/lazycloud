@@ -12,11 +12,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func TestGitHubSignIn(t *testing.T) {
+func TestSignIn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	octo := gitHubAccount{ID: 101, Login: "Octo_Cat", Name: "Octo Cat", Email: "octo@example.com", Verified: true}
+	octo := signInAccount{ID: "user_101", FirstName: "Octo", LastName: "Cat", Email: "Octo_Cat@example.com", Verified: true}
 	dbtest.Exec(t, f.pool, "insert into admin_alerts (email) values ('ops@example.com')")
 	alerts := func() int {
 		t.Helper()
@@ -31,7 +31,7 @@ func TestGitHubSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if me.DisplayName != "Octo Cat" || me.Email != "octo@example.com" || me.GitHubLogin != "Octo_Cat" || me.IsAdmin {
+	if me.DisplayName != "Octo Cat" || me.Email != "Octo_Cat@example.com" || me.IsAdmin {
 		t.Fatalf("profile %+v", me)
 	}
 	workspaces, err := f.id.Workspaces(ctx, p)
@@ -46,7 +46,7 @@ func TestGitHubSignIn(t *testing.T) {
 	if n := alerts(); n != 1 {
 		t.Fatalf("a repeat sign-in left %d administrator alerts, want 1", n)
 	}
-	other := f.signIn(gitHubAccount{ID: 102, Login: "octo-cat", Email: "second@example.com", Verified: true})
+	other := f.signIn(signInAccount{ID: "user_102", Email: "octo-cat@second.example", Verified: true})
 	ws, _ := f.id.Workspaces(ctx, other)
 	if len(ws) != 1 || ws[0].Name != "octo-cat-2" {
 		t.Fatalf("collision workspace %+v", ws)
@@ -60,29 +60,29 @@ func TestGitHubSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	alerted := alerts()
-	admin := f.signIn(gitHubAccount{ID: 103, Login: "boss", Email: "admin@example.com", Verified: true})
+	admin := f.signIn(signInAccount{ID: "user_103", Email: "admin@example.com", Verified: true})
 	if !admin.IsAdmin {
 		t.Fatalf("linked admin %+v", admin)
 	}
 	if n := alerts(); n != alerted {
 		t.Fatalf("linking a pre-made account queued %d administrator alerts, want none", n-alerted)
 	}
-	unverified := f.signIn(gitHubAccount{ID: 104, Login: "shady", Email: "admin@example.com", Verified: false})
+	unverified := f.signIn(signInAccount{ID: "user_104", Email: "admin@example.com", Verified: false})
 	if unverified.IsAdmin || unverified.Email != "" {
 		t.Fatalf("unverified email linked: %+v", unverified)
 	}
 
-	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where github_user_id = 101")
+	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where workos_user_id = 'user_101'")
 	start, err := f.id.BeginSignIn("/activate?code=BCDF-GHJK")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := f.gh.Authorize(start.AuthorizeURL, "disabled-code", octo)
+	state := f.wos.Authorize(start.AuthorizeURL, "disabled-code", octo)
 	if _, err := f.id.CompleteSignIn(ctx, start.Cookie, state, "disabled-code"); !errors.Is(err, ErrAccountDisabled) {
 		t.Fatalf("disabled account: %v", err)
 	}
-	sessionToken := f.sessionToken(gitHubAccount{ID: 105, Login: "temp", Email: "temp@example.com", Verified: true}, "temp")
-	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where github_user_id = 105")
+	sessionToken := f.sessionToken(signInAccount{ID: "user_105", Email: "temp@example.com", Verified: true}, "temp")
+	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where workos_user_id = 'user_105'")
 	if _, err := f.id.AuthenticateSession(ctx, sessionToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("disabled session: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestSignInRefusals(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	account := gitHubAccount{ID: 7, Login: "seven", Email: "seven@example.com", Verified: true}
+	account := signInAccount{ID: "user_7", Email: "seven@example.com", Verified: true}
 
 	for _, path := range []string{"//evil.test", "https://evil.test", "/a/../b", "/\\evil", "relative"} {
 		if _, err := f.id.BeginSignIn(path); !errors.Is(err, ErrReturnPath) {
@@ -103,7 +103,7 @@ func TestSignInRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := f.gh.Authorize(start.AuthorizeURL, "c1", account)
+	state := f.wos.Authorize(start.AuthorizeURL, "c1", account)
 	if _, err := f.id.CompleteSignIn(ctx, start.Cookie, state+"x", "c1"); !errors.Is(err, ErrSignInState) {
 		t.Fatalf("forged state: %v", err)
 	}
@@ -114,9 +114,9 @@ func TestSignInRefusals(t *testing.T) {
 	refused := account
 	refused.Refuse = true
 	start2, _ := f.id.BeginSignIn("")
-	state2 := f.gh.Authorize(start2.AuthorizeURL, "c2", refused)
-	var ghErr *GitHubError
-	if _, err := f.id.CompleteSignIn(ctx, start2.Cookie, state2, "c2"); !errors.As(err, &ghErr) || !ghErr.Refused {
+	state2 := f.wos.Authorize(start2.AuthorizeURL, "c2", refused)
+	var provider *WorkOSError
+	if _, err := f.id.CompleteSignIn(ctx, start2.Cookie, state2, "c2"); !errors.As(err, &provider) || !provider.Refused {
 		t.Fatalf("refused code: %v", err)
 	}
 	session, err := f.id.CompleteSignIn(ctx, start.Cookie, state, "c1")
@@ -132,7 +132,7 @@ func TestSignInRefusals(t *testing.T) {
 func TestConcurrentFirstSignIn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	account := gitHubAccount{ID: 55, Login: "racer", Email: "racer@example.com", Verified: true}
+	account := signInAccount{ID: "user_55", Email: "racer@example.com", Verified: true}
 	const n = 6
 	users := make([]UserID, n)
 	var wg sync.WaitGroup
@@ -142,7 +142,7 @@ func TestConcurrentFirstSignIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := "race-" + string(rune('a'+i))
-		state := f.gh.Authorize(start.AuthorizeURL, code, account)
+		state := f.wos.Authorize(start.AuthorizeURL, code, account)
 		wg.Go(func() {
 			session, err := f.id.CompleteSignIn(t.Context(), start.Cookie, state, code)
 			if err != nil {
@@ -176,7 +176,7 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	account := gitHubAccount{ID: 9, Login: "nine", Email: "nine@example.com", Verified: true}
+	account := signInAccount{ID: "user_9", Email: "nine@example.com", Verified: true}
 	first := f.sessionToken(account, "browser-1")
 	second := f.sessionToken(account, "browser-2")
 	p, err := f.id.AuthenticateSession(ctx, first)
@@ -221,7 +221,7 @@ func TestDeviceLogin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	person := f.signIn(gitHubAccount{ID: 1, Login: "dev", Email: "dev@example.com", Verified: true})
+	person := f.signIn(signInAccount{ID: "user_1", Email: "dev@example.com", Verified: true})
 
 	start, err := f.id.StartDeviceLogin(ctx, "  cli@laptop ")
 	if err != nil {

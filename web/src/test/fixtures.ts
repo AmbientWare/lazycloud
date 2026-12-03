@@ -6,7 +6,6 @@ export function sessionUser(overrides: Partial<Schemas["User"]> = {}): Schemas["
     display_name: "owner",
     email: "",
     avatar_url: "",
-    github_login: "",
     is_admin: true,
     status: "active",
     created_at: "2026-07-21T10:00:00Z",

@@ -129,16 +129,16 @@ type Workspace struct {
 // Config is what identity needs beyond the database.
 type Config struct {
 	// PublicURL is the dashboard origin, such as https://lazycloud.dev.
-	// Invitation links and the GitHub callback are under it.
+	// Invitation links and the sign-in callback are under it.
 	PublicURL string
-	GitHub    GitHubConfig
+	WorkOS    WorkOSConfig
 }
 
 type Identity struct {
 	pool    *pgxpool.Pool
 	queries *Queries
 	cfg     Config
-	github  *gitHub
+	workos  *workOS
 
 	usageMu sync.Mutex
 	usage   map[TokenID]time.Time
@@ -147,7 +147,7 @@ type Identity struct {
 func NewIdentity(pool *pgxpool.Pool, cfg Config) *Identity {
 	return &Identity{
 		pool: pool, queries: New(pool), cfg: cfg,
-		github: newGitHub(cfg.GitHub, cfg.PublicURL+GitHubCallbackPath),
+		workos: newWorkOS(cfg.WorkOS, cfg.PublicURL+SignInCallbackPath),
 		usage:  map[TokenID]time.Time{},
 	}
 }
@@ -374,9 +374,9 @@ func (i *Identity) CreateToken(ctx context.Context, email, workspace, name strin
 	return token, nil
 }
 
-// CreateSession opens a browser session for the user with email, as a GitHub
+// CreateSession opens a browser session for the user with email, as a
 // sign-in would, and returns its cookie value. It is the admin command's way
-// into the dashboard where no GitHub App is configured, such as a local stack.
+// into the dashboard where sign-in is not configured, such as a local stack.
 func (i *Identity) CreateSession(ctx context.Context, email string) (Session, error) {
 	user, err := userIDByEmail(ctx, i.queries, email)
 	if err != nil {
@@ -391,7 +391,7 @@ func (i *Identity) UserIDByEmail(ctx context.Context, email string) (UserID, err
 }
 
 func userIDByEmail(ctx context.Context, q *Queries, email string) (UserID, error) {
-	user, err := q.UserByEmail(ctx, &email)
+	user, err := q.UserByEmail(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return UserID{}, fmt.Errorf("user %s: %w", email, ErrNotFound)
 	}

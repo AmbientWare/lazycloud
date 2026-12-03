@@ -29,7 +29,7 @@ where id in (
 -- name: ListFeedback :many
 -- Newest first; ids are UUIDv7, so id order is creation order.
 select f.id, f.kind, f.message, f.created_at,
-       u.id as user_id, u.email, u.display_name, u.avatar_url, u.github_login, u.is_admin, u.status,
+       u.id as user_id, u.email, u.display_name, u.avatar_url, u.is_admin, u.status,
        u.created_at as user_created_at
 from feedback f
 join users u on u.id = f.user_id
@@ -37,6 +37,6 @@ where f.deleted_at is null
   and (sqlc.narg(before)::uuid is null or f.id < sqlc.narg(before)::uuid)
   and (sqlc.narg(kind)::text is null or f.kind = sqlc.narg(kind)::text)
   and (@pattern::text = '' or f.message ilike @pattern::text or u.email ilike @pattern::text
-       or u.display_name ilike @pattern::text or u.github_login ilike @pattern::text)
+       or u.display_name ilike @pattern::text)
 order by f.id desc
 limit @row_limit;

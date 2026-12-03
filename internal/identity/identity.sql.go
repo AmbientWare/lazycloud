@@ -157,7 +157,7 @@ func (q *Queries) SetWorkspaceConnection(ctx context.Context, arg SetWorkspaceCo
 }
 
 const userByEmail = `-- name: UserByEmail :one
-select id, email, is_admin from users where email = $1
+select id, email, is_admin from users where lower(email) = lower($1::text)
 `
 
 type UserByEmailRow struct {
@@ -166,7 +166,7 @@ type UserByEmailRow struct {
 	IsAdmin bool
 }
 
-func (q *Queries) UserByEmail(ctx context.Context, email *string) (UserByEmailRow, error) {
+func (q *Queries) UserByEmail(ctx context.Context, email string) (UserByEmailRow, error) {
 	row := q.db.QueryRow(ctx, userByEmail, email)
 	var i UserByEmailRow
 	err := row.Scan(&i.ID, &i.Email, &i.IsAdmin)

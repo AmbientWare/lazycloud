@@ -56,10 +56,10 @@ function AccountFilterBar({ controller }: { controller: AdminSettingsController 
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-3 sm:flex-row">
       <Input
-        aria-label="Search accounts by name, email, or GitHub login"
+        aria-label="Search accounts by name or email"
         className="sm:flex-1"
         onChange={(event) => controller.setSearch(event.target.value)}
-        placeholder="Search name, email, or GitHub login"
+        placeholder="Search name or email"
         value={filters.search}
       />
       <Select
@@ -179,7 +179,7 @@ function AccountRow({
   const active = user.status === "active";
   const complimentary = Boolean(account.complimentary_since);
   const name = accountName(user);
-  const secondary = user.email || user.github_login;
+  const secondary = user.email;
 
   return (
     <TableRow>

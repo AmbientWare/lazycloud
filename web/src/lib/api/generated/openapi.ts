@@ -2484,7 +2484,7 @@ export interface paths {
         };
         /**
          * Every user with their billing standing and recent spend
-         * @description Platform administrators only. Users that billing has no account for yet are listed too. search matches the email, display name or GitHub login.
+         * @description Platform administrators only. Users that billing has no account for yet are listed too. search matches the email or display name.
          */
         get: operations["listBillingAccounts"];
         put?: never;
@@ -3455,12 +3455,10 @@ export interface components {
         User: {
             /** Format: uuid */
             id: string;
-            /** @description Empty when GitHub reported no verified primary address. */
+            /** @description Empty when sign-in reported no verified address. */
             email: string;
             display_name: string;
             avatar_url: string;
-            /** @description Empty for accounts that have not signed in with GitHub. */
-            github_login: string;
             /** @description Platform administrators reach every workspace. */
             is_admin: boolean;
             status: components["schemas"]["UserStatus"];
@@ -7236,7 +7234,7 @@ export interface operations {
         parameters: {
             query?: {
                 kind?: components["schemas"]["FeedbackKind"];
-                /** @description Matches the message and the author's email, display name or GitHub login. */
+                /** @description Matches the message and the author's email or display name. */
                 search?: string;
                 limit?: components["parameters"]["Limit"];
                 /** @description The `next_cursor` of the previous page. */

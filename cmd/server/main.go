@@ -180,7 +180,7 @@ func serve(ctx context.Context, args []string) error {
 	fs.StringVar(&cfg.imageTemplate, "image-template", env("LAZYCLOUD_IMAGE_TEMPLATE", ""), "the platform's Python base image, {version} replaced with a minor version (LAZYCLOUD_IMAGE_TEMPLATE)")
 	fs.StringVar(&cfg.secretsKey, "secrets-key-file", env("LAZYCLOUD_SECRETS_KEY_FILE", ""), "32-byte master key file that wraps secret data keys (LAZYCLOUD_SECRETS_KEY_FILE)")
 	fs.StringVar(&cfg.identity.PublicURL, "public-url", env("LAZYCLOUD_PUBLIC_URL", "http://127.0.0.1:8080"), "dashboard origin for sign-in, device login and invitation links (LAZYCLOUD_PUBLIC_URL)")
-	fs.StringVar(&cfg.identity.GitHub.ClientID, "github-client-id", env("LAZYCLOUD_GITHUB_CLIENT_ID", ""), "GitHub App client id for dashboard sign-in (LAZYCLOUD_GITHUB_CLIENT_ID)")
+	fs.StringVar(&cfg.identity.WorkOS.ClientID, "workos-client-id", env("LAZYCLOUD_WORKOS_CLIENT_ID", ""), "WorkOS client id for dashboard sign-in (LAZYCLOUD_WORKOS_CLIENT_ID)")
 	fs.StringVar(&cfg.api.ClientReleaseVersion, "client-release-version", env("LAZYCLOUD_CLIENT_RELEASE_VERSION", ""), "CLI version older clients are told to update to (LAZYCLOUD_CLIENT_RELEASE_VERSION)")
 	fs.StringVar(&cfg.images.Registry, "image-registry", env("LAZYCLOUD_IMAGE_REGISTRY", ""), "registry host[:port] that builds publish to; an ECR host without LAZYCLOUD_IMAGE_REGISTRY_USERNAME logs in with AWS credentials (LAZYCLOUD_IMAGE_REGISTRY)")
 	fs.StringVar(&cfg.images.Repository, "image-repository", env("LAZYCLOUD_IMAGE_REPOSITORY", "lazycloud"), "path under the registry for images and build cache (LAZYCLOUD_IMAGE_REPOSITORY)")
@@ -291,7 +291,7 @@ func serve(ctx context.Context, args []string) error {
 }
 
 func readSecretsFromEnvNotFlags(cfg *serveConfig) {
-	cfg.identity.GitHub.ClientSecret = os.Getenv("LAZYCLOUD_GITHUB_CLIENT_SECRET")
+	cfg.identity.WorkOS.APIKey = os.Getenv("LAZYCLOUD_WORKOS_API_KEY")
 	cfg.api.ResendWebhookSecret = os.Getenv("LAZYCLOUD_RESEND_WEBHOOK_SECRET")
 	cfg.cloudflare.token = os.Getenv("LAZYCLOUD_CLOUDFLARE_API_TOKEN")
 }
@@ -339,8 +339,8 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		return err
 	}
 	ident := identity.NewIdentity(pool, cfg.identity)
-	if cfg.identity.GitHub.ClientID == "" || cfg.identity.GitHub.ClientSecret == "" {
-		logger.WarnContext(ctx, "dashboard sign-in is unavailable: set LAZYCLOUD_GITHUB_CLIENT_ID and LAZYCLOUD_GITHUB_CLIENT_SECRET")
+	if cfg.identity.WorkOS.ClientID == "" || cfg.identity.WorkOS.APIKey == "" {
+		logger.WarnContext(ctx, "dashboard sign-in is unavailable: set LAZYCLOUD_WORKOS_CLIENT_ID and LAZYCLOUD_WORKOS_API_KEY")
 	}
 	billingConfig := billing.ConfigFromEnv(cfg.identity.PublicURL, session)
 	bill := billing.NewBilling(pool, billingConfig, logger)

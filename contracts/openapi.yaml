@@ -9,8 +9,8 @@ security:
   - session: []
 paths:
   # Identity: accounts, sessions, tokens, device login, workspaces, members
-  # and invitations. Browser sign-in (/auth/github/start and
-  # /auth/github/callback) and the Resend delivery webhook
+  # and invitations. Browser sign-in (/auth/start and
+  # /auth/callback) and the Resend delivery webhook
   # (/webhooks/resend) are redirects and provider-shaped requests served
   # outside this document.
 
@@ -415,7 +415,7 @@ paths:
           schema: { $ref: "#/components/schemas/FeedbackKind" }
         - name: search
           in: query
-          description: Matches the message and the author's email, display name or GitHub login.
+          description: Matches the message and the author's email or display name.
           schema: { type: string, maxLength: 200 }
         - $ref: "#/components/parameters/Limit"
         - name: cursor
@@ -2783,8 +2783,7 @@ paths:
       summary: Every user with their billing standing and recent spend
       description: >-
         Platform administrators only. Users that billing has no account for
-        yet are listed too. search matches the email, display name or GitHub
-        login.
+        yet are listed too. search matches the email or display name.
       parameters:
         - name: search
           in: query
@@ -3833,7 +3832,7 @@ components:
       scheme: bearer
     session:
       description: >-
-        The dashboard's browser session, set by GitHub sign-in. Requests
+        The dashboard's browser session, set by sign-in. Requests
         that change state with it must send an Origin header naming the
         dashboard.
       type: apiKey
@@ -4101,17 +4100,14 @@ components:
 
     User:
       type: object
-      required: [id, email, display_name, avatar_url, github_login, is_admin, status, created_at]
+      required: [id, email, display_name, avatar_url, is_admin, status, created_at]
       properties:
         id: { type: string, format: uuid }
         email:
-          description: Empty when GitHub reported no verified primary address.
+          description: Empty when sign-in reported no verified address.
           type: string
         display_name: { type: string }
         avatar_url: { type: string }
-        github_login:
-          description: Empty for accounts that have not signed in with GitHub.
-          type: string
         is_admin:
           description: Platform administrators reach every workspace.
           type: boolean

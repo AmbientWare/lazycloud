@@ -19,7 +19,7 @@ export function useSession(): SessionContextValue {
 }
 
 export function accountName(user: Schemas["User"]): string {
-  return user.display_name || user.github_login || user.email;
+  return user.display_name || user.email;
 }
 
 export function useSessionRecheck(workspaceName: string, missing: boolean): boolean {

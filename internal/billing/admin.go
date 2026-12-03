@@ -101,7 +101,7 @@ func (b *Billing) SetComplimentary(ctx context.Context, user uuid.UUID, complime
 func adminAccountOut(row AdminAccountRow, since time.Time) (apitypes.BillingAccountAdmin, error) {
 	out := apitypes.BillingAccountAdmin{
 		User: apitypes.User{
-			Id: row.ID, DisplayName: row.DisplayName, AvatarUrl: row.AvatarUrl, GithubLogin: row.GithubLogin,
+			Id: row.ID, DisplayName: row.DisplayName, AvatarUrl: row.AvatarUrl,
 			IsAdmin: row.IsAdmin, Status: apitypes.UserStatus(row.UserStatus), CreatedAt: row.CreatedAt,
 		},
 		PaymentMethodOnFile: row.PaymentMethodAttachedAt != nil,
