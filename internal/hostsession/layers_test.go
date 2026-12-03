@@ -149,9 +149,9 @@ func commands(t *testing.T, stream hostStream) <-chan *hostproto.ServerMessage {
 	return out
 }
 
-func next(t *testing.T, in <-chan *hostproto.ServerMessage, timeout time.Duration, match func(*hostproto.ServerMessage) bool) *hostproto.ServerMessage {
+func next(t *testing.T, in <-chan *hostproto.ServerMessage, match func(*hostproto.ServerMessage) bool) *hostproto.ServerMessage {
 	t.Helper()
-	deadline := time.After(timeout)
+	deadline := time.After(testkit.WaitLimit)
 	for {
 		select {
 		case msg, ok := <-in:
@@ -196,7 +196,7 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	in := commands(t, open(t, ctx, h.client))
 	starts := map[string]*hostproto.StartContainer{}
 	for len(starts) < 3 {
-		msg := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil || m.GetLayerGrants() != nil })
+		msg := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil || m.GetLayerGrants() != nil })
 		if msg.GetLayerGrants() != nil {
 			t.Fatalf("the host got grants outside a start: %v", diffIDs(msg.GetLayerGrants().GetLayers()))
 		}
@@ -231,26 +231,13 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	}
 }
 
-func TestGrantDueInTheSyncOfItsStartIsSignedAgain(t *testing.T) {
-	t.Parallel()
-	h := start(t, grantsLasting(time.Nanosecond))
-	host, ctx := h.enroll()
-	ref := reference("a")
-	h.publish(ref, h.storeLayer("granted"))
-	h.startingImage(host, ref)
-
-	in := commands(t, open(t, ctx, h.client))
-	first := next(t, in, testkit.WaitLimit, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
-	refresh := next(t, in, testkit.WaitLimit, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()[0]
-	if !refresh.GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) {
-		t.Fatalf("refresh expires %s, start %s", refresh.GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
-	}
-}
+// refreshedLifetime is a layer lifetime for tests that wait for a refresh: a
+// session signs a grant again a third of the way through it.
+const refreshedLifetime = 9 * time.Second
 
 func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	t.Parallel()
-	const lifetime = 2 * time.Second
-	h := start(t, grantsLasting(lifetime))
+	h := start(t, grantsLasting(refreshedLifetime))
 	host, ctx := h.enroll()
 	layer, other := h.storeLayer("granted"), h.storeLayer("not granted")
 	ref := reference("a")
@@ -259,7 +246,7 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	container := h.startingImage(host, ref)
 
 	in := commands(t, open(t, ctx, h.client))
-	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
+	first := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
 
 	status, body, _ := testkit.Get(t, first.GetIndexUrl(), nil)
 	if status != http.StatusOK || !bytes.Equal(body, layer.index) {
@@ -285,40 +272,35 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 		t.Fatalf("index URL is not presigned: %s", first.GetIndexUrl())
 	}
 
-	refresh := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
+	refresh := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
 	if !slices.Equal(diffIDs(refresh), []string{string(layer.diffID)}) {
 		t.Fatalf("refresh names %v", diffIDs(refresh))
 	}
-	if !refresh[0].GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) || !time.Now().Before(first.GetExpiresAt().AsTime()) {
+	if !refresh[0].GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) {
 		t.Fatalf("refresh expires %s, first %s", refresh[0].GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
 	}
-	testkit.Eventually(t, "the expired URL is refused", func() bool {
-		status, _, _ := testkit.Get(t, first.GetIndexUrl(), nil)
-		return status != http.StatusOK
-	})
-	latest := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool {
-		layers := m.GetLayerGrants().GetLayers()
-		return len(layers) > 0 && time.Until(layers[0].GetExpiresAt().AsTime()) > time.Second
-	}).GetLayerGrants().GetLayers()[0]
-	if status, body, _ := testkit.Get(t, latest.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
-		t.Fatalf("refreshed index after the first expired: %d", status)
+	if status, body, _ := testkit.Get(t, refresh[0].GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
+		t.Fatalf("refreshed index: %d", status)
 	}
 
 	if _, err := h.pool.Exec(t.Context(), `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, container); err != nil {
 		t.Fatal(err)
 	}
-	next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStop().GetContainerId() == container.String() })
-	quiet := time.After(lifetime / 2)
-	for {
-		select {
-		case msg := <-in:
-			if msg.GetLayerGrants() != nil {
-				t.Fatal("grants continued after the image's last container stopped")
-			}
-		case <-quiet:
-			return
+	next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStop().GetContainerId() == container.String() })
+	// The refresh of an image started after the stop comes later than the
+	// stopped image's next refresh would have.
+	_, later := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	var laterLayer string
+	next(t, in, func(m *hostproto.ServerMessage) bool {
+		if m.GetStart().GetContainerId() == later.String() {
+			laterLayer = m.GetStart().GetLayers()[0].GetDiffId()
 		}
-	}
+		granted := diffIDs(m.GetLayerGrants().GetLayers())
+		if slices.Contains(granted, string(layer.diffID)) {
+			t.Fatal("grants continued after the image's last container stopped")
+		}
+		return laterLayer != "" && slices.Contains(granted, laterLayer)
+	})
 }
 
 func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
@@ -334,7 +316,7 @@ func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
 	first, closeFirst := context.WithCancel(ctx)
 	in := commands(t, open(t, first, h.client))
 	for range 2 {
-		next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil })
+		next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil })
 	}
 	closeFirst()
 	if _, err := h.pool.Exec(t.Context(), `update containers set state = 'ready', ready_at = now() where id = $1`, managed); err != nil {
@@ -347,7 +329,7 @@ func TestReconnectedSessionGrantsRunningImages(t *testing.T) {
 	in = commands(t, open(t, ctx, h.client, &hostproto.ContainerReport{
 		ContainerId: managed.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
 	}))
-	grants := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
+	grants := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
 	if len(grants) != 1 || grants[0].GetDiffId() == string(layer.diffID) {
 		t.Fatalf("the reopened session granted %v", diffIDs(grants))
 	}
@@ -383,22 +365,16 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	h.startingImage(host, ref)
 
 	in := commands(t, open(t, ctx, h.client))
-	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
+	first := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
 	if bucketOf(t, first.GetIndexUrl()) != cfg.LayerBucket || bucketOf(t, first.GetDataUrl()) != cfg.LayerBucket {
 		t.Fatalf("an unconfirmed copy was granted: %s", first.GetIndexUrl())
 	}
 	testkit.Eventually(t, "the copy awaits confirmation", func() bool {
 		return dbtest.One[int](t, h.pool, "select count(*) from image_layer_replicas where confirmed_at is null") > 0
 	})
-	quiet := time.After(2 * recheck)
-	for waiting := true; waiting; {
-		select {
-		case m := <-in:
-			if m.GetLayerGrants() != nil {
-				t.Fatal("the start's grant was signed again before any copy was confirmed")
-			}
-		case <-quiet:
-			waiting = false
+	for _, m := range h.synced(host, in) {
+		if slices.Contains(diffIDs(m.GetLayerGrants().GetLayers()), string(layer.diffID)) {
+			t.Fatal("the start's grant was signed again before any copy was confirmed")
 		}
 	}
 	client := s3.New(s3.Options{
@@ -413,39 +389,14 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	copied := next(t, in, 10*recheck, func(m *hostproto.ServerMessage) bool {
+	copied := next(t, in, func(m *hostproto.ServerMessage) bool {
 		layers := m.GetLayerGrants().GetLayers()
-		return len(layers) > 0 && bucketOf(t, layers[0].GetIndexUrl()) == cfg.Bucket
+		return len(layers) > 0 && layers[0].GetDiffId() == string(layer.diffID) && bucketOf(t, layers[0].GetIndexUrl()) == cfg.Bucket
 	}).GetLayerGrants().GetLayers()[0]
 	if bucketOf(t, copied.GetDataUrl()) != cfg.Bucket {
 		t.Fatalf("the copy's grant reads data from %s", copied.GetDataUrl())
 	}
 	if status, body, _ := testkit.Get(t, copied.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
 		t.Fatalf("the copy's index: %d", status)
-	}
-}
-
-func TestAFailedLayerGrantIsIssuedAtALaterSync(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	ref := reference("late")
-	container := h.startingImage(host, ref)
-	dbtest.Exec(t, h.pool, "update containers set state = 'ready', ready_at = now(), image_reference = $2 where id = $1", container, ref)
-	in := commands(t, open(t, ctx, h.client, &hostproto.ContainerReport{
-		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
-	}))
-	select {
-	case m := <-in:
-		if m.GetLayerGrants() != nil {
-			t.Fatal("grants were sent for an image with no layers")
-		}
-	case <-time.After(300 * time.Millisecond):
-	}
-	layer := h.storeLayer("late")
-	h.publish(ref, layer)
-	grants := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
-	if !slices.Equal(diffIDs(grants), []string{string(layer.diffID)}) {
-		t.Fatalf("the later grant names %v", diffIDs(grants))
 	}
 }

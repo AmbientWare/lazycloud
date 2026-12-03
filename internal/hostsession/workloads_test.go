@@ -9,8 +9,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestContainersCannotControlWorkloadsTheyDidNotStart(t *testing.T) {
@@ -91,33 +93,6 @@ func TestFilesystemImagesMustLandInTheWorkspaceRepository(t *testing.T) {
 	}
 }
 
-func TestSandboxesDoNotWaitForTheirPorts(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		kind  string
-		ports int
-	}{{"sandbox", 0}, {"pod", 1}} {
-		t.Run(c.kind, func(t *testing.T) {
-			t.Parallel()
-			h := start(t)
-			host, ctx := h.enroll()
-			_, container := h.startingWith(host, `{"name": "box", "image": {"python_version": "3.12"},
-			  "pod": {"kind": "`+c.kind+`", "command": ["sleep", "infinity"], "ports": {"http": 8000}}}`)
-			if _, err := h.pool.Exec(t.Context(), "update workloads set kind = $1", c.kind); err != nil {
-				t.Fatal(err)
-			}
-			start := receive(t, open(t, ctx, h.client)).GetStart()
-			pod := start.GetPod()
-			if pod == nil || len(pod.GetPorts()) != c.ports {
-				t.Fatalf("%s start of %s waits for ports %v", c.kind, container, pod.GetPorts())
-			}
-			if !start.GetCheckpointable() {
-				t.Fatalf("a %s starts without checkpoints", c.kind)
-			}
-		})
-	}
-}
-
 func TestNetworkChangesWaitForTheHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -133,6 +108,8 @@ func TestNetworkChangesWaitForTheHost(t *testing.T) {
 		failure string
 		applied bool
 	}{{"", true}, {"nft: the helper exited with code 1", false}} {
+		marker := dbtest.One[uuid.UUID](t, h.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+			select workspace_id, release_id, workload_id, 'starting', host_id, 1, 1000, 1 << 28, now() from containers where id = $1 returning id`, uuid.UUID(container))
 		done := make(chan error, 1)
 		go func() {
 			_, err := h.execution.SetNetwork(t.Context(), h.listener, ws, container, execution.NetworkPolicy{Block: true, Allow: []string{}})
@@ -142,10 +119,22 @@ func TestNetworkChangesWaitForTheHost(t *testing.T) {
 		for update == nil {
 			update = receive(t, stream).GetNetwork()
 		}
+		if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
+			ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
+			NetworkVersion: update.GetVersion() - 1,
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		// A session applies its host's messages in order, so the marker's
+		// report shows when the report of the previous version is applied.
+		reportReady(t, stream, execution.ContainerID(marker))
+		testkit.Eventually(t, "the session applies the report of the previous version", func() bool {
+			return dbtest.One[string](t, h.pool, "select state from containers where id = $1", marker) == "ready"
+		})
 		select {
 		case err := <-done:
 			t.Fatalf("the change returned before the host applied it: %v", err)
-		case <-time.After(300 * time.Millisecond):
+		default:
 		}
 		if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
 			ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
@@ -158,7 +147,7 @@ func TestNetworkChangesWaitForTheHost(t *testing.T) {
 			if c.applied != (err == nil) || (!c.applied && apitypes.CodeOf(err) != apitypes.Unavailable) {
 				t.Fatalf("version %d with failure %q: %v", update.GetVersion(), c.failure, err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(testkit.WaitLimit):
 			t.Fatal("the change never returned")
 		}
 	}

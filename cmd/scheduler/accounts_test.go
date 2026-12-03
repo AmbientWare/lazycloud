@@ -25,8 +25,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// Deleting a workspace cancels its work, waits for its containers to stop,
-// deletes its objects and removes its rows, leaving other workspaces alone.
+// Deleting a workspace cancels its work, fails the builds it is running,
+// waits for its containers to stop, deletes its objects and removes its
+// rows, leaving other workspaces and the builds they share alone.
 func TestWorkspaceDeletion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -51,6 +52,23 @@ func TestWorkspaceDeletion(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim %v %v", claimed, err)
 	}
+	var finishedBuild, runningBuild, buildContainer uuid.UUID
+	err = pool.QueryRow(ctx, `
+with img as (insert into images (digest, id, dockerfile, python_version, architecture)
+             values (sha256('a'), 'img_aaaaaaaaaaaaaaaaaaaaaaaa', 'FROM a', '3.12', 'amd64'),
+                    (sha256('b'), 'img_bbbbbbbbbbbbbbbbbbbbbbbb', 'FROM b', '3.12', 'amd64') returning digest),
+     grants as (insert into workspace_images (workspace_id, image_digest)
+                select ws, digest from img, unnest(array[$1::uuid, $2::uuid]) ws returning 1),
+     done as (insert into image_builds (image_digest, state, workspace_id, deadline_at, finished_at)
+              values (sha256('a'), 'succeeded', $1, now() + interval '1 hour', now()) returning id),
+     live as (insert into image_builds (image_digest, state, workspace_id, deadline_at)
+              values (sha256('b'), 'building', $1, now() + interval '1 hour') returning id),
+     c as (insert into containers (workspace_id, image_build_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
+           select $1, live.id, 'ready', $3, 1, 1000, 1 << 28, now(), now() from live returning id)
+select done.id, live.id, c.id from done, live, c`, uuid.UUID(doomed.ID), uuid.UUID(keep.ID), uuid.UUID(host)).Scan(&finishedBuild, &runningBuild, &buildContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := ident.DeleteWorkspace(ctx, admin, "doomed"); err != nil {
 		t.Fatal(err)
@@ -66,22 +84,24 @@ func TestWorkspaceDeletion(t *testing.T) {
 		}
 	}
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err != nil {
-		t.Fatalf("finished before the container stopped: %v", err)
+		t.Fatalf("finished before the containers stopped: %v", err)
 	}
-	var state string
-	if err := pool.QueryRow(ctx, "select state from containers where id = $1", uuid.UUID(container)).Scan(&state); err != nil || state != "draining" {
-		t.Fatalf("container %s %v", state, err)
+	var state, buildState, buildContainerState string
+	if err := pool.QueryRow(ctx, `select (select state from containers where id = $1), (select state from containers where id = $2),
+		(select state from image_builds where id = $3)`, uuid.UUID(container), buildContainer, runningBuild).
+		Scan(&state, &buildContainerState, &buildState); err != nil || state != "draining" || buildContainerState != "draining" || buildState != "failed" {
+		t.Fatalf("container %s, build container %s, running build %s, %v", state, buildContainerState, buildState, err)
 	}
-	if _, err := exec.ApplyReport(ctx, host, execution.ContainerReport{
-		Container: container, Phase: execution.ReportExited, ObservedAt: time.Now(),
-		Exit: &execution.ContainerExit{Reason: execution.StopRequested},
-	}); err != nil {
-		t.Fatal(err)
+	for _, exited := range []execution.ContainerID{container, execution.ContainerID(buildContainer)} {
+		if _, err := exec.ApplyReport(ctx, host, execution.ContainerReport{
+			Container: exited, Phase: execution.ReportExited, ObservedAt: time.Now(),
+			Exit: &execution.ContainerExit{Reason: execution.StopRequested},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	start := time.Now()
 	loops.deleteWorkspaces(ctx)
-	t.Logf("deletion after the last container stopped: %s", time.Since(start))
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err == nil {
 		t.Fatal("workspace remains")
 	}
@@ -103,64 +123,10 @@ func TestWorkspaceDeletion(t *testing.T) {
 	if upload, err := store.RegisterSource(ctx, keep.ID, keepSource.digest, keepSource.size); err != nil || !upload.Present {
 		t.Fatalf("kept source %+v %v", upload, err)
 	}
-}
-
-// Deleting a workspace fails the builds it is running and waits for their
-// containers, and keeps finished builds another workspace shares.
-func TestWorkspaceDeletionWithImageBuilds(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, ident, exec, _, loops, admin := newDeletion(t)
-	doomed, other := workspace(t, ident, "doomed"), workspace(t, ident, "other")
-	var finished, running, host, container uuid.UUID
-	err := pool.QueryRow(ctx, `
-with img as (insert into images (digest, id, dockerfile, python_version, architecture)
-             values (sha256('a'), 'img_aaaaaaaaaaaaaaaaaaaaaaaa', 'FROM a', '3.12', 'amd64'),
-                    (sha256('b'), 'img_bbbbbbbbbbbbbbbbbbbbbbbb', 'FROM b', '3.12', 'amd64') returning digest),
-     grants as (insert into workspace_images (workspace_id, image_digest)
-                select ws, digest from img, unnest(array[$1::uuid, $2::uuid]) ws returning 1),
-     done as (insert into image_builds (image_digest, state, workspace_id, deadline_at, finished_at)
-              values (sha256('a'), 'succeeded', $1, now() + interval '1 hour', now()) returning id),
-     live as (insert into image_builds (image_digest, state, workspace_id, deadline_at)
-              values (sha256('b'), 'building', $1, now() + interval '1 hour') returning id),
-     h as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-           values ('h', sha256('h'), 'online', 4000, 1 << 32, now()) returning id),
-     c as (insert into containers (workspace_id, image_build_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
-           select $1, live.id, 'ready', h.id, 1, 1000, 1 << 28, now(), now() from live, h returning id)
-select done.id, live.id, h.id, c.id from done, live, h, c`, uuid.UUID(doomed.ID), uuid.UUID(other.ID)).Scan(&finished, &running, &host, &container)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := ident.DeleteWorkspace(ctx, admin, "doomed"); err != nil {
-		t.Fatal(err)
-	}
-	loops.deleteWorkspaces(ctx)
-	var state, containerState string
-	if err := pool.QueryRow(ctx, `select b.state, c.state from image_builds b, containers c where b.id = $1 and c.id = $2`,
-		running, container).Scan(&state, &containerState); err != nil || state != "failed" || containerState != "draining" {
-		t.Fatalf("running build %s, container %s, %v", state, containerState, err)
-	}
-	if removed, err := ident.FinishWorkspaceDeletion(ctx, doomed.ID); err != nil || removed {
-		t.Fatalf("finished with a live container: %v %v", removed, err)
-	}
-	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err != nil {
-		t.Fatalf("workspace gone early: %v", err)
-	}
-	if _, err := exec.ApplyReport(ctx, compute.HostID(host), execution.ContainerReport{
-		Container: execution.ContainerID(container), Phase: execution.ReportExited, ObservedAt: time.Now(),
-		Exit: &execution.ContainerExit{Reason: execution.StopRequested},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loops.deleteWorkspaces(ctx)
-	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err == nil {
-		t.Fatal("workspace remains")
-	}
 	var owner uuid.UUID
-	for _, build := range []uuid.UUID{finished, running} {
-		if err := pool.QueryRow(ctx, "select workspace_id from image_builds where id = $1", build).Scan(&owner); err != nil || owner != uuid.UUID(other.ID) {
-			t.Fatalf("build %s owner %s %v", build, owner, err)
+	for _, build := range []uuid.UUID{finishedBuild, runningBuild} {
+		if err := pool.QueryRow(ctx, "select workspace_id from image_builds where id = $1", build).Scan(&owner); err != nil || owner != uuid.UUID(keep.ID) {
+			t.Fatalf("shared build %s owner %s %v", build, owner, err)
 		}
 	}
 }

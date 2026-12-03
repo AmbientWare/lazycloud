@@ -3,14 +3,11 @@ package hostsession_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -116,79 +113,5 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	}
 	if _, err := call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets", nil, nil); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("a stopped container: %v", err)
-	}
-}
-
-func TestSpawnFromARunningTaskRecordsItAsParent(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	ws, container := h.startingContainer(host)
-	parent := h.runningTask(ctx, ws, container)
-
-	body := []byte(`{"inputs": [{"encoding": "json", "value": {"args": [1]}}]}`)
-	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/apps/reports/workloads/function/summarize/tasks", body,
-		map[string]string{hostproto.TaskHeader: parent.String()})
-	if err != nil || reply.status != 201 {
-		t.Fatalf("spawn: %d %s %v", reply.status, reply.body, err)
-	}
-	var spawned struct {
-		Tasks []struct {
-			ParentTaskID string `json:"parent_task_id"`
-			RootTaskID   string `json:"root_task_id"`
-		} `json:"tasks"`
-	}
-	if err := json.Unmarshal(reply.body, &spawned); err != nil {
-		t.Fatal(err)
-	}
-	if got := spawned.Tasks[0]; got.ParentTaskID != parent.String() || got.RootTaskID != parent.String() {
-		t.Fatalf("spawned task lineage %+v", got)
-	}
-}
-
-func TestContainerAPICallsJoinTheAttemptsTrace(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	_, container := h.startingContainer(host)
-	attempt := trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID: trace.TraceID{7, 7}, SpanID: trace.SpanID{3}, TraceFlags: trace.FlagsSampled, Remote: true,
-	})
-	body := []byte(`{"inputs": [{"encoding": "json", "value": {"args": [1]}}]}`)
-	reply, err := call(trace.ContextWithRemoteSpanContext(ctx, attempt), h.client, container, "POST",
-		"/v1/workspaces/ws/apps/reports/workloads/function/summarize/tasks", body, nil)
-	if err != nil || reply.status != 201 {
-		t.Fatalf("submit: %d %s %v", reply.status, reply.body, err)
-	}
-	var stored string
-	if err := h.pool.QueryRow(t.Context(), "select coalesce(traceparent, '') from tasks").Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(stored, "00-"+attempt.TraceID().String()+"-") {
-		t.Fatalf("the task stores trace %q, want one in %s", stored, attempt.TraceID())
-	}
-	names := map[string]bool{}
-	for _, s := range h.spans.Ended() {
-		if s.SpanContext().TraceID() == attempt.TraceID() {
-			names[s.Name()] = true
-		}
-	}
-	if !names["execution.submit"] || !names["lazycloud.host.v1.HostService/ContainerAPI"] {
-		t.Fatalf("spans in the attempt's trace: %v", names)
-	}
-}
-
-func TestStartCarriesItsNamedSecrets(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	ws, _ := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
-		"secrets": ["TOKEN"], "concurrency": 1, "max_pending_tasks": 10}`)
-	if _, err := h.secrets.Set(t.Context(), ws, "TOKEN", "hunter2-hunter2"); err != nil {
-		t.Fatal(err)
-	}
-	start := receive(t, open(t, ctx, h.client)).GetStart()
-	if start.GetSecrets()["TOKEN"] != "hunter2-hunter2" || start.GetWorkspace() != "ws" || len(start.GetSecrets()) != 1 {
-		t.Fatalf("start %v", start)
 	}
 }

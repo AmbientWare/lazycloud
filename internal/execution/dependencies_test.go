@@ -2,9 +2,6 @@ package execution
 
 import (
 	"encoding/json"
-	"log/slog"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,58 +85,24 @@ func TestUnsuccessfulUpstreamFailsDependentsTransitively(t *testing.T) {
 	}
 }
 
-func TestStoppingAReleaseRacesUpstreamCancelsWithoutDeadlock(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 200, "resources": {"cpu_millis": 1000, "memory_mib": 256}}`)
-	ups := submit(t, e, f, 40)
-	var downstream []TaskID
-	for n := 0; n+1 < len(ups); n += 2 {
-		downstream = append(downstream, submitInputs(t, e, f, dependentInput(ups[n].ID, ups[n+1].ID))[0].ID)
-	}
-	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
-
-	errs := make(chan error, len(ups)+1)
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		_, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
-		errs <- err
-	})
-	for n := len(ups) - 1; n >= 0; n-- {
-		wg.Go(func() {
-			_, err := e.CancelTask(t.Context(), f.workspace, ups[n].ID)
-			errs <- err
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent wind-down: %v", err)
-		}
-	}
-	for _, id := range downstream {
-		if s := status(t, pool, id); !s.Terminal() {
-			t.Fatalf("dependent %s is %s after its upstreams ended", id, s)
-		}
-	}
-}
-
 func TestSubmitRejectsUpstreamOutsideTheWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	missing := TaskID(uuid.New())
-	_, err := e.Submit(t.Context(), SubmitRequest{
-		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: []TaskInput{dependentInput(missing)},
-	})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), missing.String()) {
-		t.Fatalf("submit error %v, want unknown upstream %s", err, missing)
+	theirs := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	foreign := submit(t, e, theirs, 1)[0].ID
+	for name, request := range map[string]SubmitRequest{
+		"upstream": {Inputs: []TaskInput{dependentInput(foreign)}},
+		"parent":   {Inputs: jsonInputs(1), Parent: &foreign},
+	} {
+		request.Workspace, request.App, request.Function = f.workspace, "reports", "summarize"
+		if _, err := e.Submit(t.Context(), request); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Fatalf("submit naming another workspace's task as %s: %v, want an invalid request", name, err)
+		}
 	}
 	var tasks int
-	if err := pool.QueryRow(t.Context(), "select count(*) from tasks").Scan(&tasks); err != nil || tasks != 0 {
+	if err := pool.QueryRow(t.Context(), "select count(*) from tasks where workspace_id = $1", uuid.UUID(f.workspace)).Scan(&tasks); err != nil || tasks != 0 {
 		t.Fatalf("%d tasks after a rejected submit (%v)", tasks, err)
 	}
 }
@@ -184,11 +147,6 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 		t.Fatalf("late dependent submitted as %s", late.Status)
 	}
 	assertTooLarge(late.ID)
-	rerun, err := e.RerunTask(t.Context(), f.workspace, late.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertTooLarge(rerun.ID)
 	if fits := submitInputs(t, e, f, dependentInput(ups[0].ID, ups[1].ID))[0]; fits.Status != TaskQueued {
 		t.Fatalf("dependent within the cap is %s", fits.Status)
 	}

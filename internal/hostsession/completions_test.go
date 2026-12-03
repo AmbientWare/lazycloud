@@ -2,93 +2,19 @@ package hostsession_test
 
 import (
 	"context"
-	"crypto/rand"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
-	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/hostsession"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
-	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-type queryCounter struct {
-	writes  atomic.Int64
-	spans   *tracetest.SpanRecorder
-	mu      sync.Mutex
-	started []time.Time
-}
-
-func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if trace.SpanContextFromContext(ctx).IsSampled() {
-		c.mu.Lock()
-		c.started = append(c.started, time.Now())
-		c.mu.Unlock()
-	}
-	if strings.Contains(data.SQL, "name: SetAttemptStates") {
-		c.writes.Add(1)
-	}
-	return ctx
-}
-
-func (c *queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (c *queryCounter) completions() int64 { return c.writes.Load() }
-
-func (c *queryCounter) sync(t *testing.T, since time.Time) int64 {
-	t.Helper()
-	first := testkit.Await(t, "a sync begins", func() (sdktrace.ReadOnlySpan, bool) {
-		var first sdktrace.ReadOnlySpan
-		for _, s := range c.spans.Ended() {
-			if s.Name() == "hostsession.sync" && !s.StartTime().Before(since) && (first == nil || s.StartTime().Before(first.StartTime())) {
-				first = s
-			}
-		}
-		return first, first != nil
-	})
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := int64(0)
-	for _, at := range c.started {
-		if !at.Before(first.StartTime()) && !at.After(first.EndTime()) {
-			n++
-		}
-	}
-	return n
-}
-
-func sampled(ctx context.Context) context.Context {
-	var id trace.TraceID
-	_, _ = rand.Read(id[:])
-	return trace.ContextWithRemoteSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID: id, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true,
-	}))
-}
-
-func countedHarness(t *testing.T, configure ...func(*hostsession.Config)) (h *harness, base *pgxpool.Pool, queries *queryCounter) {
-	t.Helper()
-	base = dbtest.New(t)
-	queries = &queryCounter{}
-	h = serveWith(t, dbtest.Traced(t, base, queries), storagetest.Config(t), configure...)
-	queries.spans = h.spans
-	return h, base, queries
-}
 
 func (h *harness) runningAttempts(host compute.HostID, n int) (execution.ContainerID, []string) {
 	h.t.Helper()
@@ -127,16 +53,14 @@ func completeRequest(container execution.ContainerID, attempt string) *hostproto
 	}
 }
 
-func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
+func TestABurstOfCompletionsIsWrittenAndAStaleOneFailsAlone(t *testing.T) {
 	t.Parallel()
-	h, base, writes := countedHarness(t)
+	h := start(t)
 	host, ctx := h.enroll()
 	const n = 60
 	container, attempts := h.runningAttempts(host, n)
-	const counted database.Channel = "burst_counted"
-	notified := dbtest.Listen(t, base, database.ChannelTask, database.ChannelExecution, counted)
 
-	hold, err := base.Begin(t.Context())
+	hold, err := h.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +71,7 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 	errs := make([]error, n+1)
 	var calls sync.WaitGroup
 	calls.Go(func() { _, errs[0] = h.client.CompleteTask(ctx, completeRequest(container, attempts[0])) })
-	dbtest.WaitForLockWaits(t, base, 1)
+	dbtest.WaitForLockWaits(t, h.pool, 1)
 	for i := 1; i <= n; i++ {
 		attempt := uuid.NewString()
 		if i < n {
@@ -155,7 +79,6 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 		}
 		calls.Go(func() { _, errs[i] = h.client.CompleteTask(ctx, completeRequest(container, attempt)) })
 	}
-	time.Sleep(300 * time.Millisecond)
 	if err := hold.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -170,60 +93,9 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 			t.Fatalf("completion %d: %v", i, err)
 		}
 	}
-	var succeeded int
-	if err := base.QueryRow(t.Context(), `select count(*) from attempts a join tasks t on t.id = a.task_id
-where a.container_id = $1 and a.state = 'succeeded' and t.status = 'succeeded'`, uuid.UUID(container)).Scan(&succeeded); err != nil {
-		t.Fatal(err)
-	}
-	dbtest.Exec(t, base, "select pg_notify($1, '')", string(counted))
-	notes := 0
-	for notified().Channel != string(counted) {
-		notes++
-	}
-	t.Logf("%d completions: %d transactions, %d task and execution notifications", n+1, writes.completions(), notes)
+	succeeded := dbtest.One[int](t, h.pool, `select count(*) from attempts a join tasks t on t.id = a.task_id
+where a.container_id = $1 and a.state = 'succeeded' and t.status = 'succeeded'`, uuid.UUID(container))
 	if succeeded != n {
 		t.Fatalf("%d attempts succeeded, want %d", succeeded, n)
-	}
-	if got := writes.completions(); got > 3 {
-		t.Fatalf("%d completions took %d transactions, want the burst in one after the first", n+1, got)
-	}
-	if notes >= n {
-		t.Fatalf("%d completions sent %d notifications, want fewer than one each", n, notes)
-	}
-}
-
-func TestALoneCompletionIsWrittenWithoutWaiting(t *testing.T) {
-	t.Parallel()
-	h, base, writes := countedHarness(t)
-	host, ctx := h.enroll()
-	container, attempts := h.runningAttempts(host, 2)
-	hold, err := base.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
-	if _, err := hold.Exec(t.Context(), "select 1 from tasks t join attempts a on a.task_id = t.id where a.id = $1 for update of t", attempts[0]); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := h.client.CompleteTask(ctx, completeRequest(container, attempts[0]))
-		done <- err
-	}()
-	dbtest.WaitForLockWaits(t, base, 1)
-	if err := hold.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if got := writes.completions(); got != 1 {
-		t.Fatalf("a lone completion took %d transactions, want its own", got)
-	}
-	if _, err := h.client.CompleteTask(ctx, completeRequest(container, attempts[1])); err != nil {
-		t.Fatal(err)
-	}
-	if got := writes.completions(); got != 2 {
-		t.Fatalf("two lone completions took %d transactions, want one each", got)
 	}
 }

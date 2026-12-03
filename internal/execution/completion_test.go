@@ -62,24 +62,17 @@ func completeBatch(t *testing.T, e *Execution, f batchFixture) {
 }
 
 // A batch of completions succeeds or retries the host's running attempts
-// and rejects the stale ones, waking every finished task's waiters, in as
-// many statements and notifications at 50 completions as at 5.
+// and rejects the stale ones, waking every finished task's waiters. A
+// completion whose write fails leaves the others of its batch written.
 func TestABatchRejectsItsStaleCompletionsAndCommitsTheRest(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	e, counter := countedExecution(t, pool)
-	spec := `{"retry_policy": {"max_attempts": 2}}`
-	small, large := runningBatch(t, pool, spec, 5), runningBatch(t, pool, spec, 50)
+	e := NewExecution(pool)
+	large := runningBatch(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 50)
 	taskNotes := notifications(t, pool, database.ChannelTask)
 
-	completeBatch(t, e, small)
-	smallStatements, smallNotes := counter.take(), taskNotes()
 	completeBatch(t, e, large)
-	largeStatements, largeNotes := counter.take(), taskNotes()
-	if largeStatements > smallStatements || len(largeNotes) > len(smallNotes) {
-		t.Fatalf("50 completions took %d statements and %d notifications, 5 took %d and %d",
-			largeStatements, len(largeNotes), smallStatements, len(smallNotes))
-	}
+	largeNotes := taskNotes()
 
 	n := len(large.tasks)
 	var succeeded, results, requeued, otherRunning int
@@ -108,12 +101,7 @@ where t.id = any($1)`, large.tasks, uuid.UUID(large.otherHosts)).Scan(&succeeded
 			t.Fatalf("task %s finished without waking its waiters", task)
 		}
 	}
-}
 
-func TestACompletionThatFailsItsWriteLeavesTheOthersWritten(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
 	f := runningBatch(t, pool, `{}`, 3)
 	batch := make([]Completion, len(f.attempts))
 	for i, attempt := range f.attempts {

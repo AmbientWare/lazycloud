@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -15,7 +14,7 @@ func TestQuotaReadsAreStoredAndARefusalCoolsTheClass(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	quotas := map[string]float64{
-		"L-1216C47A": 64, "L-34B43A08": 32, "L-DB2E81BA": 8, "L-3819A6DF": 0, "L-417A185B": 0, "L-7212CCBC": 0,
+		"L-1216C47A": 64, "L-34B43A08": 32, "L-DB2E81BA": 8, "L-3819A6DF": 16, "L-417A185B": 0, "L-7212CCBC": 0,
 	}
 	emulator.on("GetServiceQuota", func(call awsCall) awsReply {
 		if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
@@ -41,8 +40,18 @@ func TestQuotaReadsAreStoredAndARefusalCoolsTheClass(t *testing.T) {
 	}
 	dbtest.Exec(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, instance_type, market)
 values ('g', 'offline', 'platform', 'aws', 'requested', 3500, 14::bigint << 30, 'T4', 1, 'us-east-2', 'g4dn.xlarge', 'spot')`)
+	spotPrices(t, o)
 	if n := launch(t, o); n != 0 {
 		t.Fatalf("launched %d past the quota", n)
+	}
+	inRegion := 0
+	for _, call := range emulator.calls("RunInstances") {
+		if strings.HasPrefix(call.Form.Get("SubnetId"), "subnet-east-") {
+			inRegion++
+		}
+	}
+	if inRegion != 1 {
+		t.Fatalf("%d launches tried in us-east-2, want none after the refusal: it holds for every G Spot pool there", inRegion)
 	}
 
 	type quota struct {
@@ -87,21 +96,12 @@ values ('g', 'offline', 'platform', 'aws', 'requested', 3500, 14::bigint << 30, 
 	if q := got["us-west-1/standard/spot"]; q.vcpus != nil {
 		t.Errorf("us-west-1 quota %d stored after a failed read, want none", vcpus(q))
 	}
-}
 
-func TestQuotaClassFollowsTheInstanceFamily(t *testing.T) {
-	t.Parallel()
-	for instanceType, want := range map[string]compute.QuotaClass{
-		"m7i.large": compute.QuotaStandard, "c6a.8xlarge": compute.QuotaStandard, "r6a.2xlarge": compute.QuotaStandard,
-		"g4dn.xlarge": compute.QuotaG, "g6e.12xlarge": compute.QuotaG, "p5.48xlarge": compute.QuotaP, "p4de.24xlarge": compute.QuotaP,
-	} {
-		if got, ok := compute.QuotaClassOf(instanceType); !ok || got != want {
-			t.Errorf("QuotaClassOf(%s) = %s, want %s", instanceType, got, want)
-		}
-	}
-	for _, instanceType := range []string{"inf2.xlarge", "trn1.2xlarge", "dl1.24xlarge", ""} {
-		if got, ok := compute.QuotaClassOf(instanceType); ok {
-			t.Errorf("QuotaClassOf(%s) = %s, want none", instanceType, got)
-		}
+	dbtest.Exec(t, o.pool, "update fleet_quotas set vcpus = 0 where region = 'us-east-2' and quota_class = 'standard' and market = 'spot'")
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
+	planCapacity(t, o)
+	if bought := dbtest.One[string](t, o.pool, "select h.market || ' ' || h.region from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", container); bought != "spot us-west-1" {
+		t.Errorf("bought %s for CPU work, want Spot in us-west-1 while us-east-2 has no Spot quota", bought)
 	}
 }

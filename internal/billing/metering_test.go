@@ -57,6 +57,15 @@ func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
 	if hourCost != total {
 		t.Fatalf("hourly totals %d, want the ledger's %d", hourCost, total)
 	}
+
+	// Ready and stopped since the last pass, so no pass saw it live.
+	ready = time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Second)
+	stopped = ready.Add(12 * time.Second)
+	short := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 125, memoryBytes: 128 << 20})
+	f.meter()
+	if entries := f.ledger(short); len(entries) == 0 || !entries[0].start.Equal(ready) || !entries[len(entries)-1].end.Equal(stopped) {
+		t.Fatalf("short-lived container entries %+v", entries)
+	}
 }
 
 func TestMeteringStopsAtTheHostsLastReport(t *testing.T) {
@@ -126,45 +135,6 @@ func TestMeteringSplitsAtPublishedRateChanges(t *testing.T) {
 	perSecond := func(e ledgerRow) float64 { return float64(e.cost) / e.end.Sub(e.start).Seconds() }
 	if perSecond(entries[0]) <= perSecond(entries[1]) {
 		t.Fatalf("rates did not change at the publication: %+v", entries)
-	}
-}
-
-func TestMeteringFindsContainersThatLivedBetweenPasses(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	f.meter()
-	// Ready and stopped since the last pass, so no pass saw it live.
-	ready := time.Now().UTC().Truncate(time.Microsecond).Add(-30 * time.Second)
-	stopped := ready.Add(12 * time.Second)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 125, memoryBytes: 128 << 20})
-	f.meter()
-	entries := f.ledger(c)
-	if len(entries) == 0 || !entries[0].start.Equal(ready) || !entries[len(entries)-1].end.Equal(stopped) {
-		t.Fatalf("short-lived container entries %+v", entries)
-	}
-}
-
-// A build reserves 8 GiB to place it and bills 2 GiB of memory.
-func TestMeteringBillsABuildTwoGiBWhileItReservesEight(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	build := f.imageBuild(ws)
-	base := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
-	ready, stopped := base.Add(3*time.Minute), base.Add(41*time.Minute)
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), build: &build, ready: ready, stopped: &stopped, cpuMillis: 4000, memoryBytes: 8 << 30})
-	f.meter()
-	var total int64
-	for _, e := range f.ledger(c) {
-		total += e.cost
-	}
-	billed := Shape{Owner: OwnerPlatformFleet, Class: ClassAuto, CPUMillis: 4000, MemoryBytes: 2 << 30}
-	if want := f.expected(ready, billed, stopped.Sub(ready)); total == 0 || abs(total-want) > 3 {
-		t.Fatalf("build billed %d, want %d, the cost of 4 CPUs and 2 GiB", total, want)
 	}
 }
 

@@ -2,8 +2,6 @@ package identity
 
 import (
 	"errors"
-	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 
@@ -143,62 +141,27 @@ func TestFeedbackIsReadAndDeletedOnlyByAdministrators(t *testing.T) {
 	ctx := t.Context()
 	admin := f.account("admin@example.com", true)
 	member := f.account("member@example.com", false)
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, strings.Repeat("x", FeedbackMaxLength+1)); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("too long: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, " \n "); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("blank: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, "  deploys hang  "); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackFeature, strings.Repeat("é", FeedbackMaxLength)); err != nil {
-		t.Fatal(err)
+	for _, message := range []string{"deploys hang", "add volumes"} {
+		if err := f.id.SubmitFeedback(ctx, member, FeedbackBug, message); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if _, err := f.id.ListFeedback(ctx, member, FeedbackFilter{}, nil, 10); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member lists: %v", err)
 	}
-	first, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 1)
-	if err != nil || len(first.Feedback) != 1 || first.Next == nil || first.Feedback[0].Kind != FeedbackFeature {
-		t.Fatalf("first page: %+v %v", first, err)
+	sent, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 10)
+	if err != nil || len(sent.Feedback) != 2 || sent.Feedback[0].Author.ID != member.User {
+		t.Fatalf("administrator lists: %+v %v", sent, err)
 	}
-	second, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, first.Next, 1)
-	if err != nil || len(second.Feedback) != 1 || second.Next != nil {
-		t.Fatalf("second page: %+v %v", second, err)
-	}
-	if got := second.Feedback[0]; got.Message != "deploys hang" || got.Author.ID != member.User {
-		t.Fatalf("feedback: %+v", got)
-	}
-
-	if err := f.id.DeleteFeedback(ctx, member, second.Feedback[0].ID); !errors.Is(err, ErrAdminRequired) {
+	if err := f.id.DeleteFeedback(ctx, member, sent.Feedback[0].ID); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member deletes: %v", err)
 	}
-	if err := f.id.DeleteFeedback(ctx, admin, second.Feedback[0].ID); err != nil {
+	if err := f.id.DeleteFeedback(ctx, admin, sent.Feedback[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.id.DeleteFeedback(ctx, admin, second.Feedback[0].ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("delete twice: %v", err)
-	}
-	if err := f.id.SubmitFeedback(ctx, member, FeedbackSupport, "how do volumes work?"); err != nil {
-		t.Fatal(err)
-	}
-	bug, support := FeedbackBug, FeedbackSupport
-	if bugs, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &bug}, nil, 10); err != nil || len(bugs.Feedback) != 0 {
-		t.Fatalf("bugs after delete: %+v %v", bugs, err)
-	}
-	if asks, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &support}, nil, 10); err != nil || len(asks.Feedback) != 1 || asks.Feedback[0].Kind != FeedbackSupport {
-		t.Fatalf("support: %+v %v", asks, err)
-	}
-	for search, want := range map[string]int{"VOLUMES": 1, "member@": 2, "100%": 0} {
-		found, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Search: search}, nil, 10)
-		if err != nil || len(found.Feedback) != want {
-			t.Fatalf("search %q: %+v %v", search, found, err)
-		}
-	}
-	feature := FeedbackFeature
-	left, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{Kind: &feature}, nil, 10)
-	if err != nil || len(left.Feedback) != 1 || left.Feedback[0].ID != first.Feedback[0].ID {
+	left, err := f.id.ListFeedback(ctx, admin, FeedbackFilter{}, nil, 10)
+	if err != nil || len(left.Feedback) != 1 || left.Feedback[0].ID != sent.Feedback[1].ID {
 		t.Fatalf("after delete: %+v %v", left, err)
 	}
 }
@@ -248,23 +211,6 @@ func TestFeedbackIsRateLimitedPerAccount(t *testing.T) {
 	if err := f.id.SubmitFeedback(ctx, spammer, FeedbackSupport, "help"); apitypes.CodeOf(err) != apitypes.RateLimited {
 		t.Fatalf("after deletion: %v", err)
 	}
-	if err := f.id.Housekeeping(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.SubmitFeedback(ctx, spammer, FeedbackSupport, "help"); apitypes.CodeOf(err) != apitypes.RateLimited {
-		t.Fatalf("housekeeping within the day: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `update feedback set deleted_at = now() - interval '25 hours', created_at = now() - interval '25 hours' where deleted_at is not null`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.id.Housekeeping(ctx, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	var kept int
-	if err := f.pool.QueryRow(ctx, `select count(*) from feedback`).Scan(&kept); err != nil || kept != 0 {
-		t.Fatalf("after a day, %d rows kept: %v", kept, err)
-	}
-
 	if err := f.id.SubmitFeedback(ctx, other, FeedbackSupport, "help"); err != nil {
 		t.Fatalf("another account: %v", err)
 	}

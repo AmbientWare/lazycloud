@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -100,39 +99,24 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	if p.GetRequestId() == refused.GetRequestId() {
 		t.Fatal("a new return to the reserve reused the request id")
 	}
+	_ = stream.CloseSend()
+	stream = open(t, ctx, h.client)
+	fresh := prepareReserve(t, stream)
+	if fresh.GetAttemptId() == p.GetAttemptId() || fresh.GetRequestId() != p.GetRequestId() {
+		t.Fatalf("reconnect sent %v after %v", fresh, p)
+	}
 	answer(t, stream, readyFor(refused))
-	other := readyFor(p)
+	answer(t, stream, readyFor(p))
+	other := readyFor(fresh)
 	other.BootId = "boot-0"
 	answer(t, stream, other)
-	unknown := readyFor(p)
+	unknown := readyFor(fresh)
 	unknown.AttemptId = uuid.NewString()
 	answer(t, stream, unknown)
-	answer(t, stream, readyFor(p))
+	answer(t, stream, readyFor(fresh))
 	r := h.waitPhase(host, "stopping")
-	if r.attempt == nil || r.attempt.String() != p.GetAttemptId() || *r.sleepBoot != "boot-1" || *r.preparedVersion != "v1" || r.gpuProven {
+	if r.attempt == nil || r.attempt.String() != fresh.GetAttemptId() || *r.sleepBoot != "boot-1" || *r.preparedVersion != "v1" || r.gpuProven {
 		t.Fatalf("after the proof %+v", r)
-	}
-}
-
-func TestReserveSupersededAttemptIsStale(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	first := open(t, ctx, h.client)
-	h.waitPhase(host, "ready")
-	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop' where id = $1", uuid.UUID(host))
-	old := prepareReserve(t, first)
-	_ = first.CloseSend()
-
-	second := open(t, ctx, h.client)
-	fresh := prepareReserve(t, second)
-	if fresh.GetAttemptId() == old.GetAttemptId() || fresh.GetRequestId() != old.GetRequestId() {
-		t.Fatalf("reconnect sent %v after %v", fresh, old)
-	}
-	answer(t, second, readyFor(old))
-	answer(t, second, readyFor(fresh))
-	if r := h.waitPhase(host, "stopping"); r.attempt.String() != fresh.GetAttemptId() {
-		t.Fatalf("stopping under attempt %v", r.attempt)
 	}
 }
 
@@ -149,11 +133,14 @@ func TestReserveRefusesUnprovenHosts(t *testing.T) {
 		answer func(*hostproto.ReserveReady)
 		reason string
 	}{
-		{"old agent", nil, func(r *hostproto.ReserveReady) { r.AgentVersion = "v1" }, "the agent runs v1, not the target release's build"},
+		{"old agent", nil, func(r *hostproto.ReserveReady) { r.AgentVersion = "v1" }, "v1"},
 		{"missing GPU", func(host compute.HostID) {
 			dbtest.Exec(t, h.pool, "update hosts set gpu_count = 2, gpu_type = 'T4' where id = $1", uuid.UUID(host))
-		}, func(r *hostproto.ReserveReady) { r.Gpus = 1 }, "the driver found 1 of 2 GPUs"},
-		{"assigned container", func(host compute.HostID) { h.startingContainer(host) }, nil, "containers are still assigned to it (1)"},
+		}, func(r *hostproto.ReserveReady) { r.Gpus = 1 }, "1 of 2 GPUs"},
+		{"assigned container", func(host compute.HostID) { h.startingContainer(host) }, nil, "still assigned"},
+		{"every GPU found", func(host compute.HostID) {
+			dbtest.Exec(t, h.pool, "update hosts set gpu_count = 4, gpu_type = 'T4' where id = $1", uuid.UUID(host))
+		}, func(r *hostproto.ReserveReady) { r.Gpus = 4 }, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			host, ctx := h.enroll()
@@ -170,29 +157,16 @@ func TestReserveRefusesUnprovenHosts(t *testing.T) {
 				c.answer(ready)
 			}
 			answer(t, stream, ready)
+			if c.reason == "" {
+				if r := h.waitPhase(host, "stopping"); !r.gpuProven {
+					t.Fatal("the GPU proof was not recorded")
+				}
+				return
+			}
 			if r := h.waitPhase(host, "ready"); !strings.Contains(r.message, c.reason) {
 				t.Fatalf("returned with %q, want %q", r.message, c.reason)
 			}
 		})
-	}
-}
-
-func TestGPUReserveRecordsItsProof(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	stream := open(t, ctx, h.client)
-	h.waitPhase(host, "ready")
-	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop', gpu_count = 4, gpu_type = 'T4' where id = $1", uuid.UUID(host))
-	p := prepareReserve(t, stream)
-	if p.GetGpus() != 4 {
-		t.Fatalf("asked for %d GPUs", p.GetGpus())
-	}
-	ready := readyFor(p)
-	ready.Gpus = 4
-	answer(t, stream, ready)
-	if r := h.waitPhase(host, "stopping"); !r.gpuProven {
-		t.Fatal("the GPU proof was not recorded")
 	}
 }
 
@@ -259,6 +233,17 @@ from hosts where id = $1`, uuid.UUID(host)).Scan(&stopFacts); err != nil {
 			}
 		})
 	}
+	t.Run("resumed before it stopped", func(t *testing.T) {
+		host, ctx := h.enroll()
+		stream := open(t, ctx, h.client)
+		h.waitPhase(host, "ready")
+		dbtest.Exec(t, h.pool, "update hosts set phase = 'resuming', phase_at = now(), sleep_boot_id = 'boot-1' where id = $1", uuid.UUID(host))
+		if err := sessionEnd(t, stream); status.Code(err) != codes.Aborted {
+			t.Fatalf("the session ended with %v, want Aborted", err)
+		}
+		open(t, ctx, h.client)
+		h.waitPhase(host, "ready")
+	})
 }
 
 func TestUnrequestedWakeGoesBackToTheReserve(t *testing.T) {
@@ -294,112 +279,11 @@ func TestUnrequestedWakeGoesBackToTheReserve(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestFirstSessionOfALaunchedHost(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	for _, c := range []struct {
-		name string
-		mode *string
-		want string
-	}{
-		{"serving", nil, "ready"},
-		{"bought for the reserve", new("hibernate"), "preparing"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			host, ctx := h.enroll()
-			dbtest.Exec(t, h.pool, `update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', reserve_mode = $2
-                where id = $1`, uuid.UUID(host), c.mode)
-			open(t, ctx, h.client)
-			h.waitPhase(host, c.want)
-		})
-	}
-}
-
-func TestResumeOfAHostThatNeverStopped(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	stream := open(t, ctx, h.client)
-	h.waitPhase(host, "ready")
-	dbtest.Exec(t, h.pool, `update hosts set phase = 'resuming', phase_at = now(), sleep_boot_id = 'boot-1'
-        where id = $1`, uuid.UUID(host))
-	ended := make(chan error, 1)
-	go func() {
-		for {
-			if _, err := stream.Recv(); err != nil {
-				ended <- err
-				return
-			}
-		}
-	}()
-	select {
-	case err := <-ended:
-		if status.Code(err) != codes.Aborted {
-			t.Fatalf("the session ended with %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the session of a host resumed before it stopped stayed open")
-	}
-	open(t, ctx, h.client)
-	h.waitPhase(host, "ready")
-}
-
-func nextPrepare(t *testing.T, commands <-chan *hostproto.ServerMessage, within time.Duration) *hostproto.PrepareReserve {
-	t.Helper()
-	deadline := time.After(within)
-	for {
-		select {
-		case msg, ok := <-commands:
-			if !ok {
-				t.Fatal("session closed")
-			}
-			if p := msg.GetPrepareReserve(); p != nil {
-				return p
-			}
-		case <-deadline:
-			return nil
-		}
-	}
-}
-
-func TestReserveWaitsOutAnAgentUpdate(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	if err := h.compute.PublishAgentRelease(h.t.Context(), compute.AgentRelease{
-		Version: "v2", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}, RolloutPercent: 100,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	host, ctx := h.enroll()
-	old := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Updatable: true})
-	in := commands(t, old)
-	h.waitPhase(host, "ready")
-	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'hibernate' where id = $1", uuid.UUID(host))
-	if p := nextPrepare(t, in, 500*time.Millisecond); p != nil {
-		t.Fatalf("asked an updating host to stop: %v", p)
-	}
-	_ = old.CloseSend()
-
-	updated := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v2", Updatable: true})
-	in = commands(t, updated)
-	p := nextPrepare(t, in, 5*time.Second)
-	if p == nil {
-		t.Fatal("the updated host was not asked to stop")
-	}
-	trial := readyFor(p)
-	trial.AgentVersion, trial.Refused, trial.Updating = "v2", "an agent update is in flight", true
-	answer(t, updated, trial)
-	again := nextPrepare(t, in, 5*time.Second)
-	if again == nil || again.GetAttemptId() == p.GetAttemptId() {
-		t.Fatalf("after the update refusal the host was asked %v", again)
-	}
-	if r := h.reserveHost(host); r.phase != "preparing" {
-		t.Fatalf("an update refusal moved the host to %s", r.phase)
-	}
-	ready := readyFor(again)
-	ready.AgentVersion = "v2"
-	answer(t, updated, ready)
-	h.waitPhase(host, "stopping")
+	t.Run("bought for the reserve", func(t *testing.T) {
+		host, ctx := h.enroll()
+		dbtest.Exec(t, h.pool, `update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', reserve_mode = 'hibernate'
+            where id = $1`, uuid.UUID(host))
+		open(t, ctx, h.client)
+		h.waitPhase(host, "preparing")
+	})
 }

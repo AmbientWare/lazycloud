@@ -182,40 +182,6 @@ values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1
 	}
 }
 
-func TestPackChoosesTheTightestFit(t *testing.T) {
-	t.Parallel()
-	roomy := compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform, CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: 8000, FreeMemoryBytes: 8 * gib}
-	tight := compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform, CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: 2000, FreeMemoryBytes: 2 * gib}
-	pending := []PendingContainersRow{
-		{ID: uuid.New(), CpuMillis: 2000, MemoryBytes: 2 * gib},
-		{ID: uuid.New(), CpuMillis: 2000, MemoryBytes: 2 * gib},
-		{ID: uuid.New(), CpuMillis: 9000, MemoryBytes: gib},
-	}
-	ids, hosts, _ := pack([]compute.HostCapacity{roomy, tight}, pending, nil)
-	if len(ids) != 2 || hosts[0] != uuid.UUID(tight.Host) || hosts[1] != uuid.UUID(roomy.Host) {
-		t.Fatalf("placed %v on %v; want the first on the tight host, the second on the roomy one and the oversized one nowhere", ids, hosts)
-	}
-}
-
-func TestWorkTakesTheHostBoughtForIt(t *testing.T) {
-	t.Parallel()
-	bought := compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform, CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: 2000, FreeMemoryBytes: 2 * gib}
-	other := compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform, CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: 8000, FreeMemoryBytes: 8 * gib}
-	id := uuid.UUID(bought.Host)
-	waiting := PendingContainersRow{ID: uuid.New(), CpuMillis: 2000, MemoryBytes: 2 * gib, Bought: &id}
-	first := PendingContainersRow{ID: uuid.New(), CpuMillis: 2000, MemoryBytes: 2 * gib}
-	ids, hosts, _ := pack([]compute.HostCapacity{other, bought}, []PendingContainersRow{first, waiting}, nil)
-	if len(ids) != 2 || ids[0] != waiting.ID || hosts[0] != id || hosts[1] != uuid.UUID(other.Host) {
-		t.Fatalf("placed %v on %v; want the container its host was bought for on it first, the other elsewhere", ids, hosts)
-	}
-	full := bought
-	full.FreeCPUMillis = 1000
-	ids, hosts, _ = pack([]compute.HostCapacity{other, full}, []PendingContainersRow{waiting}, nil)
-	if len(ids) != 1 || hosts[0] != uuid.UUID(other.Host) {
-		t.Fatalf("placed %v on %v; want the other host once the bought one is full", ids, hosts)
-	}
-}
-
 func TestSpotTolerantWorkBorrowsOnDemandRoomLast(t *testing.T) {
 	t.Parallel()
 	host := func(market compute.Market, freeCPU cpu.Millis) compute.HostCapacity {
@@ -231,12 +197,28 @@ func TestSpotTolerantWorkBorrowsOnDemandRoomLast(t *testing.T) {
 		w.WarmDiskHost = (*uuid.UUID)(&h.Host)
 		return w
 	}
+	unpriced := func(freeCPU cpu.Millis) compute.HostCapacity {
+		return compute.HostCapacity{Host: compute.HostID(uuid.New()), Kind: compute.KindPlatform,
+			CPUMillis: 8000, MemoryBytes: 8 * gib, FreeCPUMillis: freeCPU, FreeMemoryBytes: 8 * gib}
+	}
+	bought, full := unpriced(2000), unpriced(1000)
+	boughtFor := func(h compute.HostCapacity) PendingContainersRow {
+		w := work(2000, false)
+		w.Bought = (*uuid.UUID)(&h.Host)
+		return w
+	}
 	for _, c := range []struct {
 		name    string
 		hosts   []compute.HostCapacity
 		pending []PendingContainersRow
 		want    []int
 	}{
+		{"the tightest fit, and nowhere when nothing fits", []compute.HostCapacity{unpriced(8000), unpriced(2000)},
+			[]PendingContainersRow{work(2000, false), work(2000, false), work(9000, false)}, []int{1, 0, -1}},
+		{"the host bought for it, ahead of earlier work", []compute.HostCapacity{unpriced(8000), bought},
+			[]PendingContainersRow{work(2000, false), boughtFor(bought)}, []int{0, 1}},
+		{"another host once the bought one is full", []compute.HostCapacity{unpriced(8000), full},
+			[]PendingContainersRow{boughtFor(full)}, []int{0}},
 		{"a Spot host before a tighter on-demand one", []compute.HostCapacity{host(compute.MarketOnDemand, 2000), host(compute.MarketSpot, 4000)},
 			[]PendingContainersRow{work(1000, true)}, []int{1}},
 		{"no borrowing the last free floor", []compute.HostCapacity{host(compute.MarketOnDemand, 1000)},

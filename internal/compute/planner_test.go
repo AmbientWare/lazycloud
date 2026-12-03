@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -258,9 +257,11 @@ func submitOne(t *testing.T, o owners, workspace uuid.UUID, app string) executio
 func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	o := newOwners(t, fleetConfig(compute.Fleet{MaxHosts: 1}))
+	o := newOwners(t, fleetConfig(compute.Fleet{MaxHosts: 2}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
+	preparing := fleetHost(t, o, compute.PhasePreparing, "m7i.2xlarge", "i-0000000000000fd02")
+	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(preparing))
 	deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024, "gpu": ["T4"]}}`)
 	deploy(t, o.pool, dev, "report", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`)
 	train, report := submitOne(t, o, dev, "train"), submitOne(t, o, dev, "report")
@@ -270,7 +271,7 @@ func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 	place(t, o)
 
 	if result := planCapacity(t, o); result.Requested != 1 || result.Limited != 1 {
-		t.Fatalf("result %+v, want one host bought and one container held by the limit", result)
+		t.Fatalf("result %+v, want one host bought beside the reserve being prepared and one container held by the limit", result)
 	}
 	for task, want := range map[execution.TaskID]execution.PendingReason{
 		train: execution.PendingProvisioningCompute, report: execution.PendingCapacityLimit,
@@ -287,9 +288,11 @@ func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 
 func TestTheArrivalBatchHoldsPurchasesUntilArrivalsSettle(t *testing.T) {
 	t.Parallel()
-	stream := func(from time.Duration) []time.Duration {
+	batch := compute.DefaultPolicy().Batch
+	const ahead = -time.Minute
+	stream := func(from, to time.Duration) []time.Duration {
 		var ages []time.Duration
-		for age := from; age >= 0; age -= 500 * time.Millisecond {
+		for age := from; age >= to; age -= batch.Quiet / 2 {
 			ages = append(ages, age)
 		}
 		return ages
@@ -297,109 +300,33 @@ func TestTheArrivalBatchHoldsPurchasesUntilArrivalsSettle(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		ages []time.Duration
-		most time.Duration
+		held bool
 	}{
-		{"one just arrived", []time.Duration{0}, time.Second},
-		{"settled", []time.Duration{2 * time.Second}, 0},
-		{"a stream four seconds long", stream(4 * time.Second), time.Second},
-		{"a stream that began before the lookback", stream(6600 * time.Millisecond), 0},
+		{"one still arriving", []time.Duration{ahead}, true},
+		{"settled", []time.Duration{2 * batch.Quiet}, false},
+		{"a stream still arriving", stream(ahead, ahead-batch.Max+batch.Quiet), true},
+		{"a stream that began before the lookback and still arrives", stream(batch.Max+2*batch.Quiet, ahead), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			o := newOwners(t, fleetConfig(compute.Fleet{}))
 			spotPrices(t, o)
 			alice := newUser(t, o.pool, "alice@example.com")
 			dev := newWorkspace(t, o.pool, "dev", alice)
 			release := newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`)
-			ids := make([]uuid.UUID, len(c.ages))
-			for n := range c.ages {
-				ids[n] = pendingContainer(t, o.pool, dev, release, 1000, gib)
-			}
-			dbtest.Exec(t, o.pool, `update containers c set created_at = now() - a.age
-from unnest($1::uuid[], $2::interval[]) as a(id, age) where c.id = a.id`, ids, c.ages)
-			r, err := o.compute.Plan(t.Context(), discard())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if held := c.most > 0; held != (r.BatchWait > 0) || r.BatchWait > c.most || held == (r.Requested > 0) {
-				t.Fatalf("plan %+v, want purchases held for at most %s", r, c.most)
-			}
-		})
-	}
-}
-
-func TestArrivalsElsewhereDoNotHoldAPlatformPurchase(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name   string
-		arrive func(t *testing.T, o owners, owner identity.UserID)
-	}{
-		{"a connected account", func(t *testing.T, o owners, owner identity.UserID) {
-			ws := newWorkspace(t, o.pool, "connected", owner)
 			dbtest.Exec(t, o.pool, `
-with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id)
-update workspaces set connection_id = (select id from conn) where id = $2`, uuid.UUID(owner), ws)
-			pendingContainer(t, o.pool, ws, newRelease(t, o.pool, ws, `{}`), 1000, gib)
-		}},
-		{"a joined machine", func(t *testing.T, o owners, owner identity.UserID) {
-			ws := newWorkspace(t, o.pool, "pinned", owner)
-			pendingContainer(t, o.pool, ws, newRelease(t, o.pool, ws, `{"placement": {"machine": "box"}}`), 1000, gib)
-		}},
-		{"ready room", func(t *testing.T, o owners, owner identity.UserID) {
-			ws := newWorkspace(t, o.pool, "warm", owner)
-			host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Region: "us-east-2", CPU: 4000, Memory: 16 * gib})
-			dbtest.Exec(t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
-values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 4000, 1 << 30, now(), now())`, ws, newRelease(t, o.pool, ws, `{}`), uuid.UUID(host))
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			o := newOwners(t, fleetConfig(compute.Fleet{}))
-			spotPrices(t, o)
-			alice := newUser(t, o.pool, "alice@example.com")
-			dev := newWorkspace(t, o.pool, "dev", alice)
-			settled := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, gib)
-			dbtest.Exec(t, o.pool, "update containers set created_at = now() - interval '2 seconds' where id = $1", settled)
-			c.arrive(t, o, alice)
+insert into containers (id, workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, created_at)
+select uuidv7(- a.age), $1, $2, r.workload_id, 'pending', 1, 1000, 1 << 30, now() - a.age
+from releases r, unnest($3::interval[]) as a(age) where r.id = $2`, dev, release, c.ages)
 			r, err := o.compute.Plan(t.Context(), discard())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bought := capacityWait(t, o, settled); r.BatchWait != 0 || bought != string(compute.WaitProvisioning) {
-				t.Fatalf("plan %+v, settled container waits %q; want its purchase made at once", r, bought)
+			bought := dbtest.One[int](t, o.pool, "select count(*) from containers where capacity_wait = $1", string(compute.WaitProvisioning))
+			if c.held != (r.BatchWait > 0) || c.held != (r.Requested == 0) || c.held == (bought > 0) {
+				t.Fatalf("plan %+v with a host bought for %d containers, want purchases held: %t", r, bought, c.held)
 			}
 		})
-	}
-}
-
-func TestAConnectedHostRecordsItsPriceWithoutTheTransferThatRankedIt(t *testing.T) {
-	t.Parallel()
-	o := newOwners(t, fleetConfig(compute.Fleet{}))
-	alice := newUser(t, o.pool, "alice@example.com")
-	ws := newWorkspace(t, o.pool, "connected", alice)
-	conn := dbtest.One[uuid.UUID](t, o.pool, `
-with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id),
-auth as (
-    insert into cloud_authorizations (connection_id, generation, mode, slot, phase, role_arn, external_id, region)
-    select id, 1, 'existing_role', 'active', 'ready', 'arn:aws:iam::123456789012:role/lazycloud', 'external', 'us-east-2'
-    from conn
-),
-ws as (update workspaces set connection_id = (select id from conn) where id = $2)
-select id from conn`, uuid.UUID(alice), ws)
-	setNetworks(t, o, conn.String(), map[string]compute.Network{
-		"us-east-2": {Subnets: []compute.Subnet{{ID: "subnet-c-east", Zone: "us-east-2a", ZoneID: "use2-az1"}}},
-		"us-west-1": {Subnets: []compute.Subnet{{ID: "subnet-c-west", Zone: "us-west-1b", ZoneID: "usw1-az3"}}},
-	})
-	dbtest.Exec(t, o.pool, `
-insert into spot_prices (region, availability_zone_id, instance_type, hourly_micros, effective_at, observed_at)
-values ('us-east-2', 'use2-az1', 'm7i.large', 40000, now(), now()), ('us-west-1', 'usw1-az3', 'm7i.large', 36000, now(), now())`)
-	container := pendingContainer(t, o.pool, ws, newRelease(t, o.pool, ws, `{"placement": {"preemptible": true}}`), 1000, gib)
-	plan(t, o)
-
-	host := dbtest.One[string](t, o.pool, `
-select h.region || ' ' || h.instance_type || ' ' || h.market || ' ' || h.hourly_micros
-from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1 and h.kind = 'connection'`, container)
-	want := 40_000 + (140*80_000+719)/720 + 5_000
-	if host != "us-east-2 m7i.large spot "+strconv.Itoa(want) {
-		t.Fatalf("connected host %q, want us-east-2 m7i.large spot %d", host, want)
 	}
 }
 

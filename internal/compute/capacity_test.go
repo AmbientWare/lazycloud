@@ -69,32 +69,6 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	host := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
-	stale, err := StaleHosts(t.Context(), pool, nil, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stale) != 1 || stale[0].ID != host {
-		t.Fatalf("stale hosts %v, want the silent host", stale)
-	}
-	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
-
-	var marked bool
-	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		marked, err = MarkLost(t.Context(), tx, host)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if marked {
-		t.Fatal("a host that reported again was marked lost")
-	}
-}
-
-func TestASleepingReserveIsNotLost(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	silent := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
 	stopping := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
 	stopped := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
 	resuming := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: 3 * time.Hour})
@@ -105,18 +79,19 @@ func TestASleepingReserveIsNotLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stale) != 1 || stale[0].ID != silent {
+	if len(stale) != 1 || stale[0].ID != host {
 		t.Fatalf("stale hosts %v, want only the silent serving host", stale)
 	}
-	dbtest.Exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'stop' where id = $1", uuid.UUID(silent))
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
+
 	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		for _, host := range []HostID{silent, stopping, stopped, resuming} {
-			marked, err := MarkLost(t.Context(), tx, host)
+		for name, id := range map[string]HostID{"host that reported again": host, "stopping reserve": stopping, "stopped reserve": stopped, "resuming reserve": resuming} {
+			marked, err := MarkLost(t.Context(), tx, id)
 			if err != nil {
 				return err
 			}
 			if marked {
-				return fmt.Errorf("sleeping reserve %s marked lost", host)
+				return fmt.Errorf("%s was marked lost", name)
 			}
 		}
 		return nil
@@ -126,7 +101,7 @@ func TestASleepingReserveIsNotLost(t *testing.T) {
 	}
 }
 
-func TestGPUWorkEvictsPackedWorkOnlyWhereNoHostHasRoom(t *testing.T) {
+func TestChooseHostEvictsOnlyWhereNoHostHasRoomAndKeepsTheFloor(t *testing.T) {
 	t.Parallel()
 	gpuHost := func(id byte, freeCPU cpu.Millis, packed FleetCapacity) HostCapacity {
 		return HostCapacity{
@@ -134,31 +109,31 @@ func TestGPUWorkEvictsPackedWorkOnlyWhereNoHostHasRoom(t *testing.T) {
 			CPUMillis: 8000, MemoryBytes: 32 * gib, FreeCPUMillis: freeCPU, FreeMemoryBytes: 16 * gib, FreeGPUs: 1, Packed: packed,
 		}
 	}
-	retried := gpuHost(1, 500, cpuGiB(2000, 2))
-	roomy := gpuHost(2, 6000, FleetCapacity{})
-	gpu := Requirement{Preemptible: true, GPUs: []string{"T4"}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 4 * gib}
-	if i := ChooseHost([]HostCapacity{retried, roomy}, gpu, FleetCapacity{}); i != 1 {
-		t.Fatalf("GPU work went to host %d, want the host it need not evict from", i)
-	}
-	if i := ChooseHost([]HostCapacity{retried}, gpu, FleetCapacity{}); i != 0 {
-		t.Fatalf("GPU work went to host %d, want the packed host, evicting, when no other fits", i)
-	}
-}
-
-func TestSpotWorkKeepsItsOwnAccountsFloor(t *testing.T) {
-	t.Parallel()
 	connection := uuid.New()
-	floorHost := func(id byte, owner *uuid.UUID) HostCapacity {
+	floorHost := func(id byte, kind HostKind, owner *uuid.UUID) HostCapacity {
 		return HostCapacity{
-			Host: HostID{id}, Kind: KindPlatform, Connection: owner, Provider: ProviderAWS, Market: MarketOnDemand,
+			Host: HostID{id}, Kind: kind, Connection: owner, Provider: ProviderAWS, Market: MarketOnDemand,
 			CPUMillis: 2000, MemoryBytes: 8 * gib, FreeCPUMillis: 2000, FreeMemoryBytes: 8 * gib,
 		}
 	}
-	platform, connected := floorHost(1, nil), floorHost(2, &connection)
-	connected.Kind = KindConnection
-	floor := cpuGiB(1000, 4)
+	packed := gpuHost(1, 500, cpuGiB(2000, 2))
+	roomy := gpuHost(2, 6000, FleetCapacity{})
+	gpu := Requirement{Preemptible: true, GPUs: []string{"T4"}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 4 * gib}
 	spot := Requirement{Preemptible: true, CPUMillis: 1500, MemoryBytes: 6 * gib}
-	if i := ChooseHost([]HostCapacity{platform, connected}, spot, floor); i != -1 {
-		t.Fatalf("Spot work went to host %d, want the platform's only floor host kept free", i)
+	for _, c := range []struct {
+		name  string
+		hosts []HostCapacity
+		work  Requirement
+		floor FleetCapacity
+		want  int
+	}{
+		{"GPU work takes the host it need not evict from", []HostCapacity{packed, roomy}, gpu, FleetCapacity{}, 1},
+		{"GPU work evicts from the packed host when no other fits", []HostCapacity{packed}, gpu, FleetCapacity{}, 0},
+		{"Spot work leaves the platform's only floor host free, whatever a connected account runs",
+			[]HostCapacity{floorHost(1, KindPlatform, nil), floorHost(2, KindConnection, &connection)}, spot, cpuGiB(1000, 4), -1},
+	} {
+		if got := ChooseHost(c.hosts, c.work, c.floor); got != c.want {
+			t.Errorf("%s: chose host %d, want %d", c.name, got, c.want)
+		}
 	}
 }

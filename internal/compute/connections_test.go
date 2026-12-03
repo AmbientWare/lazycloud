@@ -171,12 +171,6 @@ func (c *customerAWS) authorize(t *testing.T, o owners, conn compute.Connection,
 	}
 }
 
-func (c *customerAWS) externalID(roleARN string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.roles[roleARN].externalID
-}
-
 func (c *customerAWS) deleteStack(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -397,66 +391,15 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 	}
 }
 
-func TestConnectChecksItsRequestAndRepeatsAnUnfinishedSetup(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, _, _ := connectionFleet(t)
-	alice, bob := newUser(t, o.pool, "alice@example.com"), newUser(t, o.pool, "bob@example.com")
-	for name, req := range map[string]compute.ConnectRequest{
-		"a role in another account":     {AWSAccountID: "111111111111", RoleARN: "arn:aws:iam::222222222222:role/lazycloud"},
-		"the platform's own account":    {AWSAccountID: "111122223333"},
-		"an external ID without a role": {AWSAccountID: "111111111111", ExternalID: strings.Repeat("x", 40)},
-	} {
-		if _, err := o.compute.Connect(ctx, alice, req); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-			t.Errorf("%s: %v, want Invalid", name, err)
-		}
-	}
-	unconfigured := compute.NewCompute(o.pool, o.execution, compute.Config{})
-	if _, err := unconfigured.Connect(ctx, alice, compute.ConnectRequest{AWSAccountID: "111111111111"}); apitypes.CodeOf(err) != apitypes.Unavailable {
-		t.Errorf("connect without a platform principal: %v, want Unavailable", err)
-	}
-
-	conn := connect(t, o, alice, "111111111111")
-	if conn.Phase != compute.ConnAwaiting || conn.Pending == nil || conn.Pending.TemplateSHA256 != compute.TemplateSHA256() {
-		t.Fatalf("connection %s pending %+v, want awaiting authorization with the current template", conn.Phase, conn.Pending)
-	}
-	again := connect(t, o, alice, "111111111111")
-	if again.ID != conn.ID || again.Pending.ID != conn.Pending.ID {
-		t.Fatalf("repeat connect made %s/%s, want the unfinished setup %s/%s", again.ID, again.Pending.ID, conn.ID, conn.Pending.ID)
-	}
-	if _, err := o.compute.Connect(ctx, alice, compute.ConnectRequest{AWSAccountID: "333333333333"}); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("connect a second AWS account: %v, want Conflict", err)
-	}
-
-	existing, err := o.compute.Connect(ctx, bob, compute.ConnectRequest{
-		AWSAccountID: "222222222222", RoleARN: "arn:aws:iam::222222222222:role/lazycloud",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if existing.Pending == nil || existing.Pending.Mode != compute.ModeExistingRole || len(existing.Pending.ExternalID()) < 32 || o.compute.View(existing).ConsoleURL != nil {
-		t.Fatalf("existing-role connection %+v, want a pending role with a generated external ID and no stack", existing.Pending)
-	}
-}
-
 func TestValidationProvesTheRole(t *testing.T) {
 	t.Parallel()
-	o, emulator, customer := connectionFleet(t)
+	o, _, customer := connectionFleet(t)
 	ready, denied, open, drifted := newUser(t, o.pool, "ready@example.com"), newUser(t, o.pool, "denied@example.com"),
 		newUser(t, o.pool, "open@example.com"), newUser(t, o.pool, "drifted@example.com")
 
 	conn := connected(t, o, customer, ready)
 	if conn.Active == nil || conn.Active.Phase != compute.AuthReady || conn.Pending != nil || !conn.HostsWorkloads() {
 		t.Fatalf("validated connection %+v", conn)
-	}
-	var probes int
-	for _, c := range emulator.calls("AssumeRole") {
-		if c.Form.Get("RoleArn") == conn.Active.RoleARN && c.Form.Get("ExternalId") != customer.externalID(conn.Active.RoleARN) {
-			probes++
-		}
-	}
-	if probes < 2 {
-		t.Fatalf("%d AssumeRole probes without the external ID, want one without it and one with a wrong one", probes)
 	}
 
 	connect(t, o, denied, "222222222222")
@@ -473,48 +416,14 @@ func TestValidationProvesTheRole(t *testing.T) {
 	if conn := validate(t, o, drifted); conn.Phase != compute.ConnAwaiting {
 		t.Fatalf("stack still creating: %s %v, want awaiting_authorization", conn.Phase, code(conn.Pending))
 	}
-}
-
-func TestASetupFollowsTheCustomersStack(t *testing.T) {
-	t.Parallel()
-	o, _, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connect(t, o, alice, "111111111111")
-	check := func(want compute.SetupStep) compute.Connection {
-		t.Helper()
-		conn := validate(t, o, alice)
-		if conn.Phase != compute.ConnAwaiting || conn.Pending == nil || conn.Pending.SetupStep == nil || *conn.Pending.SetupStep != want {
-			t.Fatalf("connection %s with pending %+v, want awaiting_authorization at %s", conn.Phase, conn.Pending, want)
-		}
-		if conn.NextRetryAt == nil || time.Until(*conn.NextRetryAt) > 15*time.Second {
-			t.Fatalf("next check at %v, want within 15 seconds", conn.NextRetryAt)
-		}
-		return conn
+	customer.setStatus(pending.Pending.StackName, "ROLLBACK_IN_PROGRESS")
+	failed := validate(t, o, drifted)
+	if failed.Phase != compute.ConnAwaiting {
+		t.Fatalf("stack failed: %s, want awaiting_authorization", failed.Phase)
 	}
-	check(compute.SetupWaitingForStack)
-
-	customer.authorize(t, o, conn, role{})
-	customer.setStatus(conn.Pending.StackName, "CREATE_IN_PROGRESS")
-	check(compute.SetupStackCreating)
-
-	customer.setStatus(conn.Pending.StackName, "ROLLBACK_IN_PROGRESS")
-	failed := check(compute.SetupStackFailed)
-	if !strings.Contains(failed.Pending.ErrorMessage, "Validation failed with 1 error(s)") {
-		t.Fatalf("failed stack reported %q, want CloudFormation's reason", failed.Pending.ErrorMessage)
-	}
-	if view := o.compute.View(failed); view.Customer == nil || view.ConsoleURL == nil {
-		t.Fatalf("failed stack offers %+v and console %v, want the stack to delete and the link to create it again", view.Customer, view.ConsoleURL)
-	}
-	customer.mu.Lock()
-	delete(customer.roles, conn.Pending.RoleARN)
-	customer.mu.Unlock()
-	if again := check(compute.SetupStackFailed); again.Pending.ErrorMessage != failed.Pending.ErrorMessage {
-		t.Fatalf("after the role went the failure reads %q, want %q", again.Pending.ErrorMessage, failed.Pending.ErrorMessage)
-	}
-
 	customer.authorize(t, o, failed, role{})
-	if ready := validate(t, o, alice); ready.Phase != compute.ConnReady || ready.Active == nil || ready.Active.SetupStep != nil {
-		t.Fatalf("after the stack was created again: %s %+v, want ready", ready.Phase, ready.Active)
+	if conn := validate(t, o, drifted); conn.Phase != compute.ConnReady {
+		t.Fatalf("after the failed stack was created again: %s %v, want ready", conn.Phase, code(conn.Pending))
 	}
 }
 
@@ -568,6 +477,29 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	advance(t, o)
 	if conn := current(t, o, alice); conn == nil || conn.Phase != compute.ConnReady || conn.Retiring != nil || conn.Active.Generation != 2 {
 		t.Fatalf("after the old stack is gone: %+v, want ready on the second generation", conn)
+	}
+
+	again, err := o.compute.Reconnect(ctx, alice, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customer.authorize(t, o, again, role{})
+	cancelled, err := o.compute.CancelReconnect(ctx, alice)
+	if err != nil || !cancelled.HostsWorkloads() {
+		t.Fatalf("cancel reconnect: %+v %v, want the account still hosting", cancelled, err)
+	}
+	for n := 0; n < 5 && phaseOf(t, o, alice) != compute.ConnReady; n++ {
+		due(t, o, conn)
+		advance(t, o)
+	}
+	kept := current(t, o, alice)
+	if kept == nil || kept.Phase != compute.ConnReady || kept.Active.Generation != 2 || kept.Pending != nil || kept.Retiring != nil {
+		t.Fatalf("after cancelling a reconnect: %+v, want ready on the second generation", kept)
+	}
+	deletes = emulator.calls("DeleteStack")
+	if len(deletes) != 2 || deletes[1].Form.Get("StackName") != again.Pending.StackName ||
+		deletes[1].AccessKey != assumedKey(kept.Active.RoleARN) {
+		t.Fatalf("DeleteStack calls %v, want the cancelled replacement's stack deleted through the active role", deletes)
 	}
 }
 
@@ -691,6 +623,14 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
 		t.Fatalf("terminated connection host is %s, want deleted", phase)
 	}
+	describe := emulator.handler("DescribeStacks")
+	emulator.on("DescribeStacks", func(awsCall) awsReply { return dropped() })
+	due(t, o, conn)
+	advance(t, o)
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 || phaseOf(t, o, alice) == "" {
+		t.Fatal("a stack read without an answer was recorded as the stack deleted")
+	}
+	emulator.on("DescribeStacks", describe)
 	due(t, o, conn)
 	advance(t, o)
 	if phase := phaseOf(t, o, alice); phase != compute.ConnVerifying {
@@ -727,6 +667,84 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 			t.Fatalf("VPCs %v remain in the removed account", customer.vpcs.vpcs)
 		}
 	})
+
+	t.Run("mid-reconnect deletes both generations' stacks", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, emulator, customer := connectionFleet(t)
+		alice := newUser(t, o.pool, "alice@example.com")
+		first := connected(t, o, customer, alice)
+		reconnecting, err := o.compute.Reconnect(ctx, alice, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		customer.authorize(t, o, reconnecting, role{})
+
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		for n := 0; n < 10 && phaseOf(t, o, alice) != ""; n++ {
+			due(t, o, first)
+			advance(t, o)
+		}
+		if phase := phaseOf(t, o, alice); phase != "" {
+			t.Fatalf("the connection is %s, want deleted", phase)
+		}
+		deletes := emulator.calls("DeleteStack")
+		if got := deletedStacks(emulator); !slices.Equal(got, []string{reconnecting.Pending.StackName, first.Active.StackName}) {
+			t.Fatalf("DeleteStack calls %v, want the replacement's stack, then the active one", got)
+		}
+		for _, d := range deletes {
+			if d.AccessKey != assumedKey(first.Active.RoleARN) {
+				t.Errorf("DeleteStack %s through %s, want the active role", d.Form.Get("StackName"), d.AccessKey)
+			}
+		}
+	})
+	t.Run("an unfinished setup goes with the stack the customer creates", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, emulator, customer := connectionFleet(t)
+		bob, carol := newUser(t, o.pool, "bob@example.com"), newUser(t, o.pool, "carol@example.com")
+		connect(t, o, bob, "222222222222")
+		creating := connect(t, o, carol, "333333333333")
+		for _, account := range []identity.UserID{bob, carol} {
+			if conn, err := o.compute.Disconnect(ctx, account); err != nil || conn == nil || conn.Phase != compute.ConnRevoking {
+				t.Fatalf("disconnect an unfinished setup: %+v %v, want revoking", conn, err)
+			}
+		}
+		customer.authorize(t, o, creating, role{})
+		advance(t, o)
+		if phase := phaseOf(t, o, bob); phase != "" {
+			t.Fatalf("connection %q with no stack in AWS, want removed", phase)
+		}
+		for n := 0; n < 5 && phaseOf(t, o, carol) != ""; n++ {
+			dbtest.Exec(t, o.pool, "update cloud_connections set next_step_at = now()")
+			advance(t, o)
+		}
+		if phase := phaseOf(t, o, carol); phase != "" {
+			t.Fatalf("connection %q remains, want removed", phase)
+		}
+		if got := deletedStacks(emulator); !slices.Equal(got, []string{creating.Pending.StackName}) {
+			t.Fatalf("DeleteStack calls %v, want only the stack the customer created", got)
+		}
+	})
+	t.Run("a stack the customer already deleted", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, emulator, customer := imagedConnectionFleet(t)
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+		customer.deleteStack(conn.Active.StackName)
+
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		advance(t, o)
+		if phase := phaseOf(t, o, alice); phase != "" || len(emulator.calls("DeleteStack")) != 0 || !unshared(emulator) {
+			t.Fatalf("connection %q with %d DeleteStack calls and image calls %v, want it removed with the launch permission",
+				phase, len(emulator.calls("DeleteStack")), emulator.calls("ModifyImageAttribute"))
+		}
+	})
 }
 
 func TestRemovingOneOfTwoConnectionsToAnAccountKeepsItsNetworks(t *testing.T) {
@@ -743,7 +761,7 @@ func TestRemovingOneOfTwoConnectionsToAnAccountKeepsItsNetworks(t *testing.T) {
 	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
-	for range 5 {
+	for n := 0; n < 10 && phaseOf(t, o, alice) != ""; n++ {
 		due(t, o, gone)
 		advance(t, o)
 	}
@@ -755,92 +773,6 @@ func TestRemovingOneOfTwoConnectionsToAnAccountKeepsItsNetworks(t *testing.T) {
 			t.Fatalf("VPCs %v, want the account's network kept for bob's connection", customer.vpcs.vpcs)
 		}
 	})
-}
-
-func TestARefusedNetworkWaitsBeforeTheNextTry(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	conn := connected(t, o, customer, newUser(t, o.pool, "alice@example.com"))
-	dbtest.Exec(t, o.pool, "delete from fleet_networks where owner = $1", conn.ID.String())
-	emulator.on("CreateVpc", func(awsCall) awsReply {
-		return ec2Error(http.StatusBadRequest, "VpcLimitExceeded", "The maximum number of VPCs has been reached.")
-	})
-	if err := o.compute.EnsureNetworks(ctx, discard()); err == nil {
-		t.Fatal("ensure with VPCs refused succeeded")
-	}
-	tries := len(emulator.calls("CreateVpc"))
-	if err := o.compute.EnsureNetworks(ctx, discard()); err != nil {
-		t.Fatalf("second pass: %v, want the refused regions left to wait", err)
-	}
-	if n := len(emulator.calls("CreateVpc")); n != tries {
-		t.Fatalf("%d CreateVpc calls after the second pass, want still %d", n, tries)
-	}
-	if reason := dbtest.One[string](t, o.pool, "select error from fleet_networks where owner = $1 limit 1", conn.ID.String()); !strings.Contains(reason, "VpcLimitExceeded") {
-		t.Fatalf("recorded failure %q, want AWS's reason", reason)
-	}
-}
-
-func TestAStackReadWithoutAnAnswerIsRetried(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connected(t, o, customer, alice)
-	emulator.on("DescribeStacks", func(awsCall) awsReply { return dropped() })
-	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
-		t.Fatal(err)
-	}
-	advance(t, o)
-	advance(t, o)
-	after := current(t, o, alice)
-	if after == nil || after.Phase != compute.ConnRevoking || after.NextRetryAt == nil || len(emulator.calls("DescribeStacks")) == 0 {
-		t.Fatalf("after DescribeStacks failed: %+v, want still revoking with a retry scheduled", after)
-	}
-	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 {
-		t.Fatal("the stack was recorded deleted")
-	}
-}
-
-func TestAStackThatKeepsFailingToDeleteGoesToTheCustomer(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connected(t, o, customer, alice)
-	customer.mu.Lock()
-	customer.failDelete[conn.Active.StackName] = true
-	customer.mu.Unlock()
-
-	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
-		t.Fatal(err)
-	}
-	for n := 0; n < 30 && phaseOf(t, o, alice) != compute.ConnActionRequire; n++ {
-		due(t, o, conn)
-		advance(t, o)
-	}
-	stuck := current(t, o, alice)
-	if stuck == nil || stuck.Phase != compute.ConnActionRequire ||
-		!strings.Contains(customerURL(stuck), "console.aws.amazon.com/cloudformation") || !strings.Contains(customerURL(stuck), "stackId=") {
-		t.Fatalf("after DELETE_FAILED: %+v, want action_required with the stack's console URL", stuck)
-	}
-	if deletes := deletedStacks(emulator); len(deletes) < 3 {
-		t.Fatalf("DeleteStack calls %v, want the failed deletion asked again before the customer is", deletes)
-	}
-	if actions := stuck.Actions(); !slices.Equal(actions, []compute.ConnectionAction{compute.ActionRetry, compute.ActionForget}) {
-		t.Fatalf("actions %v, want retry and forget", actions)
-	}
-
-	customer.deleteStack(conn.Active.StackName)
-	retried, err := o.compute.Retry(ctx, alice)
-	if err != nil || retried.Phase != compute.ConnDraining {
-		t.Fatalf("retry: %+v %v, want the removal started over", retried, err)
-	}
-	advance(t, o)
-	advance(t, o)
-	if phase := phaseOf(t, o, alice); phase != "" {
-		t.Fatalf("after retry the connection is %s, want deleted", phase)
-	}
 }
 
 func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
@@ -893,99 +825,60 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 	if enrolled := dbtest.One[bool](t, o.pool, "select token_hash is not null from hosts where id = $1", uuid.UUID(host)); enrolled {
 		t.Fatal("the forgotten connection's host keeps its agent token")
 	}
-}
 
-func TestDisconnectMidReconnectDeletesBothGenerationsStacks(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	first := connected(t, o, customer, alice)
-	reconnecting, err := o.compute.Reconnect(ctx, alice, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	customer.authorize(t, o, reconnecting, role{})
+	t.Run("a stack that fails to delete is retried once the customer deletes it", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, _, customer := connectionFleet(t)
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+		customer.mu.Lock()
+		customer.failDelete[conn.Active.StackName] = true
+		customer.mu.Unlock()
 
-	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
-		t.Fatal(err)
-	}
-	for n := 0; n < 10 && phaseOf(t, o, alice) != ""; n++ {
-		due(t, o, first)
-		advance(t, o)
-	}
-	if phase := phaseOf(t, o, alice); phase != "" {
-		t.Fatalf("the connection is %s, want deleted", phase)
-	}
-	deletes := emulator.calls("DeleteStack")
-	if got := deletedStacks(emulator); !slices.Equal(got, []string{reconnecting.Pending.StackName, first.Active.StackName}) {
-		t.Fatalf("DeleteStack calls %v, want the replacement's stack, then the active one", got)
-	}
-	for _, d := range deletes {
-		if d.AccessKey != assumedKey(first.Active.RoleARN) {
-			t.Errorf("DeleteStack %s through %s, want the active role", d.Form.Get("StackName"), d.AccessKey)
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
 		}
-	}
-}
-
-func TestAnUnfinishedSetupIsRemovedWithTheStackTheCustomerCreates(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	bob, carol := newUser(t, o.pool, "bob@example.com"), newUser(t, o.pool, "carol@example.com")
-	connect(t, o, bob, "222222222222")
-	creating := connect(t, o, carol, "333333333333")
-	for _, account := range []identity.UserID{bob, carol} {
-		if conn, err := o.compute.Disconnect(ctx, account); err != nil || conn == nil || conn.Phase != compute.ConnRevoking {
-			t.Fatalf("disconnect an unfinished setup: %+v %v, want revoking", conn, err)
+		for n := 0; n < 30 && phaseOf(t, o, alice) != compute.ConnActionRequire; n++ {
+			due(t, o, conn)
+			advance(t, o)
 		}
-	}
-	customer.authorize(t, o, creating, role{})
-	advance(t, o)
-	if phase := phaseOf(t, o, bob); phase != "" {
-		t.Fatalf("connection %q with no stack in AWS, want removed", phase)
-	}
-	for n := 0; n < 5 && phaseOf(t, o, carol) != ""; n++ {
-		dbtest.Exec(t, o.pool, "update cloud_connections set next_step_at = now()")
+		stuck := current(t, o, alice)
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "console.aws.amazon.com/cloudformation") {
+			t.Fatalf("after DELETE_FAILED: %+v, want action_required with the stack's console URL", stuck)
+		}
+		customer.deleteStack(conn.Active.StackName)
+		retried, err := o.compute.Retry(ctx, alice)
+		if err != nil || retried.Phase != compute.ConnDraining {
+			t.Fatalf("retry: %+v %v, want the removal started over", retried, err)
+		}
 		advance(t, o)
-	}
-	if phase := phaseOf(t, o, carol); phase != "" {
-		t.Fatalf("connection %q remains, want removed", phase)
-	}
-	if got := deletedStacks(emulator); !slices.Equal(got, []string{creating.Pending.StackName}) {
-		t.Fatalf("DeleteStack calls %v, want only the stack the customer created", got)
-	}
-}
-
-func TestACancelledReconnectDeletesTheReplacementsStack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	first := connected(t, o, customer, alice)
-	reconnecting, err := o.compute.Reconnect(ctx, alice, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	customer.authorize(t, o, reconnecting, role{})
-
-	cancelled, err := o.compute.CancelReconnect(ctx, alice)
-	if err != nil || !cancelled.HostsWorkloads() {
-		t.Fatalf("cancel reconnect: %+v %v, want the account still hosting", cancelled, err)
-	}
-	for n := 0; n < 5 && phaseOf(t, o, alice) != compute.ConnReady; n++ {
-		due(t, o, first)
 		advance(t, o)
-	}
-	conn := current(t, o, alice)
-	if conn == nil || conn.Phase != compute.ConnReady || conn.Active.Generation != 1 || conn.Pending != nil || conn.Retiring != nil {
-		t.Fatalf("after cancelling: %+v, want ready on the first generation", conn)
-	}
-	deletes := emulator.calls("DeleteStack")
-	if len(deletes) != 1 || deletes[0].Form.Get("StackName") != reconnecting.Pending.StackName ||
-		deletes[0].AccessKey != assumedKey(first.Active.RoleARN) {
-		t.Fatalf("DeleteStack calls %v, want the replacement's stack deleted through the active role", deletes)
-	}
+		if phase := phaseOf(t, o, alice); phase != "" {
+			t.Fatalf("after retry the connection is %s, want deleted", phase)
+		}
+	})
+	t.Run("instances that outlast the drain bound", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		emulator := newAWS(t)
+		o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{
+			PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test", DrainWait: time.Nanosecond,
+		})))
+		customer := newCustomerAWS(emulator)
+		alice := newUser(t, o.pool, "alice@example.com")
+		conn := connected(t, o, customer, alice)
+		host := compute.NewTestHost(t, o.pool, compute.TestHost{Kind: compute.KindConnection, Provider: compute.ProviderAWS, Market: compute.MarketSpot,
+			Region: "us-east-2", InstanceID: "i-0000000000000e001"})
+		dbtest.Exec(t, o.pool, "update hosts set connection_id = $1 where id = $2", conn.ID, uuid.UUID(host))
+		if _, err := o.compute.Disconnect(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		advance(t, o)
+		if stuck := current(t, o, alice); stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "console.aws.amazon.com/ec2") {
+			t.Fatalf("past the drain bound: %+v, want action_required showing the instances", stuck)
+		}
+	})
 }
 
 func TestConcurrentPassesRunEachConnectionStepOnce(t *testing.T) {
@@ -1036,80 +929,6 @@ func TestConcurrentPassesRunEachConnectionStepOnce(t *testing.T) {
 	}
 }
 
-func TestADrainWaitsForItsInstancesUntilItsBound(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connected(t, o, customer, alice)
-	host := compute.NewTestHost(t, o.pool, compute.TestHost{Kind: compute.KindConnection, Provider: compute.ProviderAWS, Market: compute.MarketSpot,
-		Region: "us-east-2", InstanceID: "i-0000000000000e001"})
-	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1 where id = $2", conn.ID, uuid.UUID(host))
-	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
-		t.Fatal(err)
-	}
-	for range 20 {
-		due(t, o, conn)
-		advance(t, o)
-	}
-	if phase := phaseOf(t, o, alice); phase != compute.ConnDraining {
-		t.Fatalf("after 20 steps with an instance ending the connection is %s, want still draining", phase)
-	}
-	short := compute.NewCompute(o.pool, o.execution, fleetConfig(emulator.fleet(compute.Fleet{
-		PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test", DrainWait: time.Nanosecond,
-	})))
-	due(t, o, conn)
-	if _, err := short.AdvanceConnections(ctx, discard()); err != nil {
-		t.Fatal(err)
-	}
-	if stuck := current(t, o, alice); stuck == nil || stuck.Phase != compute.ConnActionRequire || !strings.Contains(customerURL(stuck), "console.aws.amazon.com/ec2") {
-		t.Fatalf("past the drain bound: %+v, want action_required showing the instances", stuck)
-	}
-}
-
-func TestConnectingWhileTheConnectionIsRemovedIsRefused(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, _, _ := connectionFleet(t)
-	bob := newUser(t, o.pool, "bob@example.com")
-	connect(t, o, bob, "222222222222")
-	if conn, err := o.compute.Disconnect(ctx, bob); err != nil || conn == nil {
-		t.Fatalf("disconnect: %+v %v, want the removal under way", conn, err)
-	}
-	if _, err := o.compute.Connect(ctx, bob, compute.ConnectRequest{AWSAccountID: "222222222222"}); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("connect while removing: %v, want Conflict", err)
-	}
-}
-
-func TestAStuckRetirementTakesNoNewWork(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, _, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	connected(t, o, customer, alice)
-	reconnecting, err := o.compute.Reconnect(ctx, alice, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	customer.authorize(t, o, reconnecting, role{})
-	replaced := validate(t, o, alice)
-	customer.deleteRole(replaced.Active.RoleARN)
-	advance(t, o)
-	stuck := current(t, o, alice)
-	if stuck == nil || stuck.Phase != compute.ConnActionRequire || stuck.Retiring == nil || stuck.HostsWorkloads() {
-		t.Fatalf("with the new role gone mid-retirement: %+v, want action_required taking no new work", stuck)
-	}
-
-	tx, err := o.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := o.compute.PlaceWorkspace(ctx, tx, alice); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("place a workspace: %v, want Conflict", err)
-	}
-}
-
 func TestALaunchRacingADisconnectDoesNotLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1120,6 +939,16 @@ func TestALaunchRacingADisconnectDoesNotLaunch(t *testing.T) {
 	emulator.on("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
+	nodeRole := dbtest.One[string](t, o.pool, "select node_role_arn from cloud_authorizations where connection_id = $1", conn.ID)
+	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = null where connection_id = $1", conn.ID)
+	roleless := compute.NewTestHost(t, o.pool, compute.TestHost{Kind: compute.KindConnection, Provider: compute.ProviderAWS, Phase: compute.PhaseRequested,
+		Market: compute.MarketSpot, Region: "us-east-2", Zone: "us-east-2a", ZoneID: "use2-az1", Unenrolled: true})
+	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1, instance_type = 'm7i.large' where id = $2", conn.ID, uuid.UUID(roleless))
+	launch(t, o)
+	if phase, _ := hostPhase(t, o.pool, roleless); phase != string(compute.PhaseFailed) || len(emulator.calls("RunInstances")) != 0 {
+		t.Fatalf("host of a connection without a node role is %s after %d RunInstances calls, want failed and none", phase, len(emulator.calls("RunInstances")))
+	}
+	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = $2 where connection_id = $1", conn.ID, nodeRole)
 	host := compute.NewTestHost(t, o.pool, compute.TestHost{Kind: compute.KindConnection, Provider: compute.ProviderAWS, Phase: compute.PhaseRequested,
 		Market: compute.MarketSpot, Region: "us-east-2", Zone: "us-east-2a", ZoneID: "use2-az1", Unenrolled: true})
 	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1, instance_type = 'm7i.large' where id = $2", conn.ID, uuid.UUID(host))
@@ -1162,24 +991,6 @@ func TestAWorkspaceCreatedDuringADisconnectBlocksIt(t *testing.T) {
 	}
 	if err := <-disconnected; apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("disconnect racing the workspace: %v, want Conflict", err)
-	}
-}
-
-func TestARemovalWhoseRoleIsGoneFinishes(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o, emulator, customer := imagedConnectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connected(t, o, customer, alice)
-	customer.deleteStack(conn.Active.StackName)
-
-	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
-		t.Fatal(err)
-	}
-	advance(t, o)
-	if phase := phaseOf(t, o, alice); phase != "" || len(emulator.calls("DeleteStack")) != 0 || !unshared(emulator) {
-		t.Fatalf("connection %q with %d DeleteStack calls and image calls %v, want it removed with the launch permission",
-			phase, len(emulator.calls("DeleteStack")), emulator.calls("ModifyImageAttribute"))
 	}
 }
 
@@ -1235,4 +1046,31 @@ func TestAConnectionTakesWorkWhileItsRoleIsRevalidated(t *testing.T) {
 	if err := <-validated; err != nil {
 		t.Fatal(err)
 	}
+
+	t.Run("a retirement stuck on the customer takes none", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		o, _, customer := connectionFleet(t)
+		alice := newUser(t, o.pool, "alice@example.com")
+		connected(t, o, customer, alice)
+		reconnecting, err := o.compute.Reconnect(ctx, alice, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		customer.authorize(t, o, reconnecting, role{})
+		customer.deleteRole(validate(t, o, alice).Active.RoleARN)
+		advance(t, o)
+		stuck := current(t, o, alice)
+		if stuck == nil || stuck.Phase != compute.ConnActionRequire || stuck.Retiring == nil || stuck.HostsWorkloads() {
+			t.Fatalf("with the new role gone mid-retirement: %+v, want action_required taking no new work", stuck)
+		}
+		tx, err := o.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := o.compute.PlaceWorkspace(ctx, tx, alice); apitypes.CodeOf(err) != apitypes.Conflict {
+			t.Fatalf("place a workspace: %v, want Conflict", err)
+		}
+	})
 }

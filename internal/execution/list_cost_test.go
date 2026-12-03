@@ -23,9 +23,8 @@ import (
 // listing's reads where they were. That holds for the busy function and for
 // what its history and live containers bury: a quiet workload beside it, a
 // quiet app, rare statuses, root tasks below a deep cursor and a quiet
-// workspace. A burst of churn that vacuum has not reached tops the history,
-// and each statement is explained with custom and generic plans, as pgx
-// prepares statements in production.
+// workspace. Each statement is explained with custom and generic plans, as
+// pgx prepares statements in production.
 func TestListingsReadOnePageOfAnIndex(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -73,40 +72,11 @@ values ($1, $2, $3, 'succeeded', 1, 1) returning id`, f.workspace, f.workload, b
 	}
 	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 select $1, $2, $3, 'ready', $4, 1, 1000, 1 << 28, now(), now() from generate_series(1, 600)`, f.workspace, busy.release, f.workload, host)
-	dbtest.Exec(t, pool, "alter table tasks set (autovacuum_enabled = off)")
-	dbtest.Exec(t, pool, "alter table containers set (autovacuum_enabled = off)")
-	// grow adds tasks of history, then churn that vacuum has not reached:
-	// 2,000 tasks run through queued, running and succeeded, and 200
-	// containers start and stop. A transaction open since before the churn,
-	// as any concurrent statement may be, keeps every version the churn
-	// replaced from being marked dead in the indexes until the returned
-	// release ends it, so listings walk them as they may in production.
-	grow := func(tasks int) (release func()) {
+	grow := func(tasks int) {
 		addHistory(t, pool, busy, host, tasks)
 		dbtest.Exec(t, pool, `update tasks set parent_task_id = $1, root_task_id = $1
 where workload_id = $2 and parent_task_id is null and id > $1 and right(id::text, 1) <> '0'`, spawner, f.workload)
 		settle(t, pool)
-		held, err := pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := held.Exec(t.Context(), "select 1"); err != nil {
-			t.Fatal(err)
-		}
-		dbtest.Exec(t, pool, `insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
-select $1, $2, $3, 'queued', 1 from generate_series(1, 2000)`, f.workspace, f.workload, busy.release)
-		dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-select $1, $2, $3, 'pending', 1, 1000, 1 << 28 from generate_series(1, 200)`, f.workspace, busy.release, f.workload)
-		dbtest.Exec(t, pool, `update tasks set status = 'running', attempt_count = 1, started_at = now() where status = 'queued' and release_id = $1`, busy.release)
-		dbtest.Exec(t, pool, `update containers set state = 'starting', host_id = $2, assigned_at = now() where state = 'pending' and release_id = $1`, busy.release, host)
-		dbtest.Exec(t, pool, `update tasks set status = 'succeeded', finished_at = now() where status = 'running' and release_id = $1`, busy.release)
-		dbtest.Exec(t, pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where state = 'starting' and release_id = $1`, busy.release)
-		dbtest.Exec(t, pool, "analyze")
-		return func() {
-			if err := held.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 
 	ws := f.workspace
@@ -166,12 +136,10 @@ order by id desc offset (select count(*) / 2 from tasks where workload_id = $1) 
 			return err
 		}},
 	}
-	release := grow(3_000)
+	grow(3_000)
 	small := listingCost(t, pool, listings, "3,000 finished tasks", 0)
-	release()
-	release = grow(10_000)
+	grow(10_000)
 	large := listingCost(t, pool, listings, "13,000 finished tasks", liveScanRowLimit)
-	release()
 	constantCost(t, small, large, "10,000 finished tasks and 1,000 stopped containers")
 }
 

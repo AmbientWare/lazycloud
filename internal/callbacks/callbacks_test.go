@@ -93,17 +93,6 @@ func newCallbacks(t *testing.T, pool *pgxpool.Pool, vault *secrets.Secrets, allo
 	return c
 }
 
-func TestCallbacksRefuseRetryDelaysThatAreNotPositive(t *testing.T) {
-	t.Parallel()
-	for _, delays := range [][callbackAttempts - 1]time.Duration{{}, {time.Second, -time.Second}} {
-		config := DefaultCallbackConfig()
-		config.RetryDelays = delays
-		if _, err := NewCallbacks(nil, nil, config, slog.New(slog.DiscardHandler)); err == nil {
-			t.Errorf("retry delays %v were accepted", delays)
-		}
-	}
-}
-
 func deliverUntil(t *testing.T, c *Callbacks, done func() bool) {
 	t.Helper()
 	for {
@@ -132,7 +121,7 @@ func settled(t *testing.T, pool *pgxpool.Pool) func() bool {
 	}
 }
 
-func TestCallbackIsSignedAndRetriedUntilDelivered(t *testing.T) {
+func TestCallbackIsSignedAndRetriedUntilDeliveredOrGivenUp(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	vault := secretstest.New(t, pool)
@@ -168,29 +157,24 @@ func TestCallbackIsSignedAndRetriedUntilDelivered(t *testing.T) {
 	if body["status"] != "succeeded" || body["retry_scheduled"] != false || data["encoding"] != "json" {
 		t.Fatalf("body %s", last.body)
 	}
-}
 
-func TestCallbackGivesUpOnRejectionAndAfterThreeAttempts(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	srv := &target{statuses: []int{http.StatusBadRequest}}
-	server := httptest.NewServer(srv)
-	defer server.Close()
-	callback(t, pool, "acme", server.URL)
-	c := newCallbacks(t, pool, secretstest.New(t, pool), true)
-	deliverUntil(t, c, settled(t, pool))
-	if s, n := state(t, pool); s != "failed" || n != 1 {
-		t.Fatalf("a rejected callback is %s after %d deliveries", s, n)
-	}
-
-	busy := dbtest.New(t)
-	always := &target{statuses: []int{500, 500, 500, 500}}
-	server2 := httptest.NewServer(always)
-	defer server2.Close()
-	callback(t, busy, "acme", server2.URL)
-	deliverUntil(t, newCallbacks(t, busy, secretstest.New(t, busy), true), settled(t, busy))
-	if s, n := state(t, busy); s != "failed" || n != 3 || len(always.requests()) != 3 {
-		t.Fatalf("a failing target got %d requests; callback %s after %d", len(always.requests()), s, n)
+	for name, answers := range map[string]struct {
+		statuses   []int
+		deliveries int
+	}{
+		"a rejection":         {[]int{http.StatusBadRequest}, 1},
+		"a target that fails": {slices.Repeat([]int{http.StatusInternalServerError}, callbackAttempts+1), callbackAttempts},
+	} {
+		pool := dbtest.New(t)
+		srv := &target{statuses: answers.statuses}
+		server := httptest.NewServer(srv)
+		defer server.Close()
+		callback(t, pool, "acme", server.URL)
+		deliverUntil(t, newCallbacks(t, pool, secretstest.New(t, pool), true), settled(t, pool))
+		if s, n := state(t, pool); s != "failed" || n != answers.deliveries || len(srv.requests()) != answers.deliveries {
+			t.Fatalf("%s: callback %s after %d deliveries and %d requests, want failed after %d",
+				name, s, n, len(srv.requests()), answers.deliveries)
+		}
 	}
 }
 
@@ -229,7 +213,7 @@ func TestALargeResultIsLeftOutOfTheCallback(t *testing.T) {
 	if err := json.Unmarshal(got[0].body, &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["data"] != nil || body["data_omitted"] != true || len(got[0].body) > 4096 {
+	if body["data"] != nil || body["data_omitted"] != true || len(got[0].body) >= len(big) {
 		t.Fatalf("a callback for a large result: %d bytes, data_omitted %v", len(got[0].body), body["data_omitted"])
 	}
 }

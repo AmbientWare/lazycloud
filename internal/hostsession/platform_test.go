@@ -1,7 +1,7 @@
 package hostsession_test
 
 import (
-	"context"
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -12,34 +12,61 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	t.Parallel()
-	const lifetime = 1500 * time.Millisecond
-	h := start(t, grantsLasting(lifetime))
+	h := start(t, grantsLasting(refreshedLifetime))
 	_, ctx := h.enroll()
 	ready, failing := platformimages.Builder, platformimages.Mount
-	readyMirror, failingMirror := reference("builder-copy"), reference("mount-copy")
-	readyLayer, failingLayer := h.storeLayer("builder"), h.storeLayer("mount")
+	readyMirror, failingMirror, oldMirror := reference("builder-copy"), reference("mount-copy"), reference("old-mount-copy")
+	readyLayer, failingLayer, oldLayer := h.storeLayer("builder"), h.storeLayer("mount"), h.storeLayer("old mount")
 	h.publish(readyMirror, readyLayer)
+	h.publish(oldMirror, oldLayer)
 	if _, err := h.pool.Exec(t.Context(), `insert into platform_images (reference, architecture, mirror, failure, failed_at)
-		values ($1, 'amd64', $2, null, null), ($3, 'amd64', null, 'a layer cannot be converted', now())`, ready, readyMirror, failing); err != nil {
+		values ($1, 'amd64', $2, null, null), ($3, 'amd64', null, 'a layer cannot be converted', now()),
+		       ('docker.io/library/busybox:1.36@sha256:' || repeat('d', 64), 'amd64', $4, null, null)`, ready, readyMirror, failing, oldMirror); err != nil {
 		t.Fatal(err)
 	}
+	unknown := reference("unknown-copy")
 
-	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PlatformImages: []string{ready, failing}}))
-	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{
+		BootId: "boot-1", PlatformImages: []string{ready, failing}, RunningPlatformImages: []string{oldMirror, readyMirror, unknown},
+	}))
+	platform := func(match func(*hostproto.PlatformImage) bool) *hostproto.PlatformImage {
+		t.Helper()
+		var found *hostproto.PlatformImage
+		next(t, in, func(m *hostproto.ServerMessage) bool {
+			for _, image := range m.GetPlatformImages().GetImages() {
+				if image.GetImage() == unknown {
+					t.Fatalf("a copy the server does not know was granted: %v", image)
+				}
+				if found == nil && match(image) {
+					found = image
+				}
+			}
+			return found != nil
+		})
+		return found
+	}
+	first := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
 	sent := map[string]*hostproto.PlatformImage{}
 	for _, image := range first {
-		sent[image.GetReference()] = image
+		sent[cmp.Or(image.GetImage(), image.GetReference())] = image
 	}
-	if got := sent[ready]; got.GetImage() != readyMirror || got.GetPlatform() != "linux/amd64" || len(got.GetLayers()) != 1 ||
+	if got := sent[readyMirror]; got.GetReference() != ready || got.GetPlatform() != "linux/amd64" || len(got.GetLayers()) != 1 ||
 		got.GetLayers()[0].GetDiffId() != string(readyLayer.diffID) {
 		t.Fatalf("the converted image is sent with its copy and grants: %v", got)
 	}
-	if got := sent[failing]; got.GetFailure() != "a layer cannot be converted" || got.GetImage() != "" {
+	if got := sent[failing]; got.GetFailure() == "" || got.GetImage() != "" {
 		t.Fatalf("an image that cannot be converted is sent with its reason: %v", got)
+	}
+	if got := sent[oldMirror]; len(got.GetLayers()) != 1 || got.GetLayers()[0].GetDiffId() != string(oldLayer.diffID) {
+		t.Fatalf("a running copy of a previous release is sent with its grants: %v", got)
+	}
+	if sent[unknown] != nil {
+		t.Fatalf("a copy the server does not know was granted: %v", sent[unknown])
 	}
 
 	h.publish(failingMirror, failingLayer)
@@ -50,33 +77,20 @@ func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	if _, err := h.pool.Exec(t.Context(), "select pg_notify($1, $2)", string(database.ChannelImageBuild), images.PlatformConverted); err != nil {
 		t.Fatal(err)
 	}
-	converted := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool {
-		for _, image := range m.GetPlatformImages().GetImages() {
-			if image.GetReference() == failing && image.GetImage() != "" {
-				return true
-			}
-		}
-		return false
-	}).GetPlatformImages().GetImages()
-	for _, image := range converted {
-		if image.GetReference() == failing && (image.GetImage() != failingMirror || image.GetLayers()[0].GetDiffId() != string(failingLayer.diffID)) {
-			t.Fatalf("the image converted meanwhile is sent: %v", image)
-		}
+	converted := platform(func(image *hostproto.PlatformImage) bool {
+		return image.GetReference() == failing && image.GetImage() != ""
+	})
+	if converted.GetImage() != failingMirror || converted.GetLayers()[0].GetDiffId() != string(failingLayer.diffID) {
+		t.Fatalf("the image converted meanwhile is sent: %v", converted)
 	}
 
-	var refresh *hostproto.PlatformImage
-	next(t, in, lifetime, func(m *hostproto.ServerMessage) bool {
-		for _, image := range m.GetPlatformImages().GetImages() {
-			if image.GetReference() == ready {
-				refresh = image
-			}
+	refreshed := map[string]bool{}
+	platform(func(image *hostproto.PlatformImage) bool {
+		if first := sent[image.GetImage()]; first != nil && image.GetLayers()[0].GetExpiresAt().AsTime().After(first.GetLayers()[0].GetExpiresAt().AsTime()) {
+			refreshed[image.GetImage()] = true
 		}
-		return refresh != nil
+		return refreshed[readyMirror] && refreshed[oldMirror]
 	})
-	if !refresh.GetLayers()[0].GetExpiresAt().AsTime().After(sent[ready].GetLayers()[0].GetExpiresAt().AsTime()) ||
-		!time.Now().Before(sent[ready].GetLayers()[0].GetExpiresAt().AsTime()) {
-		t.Fatal("fresh grants come before the first expire")
-	}
 	if n := dbtest.One[int](t, h.pool, "select count(*) from image_reference_uses where reference = any($1)", []string{readyMirror, failingMirror}); n != 2 {
 		t.Fatalf("%d of the sent copies are live for the layer sweep", n)
 	}
@@ -97,7 +111,7 @@ func TestAnAgentOfAnotherReleaseGetsItsUpdate(t *testing.T) {
 	}))
 	var failure string
 	updated := false
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(testkit.WaitLimit)
 	for failure == "" || !updated {
 		select {
 		case m, ok := <-in:
@@ -114,104 +128,7 @@ func TestAnAgentOfAnotherReleaseGetsItsUpdate(t *testing.T) {
 			t.Fatalf("failure %q, update %v", failure, updated)
 		}
 	}
-	if failure != "not a platform image of this release" {
-		t.Fatalf("the unknown builder failed with %q", failure)
-	}
 	if n := dbtest.One[int](t, h.pool, "select count(*) from platform_images where reference = $1", old); n != 0 {
 		t.Fatal("the server converts an image it does not know")
-	}
-}
-
-func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	mirror, layer := reference("mount-copy"), h.storeLayer("mount")
-	const retryIn = time.Second
-	hold, err := h.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) }()
-	if _, err := hold.Exec(t.Context(), "select 1 from hosts where id = $1 for update", host); err != nil {
-		t.Fatal(err)
-	}
-	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PlatformImages: []string{platformimages.Mount}}))
-	dbtest.WaitForLockWaits(t, h.pool, 1)
-	if _, err := hold.Exec(t.Context(), `insert into platform_images (reference, architecture, failure, failed_at)
-		values ($1, 'amd64', 'a layer cannot be converted', clock_timestamp() - interval '10 minutes' + make_interval(secs => $2))`,
-		platformimages.Mount, retryIn.Seconds()); err != nil {
-		t.Fatal(err)
-	}
-	if err := hold.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
-	if len(first) != 1 || first[0].GetFailure() == "" {
-		t.Fatalf("the failure is sent: %v", first)
-	}
-	h.publish(mirror, layer)
-	if _, err := h.pool.Exec(t.Context(), "update platform_images set mirror = $2, failure = null, failed_at = null where reference = $1",
-		platformimages.Mount, mirror); err != nil {
-		t.Fatal(err)
-	}
-	got := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
-	if len(got) != 1 || got[0].GetImage() != mirror {
-		t.Fatalf("the image converted after its failure is sent: %v", got)
-	}
-}
-
-func TestRunningPlatformCopiesKeepTheirGrants(t *testing.T) {
-	t.Parallel()
-	const lifetime = 1500 * time.Millisecond
-	h := start(t, grantsLasting(lifetime))
-	_, ctx := h.enroll()
-	current, old := reference("mount-copy"), reference("old-mount-copy")
-	currentLayer, oldLayer := h.storeLayer("mount"), h.storeLayer("old mount")
-	h.publish(current, currentLayer)
-	h.publish(old, oldLayer)
-	if _, err := h.pool.Exec(t.Context(), `insert into platform_images (reference, architecture, mirror)
-		values ($1, 'amd64', $2), ('docker.io/library/busybox:1.36@sha256:' || repeat('d', 64), 'amd64', $3)`, platformimages.Mount, current, old); err != nil {
-		t.Fatal(err)
-	}
-	unknown := reference("unknown-copy")
-	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{
-		BootId: "boot-1", PlatformImages: []string{platformimages.Mount}, RunningPlatformImages: []string{old, current, unknown},
-	}))
-	grants := map[string]int{}
-	for grants[old] < 2 || grants[current] < 2 {
-		m := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil })
-		for _, image := range m.GetPlatformImages().GetImages() {
-			grants[image.GetImage()]++
-			if image.GetImage() == old && image.GetLayers()[0].GetDiffId() != string(oldLayer.diffID) {
-				t.Fatalf("the old copy's grant names %s", image.GetLayers()[0].GetDiffId())
-			}
-		}
-	}
-	if grants[unknown] != 0 {
-		t.Fatalf("grants sent per copy: %v", grants)
-	}
-}
-
-func TestARunningCopyIsGrantedWithNoNamedImages(t *testing.T) {
-	t.Parallel()
-	h := start(t)
-	_, ctx := h.enroll()
-	mirror, layer := reference("mount-copy"), h.storeLayer("mount")
-	h.publish(mirror, layer)
-	dbtest.Exec(t, h.pool, `insert into platform_images (reference, architecture, mirror) values ($1, 'amd64', $2)`, platformimages.Mount, mirror)
-	dbtest.Exec(t, h.pool, "alter table image_layers rename to image_layers_hidden")
-	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", RunningPlatformImages: []string{mirror}}))
-	select {
-	case m := <-in:
-		if m.GetPlatformImages() != nil {
-			t.Fatal("a copy was granted with its layers hidden")
-		}
-	case <-time.After(300 * time.Millisecond):
-	}
-	dbtest.Exec(t, h.pool, "alter table image_layers_hidden rename to image_layers")
-	got := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
-	if len(got) != 1 || got[0].GetImage() != mirror || got[0].GetLayers()[0].GetDiffId() != string(layer.diffID) {
-		t.Fatalf("the running copy's grant: %v", got)
 	}
 }

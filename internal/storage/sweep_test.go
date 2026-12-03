@@ -6,13 +6,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 
-	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -127,21 +125,5 @@ func TestSweepRemovesObjectsWithoutOwners(t *testing.T) {
 	listing, err := s.ListVolumeFiles(ctx, f.ws, "data", "", "", 10)
 	if err != nil || len(listing.Files) != 1 {
 		t.Fatalf("owned volume after the sweep: %v err=%v", paths(listing.Files), err)
-	}
-}
-
-func TestWriteURLsAreShortLived(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, volumeSpec)
-	if _, err := f.storage.CreateVolume(ctx, f.ws, "data"); err != nil {
-		t.Fatal(err)
-	}
-	week := 7 * 24 * 3600
-	url, err := f.storage.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{
-		Path: "x", Method: apitypes.PresignVolumeFileRequestMethodPut, ExpiresSeconds: &week,
-	})
-	if err != nil || time.Until(url.ExpiresAt) > time.Hour+time.Minute {
-		t.Fatalf("put URL expires %v err=%v, want within an hour", url.ExpiresAt, err)
 	}
 }

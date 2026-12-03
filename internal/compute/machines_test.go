@@ -8,6 +8,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -198,6 +199,18 @@ func TestMachineKeepsWorkspacesWhoseDeploymentsPinIt(t *testing.T) {
 	}
 	if len(m.Workspaces) != 2 || m.Workspaces[0] != "dev" || m.Workspaces[1] != "lab" {
 		t.Fatalf("machine serves %v, want dev and lab", m.Workspaces)
+	}
+
+	pinned := pendingContainer(t, o.pool, lab, newRelease(t, o.pool, lab, `{"placement": {"machine": "gpu-1"}}`), 1000, gib)
+	if n := place(t, o); n != 1 {
+		t.Fatalf("placed %d, want the lab container on the machine", n)
+	}
+	dbtest.Exec(t, o.pool, "update workloads set desired_state = 'deleted' where app_id in (select id from apps where workspace_id = $1)", lab)
+	if _, err := o.compute.UpdateMachineWorkspaces(ctx, alice, "gpu-1", []uuid.UUID{dev}); err != nil {
+		t.Fatalf("drop lab once nothing deployed pins the machine: %v", err)
+	}
+	if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", pinned); state != "draining" {
+		t.Fatalf("container of the dropped workspace is %s, want draining", state)
 	}
 }
 

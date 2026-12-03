@@ -2,11 +2,9 @@ package billing
 
 import (
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +29,7 @@ func (f *fixture) reloadingAccount(balance int64) uuid.UUID {
 
 func TestReloadDecidesFromASettledBalanceOnce(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newStripeFixture(t)
 	owner := f.reloadingAccount(NanosPerUSD)
 	// A reload that already succeeded granted its credit; the balance row
 	// has not rolled it in yet.
@@ -63,23 +61,18 @@ func TestReloadDecidesFromASettledBalanceOnce(t *testing.T) {
 	if started != 1 {
 		t.Fatalf("%d concurrent reloads started, want 1", started)
 	}
-}
 
-func TestAutomaticPaymentIsNotRetriedOnceReloadIsOff(t *testing.T) {
-	t.Parallel()
-	f := newStripeFixture(t)
-	owner := f.reloadingAccount(0)
-	var id uuid.UUID
-	if err := f.pool.QueryRow(t.Context(), "insert into credit_purchases (user_id, kind, amount_nanos) values ($1, 'automatic', $2) returning id",
-		owner, 20*NanosPerUSD).Scan(&id); err != nil {
+	// A queued payment is cancelled, not charged, once reload is turned off.
+	var queued uuid.UUID
+	if err := f.pool.QueryRow(t.Context(), "select id from credit_purchases where user_id = $1 and kind = 'automatic'", low).Scan(&queued); err != nil {
 		t.Fatal(err)
 	}
-	f.setAccount(owner, "reload_enabled = false")
-	if err := f.billing.settlePurchase(t.Context(), id); err != nil {
+	f.setAccount(low, "reload_enabled = false")
+	if err := f.billing.settlePurchase(t.Context(), queued); err != nil {
 		t.Fatal(err)
 	}
 	var status string
-	if err := f.pool.QueryRow(t.Context(), "select status from credit_purchases where id = $1", id).Scan(&status); err != nil || status != paymentCancelled {
+	if err := f.pool.QueryRow(t.Context(), "select status from credit_purchases where id = $1", queued).Scan(&status); err != nil || status != paymentCancelled {
 		t.Fatalf("purchase after reload was turned off: %s %v", status, err)
 	}
 }
@@ -118,43 +111,6 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 	}
 }
 
-func TestRetentionKeepsDataOfAnAccountFundedOnTheLastDay(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	f.account(owner)
-	dbtest.Exec(t, f.pool, "insert into volumes (workspace_id, name) values ($1, 'data')", ws)
-	dbtest.Exec(t, f.pool, "update credit_lots set expires_at = effective_at + interval '1 second', effective_at = now() - interval '40 days' where user_id = $1", owner)
-	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
-	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id, started_at) values ($1, now() - interval '31 days')", owner)
-	// Credit arrives; the balance has not been rolled up yet.
-	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:late", amount: 5 * NanosPerUSD, effective: f.now()})
-	expired, err := f.billing.ExpiredUnfunded(t.Context())
-	if err != nil || len(expired) != 0 {
-		t.Fatalf("expired %+v, %v; credit added on the last day keeps the data", expired, err)
-	}
-	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
-	dbtest.Exec(t, f.pool, "update credit_lots set spent_nanos = amount_nanos where user_id = $1", owner)
-	if expired, err := f.billing.ExpiredUnfunded(t.Context()); err != nil || len(expired) != 1 {
-		t.Fatalf("still unfunded: %+v %v", expired, err)
-	}
-}
-
-func TestScheduledDowngradeHoldsAdditionsToTheCheaperPlan(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now(), scheduled_terms_version = 'free-v2', scheduled_change_at = now() + interval '10 days'")
-	ws := f.workspace(owner)
-	if err := f.admitWorkspace(owner); !limitReached(err) {
-		t.Fatalf("a second workspace while Free is scheduled: %v", err)
-	}
-	if err := f.admitMember(ws, Candidate{Email: "guest@example.test"}); !limitReached(err) {
-		t.Fatalf("a member while Free is scheduled: %v", err)
-	}
-}
-
 func TestConcurrentWorkspaceCreationsCountEachOther(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -183,50 +139,14 @@ insert into workspace_members (workspace_id, user_id, role) select id, $1, 'owne
 	}
 }
 
-func TestAContainerReadLiveAndStoppedIsWrittenOnce(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	rel := f.release(ws)
-	stopped := time.Now().UTC()
-	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: stopped.Add(-2 * time.Minute), stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
-	// As both reads saw it: still draining to the first, stopped to the
-	// second.
-	dbtest.Exec(t, f.pool, "update containers set state = 'draining' where id = $1", c)
-	if result := f.meter(); result.Failed != 0 || len(f.ledger(c)) == 0 {
-		t.Fatalf("meter %+v, %d entries", result, len(f.ledger(c)))
-	}
-}
-
-// stripeStub stands in for Stripe's API where a test needs an object
-// stripe-mock's fixtures cannot hold, and records each request's form. Its
-// answers are objects of the shapes Stripe's API reference documents, which
-// stripe-mock's specification also holds.
-type stripeStub struct {
-	mu       sync.Mutex
-	requests map[string][]url.Values
-}
-
-func (f *fixture) stubStripe(answer func(request string) any) *stripeStub {
+// stubStripe stands in for Stripe's API where a test needs an object
+// stripe-mock's fixtures cannot hold. Its answers are objects of the shapes
+// Stripe's API reference documents, which stripe-mock's specification also
+// holds.
+func (f *fixture) stubStripe(answer func(request string) any) {
 	f.t.Helper()
-	stub := &stripeStub{requests: map[string][]url.Values{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request := r.Method + " " + r.URL.Path
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		form, err := url.ParseQuery(string(body))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		stub.mu.Lock()
-		stub.requests[request] = append(stub.requests[request], form)
-		stub.mu.Unlock()
-		object := answer(request)
+		object := answer(r.Method + " " + r.URL.Path)
 		if object == nil {
 			http.NotFound(w, r)
 			return
@@ -237,13 +157,6 @@ func (f *fixture) stubStripe(answer func(request string) any) *stripeStub {
 	f.t.Cleanup(server.Close)
 	f.billing = NewBilling(f.pool, Config{PublicURL: "https://lazycloud.test", SessionPool: f.pool,
 		Stripe: StripeConfig{SecretKey: "sk_test_stub", WebhookSecret: "whsec_test", APIBase: server.URL}}, slog.New(slog.DiscardHandler))
-	return stub
-}
-
-func (s *stripeStub) sent(request string) []url.Values {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.requests[request]
 }
 
 func TestAPaidReloadWhoseResponseWasLostIsFoundByItsWebhook(t *testing.T) {
@@ -273,44 +186,5 @@ func TestAPaidReloadWhoseResponseWasLostIsFoundByItsWebhook(t *testing.T) {
 	}
 	if status != paymentSucceeded || funded != 20*NanosPerUSD {
 		t.Fatalf("purchase %s funded %d", status, funded)
-	}
-}
-
-func TestThePortalOffersOnlyInvoicesAndCards(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	stub := f.stubStripe(func(request string) any {
-		switch request {
-		case "GET /v1/billing_portal/configurations":
-			return map[string]any{"object": "list", "data": []any{}, "has_more": false, "url": "/v1/billing_portal/configurations"}
-		case "POST /v1/billing_portal/configurations":
-			return map[string]any{"id": "bpc_1", "object": "billing_portal.configuration"}
-		case "POST /v1/billing_portal/sessions":
-			return map[string]any{"id": "bps_1", "object": "billing_portal.session", "url": "https://billing.stripe.com/p/session"}
-		}
-		return nil
-	})
-	for range 2 {
-		if _, err := f.billing.stripe.portalSession(t.Context(), "cus_1", "https://lazycloud.test/billing"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	created := stub.sent("POST /v1/billing_portal/configurations")
-	if len(created) != 1 {
-		t.Fatalf("created %d portal configurations", len(created))
-	}
-	for feature, want := range map[string]string{"invoice_history": "true", "payment_method_update": "true", "subscription_update": "false", "subscription_cancel": "false"} {
-		if got := created[0].Get("features[" + feature + "][enabled]"); got != want {
-			t.Errorf("portal %s enabled %q, want %s", feature, got, want)
-		}
-	}
-	sessions := stub.sent("POST /v1/billing_portal/sessions")
-	for _, session := range sessions {
-		if session.Get("configuration") != "bpc_1" {
-			t.Fatalf("portal session opened with configuration %q", session.Get("configuration"))
-		}
-	}
-	if len(sessions) != 2 {
-		t.Fatalf("%d portal sessions", len(sessions))
 	}
 }

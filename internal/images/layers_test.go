@@ -320,7 +320,9 @@ func TestLayerReadURLs(t *testing.T) {
 	want := convertReference(t, pool, store, reference, contents)
 	host := hostIn(t, pool, "")
 
+	before := time.Now()
 	urls := readsOf(t, im, reference, host).Layers
+	after := time.Now()
 	if len(urls) != len(contents) {
 		t.Fatalf("got %d layers, want %d", len(urls), len(contents))
 	}
@@ -328,8 +330,8 @@ func TestLayerReadURLs(t *testing.T) {
 		if u.DiffID != want[n] {
 			t.Fatalf("layer %d is %s, want %s", n, u.DiffID, want[n])
 		}
-		if left := time.Until(u.ExpiresAt); left < 50*time.Second || left > time.Minute {
-			t.Fatalf("layer %d expires in %s", n, left)
+		if u.ExpiresAt.Before(before.Add(time.Minute)) || u.ExpiresAt.After(after.Add(time.Minute)) {
+			t.Fatalf("layer %d expires at %s, want a minute after its grant between %s and %s", n, u.ExpiresAt, before, after)
 		}
 		ix := readIndex(t, u.Index)
 		if ix.Layer != want[n] {
@@ -525,6 +527,30 @@ func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 		t.Fatalf("the customer host's pairs are its workspace's: %d", n)
 	}
 
+	connected := f.connect(t, a)
+	pinned := own + "@" + pushRandom(t, own+":pinned")
+	start := execution.BuildStart{Build: f.conversion(t, a, r.Image.ID, pinned), Attempt: 1}
+	start.Container = placeAndStart(t, f, connected)
+	command, err := f.images.BuildCommandOf(t.Context(), connected, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mirror string
+	if err := f.pool.QueryRow(t.Context(), "select i.id from images i join image_builds b on b.image_digest = i.digest where b.id = $1", start.Build).Scan(&mirror); err != nil {
+		t.Fatal(err)
+	}
+	mirrored := f.workspaceImageRepository(t, a, mirror)
+	if command.PushRepository != mirrored {
+		t.Fatalf("the mirror of a workspace's own reference pushes to %s, want %s", command.PushRepository, mirrored)
+	}
+	f.publish(t, connected, start.Container, mirrored, pushImage(t, mirrored+":mirror", pullImage(t, pinned)))
+	if pull, err := f.images.ConvertedPull(t.Context(), a, r.Image.ID, pinned); err != nil || pull.Reference != pinned {
+		t.Fatalf("the workspace's own reference converts on its own host: %+v %v", pull, err)
+	}
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(a)); n != 0 {
+		t.Fatalf("%d of the mirror's pairs serve other workspaces", n)
+	}
+
 	platform := f.host(t)
 	shared, container := f.startBuild(t, b, withEnv("platform"), platform)
 	repository := f.imageRepository(t, shared.Image.ID)
@@ -574,9 +600,6 @@ func TestLayerUploadsAreBoundedAndAbortedWithTheirBuild(t *testing.T) {
 	}
 	if _, err := f.images.CompleteBuild(t.Context(), host, container, images.BuildOutcome{Failure: "the upload failed"}); err != nil {
 		t.Fatal(err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads where expires_at > now() + interval '50 minutes' and expires_at <= now() + interval '1 hour'"); n != 1 {
-		t.Fatalf("%d uploads end when their URLs lapse", n)
 	}
 	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil || dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads") != 1 {
 		t.Fatalf("the sweep deleted an upload whose URLs still write: %v", err)

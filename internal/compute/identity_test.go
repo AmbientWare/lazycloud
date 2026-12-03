@@ -72,9 +72,11 @@ func TestCloudHostEnrollsOnceWithItsInstanceIdentity(t *testing.T) {
 	}
 	refuse("a proof naming another host", instanceProof(other, "ASIAINSTANCE", signed), false)
 	refuse("a proof that does not sign the host header", instanceProof(host, "ASIAINSTANCE", "host"), false)
-	evil := instanceProof(host, "ASIAINSTANCE", signed)
-	evil.URL = strings.Replace(evil.URL, "sts.us-east-2.amazonaws.com", "sts.us-east-2.amazonaws.com.evil.test", 1)
-	refuse("a proof for another server", evil, false)
+	for _, lookalike := range []string{"sts.us-east-2.amazonaws.com.evil.test", "evil.sts.us-east-2.amazonaws.com", "sts.s3-website-us-east-1.amazonaws.com"} {
+		evil := instanceProof(host, "ASIAINSTANCE", signed)
+		evil.URL = strings.Replace(evil.URL, "sts.us-east-2.amazonaws.com", lookalike, 1)
+		refuse("a proof for "+lookalike, evil, false)
+	}
 	plain := instanceProof(host, "ASIAINSTANCE", signed)
 	plain.URL = strings.Replace(plain.URL, "https://", "http://", 1)
 	refuse("a proof over plain HTTP", plain, false)

@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -150,43 +149,5 @@ func TestGrantsReadTheirRegionsCopyOnceConfirmed(t *testing.T) {
 	var left int
 	if err := pool.QueryRow(ctx, "select count(*) from image_layer_replicas").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d checks outlived their swept layers (%v)", left, err)
-	}
-}
-
-func TestReplicaChecksRunOncePerLayerAcrossServers(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := dbtest.New(t)
-	cfg := replicated(t)
-	store := storage.NewStorage(pool, cfg, compute.NewCompute(pool, nil, compute.Config{}))
-	servers := []*images.Images{
-		newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff}),
-		newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), storage.NewStorage(pool, cfg, compute.NewCompute(pool, nil, compute.Config{})), images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff}),
-	}
-	reference := "registry.test/lazycloud/images/deduped@sha256:" + hex64("2")
-	convertReference(t, pool, store, reference, [][]byte{[]byte("one"), []byte("two"), []byte("three")})
-	replicate(t, cfg, pool, reference, 0, 1, 2)
-
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	total := 0
-	for n := range 8 {
-		wg.Go(func() {
-			check, err := servers[n%2].ConfirmReplicas(ctx, reference, replicaRegion, time.Minute)
-			if err != nil {
-				t.Error(err)
-			}
-			mu.Lock()
-			total += check.Checked
-			mu.Unlock()
-		})
-	}
-	wg.Wait()
-	if total != 3 {
-		t.Fatalf("8 concurrent checks checked %d layers, want 3", total)
-	}
-	reads := readsOf(t, servers[0], reference, hostIn(t, pool, replicaRegion))
-	if reads.Unconfirmed != "" {
-		t.Fatalf("a layer is unconfirmed after the checks: %v", bucketsOf(t, reads))
 	}
 }

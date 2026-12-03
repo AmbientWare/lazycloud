@@ -84,26 +84,34 @@ func TestHostSpansCarryTheirHost(t *testing.T) {
 		t.Fatalf("a host's presigned query reached the collector (%v)", err)
 	}
 
+	const batch = 500
 	flood := &collector.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{}}}}}
-	for range 2500 {
+	for range batch {
 		flood.ResourceSpans[0].ScopeSpans[0].Spans = append(flood.ResourceSpans[0].ScopeSpans[0].Spans, &tracepb.Span{Name: "x"})
 	}
 	raw, err = proto.Marshal(flood)
 	if err != nil {
 		t.Fatal(err)
 	}
-	forward.Offer("host-1", raw)
-	families, err := tel.Registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropped := 0.0
-	for _, f := range families {
-		if f.GetName() == "lazycloud_host_spans_dropped_total" {
-			dropped = f.GetMetric()[0].GetCounter().GetValue()
+	dropped := func() float64 {
+		families, err := tel.Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
 		}
+		for _, f := range families {
+			if f.GetName() == "lazycloud_host_spans_dropped_total" {
+				return f.GetMetric()[0].GetCounter().GetValue()
+			}
+		}
+		return 0
 	}
-	if dropped != 2500 {
-		t.Fatalf("dropped %v spans past the budget, want 2500", dropped)
+	for offered := 0; dropped() == 0; offered++ {
+		if offered == 10000 {
+			t.Fatalf("a host sent %d spans and none was dropped", offered*batch)
+		}
+		forward.Offer("host-1", raw)
+	}
+	if got := dropped(); got != batch {
+		t.Fatalf("dropped %v spans of the batch past the budget, want all %d", got, batch)
 	}
 }

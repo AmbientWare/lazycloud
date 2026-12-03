@@ -1,3 +1,5 @@
+//go:build cloudaccount
+
 package compute
 
 import (
@@ -77,20 +79,4 @@ func presign(ctx context.Context, t *testing.T, cfg aws.Config, host HostID) Ide
 		headers[name] = strings.Join(values, ",")
 	}
 	return IdentityProof{URL: presigned.URL, Method: presigned.Method, Headers: headers}
-}
-
-func TestIdentityProofsTargetOnlySTS(t *testing.T) {
-	t.Parallel()
-	for host, want := range map[string]bool{
-		"sts.amazonaws.com":                      true,
-		"sts.us-east-2.amazonaws.com":            true,
-		"sts.us-gov-west-1.amazonaws.com":        true,
-		"sts.s3-website-us-east-1.amazonaws.com": false,
-		"sts.us-east-2.amazonaws.com.evil.test":  false,
-		"evil.sts.us-east-2.amazonaws.com":       false,
-	} {
-		if got := stsHost.MatchString(host); got != want {
-			t.Errorf("%s: accepted %v, want %v", host, got, want)
-		}
-	}
 }

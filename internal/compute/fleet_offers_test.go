@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
-	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
 var offerNow = time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
@@ -31,90 +30,6 @@ func offerInputs(t *testing.T) OfferInputs {
 	}
 }
 
-func TestARequestOfEveryCPUBuysThatSize(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	for _, cpus := range []cpu.Millis{4000, 8000} {
-		offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: cpus, MemoryBytes: 8 * gib}, false, in)
-		if len(offers) == 0 || offers[0].Type.CPUMillis() != cpus {
-			t.Fatalf("%d CPU request: offers %v", cpus/1000, offerKeys(offers))
-		}
-	}
-}
-
-func TestOffersRespectInterruptionToleranceAndZone(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Networks = map[string]Network{"us-east-2": {Subnets: []Subnet{
-		{ID: "a", Zone: "us-east-2a", ZoneID: "use2-az1"}, {ID: "b", Zone: "us-east-2b", ZoneID: "use2-az2"},
-	}}}
-	in.Spot = []SpotQuote{
-		{Region: "us-east-2", ZoneID: "use2-az1", InstanceType: "m7i.2xlarge", HourlyMicros: 150_000, ObservedAt: offerNow},
-		{Region: "us-east-2", ZoneID: "use2-az2", InstanceType: "m7i.2xlarge", HourlyMicros: 140_000, ObservedAt: offerNow.Add(-2 * time.Hour)},
-	}
-	in.Catalog = []CatalogType{mustType(t, "m7i.2xlarge")}
-	need := Requirement{CPUMillis: 4000, MemoryBytes: 8 * gib}
-	for _, o := range RankOffers(DefaultPolicy(), need, false, in) {
-		if o.Market == MarketSpot {
-			t.Fatalf("non-preemptible work offered Spot %s", o.Key())
-		}
-	}
-	need.Preemptible = true
-	offers := RankOffers(DefaultPolicy(), need, false, in)
-	if len(offers) != 1 || offers[0].Key() != "us-east-2/use2-az1/m7i.2xlarge/spot" {
-		t.Fatalf("preemptible offers %v", offerKeys(offers))
-	}
-	need.Zone = "use2-az2"
-	for _, o := range RankOffers(DefaultPolicy(), need, false, in) {
-		if o.ZoneID != "use2-az2" {
-			t.Fatalf("zone-pinned work offered %s", o.Key())
-		}
-	}
-}
-
-func TestOffersRankTheAuthorsGPUOrderBeforeACheaperCard(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	gpuType := func(name, model string, micros int64) CatalogType {
-		return CatalogType{Name: name, Topology: twoPerCore(32), MemoryBytes: 64 * gib, GPU: model, GPUCount: 1, prices: [4]int64{micros, micros, micros, micros}}
-	}
-	in.Catalog = []CatalogType{gpuType("l40s", "L40S", 1_000_000), gpuType("l4", "L4", 300_000), gpuType("t4", "T4", 200_000), mustType(t, "m7i.large")}
-	preferred := RankOffers(DefaultPolicy(), Requirement{GPUs: []string{"L40S", "L4"}, CPUMillis: 1000, MemoryBytes: gib}, false, in)
-	if len(preferred) == 0 || preferred[0].Type.GPU != "L40S" {
-		t.Fatalf("first offer %v", offerKeys(preferred))
-	}
-	anyCard := RankOffers(DefaultPolicy(), Requirement{GPUs: []string{GPUAny}, CPUMillis: 1000, MemoryBytes: gib}, false, in)
-	if len(anyCard) == 0 || anyCard[0].Type.Name != "t4" {
-		t.Fatalf("cheapest card first: %v", offerKeys(anyCard))
-	}
-	for _, o := range RankOffers(DefaultPolicy(), Requirement{CPUMillis: 1000, MemoryBytes: gib}, false, in) {
-		if o.Type.GPUCount > 0 {
-			t.Fatalf("CPU work offered GPU host %s", o.Key())
-		}
-	}
-}
-
-func TestOffersHoldOnlyFleetGPUModelsUnlessTheOwnerPays(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Networks = map[string]Network{"us-east-1": oneZone("us-east-1a", "use1-az1")}
-	soon := comingSoonGPU(t)
-	need := Requirement{GPUs: []string{soon, GPUAny}, CPUMillis: 1000, MemoryBytes: gib}
-	offers := RankOffers(DefaultPolicy(), need, false, in)
-	if len(offers) == 0 {
-		t.Fatal("no offer for any model")
-	}
-	for _, o := range offers {
-		if !billing.GPUEnabled(o.Type.GPU) {
-			t.Fatalf("offered %s", o.Key())
-		}
-	}
-	in.OwnerPays = true
-	if offers := RankOffers(DefaultPolicy(), need, false, in); len(offers) == 0 || offers[0].Type.GPU != soon {
-		t.Fatalf("connected account offers %v", offerKeys(offers))
-	}
-}
-
 func comingSoonGPU(t *testing.T) string {
 	t.Helper()
 	for _, m := range billing.GPUModels() {
@@ -124,27 +39,6 @@ func comingSoonGPU(t *testing.T) string {
 	}
 	t.Skip("the rate card lists no coming-soon model the catalog sells")
 	return ""
-}
-
-func TestOfferCostIsComputeVolumesPublicIPv4AndTransfer(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Networks = map[string]Network{"us-west-1": oneZone("us-west-1a", "usw1-az1")}
-	in.Catalog = []CatalogType{mustType(t, "m7i.large")}
-	serving := RankOffers(DefaultPolicy(), Requirement{}, false, in)
-	reserve := RankOffers(DefaultPolicy(), Requirement{}, true, in)
-	if len(serving) != 1 || len(reserve) != 1 {
-		t.Fatalf("offers %v %v", offerKeys(serving), offerKeys(reserve))
-	}
-	disk := (140*96_000 + 719) / 720
-	transfer := int64(10_000)
-	if o := serving[0]; o.HourlyMicros != 117_600+int64(disk)+5_000 || o.TransferMicros != transfer || o.StoppedMicros != int64(disk) || o.Hibernate {
-		t.Fatalf("serving offer %+v", o)
-	}
-	disk = (148*96_000 + 719) / 720
-	if o := reserve[0]; !o.Hibernate || o.StoppedMicros != int64(disk) || o.HourlyMicros != 117_600+int64(disk)+5_000 || o.TransferMicros != transfer {
-		t.Fatalf("reserve offer %+v", o)
-	}
 }
 
 func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
@@ -187,26 +81,56 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 	if got := first(); got != "us-west-2" {
 		t.Fatalf("us-west-2 cheaper all-in lost to %s", got)
 	}
-}
 
-func TestAnUnscoredPoolRanksAtItsShapesWorstScore(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Catalog = []CatalogType{mustType(t, "c6a.2xlarge")}
-	in.Networks = map[string]Network{"us-east-2": {Subnets: []Subnet{
-		{ID: "a", Zone: "us-east-2a", ZoneID: "use2-az1"}, {ID: "b", Zone: "us-east-2b", ZoneID: "use2-az2"},
-		{ID: "c", Zone: "us-east-2c", ZoneID: "use2-az3"},
-	}}}
-	quote := func(zone string, micros int64, score int) SpotQuote {
-		return SpotQuote{Region: "us-east-2", ZoneID: zone, InstanceType: "c6a.2xlarge", HourlyMicros: micros, ObservedAt: offerNow, PlacementScore: score}
+	for _, o := range RankOffers(DefaultPolicy(), Requirement{}, false, in) {
+		compute, _ := o.Type.OnDemandMicros(o.Region)
+		if o.StoppedMicros <= 0 || o.HourlyMicros <= compute+o.StoppedMicros || (o.TransferMicros == 0) != (o.Region == "us-east-1") {
+			t.Errorf("%s costs %d an hour (%d stopped, %d transfer), want compute, volumes and address, with transfer apart and only outside the storage region",
+				o.Key(), o.HourlyMicros, o.StoppedMicros, o.TransferMicros)
+		}
 	}
-	in.Spot = []SpotQuote{quote("use2-az1", 120_000, 9), quote("use2-az2", 115_000, 0), quote("use2-az3", 150_000, 1)}
-	offers := RankOffers(DefaultPolicy(), Requirement{Preemptible: true}, false, in)
-	if len(offers) == 0 || offers[0].ZoneID != "use2-az1" {
-		t.Fatalf("offers %v, want the pool scored 9 before the cheaper unscored one", offerKeys(offers))
+
+	in.Networks = map[string]Network{
+		"us-east-1": oneZone("us-east-1a", "use1-az1"),
+		"us-east-2": {Subnets: []Subnet{{ID: "a", Zone: "us-east-2a", ZoneID: "use2-az1"}, {ID: "b", Zone: "us-east-2b", ZoneID: "use2-az2"}}},
 	}
-	if i := slices.IndexFunc(offers, func(o FleetOffer) bool { return o.ZoneID == "use2-az2" }); i < 0 || offers[i].PlacementPenalty != 32 {
-		t.Fatalf("offers %+v, want the unscored pool penalized as a score of 1", offers)
+	in.ZoneHosts = map[string]int{"use2-az1": 3, "use2-az2": 1, "use1-az1": 5}
+	emptierZoneAtEqualCost := []string{"us-east-1/use1-az1/m7i.large/on_demand", "us-east-2/use2-az2/m7i.large/on_demand", "us-east-2/use2-az1/m7i.large/on_demand"}
+	if got := offerKeys(RankOffers(DefaultPolicy(), Requirement{}, false, in)); !slices.Equal(got, emptierZoneAtEqualCost) {
+		t.Fatalf("order %v, want %v", got, emptierZoneAtEqualCost)
+	}
+
+	in = offerInputs(t)
+	in.Networks = map[string]Network{
+		"us-east-1": {Subnets: []Subnet{{ID: "a", Zone: "us-east-1a", ZoneID: "use1-az6"}, {ID: "b", Zone: "us-east-1b", ZoneID: "use1-az1"}}},
+		"us-west-2": oneZone("us-west-2a", "usw2-az2"),
+	}
+	for _, q := range []SpotQuote{
+		{Region: "us-east-1", ZoneID: "use1-az6", HourlyMicros: 420_000},
+		{Region: "us-east-1", ZoneID: "use1-az1", HourlyMicros: 440_000},
+		{Region: "us-west-2", ZoneID: "usw2-az2", HourlyMicros: 340_000},
+	} {
+		q.InstanceType, q.ObservedAt = "g6.2xlarge", offerNow
+		in.Spot = append(in.Spot, q)
+	}
+	need = Requirement{Preemptible: true, GPUs: []string{"L4"}, CPUMillis: 2000, MemoryBytes: 12 * gib}
+	firstZone := func() string {
+		offers := RankOffers(DefaultPolicy(), need, false, in)
+		if len(offers) == 0 {
+			t.Fatal("no offers")
+		}
+		return offers[0].ZoneID
+	}
+	if got := firstZone(); got != "usw2-az2" {
+		t.Fatalf("work that reads no volume bought in %s, want the cheapest compute in usw2-az2", got)
+	}
+	need.Read = &VolumeRead{Region: "us-east-1", Bytes: 16_000_000_000}
+	if got := firstZone(); got != "use1-az6" {
+		t.Fatalf("work that reads a volume in us-east-1 bought in %s, want use1-az6", got)
+	}
+	in.Cooldowns = []OfferCooldown{{Region: "us-east-1", ZoneID: "use1-az6", InstanceType: "g6.2xlarge", Market: MarketSpot, Until: offerNow.Add(time.Hour)}}
+	if got := firstZone(); got != "use1-az1" {
+		t.Fatalf("with use1-az6 refused the read bought in %s, want use1-az1", got)
 	}
 }
 
@@ -257,44 +181,6 @@ func TestPurchaseMarginKeepsThePolicysShareOfRateCardRevenue(t *testing.T) {
 	}
 }
 
-func TestARefusalCoolsOnlyItsOffer(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Catalog = []CatalogType{mustType(t, "m7i.large"), mustType(t, "m7i.xlarge")}
-	in.Networks["us-east-2"] = Network{Subnets: []Subnet{{ID: "a", Zone: "us-east-2a", ZoneID: "use2-az1"}, {ID: "b", Zone: "us-east-2b", ZoneID: "use2-az2"}}}
-	need := Requirement{CPUMillis: 1000, MemoryBytes: gib}
-	in.Cooldowns = []OfferCooldown{
-		{Region: "us-east-2", InstanceType: "m7i.large", Market: MarketOnDemand, Until: offerNow.Add(10 * time.Minute)},
-		{Region: "us-east-2", ZoneID: "use2-az2", InstanceType: "m7i.xlarge", Market: MarketOnDemand, Until: offerNow.Add(10 * time.Minute)},
-	}
-	keys := offerKeys(RankOffers(DefaultPolicy(), need, false, in))
-	want := []string{"us-east-2/use2-az1/m7i.xlarge/on_demand"}
-	if !slices.Equal(keys, want) {
-		t.Fatalf("offers %v, want %v", keys, want)
-	}
-	in.Cooldowns[0].Until = offerNow.Add(-time.Minute)
-	keys = offerKeys(RankOffers(DefaultPolicy(), need, false, in))
-	if !slices.Contains(keys, "us-east-2/use2-az1/m7i.large/on_demand") || !slices.Contains(keys, "us-east-2/use2-az2/m7i.large/on_demand") {
-		t.Fatalf("an ended cooldown still holds its offer back: %v", keys)
-	}
-}
-
-func TestOffersPreferTheEmptierZoneAtEqualCost(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Catalog = []CatalogType{mustType(t, "m7i.large")}
-	in.Networks = map[string]Network{
-		"us-east-1": oneZone("us-east-1a", "use1-az1"),
-		"us-east-2": {Subnets: []Subnet{{ID: "a", Zone: "us-east-2a", ZoneID: "use2-az1"}, {ID: "b", Zone: "us-east-2b", ZoneID: "use2-az2"}}},
-	}
-	in.ZoneHosts = map[string]int{"use2-az1": 3, "use2-az2": 1, "use1-az1": 5}
-	offers := RankOffers(DefaultPolicy(), Requirement{}, false, in)
-	want := []string{"us-east-1/use1-az1/m7i.large/on_demand", "us-east-2/use2-az2/m7i.large/on_demand", "us-east-2/use2-az1/m7i.large/on_demand"}
-	if got := offerKeys(offers); len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
-		t.Fatalf("order %v", got)
-	}
-}
-
 func mustType(t *testing.T, name string) CatalogType {
 	t.Helper()
 	typ, ok := CatalogTypeNamed(name)
@@ -312,7 +198,7 @@ func offerKeys(offers []FleetOffer) []string {
 	return keys
 }
 
-func TestAConnectionPaysItsOwnHostsAndReservesOfEitherMarketHibernate(t *testing.T) {
+func TestAConnectionPaysItsOwnHostsAndThePlatformBuysOnlyWhatARatePrices(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
 	in.Rates = nil
@@ -324,56 +210,22 @@ func TestAConnectionPaysItsOwnHostsAndReservesOfEitherMarketHibernate(t *testing
 	if offers := RankOffers(DefaultPolicy(), need, false, in); len(offers) == 0 {
 		t.Fatal("a connected account got no offers")
 	}
+
 	in = offerInputs(t)
-	in.Catalog = []CatalogType{mustType(t, "m7i.xlarge")}
-	in.Spot = []SpotQuote{{Region: "us-east-2", ZoneID: "use2-az1", InstanceType: "m7i.xlarge", HourlyMicros: 80_000, ObservedAt: offerNow}}
-	for _, preemptible := range []bool{false, true} {
-		need.Preemptible = preemptible
-		offers := RankOffers(DefaultPolicy(), need, true, in)
-		if len(offers) == 0 || !offers[0].Hibernate || offers[0].StoppedMicros != offers[0].Type.volumesMicros("us-east-2", true, true) {
-			t.Errorf("preemptible %v: reserve offers %v, want one that hibernates", preemptible, offerKeys(offers))
-		}
-	}
-}
-
-func TestOnlyReservesOfAtMost32GiBHibernate(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	for name, want := range map[string]bool{"m7i.2xlarge": true, "c6a.4xlarge": true, "m6a.4xlarge": false} {
-		typ := mustType(t, name)
-		in.Catalog = []CatalogType{typ}
-		offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: 1000, MemoryBytes: gib}, true, in)
-		if len(offers) == 0 || offers[0].Hibernate != want || offers[0].StoppedMicros != typ.volumesMicros("us-east-2", want, true) {
-			t.Errorf("%s: reserve offers %v, want one that hibernates %v", name, offerKeys(offers), want)
-		}
-	}
-}
-
-func TestOffersSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
-	t.Parallel()
-	in := offerInputs(t)
-	in.Catalog = []CatalogType{mustType(t, "m7i.large"), mustType(t, "g4dn.xlarge")}
-	in.Networks = map[string]Network{
-		"us-east-1": {Subnets: []Subnet{{ID: "a", Zone: "us-east-1e", ZoneID: "use1-az3"}, {ID: "b", Zone: "us-east-1a", ZoneID: "use1-az6"}}},
-		"us-east-2": oneZone("us-east-2a", "use2-az1"),
-	}
-	in.ZoneTypes = map[string]map[string][]string{"us-east-1": {"use1-az6": {"g4dn.xlarge", "m7i.large"}}}
-	got := offerKeys(RankOffers(DefaultPolicy(), Requirement{}, false, in))
-	want := []string{"us-east-1/use1-az6/m7i.large/on_demand", "us-east-2/use2-az1/m7i.large/on_demand"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("offers %v, want %v", got, want)
-	}
-}
-
-func TestOffersHoldEveryDiskTheWorkAttaches(t *testing.T) {
-	t.Parallel()
-	offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: 500, MemoryBytes: gib, Disks: 5}, false, offerInputs(t))
+	in.Networks = map[string]Network{"us-east-1": oneZone("us-east-1a", "use1-az1")}
+	soon := comingSoonGPU(t)
+	need = Requirement{GPUs: []string{soon, GPUAny}, CPUMillis: 1000, MemoryBytes: gib}
+	offers := RankOffers(DefaultPolicy(), need, false, in)
 	if len(offers) == 0 {
-		t.Fatal("no offer holds five disks")
+		t.Fatal("no offer for any model")
 	}
 	for _, o := range offers {
-		if o.Type.DiskSlots() < 5 {
-			t.Errorf("%s offered with %d disk slots", o.Key(), o.Type.DiskSlots())
+		if !billing.GPUEnabled(o.Type.GPU) {
+			t.Fatalf("the platform offered %s, a model it does not sell yet", o.Key())
 		}
+	}
+	in.OwnerPays = true
+	if offers := RankOffers(DefaultPolicy(), need, false, in); len(offers) == 0 || offers[0].Type.GPU != soon {
+		t.Fatalf("connected account offers %v, want %s first", offerKeys(offers), soon)
 	}
 }

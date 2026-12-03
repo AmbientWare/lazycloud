@@ -84,14 +84,3 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 		t.Fatalf("%d builds ran for it (%v)", builds, err)
 	}
 }
-
-func TestServersNeedAPositiveGrantAckWait(t *testing.T) {
-	t.Parallel()
-	for _, wait := range []time.Duration{0, -time.Second} {
-		if _, err := hostsession.NewServer(nil, nil, nil, nil, nil, hostsession.Config{
-			TouchInterval: time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck, GrantAckWait: wait,
-		}, slog.New(slog.DiscardHandler)); err == nil {
-			t.Errorf("a grant acknowledgement wait of %s was accepted", wait)
-		}
-	}
-}

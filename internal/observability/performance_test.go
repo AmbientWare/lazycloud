@@ -87,30 +87,23 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 		observability.RangeQuery{Start: &start, End: &end, Width: time.Minute}); err == nil {
 		t.Fatal("2,880 one-minute buckets were accepted")
 	}
-}
 
-func TestWorkloadPerformanceCountsEndpointRequests(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, `{}`)
-	hour := time.Now().Truncate(time.Hour)
-	early := hour.Add(-2 * time.Hour).Add(10 * time.Minute)
+	_, _, endpoint, endpointRel := f.addFunction("acme", "web", "api", `{}`)
 	for _, r := range []struct{ status, ms int }{{200, 100}, {200, 300}, {503, 50}, {499, 20}} {
 		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
 values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0, 0)`,
-			uuid.UUID(f.workspace), f.workload, f.release, r.status, early, r.ms)
+			uuid.UUID(f.workspace), endpoint, endpointRel, r.status, early, r.ms)
 	}
-
-	perf, err := f.obs.WorkloadPerformance(t.Context(), f.workspace, f.workload, observability.RangeQuery{})
+	perf, err = f.obs.WorkloadPerformance(t.Context(), f.workspace, endpoint, observability.RangeQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(perf.Buckets) != 1 {
-		t.Fatalf("buckets %+v", perf)
+		t.Fatalf("request buckets %+v", perf)
 	}
-	a := perf.Buckets[0]
-	if a.Count != 4 || a.P50Ms == nil || math.Abs(*a.P50Ms-75) > 0.01 ||
-		a.StatusCounts.Succeeded != 2 || a.StatusCounts.Failed != 1 || a.StatusCounts.Cancelled != 1 {
-		t.Fatalf("request bucket %+v", a)
+	if r := perf.Buckets[0]; r.Count != 4 || r.P50Ms == nil || math.Abs(*r.P50Ms-75) > 0.01 ||
+		r.StatusCounts.Succeeded != 2 || r.StatusCounts.Failed != 1 || r.StatusCounts.Cancelled != 1 {
+		t.Fatalf("request bucket %+v", r)
 	}
 }
 
@@ -128,7 +121,10 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	f.task(f.workspace, chargeWL, chargeRel, "cancelled", hour.Add(-30*time.Minute), none, none)
 	f.task(f.workspace, f.workload, f.release, "succeeded", hour.Add(-72*time.Hour), 0, time.Hour)
 
-	m, err := f.obs.TaskMetrics(t.Context(), f.workspace, nil, nil, observability.TaskFilter{})
+	end := hour.Add(time.Hour)
+	day := observability.RangeQuery{End: &end}
+
+	m, err := f.obs.TaskMetrics(t.Context(), f.workspace, nil, &end, observability.TaskFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +133,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 		t.Fatalf("metrics %+v", m)
 	}
 	app, fn := "billing", "charge"
-	m, err = f.obs.TaskMetrics(t.Context(), f.workspace, nil, nil, observability.TaskFilter{App: &app, Function: &fn})
+	m, err = f.obs.TaskMetrics(t.Context(), f.workspace, nil, &end, observability.TaskFilter{App: &app, Function: &fn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +141,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 		t.Fatalf("billing metrics %+v", m)
 	}
 
-	activity, err := f.obs.TaskActivity(t.Context(), f.workspace, observability.RangeQuery{}, nil)
+	activity, err := f.obs.TaskActivity(t.Context(), f.workspace, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +156,7 @@ func TestTaskMetricsAndActivity(t *testing.T) {
 	if c := reports[21].StatusCounts; c.Succeeded != 3 || c.Failed != 1 {
 		t.Fatalf("bucket two hours back %+v", c)
 	}
-	byFunction, err := f.obs.TaskActivity(t.Context(), f.workspace, observability.RangeQuery{}, &app)
+	byFunction, err := f.obs.TaskActivity(t.Context(), f.workspace, day, &app)
 	if err != nil {
 		t.Fatal(err)
 	}

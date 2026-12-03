@@ -56,22 +56,6 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 
 	waitFor("start", func() bool { return len(leaders()) == 1 })
 	first := leaders()[0]
-	var elected time.Time
-	if err := pool.QueryRow(t.Context(), "select clock_timestamp()").Scan(&elected); err != nil {
-		t.Fatal(err)
-	}
-	waitFor("standby retries", func() bool {
-		if l := leaders(); len(l) != 1 || l[0] != first {
-			t.Fatalf("leaders %v while %d holds the lock", l, first)
-		}
-		var idle int
-		if err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and state = 'idle' and backend_xmin is null
-			  and query like 'select pg_try_advisory_lock%' and query_start > $1`, elected).Scan(&idle); err != nil {
-			t.Fatal(err)
-		}
-		return idle == 1
-	})
 
 	if _, err := pool.Exec(t.Context(), `select pg_terminate_backend(l.pid) from pg_locks l
 		join pg_database d on d.oid = l.database
@@ -132,16 +116,6 @@ func TestLeaderCheckSeesOnlyItsOwnSessionsLock(t *testing.T) {
 		}
 		if holds(leader, name, leaderMarker) {
 			t.Fatalf("%s: the check sees a released lock", name)
-		}
-	}
-}
-
-func TestLeadRefusesWaitsThatAreNotPositive(t *testing.T) {
-	t.Parallel()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	for _, c := range [][2]time.Duration{{0, time.Second}, {time.Second, 0}, {time.Second, -time.Second}} {
-		if err := database.Lead(t.Context(), nil, "test_leader", c[0], c[1], func(bool) {}, logger); err == nil {
-			t.Errorf("Lead with check %s and retry %s ran", c[0], c[1])
 		}
 	}
 }

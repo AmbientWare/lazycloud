@@ -14,6 +14,7 @@ import (
 )
 
 func TestVolumeTracesStayWithTheirWorkload(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newFixture(t, volumeSpec)
 	s := f.storage
@@ -69,29 +70,19 @@ func TestVolumeTracesStayWithTheirWorkload(t *testing.T) {
 	if reads, record, _ := s.VolumeTrace(ctx, f.ws, workload); record || !slices.Equal(paths(reads), []string{"newer.bin"}) {
 		t.Fatalf("the trace recorded again: %v record=%v", paths(reads), record)
 	}
-}
 
-func TestAVolumeTraceKeepsItsFirstReads(t *testing.T) {
-	ctx := t.Context()
-	f := newFixture(t, volumeSpec)
-	container := f.container()
-	mounts, err := f.storage.MountVolumes(ctx, f.ws, container, []apitypes.VolumeMountSpec{{Name: "data"}})
-	if err != nil {
+	if _, err := f.pool.Exec(ctx, `update volume_traces set recorded_at = now() - interval '25 hours'`); err != nil {
 		t.Fatal(err)
 	}
-	workload := dbtest.One[uuid.UUID](t, f.pool, `select workload_id from releases where id = $1`, f.release)
-	reads := make([]*imagefsproto.VolumeRead, hostproto.MaxVolumeReads+44)
-	for n := range reads {
-		reads[n] = &imagefsproto.VolumeRead{VolumeId: mounts[0].Volume.String(), Path: fmt.Sprintf("shard-%03d", n)}
+	many := make([]*imagefsproto.VolumeRead, hostproto.MaxVolumeReads+44)
+	for n := range many {
+		many[n] = read(mounted, fmt.Sprintf("shard-%03d", n))
 	}
-	if err := f.storage.RecordVolumeTrace(ctx, f.ws, workload, container, reads); err != nil {
+	if err := s.RecordVolumeTrace(ctx, f.ws, workload, container, many); err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := f.storage.VolumeTrace(ctx, f.ws, workload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != hostproto.MaxVolumeReads || stored[0].GetPath() != "shard-000" || stored[len(stored)-1].GetPath() != fmt.Sprintf("shard-%03d", hostproto.MaxVolumeReads-1) {
-		t.Fatalf("the trace stored %d reads", len(stored))
+	stored, _, err := s.VolumeTrace(ctx, f.ws, workload)
+	if err != nil || len(stored) != hostproto.MaxVolumeReads || stored[0].GetPath() != "shard-000" || stored[len(stored)-1].GetPath() != fmt.Sprintf("shard-%03d", hostproto.MaxVolumeReads-1) {
+		t.Fatalf("a trace longer than the bound stored %d reads, err=%v", len(stored), err)
 	}
 }

@@ -70,26 +70,25 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	var folded int64
+	for pass := 0; ; pass++ {
+		r, err := f.obs.RollUp(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.DeletedSamples != 0 {
+			t.Fatalf("pass %d deleted samples inside the retention window: %+v", pass, r)
+		}
+		folded += r.Folded
+		if !r.Behind {
+			break
+		}
+		if pass > len(samples) {
+			t.Fatal("the rollup never caught up")
+		}
 	}
-	if first.Folded != 10 || !first.Behind || first.DeletedSamples != 0 {
-		t.Fatalf("first pass %+v", first)
-	}
-	second, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Folded != 10 || !second.Behind {
-		t.Fatalf("second pass %+v", second)
-	}
-	third, err := f.obs.RollUp(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Folded != 0 || third.Behind {
-		t.Fatalf("third pass %+v", third)
+	if folded != 20 {
+		t.Fatalf("folded %d minutes, want the 20 that hold samples", folded)
 	}
 
 	step := time.Minute
@@ -113,12 +112,20 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var left int
-	if err := f.pool.QueryRow(t.Context(), "select count(*) from container_metric_samples").Scan(&left); err != nil {
+	var rolledThrough time.Time
+	var unfolded, left int
+	if err := f.pool.QueryRow(t.Context(), `select r.rolled_through, count(s.*) filter (where s.sampled_at < r.rolled_through), count(s.*)
+from container_metric_rollup r left join container_metric_samples s on true group by 1`).Scan(&rolledThrough, &unfolded, &left); err != nil {
 		t.Fatal(err)
 	}
-	if pruned.Folded != 10 || pruned.DeletedSamples != 180 || left != 241-180 {
-		t.Fatalf("retention %+v, %d samples left", pruned, left)
+	kept := 0
+	for _, s := range samples {
+		if !s.ReceivedAt.Add(-2 * time.Hour).Before(rolledThrough) {
+			kept++
+		}
+	}
+	if pruned.DeletedSamples == 0 || unfolded != 0 || left != kept {
+		t.Fatalf("retention %+v: %d samples left, %d of them folded, want the %d not yet folded", pruned, left, unfolded, kept)
 	}
 }
 

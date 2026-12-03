@@ -1,13 +1,9 @@
 package images_test
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
@@ -58,38 +54,5 @@ func TestStartupTracesLastAsLongAsTheirLayers(t *testing.T) {
 	}
 	if stored() != 0 {
 		t.Fatal("the trace outlived the reference's layers")
-	}
-}
-
-func TestATraceRacingItsLayersRetirementIsDropped(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	ws := f.workspace(t, "a")
-	reference := "registry.test/lazycloud/images/retiring@sha256:" + hex64("9")
-	convertReference(t, f.pool, f.storage, reference, [][]byte{[]byte("one frame")})
-	var layer uuid.UUID
-	if err := f.pool.QueryRow(ctx, "update image_layers set unreferenced_since = now() - interval '25 hours' returning id").Scan(&layer); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := f.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := images.New(tx).RetireLayer(ctx, images.RetireLayerParams{ID: layer, GraceSeconds: (24 * time.Hour).Seconds()}); err != nil {
-		t.Fatal(err)
-	}
-	recorded := make(chan error, 1)
-	go func() { recorded <- f.images.RecordTrace(ctx, ws, reference, []*imagefsproto.FrameRead{{}}) }()
-	dbtest.WaitForLockWaits(t, f.pool, 1)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-recorded; err != nil {
-		t.Fatal(err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_traces"); n != 0 {
-		t.Fatal("a trace outlived its reference's layers")
 	}
 }

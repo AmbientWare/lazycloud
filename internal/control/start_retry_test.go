@@ -62,7 +62,7 @@ with live as (
            stopped_at = now() - interval '1 hour'
     where release_id = $1 and state <> 'stopped'
 )
-update releases set start_failures = 3 where id = $1`, release); err != nil {
+update releases set start_failures = 100 where id = $1`, release); err != nil {
 		t.Fatal(err)
 	}
 }

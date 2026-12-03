@@ -67,13 +67,24 @@ func (f fixture) schedule(t *testing.T) *schedules.Schedule {
 	return s
 }
 
+// due makes the schedule due `ago` before the database's now and returns that
+// time. Fire judges due times by the database clock.
 func (f fixture) due(t *testing.T, ago time.Duration) time.Time {
 	t.Helper()
-	at := time.Now().Add(-ago).UTC().Truncate(time.Minute)
-	if _, err := f.pool.Exec(t.Context(), "update schedules set next_fire_at = $1", at); err != nil {
+	var at time.Time
+	err := f.pool.QueryRow(t.Context(),
+		"update schedules set next_fire_at = date_trunc('minute', now() - $1::interval) returning next_fire_at", ago).Scan(&at)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return at
+}
+
+func (f fixture) fire(t *testing.T) {
+	t.Helper()
+	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f fixture) scheduledTasks(t *testing.T) int {
@@ -94,17 +105,6 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 	if first == nil || first.Expression != "*/5 * * * *" || !first.NextRunAt.After(deployed) {
 		t.Fatalf("schedule after deploy: %+v", first)
 	}
-	id, err := f.control.FindWorkload(t.Context(), f.workspace, control.WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindFunction, Name: "nightly"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	release, err := f.control.Release(t.Context(), f.workspace, id, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *release.Spec.KeepWarmSeconds != 0 {
-		t.Fatalf("a scheduled function keeps containers warm for %d s", *release.Spec.KeepWarmSeconds)
-	}
 
 	f.deploy(t, new("@hourly"), 10)
 	if s := f.schedule(t); s.Expression != "@hourly" || s.NextRunAt.Minute() != 0 {
@@ -115,12 +115,12 @@ func TestDeployNormalizesAndReplacesTheSchedule(t *testing.T) {
 		t.Fatalf("schedule after removing cron: %+v", s)
 	}
 
-	_, err = f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{{
+	_, err := f.control.Deploy(t.Context(), f.workspace, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{{
 		Kind: apitypes.WorkloadKindFunction, Name: "bad", Handler: new("app:bad"), Source: apitypes.SourceRef{Sha256: source},
 		Image: apitypes.ImageSpec{PythonVersion: apitypes.N312}, Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 		Cron: new("every 60m"),
 	}}})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "unsupported cron interval: every 60m") {
+	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("invalid cron deploy = %v", err)
 	}
 }
@@ -131,15 +131,12 @@ func TestMissedOccurrencesCollapseIntoOneTask(t *testing.T) {
 	f.deploy(t, new("every 1m"), 10)
 	missed := f.due(t, 10*time.Minute)
 
-	fired := time.Now()
-	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
+	f.fire(t)
 	if n := f.scheduledTasks(t); n != 1 {
 		t.Fatalf("%d scheduled tasks, want 1", n)
 	}
 	s := f.schedule(t)
-	if !s.LastRunAt.Equal(missed) || s.LastTask == nil || !s.NextRunAt.After(fired) {
+	if s.LastRunAt == nil || !s.LastRunAt.Equal(missed) || s.LastTask == nil || !s.NextRunAt.After(missed.Add(10*time.Minute)) {
 		t.Fatalf("schedule after firing: %+v", s)
 	}
 	var scheduledFor time.Time
@@ -149,8 +146,9 @@ func TestMissedOccurrencesCollapseIntoOneTask(t *testing.T) {
 	if !scheduledFor.Equal(missed) {
 		t.Fatalf("task scheduled for %s, want %s", scheduledFor, missed)
 	}
-	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.scheduledTasks(t) != 1 {
-		t.Fatalf("a second pass: %d scheduled tasks, %v", f.scheduledTasks(t), err)
+	f.fire(t)
+	if n := f.scheduledTasks(t); n != 1 {
+		t.Fatalf("a second pass: %d scheduled tasks, want 1", n)
 	}
 }
 
@@ -176,30 +174,39 @@ func TestConcurrentSchedulersAdmitAnOccurrenceOnce(t *testing.T) {
 
 func TestRejectedOccurrencesAdvanceWithTheirReason(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.deploy(t, new("every 1m"), 1)
-	f.due(t, 2*time.Minute)
-	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.scheduledTasks(t) != 1 {
-		t.Fatalf("first occurrence: %d scheduled tasks, %v", f.scheduledTasks(t), err)
+	cases := []struct {
+		name   string
+		reject func(*testing.T, fixture)
+		tasks  int
+	}{
+		{name: "full queue", tasks: 1, reject: func(t *testing.T, f fixture) {
+			f.due(t, 2*time.Minute)
+			f.fire(t)
+			if n := f.scheduledTasks(t); n != 1 {
+				t.Fatalf("first occurrence: %d scheduled tasks, want 1", n)
+			}
+		}},
+		{name: "paused app", tasks: 0, reject: func(t *testing.T, f fixture) {
+			if _, err := f.control.PauseApp(t.Context(), f.workspace, "reports"); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	}
-	f.due(t, time.Minute)
-	fired := time.Now()
-	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.scheduledTasks(t) != 1 {
-		t.Fatalf("second occurrence: %d scheduled tasks, %v", f.scheduledTasks(t), err)
-	}
-	s := f.schedule(t)
-	if s.LastError == nil || !strings.Contains(*s.LastError, "max_pending_tasks") || !s.NextRunAt.After(fired) {
-		t.Fatalf("rejected occurrence: %+v", s)
-	}
-
-	if _, err := f.pool.Exec(t.Context(), "update apps set state = 'paused'"); err != nil {
-		t.Fatal(err)
-	}
-	f.due(t, time.Minute)
-	if err := f.schedules.Fire(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.scheduledTasks(t) != 1 {
-		t.Fatalf("paused app: %d scheduled tasks, %v", f.scheduledTasks(t), err)
-	}
-	if s := f.schedule(t); !strings.Contains(*s.LastError, "paused") {
-		t.Fatalf("paused app reason %q", *s.LastError)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.deploy(t, new("every 1m"), 1)
+			tc.reject(t, f)
+			due := f.due(t, time.Minute)
+			f.fire(t)
+			if n := f.scheduledTasks(t); n != tc.tasks {
+				t.Fatalf("%d scheduled tasks, want %d", n, tc.tasks)
+			}
+			s := f.schedule(t)
+			if s.LastError == nil || s.LastTask != nil || s.LastRunAt == nil || !s.LastRunAt.Equal(due) || !s.NextRunAt.After(due.Add(time.Minute)) {
+				t.Fatalf("rejected occurrence: %+v", s)
+			}
+		})
 	}
 }

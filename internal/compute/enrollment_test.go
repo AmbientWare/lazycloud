@@ -8,7 +8,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func TestEnrollmentAndSessionEpochs(t *testing.T) {
+func TestAJoinTokenEnrollsOnceAndOnlyTheNewestSessionIsCurrent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := dbtest.New(t)

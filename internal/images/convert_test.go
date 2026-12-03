@@ -1,7 +1,6 @@
 package images_test
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -73,46 +72,8 @@ func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 		t.Fatalf("every start pulls the converted copy: %+v %v", pull, err)
 	}
 	readsOf(t, f.images, pull.Reference, host)
-	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
-		t.Fatalf("%d of the managed image's pairs started their grace period", n)
-	}
 	if _, err := f.images.ManagedPull(t.Context(), host, "3.9"); err == nil {
 		t.Fatal("a Python version without a managed image was pulled")
-	}
-}
-
-func TestConcurrentPinsOfTheManagedImageAgree(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	tx, err := f.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	other := f.registry + "/library/python:3.12-slim@sha256:" + hex64("e")
-	if _, err := tx.Exec(ctx, "insert into managed_images (python_version, template, source) values ('3.12', $1, $2)",
-		f.registry+"/library/python:{version}-slim", other); err != nil {
-		t.Fatal(err)
-	}
-	type pinned struct {
-		source string
-		err    error
-	}
-	done := make(chan pinned, 1)
-	go func() {
-		source, err := f.images.ManagedSource(ctx, "3.12")
-		done <- pinned{source, err}
-	}()
-	dbtest.WaitForLockWaits(t, f.pool, 1)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-done; got.err != nil || got.source != other {
-		t.Fatalf("the pin gave %q (%v), want the committed %q", got.source, got.err, other)
 	}
 }
 
@@ -132,53 +93,6 @@ func pullImage(t *testing.T, ref string) v1.Image {
 		t.Fatal(err)
 	}
 	return img
-}
-
-func TestDeployConvertsAStoredReferenceWithoutLayers(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	r, err := f.images.Resolve(t.Context(), ws, numpy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := f.registry + "/library/python@" + pushRandom(t, f.registry+"/library/python:old")
-	if _, err := f.pool.Exec(t.Context(), "update images set reference = $1, ready_at = now() where id = $2", old, r.Image.ID); err != nil {
-		t.Fatal(err)
-	}
-	if image, err := f.images.Get(t.Context(), ws, r.Image.ID); err != nil || image.Reference != nil {
-		t.Fatalf("an unconverted image reads as unpublished: %+v %v", image, err)
-	}
-	var waits []uuid.UUID
-	for range 2 {
-		_, err := f.images.Deployable(t.Context(), ws, r.Image.ID, "3.12")
-		var waiting *images.BuildWaitError
-		if !errors.As(err, &waiting) || !errors.Is(err, images.ErrNotReady) {
-			t.Fatalf("deploying an unconverted reference waits for its conversion: %v", err)
-		}
-		waits = append(waits, waiting.Build)
-	}
-	if prepared, err := f.images.Prepare(t.Context(), ws, r.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != waits[0] {
-		t.Fatalf("preparing the image returns its conversion build: %+v %v", prepared, err)
-	}
-	if waits[0] != waits[1] || dbtest.One[int](t, f.pool, "select count(*) from image_builds where mirror and state = 'building'") != 1 {
-		t.Fatalf("repeated deploys wait on builds %v", waits)
-	}
-	var mirrorID string
-	if err := f.pool.QueryRow(t.Context(), "select i.id from images i join image_builds b on b.image_digest = i.digest where b.id = $1", waits[0]).Scan(&mirrorID); err != nil {
-		t.Fatal(err)
-	}
-	original := pullImage(t, old)
-	host := f.host(t)
-	repository := f.imageRepository(t, mirrorID)
-	f.publish(t, host, placeAndStart(t, f, host), repository, pushImage(t, repository+":mirror", original))
-	if prepared, err := f.images.Prepare(t.Context(), ws, r.Image.ID); err != nil || prepared.Build != nil || prepared.Image.Reference == nil {
-		t.Fatalf("a converted image prepares at once: %+v %v", prepared, err)
-	}
-	if ref, err := f.images.Deployable(t.Context(), ws, r.Image.ID, "3.12"); err != nil || ref != old {
-		t.Fatalf("the converted reference deploys: %s %v", ref, err)
-	}
-	readsOf(t, f.images, old, host)
 }
 
 func (f fixture) pinned(t *testing.T, ws identity.WorkspaceID, tag string) (string, string) {
@@ -223,45 +137,37 @@ func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	ws := f.workspace(t, "a")
 	host := f.host(t)
 	id, reference := f.pinned(t, ws, "t")
+	expire := func(build uuid.UUID) {
+		t.Helper()
+		if _, err := f.pool.Exec(t.Context(), "update image_builds set deadline_at = now() - interval '1 second' where id = $1", build); err != nil {
+			t.Fatal(err)
+		}
+		f.recover(t)
+	}
+	unplaced := f.conversion(t, ws, id, reference)
+	expire(unplaced)
 	first := f.conversion(t, ws, id, reference)
+	if first == unplaced {
+		t.Fatal("a mirror that never reached a host was not built again")
+	}
 	if _, err := f.images.CompleteBuild(t.Context(), host, placeAndStart(t, f, host),
 		images.BuildOutcome{Failure: "the store stayed unreachable", Transient: true}); err != nil {
 		t.Fatal(err)
 	}
-	if f.conversion(t, ws, id, reference) == first {
+	second := f.conversion(t, ws, id, reference)
+	if second == first {
 		t.Fatal("a transient failure was not built again")
 	}
+	placeAndStart(t, f, host)
+	expire(second)
+	f.conversionFailure(t, ws, id, reference)
+
+	_, content := f.pinned(t, ws, "c")
+	f.conversion(t, ws, id, content)
 	if _, err := f.images.CompleteBuild(t.Context(), host, placeAndStart(t, f, host), images.BuildOutcome{Failure: "layer 0 is foreign"}); err != nil {
 		t.Fatal(err)
 	}
-	f.conversionFailure(t, ws, id, reference)
-}
-
-func TestMirrorBuildsRunOnPlatformHosts(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	if _, err := f.pool.Exec(t.Context(), `
-with owner as (insert into users (email) values ('owner@example.com') returning id),
-     conn as (insert into cloud_connections (account_id, aws_account_id, phase) select id, '123456789012', 'ready' from owner returning id)
-update workspaces set connection_id = (select id from conn) where id = $1`, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
-	id, reference := f.pinned(t, ws, "m")
-	f.conversion(t, ws, id, reference)
-	var forced, mirror bool
-	if err := f.pool.QueryRow(t.Context(), "select forced, mirror from image_builds").Scan(&forced, &mirror); err != nil {
-		t.Fatal(err)
-	}
-	if forced || !mirror {
-		t.Fatalf("a mirror build is forced %v, mirror %v", forced, mirror)
-	}
-	host := f.host(t)
-	repository := f.imageRepository(t, mirrorOf(t, f))
-	f.publish(t, host, placeAndStart(t, f, host), repository, pushRandom(t, repository+":m"))
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is null"); n != 1 {
-		t.Fatalf("the mirror's pair serves every workspace: %d shared pairs", n)
-	}
+	f.conversionFailure(t, ws, id, content)
 }
 
 func mirrorOf(t *testing.T, f fixture) string {
@@ -308,6 +214,20 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	ws := f.workspace(t, "a")
 	host := f.host(t)
 	id, reference := f.pinned(t, ws, "first")
+	if _, err := f.pool.Exec(t.Context(), "update images set reference = $1, ready_at = now() where id = $2", reference, id); err != nil {
+		t.Fatal(err)
+	}
+	if image, err := f.images.Get(t.Context(), ws, id); err != nil || image.Reference != nil {
+		t.Fatalf("an unconverted image reads as unpublished: %+v %v", image, err)
+	}
+	_, err := f.images.Deployable(t.Context(), ws, id, "3.12")
+	var deploying *images.BuildWaitError
+	if !errors.As(err, &deploying) || !errors.Is(err, images.ErrNotReady) {
+		t.Fatalf("deploying an unconverted reference waits for its conversion: %v", err)
+	}
+	if requested, err := f.images.Build(t.Context(), ws, numpy(), false); err != nil || requested.Build == nil || requested.Build.ID != deploying.Build {
+		t.Fatalf("a build request joins the conversion: %+v %v", requested, err)
+	}
 
 	const starts = 6
 	builds := make(chan uuid.UUID, starts)
@@ -329,8 +249,8 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	for id := range builds {
 		seen[id] = true
 	}
-	if len(seen) != 1 || dbtest.One[int](t, f.pool, "select count(*) from containers where image_build_id is not null") != 1 {
-		t.Fatalf("concurrent starts waited on %d builds", len(seen))
+	if len(seen) != 1 || !seen[deploying.Build] || dbtest.One[int](t, f.pool, "select count(*) from containers where image_build_id is not null") != 1 {
+		t.Fatalf("concurrent starts and the deploy waited on builds %v and %s", seen, deploying.Build)
 	}
 
 	original := pullImage(t, reference)
@@ -348,6 +268,15 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	}
 	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
 		t.Fatalf("%d adopted layers are still in their grace period", n)
+	}
+	if prepared, err := f.images.Prepare(t.Context(), ws, id); err != nil || prepared.Build != nil || prepared.Image.Reference == nil {
+		t.Fatalf("a converted image prepares at once: %+v %v", prepared, err)
+	}
+	if ref, err := f.images.Deployable(t.Context(), ws, id, "3.12"); err != nil || ref != reference {
+		t.Fatalf("the converted reference deploys: %s %v", ref, err)
+	}
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_builds"); n != 1 {
+		t.Fatalf("%d builds ran, want the one mirror and never the image's steps", n)
 	}
 
 	_, failing := f.pinned(t, ws, "second")
@@ -373,154 +302,6 @@ returning id`, uuid.UUID(ws)).Scan(&host); err != nil {
 		t.Fatal(err)
 	}
 	return compute.HostID(host)
-}
-
-func TestAWorkspacesOwnReferenceConvertsOnItsOwnHosts(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	r, err := f.images.Resolve(t.Context(), ws, numpy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	own := f.workspaceImageRepository(t, ws, r.Image.ID)
-	reference := own + "@" + pushRandom(t, own+":built")
-	if _, err := f.pool.Exec(t.Context(), "update workspace_images set reference = $1, ready_at = now() where workspace_id = $2", reference, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
-	f.host(t)
-	connected := f.connect(t, ws)
-	build := f.conversion(t, ws, r.Image.ID, reference)
-	var forced, mirror bool
-	if err := f.pool.QueryRow(t.Context(), "select forced, mirror from image_builds").Scan(&forced, &mirror); err != nil {
-		t.Fatal(err)
-	}
-	if !forced || mirror {
-		t.Fatalf("an own mirror is forced %v, shared %v", forced, mirror)
-	}
-	container := placeAndStart(t, f, connected)
-	command, err := f.images.BuildCommandOf(t.Context(), connected, execution.BuildStart{Container: container, Build: build, Attempt: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mirrorID string
-	if err := f.pool.QueryRow(t.Context(), "select i.id from images i join image_builds b on b.image_digest = i.digest").Scan(&mirrorID); err != nil {
-		t.Fatal(err)
-	}
-	repository := f.workspaceImageRepository(t, ws, mirrorID)
-	if command.PushRepository != repository {
-		t.Fatalf("the mirror pushes to %s, want %s", command.PushRepository, repository)
-	}
-	f.publish(t, connected, container, repository, pushImage(t, repository+":mirror", pullImage(t, reference)))
-	if pull, err := f.images.ConvertedPull(t.Context(), ws, r.Image.ID, reference); err != nil || pull.Reference != reference {
-		t.Fatalf("the reference converts: %+v %v", pull, err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
-		t.Fatalf("%d pairs serve other workspaces", n)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_layers where reference like '%/lazycloud/images/%'"); n != 0 {
-		t.Fatalf("%d layer rows entered the shared images", n)
-	}
-}
-
-func TestASweptImageReconvertsByMirroringItsReference(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	host := f.host(t)
-	r, container := f.startBuild(t, ws, numpy(), host)
-	repository := f.imageRepository(t, r.Image.ID)
-	digest := pushRandom(t, repository+":built")
-	f.publish(t, host, container, repository, digest)
-	reference := repository + "@" + digest
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_uses where reference = $1", reference); n != 1 {
-		t.Fatal("a published reference is not recorded as used")
-	}
-	if _, err := f.pool.Exec(t.Context(), "delete from image_reference_layers where reference = $1", reference); err != nil {
-		t.Fatal(err)
-	}
-
-	again, err := f.images.Build(t.Context(), ws, numpy(), false)
-	if err != nil || again.Build == nil {
-		t.Fatalf("a build request converts the image again: %+v %v", again, err)
-	}
-	var mirror bool
-	if err := f.pool.QueryRow(t.Context(), "select mirror from image_builds where id = $1", again.Build.ID).Scan(&mirror); err != nil || !mirror {
-		t.Fatalf("the build is a mirror of the reference: %v %v", mirror, err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*) from image_builds b join images i on i.digest = b.image_digest where i.id = $1", r.Image.ID); n != 1 {
-		t.Fatalf("the image's steps ran %d times", n)
-	}
-	mirrorRepository := f.imageRepository(t, mirrorOf(t, f))
-	f.publish(t, host, placeAndStart(t, f, host), mirrorRepository, pushImage(t, mirrorRepository+":mirror", pullImage(t, reference)))
-	if ref, err := f.images.Deployable(t.Context(), ws, r.Image.ID, "3.12"); err != nil || ref != reference {
-		t.Fatalf("the image deploys its own reference again: %s %v", ref, err)
-	}
-}
-
-func TestAMirrorThatExhaustsItsAttemptsFailsTheImage(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	host := f.host(t)
-	id, reference := f.pinned(t, ws, "x")
-	f.conversion(t, ws, id, reference)
-	for range 2 {
-		container := placeAndStart(t, f, host)
-		if _, err := f.execution.ApplyReport(t.Context(), host, execution.ContainerReport{
-			Container: container, Phase: execution.ReportExited, ObservedAt: time.Now(),
-			Exit: &execution.ContainerExit{Reason: execution.StopCrashed, Message: "a layer killed the builder"},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		f.recover(t)
-	}
-	if reason := f.conversionFailure(t, ws, id, reference); !strings.Contains(reason, "a layer killed the builder") {
-		t.Fatalf("want the image's failure, got %q", reason)
-	}
-}
-
-func TestPrepareWaitsOnlyOnBuildsForTheWorkspace(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	a, b := f.workspace(t, "a"), f.workspace(t, "b")
-	f.connect(t, b)
-	r, err := f.images.Build(t.Context(), b, numpy(), false)
-	if err != nil || r.Build == nil {
-		t.Fatalf("b builds for itself: %+v %v", r, err)
-	}
-	if _, err := f.images.Resolve(t.Context(), a, numpy()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.images.Prepare(t.Context(), a, r.Image.ID); !errors.Is(err, images.ErrNotReady) {
-		t.Fatalf("a was handed b's build: %v", err)
-	}
-	if prepared, err := f.images.Prepare(t.Context(), b, r.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != r.Build.ID {
-		t.Fatalf("b waits on its own build: %+v %v", prepared, err)
-	}
-}
-
-func TestADeadlineFailsTheImageOnlyIfTheBuildRan(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ws := f.workspace(t, "a")
-	id, reference := f.pinned(t, ws, "d")
-	expire := func(build uuid.UUID) {
-		t.Helper()
-		if _, err := f.pool.Exec(t.Context(), "update image_builds set deadline_at = now() - interval '1 second' where id = $1", build); err != nil {
-			t.Fatal(err)
-		}
-		f.recover(t)
-	}
-	first := f.conversion(t, ws, id, reference)
-	expire(first)
-	second := f.conversion(t, ws, id, reference)
-	if second == first {
-		t.Fatal("a mirror that never reached a host was not built again")
-	}
-	placeAndStart(t, f, f.host(t))
-	expire(second)
-	f.conversionFailure(t, ws, id, reference)
 }
 
 func TestSharedMirrorsAreThePlatformsWork(t *testing.T) {

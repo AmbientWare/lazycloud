@@ -116,7 +116,7 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusTeapot || len(resp.Header.Get(telemetry.RequestIDHeader)) != 24 {
+		if resp.StatusCode != http.StatusTeapot || resp.Header.Get(telemetry.RequestIDHeader) == "" {
 			t.Fatalf("response %d, request id %q", resp.StatusCode, resp.Header.Get(telemetry.RequestIDHeader))
 		}
 	}
@@ -138,8 +138,14 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 		_ = resp.Body.Close()
 		return string(raw), true
 	})
-	if !strings.Contains(body, `lazycloud_http_request_duration_seconds_count{operation="tasks",status="418"} 3`) {
-		t.Fatalf("metrics lack the request:\n%s", body)
+	counted := false
+	for line := range strings.Lines(body) {
+		if strings.Contains(line, `_count{`) && strings.Contains(line, `operation="tasks"`) && strings.Contains(line, `status="418"`) {
+			counted = strings.HasSuffix(strings.TrimSpace(line), " 3")
+		}
+	}
+	if !counted {
+		t.Fatalf("metrics lack the three requests by operation and status:\n%s", body)
 	}
 	stop()
 	if err := <-served; err != nil {

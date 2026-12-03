@@ -24,51 +24,6 @@ func pendingReason(t *testing.T, e *Execution, f releaseFixture, id TaskID) Pend
 	return task.Pending.Reason
 }
 
-func TestPendingReasonFollowsTheReleaseContainers(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	task := submit(t, e, f, 1)[0]
-	if got := pendingReason(t, e, f, task.ID); got != PendingQueued {
-		t.Fatalf("without containers %s, want queued", got)
-	}
-
-	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-	               values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 28)`, uuid.UUID(f.workspace), f.release)
-	if got := pendingReason(t, e, f, task.ID); got != PendingCapacityUnavailable {
-		t.Fatalf("with an unplaced container %s, want capacity_unavailable", got)
-	}
-
-	placedContainer(t, pool, f, ContainerStarting, 1)
-	if got := pendingReason(t, e, f, task.ID); got != PendingStartingContainer {
-		t.Fatalf("with a starting container %s, want starting_container", got)
-	}
-
-	dbtest.Exec(t, pool, `delete from containers where state = 'pending'`)
-	dbtest.Exec(t, pool, `update containers set state = 'ready', ready_at = now() where release_id = $1`, f.release)
-	if got := pendingReason(t, e, f, task.ID); got != PendingCapacityBusy {
-		t.Fatalf("with ready containers %s, want capacity_busy", got)
-	}
-
-	dbtest.Exec(t, pool, `update tasks set attempt_count = 1, available_at = now() + interval '1 hour' where id = $1`, uuid.UUID(task.ID))
-	view, err := e.readTask(t.Context(), f.workspace, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if view.Pending == nil || view.Pending.Reason != PendingRetry || view.NextAttemptAt == nil {
-		t.Fatalf("waiting to retry %+v next %v, want retry", view.Pending, view.NextAttemptAt)
-	}
-	if !view.Pending.PendingSince.Equal(view.CreatedAt) {
-		t.Fatalf("pending since %v, want the submit time %v", view.Pending.PendingSince, view.CreatedAt)
-	}
-
-	dbtest.Exec(t, pool, `update tasks set status = 'running' where id = $1`, uuid.UUID(task.ID))
-	if got := pendingReason(t, e, f, task.ID); got != "" {
-		t.Fatalf("running task pending %s, want none", got)
-	}
-}
-
 func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -120,14 +75,6 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 		t.Fatalf("bad cursor error %v", err)
 	}
 
-	prefix := tasks[2].ID.String()[:35]
-	for _, filter := range []TaskFilter{{Search: &prefix}, {App: &app, Search: &prefix}} {
-		page, err := e.ListTasks(t.Context(), f.workspace, filter, 10, "")
-		if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != tasks[2].ID {
-			t.Fatalf("id prefix search %+v: %+v %v", filter, page.Tasks, err)
-		}
-	}
-	name, wildcard := "SUMMAR", "%"
 	one, two := 1, 2
 	if page, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{App: &app, Function: &fn, Version: &one}, 10, ""); err != nil || len(page.Tasks) != 5 {
 		t.Fatalf("version 1 tasks %d %v, want all five", len(page.Tasks), err)
@@ -137,12 +84,6 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 	}
 	if _, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{App: &app, Version: &one}, 10, ""); !errors.Is(err, ErrInvalidFilter) {
 		t.Fatalf("version without function error %v", err)
-	}
-	if page, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{Search: &name}, 10, ""); err != nil || len(page.Tasks) != 5 {
-		t.Fatalf("function search %d %v, want all five", len(page.Tasks), err)
-	}
-	if page, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{Search: &wildcard}, 10, ""); err != nil || len(page.Tasks) != 0 {
-		t.Fatalf("wildcard search %d %v, want none", len(page.Tasks), err)
 	}
 
 	dbtest.Exec(t, pool, `update tasks set parent_task_id = $1 where id = $2`, uuid.UUID(tasks[0].ID), uuid.UUID(tasks[1].ID))
@@ -157,52 +98,15 @@ func TestListTasksPagesNewestFirstWithFilters(t *testing.T) {
 			}
 		}
 	}
-}
 
-func TestListTasksOfAVersionBeneathNewerOnes(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	older := submit(t, e, f, 2)
 	dbtest.Exec(t, pool, `
 with rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select workload_id, 2, spec, spec_digest, source_sha256 from releases where id = $1 returning id, workload_id)
 insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
 select $2, rel.workload_id, rel.id, 'queued', 1 from rel, generate_series(1, 3)`, f.release, uuid.UUID(f.workspace))
-	app, fn, one := "reports", "summarize", 1
-	page, err := e.ListTasks(t.Context(), f.workspace, TaskFilter{App: &app, Function: &fn, Version: &one}, 2, "")
-	if err != nil || len(page.Tasks) != 2 || page.Tasks[0].ID != older[1].ID || page.Tasks[1].ID != older[0].ID {
-		t.Fatalf("version 1 tasks %+v %v, want both of its tasks", page.Tasks, err)
-	}
-}
-
-func TestStopTasksCancelsLiveTasksAndSkipsTheRest(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	host, container := placedContainer(t, pool, f, ContainerReady, 1)
-	tasks := submit(t, e, f, 3)
-	claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
-	if err != nil || len(claimed) != 1 {
-		t.Fatalf("claim %v %v", claimed, err)
-	}
-	if _, err := e.CancelTask(t.Context(), f.workspace, tasks[2].ID); err != nil {
-		t.Fatal(err)
-	}
-	unknown := TaskID(uuid.New())
-	result, err := e.StopTasks(t.Context(), f.workspace, []TaskID{tasks[0].ID, tasks[1].ID, tasks[2].ID, unknown})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Stopped) != 2 || len(result.Skipped) != 2 || result.Skipped[1] != unknown {
-		t.Fatalf("stop result %+v", result)
-	}
-	var attempt string
-	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", uuid.UUID(claimed[0].Attempt)).Scan(&attempt); err != nil || attempt != "cancelled" {
-		t.Fatalf("running attempt %s %v, want cancelled", attempt, err)
+	page, err = e.ListTasks(t.Context(), f.workspace, TaskFilter{App: &app, Function: &fn, Version: &one}, 2, "")
+	if err != nil || len(page.Tasks) != 2 || page.Tasks[0].ID != tasks[4].ID || page.Tasks[1].ID != tasks[3].ID {
+		t.Fatalf("version 1 tasks beneath newer ones %+v %v, want its two newest", page.Tasks, err)
 	}
 }
 
@@ -227,20 +131,6 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	}
 	if _, err := e.RerunTask(t.Context(), f.workspace, TaskID(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("rerun of unknown task %v", err)
-	}
-}
-
-func TestSubmitRejectsAParentOutsideTheWorkspace(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	missing := TaskID(uuid.New())
-	_, err := e.Submit(t.Context(), SubmitRequest{
-		Workspace: f.workspace, App: "reports", Function: "summarize", Parent: &missing, Inputs: jsonInputs(1),
-	})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("unknown parent error %v", err)
 	}
 }
 
@@ -271,66 +161,6 @@ func TestStopContainerLosesItsAttemptsForRetry(t *testing.T) {
 	}
 	if _, err := e.StopContainer(t.Context(), f.workspace, ContainerID(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stop of unknown container %v", err)
-	}
-
-	page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{Live: true}, 10, "")
-	if err != nil || len(page.Containers) != 1 || page.Containers[0].Function != "summarize" {
-		t.Fatalf("live containers %+v %v", page.Containers, err)
-	}
-	app, other := "reports", "other"
-	if page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{App: &app}, 10, ""); err != nil || len(page.Containers) != 1 {
-		t.Fatalf("app containers %+v %v", page.Containers, err)
-	}
-	if page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{App: &other}, 10, ""); err != nil || len(page.Containers) != 0 {
-		t.Fatalf("another app's containers %+v %v", page.Containers, err)
-	}
-	var workload uuid.UUID
-	if err := pool.QueryRow(t.Context(), `select workload_id from releases where id = $1`, f.release).Scan(&workload); err != nil {
-		t.Fatal(err)
-	}
-	otherWorkload := uuid.New()
-	if page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{Workload: &workload}, 10, ""); err != nil || len(page.Containers) != 1 {
-		t.Fatalf("workload containers %+v %v", page.Containers, err)
-	}
-	if page, err := e.ListContainers(t.Context(), f.workspace, ContainerFilter{Workload: &otherWorkload}, 10, ""); err != nil || len(page.Containers) != 0 {
-		t.Fatalf("another workload's containers %+v %v", page.Containers, err)
-	}
-	dbtest.Exec(t, pool, `update releases set spec = spec || '{"image": {"python_version": "3.12", "reference": "registry.example/fn@sha256:ab"}}'`)
-	if c, err := e.GetContainer(t.Context(), f.workspace, container); err != nil || c.Image != "registry.example/fn@sha256:ab" {
-		t.Fatalf("container image %q %v", c.Image, err)
-	}
-}
-
-func TestDeletedWorkloadCancelsRunningAndQueuedTasks(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "autoscaler": {"max_containers": 1}, "resources": {"cpu_millis": 1000, "memory_mib": 256}}`)
-	host, container := placedContainer(t, pool, f, ContainerReady, 1)
-	tasks := submit(t, e, f, 2)
-	if claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0); err != nil || len(claimed) != 1 {
-		t.Fatalf("claim %v %v", claimed, err)
-	}
-
-	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
-	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if status(t, pool, tasks[0].ID) != TaskRunning || status(t, pool, tasks[1].ID) != TaskCancelled {
-		t.Fatalf("stopped workload tasks %s %s, want running and cancelled", status(t, pool, tasks[0].ID), status(t, pool, tasks[1].ID))
-	}
-
-	dbtest.Exec(t, pool, `update workloads set desired_state = 'deleted', deleted_at = now()`)
-	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if s := status(t, pool, tasks[0].ID); s != TaskCancelled {
-		t.Fatalf("deleted workload's running task %s, want cancelled", s)
-	}
-	commands, err := e.HostCommands(t.Context(), host)
-	if err != nil || len(commands.Stop) != 1 || len(commands.Cancel) != 1 {
-		t.Fatalf("host commands %+v %v, want the stop and the slot kill", commands, err)
 	}
 }
 

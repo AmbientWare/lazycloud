@@ -108,7 +108,6 @@ type harness struct {
 	secrets   *secrets.Secrets
 	obs       *observability.Observability
 	listener  *database.Listener
-	server    *hostsession.Server
 	store     *storage.Storage
 	spans     *tracetest.SpanRecorder
 }
@@ -188,7 +187,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	})
 	return &harness{
 		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
-		server: srv, store: store, spans: spans,
+		store: store, spans: spans,
 	}
 }
 
@@ -320,11 +319,49 @@ func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
 	return nil
 }
 
+func (h *harness) startingPod(host compute.HostID, kind string) uuid.UUID {
+	h.t.Helper()
+	_, container := h.startingWith(host, `{"name": "box", "image": {"python_version": "3.12"},
+		"pod": {"kind": "`+kind+`", "command": ["sleep", "infinity"], "ports": {"http": 8000}}}`)
+	dbtest.Exec(h.t, h.pool, "update workloads set kind = $2 where id = (select workload_id from containers where id = $1)", container, kind)
+	return container
+}
+
+func sessionEnd(t *testing.T, stream hostStream) error {
+	t.Helper()
+	ended := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := stream.Recv(); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the session stayed open")
+		return nil
+	}
+}
+
 func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	_, container := h.startingContainer(host)
+	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+		"concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10, "secrets": ["TOKEN"],
+		"volumes": [{"name": "models", "mount_path": "/models", "read_only": true,
+		  "cloud_bucket": {"bucket": "user-models", "prefix": "v1/", "region": "us-east-2",
+		    "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
+	for name, value := range map[string]string{"TOKEN": "hunter2-hunter2", "UNNAMED": "not-for-this-start", "AWS_KEY": "AKIAEXAMPLE", "AWS_SECRET": "secret-value"} {
+		if _, err := h.secrets.Set(t.Context(), ws, name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sandbox, pod := h.startingPod(host, "sandbox"), h.startingPod(host, "pod")
 	unknown := uuid.NewString()
 
 	sessionCtx, closeSession := context.WithCancel(ctx)
@@ -335,28 +372,49 @@ func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	if stop.GetStop().GetContainerId() != unknown {
 		t.Fatalf("first command %v, want a stop for the unknown container", stop)
 	}
-	first := receive(t, stream).GetStart()
-	if first.GetContainerId() != container.String() ||
-		first.GetImage() != managedReference("3.12") ||
+	starts := func(stream hostStream) map[string]*hostproto.StartContainer {
+		got := map[string]*hostproto.StartContainer{}
+		for len(got) < 3 {
+			if s := receive(t, stream).GetStart(); s != nil {
+				got[s.GetContainerId()] = s
+			}
+		}
+		return got
+	}
+	sent := starts(stream)
+	first := sent[container.String()]
+	if first.GetImage() != managedReference("3.12") || first.GetWorkspace() != "ws" ||
 		first.GetFunction().GetSlots() != 2 || first.GetFunction().GetHandler() != "reports:summarize" ||
 		first.GetEnvironment()["MODE"] != "test" ||
 		!strings.Contains(first.GetSource().GetUrl(), "/sources/"+first.GetSource().GetSha256()+".zip") {
 		t.Fatalf("start command %v", first)
 	}
+	if len(first.GetSecrets()) != 1 || first.GetSecrets()["TOKEN"] != "hunter2-hunter2" {
+		t.Fatalf("the start carries %d secrets, want only the one its release names", len(first.GetSecrets()))
+	}
+	if len(first.GetVolumes()) != 1 {
+		t.Fatalf("the start mounts %v", first.GetVolumes())
+	}
+	if mount, bucket := first.GetVolumes()[0], first.GetVolumes()[0].GetCloudBucket(); !mount.GetReadOnly() ||
+		bucket.GetBucket() != "user-models" || bucket.GetPrefix() != "v1/" ||
+		bucket.GetAccessKeyId() != "AKIAEXAMPLE" || bucket.GetSecretAccessKey() != "secret-value" {
+		t.Fatalf("cloud bucket mount %v", mount)
+	}
+	for id, ports := range map[uuid.UUID]int{sandbox: 0, pod: 1} {
+		if s := sent[id.String()]; s.GetPod() == nil || len(s.GetPod().GetPorts()) != ports || !s.GetCheckpointable() {
+			t.Fatalf("pod start %v, want %d ports to wait for and checkpoints", s, ports)
+		}
+	}
 	closeSession()
 
 	stream = open(t, ctx, h.client)
-	if again := receive(t, stream).GetStart(); again.GetContainerId() != container.String() {
-		t.Fatalf("after reconnect got %v, want the start again", again)
+	if again := starts(stream); again[container.String()] == nil {
+		t.Fatalf("after reconnect got %v, want the starts again", again)
 	}
 
 	newer := open(t, ctx, h.client)
 	receive(t, newer)
-	_, err := stream.Recv()
-	for err == nil {
-		_, err = stream.Recv()
-	}
-	if status.Code(err) != codes.Aborted {
+	if err := sessionEnd(t, stream); status.Code(err) != codes.Aborted {
 		t.Fatalf("superseded session ended with %v, want Aborted", err)
 	}
 }
@@ -445,17 +503,32 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 	receive(t, stream)
 	reportReady(t, stream, container)
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nchart"))
-	displays := []struct {
-		raw  string
-		kept bool
-	}{
-		{`{"text": "Table(rows=1)", "rich": {"kind": "html", "html": "<table><td>1</td></table>"}}`, true},
-		{`{"text": "Chart()", "rich": {"kind": "image", "value_base64": "` + png + `"}}`, true},
-		{`{"text": "x", "rich": {"kind": "image", "value_base64": "` + base64.StdEncoding.EncodeToString([]byte("<svg onload=alert(1)>")) + `"}}`, false},
-		{`{"text": "x", "rich": {"kind": "image", "value_base64": "` + png + `", "html": "<b>"}}`, false},
-		{`{"text": "x", "script": "alert(1)"}`, false},
-		{`{"text": "` + strings.Repeat("a", 64<<10+1) + `"}`, false},
+	html := func(markup string) string {
+		quoted, err := json.Marshal(markup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"text": "x", "rich": {"kind": "html", "html": ` + string(quoted) + `}}`
 	}
+	displays := []struct {
+		raw     string
+		kept    bool
+		hostile bool
+	}{
+		{raw: `{"text": "Table(rows=1)", "rich": {"kind": "html", "html": "<table><td>1</td></table>"}}`, kept: true},
+		{raw: `{"text": "Chart()", "rich": {"kind": "image", "value_base64": "` + png + `"}}`, kept: true},
+		{raw: `{"text": "x", "rich": {"kind": "image", "value_base64": "` + base64.StdEncoding.EncodeToString([]byte("<svg onload=alert(1)>")) + `"}}`},
+		{raw: `{"text": "x", "rich": {"kind": "image", "value_base64": "` + png + `", "html": "<b>"}}`},
+		{raw: `{"text": "x", "script": "alert(1)"}`},
+		{raw: `{"text": "` + strings.Repeat("a", 64<<10+1) + `"}`},
+		{raw: html(`<script>top.location="https://evil.example"</script>`)},
+		{raw: html(`<script>top.location="https://evil.example"</script><i>i</i><div onclick="x()">d</div>`), kept: true, hostile: true},
+		{raw: html(`<meta http-equiv="refresh" content="0;url=https://evil.example/"><base href="https://evil.example/"><a href="/login">sign in</a>` +
+			`<iframe src="https://evil.example"><p>inside</p></iframe><form action="https://evil.example"><input name="q"></form>`), kept: true, hostile: true},
+		{raw: html(`<link rel="stylesheet" href="https://evil.example/a.css"><img src="https://evil.example/pixel.png"><img src="data:image/png;base64,AA==" onerror="alert(1)">` +
+			`<svg><a xlink:href="https://evil.example"><set attributeName="href" to="https://evil.example"/><text>t</text></a></svg>`), kept: true, hostile: true},
+	}
+	active := []string{"<script", "<meta", "<base", "<iframe", "<form", "<link", "<set", "href", "onerror", "onclick", "evil.example"}
 	inputs := make([]execution.TaskInput, len(displays))
 	for n := range inputs {
 		inputs[n] = execution.TaskInput{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": [], "kwargs": {}}`)}}
@@ -493,7 +566,12 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 		if (result.Display != nil) != d.kept {
 			t.Fatalf("display %d kept = %v, want %v: %s", n, result.Display != nil, d.kept, result.Display)
 		}
-		if d.kept {
+		for _, markup := range active {
+			if d.hostile && strings.Contains(string(result.Display), markup) {
+				t.Fatalf("display %d is stored with %q: %s", n, markup, result.Display)
+			}
+		}
+		if d.kept && !d.hostile {
 			var want, got any
 			if err := json.Unmarshal([]byte(d.raw), &want); err != nil {
 				t.Fatal(err)
@@ -507,39 +585,63 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 
 func TestUnstartableContainersFailAlone(t *testing.T) {
 	t.Parallel()
-	h := start(t)
-	host, ctx := h.enroll()
-	failing := map[uuid.UUID]string{}
-	_, unpinned := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
-	failing[unpinned] = "the release's image has no pinned reference; deploy it again"
-	_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
-	failing[missing] = "secret not found: TOKEN"
-	_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
-		"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
-		  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
-	failing[bucket] = "secret not found: AWS_KEY"
-	sealedWS, sealed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
-	failing[sealed] = "secret SEALED_ELSEWHERE cannot be read"
-	if _, err := secretstest.New(t, h.pool).Set(t.Context(), sealedWS, "SEALED_ELSEWHERE", "value"); err != nil {
-		t.Fatal(err)
-	}
-	_, good := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
-
-	stream := open(t, ctx, h.client)
-	if got := receive(t, stream).GetStart().GetContainerId(); got != good.String() {
-		t.Fatalf("first start %s; want the startable container %s", got, good)
-	}
-	for container, want := range failing {
-		var state, reason, message string
-		testkit.Eventually(t, "the failing container stops", func() bool {
-			if err := h.pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1`,
-				container).Scan(&state, &reason, &message); err != nil {
-				t.Fatal(err)
+	failAlone := func(t *testing.T, h *harness, stream hostStream, good uuid.UUID, failing map[uuid.UUID]string) {
+		t.Helper()
+		for {
+			id := receive(t, stream).GetStart().GetContainerId()
+			if id == good.String() {
+				break
 			}
-			return state == "stopped"
-		})
-		if reason != "start_failed" || message != want {
-			t.Errorf("container %s/%s %q; want stopped/start_failed %q", state, reason, message, want)
+			if id != "" {
+				t.Fatalf("sent the start of %s, which cannot start", id)
+			}
+		}
+		for container, want := range failing {
+			var state, reason, message string
+			testkit.Eventually(t, "the failing container stops", func() bool {
+				if err := h.pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1`,
+					container).Scan(&state, &reason, &message); err != nil {
+					t.Fatal(err)
+				}
+				return state == "stopped"
+			})
+			if reason != "start_failed" || !strings.Contains(message, want) {
+				t.Errorf("container %s/%s %q; want stopped/start_failed naming %q", state, reason, message, want)
+			}
 		}
 	}
+	t.Run("image and secrets", func(t *testing.T) {
+		t.Parallel()
+		h := start(t)
+		host, ctx := h.enroll()
+		failing := map[uuid.UUID]string{}
+		_, unpinned := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12", "image_id": "img_0123456789abcdef01234567"}}`)
+		failing[unpinned] = "image"
+		_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
+		failing[missing] = "TOKEN"
+		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
+			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
+			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)
+		failing[bucket] = "AWS_KEY"
+		sealedWS, sealed := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["SEALED_ELSEWHERE"]}`)
+		failing[sealed] = "SEALED_ELSEWHERE"
+		if _, err := secretstest.New(t, h.pool).Set(t.Context(), sealedWS, "SEALED_ELSEWHERE", "value"); err != nil {
+			t.Fatal(err)
+		}
+		_, good := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+		failAlone(t, h, open(t, ctx, h.client), good, failing)
+	})
+	t.Run("storage", func(t *testing.T) {
+		t.Parallel()
+		cfg := storagetest.Config(t)
+		cfg.Workspaces = storage.WorkspaceBuckets{}
+		h := serveWith(t, dbtest.New(t), cfg)
+		host, ctx := h.enroll()
+		_, volume := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+			"volumes": [{"name": "data", "mount_path": "data"}]}`)
+		_, disk := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+			"disks": [{"name": "root", "size_bytes": 1073741824, "mount_path": "/data"}]}`)
+		_, plain := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}}`)
+		failAlone(t, h, open(t, ctx, h.client), plain, map[uuid.UUID]string{volume: "storage grant", disk: "storage grant"})
+	})
 }

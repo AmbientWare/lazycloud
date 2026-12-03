@@ -83,6 +83,9 @@ document in us-east-1 and the account's GitHub OIDC provider.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
 - Agent archives and images are linux/amd64 only.
-- Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` with
-  `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE`; `default-test` serves only the
-  connected-account checks.
+- Real-EC2 fleet acceptance runs in `AWS_PROFILE=default` and only under the
+  `cloudaccount` build tag:
+  `LAZYCLOUD_EC2_ACCEPTANCE_PROFILE=default go test -tags cloudaccount -run TestRealEC2 ./internal/compute/`.
+  It launches paid instances. `TestRealSTSVerifiesASignedHostHeader` runs
+  under the same tag with `LAZYCLOUD_STS_ACCEPTANCE_PROFILE`. `default-test`
+  serves only the connected-account checks.

@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 func account(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID, terms string, card bool) {
@@ -33,7 +33,7 @@ func devbox(name string, sizeBytes int64) apitypes.WorkloadSpec {
 	return spec
 }
 
-func refusedBy(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apitypes.WorkloadSpec) []string {
+func deployRefusals(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apitypes.WorkloadSpec) []apitypes.DeploymentRefusal {
 	t.Helper()
 	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: specs})
 	if err == nil {
@@ -43,37 +43,54 @@ func refusedBy(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apity
 	if !errors.As(err, &refused) {
 		t.Fatalf("deploy: %v", err)
 	}
+	return refused.Refusals
+}
+
+func refusedBy(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apitypes.WorkloadSpec) []string {
+	t.Helper()
 	var out []string
-	for _, r := range refused.Refusals {
+	for _, r := range deployRefusals(t, c, ws, specs...) {
 		out = append(out, r.Name+" "+string(r.Gate)+": "+r.Remedy)
 	}
 	return out
 }
 
-func TestDeployRefusesDisksPastThePlansAllowance(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	account(t, pool, ws, "free-v2", true)
-	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{devbox("box", 10<<30)}})
-	var refused *RefusedError
-	if !errors.As(err, &refused) || len(refused.Refusals) != 1 {
-		t.Fatalf("a disk on Free: %v", err)
+func refusedGates(t *testing.T, c *Control, ws identity.WorkspaceID, specs ...apitypes.WorkloadSpec) []apitypes.DeploymentGate {
+	t.Helper()
+	var out []apitypes.DeploymentGate
+	for _, r := range deployRefusals(t, c, ws, specs...) {
+		out = append(out, r.Gate)
 	}
-	if r := refused.Refusals[0]; r.Gate != apitypes.DiskAllowance || r.Remedy != "upgrade to Team" ||
-		r.Message != "this workspace's disks would declare 10 GiB, more than its plan allows (0 GiB)" {
-		t.Fatalf("refusal %+v", r)
+	return out
+}
+
+func comingSoonGPU(t *testing.T) (soon, offered apitypes.GpuType) {
+	t.Helper()
+	for _, m := range billing.GPUModels() {
+		switch {
+		case !m.Enabled && soon == "":
+			soon = apitypes.GpuType(m.Type)
+		case m.Enabled && offered == "":
+			offered = apitypes.GpuType(m.Type)
+		}
 	}
-	var apps int
-	if err := pool.QueryRow(t.Context(), "select count(*) from apps").Scan(&apps); err != nil || apps != 0 {
-		t.Fatalf("a refused deploy left %d apps, %v", apps, err)
+	if soon == "" || offered == "" {
+		t.Fatal("the rate card needs an offered and a coming-soon model")
 	}
+	return soon, offered
 }
 
 func TestDeployCountsEachDiskOnce(t *testing.T) {
 	t.Parallel()
 	pool, ws := fixture(t)
 	c := NewControl(pool)
+	account(t, pool, ws, "free-v2", true)
+	if got := refusedBy(t, c, ws, devbox("box", 10<<30)); !slices.Equal(got, []string{"box disk_allowance: upgrade to Team"}) {
+		t.Fatalf("a disk on Free: %v", got)
+	}
+	if _, err := pool.Exec(t.Context(), "update billing_accounts set complimentary_since = now()"); err != nil {
+		t.Fatal(err)
+	}
 	box := devbox("box", 600<<30)
 	if got := refusedBy(t, c, ws, box); got != nil {
 		t.Fatalf("complimentary: %v", got)
@@ -135,25 +152,45 @@ func TestDeployRefusesWhatThePlanCannotRun(t *testing.T) {
 	if got := refusedBy(t, c, ws, specs...); got != nil {
 		t.Fatalf("complimentary refused %v", got)
 	}
-}
 
-func TestDeployRefusesSecretsTheWorkspaceLacks(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
 	if _, err := pool.Exec(t.Context(), `insert into secrets (workspace_id, name, key_id, wrapped_key, nonce, ciphertext)
 values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UUID(ws)); err != nil {
 		t.Fatal(err)
 	}
-	spec := function("summarize")
-	spec.Secrets = &[]string{"HAVE", "TOKEN", "API_KEY"}
-	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})
-	var refused *RefusedError
-	if !errors.As(err, &refused) || len(refused.Refusals) != 1 {
-		t.Fatalf("missing secrets: %v", err)
+	keyed := function("keyed")
+	keyed.Secrets = &[]string{"HAVE"}
+	if got := refusedGates(t, c, ws, keyed); got != nil {
+		t.Fatalf("a secret the workspace has: %v", got)
 	}
-	if r := refused.Refusals[0]; r.Gate != apitypes.MissingSecrets || r.Message != "the workspace has no secret named TOKEN, API_KEY" {
-		t.Fatalf("refusal %+v", r)
+	keyed.Secrets = &[]string{"HAVE", "TOKEN"}
+	if got := refusedGates(t, c, ws, keyed); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.MissingSecrets}) {
+		t.Fatalf("a secret the workspace lacks: %v", got)
+	}
+
+	soon, offered := comingSoonGPU(t)
+	train := function("train")
+	train.Resources.Gpu = &[]apitypes.GpuType{soon}
+	if got := refusedGates(t, c, ws, train); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.GpuUnavailable}) {
+		t.Fatalf("%s on the fleet: %v", soon, got)
+	}
+	fallback := train
+	fallback.Resources.Gpu = &[]apitypes.GpuType{soon, offered}
+	if got := refusedGates(t, c, ws, fallback); got != nil {
+		t.Fatalf("%s then %s on the fleet: %v", soon, offered, got)
+	}
+	joined := train
+	joined.Placement = &apitypes.Placement{Machine: new("gpu-1")}
+	if got := refusedGates(t, c, ws, joined); got != nil {
+		t.Fatalf("%s on a joined machine: %v", soon, got)
+	}
+	if _, err := pool.Exec(t.Context(), `
+with owner as (select user_id from workspace_members where workspace_id = $1 and role = 'owner'),
+     conn as (insert into cloud_connections (account_id, aws_account_id, phase) select user_id, '123456789012', 'ready' from owner returning id)
+update workspaces set connection_id = (select id from conn) where id = $1`, uuid.UUID(ws)); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusedGates(t, c, ws, train); got != nil {
+		t.Fatalf("%s in a connected account: %v", soon, got)
 	}
 }
 
@@ -178,14 +215,8 @@ insert into image_reference_layers (reference, position, layer_id) select 'regis
 	}
 	box := devbox("box", imageBytes)
 	box.Image.ImageId = new("img_000000000000000000000001")
-	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{box}})
-	var refused *RefusedError
-	if !errors.As(err, &refused) || len(refused.Refusals) != 1 {
-		t.Fatalf("a 10 GiB root for a 10 GiB image: %v", err)
-	}
-	if r := refused.Refusals[0]; r.Gate != apitypes.DiskImage || r.Remedy != "set disk to at least 12 GiB" ||
-		r.Message != "the root disk box of 10 GiB is too small for its image's unpacked root of up to 10 GiB" {
-		t.Fatalf("refusal %+v", r)
+	if got := refusedGates(t, c, ws, box); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.DiskImage}) {
+		t.Fatalf("a 10 GiB root for a 10 GiB image: %v", got)
 	}
 	if _, err := pool.Exec(t.Context(), "insert into disks (workspace_id, name, size_bytes) values ($1, 'box', $2)", uuid.UUID(ws), int64(10<<30)); err != nil {
 		t.Fatal(err)
@@ -197,44 +228,13 @@ insert into image_reference_layers (reference, position, layer_id) select 'regis
 	if got := refusedBy(t, c, ws, box); got != nil {
 		t.Fatalf("a 12 GiB root: %v", got)
 	}
-}
 
-func TestPlanReportsRefusalsByWorkload(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	account(t, pool, ws, "free-v2", true)
-	root := func(name string, size int64) *[]apitypes.DiskMountSpec {
-		return &[]apitypes.DiskMountSpec{{Name: name, SizeBytes: size, MountPath: "/"}}
-	}
-	plan, err := c.PlanDeployment(t.Context(), ws, "reports", apitypes.DeploymentPlanRequest{Workloads: []apitypes.DeploymentPlanWorkload{
-		{Kind: apitypes.WorkloadKindFunction, Name: "summarize"},
-		{Kind: apitypes.WorkloadKindPod, PodKind: new(apitypes.PodKindDevbox), Name: "box", Disks: root("box", 1<<30)},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gates := map[string][]apitypes.DeploymentGate{}
-	for _, item := range plan.Items {
-		for _, r := range pick.Value(item.Refusals) {
-			gates[item.Name] = append(gates[item.Name], r.Gate)
-		}
-	}
-	if len(gates) != 1 || !slices.Equal(gates["box"], []apitypes.DeploymentGate{apitypes.DiskMinimum, apitypes.DiskAllowance}) {
-		t.Fatalf("plan refusals %v", gates)
-	}
-}
-
-func TestDeployHoldsOnlyDevboxRootsToTheMinimum(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	if got := refusedBy(t, c, ws, devbox("box", 1<<30)); !slices.Equal(got, []string{"box disk_minimum: set disk to at least 10 GiB"}) {
+	if got := refusedGates(t, c, ws, devbox("small", 1<<30)); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.DiskMinimum}) {
 		t.Fatalf("a 1 GiB devbox root: %v", got)
 	}
 	work := function("work")
 	work.Disks = &[]apitypes.DiskMountSpec{{Name: "work", SizeBytes: 2 << 30, MountPath: "/"}}
-	if got := refusedBy(t, c, ws, work); got != nil {
+	if got := refusedGates(t, c, ws, work); got != nil {
 		t.Fatalf("a function's 2 GiB disk at /: %v", got)
 	}
 }

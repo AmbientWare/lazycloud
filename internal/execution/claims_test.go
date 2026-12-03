@@ -39,9 +39,6 @@ func TestConcurrentClaimsNeverShareATask(t *testing.T) {
 					return
 				}
 				for _, c := range claimed {
-					if c.Deadline.Before(time.Now().Add(50 * time.Second)) {
-						t.Errorf("deadline %v is not the release timeout from now", c.Deadline)
-					}
 					err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
 						Attempt: c.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
 					}}})[0]

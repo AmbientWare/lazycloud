@@ -1,7 +1,6 @@
 package compute_test
 
 import (
-	"math"
 	"testing"
 
 	"github.com/google/uuid"
@@ -34,18 +33,26 @@ values ($1, now() - interval '35 days', 'stopped', 'draining')`, uuid.UUID(stopp
 	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 		t.Fatal(err)
 	}
+	ranSeconds := func() float64 {
+		return dbtest.One[float64](t, o.pool, `
+select extract(epoch from clock_timestamp() - min(at))::float8 from host_phase_changes where host_id = $1`, uuid.UUID(running))
+	}
+	before := ranSeconds()
 	spend, err := o.compute.FleetSpend(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	after := ranSeconds()
 	if spend.Running != (compute.SpendShare{Hosts: 1, HourlyMicros: 3_600_000}) {
 		t.Fatalf("running %+v, want the one platform host at $3.60 an hour", spend.Running)
 	}
 	if spend.Stopped.Hosts != 1 || spend.Stopped.HourlyMicros <= 0 || spend.Stopped.HourlyMicros >= 900_000 {
 		t.Fatalf("stopped %+v, want the reserve at its volumes, less than its running price", spend.Stopped)
 	}
-	want := 2*3_600_000 + 24*spend.Stopped.HourlyMicros
-	if math.Abs(float64(spend.WindowMicros-want)) > 2_000 {
-		t.Fatalf("last 24 hours cost %d micros, want about %d: 2 h running and 24 h stopped", spend.WindowMicros, want)
+	const runningMicrosPerSecond = 3_600_000 / 3600
+	stoppedDay, clockSkew := 24*spend.Stopped.HourlyMicros, 1+spend.Stopped.HourlyMicros*10/3600
+	low, high := stoppedDay+int64(before*runningMicrosPerSecond)-clockSkew, stoppedDay+int64(after*runningMicrosPerSecond)+clockSkew
+	if spend.WindowMicros < low || spend.WindowMicros > high {
+		t.Fatalf("last 24 hours cost %d micros, want %d to %d: the time the host has run and 24 h stopped", spend.WindowMicros, low, high)
 	}
 }

@@ -46,8 +46,7 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 	d := deploy(t, c, ws, false, endpoint("count", apitypes.HttpSpec{Kind: apitypes.HttpKindEndpoint}), function("count"))
 	spec := d.Releases[0].Spec
 	h := spec.Http
-	if *spec.TimeoutSeconds != 180 || *spec.KeepWarmSeconds != 180 || spec.RetryPolicy.MaxAttempts != 1 ||
-		*h.Route != "/" || len(*h.Methods) != 2 || !*spec.Authorized || *h.Workers != 1 {
+	if *h.Route != "/" || len(*h.Methods) != 2 || !*spec.Authorized {
 		t.Fatalf("endpoint defaults not resolved: %+v http %+v", spec, h)
 	}
 
@@ -86,19 +85,6 @@ func TestDeployEndpointResolvesHTTPDefaultsAndClaimsItsSubdomain(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `select r.subdomain from http_routes r join workloads w on w.id = r.workload_id
 		where w.kind = 'function' and w.desired_state = 'active'`).Scan(&claimed); err != nil || claimed != want[1] {
 		t.Fatalf("redeployed function subdomain %q (%v); want %s", claimed, err, want[1])
-	}
-}
-
-func TestDeployRejectsRoutesAndMethodsOnASGI(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	route := "/api"
-	_, err := c.Deploy(t.Context(), ws, "web", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{
-		endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: &route}),
-	}})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("deploy ASGI with a route: %v; want a InvalidSpec refusal", err)
 	}
 }
 

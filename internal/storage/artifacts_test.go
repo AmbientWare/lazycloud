@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -50,9 +49,6 @@ func TestArtifactLifecycle(t *testing.T) {
 	if report.State != apitypes.Stored || report.ExpiresAt == nil || report.App == nil || *report.App != "app" {
 		t.Fatalf("stored artifact: %+v", report)
 	}
-	if got, want := report.ExpiresAt.Sub(*report.StoredAt), 90*24*time.Hour; got != want {
-		t.Fatalf("retention %v, want %v", got, want)
-	}
 	if again, err := s.CompleteArtifact(ctx, f.ws, report.Id, nil); err != nil || again.Id != report.Id {
 		t.Fatalf("second completion: %+v err=%v", again, err)
 	}
@@ -62,10 +58,32 @@ func TestArtifactLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := send(t, short.Upload.Parts[0].Url, []byte("abc")); status < 400 {
-		if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-			t.Fatalf("complete with the wrong size: %v", err)
+	send(t, short.Upload.Parts[0].Url, []byte("abc"))
+	if _, err := s.CompleteArtifact(ctx, f.ws, short.Artifact.Id, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("complete with the wrong size: %v", err)
+	}
+
+	size := int64(64<<20 + 1)
+	big, err := s.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "big.bin", SizeBytes: size})
+	if err != nil || big.Upload.UploadId == nil {
+		t.Fatalf("multipart artifact: %+v err=%v", big.Upload, err)
+	}
+	if _, err := s.CompleteArtifact(ctx, f.ws, big.Artifact.Id, nil); err == nil {
+		t.Fatal("a multipart artifact completed without its parts")
+	}
+	var parts []apitypes.CompletedPart
+	for _, p := range big.Upload.Parts {
+		status, etag := send(t, p.Url, make([]byte, p.SizeBytes))
+		if status != http.StatusOK {
+			t.Fatalf("part %d: status %d", p.Number, status)
 		}
+		parts = append(parts, apitypes.CompletedPart{Number: p.Number, Etag: etag})
+	}
+	if stored, err := s.CompleteArtifact(ctx, f.ws, big.Artifact.Id, parts); err != nil || stored.SizeBytes != size {
+		t.Fatalf("complete in parts: %+v err=%v", stored, err)
+	}
+	if _, err := s.DeleteArtifacts(ctx, f.ws, []uuid.UUID{big.Artifact.Id}); err != nil {
+		t.Fatal(err)
 	}
 
 	page, err := s.ListArtifacts(ctx, f.ws, ArtifactFilter{}, "", 1)
@@ -118,35 +136,5 @@ func TestArtifactLifecycle(t *testing.T) {
 	}
 	if status, _, _ := testkit.Get(t, url.Url, nil); status != http.StatusNotFound {
 		t.Fatalf("expired artifact's bytes: status %d", status)
-	}
-}
-
-func TestArtifactMultipartUpload(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, `{}`)
-	task := f.task()
-	size := int64(64<<20 + 1)
-	upload, err := f.storage.CreateArtifact(ctx, f.ws, apitypes.CreateArtifactRequest{TaskId: task, Filename: "big.bin", SizeBytes: size})
-	if err != nil || upload.Upload.UploadId == nil || len(upload.Upload.Parts) != 2 {
-		t.Fatalf("multipart artifact: %+v err=%v", upload.Upload, err)
-	}
-	if _, err := f.storage.CompleteArtifact(ctx, f.ws, upload.Artifact.Id, nil); err == nil {
-		t.Fatal("a multipart artifact completed without its parts")
-	}
-	var parts []apitypes.CompletedPart
-	for _, p := range upload.Upload.Parts {
-		status, etag := send(t, p.Url, make([]byte, p.SizeBytes))
-		if status != http.StatusOK {
-			t.Fatalf("part %d: status %d", p.Number, status)
-		}
-		parts = append(parts, apitypes.CompletedPart{Number: p.Number, Etag: etag})
-	}
-	stored, err := f.storage.CompleteArtifact(ctx, f.ws, upload.Artifact.Id, parts)
-	if err != nil || stored.SizeBytes != size {
-		t.Fatalf("complete: %+v err=%v", stored, err)
-	}
-	if _, err := f.storage.DeleteArtifacts(ctx, f.ws, []uuid.UUID{stored.Id}); err != nil {
-		t.Fatal(err)
 	}
 }

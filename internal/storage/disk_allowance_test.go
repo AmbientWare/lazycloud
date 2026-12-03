@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 )
 
 func TestDisksAreHeldToThePlansAllowance(t *testing.T) {
@@ -21,8 +22,8 @@ update billing_balances set balance_nanos = 1000000000 where user_id in (select 
 	if _, err := f.storage.AcquireDisk(t.Context(), f.host, container, "root"); apitypes.CodeOf(err) != apitypes.LimitReached {
 		t.Fatalf("disk on Free: %v", err)
 	}
-	if _, err := f.pool.Exec(t.Context(), `update billing_accounts set terms_version = 'team-v3'
-		where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(f.ws)); err != nil {
+	if _, err := f.pool.Exec(t.Context(), `update billing_accounts set terms_version = $2
+		where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(f.ws), string(billing.TermsTeam)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.storage.AcquireDisk(t.Context(), f.host, container, "root"); err != nil {

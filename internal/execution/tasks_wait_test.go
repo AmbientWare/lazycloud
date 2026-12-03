@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -45,8 +46,12 @@ func TestWaitTasksReturnsOnlyFinishedTasksInRequestOrder(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	f := deployedFunction(t, pool, `{"max_pending_tasks": 100}`)
 	tasks := submit(t, e, f, 4)
+	none, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 50*time.Millisecond)
+	if err != nil || none.Finished == nil || len(none.Finished) != 0 || none.Missing == nil || len(none.Missing) != 0 {
+		t.Fatalf("with nothing finished at the deadline: %+v, %v; want empty lists", none, err)
+	}
 	finishTasks(t, pool, 3, tasks[3], tasks[1])
 	finishTasks(t, pool, -1, tasks[2])
 
@@ -63,6 +68,28 @@ func TestWaitTasksReturnsOnlyFinishedTasksInRequestOrder(t *testing.T) {
 	}
 	if got[1].Task.Status != TaskFailed || got[1].Task.Failure == nil || got[1].Result != nil || got[1].ResultOmitted {
 		t.Fatalf("failed task %+v", got[1])
+	}
+
+	sized := submit(t, e, f, 2+maxInlineResults/maxInlineResult+1)
+	finishTasks(t, pool, 3, sized[0])
+	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = $1", uuid.UUID(sized[1].ID))
+	dbtest.Exec(t, pool, "insert into task_results (task_id, encoding, data) values ($1, 'cloudpickle', $2)",
+		uuid.UUID(sized[1].ID), make([]byte, maxInlineResult*3/4+3))
+	finishTasks(t, pool, maxInlineResult-1, sized[2:]...)
+	found, err = e.WaitTasks(t.Context(), l, f.workspace, taskIDs(sized), 0)
+	got = found.Finished
+	if err != nil || len(got) != len(sized) {
+		t.Fatalf("got %d tasks, %v", len(got), err)
+	}
+	for n, task := range got {
+		omitted := n == 1 || n == len(sized)-1
+		if task.ResultOmitted != omitted || (task.Result == nil) != omitted {
+			t.Fatalf("task %d: inline %v, omitted %v; want only a result past its own budget and the one past the total omitted",
+				n, task.Result != nil, task.ResultOmitted)
+		}
+	}
+	if len(got[2].Result.Data) != maxInlineResult-1 {
+		t.Fatalf("inline result has %d bytes", len(got[2].Result.Data))
 	}
 }
 
@@ -101,19 +128,30 @@ func TestWaitTasksWakesOnAFinishDuringTheWait(t *testing.T) {
 		finished[0].Result == nil || string(finished[0].Result.Data) != "7" {
 		t.Fatalf("finished %+v, %v; want the task completed during the wait, with its result", finished, r.err)
 	}
-}
 
-func TestWaitTasksReturnsNoneAtTheDeadline(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	tasks := submit(t, e, f, 2)
-
-	got, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 50*time.Millisecond)
-	if err != nil || got.Finished == nil || len(got.Finished) != 0 || got.Missing == nil || len(got.Missing) != 0 {
-		t.Fatalf("got %+v, %v; want empty lists", got, err)
+	first := claimed[0]
+	if _, err := e.TaskResult(t.Context(), f.workspace, first.Task); !errors.Is(err, ErrTaskNotFinished) {
+		t.Fatalf("result while running: got %v, want ErrTaskNotFinished", err)
+	}
+	type gotTask struct {
+		task Task
+		err  error
+	}
+	single := afterFirstPass(t, pool, func(e *Execution) {
+		if _, err := e.GetTask(t.Context(), l, f.workspace, first.Task, 0); err != nil {
+			t.Fatal(err)
+		}
+	}, func(e *Execution) gotTask {
+		task, err := e.GetTask(t.Context(), l, f.workspace, first.Task, 10*time.Second)
+		return gotTask{task, err}
+	})
+	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
+		Attempt: first.Attempt, State: AttemptSucceeded, Result: &Payload{Encoding: EncodingJSON, Data: []byte("1")},
+	}}})[0]; err != nil {
+		t.Fatal(err)
+	}
+	if r := <-single; r.err != nil || r.task.Status != TaskSucceeded {
+		t.Fatalf("single-task wait returned %s, %v; want the completion to wake it", r.task.Status, r.err)
 	}
 }
 
@@ -138,35 +176,6 @@ func TestWaitTasksReportsTasksOutsideTheWorkspaceAsMissing(t *testing.T) {
 	if err != nil || !slices.Equal(got.Missing, []TaskID{unknown}) ||
 		len(got.Finished) != 1 || got.Finished[0].Task.ID != tasks[1].ID {
 		t.Fatalf("unknown id: %+v, %v", got, err)
-	}
-}
-
-func TestWaitTasksInlinesResultsWithinTheBudget(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 100}`)
-	tasks := submit(t, e, f, 19)
-	finishTasks(t, pool, 3, tasks[0])
-	dbtest.Exec(t, pool, "update tasks set status = 'succeeded', finished_at = now() where id = $1", uuid.UUID(tasks[1].ID))
-	dbtest.Exec(t, pool, "insert into task_results (task_id, encoding, data) values ($1, 'cloudpickle', $2)",
-		uuid.UUID(tasks[1].ID), make([]byte, 200_000))
-	finishTasks(t, pool, 250_000, tasks[2:]...)
-
-	found, err := e.WaitTasks(t.Context(), l, f.workspace, taskIDs(tasks), 0)
-	got := found.Finished
-	if err != nil || len(got) != len(tasks) {
-		t.Fatalf("got %d tasks, %v", len(got), err)
-	}
-	for n, task := range got {
-		omitted := n == 1 || n == len(tasks)-1
-		if task.ResultOmitted != omitted || (task.Result == nil) != omitted {
-			t.Fatalf("task %d: inline %v, omitted %v; want omitted %v", n, task.Result != nil, task.ResultOmitted, omitted)
-		}
-	}
-	if len(got[2].Result.Data) != 250_000 {
-		t.Fatalf("inline result has %d bytes", len(got[2].Result.Data))
 	}
 }
 

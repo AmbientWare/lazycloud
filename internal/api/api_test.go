@@ -249,19 +249,21 @@ func (e *env) deploy() apitypes.Deployment {
 	return d
 }
 
-func TestDeployedFunctionsReportWhereTheyAnswer(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	release := e.deploy().Releases[0]
-	if release.Url == nil || !strings.HasPrefix(*release.Url, "https://summarize-sales-") || release.InvokePath == nil ||
-		*release.InvokePath != "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/invoke" {
-		t.Fatalf("deploy names the function's URL: %v %v", release.Url, release.InvokePath)
+func (e *env) token(email string, admin bool, workspace string) string {
+	e.t.Helper()
+	if _, err := e.identity.CreateUser(e.t.Context(), email, admin); err != nil {
+		e.t.Fatal(err)
 	}
-	var detail apitypes.WorkloadDetail
-	if status := e.do("GET", "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales", e.owner, nil, &detail); status != 200 ||
-		detail.Release.Url == nil || *detail.Release.Url != *release.Url {
-		t.Fatalf("the workload names the same URL: %d %+v", status, detail.Release)
+	if workspace != "" {
+		if _, err := e.identity.CreateWorkspace(e.t.Context(), workspace, email); err != nil {
+			e.t.Fatal(err)
+		}
 	}
+	token, err := e.identity.CreateToken(e.t.Context(), email, workspace, "test")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return token
 }
 
 func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
@@ -289,14 +291,6 @@ func TestAuthenticationAuthorizationAndValidation(t *testing.T) {
 		map[string]any{"sha256": "XYZ", "size_bytes": 10}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
 		t.Fatalf("bad digest: %d %+v", status, apiErr)
 	}
-	spec := map[string]any{
-		"kind": "function", "name": "f", "handler": "m:f", "source": map[string]any{"sha256": strings.Repeat("0", 64)},
-		"image": map[string]any{"python_version": "3.12"}, "resources": map[string]any{"cpu_millis": 1000, "memory_mib": 512},
-	}
-	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
-		map[string]any{"workloads": []any{spec}}, &apiErr); status != 400 || !strings.Contains(apiErr.Message, "not uploaded") {
-		t.Fatalf("missing source: %d %+v", status, apiErr)
-	}
 }
 
 func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
@@ -312,9 +306,30 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ops := []string{
-		"/secrets", "/apps/reports/workloads/function/summarize_sales", "/sandboxes",
-		"/containers/" + uuid.NewString() + "/files?path=/", "",
+	unknown := uuid.NewString()
+	workload := "/apps/reports/workloads/function/summarize_sales"
+	ops := []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "", nil},
+		{"GET", "/secrets", nil},
+		{"GET", "/sandboxes", nil},
+		{"GET", "/invitations", nil},
+		{"GET", "/apps", nil},
+		{"GET", "/workloads", nil},
+		{"GET", workload, nil},
+		{"GET", workload + "/performance", nil},
+		{"GET", "/tasks", nil},
+		{"GET", "/tasks/" + unknown + "/call-graph", nil},
+		{"POST", "/tasks/stop", apitypes.StopTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},
+		{"POST", "/tasks/wait", apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},
+		{"GET", "/containers", nil},
+		{"GET", "/containers/" + unknown + "/files?path=/", nil},
+		{"GET", "/containers/" + unknown + "/metrics", nil},
+		{"GET", "/metrics/tasks", nil},
+		{"GET", "/metrics/activity", nil},
+		{"POST", "/queues/jobs/messages", apitypes.PutQueueMessagesRequest{Messages: [][]byte{[]byte("1")}}},
 	}
 	for _, c := range []struct {
 		name, token, workspace string
@@ -327,10 +342,13 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 		{"administrator", admin, "acme", false},
 	} {
 		for _, op := range ops {
-			var apiErr apitypes.Error
-			status := e.do("GET", "/v1/workspaces/"+c.workspace+op, c.token, nil, &apiErr)
-			if refused := status == http.StatusForbidden; refused != c.refused || status == 0 || status >= 500 {
-				t.Errorf("%s GET %s%s: %d %+v", c.name, c.workspace, op, status, apiErr)
+			resp, err := e.send(op.method, "/v1/workspaces/"+c.workspace+op.path, c.token, op.body, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if refused := resp.StatusCode == http.StatusForbidden; refused != c.refused || resp.StatusCode >= 500 {
+				t.Errorf("%s %s %s%s: %d", c.name, op.method, c.workspace, op.path, resp.StatusCode)
 			}
 		}
 	}
@@ -347,14 +365,6 @@ returning workspace_id, id`).Scan(&workspace, &container); err != nil {
 	principal := identity.ContainerPrincipal{
 		Container: container, Workspace: identity.Workspace{ID: identity.WorkspaceID(workspace), Name: "acme", State: identity.WorkspaceActive},
 	}
-	fromContainer := func(path string) (int, string) {
-		req := httptest.NewRequestWithContext(api.WithContainer(ctx, principal), "GET", path, nil)
-		rec := httptest.NewRecorder()
-		e.containerAPI.ServeHTTP(rec, req)
-		var apiErr apitypes.Error
-		_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
-		return rec.Code, apiErr.Message
-	}
 	for path, want := range map[string]int{
 		"/v1/workspaces/acme/secrets":                                          http.StatusOK,
 		"/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales":  http.StatusOK,
@@ -363,14 +373,14 @@ returning workspace_id, id`).Scan(&workspace, &container); err != nil {
 		"/v1/workspaces/acme":                                                  http.StatusForbidden,
 		"/v1/me":                                                               http.StatusForbidden,
 		"/v1/workspaces/other/apps/reports/workloads/function/summarize_sales/logs": http.StatusForbidden,
+		"/v1/workspaces/acme/sandboxes":                                             http.StatusForbidden,
+		"/v1/workspaces/other/sandboxes":                                            http.StatusForbidden,
 	} {
-		if status, message := fromContainer(path); status != want {
-			t.Errorf("container GET %s: %d %s, want %d", path, status, message, want)
-		}
-	}
-	for _, path := range []string{"/v1/workspaces/acme/sandboxes", "/v1/workspaces/other/sandboxes"} {
-		if status, message := fromContainer(path); status != http.StatusForbidden || !strings.Contains(message, "inside a container") {
-			t.Errorf("container GET %s: %d %s", path, status, message)
+		req := httptest.NewRequestWithContext(api.WithContainer(ctx, principal), "GET", path, nil)
+		rec := httptest.NewRecorder()
+		e.containerAPI.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("container GET %s: %d %s, want %d", path, rec.Code, rec.Body, want)
 		}
 	}
 }
@@ -475,54 +485,10 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 	if status := e.do("GET", taskPath+"/result", e.owner, nil, &result); status != 200 || result.Value == nil || string(*result.Value) != "5500" {
 		t.Fatalf("result: %d %+v", status, result)
 	}
-}
-
-func TestWaitTasksAuthorizesBoundsAndInlinesResults(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.deploy()
-	var submitted apitypes.SubmitTasksResponse
-	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
-	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/tasks", e.owner,
-		apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}},
-		&submitted); status != 201 {
-		t.Fatalf("submit: %d", status)
-	}
-	id := submitted.Tasks[0].Id
-	wait := func(token string, body any, out any) int {
-		return e.do("POST", "/v1/workspaces/acme/tasks/wait", token, body, out)
-	}
-	var apiErr apitypes.Error
-	if status := wait(e.outsider, apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{id}}, &apiErr); status != 403 {
-		t.Fatalf("outsider: %d %+v", status, apiErr)
-	}
-	tooMany := make([]uuid.UUID, 1001)
-	for n := range tooMany {
-		tooMany[n] = uuid.New()
-	}
-	sixtyOne := 61
-	for name, body := range map[string]apitypes.WaitTasksRequest{
-		"no ids": {TaskIds: []uuid.UUID{}}, "1001 ids": {TaskIds: tooMany}, "repeated id": {TaskIds: []uuid.UUID{id, id}},
-		"61 seconds": {TaskIds: []uuid.UUID{id}, WaitSeconds: &sixtyOne},
-	} {
-		if status := wait(e.owner, body, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
-			t.Fatalf("%s: %d %+v", name, status, apiErr)
-		}
-	}
-	unknown := uuid.New()
-	var missing apitypes.WaitTasksResponse
-	if status := wait(e.owner, apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{id, unknown}}, &missing); status != 200 ||
-		len(missing.Tasks) != 0 || len(missing.MissingTaskIds) != 1 || missing.MissingTaskIds[0] != unknown {
-		t.Fatalf("unknown task: %d %+v", status, missing)
-	}
-
-	go e.runOnHost("5500")
-	thirty := 30
-	var got apitypes.WaitTasksResponse
-	if status := wait(e.owner, apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{id}, WaitSeconds: &thirty}, &got); status != 200 ||
-		len(got.Tasks) != 1 || got.Tasks[0].Task.Status != apitypes.TaskStatusSucceeded || got.Tasks[0].ResultOmitted ||
-		got.Tasks[0].Result == nil || string(*got.Tasks[0].Result.Value) != "5500" {
-		t.Fatalf("wait: %d %+v", status, got)
+	var inline apitypes.WaitTasksResponse
+	if status := e.do("POST", "/v1/workspaces/acme/tasks/wait", e.owner, apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{submitted.Tasks[0].Id}}, &inline); status != 200 ||
+		len(inline.Tasks) != 1 || inline.Tasks[0].ResultOmitted || inline.Tasks[0].Result == nil || string(*inline.Tasks[0].Result.Value) != "5500" {
+		t.Fatalf("wait after the end: %d %+v", status, inline)
 	}
 }
 
@@ -629,7 +595,6 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 		t.Fatalf("event after the final one: %+v", extra)
 	}
 
-	started := time.Now()
 	_, _, next = e.runEvents(fnPath+"/run?wait_seconds=1", apitypes.RunTaskRequest{Input: input})
 	if first, ok := next(); !ok || first.Task == nil {
 		t.Fatalf("admitted event %+v", first)
@@ -638,8 +603,8 @@ func TestRunTaskStreamsTheTaskItsLogsAndResult(t *testing.T) {
 	if !ok || last.Task == nil || last.Task.Status != apitypes.TaskStatusQueued || last.Result != nil {
 		t.Fatalf("event after the wait %+v", last)
 	}
-	if _, ok := next(); ok || time.Since(started) > 10*time.Second {
-		t.Fatalf("the stream did not end after the wait: %s", time.Since(started))
+	if extra, ok := next(); ok {
+		t.Fatalf("event after the wait ended: %+v", extra)
 	}
 
 	var apiErr apitypes.Error

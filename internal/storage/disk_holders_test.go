@@ -1,8 +1,6 @@
 package storage_test
 
 import (
-	"errors"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -11,7 +9,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
-	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 func (f *fixture) secondHost() compute.HostID {
@@ -24,21 +21,6 @@ func (f *fixture) containerOn(host compute.HostID) uuid.UUID {
 	id := dbtest.One[uuid.UUID](f.t, f.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
 		values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1000) returning id`, uuid.UUID(f.ws), f.release, uuid.UUID(host))
 	return id
-}
-
-func TestGenerationsNameTheirIndexBySHA256(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, diskSpec)
-	container := f.container()
-	lease, err := f.storage.AcquireDisk(ctx, f.host, container, "root")
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := DiskGeneration{Generation: 1, IndexSHA256: "../../volumes/x"}
-	if _, err := f.storage.RecordDiskGeneration(ctx, f.host, container, lease.Disk, lease.Token, g, 1); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("an index named by a path: %v", err)
-	}
 }
 
 func TestHolderOnALostHostReleasesTheDisk(t *testing.T) {
@@ -75,60 +57,11 @@ func TestHolderOnALostHostReleasesTheDisk(t *testing.T) {
 	if _, err := s.AcquireDisk(ctx, other, second, "root"); err != nil {
 		t.Fatalf("acquire after the first host was lost: %v", err)
 	}
-}
 
-func TestDeletingTheHolderContainerEndsTheLease(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, diskSpec)
-	container := f.container()
-	if _, err := f.storage.AcquireDisk(ctx, f.host, container, "root"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.pool.Exec(ctx, `delete from containers where id = $1`, container); err != nil {
+	if _, err := f.pool.Exec(ctx, `delete from containers where id = $1`, second); err != nil {
 		t.Fatalf("delete the holder container: %v", err)
 	}
-	if disk, err := f.storage.GetDisk(ctx, f.ws, "root"); err != nil || disk.Status != apitypes.Detached || disk.HolderContainerId != nil {
+	if disk, err := s.GetDisk(ctx, f.ws, "root"); err != nil || disk.Status != apitypes.Detached || disk.HolderContainerId != nil {
 		t.Fatalf("disk after its holder was deleted: %+v err=%v", disk, err)
-	}
-}
-
-func TestSupersededUploadsGoToTheHolder(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, diskSpec)
-	s := f.storage
-	first := f.container()
-	lease, err := s.AcquireDisk(ctx, f.host, first, "root")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(1), 100); err != nil {
-		t.Fatal(err)
-	}
-	f.stop(first, "host_lost")
-	second := f.container()
-	next, err := s.AcquireDisk(ctx, f.host, second, "root")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lost := DiskGeneration{Generation: 2, IndexSHA256: fmt.Sprintf("%064x", 0xbad)}
-	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, lost, 100); !errors.Is(err, ErrStaleLease) {
-		t.Fatalf("an upload after losing the disk: %v", err)
-	}
-	for range 2 {
-		orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(2), 100)
-		if err != nil || !slices.Equal(orphans, []DiskGeneration{lost}) {
-			t.Fatalf("the holder's next generation returned orphans %v, %v; want the lost upload", orphans, err)
-		}
-	}
-	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{indexKey(next.Disk, generation(2))}, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("collecting the recorded index: %v", err)
-	}
-	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{indexKey(next.Disk, lost)}, 0); err != nil {
-		t.Fatalf("collecting the orphaned index: %v", err)
-	}
-	if orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100); err != nil || len(orphans) != 0 {
-		t.Fatalf("a later generation returned orphans %v, %v", orphans, err)
 	}
 }

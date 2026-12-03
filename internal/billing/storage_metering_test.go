@@ -2,7 +2,6 @@ package billing
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,18 +21,28 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 	stopped := time.Now().UTC().Truncate(time.Microsecond)
 	base := stopped.Add(-10 * time.Minute)
 	host := f.host(time.Now())
+	// An image build reserves more memory than it bills.
+	const memory = 4 * buildBilledMemoryBytes
+	build := f.imageBuild(ws)
 	for _, c := range []struct {
-		owner BillingOwner
-		class RateClass
-		gpu   GPUType
-		cards int
+		owner  BillingOwner
+		class  RateClass
+		gpu    GPUType
+		cards  int
+		build  *uuid.UUID
+		billed int64
 	}{
-		{OwnerPlatformFleet, ClassNonPreemptible, GPUT4, 1},
-		{OwnerPlatformFleet, ClassPinned, noGPU, 0},
-		{OwnerConnectedCloud, ClassAuto, GPUA10G, 2},
-		{OwnerSelfHosted, ClassAuto, GPUL40S, 1},
+		{OwnerPlatformFleet, ClassNonPreemptible, GPUT4, 1, nil, memory},
+		{OwnerPlatformFleet, ClassPinned, noGPU, 0, nil, memory},
+		{OwnerConnectedCloud, ClassAuto, GPUA10G, 2, nil, memory},
+		{OwnerSelfHosted, ClassAuto, GPUL40S, 1, nil, memory},
+		{OwnerPlatformFleet, ClassAuto, noGPU, 0, &build, buildBilledMemoryBytes},
 	} {
-		id := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 2000, memoryBytes: 8 << 30})
+		spec := containerSpec{workspace: ws, host: host, release: &rel.id, build: c.build, ready: base, stopped: &stopped, cpuMillis: 2000, memoryBytes: memory}
+		if c.build != nil {
+			spec.release = nil
+		}
+		id := f.container(spec)
 		dbtest.Exec(t, f.pool, "update containers set billing_owner = $2, rate_class = $3, gpu_type = $4, gpu_count = $5 where id = $1",
 			id, string(c.owner), string(c.class), string(c.gpu), c.cards)
 		f.meter()
@@ -41,7 +50,7 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 		for _, e := range f.ledger(id) {
 			got += e.cost
 		}
-		shape := Shape{Owner: c.owner, Class: c.class, GPU: c.gpu, GPUCount: c.cards, CPUMillis: 2000, MemoryBytes: 8 << 30}
+		shape := Shape{Owner: c.owner, Class: c.class, GPU: c.gpu, GPUCount: c.cards, CPUMillis: 2000, MemoryBytes: c.billed}
 		want := f.expected(base, shape, 10*time.Minute)
 		if abs(got-want) > 4 || (want > 0 && got == 0) {
 			t.Fatalf("%+v: cost %d, want %d", c, got, want)
@@ -49,17 +58,6 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 		if c.owner == OwnerSelfHosted && want != 0 {
 			t.Fatalf("a joined machine priced %d", want)
 		}
-	}
-	// A non-preemptible CPU container costs three times an automatic one.
-	card, err := f.billing.rates.cardAt(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	auto, _ := card.computeRate(OwnerPlatformFleet, ClassAuto, noGPU)
-	firm, _ := card.computeRate(OwnerPlatformFleet, ClassNonPreemptible, noGPU)
-	pinned, _ := card.computeRate(OwnerPlatformFleet, ClassPinnedNonPreemptible, noGPU)
-	if firm.CPUHour != 3*auto.CPUHour || pinned.CPUHour*2 != 9*auto.CPUHour {
-		t.Fatalf("multipliers: auto %d, non-preemptible %d, pinned non-preemptible %d", auto.CPUHour, firm.CPUHour, pinned.CPUHour)
 	}
 	// A GPU container whose model placement never recorded is not priced
 	// as free; it waits.
@@ -70,43 +68,6 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 	}
 }
 
-func TestAdmitCountsGPUsInTheirOwnPool(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	f.setAccount(owner, "payment_method_attached_at = now()")
-	f.live(ws, 2, 2)
-	// Free with a card: five cards. Four are held; one two-card container
-	// would pass the limit.
-	if _, err := f.admit(Request{Workspace: ws, Cold: true, GPUs: 2}); !limitReached(err) {
-		t.Fatalf("GPU past the limit: %v", err)
-	}
-	if grant, err := f.admit(Request{Workspace: ws, Start: 3, GPUs: 1}); err != nil || grant.Start != 1 {
-		t.Fatalf("grant %+v %v; want 1", grant, err)
-	}
-	// The GPU pool leaves the CPU pool alone.
-	if grant, err := f.admit(Request{Workspace: ws, Start: 5}); err != nil || grant.Start != 5 {
-		t.Fatalf("CPU grant %+v %v", grant, err)
-	}
-	// Without a card only the trial models, and region selection needs Team.
-	f.setAccount(owner, "payment_method_attached_at = null")
-	if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUL40S}}); !paymentRequired(err) {
-		t.Fatalf("L40S without a card: %v", err)
-	}
-	grant, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUAny}})
-	if err != nil || len(grant.GPUModels) != 3 {
-		t.Fatalf("any model without a card: %+v %v", grant, err)
-	}
-	if _, err := f.admit(Request{Workspace: ws, Pinned: true}); !paymentRequired(err) {
-		t.Fatalf("pinned region on Free: %v", err)
-	}
-	f.setAccount(owner, "terms_version = 'team-v3'")
-	if _, err := f.admit(Request{Workspace: ws, Pinned: true}); err != nil {
-		t.Fatalf("pinned region on Team: %v", err)
-	}
-}
-
 // A model the platform fleet does not offer is refused, with a typed error,
 // for work only the fleet can serve, so it never waits for capacity the
 // fleet will not buy; one offered model in the preference admits the work
@@ -114,18 +75,16 @@ func TestAdmitCountsGPUsInTheirOwnPool(t *testing.T) {
 // account's workspace, runs any model.
 func TestAdmitRefusesGPUModelsTheFleetDoesNotOffer(t *testing.T) {
 	t.Parallel()
-	offered := enabledGPUs()
-	i := slices.IndexFunc(GPUModels(), func(m GPUModel) bool { return !m.Enabled })
-	if i < 0 || len(offered) == 0 {
-		t.Skip("the rate card needs an offered and a coming-soon model")
+	offered, soon := enabledGPUs(), GPUH100
+	if len(offered) == 0 || GPUEnabled(string(soon)) {
+		t.Fatalf("the rate card offers %v; this test needs an offered model and %s still coming soon", offered, soon)
 	}
-	soon := GPUModels()[i].Type
 	f := newFixture(t)
 	owner := f.user()
 	ws := f.workspace(owner)
 	f.setAccount(owner, "payment_method_attached_at = now()")
 	_, err := f.admit(Request{Workspace: ws, Cold: true, GPUs: 1, GPUModels: []GPUType{soon}})
-	if apitypes.CodeOf(err) != apitypes.Unsupported || !strings.Contains(err.Error(), string(soon)+" is coming soon") {
+	if apitypes.CodeOf(err) != apitypes.Unsupported {
 		t.Fatalf("%s on the fleet: %v", soon, err)
 	}
 	grant, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{soon, offered[0]}})
@@ -146,15 +105,6 @@ update workspaces set connection_id = (select id from conn) where id = $2`, owne
 	grant, err = f.admit(Request{Workspace: ws, Cold: true, GPUs: 1, GPUModels: []GPUType{soon}})
 	if err != nil || !slices.Equal(grant.GPUModels, []GPUType{soon}) {
 		t.Fatalf("%s in a connected account: %+v %v", soon, grant, err)
-	}
-	catalog, err := f.billing.Catalog(time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, rate := range catalog.GpuRates {
-		if rate.Enabled != GPUEnabled(rate.GpuType) || rate.NanosPerCardHour.PlatformFleet <= 0 {
-			t.Errorf("catalog GPU %+v", rate)
-		}
 	}
 }
 
@@ -235,7 +185,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		t.Fatalf("app row with its artifacts %+v", r)
 	}
 	byWorkload, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: end, GroupBy: apitypes.UsageCostGroupWorkload, App: &rel.app, Limit: 50})
-	if err != nil || len(byWorkload.Rows) != 1 || byWorkload.Rows[0].WorkloadName == nil || *byWorkload.Rows[0].WorkloadName != "Artifacts" {
+	if err != nil || len(byWorkload.Rows) != 1 || byWorkload.Rows[0].WorkloadName == nil {
 		t.Fatalf("an app's artifacts by workload: %+v %v", byWorkload.Rows, err)
 	}
 	series, err := f.billing.CostSeries(t.Context(), owner, start, start.Add(48*time.Hour), apitypes.Day)

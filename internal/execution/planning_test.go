@@ -172,6 +172,18 @@ func TestPlanScalesWithDemandWithinLimits(t *testing.T) {
 	if stopped != 3 {
 		t.Fatalf("%d pending containers stopped after demand ended, want 3", stopped)
 	}
+
+	minimum := `{"autoscaler": {"min_containers": 2, "max_containers": 5}}`
+	active := deployedFunction(t, pool, minimum)
+	inactive := newVersion(t, pool, active, minimum)
+	queueTasks(t, pool, inactive, 1, 0)
+	plan(t, e)
+	if got := containerStates(t, pool, active.release)[ContainerPending]; got != 2 {
+		t.Fatalf("active release without demand: %d pending, want min_containers 2", got)
+	}
+	if got := containerStates(t, pool, inactive.release)[ContainerPending]; got != 1 {
+		t.Fatalf("inactive release with one task: %d pending, want 1 (no minimum)", got)
+	}
 }
 
 // TestContainersReserveMemoryForTheirMounters: a container's memory, which
@@ -207,31 +219,6 @@ returning memory_bytes`, f.release, host).Scan(&memory); err != nil {
 	}
 	if len(commands.Start) != 1 || commands.Start[0].MountReserveBytes != reserve || commands.Start[0].MemoryBytes != memory {
 		t.Fatalf("start commands %+v, want one reserving %d of its %d bytes for mounters", commands.Start, reserve, memory)
-	}
-}
-
-func TestMinimumAppliesOnlyToTheActiveRelease(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	spec := `{"autoscaler": {"min_containers": 2, "max_containers": 5}}`
-	active := deployedFunction(t, pool, spec)
-	inactive := newVersion(t, pool, active, spec)
-	queueTasks(t, pool, inactive, 1, 0)
-
-	plan(t, e)
-	if got := containerStates(t, pool, active.release)[ContainerPending]; got != 2 {
-		t.Fatalf("active release without demand: %d pending, want min_containers 2", got)
-	}
-	if got := containerStates(t, pool, inactive.release)[ContainerPending]; got != 1 {
-		t.Fatalf("inactive release with one task: %d pending, want 1 (no minimum)", got)
-	}
-
-	dbtest.Exec(t, pool, "update workloads set desired_state = 'stopped' where id = $1", active.workload)
-	plan(t, e)
-	states := containerStates(t, pool, active.release)
-	if states[ContainerPending] != 0 || states[ContainerStopped] != 2 {
-		t.Fatalf("stopped workload: %v; want every pending container stopped", states)
 	}
 }
 
@@ -344,74 +331,17 @@ func TestDrainSkipsAContainerBeingClaimed(t *testing.T) {
 	}
 }
 
-// Claims race the planner on many idle containers. A claim inserts its
-// attempt only while it holds a ready container FOR SHARE, so no draining
-// container may ever carry a running attempt.
-func TestDrainNeverOverlapsConcurrentClaims(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"keep_warm_seconds": 0, "autoscaler": {"max_containers": 100, "tasks_per_container": 1000}}`)
-	host := newHost(t, pool)
-	containers := make([]uuid.UUID, 40)
-	for i := range containers {
-		containers[i] = readyContainer(t, pool, f, host, time.Minute)
-	}
-
-	ctx := t.Context()
-	var wg sync.WaitGroup
-	for worker := range 8 {
-		wg.Go(func() {
-			for i := worker; i < len(containers); i += 8 {
-				err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					var id uuid.UUID
-					err := tx.QueryRow(ctx, "select id from containers where id = $1 and state = 'ready' for share", containers[i]).Scan(&id)
-					if err != nil {
-						return err
-					}
-					if _, err := tx.Exec(ctx, "select pg_sleep(0.01)"); err != nil {
-						return err
-					}
-					attemptOn(t, tx, f, id, 0) //nolint:contextcheck // ctx is t.Context().
-					return nil
-				})
-				if err != nil && err != pgx.ErrNoRows { //nolint:errorlint // pgx returns the sentinel unwrapped.
-					t.Error(err)
-				}
-			}
-		})
-	}
-	wg.Go(func() {
-		for range 20 {
-			if _, err := e.Plan(ctx, slog.New(slog.DiscardHandler)); err != nil {
-				t.Error(err)
-			}
-		}
-	})
-	wg.Wait()
-
-	var overlapping int
-	if err := pool.QueryRow(ctx, `
-select count(*) from containers c
-where c.state = 'draining'
-  and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')`).Scan(&overlapping); err != nil {
-		t.Fatal(err)
-	}
-	if overlapping != 0 {
-		t.Fatalf("%d draining containers carry running attempts", overlapping)
-	}
-	states := containerStates(t, pool, f.release)
-	if states[ContainerDraining] == 0 || states[ContainerReady] == 0 {
-		t.Logf("states %v: the race did not split claims and drains this run", states)
-	}
-}
-
 func TestStoppedWorkloadOrPausedAppWindsDown(t *testing.T) {
 	t.Parallel()
-	for name, stop := range map[string]string{
-		"stopped workload": "update workloads set desired_state = 'stopped' where id = $1",
-		"paused app":       "update apps set state = 'paused' where id = (select app_id from workloads where id = $1)",
+	for name, c := range map[string]struct {
+		stop    string
+		running AttemptState
+	}{
+		"stopped workload": {"update workloads set desired_state = 'stopped' where id = $1", AttemptRunning},
+		"paused app":       {"update apps set state = 'paused' where id = (select app_id from workloads where id = $1)", AttemptRunning},
+		"deleted workload": {"update workloads set desired_state = 'deleted', deleted_at = now() where id = $1", AttemptCancelled},
 	} {
+		stop := c.stop
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
@@ -435,18 +365,51 @@ select count(*) filter (where status = 'queued'), count(*) filter (where status 
 from tasks where release_id = $1`, f.release).Scan(&queued, &cancelled); err != nil {
 				t.Fatal(err)
 			}
-			if queued != 0 || cancelled != 3 {
-				t.Fatalf("%s: %d queued, %d cancelled; want every queued task cancelled", stop, queued, cancelled)
+			wantCancelled, wantCommands := 3, 0
+			if c.running == AttemptCancelled {
+				wantCancelled, wantCommands = 4, 1
+			}
+			if queued != 0 || cancelled != wantCancelled {
+				t.Fatalf("%s: %d queued, %d cancelled; want %d cancelled and none queued", stop, queued, cancelled, wantCancelled)
 			}
 			var attemptState string
 			if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&attemptState); err != nil {
 				t.Fatal(err)
 			}
-			if attemptState != string(AttemptRunning) {
-				t.Fatalf("%s: running attempt became %s; it finishes on the draining container", stop, attemptState)
+			if attemptState != string(c.running) {
+				t.Fatalf("%s: running attempt became %s, want %s", stop, attemptState, c.running)
+			}
+			commands, err := e.HostCommands(t.Context(), compute.HostID(host))
+			if err != nil || len(commands.Stop) != wantCommands || len(commands.Cancel) != wantCommands {
+				t.Fatalf("%s: host commands %+v, %v; want %d stop and slot kill", stop, commands, err, wantCommands)
 			}
 		})
 	}
+	t.Run("instances of a paused app", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		e := NewExecution(pool)
+		f := deployedPod(t, pool, "sandbox", 600)
+		running, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readyOnHost(t, pool, e, running.ID)
+		pending, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbtest.Exec(t, pool, "update apps set state = 'paused'")
+		if err := e.StopIdle(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		if got := containerState(t, pool, uuid.UUID(running.ID)); got != ContainerDraining {
+			t.Fatalf("a running instance of a paused app is %s", got)
+		}
+		if got := containerState(t, pool, uuid.UUID(pending.ID)); got != ContainerStopped {
+			t.Fatalf("a pending instance of a paused app is %s", got)
+		}
+	})
 }
 
 func handingBack(t *testing.T, pool *pgxpool.Pool) (onDemand, spot uuid.UUID) {
@@ -508,82 +471,130 @@ func TestALeavingContainerServesUntilItsReplacementIsReady(t *testing.T) {
 			}
 		})
 	}
+	leavingWithoutAReplacement(t)
 }
 
-// A busy container whose host hands work back drains at once, its attempts
-// still running there, and nothing replaces it while no other work asks.
-func TestABusyLeavingContainerDrainsAndKeepsItsAttempts(t *testing.T) {
+// The other ways a container leaves a host handing work back: a busy one
+// drains at once with its attempts still running there and nothing replaces
+// it while no other work asks; at the account's container limit it drains so
+// its replacement starts once it stops; and work that cannot move, with a
+// disk, pinned to a zone or unable to run on Spot, stays unreplaced.
+func leavingWithoutAReplacement(t *testing.T) {
+	t.Run("busy", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		e := NewExecution(pool)
+		f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"max_containers": 5, "tasks_per_container": 2}}`)
+		onDemand, _ := handingBack(t, pool)
+		busy := readyContainer(t, pool, f, onDemand, time.Minute)
+		attempt := attemptOn(t, pool, f, busy, 0)
+		attemptOn(t, pool, f, busy, 0)
+
+		plan(t, e)
+		var state string
+		if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if got := containerState(t, pool, busy); got != ContainerDraining || state != string(AttemptRunning) {
+			t.Fatalf("busy leaving container is %s with its attempt %s; want draining with it running", got, state)
+		}
+		if states := containerStates(t, pool, f.release); states[ContainerPending] != 0 {
+			t.Fatalf("containers %v; want no replacement", states)
+		}
+	})
+	t.Run("account at its limit", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		e := NewExecution(pool)
+		f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"min_containers": 1}}`)
+		unwaive(t, pool, f, billing.NanosPerUSD)
+		onDemand, _ := handingBack(t, pool)
+		old := readyContainer(t, pool, f, onDemand, time.Minute)
+		other := newVersion(t, pool, f, `{"kind": "function"}`)
+		dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29 from generate_series(1, $3)`,
+			f.workspace, other.release, noCardContainerLimit(t, pool)-1)
+
+		plan(t, e)
+		if state := containerState(t, pool, old); state != ContainerDraining || len(replacements(t, pool, old)) != 0 {
+			t.Fatalf("leaving container at the account's limit is %s; want draining, unreplaced", state)
+		}
+		dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", old)
+		plan(t, e)
+		if states := containerStates(t, pool, f.release); states[ContainerPending] != 1 {
+			t.Fatalf("containers %v once it stopped; want its replacement pending", states)
+		}
+	})
+	t.Run("cannot move", func(t *testing.T) {
+		t.Parallel()
+		pool := dbtest.New(t)
+		e := NewExecution(pool)
+		host, _ := handingBack(t, pool)
+		var stay []uuid.UUID
+		for _, c := range []struct{ spec, class string }{
+			{`{"kind": "function", "disks": [{"name": "data", "mount_path": "/data", "size_gib": 1}]}`, "auto"},
+			{`{"kind": "function", "placement": {"availability_zone": "us-east-2a"}}`, "pinned"},
+			{`{"kind": "function", "placement": {"preemptible": false}}`, "non_preemptible"},
+		} {
+			f := deployedFunction(t, pool, c.spec)
+			id := readyContainer(t, pool, f, host, time.Minute)
+			dbtest.Exec(t, pool, "update containers set rate_class = $2 where id = $1", id, c.class)
+			attemptOn(t, pool, f, id, 0)
+			stay = append(stay, id)
+		}
+		plan(t, e)
+		for _, id := range stay {
+			if state := containerState(t, pool, id); state != ContainerReady || len(replacements(t, pool, id)) != 0 {
+				t.Errorf("container %s is %s, want ready and unreplaced", id, state)
+			}
+		}
+	})
+}
+
+// Claims race the planner on many idle containers. A claim inserts its
+// attempt only while it holds a ready container FOR SHARE, so no draining
+// container may ever carry a running attempt.
+func TestDrainNeverOverlapsConcurrentClaims(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"max_containers": 5, "tasks_per_container": 2}}`)
-	onDemand, _ := handingBack(t, pool)
-	busy := readyContainer(t, pool, f, onDemand, time.Minute)
-	attempt := attemptOn(t, pool, f, busy, 0)
-	attemptOn(t, pool, f, busy, 0)
+	l := listen(t, pool)
+	f := deployedFunction(t, pool, `{"keep_warm_seconds": 0, "max_pending_tasks": 100, "autoscaler": {"max_containers": 100, "tasks_per_container": 1000}}`)
+	host := newHost(t, pool)
+	containers := make([]uuid.UUID, 40)
+	for i := range containers {
+		containers[i] = readyContainer(t, pool, f, host, time.Minute)
+	}
+	submit(t, e, f, len(containers))
 
-	plan(t, e)
-	var state string
-	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&state); err != nil {
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			for i := worker; i < len(containers); i += 8 {
+				if _, err := e.ClaimTasks(ctx, l, compute.HostID(host), ContainerID(containers[i]), 1, 0); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 20 {
+			if _, err := e.Plan(ctx, slog.New(slog.DiscardHandler)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	wg.Wait()
+
+	var overlapping int
+	if err := pool.QueryRow(ctx, `
+select count(*) from containers c
+where c.state = 'draining'
+  and exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')`).Scan(&overlapping); err != nil {
 		t.Fatal(err)
 	}
-	if got := containerState(t, pool, busy); got != ContainerDraining || state != string(AttemptRunning) {
-		t.Fatalf("busy leaving container is %s with its attempt %s; want draining with it running", got, state)
-	}
-	if states := containerStates(t, pool, f.release); states[ContainerPending] != 0 {
-		t.Fatalf("containers %v; want no replacement", states)
-	}
-}
-
-// At the account's container limit a leaving container drains, so its
-// replacement starts once it stops.
-func TestALeavingContainerTheAccountHasNoRoomToReplaceDrains(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"kind": "function", "autoscaler": {"min_containers": 1}}`)
-	unwaive(t, pool, f, billing.NanosPerUSD)
-	onDemand, _ := handingBack(t, pool)
-	old := readyContainer(t, pool, f, onDemand, time.Minute)
-	other := newVersion(t, pool, f, `{"kind": "function"}`)
-	dbtest.Exec(t, pool, `insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-select $1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29 from generate_series(1, 9)`, f.workspace, other.release)
-
-	plan(t, e)
-	if state := containerState(t, pool, old); state != ContainerDraining || len(replacements(t, pool, old)) != 0 {
-		t.Fatalf("leaving container at the account's limit is %s; want draining, unreplaced", state)
-	}
-	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", old)
-	plan(t, e)
-	if states := containerStates(t, pool, f.release); states[ContainerPending] != 1 {
-		t.Fatalf("containers %v once it stopped; want its replacement pending", states)
-	}
-}
-
-// Work that cannot move keeps its container where it runs: a function with
-// a disk, one pinned to a zone and one that cannot run on Spot get no
-// replacement.
-func TestContainersThatCannotMoveStayOnAHostHandingWorkBack(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	host, _ := handingBack(t, pool)
-	var stay []uuid.UUID
-	for _, c := range []struct{ spec, class string }{
-		{`{"kind": "function", "disks": [{"name": "data", "mount_path": "/data", "size_gib": 1}]}`, "auto"},
-		{`{"kind": "function", "placement": {"availability_zone": "us-east-2a"}}`, "pinned"},
-		{`{"kind": "function", "placement": {"preemptible": false}}`, "non_preemptible"},
-	} {
-		f := deployedFunction(t, pool, c.spec)
-		id := readyContainer(t, pool, f, host, time.Minute)
-		dbtest.Exec(t, pool, "update containers set rate_class = $2 where id = $1", id, c.class)
-		attemptOn(t, pool, f, id, 0)
-		stay = append(stay, id)
-	}
-	plan(t, e)
-	for _, id := range stay {
-		if state := containerState(t, pool, id); state != ContainerReady || len(replacements(t, pool, id)) != 0 {
-			t.Errorf("container %s is %s, want ready and unreplaced", id, state)
-		}
+	if overlapping != 0 {
+		t.Fatalf("%d draining containers carry running attempts", overlapping)
 	}
 }

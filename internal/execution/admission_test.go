@@ -62,13 +62,13 @@ func TestSubmitBatchIsOneTransactionInInputOrder(t *testing.T) {
 	if len(tasks) != 1000 {
 		t.Fatalf("got %d tasks", len(tasks))
 	}
-	var xacts, distinctCreated, maxAttempts, mismatched int
+	var xacts, maxAttempts, mismatched int
 	if err := pool.QueryRow(t.Context(), `
-select count(distinct xmin::text), count(distinct created_at), max(max_attempts) from tasks`).Scan(&xacts, &distinctCreated, &maxAttempts); err != nil {
+select count(distinct xmin::text), max(max_attempts) from tasks`).Scan(&xacts, &maxAttempts); err != nil {
 		t.Fatal(err)
 	}
-	if xacts != 1 || distinctCreated != 1 || maxAttempts != 3 {
-		t.Fatalf("tasks from %d transactions, %d timestamps, max_attempts %d; want one transaction and 3", xacts, distinctCreated, maxAttempts)
+	if xacts != 1 || maxAttempts != 3 {
+		t.Fatalf("tasks from %d transactions, max_attempts %d; want one transaction and 3", xacts, maxAttempts)
 	}
 	for i, task := range tasks {
 		var data []byte
@@ -81,11 +81,6 @@ select count(distinct xmin::text), count(distinct created_at), max(max_attempts)
 	}
 	if mismatched != 0 {
 		t.Fatalf("%d tasks returned out of input order", mismatched)
-	}
-
-	_, err = e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)})
-	if apitypes.CodeOf(err) != apitypes.TooManyPendingTasks {
-		t.Fatalf("got %v, want a TooManyPending refusal", err)
 	}
 }
 

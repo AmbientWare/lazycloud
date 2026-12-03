@@ -20,41 +20,6 @@ func pod(name string, kind apitypes.PodKind) apitypes.WorkloadSpec {
 	return spec
 }
 
-func TestPodDefinitionsResolveTheirDefaults(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name       string
-		spec       func() apitypes.WorkloadSpec
-		keepWarm   int
-		authorized bool
-		ssh        bool
-	}{
-		{"pod", func() apitypes.WorkloadSpec { return pod("web", apitypes.PodKindPod) }, 600, false, false},
-		{"sandbox", func() apitypes.WorkloadSpec { return pod("box", apitypes.PodKindSandbox) }, 600, false, false},
-		{"devbox", func() apitypes.WorkloadSpec {
-			s := pod("dev", apitypes.PodKindDevbox)
-			s.Disks = &[]apitypes.DiskMountSpec{{Name: "dev", SizeBytes: 10 << 30, MountPath: "/"}}
-			return s
-		}, 1800, false, true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			spec := c.spec()
-			out, err := Resolve(spec)
-			if err != nil {
-				t.Fatalf("resolve: %v", err)
-			}
-			if *out.KeepWarmSeconds != c.keepWarm || *out.Authorized != c.authorized || *out.Pod.Ssh != c.ssh {
-				t.Fatalf("resolved keep_warm %d authorized %v ssh %v", *out.KeepWarmSeconds, *out.Authorized, *out.Pod.Ssh)
-			}
-			if c.name == "devbox" && (out.Placement == nil || *out.Placement.Preemptible) {
-				t.Fatal("a devbox may be preempted")
-			}
-		})
-	}
-}
-
 func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 	t.Parallel()
 	withDisk := func(s apitypes.WorkloadSpec, name, path string) apitypes.WorkloadSpec {
@@ -104,6 +69,7 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Autoscaler = &apitypes.Autoscaler{MaxContainers: new(2)}
 			return s
 		}(), "runs one container"},
+		"route on an ASGI app": {endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: new("/api")}), "apply to endpoints"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -113,6 +79,10 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 				t.Fatalf("resolve = %v, want %q", err, c.reason)
 			}
 		})
+	}
+	dev, err := Resolve(devbox("dev", 10<<30))
+	if err != nil || dev.Placement == nil || *dev.Placement.Preemptible {
+		t.Fatalf("a devbox resolved to placement %+v, %v; it must not be preemptible", dev.Placement, err)
 	}
 }
 
@@ -125,7 +95,11 @@ func TestWorkloadsOfEveryKindReadTheirActiveRelease(t *testing.T) {
 	if err != nil || len(page.Workloads) != 2 {
 		t.Fatalf("deployments %+v %v", page.Workloads, err)
 	}
+	kinds := map[string]apitypes.WorkloadKind{"web": apitypes.WorkloadKindPod, "scratch": apitypes.WorkloadKindSandbox}
 	for _, d := range page.Workloads {
+		if d.Kind != kinds[d.Name] {
+			t.Fatalf("%s is listed as a %s, want a %s", d.Name, d.Kind, kinds[d.Name])
+		}
 		release, err := c.Release(t.Context(), ws, WorkloadID(d.Id), nil)
 		if err != nil {
 			t.Fatalf("%s release: %v", d.Name, err)
@@ -137,22 +111,12 @@ func TestWorkloadsOfEveryKindReadTheirActiveRelease(t *testing.T) {
 	if _, err := c.Release(t.Context(), ws, WorkloadID(uuid.New()), nil); !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("release of an unknown workload: %v", err)
 	}
-}
-
-func TestPodsDeployAndPrepareUnderTheirKind(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	d := deploy(t, c, ws, false, pod("web", apitypes.PodKindPod))
-	var kind string
-	if err := pool.QueryRow(t.Context(), "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", d.Releases[0].Id).Scan(&kind); err != nil || kind != "pod" {
-		t.Fatalf("deployed kind %q, %v", kind, err)
-	}
-	release, err := c.PrepareRelease(t.Context(), ws, "reports", pod("box", apitypes.PodKindSandbox))
+	prepared, err := c.PrepareRelease(t.Context(), ws, "reports", pod("box", apitypes.PodKindSandbox))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(t.Context(), "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", release.Id).Scan(&kind); err != nil || kind != "sandbox" {
+	var kind string
+	if err := pool.QueryRow(t.Context(), "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", prepared.Id).Scan(&kind); err != nil || kind != "sandbox" {
 		t.Fatalf("prepared kind %q, %v", kind, err)
 	}
 }

@@ -75,8 +75,14 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.ExpiresAt == nil || time.Until(*view.ExpiresAt) <= 0 || time.Until(*view.ExpiresAt) > time.Minute {
-		t.Fatalf("instance with a 60s timeout expires at %v", view.ExpiresAt)
+	var expires time.Time
+	var withinTimeout bool
+	if err := pool.QueryRow(t.Context(), "select active_until, active_until > now() and active_until <= now() + interval '60 seconds' from containers where id = $1",
+		uuid.UUID(inst.ID)).Scan(&expires, &withinTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if view.ExpiresAt == nil || !view.ExpiresAt.Equal(expires) || !withinTimeout {
+		t.Fatalf("instance with a 60s timeout expires at %v, active until %v", view.ExpiresAt, expires)
 	}
 	if _, err := e.PlanPods(t.Context(), logger); err != nil {
 		t.Fatal(err)
@@ -144,7 +150,7 @@ func TestInstancesNeedAPodOrAShell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shell container: %v", err)
 	}
-	if shell.Purpose != PurposeShell || shell.KeepWarm == nil || *shell.KeepWarm != 30 {
+	if shell.Purpose != PurposeShell || shell.KeepWarm == nil || *shell.KeepWarm != int(shellKeepWarm.Seconds()) {
 		t.Fatalf("shell = %+v", shell)
 	}
 	readyOnHost(t, pool, e, shell.ID)
@@ -265,114 +271,50 @@ where r.workload_id = $1 and c.purpose = 'serve' and c.state in ('pending', 'sta
 	if n := len(serve()); n != 1 {
 		t.Fatalf("a woken pod has %d", n)
 	}
-}
 
-// TestWakeRetriesAPodWhoseStartsFailed: a release that reached the start
-// failure limit says so with its last failure; a wake gives it one fresh
-// start, and one within the backoff after that start failed is held with
-// its error.
-func TestWakeRetriesAPodWhoseStartsFailed(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedPod(t, pool, "devbox", 600)
-	wake := func() (*Failure, int) {
-		t.Helper()
-		retry, err := e.WakePod(t.Context(), f.workspace, f.workload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.PlanPods(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-			t.Fatal(err)
-		}
-		var n int
-		if err := pool.QueryRow(t.Context(), "select count(*) from containers where release_id = $1 and state = 'pending'", f.release).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return retry, n
+	on := deployedPod(t, pool, "devbox", -1)
+	plan()
+	var never int
+	if err := pool.QueryRow(t.Context(), "select count(*) from containers where release_id = $1 and state = 'pending' and keep_warm_seconds is null", on.release).Scan(&never); err != nil || never != 1 {
+		t.Fatalf("always-on pod has %d never-idle containers, %v", never, err)
 	}
-	failAll := func(ago time.Duration, failures int) {
-		t.Helper()
-		if _, err := pool.Exec(t.Context(), `
-with failed as (
-    update containers set state = 'stopped', stop_reason = 'start_failed', stopped_at = now() - make_interval(secs => $3),
-           exit_message = 'the root disk of 10 GiB is too small for its image of 11 GiB; set disk to at least 13 GiB'
-    where release_id = $1 and state <> 'stopped'
-)
-update releases set start_failures = $2 where id = $1`, f.release, failures, ago.Seconds()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, n := wake(); n != 1 {
-		t.Fatalf("a woken pod has %d pending containers", n)
-	}
-	failAll(time.Hour, startFailureLimit)
-	dbtest.Exec(t, pool, "update pod_states set woken_at = now() - interval '1 hour'")
-	view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
-	reason := "the root disk of 10 GiB is too small for its image of 11 GiB; set disk to at least 13 GiB"
-	if err != nil || view.Phase != apitypes.DevboxPhaseFailed || view.Reason != "stopped after 3 failed starts: "+reason || view.Failed == nil {
-		t.Fatalf("view of a release past the start failure limit = %+v, %v", view, err)
-	}
-	if held, n := wake(); held != nil || n != 1 {
-		t.Fatalf("a wake of a stopped release: held on %+v with %d pending, want one fresh start", held, n)
-	}
-	failAll(0, startFailureLimit)
-	if held, n := wake(); held == nil || held.Message != reason || n != 0 {
-		t.Fatalf("a wake right after the fresh start failed: held on %+v with %d pending, want held", held, n)
-	}
-
-	failAll(0, 1)
-	for range 3 {
-		if held, n := wake(); held != nil || n != 0 {
-			t.Fatalf("a wake during the backoff: held on %+v with %d pending", held, n)
-		}
-	}
-}
-
-func TestAWokenDevboxBillingRefusesSaysWhy(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedPod(t, pool, "devbox", 600)
-	if _, err := pool.Exec(t.Context(), "update billing_accounts set status = 'past_due', complimentary_since = null"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.WakePod(t.Context(), f.workspace, f.workload); err != nil {
-		t.Fatal(err)
-	}
-	view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
-	if err != nil || view.Phase != apitypes.DevboxPhaseFailed || !strings.HasPrefix(view.Reason, "a payment for this account did not go through") {
-		t.Fatalf("view of a refused devbox = %+v, %v", view, err)
-	}
-}
-
-func TestAlwaysOnPodsRefuseScalingToZero(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedPod(t, pool, "pod", -1)
-	if _, err := e.PlanPods(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := pool.QueryRow(t.Context(), "select count(*) from containers where state = 'pending' and keep_warm_seconds is null").Scan(&n); err != nil || n != 1 {
-		t.Fatalf("always-on pod has %d never-idle containers, %v", n, err)
-	}
-	if err := e.ScalePod(t.Context(), f.workspace, f.workload, 0); err == nil {
+	if err := e.ScalePod(t.Context(), on.workspace, on.workload, 0); err == nil {
 		t.Fatal("an always-on pod scaled to zero")
 	}
-}
-
-// Only pods, sandboxes, devboxes and checkpointing functions are
-// snapshotted; a plain function's ready container is refused.
-func TestPlainFunctionsAreNotSnapshotted(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{}`)
-	container := readyContainer(t, pool, f, newHost(t, pool), time.Minute)
-	if _, err := e.CreateSnapshot(t.Context(), f.workspace, ContainerID(container), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("snapshot of a plain function: %v", err)
+	if err := e.ScalePod(t.Context(), on.workspace, on.workload, 2); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if states := containerStates(t, pool, on.release); states[ContainerPending] != 2 {
+		t.Fatalf("an always-on pod scaled to 2 has %v", states)
+	}
+	host := newHost(t, pool)
+	dbtest.Exec(t, pool, `update containers set state = 'starting', host_id = $1, assigned_at = now()
+where id = (select id from containers where release_id = $2 and state = 'pending' order by id limit 1)`, host, on.release)
+	failedHost, failed := placedContainer(t, pool, on, ContainerStarting, 1)
+	exited(t, e, uuid.UUID(failedHost), failed, ContainerExit{Reason: StopCrashed, Message: "exit code 3"})
+	if err := e.ParkPod(t.Context(), on.workspace, on.workload); err != nil {
+		t.Fatal(err)
+	}
+	states := containerStates(t, pool, on.release)
+	if states[ContainerPending] != 0 || states[ContainerStarting] != 0 || states[ContainerDraining] != 1 {
+		t.Fatalf("after a stop the containers are %v; want the starting one draining and none pending", states)
+	}
+	commands, err := e.HostCommands(t.Context(), compute.HostID(host))
+	if err != nil || len(commands.Stop) != 1 || len(commands.Start) != 0 {
+		t.Fatalf("host commands after a stop: %+v, %v; want one stop", commands, err)
+	}
+	dbtest.Exec(t, pool, "update containers set stopped_at = now() - interval '1 hour' where state = 'stopped'")
+	plan()
+	if states := containerStates(t, pool, on.release); states[ContainerPending] != 0 {
+		t.Fatalf("a stopped always-on pod has %v", states)
+	}
+	if _, err := e.WakePod(t.Context(), on.workspace, on.workload); err != nil {
+		t.Fatal(err)
+	}
+	plan()
+	if states := containerStates(t, pool, on.release); states[ContainerPending] != 1 {
+		t.Fatalf("a woken always-on pod has %v, want one pending", states)
 	}
 }
 
@@ -387,6 +329,11 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	}
 	if _, err := e.CreateSnapshot(t.Context(), f.workspace, inst.ID, nil); err == nil {
 		t.Fatal("a pending container was snapshotted")
+	}
+	fn := deployedFunction(t, pool, `{}`)
+	plain := readyContainer(t, pool, fn, newHost(t, pool), time.Minute)
+	if _, err := e.CreateSnapshot(t.Context(), fn.workspace, ContainerID(plain), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("snapshot of a plain function: %v", err)
 	}
 	host := readyOnHost(t, pool, e, inst.ID)
 	snap, err := e.CreateSnapshot(t.Context(), f.workspace, inst.ID, nil)
@@ -447,6 +394,10 @@ func TestSSHCertificatesAreSignedByTheWorkspaceAuthority(t *testing.T) {
 	if err != nil || again != authority {
 		t.Fatalf("authority changed: %v", err)
 	}
+	_, theirs, err := keys.Authority(t.Context(), deployedFunction(t, pool, `{}`).workspace)
+	if err != nil || theirs == authority {
+		t.Fatalf("another workspace shares the authority: %v", err)
+	}
 	signer, err := ssh.ParsePrivateKey([]byte(testUserKey))
 	if err != nil {
 		t.Fatal(err)
@@ -466,8 +417,8 @@ func TestSSHCertificatesAreSignedByTheWorkspaceAuthority(t *testing.T) {
 	}
 	checker := ssh.CertChecker{IsUserAuthority: func(k ssh.PublicKey) bool { return string(k.Marshal()) == string(ca.Marshal()) }}
 	c, ok := parsed.(*ssh.Certificate)
-	if !ok || checker.CheckCert(SSHPrincipal, c) != nil || time.Until(cert.ExpiresAt) < 11*time.Hour {
-		t.Fatalf("certificate does not verify for root for 12 hours: %+v", c)
+	if !ok || checker.CheckCert(SSHPrincipal, c) != nil || c.ValidBefore != unixSeconds(cert.ExpiresAt) {
+		t.Fatalf("certificate does not verify for root until its expiry %s: %+v", cert.ExpiresAt, c)
 	}
 	if _, err := keys.Sign(t.Context(), f.workspace, "user:test", "ssh-rsa AAAA"); err == nil {
 		t.Fatal("a non-ed25519 key was signed")
@@ -501,31 +452,3 @@ AAAEB8pXQ0j+M3l0eYkqsmqUgW6v4G6ExUm7h2vqC4M3wPOS8acQNNRzh90eTcyMlzscI+
 Ptp/zWkhxkBBzlbQQ3ESAAAAB3Rlc3RrZXkBAgMEBQY=
 -----END OPENSSH PRIVATE KEY-----
 `
-
-func TestInstancesEndWithTheirWorkload(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedPod(t, pool, "sandbox", 600)
-	running, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release})
-	if err != nil {
-		t.Fatal(err)
-	}
-	readyOnHost(t, pool, e, running.ID)
-	pending, err := e.CreateInstance(t.Context(), f.workspace, InstanceRequest{Release: &f.release})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), "update apps set state = 'paused'"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.StopIdle(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	if got := containerState(t, pool, uuid.UUID(running.ID)); got != ContainerDraining {
-		t.Fatalf("a running instance of a paused app is %s", got)
-	}
-	if got := containerState(t, pool, uuid.UUID(pending.ID)); got != ContainerStopped {
-		t.Fatalf("a pending instance of a paused app is %s", got)
-	}
-}

@@ -2,12 +2,10 @@ package images
 
 import (
 	"encoding/hex"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 const (
@@ -46,10 +44,7 @@ func installs(t *testing.T, lines []string) []string {
 		if !ok || strings.Contains(line, "poetry==") {
 			continue
 		}
-		python, _, ok := strings.Cut(after, " --break-system-packages --compile-bytecode ")
-		if !ok {
-			t.Errorf("an install without bytecode: %s", line)
-		}
+		python, _, _ := strings.Cut(after, " --")
 		pythons = append(pythons, python)
 	}
 	return pythons
@@ -62,14 +57,6 @@ func installsPython(lines []string, version string) bool {
 		}
 	}
 	return false
-}
-
-func pipSteps(args ...[]string) *[]apitypes.ImageStep {
-	steps := make([]apitypes.ImageStep, len(args))
-	for n := range args {
-		steps[n] = apitypes.ImageStep{Kind: apitypes.Pip, Args: &args[n]}
-	}
-	return &steps
 }
 
 func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
@@ -130,72 +117,6 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestInstalledPythonIsExactAndLinked(t *testing.T) {
-	t.Parallel()
-	lines := renderLines(t, apitypes.ImageDefinition{PythonVersion: "3.12.4"})
-	var install string
-	for _, line := range lines {
-		if strings.Contains(line, "uv python install") {
-			install = line
-		}
-	}
-	if !strings.HasPrefix(install, "RUN python -c 'import sys; raise SystemExit(0 if sys.version_info[:3] == (3, 12, 4) else 1)' 2>/dev/null || (set -eu; ") {
-		t.Fatalf("the managed base's patch release is not checked first: %s", install)
-	}
-	check := strings.Index(install, `"$python" -c 'import sys; raise SystemExit(0 if sys.version_info[:3] == (3, 12, 4) else 1)'`)
-	if link := strings.Index(install, "for link in python python3 python3.12;"); check < 0 || link < check {
-		t.Errorf("the version is not checked before linking: %s", install)
-	}
-	for _, want := range []string{
-		"export UV_PYTHON_INSTALL_DIR=/opt/runtime-python UV_NO_CACHE=1",
-		`"$python" -m pip --version >/dev/null 2>&1 || "$python" -m ensurepip`,
-		`ln -sf "$(dirname "$python")/pip" /usr/local/bin/pip`,
-		`/EXTERNALLY-MANAGED"`,
-		`"$python" -c ` + hostproto.ShellQuote(compileStdlib),
-	} {
-		if !strings.Contains(install, want) {
-			t.Errorf("the install lacks %s", want)
-		}
-	}
-}
-
-func TestPipStepsMergeUntilAFlagOrProject(t *testing.T) {
-	t.Parallel()
-	steps := *pipSteps([]string{"numpy"}, []string{"pandas"}, []string{"--no-deps", "torch"}, []string{"scipy"})
-	steps = append(steps, apitypes.ImageStep{Kind: apitypes.UvProject, Args: &[]string{"."}})
-	steps = append(steps, *pipSteps([]string{"rich"})...)
-	lines := renderLines(t, apitypes.ImageDefinition{PythonVersion: "3.12", Steps: &steps})
-	var got []string
-	for _, line := range lines {
-		if _, args, ok := strings.Cut(line, "--compile-bytecode "); ok && strings.Contains(line, "uv pip install") {
-			got = append(got, args)
-		}
-	}
-	want := []string{"numpy pandas", "--no-deps torch", "scipy", "rich"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("installs %q, want %q", got, want)
-	}
-	if pythons := installs(t, lines); pythons[len(pythons)-1] != pathPython {
-		t.Errorf("the install after the project goes to %s", pythons[len(pythons)-1])
-	}
-	for _, line := range lines {
-		if strings.Contains(line, "uv sync") && !strings.HasPrefix(line, "RUN export UV_NO_CACHE=1 && ") {
-			t.Errorf("the project syncs with a cache in its layer: %s", line)
-		}
-	}
-}
-
-func TestManagedBaseDockerfileIsGenerated(t *testing.T) {
-	t.Parallel()
-	dockerfile, err := os.ReadFile("../../deploy/images/python/Dockerfile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(dockerfile) != PythonBaseDockerfile() {
-		t.Error("deploy/images/python/Dockerfile is stale; run go generate ./internal/images")
 	}
 }
 

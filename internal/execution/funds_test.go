@@ -1,8 +1,10 @@
 package execution
 
 import (
+	"fmt"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,22 +24,43 @@ update billing_balances set balance_nanos = $2, due = false, recheck_at = now() 
 where user_id in (select user_id from owner)`, f.workspace, balance)
 }
 
+func noCardContainerLimit(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	catalog, err := billing.NewBilling(pool, billing.Config{}, slog.New(slog.DiscardHandler)).Catalog(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog.NoPaymentMethod.MaxConcurrentCpuContainers
+}
+
 func TestPlanningStartsWhatTheAccountMayRun(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"autoscaler": {"max_containers": 40}}`)
+	limit := noCardContainerLimit(t, pool)
+	f := deployedFunction(t, pool, fmt.Sprintf(`{"autoscaler": {"max_containers": %d}}`, 4*limit))
 	unwaive(t, pool, f, billing.NanosPerUSD)
-	queueTasks(t, pool, f, 40, 0)
+	queueTasks(t, pool, f, 4*limit, 0)
 
 	plan(t, e)
-	if got := containerStates(t, pool, f.release)[ContainerPending]; got != 10 {
-		t.Fatalf("planning started %d containers, want the no-card limit of 10", got)
+	if got := containerStates(t, pool, f.release)[ContainerPending]; got != limit {
+		t.Fatalf("planning started %d containers, want the no-card limit of %d", got, limit)
 	}
 	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where release_id = $1", f.release)
 	unwaive(t, pool, f, 0)
 	if result := plan(t, e); result.Created != 0 {
 		t.Fatalf("planning started %d containers without credit", result.Created)
+	}
+
+	pod := deployedPod(t, pool, "devbox", 600)
+	dbtest.Exec(t, pool, "update billing_accounts set status = 'past_due', complimentary_since = null")
+	if _, err := e.WakePod(t.Context(), pod.workspace, pod.workload); err != nil {
+		t.Fatal(err)
+	}
+	planPods(t, e)
+	view, err := e.PodView(t.Context(), pod.workspace, pod.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+	if states := containerStates(t, pool, pod.release); err != nil || len(states) != 0 || view.Phase != apitypes.DevboxPhaseFailed {
+		t.Fatalf("a woken pod of a past-due account has containers %v in phase %s, %v; want none and failed", states, view.Phase, err)
 	}
 }
 
@@ -85,7 +108,8 @@ with ws as (insert into workspaces (id, name) values ($1, 'other') returning id)
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select id, 1, '{}'::jsonb, sha256('busy'), sha256('src') from wl returning id, workload_id)
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, 10)`, uuid.UUID(other), uuid.UUID(f.workspace))
+select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, $3)`,
+		uuid.UUID(other), uuid.UUID(f.workspace), noCardContainerLimit(t, pool))
 	if err := submit(); apitypes.CodeOf(err) != apitypes.LimitReached {
 		t.Fatalf("cold submit at the limit: %v", err)
 	}

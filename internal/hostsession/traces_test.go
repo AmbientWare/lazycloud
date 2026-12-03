@@ -5,7 +5,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -30,7 +29,7 @@ func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 	stream := open(t, ctx, h.client)
 	in := commands(t, stream)
 	for range 2 {
-		s := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+		s := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
 		if !s.GetRecordTrace() || s.GetPrefetch() != nil {
 			t.Fatalf("the first start of an image records %v and prefetches %v", s.GetRecordTrace(), s.GetPrefetch())
 		}
@@ -70,7 +69,7 @@ func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 	mineAgain, theirsAgain := again(mine), again(theirs)
 	starts := map[string]*hostproto.StartContainer{}
 	for len(starts) < 2 {
-		s := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+		s := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
 		starts[s.GetContainerId()] = s
 	}
 	got := starts[mineAgain.String()]
@@ -90,6 +89,7 @@ func TestStartupTracesStayWithTheirWorkspace(t *testing.T) {
 }
 
 func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
+	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
 	elsewhere, _ := h.enroll()
@@ -103,7 +103,7 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 
 	stream := open(t, ctx, h.client)
 	in := commands(t, stream)
-	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+	first := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
 	if trace := first.GetVolumeTrace(); !trace.GetRecord() || len(trace.GetReads()) != 0 {
 		t.Fatalf("the workload's first start carries %v", trace)
 	}
@@ -138,7 +138,7 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 		select workspace_id, release_id, workload_id, 'starting', host_id, 1, 1000, 1 << 28, now() from containers where id = $1 returning id`, mine).Scan(&again); err != nil {
 		t.Fatal(err)
 	}
-	next := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart().GetContainerId() == again.String() }).GetStart()
+	next := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart().GetContainerId() == again.String() }).GetStart()
 	var paths []string
 	for _, r := range next.GetVolumeTrace().GetReads() {
 		paths = append(paths, r.GetPath())
@@ -167,18 +167,18 @@ func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	grant := func(ctx context.Context, address string) *hostproto.StorageGrant {
 		t.Helper()
 		in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PeerAddress: address}))
-		return next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
+		return next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
 	}
 	siblingGrant := grant(siblingCtx, "10.0.0.2:12122")
 	grant(elsewhereCtx, "10.0.1.2:12122")
 	grant(otherCtx, "10.0.0.3:12122")
 
 	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PeerAddress: "10.0.0.1:12122"}))
-	mineGrant := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
+	mineGrant := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
 	if mineGrant.GetWorkspaceId() != ws.String() || len(mineGrant.GetPeerKey()) != 32 || !bytes.Equal(mineGrant.GetPeerKey(), siblingGrant.GetPeerKey()) {
 		t.Fatalf("the host's grant for %s carries peer key %x, the sibling's %x", mineGrant.GetWorkspaceId(), mineGrant.GetPeerKey(), siblingGrant.GetPeerKey())
 	}
-	s := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
+	s := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart()
 	if want := []string{"10.0.0.2:12122"}; !slices.Equal(s.GetVolumePeers(), want) {
 		t.Fatalf("the start names peers %v, want %v", s.GetVolumePeers(), want)
 	}

@@ -1,6 +1,7 @@
 package images_test
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -106,35 +107,34 @@ func TestBaseImagesMustBePublicRegistries(t *testing.T) {
 			t.Errorf("base %s: want the definition refused, got %v", base, err)
 		}
 	}
-}
 
-func TestRegistryLookupsNeverDialPrivateAddresses(t *testing.T) {
-	t.Parallel()
-	var realmHits atomic.Int32
-	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		realmHits.Add(1)
-		_, _ = w.Write([]byte(`{"token":"t"}`))
-	}))
-	t.Cleanup(realm.Close)
-	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, strings.Replace(realm.URL, "127.0.0.1", "localhost", 1)))
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	t.Cleanup(registry.Close)
-	host := strings.TrimPrefix(registry.URL, "http://")
-	pool := dbtest.New(t)
-	im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), nil, images.Config{
-		PlatformTransferBackoff: images.PlatformTransferBackoff,
-		Registry:                host, Repository: "lazycloud", Insecure: true, ManagedBase: host + "/library/python:{version}-slim",
+	t.Run("a token realm on a private address", func(t *testing.T) {
+		t.Parallel()
+		var realmHits atomic.Int32
+		realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			realmHits.Add(1)
+			_, _ = w.Write([]byte(`{"token":"t"}`))
+		}))
+		t.Cleanup(realm.Close)
+		registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry"`, strings.Replace(realm.URL, "127.0.0.1", "localhost", 1)))
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(registry.Close)
+		host := strings.TrimPrefix(registry.URL, "http://")
+		pool := dbtest.New(t)
+		im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), nil, images.Config{
+			PlatformTransferBackoff: images.PlatformTransferBackoff,
+			Registry:                host, Repository: "lazycloud", Insecure: true, ManagedBase: host + "/library/python:{version}-slim",
+		})
+		ws := fixture{pool: pool}.workspace(t, "a")
+		if _, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Fatalf("want the realm on a private address refused, got %v", err)
+		}
+		if realmHits.Load() != 0 {
+			t.Fatal("the realm was dialed")
+		}
 	})
-	ws := fixture{pool: pool}.workspace(t, "a")
-	_, err := im.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "private address") {
-		t.Fatalf("want the realm on a private address refused, got %v", err)
-	}
-	if realmHits.Load() != 0 {
-		t.Fatal("the realm was dialed")
-	}
 }
 
 func TestForcedRebuildsAndCachesStayInTheirWorkspace(t *testing.T) {
@@ -257,8 +257,20 @@ func TestBuildsOnCustomerHostsNeverPublishForOtherWorkspaces(t *testing.T) {
 	if err != nil || other.Reference != nil {
 		t.Fatalf("another workspace sees a customer host's build: %+v %v", other, err)
 	}
+	c := f.workspace(t, "c")
+	f.connect(t, c)
+	alone, err := f.images.Build(t.Context(), c, numpy(), false)
+	if err != nil || alone.Build == nil {
+		t.Fatalf("a workspace on its own hosts builds for itself: %+v %v", alone, err)
+	}
+	if _, err := f.images.Prepare(t.Context(), b, first.Image.ID); !errors.Is(err, images.ErrNotReady) {
+		t.Fatalf("another workspace was handed that build: %v", err)
+	}
+	if prepared, err := f.images.Prepare(t.Context(), c, first.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != alone.Build.ID {
+		t.Fatalf("the workspace waits on its own build: %+v %v", prepared, err)
+	}
 	again, err := f.images.Build(t.Context(), b, numpy(), false)
-	if err != nil || again.Build == nil || again.Build.ID == first.Build.ID {
+	if err != nil || again.Build == nil || again.Build.ID == first.Build.ID || again.Build.ID == alone.Build.ID {
 		t.Fatalf("the other workspace builds again: %+v %v", again, err)
 	}
 }
@@ -289,7 +301,7 @@ select count(*), coalesce(sum(length(data)), 0), count(*) filter (where data lik
 from image_build_logs where build_id = $1`, r.Build.ID).Scan(&rows, &bytes, &markers); err != nil {
 		t.Fatal(err)
 	}
-	if bytes > 8<<20+1024 || markers != 1 || rows != 513 {
-		t.Fatalf("want 512 lines, one marker and at most 8 MiB; got %d rows, %d bytes, %d markers", rows, bytes, markers)
+	if sent := 12 * len(batch); markers != 1 || rows-markers >= sent || bytes >= sent*len(line) {
+		t.Fatalf("want fewer than the %d lines sent and one marker; got %d rows, %d bytes, %d markers", sent, rows, bytes, markers)
 	}
 }

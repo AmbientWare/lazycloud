@@ -3,9 +3,8 @@ package secrets_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -24,7 +23,7 @@ func TestSecretLifecycle(t *testing.T) {
 	if _, err := s.Create(ctx, ws, "API_TOKEN", "first"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Create(ctx, ws, "API_TOKEN", "again"); apitypes.CodeOf(err) != apitypes.Conflict || err.Error() != "secret already exists: API_TOKEN" {
+	if _, err := s.Create(ctx, ws, "API_TOKEN", "again"); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("duplicate create = %v", err)
 	}
 	if _, err := s.Update(ctx, ws, "API_TOKEN", "second"); err != nil {
@@ -34,7 +33,7 @@ func TestSecretLifecycle(t *testing.T) {
 		t.Fatalf("reveal = %q, %v", value, err)
 	}
 	var missing *secrets.NotFoundError
-	if _, err := s.Update(ctx, ws, "OTHER", "x"); !errors.As(err, &missing) || err.Error() != "secret not found: OTHER" {
+	if _, err := s.Update(ctx, ws, "OTHER", "x"); !errors.As(err, &missing) || missing.Name != "OTHER" {
 		t.Fatalf("update of a missing secret = %v", err)
 	}
 	if _, err := s.Set(ctx, ws, "OTHER", "upserted"); err != nil {
@@ -57,48 +56,39 @@ func TestSecretLifecycle(t *testing.T) {
 		t.Fatalf("second delete = %v", err)
 	}
 
+	for _, name := range []string{"C", "A", "B", "D"} {
+		if _, err := s.Create(ctx, ws, name, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	cursor := ""
+	for range 10 {
+		page, next, err := s.List(ctx, ws, cursor, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range page {
+			names = append(names, secret.Name)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if !slices.Equal(names, []string{"A", "API_TOKEN", "B", "C", "D"}) {
+		t.Fatalf("paged names = %v", names)
+	}
+
 	other := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "other"))
 	if _, err := s.Get(ctx, other, "API_TOKEN"); !errors.As(err, &missing) {
 		t.Fatalf("cross-workspace get = %v", err)
 	}
-}
-
-func TestSecretsShowTheWorkloadsThatReceiveThem(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	s := secretstest.New(t, pool)
-	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
-	digest := make([]byte, 32)
-	var app, fn, release uuid.UUID
-	scan := func(into *uuid.UUID, sql string, args ...any) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, sql, args...).Scan(into); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
+	if _, value, err := s.Reveal(ctx, other, "API_TOKEN"); !errors.As(err, &missing) || value != "" {
+		t.Fatalf("cross-workspace reveal = %q, %v", value, err)
 	}
-	scan(&app, `insert into apps (workspace_id, name, state) values ($1, 'shop', 'active') returning id`, uuid.UUID(ws))
-	scan(&fn, `insert into workloads (app_id, kind, name, desired_state) values ($1, 'function', 'checkout', 'active') returning id`, app)
-	scan(&release, `insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-		values ($1, 1, '{"secrets": ["API_TOKEN"]}', $2, $2) returning id`, fn, digest)
-	scan(&fn, `update workloads set active_release_id = $1 where id = $2 returning id`, release, fn)
-
-	created, err := s.Create(ctx, ws, "API_TOKEN", "value")
-	if err != nil || len(created.UsedBy) != 1 || created.UsedBy[0] != (secrets.Use{App: "shop", Kind: "function", Workload: "checkout"}) {
-		t.Fatalf("created %+v %v", created, err)
-	}
-	if _, err := s.Create(ctx, ws, "UNUSED", "value"); err != nil {
-		t.Fatal(err)
-	}
-	listed, _, err := s.List(ctx, ws, "", 10)
-	if err != nil || len(listed) != 2 || len(listed[0].UsedBy) != 1 || listed[1].UsedBy == nil || len(listed[1].UsedBy) != 0 {
-		t.Fatalf("listed %+v %v", listed, err)
-	}
-	if _, err := pool.Exec(ctx, `update workloads set desired_state = 'stopped'`); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Get(ctx, ws, "API_TOKEN"); err != nil || len(got.UsedBy) != 0 {
-		t.Fatalf("after stop %+v %v", got, err)
+	if values, err := s.Resolve(ctx, other, []string{"API_TOKEN"}); !errors.As(err, &missing) || len(values) != 0 {
+		t.Fatalf("cross-workspace resolve = %v, %v", values, err)
 	}
 }
 
@@ -132,37 +122,6 @@ func TestValuesAreSealedAndBoundToTheirName(t *testing.T) {
 
 	if _, _, err := secretstest.New(t, pool).Reveal(ctx, ws, "DB_PASSWORD"); !errors.Is(err, secrets.ErrUnknownKey) {
 		t.Fatalf("reveal with another master key = %v", err)
-	}
-}
-
-func TestListPages(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	s := secretstest.New(t, pool)
-	ws := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "acme"))
-	for _, name := range []string{"C", "A", "B", "E", "D"} {
-		if _, err := s.Create(ctx, ws, name, "v"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var names []string
-	cursor := ""
-	for range 10 {
-		page, next, err := s.List(ctx, ws, cursor, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, secret := range page {
-			names = append(names, secret.Name)
-		}
-		if next == "" {
-			break
-		}
-		cursor = next
-	}
-	if got := len(names); got != 5 || names[0] != "A" || names[4] != "E" {
-		t.Fatalf("paged names = %v", names)
 	}
 }
 

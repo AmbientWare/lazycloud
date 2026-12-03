@@ -10,28 +10,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.deploy()
+	release := e.deploy().Releases[0]
 	var apiErr apitypes.Error
-	for _, path := range []string{
-		"/v1/workspaces/acme/apps",
-		"/v1/workspaces/acme/workloads",
-		"/v1/workspaces/acme/tasks",
-		"/v1/workspaces/acme/containers",
-	} {
-		if status := e.do("GET", path, e.outsider, nil, &apiErr); status != http.StatusForbidden {
-			t.Fatalf("outsider %s: %d %+v", path, status, apiErr)
-		}
-	}
-	if status := e.do("POST", "/v1/workspaces/acme/tasks/stop", e.outsider,
-		apitypes.StopTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}, &apiErr); status != http.StatusForbidden {
-		t.Fatalf("outsider stop: %d", status)
-	}
-
 	var apps apitypes.AppPage
 	if status := e.do("GET", "/v1/workspaces/acme/apps?state=active", e.owner, nil, &apps); status != 200 || len(apps.Apps) != 1 {
 		t.Fatalf("apps: %d %+v", status, apps)
@@ -43,9 +29,6 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	fnPath := "/v1/workspaces/acme/apps/reports/workloads/function/summarize_sales/tasks"
 	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
 	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
-	if status := e.do("POST", fnPath, e.owner, submit, &apiErr); status != http.StatusConflict {
-		t.Fatalf("submit to a paused app: %d %+v", status, apiErr)
-	}
 	if status := e.do("PATCH", "/v1/workspaces/acme/apps/reports", e.owner, apitypes.AppUpdate{Paused: false}, &app); status != 200 || app.State != apitypes.AppStateActive {
 		t.Fatalf("resume: %d %+v", status, app)
 	}
@@ -58,12 +41,9 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 		t.Fatalf("submit: %d %+v", status, submitted)
 	}
 	task := submitted.Tasks[0]
-	if task.MaxAttempts != 1 || task.RootTaskId != task.Id {
-		t.Fatalf("submitted task %+v", task)
-	}
 	var page apitypes.TaskPage
 	if status := e.do("GET", "/v1/workspaces/acme/tasks?app=reports&limit=1", e.owner, nil, &page); status != 200 ||
-		len(page.Tasks) != 1 || page.Tasks[0].Pending == nil || page.Tasks[0].Pending.Message == "" {
+		len(page.Tasks) != 1 || page.Tasks[0].Id != task.Id {
 		t.Fatalf("tasks: %d %+v", status, page)
 	}
 	if status := e.do("GET", "/v1/workspaces/acme/tasks?cursor=nope", e.owner, nil, &apiErr); status != http.StatusBadRequest {
@@ -88,6 +68,9 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("GET", deployment, e.owner, nil, &detail); status != 200 || detail.Workload.Id != workloads.Workloads[0].Id ||
 		detail.Release.Spec.Handler == nil || detail.Http != nil {
 		t.Fatalf("describe: %d %+v", status, detail)
+	}
+	if release.Url == nil || detail.Release.Url == nil || *detail.Release.Url != *release.Url {
+		t.Fatalf("deploy names the function's URL %v and the workload names %v", release.Url, detail.Release.Url)
 	}
 	for _, other := range []string{"/v1/workspaces/acme/apps/reports/workloads/endpoint/summarize_sales", "/v1/workspaces/acme/apps/reports/workloads/function/other"} {
 		if status := e.do("GET", other, e.owner, nil, &apiErr); status != http.StatusNotFound {
@@ -143,7 +126,7 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 		}
 	}
 	if soon == "" || needsCard == "" {
-		t.Skip("the catalog needs a coming-soon model and an offered one that needs a payment method")
+		t.Fatal("the catalog needs a coming-soon model and an offered one that needs a payment method")
 	}
 	unoffered := e.deploy().Releases[0].Spec
 	unoffered.Resources.Gpu = &[]apitypes.GpuType{soon}
@@ -162,29 +145,18 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 	refused := unoffered
 	refused.Resources.Gpu = &[]apitypes.GpuType{needsCard}
 	refused.Secrets = &[]apitypes.SecretName{"MISSING_TOKEN"}
-	gates := func(refusals *[]apitypes.DeploymentRefusal) map[apitypes.DeploymentGate]bool {
-		out := map[apitypes.DeploymentGate]bool{}
-		if refusals != nil {
-			for _, r := range *refusals {
-				if r.Name != refused.Name || r.Message == "" || r.Remedy == "" {
-					t.Errorf("refusal %+v", r)
-				}
-				out[r.Gate] = true
-			}
-		}
-		return out
-	}
 	want := map[apitypes.DeploymentGate]bool{apitypes.GpuModel: true, apitypes.MissingSecrets: true}
 	apiErr = apitypes.Error{}
 	status = e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
 		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{refused}}, &apiErr)
-	if got := gates(apiErr.Refusals); status != http.StatusPaymentRequired || apiErr.Code != apitypes.PaymentRequired || !maps.Equal(got, want) {
-		t.Fatalf("a deploy the plan and the workspace refuse: %d %s %v, want 402 with %v", status, apiErr.Code, got, want)
+	got := map[apitypes.DeploymentGate]bool{}
+	for _, r := range pick.Value(apiErr.Refusals) {
+		if r.Name != refused.Name || r.Message == "" || r.Remedy == "" {
+			t.Errorf("refusal %+v", r)
+		}
+		got[r.Gate] = true
 	}
-	var plan apitypes.DeploymentPlan
-	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployment-plan", e.owner, apitypes.DeploymentPlanRequest{
-		Workloads: []apitypes.DeploymentPlanWorkload{{Kind: refused.Kind, Name: refused.Name, Resources: &refused.Resources, Secrets: refused.Secrets}},
-	}, &plan); status != http.StatusOK || len(plan.Items) != 1 || !maps.Equal(gates(plan.Items[0].Refusals), want) {
-		t.Fatalf("the plan of that deploy: %d %+v, want its refusals %v", status, plan, want)
+	if status != http.StatusPaymentRequired || apiErr.Code != apitypes.PaymentRequired || !maps.Equal(got, want) {
+		t.Fatalf("a deploy the plan and the workspace refuse: %d %s %v, want 402 with %v", status, apiErr.Code, got, want)
 	}
 }

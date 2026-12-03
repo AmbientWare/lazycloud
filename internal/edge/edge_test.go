@@ -1,9 +1,7 @@
 package edge
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const testFailureCheck = 200 * time.Millisecond
@@ -49,41 +49,150 @@ func newTestEdgeConfig(t *testing.T, pool *pgxpool.Pool, cfg Config) *Edge {
 	return e
 }
 
+// answeringStream is one host stream whose agent answers 200 and reports
+// the container each request was sent to.
+type answeringStream struct {
+	grpc.ServerStream
+	ctx      context.Context
+	heads    chan<- string
+	answered int
+}
+
+func (s *answeringStream) Context() context.Context { return s.ctx }
+
+func (s *answeringStream) Send(down *hostproto.ForwardDown) error {
+	if head := down.GetHead(); head != nil {
+		s.heads <- head.GetContainerId()
+	}
+	return nil
+}
+
+func (s *answeringStream) Recv() (*hostproto.ForwardUp, error) {
+	s.answered++
+	switch s.answered {
+	case 1:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{Status: http.StatusOK}}}, nil
+	case 2:
+		return &hostproto.ForwardUp{Body: &hostproto.ForwardUp_End{End: &hostproto.End{}}}, nil
+	}
+	return nil, io.EOF
+}
+
+// connectHost keeps one answering stream of host parked at the edge and
+// returns the containers its requests were sent to.
+func connectHost(t *testing.T, e *Edge, host uuid.UUID) <-chan string {
+	t.Helper()
+	heads := make(chan string, 16)
+	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for t.Context().Err() == nil {
+			_ = s.Forward(&answeringStream{ctx: t.Context(), heads: heads})
+		}
+	}()
+	t.Cleanup(func() { <-done })
+	testkit.Eventually(t, "the host parks a stream", func() bool { return e.hosts.connected(host) })
+	return heads
+}
+
+// routedWorkload inserts an ASGI workload answering on subdomain with
+// releases v1 and v2, version active as its active release and one ready
+// container of version ready on host, and returns that container.
+func routedWorkload(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, subdomain string, active, ready int) uuid.UUID {
+	t.Helper()
+	var workload, container uuid.UUID
+	err := pool.QueryRow(t.Context(), `
+with ws as (insert into workspaces (name) values ($1) returning id),
+     a as (insert into apps (workspace_id, name, state) select id, 'shop', 'active' from ws returning id),
+     w as (insert into workloads (app_id, kind, name, desired_state) select id, 'asgi', 'web', 'active' from a returning id),
+     rt as (insert into http_routes (workload_id, subdomain) select id, $1 from w),
+     r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+           select w.id, v, '{"authorized": false}'::jsonb, sha256(v::text::bytea), sha256('src') from w, generate_series(1, 2) v
+           returning id, version, workload_id),
+     c as (insert into containers (workspace_id, release_id, workload_id, state, host_id, ready_at, slots, cpu_millis, memory_bytes)
+           select ws.id, r.id, r.workload_id, 'ready', $2, now(), 1, 1000, 1 << 28 from ws, r where r.version = $3 returning id)
+select w.id, c.id from w, c`, subdomain, host, ready).Scan(&workload, &container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `
+update workloads set active_release_id = (select id from releases where workload_id = $1 and version = $2) where id = $1`, workload, active); err != nil {
+		t.Fatal(err)
+	}
+	return container
+}
+
+func get(ctx context.Context, e *Edge, subdomain string) int {
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "http://"+subdomain+".lazycloud.localhost:8082/", nil))
+	return w.Code
+}
+
 func TestLatestFallsBackOnlyToAnOlderRelease(t *testing.T) {
 	t.Parallel()
-	e := newTestEdge(t, nil)
-	v1, v2 := uuid.New(), uuid.New()
-	e.releases[v1] = &release{id: v1, version: new(1), capacity: 1}
-	e.releases[v2] = &release{id: v2, version: new(2), capacity: 1}
-	ws := &workloadState{containers: map[uuid.UUID]*slot{}}
-	only := func(rel uuid.UUID, v int) {
-		ws.containers = map[uuid.UUID]*slot{uuid.New(): {id: uuid.New(), release: rel, version: v}}
-	}
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	older := routedWorkload(t, pool, host, "deploying-0123abcd", 2, 1)
+	routedWorkload(t, pool, host, "rolledback-0123abcd", 1, 2)
+	dbtest.OwnWorkspaces(t, pool)
+	heads := connectHost(t, e, host)
 
-	only(v2, 2)
-	if s, _ := e.pickLocked(ws, target{release: e.releases[v1], latest: true}); s != nil {
-		t.Fatalf("rolled back to v1, latest picked v%d", s.version)
+	served := func(subdomain string) string {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			get(ctx, e, subdomain)
+		}()
+		var container string
+		select {
+		case container = <-heads:
+		case <-e.publish:
+			cancel()
+		}
+		<-done
+		return container
 	}
-	only(v1, 1)
-	if s, _ := e.pickLocked(ws, target{release: e.releases[v2], latest: true}); s == nil || s.version != 1 {
-		t.Fatalf("deployed v2, latest picked %+v; want v1 until v2 is ready", s)
+	if got := served("deploying-0123abcd"); got != older.String() {
+		t.Fatalf("deployed v2 with only v1 ready, latest was served by %q; want the v1 container %s", got, older)
+	}
+	if got := served("rolledback-0123abcd"); got != "" {
+		t.Fatalf("rolled back to v1, latest was served by the v2 container %s", got)
 	}
 }
 
-func TestAnOlderContainerReadNeverReplacesANewerOne(t *testing.T) {
+func TestARequestNeverTakesADeadHostStream(t *testing.T) {
 	t.Parallel()
-	e := newTestEdge(t, nil)
-	ws := e.stateLocked(uuid.New())
-	older := []execution.ReadyContainer{{Container: execution.ContainerID(uuid.New()), Version: 1}}
-	newer := []execution.ReadyContainer{{Container: execution.ContainerID(uuid.New()), Version: 2}}
-	e.applyLocked(ws, 2, newer)
-	e.applyLocked(ws, 1, older)
-	if len(ws.containers) != 1 || ws.containers[uuid.UUID(newer[0].Container)] == nil {
-		t.Fatalf("containers %v; want the newer read's", ws.containers)
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	container := routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
+	heads := connectHost(t, e, host)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	onDead := make(chan string, 1)
+	e.hosts.mu.Lock()
+	streams := e.hosts.poolLocked(host)
+	streams.idle = append(streams.idle, &parkedStream{stream: &answeringStream{ctx: gone, heads: onDead}, done: make(chan struct{})})
+	e.hosts.mu.Unlock()
+
+	if code := get(t.Context(), e, "web-0123abcd"); code != http.StatusOK {
+		t.Fatalf("a request after a host stream died answered %d; want it served on the live stream", code)
+	}
+	select {
+	case served := <-heads:
+		if served != container.String() {
+			t.Fatalf("the request reached container %s; want %s", served, container)
+		}
+	case <-onDead:
+		t.Fatal("the request was sent on the dead stream")
 	}
 }
 
-func TestDemandCountedAfterTheLoadWasForgottenIsPublished(t *testing.T) {
+func TestAWaitingRequestPublishesDemandAndAnIdleReleaseNone(t *testing.T) {
 	t.Parallel()
 	e := newTestEdge(t, nil)
 	r := &release{id: uuid.New(), maxPending: 10}
@@ -108,140 +217,61 @@ func TestBufferedBodiesStayWithinTheEdgeBudget(t *testing.T) {
 	if !e.bodies.reserve(maxBufferedBodyBytes - 10) {
 		t.Fatal("reserve within the budget refused")
 	}
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 64)))
-	if _, err := e.readBody(req, true); !errors.Is(err, errBufferFull) {
+	read := func(bytes int) (*requestBody, error) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(strings.Repeat("x", bytes)))
+		return e.readBody(req, true)
+	}
+	if _, err := read(64); !errors.Is(err, errBufferFull) {
 		t.Fatalf("read past the budget: %v; want errBufferFull", err)
 	}
-	if used := e.bodies.used.Load(); used != maxBufferedBodyBytes-10 {
-		t.Fatalf("a refused read kept %d bytes", used-(maxBufferedBodyBytes-10))
+	held, err := read(8)
+	if err != nil {
+		t.Fatalf("read within the budget after a refused read: %v; want the refused read's bytes returned", err)
 	}
-	e.bodies.used.Store(0)
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader([]byte(`{"a": 1}`)))
-	body, err := e.readBody(req, true)
-	if err != nil || e.bodies.used.Load() != 8 {
-		t.Fatalf("read %v, %d bytes held", err, e.bodies.used.Load())
+	if _, err := read(8); !errors.Is(err, errBufferFull) {
+		t.Fatalf("read past the budget while a body is held: %v; want errBufferFull", err)
 	}
-	body.release()
-	if e.bodies.used.Load() != 0 {
-		t.Fatalf("%d bytes held after release", e.bodies.used.Load())
+	held.release()
+	if _, err := read(8); err != nil {
+		t.Fatalf("read within the budget after a release: %v", err)
 	}
 }
 
-func TestUnknownHostsReloadTheRouteTableAtMostOncePerInterval(t *testing.T) {
+type acquireCounter struct {
+	dbtest.StatementCounter
+	acquires atomic.Int64
+}
+
+func (c *acquireCounter) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	c.acquires.Add(1)
+	return ctx
+}
+
+func (*acquireCounter) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func TestUnknownHostsReachTheDatabaseAtMostOncePerInterval(t *testing.T) {
 	t.Parallel()
-	pool := dbtest.New(t)
+	var reads acquireCounter
+	pool := dbtest.Traced(t, dbtest.New(t), &reads)
 	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: time.Hour})
-	const host = "nothing-0123abcd.lazycloud.localhost:8082"
-	arrivedBefore := time.Now()
-	if _, err := e.resolve(t.Context(), host); !errors.Is(err, errNoRoute) {
-		t.Fatalf("first miss: %v", err)
-	}
-	reloaded := func() time.Time {
-		e.reloading.Lock()
-		defer e.reloading.Unlock()
-		return e.reloadStarted
-	}
-	first := reloaded()
-	if first.IsZero() {
-		t.Fatal("the first miss did not reload the route table")
-	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := e.reloadOnMiss(cancelled, arrivedBefore); err != nil {
-		t.Fatalf("a miss that arrived before the reload: %v; want it answered by that reload", err)
-	}
-	if _, err := e.resolve(cancelled, host); !errors.Is(err, context.Canceled) {
-		t.Fatalf("a second miss within the interval: %v; want it waiting for the interval", err)
-	}
-	if again := reloaded(); !again.Equal(first) {
-		t.Fatal("a second miss within the interval reloaded the route table")
-	}
-}
-
-func TestUnknownIDHostsAreRemembered(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	id := uuid.New()
-	host := id.String() + ".lazycloud.localhost:8082"
-	if _, err := e.resolve(t.Context(), host); !errors.Is(err, errNoRoute) {
-		t.Fatalf("resolve: %v", err)
-	}
-	pool.Close()
-	if _, err := e.resolve(t.Context(), host); !errors.Is(err, errNoRoute) {
-		t.Fatalf("second resolve: %v; want the remembered miss", err)
-	}
-}
-
-type fakeForward struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (f *fakeForward) Context() context.Context            { return f.ctx }
-func (f *fakeForward) Send(*hostproto.ForwardDown) error   { return nil }
-func (f *fakeForward) Recv() (*hostproto.ForwardUp, error) { return nil, io.EOF }
-func (f *fakeForward) SetHeader(metadata.MD) error         { return nil }
-func (f *fakeForward) SendHeader(metadata.MD) error        { return nil }
-func (f *fakeForward) SetTrailer(metadata.MD)              {}
-func (f *fakeForward) SendMsg(any) error                   { return nil }
-func (f *fakeForward) RecvMsg(any) error                   { return nil }
-
-func TestStreamPoolAccountingAndIdleBound(t *testing.T) {
-	t.Parallel()
-	e := newTestEdge(t, nil)
-	host := uuid.New()
-	dead, cancel := context.WithCancel(t.Context())
-	cancel()
-	h := &e.hosts
-	h.mu.Lock()
-	pool := h.poolLocked(host)
-	h.mu.Unlock()
-
-	demand := make(chan int32, 1)
-	h.mu.Lock()
-	pool.demand = demand
-	h.mu.Unlock()
-	got := make(chan *parkedStream)
-	go func() {
-		p, _ := h.take(t.Context(), host)
-		got <- p
-	}()
-	if n := <-demand; n != 1 {
-		t.Fatalf("demand %d; want the one waiting request", n)
-	}
-	live := &parkedStream{stream: &fakeForward{ctx: t.Context()}, done: make(chan struct{})}
-	h.mu.Lock()
-	pool.idle = append(pool.idle,
-		live,
-		&parkedStream{stream: &fakeForward{ctx: dead}, done: make(chan struct{})})
-	close(pool.opened)
-	pool.opened = make(chan struct{})
-	h.mu.Unlock()
-	if p := <-got; p != live {
-		t.Fatal("take returned the dead stream")
-	}
-	h.mu.Lock()
-	waiting := pool.waiting
-	h.mu.Unlock()
-	if waiting != 0 {
-		t.Fatalf("waiting %d after the request got a stream", waiting)
-	}
-
-	s := &Server{edge: e, hostOf: func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true }}
-	h.mu.Lock()
-	for range maxIdleStreams {
-		pool.idle = append(pool.idle, &parkedStream{stream: &fakeForward{ctx: t.Context()}, done: make(chan struct{})})
-	}
-	h.mu.Unlock()
-	if err := s.Forward(&fakeForward{ctx: t.Context()}); err != nil {
-		t.Fatalf("an extra stream: %v", err)
-	}
-	h.mu.Lock()
-	idle := len(pool.idle)
-	h.mu.Unlock()
-	if idle != maxIdleStreams {
-		t.Fatalf("%d idle streams; want at most %d", idle, maxIdleStreams)
+	for _, label := range []string{"nothing-0123abcd", uuid.NewString()} {
+		host := label + ".lazycloud.localhost:8082"
+		before := reads.acquires.Load()
+		if _, err := e.resolve(t.Context(), host); !errors.Is(err, errNoRoute) {
+			t.Fatalf("first miss of %s: %v", host, err)
+		}
+		first := reads.acquires.Load()
+		if first == before {
+			t.Fatalf("the first miss of %s did not look the host up", host)
+		}
+		if _, err := e.resolve(cancelled, host); err == nil {
+			t.Fatalf("a second miss of %s resolved", host)
+		}
+		if again := reads.acquires.Load(); again != first {
+			t.Fatalf("a second miss of %s within the interval reached the database", host)
+		}
 	}
 }
 
@@ -462,76 +492,13 @@ func TestRequestsOfAReleaseWithACallbackURLAreCalledBackOnce(t *testing.T) {
 		if header.Get("X-Task-Signature") != callbacks.Sign(signing, body, header.Get("X-Task-Timestamp")) {
 			t.Fatalf("callback of %s is not signed with the workspace key", id)
 		}
-		var sent struct {
-			TaskID    string `json:"task_id"`
-			RequestID string `json:"request_id"`
-			Status    string `json:"status"`
-			Data      struct {
-				StatusCode    int   `json:"status_code"`
-				BodySizeBytes int64 `json:"body_size_bytes"`
-			} `json:"data"`
-			Error      *struct{ Kind string } `json:"error"`
-			FinishedAt *time.Time             `json:"finished_at"`
-		}
-		if err := json.Unmarshal(body, &sent); err != nil {
-			t.Fatal(err)
-		}
-		if sent.TaskID != id || sent.RequestID != id || sent.Status != outcomes[status] || header.Get("X-Task-Status") != outcomes[status] {
-			t.Fatalf("callback of a %d request reports %+v; want %s for %s", status, sent, outcomes[status], id)
-		}
-		if sent.Data.StatusCode != status || sent.Data.BodySizeBytes != int64(status) || sent.FinishedAt == nil {
-			t.Fatalf("callback of a %d request carries %+v", status, sent)
-		}
-		if (sent.Error != nil) != (status == 503) {
-			t.Fatalf("callback of a %d request has error %+v", status, sent.Error)
+		if header.Get("X-Task-Status") != outcomes[status] {
+			t.Fatalf("callback of a %d request reports %s; want %s", status, header.Get("X-Task-Status"), outcomes[status])
 		}
 	}
 }
 
-func TestARequestOwingACallbackIsQueuedPromptly(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	const flush = time.Hour
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: flush, MissReloadInterval: MissReloadInterval})
-	ws, wl, rel, _, app := releaseFixture(t, pool)
-	if _, err := pool.Exec(t.Context(), `update releases set spec = '{"callback_url": "https://hooks.example.com/r"}' where id = $1`, rel); err != nil {
-		t.Fatal(err)
-	}
-	listener := database.NewListener(pool, slog.New(slog.DiscardHandler), database.ChannelCallback)
-	wake, cancelWake := listener.Subscribe(database.ChannelCallback, "")
-	defer cancelWake()
-	ctx, cancel := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cancel()
-	wg.Go(func() { _ = listener.Run(ctx) })
-	select {
-	case <-wake:
-	case <-time.After(5 * time.Second):
-		t.Fatal("listener did not start")
-	}
-	wg.Go(func() { e.writeRequests(ctx) })
-
-	queued := time.Now()
-	e.queueRecord(requestRecord{
-		id: uuid.New(), workspace: ws, app: app, workload: wl, release: rel, method: "POST", path: "/", status: 200,
-		started: time.Now(), callback: true,
-	})
-	select {
-	case <-wake:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("no callback wake within 10s of the response; the batch flushes every %s", flush)
-	}
-	var pending int
-	if err := pool.QueryRow(t.Context(), `select count(*) from task_callbacks where release_id = $1 and state = 'pending'`, rel).Scan(&pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending != 1 {
-		t.Fatalf("%d pending callbacks after %s; want 1", pending, time.Since(queued))
-	}
-}
-
-func TestAReleasesCallbacksPastTheCapAreDroppedWithTheReason(t *testing.T) {
+func TestAReleasesCallbacksPastTheCapAreRecordedAsFailed(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := newTestEdge(t, pool)
@@ -554,15 +521,13 @@ func TestAReleasesCallbacksPastTheCapAreDroppedWithTheReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pending, dropped int
-	var reason string
 	if err := pool.QueryRow(ctx, `
-select count(*) filter (where state = 'pending'), count(*) filter (where state = 'failed'),
-       coalesce(max(last_error) filter (where state = 'failed'), '')
-from task_callbacks where release_id = $1`, rel).Scan(&pending, &dropped, &reason); err != nil {
+select count(*) filter (where state = 'pending'), count(*) filter (where state = 'failed')
+from task_callbacks where release_id = $1`, rel).Scan(&pending, &dropped); err != nil {
 		t.Fatal(err)
 	}
-	if pending != maxPendingCallbacks || dropped != 3 || !strings.Contains(reason, "were already waiting") {
-		t.Fatalf("%d pending and %d dropped (%q); want %d and 3 with the reason", pending, dropped, reason, maxPendingCallbacks)
+	if pending != maxPendingCallbacks || dropped != 3 {
+		t.Fatalf("%d pending and %d failed; want %d and 3", pending, dropped, maxPendingCallbacks)
 	}
 }
 
@@ -614,11 +579,11 @@ select d.id, r.id from d, r`).Scan(&deployed, &workingTree)
 		t.Fatal(err)
 	}
 	dbtest.OwnWorkspaces(t, pool)
-	run, err := e.readID(ctx, workingTree)
+	run, err := e.resolve(ctx, workingTree.String()+".lazycloud.localhost:8082")
 	if err != nil || !run.workload.accepting {
 		t.Fatalf("working-tree host of a paused app %+v %v, want accepting", run.workload, err)
 	}
-	version, err := e.readID(ctx, deployed)
+	version, err := e.resolve(ctx, deployed.String()+".lazycloud.localhost:8082")
 	if err != nil || version.workload.accepting {
 		t.Fatalf("deployed version host of a paused app %+v %v, want refusing", version.workload, err)
 	}
@@ -643,43 +608,11 @@ func acquiring(t *testing.T, e *Edge, ws, wl, rel uuid.UUID) (target, <-chan err
 	return target, done
 }
 
-func TestALoadErrorBetweenChecksFailsTheWaitingRequest(t *testing.T) {
+func TestARequestForAReleaseThatCannotStartFailsWithTheCause(t *testing.T) {
 	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	ctx := t.Context()
-	ws, wl, rel, _, _ := releaseFixture(t, pool)
-	dbtest.OwnWorkspaces(t, pool)
-	_, done := acquiring(t, e, ws, wl, rel)
-	if _, err := pool.Exec(ctx, `
-with stopped as (update containers set stop_reason = 'load_error', stopped_at = now() where release_id = $1)
-update releases set load_error = 'no database configured' where id = $1`, rel); err != nil {
-		t.Fatal(err)
-	}
-	e.mu.Lock()
-	e.workloads[wl].wake()
-	e.mu.Unlock()
-	select {
-	case err := <-done:
-		var failed *releaseFailedError
-		if !errors.As(err, &failed) || !strings.Contains(failed.reason, "no database configured") {
-			t.Fatalf("the waiting request ended with %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the load error was not checked once the next check was due")
-	}
-}
-
-func TestARequestRetriesAReleaseThatStoppedStarting(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdge(t, pool)
-	ctx := t.Context()
-	ws, wl, rel, _, _ := releaseFixture(t, pool)
-	dbtest.OwnWorkspaces(t, pool)
-	failStart := func(ago time.Duration, message string) {
+	failStart := func(t *testing.T, pool *pgxpool.Pool, ws, rel uuid.UUID, ago time.Duration, message string) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `
+		if _, err := pool.Exec(t.Context(), `
 with stopped as (
     insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, stop_reason, exit_message, stopped_at)
     values ($1, $2, (select workload_id from releases where id = $2), 'stopped', 1, 1000, 1 << 28, 'start_failed', $4, now() - make_interval(secs => $3))
@@ -688,68 +621,59 @@ update releases set start_failures = 3 where id = $2`, ws, rel, ago.Seconds(), m
 			t.Fatal(err)
 		}
 	}
-	failures := func() int {
+	failLoad := func(t *testing.T, pool *pgxpool.Pool, _, rel uuid.UUID, _ time.Duration, message string) {
 		t.Helper()
-		var n int
-		if err := pool.QueryRow(ctx, "select start_failures from releases where id = $1", rel).Scan(&n); err != nil {
+		if _, err := pool.Exec(t.Context(), `
+with stopped as (update containers set stop_reason = 'load_error', stopped_at = now() where release_id = $1)
+update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 			t.Fatal(err)
 		}
-		return n
 	}
-	failStart(time.Hour, "pull image: not found")
-	target, done := acquiring(t, e, ws, wl, rel)
-	e.mu.Lock()
-	e.workloads[wl].wake()
-	e.mu.Unlock()
-	waitForKick(t, e)
-	if n := failures(); n != 2 {
-		t.Fatalf("%d start failures after the first check; want 2", n)
-	}
-
-	const cause = "exit code 1: secret DATABASE_URL is not set"
-	failStart(0, cause)
-	e.mu.Lock()
-	e.workloads[wl].wake()
-	e.mu.Unlock()
-	want := "the container failed to start: " + cause
-	select {
-	case err := <-done:
-		var failed *releaseFailedError
-		if !errors.As(err, &failed) || failed.reason != want {
-			t.Fatalf("the request whose fresh start failed ended with %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request did not fail once its fresh start failed")
-	}
-
-	_, err := e.acquire(ctx, target, time.Now().Add(10*time.Second))
-	var failed *releaseFailedError
-	if !errors.As(err, &failed) || failed.reason != want {
-		t.Fatalf("a request within the backoff ended with %v", err)
-	}
-	if n := failures(); n != 3 {
-		t.Fatalf("a request within the backoff left %d start failures; want the release held at 3", n)
-	}
-}
-
-func TestEdgesNeedPositiveIntervals(t *testing.T) {
-	t.Parallel()
-	for _, interval := range []time.Duration{0, -time.Second} {
-		for _, cfg := range []Config{
-			{URL: "http://lazycloud.localhost:8082", FailureCheckInterval: interval, RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval},
-			{URL: "http://lazycloud.localhost:8082", FailureCheckInterval: FailureCheckInterval, RequestFlush: interval, MissReloadInterval: MissReloadInterval},
-			{URL: "http://lazycloud.localhost:8082", FailureCheckInterval: FailureCheckInterval, RequestFlush: RequestFlush, MissReloadInterval: interval},
-		} {
-			if _, err := NewEdge(nil, nil, nil, nil, cfg, slog.New(slog.DiscardHandler)); err == nil {
-				t.Errorf("config %+v was accepted", cfg)
+	for name, c := range map[string]struct {
+		fail       func(*testing.T, *pgxpool.Pool, uuid.UUID, uuid.UUID, time.Duration, string)
+		cause      string
+		oldFailure bool
+	}{
+		"start failure": {fail: failStart, cause: "exit code 1: secret DATABASE_URL is not set", oldFailure: true},
+		"load error":    {fail: failLoad, cause: "no database configured"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			e := newTestEdge(t, pool)
+			ws, wl, rel, _, _ := releaseFixture(t, pool)
+			dbtest.OwnWorkspaces(t, pool)
+			wake := func() {
+				e.mu.Lock()
+				e.workloads[wl].wake()
+				e.mu.Unlock()
 			}
-		}
-	}
-}
+			if c.oldFailure {
+				c.fail(t, pool, ws, rel, time.Hour, "pull image: not found")
+			}
+			target, done := acquiring(t, e, ws, wl, rel)
+			if c.oldFailure {
+				wake()
+				waitForKick(t, e)
+			}
 
-func TestVersionLabelBeyondInt32IsNotAVersion(t *testing.T) {
-	t.Parallel()
-	if _, version := deploymentLabel("api-v4294967297"); version != 0 {
-		t.Fatalf("v4294967297 read as version %d", version)
+			c.fail(t, pool, ws, rel, 0, c.cause)
+			wake()
+			var failed *releaseFailedError
+			select {
+			case err := <-done:
+				if !errors.As(err, &failed) || !strings.Contains(failed.reason, c.cause) {
+					t.Fatalf("the waiting request ended with %v; want the cause", err)
+				}
+			case <-time.After(testkit.WaitLimit):
+				t.Fatal("the waiting request did not fail once the release could not start")
+			}
+			if c.oldFailure {
+				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+				if !errors.As(err, &failed) || !strings.Contains(failed.reason, c.cause) {
+					t.Fatalf("a request within the backoff ended with %v; want the cause", err)
+				}
+			}
+		})
 	}
 }

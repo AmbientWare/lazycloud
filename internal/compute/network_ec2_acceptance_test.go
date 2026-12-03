@@ -1,3 +1,5 @@
+//go:build cloudaccount
+
 package compute_test
 
 import (

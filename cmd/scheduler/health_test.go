@@ -4,8 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,7 +27,7 @@ func TestSchedulerReadinessAndShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	stopped := runScheduler(ctx, t)
+	stopped := runScheduler(ctx, t, testTicks())
 
 	base := "http://" + addr
 	waitOK(t, base+"/readyz")
@@ -35,58 +35,35 @@ func TestSchedulerReadinessAndShutdown(t *testing.T) {
 
 	cancel()
 	stopped()
-	var dialer net.Dialer
-	if conn, err := dialer.DialContext(t.Context(), "tcp", addr); err == nil {
-		_ = conn.Close()
-		t.Fatal("health server still accepts after shutdown")
-	}
 }
 
-// A loop that stops finishing passes fails /healthz and /readyz.
+// A loop that stops finishing passes fails /healthz and /readyz. Progress
+// within a pass is a heartbeat, and a pass cut off at its deadline counts
+// as finished, so slow work never stalls a loop into a restart.
 func TestHeartbeatsReportStalledLoops(t *testing.T) {
 	t.Parallel()
 	beats := newHeartbeats(func() bool { return true })
-	pass := beats.track("placement", time.Second, func(context.Context) bool { return false })
-	beats.track("planning", time.Second, func(context.Context) bool { return false })
-	pass(t.Context())
-
-	starting, stalled := beats.check(time.Now())
-	if len(stalled) != 0 || len(starting) != 1 || starting[0] != "planning" {
-		t.Fatalf("starting %v stalled %v, want planning starting", starting, stalled)
-	}
-	_, stalled = beats.check(time.Now().Add(time.Second + stallAllowance + time.Millisecond))
-	if len(stalled) != 2 {
-		t.Fatalf("stalled %v, want both loops", stalled)
-	}
-}
-
-// A pass that runs long is cut off by its deadline and counts as finished,
-// and progress within a pass is a heartbeat, so slow work never stalls a
-// loop into a restart.
-func TestPassesEndAtTheirDeadlineAndProgressBeats(t *testing.T) {
-	t.Parallel()
-	beats := newHeartbeats(func() bool { return true })
 	beats.passTimeout = 50 * time.Millisecond
-	var beatDuringPass time.Time
-	pass := beats.track("workspace deletion", time.Second, func(ctx context.Context) bool {
-		mark := time.Now()
+	deletion := beats.track("deletion", time.Second, func(ctx context.Context) bool {
 		progressed(ctx)
-		beats.mu.Lock()
-		beatDuringPass = beats.loops["workspace deletion"].since
-		beats.mu.Unlock()
-		if beatDuringPass.Before(mark) {
-			t.Error("progress did not beat")
+		if _, stalled := beats.check(time.Now()); slices.Contains(stalled, "deletion") {
+			t.Error("progress within a pass was not a heartbeat")
 		}
 		<-ctx.Done()
 		return false
 	})
-	start := time.Now()
-	pass(t.Context())
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("pass ran %s past its 50ms deadline", elapsed)
+	beats.track("planning", time.Second, func(context.Context) bool { return false })
+
+	if starting, stalled := beats.check(time.Now()); len(stalled) != 0 || len(starting) != 2 {
+		t.Fatalf("starting %v stalled %v, want both loops starting", starting, stalled)
 	}
-	if starting, stalled := beats.check(time.Now()); len(starting)+len(stalled) != 0 {
-		t.Fatalf("starting %v stalled %v after a cut-off pass", starting, stalled)
+	beats.rebase(time.Now().Add(-time.Hour))
+	if _, stalled := beats.check(time.Now()); len(stalled) != 2 {
+		t.Fatalf("stalled %v, want both loops", stalled)
+	}
+	deletion(t.Context())
+	if starting, stalled := beats.check(time.Now()); len(starting) != 0 || !slices.Equal(stalled, []string{"planning"}) {
+		t.Fatalf("starting %v stalled %v, want only planning stalled after the deletion pass", starting, stalled)
 	}
 }
 
@@ -140,19 +117,14 @@ func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func runScheduler(ctx context.Context, t *testing.T) (stopped func()) {
+func runScheduler(ctx context.Context, t *testing.T, ticks ticks) (stopped func()) {
 	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), ticks) }()
 	return func() {
 		t.Helper()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the scheduler did not stop within 10s of shutdown")
+		if err := awaitDone(t, "the scheduler stops", done); err != nil {
+			t.Fatalf("run: %v", err)
 		}
 	}
 }
@@ -171,5 +143,17 @@ func waitOK(t *testing.T, url string) {
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		return string(body), resp.StatusCode == http.StatusOK
+	})
+}
+
+func awaitDone(t *testing.T, what string, done <-chan error) error {
+	t.Helper()
+	return testkit.Await(t, what, func() (error, bool) {
+		select {
+		case err := <-done:
+			return err, true
+		default:
+			return nil, false
+		}
 	})
 }

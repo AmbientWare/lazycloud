@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
-	"slices"
 	"strings"
 	"testing"
 
@@ -22,12 +21,16 @@ func TestConnectionsCannotChooseExternalIDsOrShareRoles(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o, _, _ := connectionFleet(t)
-	alice, bob := newUser(t, o.pool, "alice@example.com"), newUser(t, o.pool, "bob@example.com")
+	alice, bob, carol := newUser(t, o.pool, "alice@example.com"), newUser(t, o.pool, "bob@example.com"), newUser(t, o.pool, "carol@example.com")
 	role := "arn:aws:iam::222222222222:role/shared"
-	if _, err := o.compute.Connect(ctx, alice, compute.ConnectRequest{
-		AWSAccountID: "222222222222", RoleARN: role, ExternalID: strings.Repeat("x", 40),
-	}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
-		t.Fatalf("connect with a chosen external ID: %v, want Invalid", err)
+	for name, req := range map[string]compute.ConnectRequest{
+		"a chosen external ID":       {AWSAccountID: "222222222222", RoleARN: role, ExternalID: strings.Repeat("x", 40)},
+		"a role in another account":  {AWSAccountID: "111111111111", RoleARN: role},
+		"the platform's own account": {AWSAccountID: "111122223333"},
+	} {
+		if _, err := o.compute.Connect(ctx, alice, req); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Errorf("%s: %v, want Invalid", name, err)
+		}
 	}
 	if _, err := o.compute.Connect(ctx, alice, compute.ConnectRequest{AWSAccountID: "222222222222", RoleARN: role}); err != nil {
 		t.Fatal(err)
@@ -35,61 +38,19 @@ func TestConnectionsCannotChooseExternalIDsOrShareRoles(t *testing.T) {
 	if _, err := o.compute.Connect(ctx, bob, compute.ConnectRequest{AWSAccountID: "222222222222", RoleARN: role}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("connect another account to the same role: %v, want Conflict", err)
 	}
-}
+	if _, err := o.compute.Connect(ctx, alice, compute.ConnectRequest{AWSAccountID: "333333333333"}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("connect a second AWS account: %v, want Conflict", err)
+	}
 
-func TestCloudHostsThatNeverServeAreReplaced(t *testing.T) {
-	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	stuck := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseJoining, Region: "us-east-2", InstanceID: "i-0000000000000d001"})
-	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '1 hour', launched_at = now() - interval '1 hour' where id = $1", uuid.UUID(stuck))
-	emulator.on("DescribeInstances", func(call awsCall) awsReply {
-		if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
-			return describeInstancesReply()
-		}
-		return describeInstancesReply(ec2Instance{ID: "i-0000000000000d001", State: "running",
-			Tags: map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": uuid.UUID(stuck).String()}})
-	})
-	emulator.on("TerminateInstances", terminateInstancesReply)
-	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
-		t.Fatal(err)
+	conn := connect(t, o, carol, "444444444444")
+	if again := connect(t, o, carol, "444444444444"); again.ID != conn.ID || again.Pending.ID != conn.Pending.ID {
+		t.Fatalf("repeat connect made %s/%s, want the unfinished setup %s/%s", again.ID, again.Pending.ID, conn.ID, conn.Pending.ID)
 	}
-	if phase, failure := hostPhase(t, o.pool, stuck); phase != string(compute.PhaseTerminating) || failure == nil || *failure != string(compute.FailureEnrollment) {
-		t.Fatalf("joining host past the boot timeout is %s (%v), want terminating with agent_enrollment_failed", phase, failure)
+	if removing, err := o.compute.Disconnect(ctx, carol); err != nil || removing == nil {
+		t.Fatalf("disconnect: %+v %v, want the removal under way", removing, err)
 	}
-	actuate(t, o)
-	if got := terminated(emulator); !slices.Equal(got, []string{"i-0000000000000d001"}) {
-		t.Fatalf("terminated %v, want the stuck instance", got)
-	}
-}
-
-func TestReconcileWaitsForEC2AndSweepsEveryRegion(t *testing.T) {
-	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	terminating := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseTerminating, Region: "us-east-2", InstanceID: "i-0000000000000e001"})
-	fresh := cloudHost(t, o, compute.MarketSpot, "i-0000000000000e002")
-	dbtest.Exec(t, o.pool, "update hosts set launched_at = now() where id = $1", uuid.UUID(fresh))
-	emulator.on("DescribeInstances", func(call awsCall) awsReply {
-		if strings.Contains(call.Header.Get("Authorization"), "/us-west-1/") {
-			return describeInstancesReply(ec2Instance{ID: "i-0000000000000e003", State: "running",
-				Tags: map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": uuid.NewString()}})
-		}
-		return describeInstancesReply(ec2Instance{ID: "i-0000000000000e001", State: "running",
-			Tags: map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": uuid.UUID(terminating).String()}})
-	})
-	emulator.on("TerminateInstances", terminateInstancesReply)
-	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
-		t.Fatal(err)
-	}
-	if phase, _ := hostPhase(t, o.pool, terminating); phase != string(compute.PhaseTerminating) {
-		t.Fatalf("host whose instance still runs is %s, want terminating", phase)
-	}
-	if phase, _ := hostPhase(t, o.pool, fresh); phase != string(compute.PhaseReady) {
-		t.Fatalf("host launched just now that EC2 does not list yet is %s, want ready", phase)
-	}
-	got := terminated(emulator)
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"i-0000000000000e003"}) {
-		t.Fatalf("terminated %v, want the orphan in us-west-1 alone", got)
+	if _, err := o.compute.Connect(ctx, carol, compute.ConnectRequest{AWSAccountID: "444444444444"}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("connect while removing: %v, want Conflict", err)
 	}
 }
 
@@ -116,6 +77,24 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if second == first {
 		t.Fatalf("bought %s again, want another offer once %s cooled down", second, first)
 	}
+
+	t.Run("a type whose hosts report less memory is not bought for work that needs the nominal size", func(t *testing.T) {
+		t.Parallel()
+		o := newOwners(t, fleetConfig(compute.Fleet{}))
+		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, 4*gib)
+		const boughtType = "select h.instance_type from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1"
+		planCapacity(t, o)
+		nominal := dbtest.One[string](t, o.pool, boughtType, container)
+		dbtest.Exec(t, o.pool, "update containers set capacity_host_id = null where id = $1", container)
+		dbtest.Exec(t, o.pool, "delete from hosts")
+		reported := fleetHost(t, o, compute.PhaseReady, nominal, "i-0000000000000fa01")
+		dbtest.Exec(t, o.pool, "update hosts set memory_bytes = 3 * (1::bigint << 30), session_epoch = 1 where id = $1", uuid.UUID(reported))
+		planCapacity(t, o)
+		if again := dbtest.One[string](t, o.pool, boughtType, container); again == nominal {
+			t.Fatalf("bought %s again, want a larger type than its hosts report", again)
+		}
+	})
 }
 
 func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
@@ -162,6 +141,37 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	}
 	if update, err := o.compute.UpdateFor(ctx, updating); err != nil || update != nil {
 		t.Fatalf("a 0%% rollout offered %+v %v", update, err)
+	}
+
+	build := func(version, agent string) string {
+		t.Helper()
+		b, err := compute.ReleaseBuild(map[string]io.Reader{"amd64": releaseArchive(t, version, agent)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	publishBuild := func(version, b string) {
+		t.Helper()
+		if err := o.compute.PublishAgentRelease(ctx, compute.AgentRelease{
+			Version: version, SHA256: map[string]string{"amd64": strings.Repeat(version[:1], 64)}, RolloutPercent: 100, Build: b,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if build("3.0.0", "agent") != build("4.0.0", "agent") || build("4.0.0", "agent") == build("5.0.0", "agent v5") {
+		t.Fatal("a release's build follows its VERSION file or misses a change of its agent")
+	}
+	publishBuild("3.0.0", build("3.0.0", "agent"))
+	same := compute.NewTestHost(t, o.pool, compute.TestHost{})
+	openAgent(t, o, same, "3.0.0", "")
+	publishBuild("4.0.0", build("4.0.0", "agent"))
+	if update, err := o.compute.UpdateFor(ctx, same); err != nil || update != nil {
+		t.Fatalf("update for a host of the target's build: %+v %v", update, err)
+	}
+	publishBuild("5.0.0", build("5.0.0", "agent v5"))
+	if update, err := o.compute.UpdateFor(ctx, same); err != nil || update == nil || update.Version != "5.0.0" {
+		t.Fatalf("update for a host of another build: %+v %v", update, err)
 	}
 }
 
@@ -237,50 +247,6 @@ func TestFleetConfigurationNeedsReachableEndpoints(t *testing.T) {
 	}
 }
 
-func TestDroppingAWorkspaceDrainsItsWorkOnTheMachine(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o := newOwners(t, machineConfig())
-	alice := newUser(t, o.pool, "alice@example.com")
-	dev, lab := newWorkspace(t, o.pool, "dev", alice), newWorkspace(t, o.pool, "lab", alice)
-	publish(t, o.compute)
-	joinMachine(t, o, alice, dev, lab)
-	pinned := pendingContainer(t, o.pool, lab, newRelease(t, o.pool, lab, `{}`), 1000, gib)
-	dbtest.Exec(t, o.pool, "update releases set spec = '{\"placement\": {\"machine\": \"gpu-1\"}}' where id = (select release_id from containers where id = $1)", pinned)
-	if n := place(t, o); n != 1 {
-		t.Fatalf("placed %d, want the lab container on the machine", n)
-	}
-	dbtest.Exec(t, o.pool, "update workloads set desired_state = 'deleted'")
-	if _, err := o.compute.UpdateMachineWorkspaces(ctx, alice, "gpu-1", []uuid.UUID{dev}); err != nil {
-		t.Fatal(err)
-	}
-	if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", pinned); state != "draining" {
-		t.Fatalf("lab container on the machine is %s, want draining", state)
-	}
-
-}
-
-func TestConnectionLaunchesNeedTheNodeRole(t *testing.T) {
-	t.Parallel()
-	o, emulator, customer := connectionFleet(t)
-	alice := newUser(t, o.pool, "alice@example.com")
-	conn := connected(t, o, customer, alice)
-	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = null where connection_id = $1", conn.ID)
-	publish(t, o.compute)
-	host := dbtest.One[uuid.UUID](t, o.pool, `
-insert into hosts (name, state, kind, provider, connection_id, phase, cpu_millis, memory_bytes, region, instance_type, market)
-values ('h', 'offline', 'connection', 'aws', $1, 'requested', 1000, 1 << 30, 'us-east-2', 'm7i.large', 'spot') returning id`, conn.ID)
-	if _, err := o.compute.Launch(t.Context(), discard()); err != nil {
-		t.Fatal(err)
-	}
-	if phase, _ := hostPhase(t, o.pool, compute.HostID(host)); phase != string(compute.PhaseFailed) {
-		t.Fatalf("host without a node role is %s, want failed", phase)
-	}
-	if calls := emulator.calls("RunInstances"); len(calls) != 0 {
-		t.Fatalf("RunInstances called %d times, want none", len(calls))
-	}
-}
-
 func releaseArchive(t *testing.T, version, agent string) *bytes.Buffer {
 	t.Helper()
 	var archive bytes.Buffer
@@ -298,40 +264,4 @@ func releaseArchive(t *testing.T, version, agent string) *bytes.Buffer {
 		t.Fatal(err)
 	}
 	return &archive
-}
-
-func TestAReleaseOfTheSameBuildUpdatesNoHost(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o := newOwners(t, machineConfig())
-	build := func(version, agent string) string {
-		t.Helper()
-		b, err := compute.ReleaseBuild(map[string]io.Reader{"amd64": releaseArchive(t, version, agent)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	publishBuild := func(version, b string) {
-		t.Helper()
-		if err := o.compute.PublishAgentRelease(ctx, compute.AgentRelease{
-			Version: version, SHA256: map[string]string{"amd64": strings.Repeat(version[:1], 64)}, RolloutPercent: 100, Build: b,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if build("1.0.0", "agent") != build("2.0.0", "agent") || build("2.0.0", "agent") == build("3.0.0", "agent v3") {
-		t.Fatal("a release's build follows its VERSION file or misses a change of its agent")
-	}
-	publishBuild("1.0.0", build("1.0.0", "agent"))
-	host := compute.NewTestHost(t, o.pool, compute.TestHost{})
-	openAgent(t, o, host, "1.0.0", "")
-	publishBuild("2.0.0", build("2.0.0", "agent"))
-	if update, err := o.compute.UpdateFor(ctx, host); err != nil || update != nil {
-		t.Fatalf("update for a host of the target's build: %+v %v", update, err)
-	}
-	publishBuild("3.0.0", build("3.0.0", "agent v3"))
-	if update, err := o.compute.UpdateFor(ctx, host); err != nil || update == nil || update.Version != "3.0.0" {
-		t.Fatalf("update for a host of another build: %+v %v", update, err)
-	}
 }

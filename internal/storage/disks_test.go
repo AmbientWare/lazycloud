@@ -3,6 +3,7 @@ package storage_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,10 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	}
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, []byte("forged"), generation(2), 100); !errors.Is(err, ErrStaleLease) {
 		t.Fatalf("forged token: %v", err)
+	}
+	byPath := DiskGeneration{Generation: 2, IndexSHA256: "../../volumes/x"}
+	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, byPath, 100); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("an index named by a path: %v", err)
 	}
 	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, generation(2), 100); err != nil {
 		t.Fatal(err)
@@ -205,10 +210,23 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	if err != nil || disk.Failure == nil || disk.Failure.Operation != apitypes.DiskOperationPublish || disk.Failure.Message != "chunk upload refused" {
 		t.Fatalf("disk after a failed publish: %+v err=%v", disk.Failure, err)
 	}
-	if _, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100); err != nil {
-		t.Fatal(err)
+	lost := DiskGeneration{Generation: 3, IndexSHA256: fmt.Sprintf("%064x", 0xbad)}
+	if _, err := s.RecordDiskGeneration(ctx, f.host, first, lease.Disk, lease.Token, lost, 100); !errors.Is(err, ErrStaleLease) {
+		t.Fatalf("an upload after losing the disk: %v", err)
+	}
+	for range 2 {
+		orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100)
+		if err != nil || !slices.Equal(orphans, []DiskGeneration{lost}) {
+			t.Fatalf("the holder's next generation returned orphans %v, %v; want the lost upload", orphans, err)
+		}
 	}
 	if disk, _ := s.GetDisk(ctx, f.ws, "root"); disk.Failure != nil {
 		t.Fatalf("a published generation left the failure %+v", disk.Failure)
+	}
+	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 3, []string{indexKey(next.Disk, lost)}, 0); err != nil {
+		t.Fatalf("collecting the orphaned index: %v", err)
+	}
+	if orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(4), 100); err != nil || len(orphans) != 0 {
+		t.Fatalf("a later generation returned orphans %v, %v", orphans, err)
 	}
 }

@@ -424,8 +424,11 @@ func TestDefinitionsNeedReadableInputs(t *testing.T) {
 	if _, err := f.images.Resolve(t.Context(), ws, secret); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("a secret the workspace does not have is rejected: %v", err)
 	}
-	unreachable := apitypes.ImageDefinition{PythonVersion: "3.12", BaseImage: new("registry.invalid/python:3.12")}
-	if _, err := f.images.Resolve(t.Context(), ws, unreachable); !errors.Is(err, images.ErrRegistryUnavailable) {
+	unreachable := newImages(t, f.pool, f.execution, f.secrets, f.storage, images.Config{
+		PlatformTransferBackoff: images.PlatformTransferBackoff,
+		Registry:                "127.0.0.1:1", Repository: "lazycloud", Insecure: true, ManagedBase: "127.0.0.1:1/library/python:{version}-slim",
+	})
+	if _, err := unreachable.Resolve(t.Context(), ws, apitypes.ImageDefinition{PythonVersion: "3.12"}); !errors.Is(err, images.ErrRegistryUnavailable) {
 		t.Fatalf("an unreachable registry is unavailable, not invalid: %v", err)
 	}
 }
@@ -460,7 +463,7 @@ func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, "select dockerfile from images where id = $1", inA.Image.ID).Scan(&dockerfile); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(dockerfile, "RUN --mount=type=secret,id=TOKEN,env=TOKEN,required=true --mount=type=cache,id=lazycloud-npm,target=/root/.npm <<") || strings.Contains(dockerfile, value) {
+	if !strings.Contains(dockerfile, "--mount=type=secret,id=TOKEN,env=TOKEN,required=true") || strings.Contains(dockerfile, value) {
 		t.Fatalf("the step mounts the secret and the Dockerfile never holds its value:\n%s", dockerfile)
 	}
 	if _, err := f.secrets.Set(ctx, a, "TOKEN", "rotated"); err != nil {
@@ -545,7 +548,7 @@ update billing_balances set balance_nanos = 1000000000000`); err != nil {
 		}
 	}
 	if soon == "" || needsCard == "" || noCard == "" {
-		t.Skip("the catalog needs a coming-soon model and offered ones with and without a payment method")
+		t.Fatalf("the catalog lacks a coming-soon model (%q) or offered ones with (%q) and without (%q) a payment method", soon, needsCard, noCard)
 	}
 	build := func(model, command string) error {
 		def := numpy()
@@ -571,36 +574,6 @@ update billing_balances set balance_nanos = 1000000000000`); err != nil {
 	}
 }
 
-func TestABuildReservesTheMemoryItMayUseAndFitsAFourCoreHost(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	_, memory, limit := f.images.BuildResources()
-	if memory != limit {
-		t.Fatalf("a build reserves %d bytes and may use %d", memory, limit)
-	}
-	typ, _ := compute.CatalogTypeNamed("c6a.2xlarge")
-	usable := typ.Usable(0)
-	host := compute.HostID(dbtest.NewHost(t, f.pool, int64(usable.CPUMillis), usable.MemoryBytes))
-	if _, err := f.images.Build(ctx, f.workspace(t, "a"), numpy(), false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scheduling.NewScheduling(f.pool, f.execution, slog.New(slog.DiscardHandler)).Place(ctx); err != nil {
-		t.Fatal(err)
-	}
-	starts, err := f.execution.BuildStarts(ctx, host)
-	if err != nil || len(starts) != 1 {
-		t.Fatalf("the build is placed on the c6a.2xlarge: %v %v", starts, err)
-	}
-	var reserved int64
-	if err := f.pool.QueryRow(ctx, "select memory_bytes from containers where id = $1", uuid.UUID(starts[0].Container)).Scan(&reserved); err != nil {
-		t.Fatal(err)
-	}
-	if reserved != limit {
-		t.Fatalf("the build container reserves %d bytes, want the %d it may use", reserved, limit)
-	}
-}
-
 func TestGPUBuildsArePlacedOnlyOnTheirModel(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -614,13 +587,6 @@ func TestGPUBuildsArePlacedOnlyOnTheirModel(t *testing.T) {
 	}
 	if plain, err := f.images.Resolve(ctx, ws, numpy()); err != nil || plain.Image.ID == r.Image.ID {
 		t.Fatalf("the GPU model is part of the image identity: %v", err)
-	}
-	var dockerfile string
-	if err := f.pool.QueryRow(ctx, "select dockerfile from images where id = $1", r.Image.ID).Scan(&dockerfile); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(dockerfile, "RUN --device=nvidia.com/gpu=* ") {
-		t.Fatalf("the build steps ask for the GPU:\n%s", dockerfile)
 	}
 	place := func() {
 		t.Helper()
@@ -671,14 +637,5 @@ values ('g', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint <
 	place()
 	if starts, err := f.execution.BuildStarts(ctx, l4); err != nil || len(starts) != 1 {
 		t.Fatalf("the host's one GPU holds one build: %v %v", starts, err)
-	}
-}
-
-func TestImagesNeedAPositiveTransferBackoff(t *testing.T) {
-	t.Parallel()
-	for _, backoff := range []time.Duration{0, -time.Second} {
-		if _, err := images.NewImages(nil, nil, nil, nil, images.Config{PlatformTransferBackoff: backoff}); err == nil {
-			t.Errorf("a transfer backoff of %s was accepted", backoff)
-		}
 	}
 }

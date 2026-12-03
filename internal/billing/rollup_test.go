@@ -85,42 +85,34 @@ func TestTrialCoversUsageAndNewCreditPaysDebtFirst(t *testing.T) {
 	}
 }
 
-func TestExpiredCreditCoversOnlyUsageBeforeItsExpiry(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	owner := f.user()
-	early := time.Now().UTC().Truncate(time.Hour).Add(-6 * time.Hour)
-	before := f.usage(owner, early, 10*time.Minute, 1000)
-	// The trial expired between the two usages; the rollup runs after both.
-	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = $2, expires_at = $3 where user_id = $1 and kind = 'trial'",
-		owner, early.Add(-24*time.Hour), early.Add(2*time.Hour))
-	after := f.usage(owner, early.Add(3*time.Hour), 10*time.Minute, 1000)
-	f.rollup()
-	if b := f.balance(owner); b.balance != -after {
-		t.Fatalf("balance %d, want %d: the expired trial covers %d of earlier usage and none after", b.balance, -after, before)
-	}
-}
-
+// Lots pay in order of expiry and only within their validity: the trial,
+// expired between the two usages, pays the earlier one and none of the
+// later, which the expiring subscription credit pays before the purchased.
 func TestSubscriptionCreditIsSpentBeforePurchasedCredit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	owner := f.user()
 	f.account(owner)
-	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = now() - interval '10 days', expires_at = now() - interval '9 days' where user_id = $1", owner)
 	now := time.Now().UTC()
+	early := now.Truncate(time.Hour).Add(-6 * time.Hour)
+	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = $2, expires_at = $3 where user_id = $1 and kind = 'trial'",
+		owner, early.Add(-24*time.Hour), early.Add(2*time.Hour))
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 10 * NanosPerUSD, effective: now.Add(-48 * time.Hour)})
 	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
-	cost := f.usage(owner, now.Truncate(time.Hour).Add(-3*time.Hour), time.Hour, 8000)
+	before := f.usage(owner, early, 10*time.Minute, 1000)
+	cost := f.usage(owner, early.Add(3*time.Hour), time.Hour, 8000)
 	f.rollup()
-	var subscription, purchased int64
+	var trial, subscription, purchased int64
 	if err := f.pool.QueryRow(t.Context(), `
-select coalesce(sum(spent_nanos) filter (where kind = 'subscription'), 0), coalesce(sum(spent_nanos) filter (where kind = 'purchased'), 0)
-from credit_lots where user_id = $1`, owner).Scan(&subscription, &purchased); err != nil {
+select coalesce(sum(spent_nanos) filter (where kind = 'trial'), 0), coalesce(sum(spent_nanos) filter (where kind = 'subscription'), 0),
+       coalesce(sum(spent_nanos) filter (where kind = 'purchased'), 0)
+from credit_lots where user_id = $1`, owner).Scan(&trial, &subscription, &purchased); err != nil {
 		t.Fatal(err)
 	}
-	if subscription != cost || purchased != 0 {
-		t.Fatalf("spent %d subscription and %d purchased credit on %d of usage", subscription, purchased, cost)
+	if trial != before || subscription != cost || purchased != 0 {
+		t.Fatalf("spent %d trial, %d subscription and %d purchased credit on %d of usage before the trial expired and %d after",
+			trial, subscription, purchased, before, cost)
 	}
 	var covered int64
 	if err := f.pool.QueryRow(t.Context(), "select sum(subscription_nanos) from billing_hours where user_id = $1", owner).Scan(&covered); err != nil {

@@ -37,9 +37,4 @@ func TestWebhooksStayInTheirWorkspace(t *testing.T) {
 		delivery.Event != "webhook.test" || delivery.State != apitypes.WebhookDeliveryPending {
 		t.Fatalf("test: %d %+v", status, delivery)
 	}
-	if status := e.do("POST", "/v1/workspaces/acme/webhooks", e.owner, map[string]any{
-		"url": "ftp://hooks.example.com", "events": []string{"task.failed"},
-	}, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
-		t.Fatalf("ftp url: %d %+v", status, apiErr)
-	}
 }

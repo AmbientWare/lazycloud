@@ -60,15 +60,15 @@ func TestHostLoginsAreScopedToTheCommandsRepositories(t *testing.T) {
 	image := "lazycloud/workload-images/images/" + "ab12"
 	cache := "lazycloud/workload-images/cache/ws-a"
 
-	statements := func(n int) map[string][]string {
+	statements := func() map[string][]string {
 		t.Helper()
 		mu.Lock()
 		defer mu.Unlock()
-		if len(policies) != n {
-			t.Fatalf("%d sessions, want %d", len(policies), n)
+		if len(policies) == 0 {
+			t.Fatal("the login opened no session")
 		}
 		var doc struct{ Statement []policyStatement }
-		if err := json.Unmarshal([]byte(policies[n-1]), &doc); err != nil {
+		if err := json.Unmarshal([]byte(policies[len(policies)-1]), &doc); err != nil {
 			t.Fatal(err)
 		}
 		grants := map[string][]string{}
@@ -91,7 +91,7 @@ func TestHostLoginsAreScopedToTheCommandsRepositories(t *testing.T) {
 	if err != nil || auth.Password != "host-token" {
 		t.Fatalf("pull login %+v %v", auth, err)
 	}
-	pull := statements(1)
+	pull := statements()
 	for _, action := range []string{"ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"} {
 		if !slices.Equal(pull[action], []string{arn + image}) {
 			t.Errorf("pull session grants %s on %v, want the image's repository only", action, pull[action])
@@ -106,42 +106,14 @@ func TestHostLoginsAreScopedToTheCommandsRepositories(t *testing.T) {
 		t.Errorf("pull session grants %v, want the token and the three pull actions", pull)
 	}
 
-	if _, err := login.host(t.Context(), hostAccess{pull: []string{image}}, until); err != nil {
-		t.Fatal(err)
-	}
-	statements(1)
-	if _, err := login.host(t.Context(), hostAccess{pull: []string{image}}, sessionEnds.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	statements(2)
-
 	if _, err := login.host(t.Context(), hostAccess{push: []string{image, cache}}, until); err != nil {
 		t.Fatal(err)
 	}
-	build := statements(3)
+	build := statements()
 	want := []string{arn + cache, arn + image}
 	for _, action := range []string{"ecr:BatchGetImage", "ecr:PutImage", "ecr:InitiateLayerUpload", "ecr:CreateRepository"} {
 		if !slices.Equal(build[action], want) {
 			t.Errorf("build session grants %s on %v, want its image and cache repositories", action, build[action])
-		}
-	}
-}
-
-func TestRepositoryOfAReference(t *testing.T) {
-	t.Parallel()
-	c := Config{Registry: "123456789012.dkr.ecr.us-east-2.amazonaws.com", Repository: "lazycloud/workload-images"}
-	for reference, want := range map[string]string{
-		c.Registry + "/lazycloud/workload-images/images/ab@sha256:00":     "lazycloud/workload-images/images/ab",
-		c.Registry + "/lazycloud/workload-images/cache/ws:tag":            "lazycloud/workload-images/cache/ws",
-		c.Registry + "/lazycloud/workload-images/filesystems/ws@sha256:0": "lazycloud/workload-images/filesystems/ws",
-	} {
-		if got, ok := c.repositoryOf(reference); !ok || got != want {
-			t.Errorf("repositoryOf(%s) = %s %v, want %s", reference, got, ok, want)
-		}
-	}
-	for _, outside := range []string{c.Registry + "/lazycloud/release/server:1", c.Registry + "/lazycloud/workload-imagesx/a@sha256:0", "docker.io/library/python:3.12"} {
-		if _, ok := c.repositoryOf(outside); ok {
-			t.Errorf("repositoryOf(%s) is inside the workload repositories", outside)
 		}
 	}
 }

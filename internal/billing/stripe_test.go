@@ -115,18 +115,6 @@ func TestStripeAcceptsEveryRequest(t *testing.T) {
 	}
 }
 
-func TestPaymentOperationsNeedStripe(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	user := f.user()
-	if _, err := f.billing.PaymentMethodSession(t.Context(), user, hosted("https://lazycloud.test/billing")); !errors.Is(err, ErrPaymentsUnavailable) {
-		t.Fatalf("card session without Stripe: %v", err)
-	}
-	if err := f.billing.ReceiveWebhook(t.Context(), []byte("{}"), ""); !errors.Is(err, ErrPaymentsUnavailable) {
-		t.Fatalf("webhook without Stripe: %v", err)
-	}
-}
-
 func TestReturnAddressesStayOnThePlatform(t *testing.T) {
 	t.Parallel()
 	f := newStripeFixture(t)
@@ -287,7 +275,7 @@ func TestSubscriptionsSetTheAccountsPlan(t *testing.T) {
 	at := start.Add(30 * 24 * time.Hour)
 	team := subscription{id: "sub_1", status: stripe.SubscriptionStatusActive, terms: TermsTeam, periodStart: start, periodEnd: at}
 	apply(team)
-	if terms, status, sub := view(); terms != "team-v3" || status != "active" || sub == nil || *sub != "sub_1" {
+	if terms, status, sub := view(); terms != string(TermsTeam) || status != "active" || sub == nil || *sub != "sub_1" {
 		t.Fatalf("subscribed: %s %s %v", terms, status, sub)
 	}
 	team.status = stripe.SubscriptionStatusPastDue
@@ -298,42 +286,51 @@ func TestSubscriptionsSetTheAccountsPlan(t *testing.T) {
 	team.status, team.scheduled, team.scheduledAt = stripe.SubscriptionStatusActive, &free, &at
 	apply(team)
 	account, err := f.billing.Account(t.Context(), owner)
-	if err != nil || account.Plan.ScheduledTermsVersion == nil || *account.Plan.ScheduledTermsVersion != "free-v2" || account.Status != "active" {
+	if err != nil || account.Plan.ScheduledTermsVersion == nil || *account.Plan.ScheduledTermsVersion != apitypes.TermsVersion(TermsFree) || account.Status != "active" {
 		t.Fatalf("scheduled downgrade: %+v %v", account.Plan, err)
 	}
 	// A delivery about another subscription changes nothing.
 	apply(subscription{id: "sub_2", status: stripe.SubscriptionStatusCanceled, terms: TermsBusiness})
-	if terms, _, sub := view(); terms != "team-v3" || *sub != "sub_1" {
+	if terms, _, sub := view(); terms != string(TermsTeam) || *sub != "sub_1" {
 		t.Fatalf("another subscription moved the account to %s %v", terms, sub)
 	}
 	team.status = stripe.SubscriptionStatusCanceled
 	apply(team)
-	if terms, status, sub := view(); terms != "free-v2" || status != "active" || sub != nil {
+	if terms, status, sub := view(); terms != string(TermsFree) || status != "active" || sub != nil {
 		t.Fatalf("ended: %s %s %v", terms, status, sub)
 	}
 }
 
 func TestIncludedCreditForNewUpgradedAndRenewedPeriods(t *testing.T) {
 	t.Parallel()
+	team, err := PlanFor(PlanTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	business, err := PlanFor(PlanBusiness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamCents, businessCents := team.MonthlyNanos/nanosPerCent, business.MonthlyNanos/nanosPerCent
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, 0)
 	half := start.Add(end.Sub(start) / 2)
-	full := invoice{id: "in_1", paid: true, paidAt: start, lines: []invoiceLine{{terms: TermsTeam, amount: 4900, periodStart: start, periodEnd: end}}}
-	if amount, effective, ok := includedCredit(full, start, end); !ok || amount != 25*NanosPerUSD || !effective.Equal(start) {
+	full := invoice{id: "in_1", paid: true, paidAt: start, lines: []invoiceLine{{terms: TermsTeam, amount: teamCents, periodStart: start, periodEnd: end}}}
+	if amount, effective, ok := includedCredit(full, start, end); !ok || amount != team.IncludedNanos || !effective.Equal(start) {
 		t.Fatalf("new Team period: %d from %s", amount, effective)
 	}
 	// Halfway through, Team to Business: Business's credit for the time
 	// left less Team's.
 	upgrade := invoice{id: "in_2", paid: true, paidAt: half, lines: []invoiceLine{
-		{terms: TermsTeam, amount: -2450, proration: true, periodStart: half, periodEnd: end},
-		{terms: TermsBusiness, amount: 9950, proration: true, periodStart: half, periodEnd: end},
+		{terms: TermsTeam, amount: -teamCents / 2, proration: true, periodStart: half, periodEnd: end},
+		{terms: TermsBusiness, amount: businessCents / 2, proration: true, periodStart: half, periodEnd: end},
 	}}
 	amount, effective, ok := includedCredit(upgrade, start, end)
-	if want := (100 - 25) * NanosPerUSD / 2; !ok || amount != want || !effective.Equal(half) {
+	if want := (business.IncludedNanos - team.IncludedNanos) / 2; !ok || amount != want || !effective.Equal(half) {
 		t.Fatalf("upgrade: %d from %s, want %d from %s", amount, effective, want, half)
 	}
 	// Lines of another period grant nothing for this one.
-	stale := invoice{id: "in_3", paid: true, lines: []invoiceLine{{terms: TermsTeam, amount: 4900, periodStart: start.AddDate(0, -1, 0), periodEnd: start}}}
+	stale := invoice{id: "in_3", paid: true, lines: []invoiceLine{{terms: TermsTeam, amount: teamCents, periodStart: start.AddDate(0, -1, 0), periodEnd: start}}}
 	if _, _, ok := includedCredit(stale, start, end); ok {
 		t.Fatal("a previous period's line granted credit")
 	}

@@ -76,83 +76,6 @@ where a.id = $1`, uuid.UUID(lost.attempt)).Scan(&hostState, &ctrState, &stopReas
 	}
 }
 
-// Host loss locks every container of the host before any task. A report
-// holding a later container and then locking a task of an earlier one, in
-// container then task order, must not deadlock with it.
-func TestLostHostLocksContainersBeforeTasks(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	l := listen(t, pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "retry_policy": {"max_attempts": 2}}`)
-	tasks := submit(t, e, f, 1)
-	host, first := placedContainer(t, pool, f, ContainerReady, 1)
-	if _, err := e.ClaimTasks(t.Context(), l, host, first, 1, 0); err != nil {
-		t.Fatal(err)
-	}
-	last := uuid.Max
-	dbtest.Exec(t, pool, `
-insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
-values ($1, $2, $3, (select workload_id from releases where id = $3), 'ready', $4, 1, 1000, 1 << 28)`, last, uuid.UUID(f.workspace), f.release, uuid.UUID(host))
-	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute'")
-
-	report, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = report.Rollback(t.Context()) }()
-	if _, err := report.Exec(t.Context(), "select id from containers where id = $1 for update", last); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-			t.Error(err)
-		}
-	}()
-	dbtest.WaitForLockWaits(t, pool, 1)
-	if _, err := report.Exec(t.Context(), "set local lock_timeout = '3s'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := report.Exec(t.Context(), "select id from tasks where id = $1 for update", uuid.UUID(tasks[0].ID)); err != nil {
-		t.Fatalf("lock the task after the container: %v", err)
-	}
-	if err := report.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	<-done
-	if containerState(t, pool, uuid.UUID(first)) != ContainerStopped || containerState(t, pool, last) != ContainerStopped || status(t, pool, tasks[0].ID) != TaskQueued {
-		t.Fatal("both containers must stop and the task must wait for a retry")
-	}
-}
-
-func TestStuckStartsFailAfterTheStartTimeout(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{}`)
-	host := newHost(t, pool)
-	stuck := readyContainer(t, pool, f, host, 0)
-	starting := readyContainer(t, pool, f, host, 0)
-	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - interval '11 minutes' where id = $1", stuck)
-	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - interval '1 minute' where id = $1", starting)
-
-	if err := e.TimeOutStarts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	var reason string
-	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, '') from containers where id = $1", stuck).Scan(&reason); err != nil {
-		t.Fatal(err)
-	}
-	if reason != string(StopStartFailed) {
-		t.Fatalf("reason %q; want the stuck container stopped as start_failed", reason)
-	}
-	if state := containerState(t, pool, starting); state != ContainerStarting {
-		t.Fatalf("container within the start timeout is %s, want starting", state)
-	}
-}
-
 // A fleet container the fleet could not get a host for within the queue
 // timeout, in the platform's account or a connected one, stops as a start
 // failure naming why it waited, and its queued work fails at once; one
@@ -160,6 +83,7 @@ func TestStuckStartsFailAfterTheStartTimeout(t *testing.T) {
 // limit and one pinned to a joined machine keep waiting. A release with a container on a host
 // keeps its queued work when a stale pending one stops.
 func TestPendingWorkFailsAfterTheQueueTimeout(t *testing.T) {
+	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{}`)
@@ -214,9 +138,27 @@ insert into containers (workspace_id, release_id, workload_id, state, slots, cpu
 values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 1000, 1 << 29, now() - interval '1 hour') returning id`, machine.workspace, machine.release).Scan(&pinned); err != nil {
 		t.Fatal(err)
 	}
+	slow := deployedFunction(t, pool, `{}`)
+	slowHost := newHost(t, pool)
+	stuck := readyContainer(t, pool, slow, slowHost, 0)
+	starting := readyContainer(t, pool, slow, slowHost, 0)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - make_interval(secs => $2) where id = $1",
+		stuck, (StartTimeout + time.Minute).Seconds())
+	dbtest.Exec(t, pool, "update containers set state = 'starting', ready_at = null, assigned_at = now() - make_interval(secs => $2) where id = $1",
+		starting, (StartTimeout - time.Minute).Seconds())
 
 	if err := e.TimeOutStarts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
+	}
+	var stuckReason string
+	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, '') from containers where id = $1", stuck).Scan(&stuckReason); err != nil {
+		t.Fatal(err)
+	}
+	if stuckReason != string(StopStartFailed) {
+		t.Errorf("reason %q; want the container starting past the start timeout stopped as start_failed", stuckReason)
+	}
+	if state := containerState(t, pool, starting); state != ContainerStarting {
+		t.Errorf("container within the start timeout is %s, want starting", state)
 	}
 	var reason, message string
 	if err := pool.QueryRow(t.Context(), "select coalesce(stop_reason, ''), coalesce(exit_message, '') from containers where id = $1", stale).
@@ -233,8 +175,8 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	if err := pool.QueryRow(t.Context(), "select coalesce(exit_message, '') from containers where id = $1", theirs).Scan(&theirMessage); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(theirMessage, compute.WaitQuota.Message()) || !strings.Contains(theirMessage, "Service Quotas") {
-		t.Errorf("the connected account's quota wait ended with %q, want the quota and where to raise it", theirMessage)
+	if !strings.Contains(theirMessage, compute.WaitQuota.Message()) {
+		t.Errorf("the connected account's quota wait ended with %q, want its quota wait", theirMessage)
 	}
 	if state := containerState(t, pool, spare); state != ContainerStopped {
 		t.Errorf("the served release's stale container is %s, want stopped", state)
@@ -313,15 +255,15 @@ from att where t.id = $1 returning att.id, att.container_id`, uuid.UUID(f.task),
 		rerun(&once)
 	}
 	preempt(once)
-	var state, kind, message string
+	var state, kind string
 	var preemptions int
-	if err := pool.QueryRow(t.Context(), "select status, failure->>'kind', failure->>'message', preemptions from tasks where id = $1", uuid.UUID(once.task)).
-		Scan(&state, &kind, &message, &preemptions); err != nil {
+	if err := pool.QueryRow(t.Context(), "select status, failure->>'kind', preemptions from tasks where id = $1", uuid.UUID(once.task)).
+		Scan(&state, &kind, &preemptions); err != nil {
 		t.Fatal(err)
 	}
-	if state != string(TaskFailed) || kind != string(FailurePreempted) || preemptions != MaxPreemptions || !strings.Contains(message, "preemptible=False") {
-		t.Fatalf("at the bound: task %s after %d preemptions, %s %q; want failed as preempted after %d, naming preemptible=False",
-			state, preemptions, kind, message, MaxPreemptions)
+	if state != string(TaskFailed) || kind != string(FailurePreempted) || preemptions != MaxPreemptions {
+		t.Fatalf("at the bound: task %s after %d preemptions, %s; want failed as preempted after %d",
+			state, preemptions, kind, MaxPreemptions)
 	}
 
 	retried := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)

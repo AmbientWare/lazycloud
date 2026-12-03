@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -83,11 +82,7 @@ returning id`).Scan(&container); err != nil {
 		<-done
 		ec2.Close()
 	}()
-	select {
-	case <-launching:
-	case <-time.After(30 * time.Second):
-		t.Fatal("no launch reached EC2")
-	}
+	testkit.Eventually(t, "a launch reaches EC2", func() bool { return len(launching) == 1 })
 	testkit.Await(t, "the reclaimed host's container stops while a launch waits on EC2", func() (string, bool) {
 		var state string
 		if err := pool.QueryRow(t.Context(), "select state from containers where id = $1", container).Scan(&state); err != nil {

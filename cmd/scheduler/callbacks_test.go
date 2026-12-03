@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,19 +16,16 @@ import (
 
 // An idle scheduler delivers a callback as soon as one is queued, though
 // with no live work its delivery loop would otherwise wait for the safety
-// tick.
+// tick, which here is longer than the test waits.
 func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 	pool := dbtest.New(t)
 	schedulerEnv(t, pool)
 	rollupCurrent(t, pool)
 	release := holdLeadership(t, pool)
 	t.Setenv("LAZYCLOUD_CALLBACK_ALLOW_PRIVATE", "1")
-	delivered := make(chan time.Time, 1)
+	var delivered atomic.Bool
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		select {
-		case delivered <- time.Now():
-		default:
-		}
+		delivered.Store(true)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(receiver.Close)
@@ -37,12 +34,13 @@ func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 	t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	stopped := runScheduler(ctx, t)
+	ticks := testTicks()
+	ticks.safety = 2 * testkit.WaitLimit
+	stopped := runScheduler(ctx, t, ticks)
 	waitOK(t, "http://"+health+"/readyz")
 	release()
 	led(t, []string{"http://" + scrape + "/metrics"})
 
-	queued := time.Now()
 	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `
 with ws as (insert into workspaces (name) values ('callbacks') returning id),
@@ -61,12 +59,7 @@ select id, workspace_id, $1, 'succeeded', 1, 1 from task`, receiver.URL+"/hook")
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case at := <-delivered:
-		t.Logf("callback delivered %s after it was queued", at.Sub(queued))
-	case <-time.After(3 * time.Second):
-		t.Fatal("an idle scheduler did not deliver a queued callback within 3s")
-	}
+	testkit.Eventually(t, "the idle scheduler delivers the queued callback", delivered.Load)
 	cancel()
 	stopped()
 }

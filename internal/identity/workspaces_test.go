@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -106,26 +105,30 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.GetWorkspace(ctx, admin, "beta"); err != nil {
 		t.Fatalf("active workspace removed: %v", err)
 	}
-}
 
-func TestConcurrentDeletionKeepsOneWorkspace(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	admin := f.account("admin@example.com", true)
-	for _, name := range []string{"one", "two"} {
-		if _, err := f.id.CreateOwnedWorkspace(ctx, admin, name, nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "epsilon", nil); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select id from workspaces for update`); err != nil {
+		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
-	for i, name := range []string{"one", "two"} {
-		wg.Go(func() { _, errs[i] = f.id.DeleteWorkspace(ctx, admin, name) })
+	for n, name := range []string{"beta", "epsilon"} {
+		wg.Go(func() { _, errs[n] = f.id.DeleteWorkspace(ctx, admin, name) })
+	}
+	dbtest.WaitForLockWaits(t, f.pool, 2)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	wg.Wait()
 	if (errs[0] == nil) == (errs[1] == nil) || (apitypes.CodeOf(errs[0]) != apitypes.Conflict && apitypes.CodeOf(errs[1]) != apitypes.Conflict) {
-		t.Fatalf("results %v", errs)
+		t.Fatalf("concurrent deletes of the last two workspaces: %v", errs)
 	}
 }
 
@@ -350,48 +353,6 @@ func TestConcurrentAcceptIsSingleUse(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("%d accepts succeeded", count)
-	}
-}
-
-func TestAnswerRacingDeletionDoesNotDeadlock(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	admin := f.account("admin@example.com", true)
-	guest := f.account("guest@example.com", false)
-	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "keep", nil); err != nil {
-		t.Fatal(err)
-	}
-	for n := range 20 {
-		name := "race-" + string(rune('a'+n))
-		if _, err := f.id.CreateOwnedWorkspace(ctx, admin, name, nil); err != nil {
-			t.Fatal(err)
-		}
-		inv, err := f.id.Invite(ctx, admin, name, "guest@example.com", RoleMember)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token := f.invitationToken(inv.ID)
-		var wg sync.WaitGroup
-		var deleteErr, answerErr error
-		wg.Go(func() { _, deleteErr = f.id.DeleteWorkspace(ctx, admin, name) })
-		wg.Go(func() {
-			if n%2 == 0 {
-				_, _, answerErr = f.id.AcceptInvitation(ctx, guest, token)
-			} else {
-				answerErr = f.id.DeclineInvitation(ctx, token)
-			}
-		})
-		wg.Wait()
-		var pgErr *pgconn.PgError
-		for _, err := range []error{deleteErr, answerErr} {
-			if errors.As(err, &pgErr) {
-				t.Fatalf("round %d: %v", n, err)
-			}
-		}
-		if deleteErr != nil || (answerErr != nil && !errors.Is(answerErr, ErrNotFound)) {
-			t.Fatalf("round %d: delete %v, answer %v", n, deleteErr, answerErr)
-		}
 	}
 }
 

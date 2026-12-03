@@ -76,7 +76,7 @@ func TestSpawnedTasksRecordTheirLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := e.readTask(ctx, f.workspace, grandchild[0].ID)
+	view, err := e.GetTask(ctx, listen(t, pool), f.workspace, grandchild[0].ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func callbackEvents(t *testing.T, pool *pgxpool.Pool, task TaskID) []string {
 	return events
 }
 
-func TestTransitionsRecordCallbacksInTheirTransaction(t *testing.T) {
+func TestTransitionsRecordTheReleaseCallbacks(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
@@ -131,29 +131,5 @@ func TestTransitionsRecordCallbacksInTheirTransaction(t *testing.T) {
 	finish(t, e, quiet, AttemptSucceeded, nil)
 	if got := callbackEvents(t, pool, quiet.task); len(got) != 0 {
 		t.Fatalf("without callback_url: %v", got)
-	}
-}
-
-func TestStartFailedStopsOnlyAStartingContainerOfTheHost(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	ctx := t.Context()
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{}`)
-	host, container := placedContainer(t, pool, f, ContainerStarting, 1)
-
-	if err := e.StartFailed(ctx, compute.HostID(uuid.New()), container, "secret not found: X"); !errors.Is(err, ErrNotAssigned) {
-		t.Fatalf("another host = %v", err)
-	}
-	if err := e.StartFailed(ctx, host, container, "secret not found: X"); err != nil {
-		t.Fatal(err)
-	}
-	var state, reason, message string
-	if err := pool.QueryRow(ctx, "select state, stop_reason, exit_message from containers where id = $1", uuid.UUID(container)).
-		Scan(&state, &reason, &message); err != nil {
-		t.Fatal(err)
-	}
-	if state != "stopped" || reason != "start_failed" || message != "secret not found: X" {
-		t.Fatalf("container %s %s %q", state, reason, message)
 	}
 }

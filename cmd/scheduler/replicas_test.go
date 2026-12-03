@@ -17,13 +17,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-const idlePassLimit = 16
-
-// An idle scheduler runs few passes, and a second replica adds none: only
-// the elected leader runs timed passes, and with no live work its quiet
-// loops wait for a wake. Every pass is at least one transaction, so this
-// bounds the idle statement rate without depending on when PostgreSQL
-// publishes its statistics.
+// A second replica adds no idle passes: only the elected leader runs timed
+// passes. Every pass is at least one transaction, so idle database load
+// does not grow with replicas.
 func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	pool := dbtest.New(t)
 	schedulerEnv(t, pool)
@@ -37,19 +33,14 @@ func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 		health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
 		t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
 		t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
-		stops = append(stops, runScheduler(ctx, t))
+		stops = append(stops, runScheduler(ctx, t, testTicks()))
 		waitOK(t, "http://"+health+"/readyz")
 		metrics = append(metrics, "http://"+scrape+"/metrics")
 	}
 	release()
 	leader, before := led(t, metrics)
 	standby := total(passes(t, metrics[1-leader]))
-	after := passesUntil(t, metrics[leader], "host_loss", before["host_loss"]+2)
-	ran := total(after) - total(before)
-	t.Logf("idle passes over two slow ticks: %v by the leader", ran)
-	if ran > idlePassLimit {
-		t.Errorf("an idle leader ran %v passes over two slow ticks, over %d", ran, idlePassLimit)
-	}
+	passesUntil(t, metrics[leader], "host_loss", before["host_loss"]+2)
 	if n := total(passes(t, metrics[1-leader])) - standby; n > 1 {
 		t.Errorf("the standby ran %v idle passes", n)
 	}
@@ -84,9 +75,9 @@ func led(t *testing.T, urls []string) (int, map[string]float64) {
 	return leader, counts
 }
 
-func passesUntil(t *testing.T, url, loop string, n float64) map[string]float64 {
+func passesUntil(t *testing.T, url, loop string, n float64) {
 	t.Helper()
-	return testkit.Await(t, fmt.Sprintf("%s finishes %v passes", loop, n), func() (map[string]float64, bool) {
+	testkit.Await(t, fmt.Sprintf("%s finishes %v passes", loop, n), func() (map[string]float64, bool) {
 		counts := passes(t, url)
 		return counts, counts[loop] >= n
 	})

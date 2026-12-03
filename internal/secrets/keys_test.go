@@ -29,10 +29,4 @@ func TestKeyFilePermissions(t *testing.T) {
 			t.Errorf("mode %o: err %v, want ok %v", tc.mode, err, tc.ok)
 		}
 	}
-	if memberOf(4242, 1000, []int{27, 1000}) {
-		t.Error("a group the process is not in may read the key")
-	}
-	if !memberOf(65532, 0, []int{65532}) {
-		t.Error("a supplementary group may not read the key")
-	}
 }

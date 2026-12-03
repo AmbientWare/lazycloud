@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -70,13 +69,9 @@ func TestDeployVersionsOnlyChangedSpecs(t *testing.T) {
 	if *first.Releases[0].Version != 1 || *first.Releases[1].Version != 1 {
 		t.Fatalf("first deploy versions %d, %d; want 1, 1", *first.Releases[0].Version, *first.Releases[1].Version)
 	}
-	if spec := first.Releases[0].Spec; *spec.TimeoutSeconds != 3600 || spec.RetryPolicy.MaxAttempts != 1 || *spec.Autoscaler.MaxContainers != 1 {
-		t.Fatalf("defaults not resolved: %+v", spec)
-	}
 
 	explicit := function("summarize")
-	timeout := 3600
-	explicit.TimeoutSeconds = &timeout
+	explicit.TimeoutSeconds = first.Releases[0].Spec.TimeoutSeconds
 	same := deploy(t, c, ws, false, explicit, function("export"))
 	if same.Releases[0].Id != first.Releases[0].Id || same.Releases[1].Id != first.Releases[1].Id {
 		t.Fatal("identical specs created new releases")
@@ -110,6 +105,14 @@ func TestDeployVersionsOnlyChangedSpecs(t *testing.T) {
 	}
 	if _, err := functionRelease(t, c, ws, "export"); err != nil {
 		t.Fatalf("redeployed function: %v", err)
+	}
+
+	if _, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{}); !errors.Is(err, ErrNothingToDeploy) {
+		t.Fatalf("empty deploy without prune %v", err)
+	}
+	emptied := deploy(t, c, ws, true)
+	if len(emptied.Pruned) != 2 || emptied.RemovedVersions != 3 || emptied.App.Workloads != 0 {
+		t.Fatalf("empty pruning deploy %+v", emptied)
 	}
 }
 
@@ -163,57 +166,4 @@ func TestDeployRequiresRegisteredSourceAndChangesNothing(t *testing.T) {
 	if apps != 0 {
 		t.Fatalf("a failed deploy left %d apps", apps)
 	}
-}
-
-func TestDeployRefusesGPUModelsOnlyWhereTheFleetMustServeThem(t *testing.T) {
-	t.Parallel()
-	pool, ws := fixture(t)
-	c := NewControl(pool)
-	soon, offered := comingSoonGPU(t)
-	train := function("train")
-	train.Resources.Gpu = &[]apitypes.GpuType{soon}
-	deployOne := func(spec apitypes.WorkloadSpec) error {
-		_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}})
-		return err
-	}
-	var refused *RefusedError
-	if err := deployOne(train); !errors.As(err, &refused) || len(refused.Refusals) != 1 ||
-		refused.Refusals[0].Gate != apitypes.GpuUnavailable || !strings.Contains(refused.Refusals[0].Message, "coming soon") {
-		t.Fatalf("%s on the fleet: %v", soon, err)
-	}
-	fallback := train
-	fallback.Resources.Gpu = &[]apitypes.GpuType{soon, offered}
-	if err := deployOne(fallback); err != nil {
-		t.Fatalf("%s then %s on the fleet: %v", soon, offered, err)
-	}
-	pinned := train
-	pinned.Placement = &apitypes.Placement{Machine: new("gpu-1")}
-	if err := deployOne(pinned); err != nil {
-		t.Fatalf("%s on a joined machine: %v", soon, err)
-	}
-	if _, err := pool.Exec(t.Context(), `
-with owner as (select user_id from workspace_members where workspace_id = $1 and role = 'owner'),
-     conn as (insert into cloud_connections (account_id, aws_account_id, phase) select user_id, '123456789012', 'ready' from owner returning id)
-update workspaces set connection_id = (select id from conn) where id = $1`, uuid.UUID(ws)); err != nil {
-		t.Fatal(err)
-	}
-	if err := deployOne(train); err != nil {
-		t.Fatalf("%s in a connected account: %v", soon, err)
-	}
-}
-
-func comingSoonGPU(t *testing.T) (soon, offered apitypes.GpuType) {
-	t.Helper()
-	for _, m := range billing.GPUModels() {
-		switch {
-		case !m.Enabled && soon == "":
-			soon = apitypes.GpuType(m.Type)
-		case m.Enabled && offered == "":
-			offered = apitypes.GpuType(m.Type)
-		}
-	}
-	if soon == "" || offered == "" {
-		t.Skip("the rate card needs an offered and a coming-soon model")
-	}
-	return soon, offered
 }

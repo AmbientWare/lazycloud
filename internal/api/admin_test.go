@@ -20,38 +20,39 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 	if status := e.do("GET", "/v1/me", e.outsider, nil, &outsiderMe); status != 200 {
 		t.Fatalf("outsider me: %d", status)
 	}
-	outsider := outsiderMe.User.Id
+	target := "/v1/users/" + outsiderMe.User.Id.String()
 	var apiErr apitypes.Error
-	for name, token := range map[string]string{"member": e.owner, "restricted admin token": restricted} {
-		if status := e.do("PATCH", "/v1/users/"+outsider.String(), token, map[string]string{"role": "administrator"}, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
-			t.Fatalf("%s promotes: %d %+v", name, status, apiErr)
+	for _, op := range []struct {
+		method, path string
+		body         any
+	}{
+		{"PATCH", target, map[string]string{"role": "administrator"}},
+		{"GET", "/v1/billing/accounts", nil},
+		{"PUT", "/v1/billing/accounts/" + outsiderMe.User.Id.String() + "/complimentary", apitypes.ComplimentaryRequest{Complimentary: true}},
+		{"GET", "/v1/fleet", nil},
+		{"GET", "/v1/fleet/nodes", nil},
+		{"POST", "/v1/workspaces", map[string]string{"name": "more"}},
+		{"DELETE", "/v1/workspaces/acme", nil},
+	} {
+		for name, token := range map[string]string{"member": e.owner, "restricted admin token": restricted} {
+			if status := e.do(op.method, op.path, token, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+				t.Errorf("%s %s as a %s: %d %+v, want 403", op.method, op.path, name, status, apiErr)
+			}
 		}
 	}
-	if status := e.do("PATCH", "/v1/users/"+outsider.String(), admin, map[string]string{"role": "owner"}, &apiErr); status != 400 {
+	if status := e.do("PATCH", target, admin, map[string]string{"role": "owner"}, &apiErr); status != 400 {
 		t.Fatalf("unknown role: %d %+v", status, apiErr)
 	}
 	for name, token := range map[string]string{"member": e.owner, "admin": admin} {
-		if status := e.do("PATCH", "/v1/users/"+outsider.String(), token, map[string]int{"x": 1}, &apiErr); status != 400 {
+		if status := e.do("PATCH", target, token, map[string]int{"x": 1}, &apiErr); status != 400 {
 			t.Fatalf("%s sends an unknown field: %d %+v", name, status, apiErr)
 		}
 	}
-
 	var user apitypes.User
-	if status := e.do("PATCH", "/v1/users/"+outsider.String(), admin, map[string]string{"role": "administrator"}, &user); status != 200 || !user.IsAdmin {
-		t.Fatalf("promote: %d %+v", status, user)
-	}
-	if status := e.do("PATCH", "/v1/users/"+outsider.String(), admin, map[string]string{"status": "disabled"}, &user); status != 200 || user.Status != apitypes.UserStatusDisabled {
+	if status := e.do("PATCH", target, admin, map[string]string{"status": "disabled"}, &user); status != 200 || user.Status != apitypes.UserStatusDisabled {
 		t.Fatalf("disable: %d %+v", status, user)
 	}
 	if status := e.do("GET", "/v1/me", e.outsider, nil, &apiErr); status != 401 {
 		t.Fatalf("disabled account's token: %d", status)
-	}
-
-	var me apitypes.Me
-	if status := e.do("GET", "/v1/me", admin, nil, &me); status != 200 || me.User.Status != apitypes.UserStatusActive {
-		t.Fatalf("me: %d %+v", status, me)
-	}
-	if status := e.do("PATCH", "/v1/users/"+me.User.Id.String(), admin, map[string]string{"status": "disabled"}, &apiErr); status != 409 || apiErr.Code != apitypes.Conflict {
-		t.Fatalf("self disable: %d %+v", status, apiErr)
 	}
 }

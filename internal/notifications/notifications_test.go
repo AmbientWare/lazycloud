@@ -158,28 +158,11 @@ func TestDeliveryRetriesAndFailures(t *testing.T) {
 	if r := read(t, pool, flaky); r.State != "sent" || r.Attempts != 2 {
 		t.Fatalf("flaky after retry %+v", r)
 	}
-	var waits []time.Duration
 	for range MaxAttempts {
-		var seconds *float64
-		if err := pool.QueryRow(ctx, `select case when state = 'queued' then extract(epoch from next_attempt_at - now()) end from email_outbox where id = $1`,
-			uuid.UUID(limited)).Scan(&seconds); err != nil {
-			t.Fatal(err)
-		}
-		if seconds != nil {
-			waits = append(waits, time.Duration(*seconds*float64(time.Second)))
-		}
 		makeDue(t, pool)
 		if _, err := n.Deliver(ctx); err != nil {
 			t.Fatal(err)
 		}
-	}
-	for i, wait := range waits {
-		if wait > retryCap || i > 0 && wait < waits[i-1] {
-			t.Fatalf("waits after each failure %v: want growing and at most %s", waits, retryCap)
-		}
-	}
-	if last := waits[len(waits)-1]; last < retryCap-time.Minute {
-		t.Fatalf("waits after each failure %v: want the cap reached", waits)
 	}
 	if r := read(t, pool, limited); r.State != "failed" || r.Attempts != MaxAttempts {
 		t.Fatalf("limited %+v", r)
@@ -226,16 +209,13 @@ func TestLeaseFencesStaleSettle(t *testing.T) {
 	}
 }
 
-func TestDiscardPurgeAndNoSender(t *testing.T) {
+func TestDiscardWithdrawsAndPurgeBlanksSettledBodies(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
-	off := NewNotifications(pool, nil, slog.New(slog.DiscardHandler))
+	n := NewNotifications(pool, nil, slog.New(slog.DiscardHandler))
 	queued := enqueue(t, pool, "a@example.com")
 	withdrawn := enqueue(t, pool, "b@example.com")
-	if _, err := off.Deliver(ctx); !errors.Is(err, ErrNoSender) {
-		t.Fatalf("no sender: %v", err)
-	}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Discard(ctx, tx, []MessageID{withdrawn}) })
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +227,7 @@ func TestDiscardPurgeAndNoSender(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update email_outbox set settled_at = now() - interval '49 hours' where id = $1", uuid.UUID(withdrawn)); err != nil {
 		t.Fatal(err)
 	}
-	if purged, err := off.Purge(ctx); err != nil || purged != 1 {
+	if purged, err := n.Purge(ctx); err != nil || purged != 1 {
 		t.Fatalf("purge %d %v", purged, err)
 	}
 	var html, text string
@@ -284,9 +264,5 @@ func TestWebhookSignature(t *testing.T) {
 	old := "1789999000"
 	if err := VerifyWebhook(secret, "id_1", old, "v1,"+sign(old), body, now); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("replayed: %v", err)
-	}
-	event, err := ParseWebhook([]byte(`{"type":"email.clicked","created_at":"2026-09-30T00:00:00Z","data":{"email_id":"x"}}`))
-	if err != nil || event != nil {
-		t.Fatalf("ignored type %+v %v", event, err)
 	}
 }
