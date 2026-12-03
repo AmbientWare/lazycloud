@@ -24,9 +24,12 @@ your terminal, and approve.
 lazycloud example download quickstart
 cd quickstart
 uv sync
+uv run lazycloud stack init
 ```
 
-It contains `quickstart.py`:
+`stack init` adds [skills and rules](/getting-started/agents#give-the-agent-skills-and-rules)
+that a coding agent follows in this project. The project contains
+`quickstart.py`:
 
 ```python
 from pydantic import BaseModel

@@ -20,6 +20,7 @@ needs no repository access, GitHub token, or LazyCloud login.
 lazycloud example download image-studio
 cd image-studio
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run python -m image_studio.configure
 uv run lazycloud deploy image_studio.app:app
@@ -29,7 +30,8 @@ Running this example uses a GPU and incurs compute and storage charges;
 downloading and `uv sync` create no cloud resources.
 
 Each project has its source, a README, and a `pyproject.toml` pinned to the
-installed SDK release. `uv sync` creates the lockfile.
+installed SDK release. `uv sync` creates the lockfile. `stack init` adds the
+[agent skills and rules](/cli/stack).
 
 `--output` picks another directory:
 

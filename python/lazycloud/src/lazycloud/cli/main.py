@@ -34,6 +34,7 @@ from lazycloud.cli.resources import (
 from lazycloud.cli.secrets import secret_app
 from lazycloud.cli.serve import serve
 from lazycloud.cli.ssh import ssh, ssh_cert, ssh_config, ssh_proxy
+from lazycloud.cli.stack import stack_app
 from lazycloud.cli.tasks import task_app
 from lazycloud.cli.update import update
 from lazycloud.cli.volumes import volume_app, volume_cp, volume_ls, volume_mv, volume_rm
@@ -105,6 +106,7 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("disk", disk_app),
     ("artifact", artifact_app),
     ("example", example_app),
+    ("stack", stack_app),
     ("workspace", workspace_app),
     ("cloud", cloud_app),
     ("compute", compute_app),

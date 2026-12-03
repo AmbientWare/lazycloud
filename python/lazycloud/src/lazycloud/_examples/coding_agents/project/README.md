@@ -10,6 +10,7 @@ this downloaded project directory:
 
 ```bash
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run python -m coding_agents.configure
 uv run lazycloud deploy coding_agents.app:app
@@ -33,6 +34,9 @@ when you no longer need them.
 [Full guide](https://docs.lazycloud.dev/examples/coding-agents)
 
 ## Keep your project reproducible
+
+`stack init` writes agent skills to `.agents/skills` and a rules section to
+`AGENTS.md`. Commit them with your code.
 
 `pyproject.toml` pins the SDK version that supplied this example. `uv sync`
 creates the local environment and `uv.lock`. Commit the lockfile with your

@@ -4,6 +4,7 @@ Run these commands from this downloaded project directory:
 
 ```bash
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run lazycloud run app:create_report
 ```
@@ -21,6 +22,9 @@ retention. Remove the returned artifact and the volume when you no longer need t
 [Full guide](https://docs.lazycloud.dev/concepts/artifacts)
 
 ## Keep your project reproducible
+
+`stack init` writes agent skills to `.agents/skills` and a rules section to
+`AGENTS.md`. Commit them with your code.
 
 `pyproject.toml` pins the SDK version that supplied this example. `uv sync`
 creates the local environment and `uv.lock`. Commit the lockfile with your code;

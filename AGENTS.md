@@ -173,6 +173,34 @@ came with.
 - `caucus` when asked for a panel of reviewers on code, a design, a document
   or marketing content.
 
+### Engineering principles
+
+These skills come from [pstack](https://github.com/cursor/plugins/tree/main/pstack)
+under the MIT license in `.agents/skills/no-comments/LICENSE`, kept as
+written, steps included, so they can be refreshed from it. They do not load on their own:
+read `.agents/skills/<name>/SKILL.md` when its moment comes. Where one
+disagrees with this file, this file wins.
+
+- Designing: `architect`, `principle-foundational-thinking`,
+  `principle-model-the-domain`, `principle-type-system-discipline`,
+  `typescript-best-practices`, `principle-redesign-from-first-principles`,
+  `principle-experience-first`.
+- Boundaries and shared state: `principle-boundary-discipline`,
+  `principle-separate-before-serializing-shared-state`,
+  `principle-make-operations-idempotent`.
+- Changing code: `principle-subtract-before-you-add`,
+  `principle-laziness-protocol`, `principle-minimize-reader-load`,
+  `principle-migrate-callers-then-delete-legacy-apis`,
+  `principle-outcome-oriented-execution`,
+  `principle-sequence-verifiable-units`, `principle-build-the-lever`.
+- Bugs: `principle-fix-root-causes`, `principle-attack-the-premise`, `tdd`.
+- Tests: `principle-test-behavior-not-implementation`.
+- Before calling work done: `principle-prove-it-works`, `blast-radius`,
+  `why`.
+- Numbers: `principle-explain-the-number`, `benchmark-checklist`.
+- A correction given twice: `correct`,
+  `principle-encode-lessons-in-structure`.
+
 ## Safety and delivery
 
 - Inspect dirty trees and preserve unrelated work. Never copy another

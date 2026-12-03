@@ -10,6 +10,7 @@ Run these commands from this downloaded project directory:
 
 ```bash
 uv sync
+uv run lazycloud stack init
 uv run lazycloud login
 uv run python -m image_studio.configure
 uv run lazycloud deploy image_studio.app:app
@@ -36,6 +37,9 @@ artifacts.
 [Full guide](https://docs.lazycloud.dev/examples/image-studio)
 
 ## Keep your project reproducible
+
+`stack init` writes agent skills to `.agents/skills` and a rules section to
+`AGENTS.md`. Commit them with your code.
 
 `pyproject.toml` pins the SDK version that supplied this example. `uv sync`
 creates the local environment and `uv.lock`. Commit the lockfile with your

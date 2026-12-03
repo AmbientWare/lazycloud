@@ -1,0 +1,39 @@
+---
+title: "stack"
+description: "Install and update the agent skills and project rules that ship with the client."
+---
+
+[Use LazyCloud from a coding agent](/getting-started/agents#give-the-agent-skills-and-rules)
+covers what the stack contains.
+
+## lazycloud stack init
+
+```bash
+uv run lazycloud stack init [PATH] [--force]
+```
+
+Writes the skills to `.agents/skills`, links them into `.claude/skills`, and
+adds a marked rules section to `AGENTS.md` in `PATH`, the current directory
+by default. It needs no sign-in and creates no cloud resources. A project
+that already has the stack is left alone, and the command points at
+`stack update`.
+
+## lazycloud stack update
+
+```bash
+uv run lazycloud update
+uv run lazycloud stack update [PATH] [--force]
+```
+
+Replaces the installed skills and the marked rules with the ones in this
+client. Rules outside the markers and skills of your own stay as they are.
+
+## Existing files
+
+Both commands check every destination first and write nothing if a skill of
+the same name exists that the stack didn't install. `--force` replaces one
+in `.agents/skills`. An entry of the same name in `.claude/skills` is never
+replaced, so remove or rename it first.
+
+`lazycloud --json stack init` and `lazycloud --json stack update` print the
+rules file and the skill names as JSON.
