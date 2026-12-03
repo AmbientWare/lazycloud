@@ -38,6 +38,9 @@ uv run lazycloud deploy app:app
 stored, so a CI job needs no `lazycloud login` step. `LAZYCLOUD_HOME` moves the
 state directory away from `~/.lazycloud` if the job cannot write there.
 
+An agent with the [`cicd` skill](/getting-started/agents#give-the-agent-skills-and-rules)
+writes the GitHub Actions workflow for you.
+
 To store a token instead of exporting it each time:
 
 ```bash
