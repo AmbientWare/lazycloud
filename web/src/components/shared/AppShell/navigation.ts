@@ -1,14 +1,19 @@
-import { Activity, ChartNoAxesCombined, Database, LayoutGrid } from "lucide-react";
+import { Activity, ChartNoAxesCombined, Database, LayoutGrid, Network } from "lucide-react";
 
 export type NavItem = {
   label: string;
   segment: string;
   to:
-    "/w/$workspace/apps" | "/w/$workspace/tasks" | "/w/$workspace/storage" | "/w/$workspace/usage";
+    | "/w/$workspace/apps"
+    | "/w/$workspace/tasks"
+    | "/w/$workspace/storage"
+    | "/w/$workspace/usage"
+    | "/w/$workspace/map";
   icon: typeof LayoutGrid;
 };
 
 export const primaryNav: NavItem[] = [
+  { label: "Map", segment: "map", to: "/w/$workspace/map", icon: Network },
   { label: "Apps", segment: "apps", to: "/w/$workspace/apps", icon: LayoutGrid },
   { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
   { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: Database },
@@ -23,7 +28,7 @@ export function workspaceLandingPath(
   nextBase: string,
 ): string {
   const relative = pathname.startsWith(currentBase) ? pathname.slice(currentBase.length) : "";
-  const segment = relative.split("/").filter(Boolean)[0] ?? "apps";
-  if (!topLevelDestinations.has(segment)) return `${nextBase}/apps`;
+  const segment = relative.split("/").filter(Boolean)[0] ?? "map";
+  if (!topLevelDestinations.has(segment)) return `${nextBase}/map`;
   return `${nextBase}/${segment}`;
 }

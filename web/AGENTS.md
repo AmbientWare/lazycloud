@@ -89,4 +89,5 @@ scenes read theme variables with `getComputedStyle` or take colors from
 - Chart axes use 11px ticks.
 - Motion: 150ms color transitions on hover, 180ms `view-enter` and
   `content-transition`, 200ms for expanding and confirming, `pulse-live`
-  only on a live dot. All of it stops under `prefers-reduced-motion`.
+  only on a live dot, 600ms for the map moving its nodes and refitting.
+  All of it stops under `prefers-reduced-motion`.

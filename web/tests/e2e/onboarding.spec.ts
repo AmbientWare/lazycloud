@@ -92,5 +92,5 @@ test("device approval page approves a pending CLI sign-in", async ({ page }) => 
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText("CLI connected")).toBeVisible();
   await page.getByRole("link", { name: "Go to dashboard" }).click();
-  await expect(page).toHaveURL(/\/w\/acme\/apps\/?$/);
+  await expect(page).toHaveURL(/\/w\/acme\/map\/?$/);
 });

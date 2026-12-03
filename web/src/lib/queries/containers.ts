@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, mutationOptions, queryOptions } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
+import { allPages } from "@/lib/queries/infinite-list";
 
 import {
   LIVE_LIST_MAX_PAGES,
@@ -37,6 +38,29 @@ export function containersQueryOptions(
     },
     getNextPageParam: nextListCursor,
     maxPages: LIVE_LIST_MAX_PAGES,
+    enabled,
+    meta: criticalLiveQueryMeta,
+  });
+}
+
+const LIVE_CONTAINER_PAGE = 1000;
+
+export function liveContainersQueryOptions(workspace: string, enabled: boolean) {
+  return queryOptions({
+    queryKey: workspaceQueryKeys.containers.live(workspace),
+    queryFn: ({ signal }) =>
+      allPages(async (cursor) => {
+        const page = await ok(
+          api.GET("/v1/workspaces/{workspace}/containers", {
+            params: {
+              path: { workspace },
+              query: { live: true, limit: LIVE_CONTAINER_PAGE, cursor },
+            },
+            signal,
+          }),
+        );
+        return { items: page.containers, next: page.next_cursor };
+      }),
     enabled,
     meta: criticalLiveQueryMeta,
   });

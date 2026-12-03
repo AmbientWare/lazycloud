@@ -61,8 +61,8 @@ test("a signed-out visitor is sent to sign in, and a session opens the dashboard
   );
 
   await signIn(page, baseURL!);
-  await expect(page).toHaveURL(new RegExp(`/w/${workspace}/apps$`));
-  await expect(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/w/${workspace}/map$`));
+  await expect(page.getByRole("heading", { name: "Map", exact: true })).toBeVisible();
 });
 
 test("an administrator creates, renames, invites to and deletes a workspace", async ({

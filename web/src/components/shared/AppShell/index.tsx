@@ -16,7 +16,7 @@ import { LogoMark, Wordmark } from "@/components/shared/Wordmark";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useWorkspace } from "@/lib/workspace-context";
-import { cn } from "@/lib/utils";
+import { cn, isEditableTarget } from "@/lib/utils";
 
 const GlobalSearch = lazy(() =>
   import("@/components/shared/AppShell/GlobalSearch").then((module) => ({
@@ -72,11 +72,7 @@ export function AppShell() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      const isEditable =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable);
+      const isEditable = isEditableTarget(event.target);
       const commandSearch = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
       const slashSearch = event.key === "/" && !isEditable;
       if (!commandSearch && !slashSearch) return;
@@ -160,7 +156,7 @@ function DesktopRail({
     <aside className="hidden w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex">
       <div className="flex h-14 shrink-0 items-center px-3">
         <Link
-          to="/w/$workspace/apps"
+          to="/w/$workspace/map"
           params={{ workspace: workspace.name }}
           className="min-w-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         >
@@ -254,9 +250,9 @@ function MobileHeader({
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card/45 px-3 lg:hidden">
       <Link
-        to="/w/$workspace/apps"
+        to="/w/$workspace/map"
         params={{ workspace: workspace.name }}
-        aria-label="Apps"
+        aria-label="Map"
         className="flex size-8 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <LogoMark />
@@ -358,7 +354,7 @@ function MobileNavigation({ path, basePath }: { path: string; basePath: string }
   return (
     <nav
       aria-label="Mobile navigation"
-      className="grid h-14 shrink-0 grid-cols-4 border-t border-sidebar-border bg-sidebar/90 shadow-lg lg:hidden"
+      className="grid h-14 shrink-0 grid-cols-5 border-t border-sidebar-border bg-sidebar/90 shadow-lg lg:hidden"
     >
       {primaryNav.map((item) => {
         const Icon = item.icon;

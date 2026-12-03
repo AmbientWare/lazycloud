@@ -14,3 +14,12 @@ export function pickOption<T extends string>(value: unknown, options: readonly T
     ? (value as T)
     : undefined;
 }
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  );
+}

@@ -50,7 +50,7 @@ describe("workspace deletion controller", () => {
     ]);
     expect(queryClient.getQueryData(["global", "health"])).toBe("healthy");
     expect(rememberWorkspaceName).toHaveBeenCalledWith(sibling.name);
-    expect(replacePath).toHaveBeenCalledWith("/w/default/apps");
+    expect(replacePath).toHaveBeenCalledWith("/w/default/map");
   });
 });
 
