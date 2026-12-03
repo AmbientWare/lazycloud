@@ -208,6 +208,13 @@ func (c *container) addStage(kind hostproto.StartupStageKind, started, finished 
 	c.report()
 }
 
+func (c *container) startingOrBuilding() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	starting := c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING || c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
+	return starting || c.isBuild && c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
+}
+
 func (c *container) reachable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

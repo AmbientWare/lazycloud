@@ -4,8 +4,13 @@ package agent
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +20,26 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
+
+func cutOnce(t *testing.T, offer *hostproto.UpdateAgent) *hostproto.UpdateAgent {
+	t.Helper()
+	var cut atomic.Bool
+	target, err := url.Parse(offer.GetUrl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cut.CompareAndSwap(false, true) {
+			w.Header().Set("Content-Length", "1024")
+			_, _ = w.Write([]byte("cut"))
+			panic(http.ErrAbortHandler)
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return &hostproto.UpdateAgent{Version: offer.GetVersion(), Url: server.URL + "/release.tar.gz", Sha256: offer.GetSha256()}
+}
 
 func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
 	t.Parallel()
@@ -37,7 +62,7 @@ func TestAgentUpdatesItselfAndCommitsTheRelease(t *testing.T) {
 	id := e.startReady(s, 1)
 
 	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "0.9.0", agenttest.Release(t, "0.9.0"))}})
-	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: serveRelease(t, "2.0.0", agenttest.Release(t, "2.0.0"))}})
+	s.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Update{Update: cutOnce(t, serveRelease(t, "2.0.0", agenttest.Release(t, "2.0.0")))}})
 	if err := first.exited(t); !errors.Is(err, ErrUpdateInstalled) {
 		t.Fatalf("Run returned %v", err)
 	}

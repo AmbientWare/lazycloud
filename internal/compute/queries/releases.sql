@@ -18,8 +18,10 @@ update agent_releases set target = false where target and version <> @version;
 -- name: SetTargetRelease :execrows
 update agent_releases set target = true where version = @version;
 
--- name: AgentUpdate :one
-select version, architecture, sha256 from agent_updates where host_id = @id;
-
--- name: MarkUpdating :exec
-update hosts set updating_until = now() + make_interval(secs => @seconds::float8) where id = @id;
+-- name: OfferAgentUpdate :one
+update hosts h
+set updating_until = now() + make_interval(secs => @window_seconds::float8)
+from agent_updates u
+where h.id = @id and u.host_id = h.id
+  and (h.updating_until is null or h.updating_until < now() - make_interval(secs => @retry_seconds::float8))
+returning u.version, u.architecture, u.sha256;

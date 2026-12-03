@@ -110,7 +110,7 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	for range 40 {
 		host := compute.NewTestHost(t, o.pool, compute.TestHost{})
 		openAgent(t, o, host, "1.0.0", "")
-		update, err := o.compute.UpdateFor(ctx, host)
+		update, err := o.compute.OfferUpdate(ctx, host)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,9 +121,6 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	}
 	if reached == 0 || reached == 40 {
 		t.Fatalf("a 50%% rollout reached %d of 40 hosts", reached)
-	}
-	if err := o.compute.UpdateSent(ctx, updating); err != nil {
-		t.Fatal(err)
 	}
 	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(updating))
 	stale, err := compute.StaleHosts(ctx, o.pool, nil, 100)
@@ -139,7 +136,8 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	if err := o.compute.PublishAgentRelease(ctx, release); err != nil {
 		t.Fatalf("narrow the rollout: %v", err)
 	}
-	if update, err := o.compute.UpdateFor(ctx, updating); err != nil || update != nil {
+	openAgent(t, o, updating, "1.0.0", "")
+	if update, err := o.compute.OfferUpdate(ctx, updating); err != nil || update != nil {
 		t.Fatalf("a 0%% rollout offered %+v %v", update, err)
 	}
 
@@ -166,16 +164,16 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	same := compute.NewTestHost(t, o.pool, compute.TestHost{})
 	openAgent(t, o, same, "3.0.0", "")
 	publishBuild("4.0.0", build("4.0.0", "agent"))
-	if update, err := o.compute.UpdateFor(ctx, same); err != nil || update != nil {
+	if update, err := o.compute.OfferUpdate(ctx, same); err != nil || update != nil {
 		t.Fatalf("update for a host of the target's build: %+v %v", update, err)
 	}
 	publishBuild("5.0.0", build("5.0.0", "agent v5"))
-	if update, err := o.compute.UpdateFor(ctx, same); err != nil || update == nil || update.Version != "5.0.0" {
+	if update, err := o.compute.OfferUpdate(ctx, same); err != nil || update == nil || update.Version != "5.0.0" {
 		t.Fatalf("update for a host of another build: %+v %v", update, err)
 	}
 }
 
-func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
+func TestAHostTakesWorkThroughAnUpdateAndIsOfferedAFailedOneAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o := newOwners(t, machineConfig())
@@ -188,27 +186,49 @@ func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
-	if n := place(t, o); n != 0 {
-		t.Fatalf("placed %d containers on a host due an agent update", n)
+	offered := func() bool {
+		t.Helper()
+		update, err := o.compute.OfferUpdate(ctx, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return update != nil
 	}
-	if update, err := o.compute.UpdateFor(ctx, host); err != nil || update == nil || update.Version != "2.0.0" {
-		t.Fatalf("update for an old agent: %+v %v", update, err)
+	windowEnded := func(ago string) {
+		t.Helper()
+		dbtest.Exec(t, o.pool, "update hosts set updating_until = now() - $2::interval where id = $1", uuid.UUID(host), ago)
+	}
+	takesWork := func(when string) {
+		t.Helper()
+		pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 100, gib/8)
+		if n := place(t, o); n != 1 {
+			t.Fatalf("placed %d containers on a host %s, want 1", n, when)
+		}
+	}
+	takesWork("due an agent update")
+	if !offered() || offered() {
+		t.Fatal("want one offer per update window")
+	}
+	takesWork("installing an agent update")
+	windowEnded("1 second")
+	if offered() {
+		t.Fatal("the update was offered again as soon as its window ended")
+	}
+	windowEnded("1 day")
+	if !offered() {
+		t.Fatal("an update that did not install was not offered again")
+	}
+	openAgent(t, o, host, "1.0.0", "")
+	if !offered() {
+		t.Fatal("a new session was not offered the update")
+	}
+	openAgent(t, o, host, "1.0.0", "2.0.0")
+	if offered() {
+		t.Fatal("a host that rolled back from the release was offered it again")
 	}
 	openAgent(t, o, host, "2.0.0", "")
-	if n := place(t, o); n != 1 {
-		t.Fatalf("placed %d containers once the host runs the target, want 1", n)
-	}
-	if got := dbtest.One[*uuid.UUID](t, o.pool, "select host_id from containers where id = $1", container); got == nil || *got != uuid.UUID(host) {
-		t.Fatalf("container on %v, want %s", got, host)
-	}
-
-	rejected := compute.NewTestHost(t, o.pool, compute.TestHost{})
-	openAgent(t, o, rejected, "1.0.0", "2.0.0")
-	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 1000, gib)
-	pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 3000, gib)
-	if n := place(t, o); n != 2 {
-		t.Fatalf("placed %d containers with a host that rolled back from the target, want 2", n)
+	if offered() {
+		t.Fatal("a host on the target release was offered it")
 	}
 }
 

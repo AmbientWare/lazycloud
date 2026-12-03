@@ -36,23 +36,6 @@ func (q *Queries) AgentRelease(ctx context.Context, version string) (AgentReleas
 	return i, err
 }
 
-const agentUpdate = `-- name: AgentUpdate :one
-select version, architecture, sha256 from agent_updates where host_id = $1
-`
-
-type AgentUpdateRow struct {
-	Version      string
-	Architecture string
-	Sha256       string
-}
-
-func (q *Queries) AgentUpdate(ctx context.Context, id uuid.UUID) (AgentUpdateRow, error) {
-	row := q.db.QueryRow(ctx, agentUpdate, id)
-	var i AgentUpdateRow
-	err := row.Scan(&i.Version, &i.Architecture, &i.Sha256)
-	return i, err
-}
-
 const clearTargetRelease = `-- name: ClearTargetRelease :exec
 update agent_releases set target = false where target and version <> $1
 `
@@ -62,18 +45,32 @@ func (q *Queries) ClearTargetRelease(ctx context.Context, version string) error 
 	return err
 }
 
-const markUpdating = `-- name: MarkUpdating :exec
-update hosts set updating_until = now() + make_interval(secs => $1::float8) where id = $2
+const offerAgentUpdate = `-- name: OfferAgentUpdate :one
+update hosts h
+set updating_until = now() + make_interval(secs => $1::float8)
+from agent_updates u
+where h.id = $2 and u.host_id = h.id
+  and (h.updating_until is null or h.updating_until < now() - make_interval(secs => $3::float8))
+returning u.version, u.architecture, u.sha256
 `
 
-type MarkUpdatingParams struct {
-	Seconds float64
-	ID      uuid.UUID
+type OfferAgentUpdateParams struct {
+	WindowSeconds float64
+	ID            uuid.UUID
+	RetrySeconds  float64
 }
 
-func (q *Queries) MarkUpdating(ctx context.Context, arg MarkUpdatingParams) error {
-	_, err := q.db.Exec(ctx, markUpdating, arg.Seconds, arg.ID)
-	return err
+type OfferAgentUpdateRow struct {
+	Version      string
+	Architecture string
+	Sha256       string
+}
+
+func (q *Queries) OfferAgentUpdate(ctx context.Context, arg OfferAgentUpdateParams) (OfferAgentUpdateRow, error) {
+	row := q.db.QueryRow(ctx, offerAgentUpdate, arg.WindowSeconds, arg.ID, arg.RetrySeconds)
+	var i OfferAgentUpdateRow
+	err := row.Scan(&i.Version, &i.Architecture, &i.Sha256)
+	return i, err
 }
 
 const setTargetRelease = `-- name: SetTargetRelease :execrows

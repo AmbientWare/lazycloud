@@ -36,7 +36,6 @@ type FleetHost struct {
 	Protected             bool
 	StartRefused          bool
 	Requested             bool
-	UpdateDue             bool
 	ReserveMode           *ReserveMode
 	HibernationConfigured bool
 	Stoppable             bool
@@ -52,13 +51,6 @@ type FleetHost struct {
 }
 
 func (h FleetHost) market() ReserveMarket { return reserveMarketOf(h.Market, h.GPU) }
-
-func (h FleetHost) free() FleetCapacity {
-	if h.UpdateDue {
-		return FleetCapacity{}
-	}
-	return h.room()
-}
 
 func (h FleetHost) room() FleetCapacity { return h.Usable.Minus(h.Load).Clamp() }
 
@@ -81,13 +73,6 @@ func (h FleetHost) capacity() HostCapacity {
 	}
 	if t, ok := CatalogTypeNamed(h.InstanceType); ok {
 		room.FreeDiskSlots = max(0, t.DiskSlots()-h.UsedDisks)
-	}
-	return room
-}
-
-func forWork(h FleetHost, room HostCapacity) HostCapacity {
-	if h.UpdateDue {
-		room.FreeCPUMillis, room.FreeMemoryBytes, room.FreeGPUs, room.FreeDiskSlots = 0, 0, 0, 0
 	}
 	return room
 }
@@ -506,7 +491,7 @@ func take(bins []bin, rooms []HostCapacity, it coverItem, floor FleetCapacity) i
 	i := ChooseHost(rooms, it.need, floor)
 	if i >= 0 {
 		bins[i].room.Reserve(it.need)
-		rooms[i] = forWork(*bins[i].host, bins[i].room)
+		rooms[i] = bins[i].room
 	}
 	return i
 }
@@ -514,7 +499,7 @@ func take(bins []bin, rooms []HostCapacity, it coverItem, floor FleetCapacity) i
 func binRooms(bins []bin) []HostCapacity {
 	rooms := make([]HostCapacity, len(bins))
 	for i, b := range bins {
-		rooms[i] = forWork(*b.host, b.room)
+		rooms[i] = b.room
 	}
 	return rooms
 }
@@ -543,7 +528,7 @@ func (ps *pass) cover(items []coverItem) {
 		}
 		if i := ps.boughtBin(it, ready, readyRooms); i >= 0 {
 			ready[i].room.Reserve(it.need)
-			readyRooms[i] = forWork(*ready[i].host, ready[i].room)
+			readyRooms[i] = ready[i].room
 			ready[i].host.Load = ready[i].host.Load.Plus(reservedShape(it.need))
 			ps.claimed[ready[i].host.ID] = true
 			ps.plan.Waits[it.wait].Host = it.bought
@@ -557,14 +542,10 @@ func (ps *pass) cover(items []coverItem) {
 		if it.bought != nil {
 			if i := slices.IndexFunc(coming, func(b bin) bool { return b.host.ID == *it.bought }); i >= 0 {
 				coming[i].room.Reserve(it.need)
-				comingRooms[i] = forWork(*coming[i].host, coming[i].room)
+				comingRooms[i] = coming[i].room
 				coming[i].host.Load = coming[i].host.Load.Plus(reservedShape(it.need))
 				ps.claimed[coming[i].host.ID] = true
 				ps.provisioning(it, new(coming[i].host.ID), nil)
-				continue
-			}
-			if i := slices.IndexFunc(ready, func(b bin) bool { return b.host.ID == *it.bought && b.host.UpdateDue }); i >= 0 {
-				ps.provisioning(it, new(ready[i].host.ID), nil)
 				continue
 			}
 		}
@@ -605,7 +586,7 @@ func (ps *pass) comingFor(coming []bin, rooms []HostCapacity, it coverItem, floo
 		return -1
 	}
 	coming[i].room.Reserve(it.need)
-	rooms[i] = forWork(*h, coming[i].room)
+	rooms[i] = coming[i].room
 	return i
 }
 
@@ -1128,7 +1109,7 @@ func (ps *pass) shortReason(m ReserveMarket, need Requirement, reserve bool) Cap
 }
 
 func (ps *pass) warmFree(v *marketView) FleetCapacity {
-	return totalOf(ps.inMarket(v.m, serving), func(h *FleetHost) FleetCapacity { return h.free() })
+	return totalOf(ps.inMarket(v.m, serving), func(h *FleetHost) FleetCapacity { return h.room() })
 }
 
 func (ps *pass) warmPending(v *marketView) FleetCapacity {

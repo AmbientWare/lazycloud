@@ -38,7 +38,7 @@ func (ps *pass) keep(v *marketView) {
 }
 
 func (ps *pass) stays(h FleetHost) bool {
-	return busy(h) || ps.claimed[h.ID] || starting(h) && !h.Requested || h.UpdateDue || h.Requested && h.Replaces != nil
+	return busy(h) || ps.claimed[h.ID] || starting(h) && !h.Requested || h.Requested && h.Replaces != nil
 }
 
 func (ps *pass) leaving(v *marketView, h FleetHost) bool {

@@ -120,6 +120,26 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	}
 }
 
+func TestAHostWhoseUpdateDidNotInstallIsAskedForItsProofNotLeftPreparing(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	release := compute.AgentRelease{Version: "v2", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}, RolloutPercent: 100}
+	if err := h.compute.PublishAgentRelease(t.Context(), release); err != nil {
+		t.Fatal(err)
+	}
+	host, ctx := h.enroll()
+	stream := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Updatable: true})
+	for receive(t, stream).GetUpdate().GetVersion() != "v2" {
+	}
+	h.waitPhase(host, "ready")
+	dbtest.Exec(t, h.pool, `update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop',
+updating_until = now() - interval '1 second' where id = $1`, uuid.UUID(host))
+	answer(t, stream, readyFor(prepareReserve(t, stream)))
+	if r := h.waitPhase(host, "ready"); !strings.Contains(r.message, "v1") {
+		t.Fatalf("returned with %q, want the old release named", r.message)
+	}
+}
+
 func TestReserveRefusesUnprovenHosts(t *testing.T) {
 	t.Parallel()
 	h := start(t)
