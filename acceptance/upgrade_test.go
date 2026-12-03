@@ -104,8 +104,8 @@ func TestAnOldAgentWithALiveVolumeUpdates(t *testing.T) {
 
 // An agent of the release this change replaces that restarts after the
 // target moved on, as a reserve resumed from an older release does, takes
-// no work until it runs the target, then runs it.
-func TestAnOldAgentRestartingAfterTheTargetChangedTakesNoWorkUntilItUpdates(t *testing.T) {
+// work while it moves to the target.
+func TestAnOldAgentRestartingAfterTheTargetChangedServesWhileItUpdates(t *testing.T) {
 	t.Parallel()
 	old := oldRelease(t)
 	dist := t.TempDir()
@@ -132,14 +132,8 @@ func TestAnOldAgentRestartingAfterTheTargetChangedTakesNoWorkUntilItUpdates(t *t
 	request.Go(func() { first = p.get(ctx, hits) })
 	testkit.Eventually(t, "the restarted host to run "+head.version, func() bool {
 		var version string
-		var assigned int
-		if err := p.pool.QueryRow(ctx, `select h.agent_version, count(c.id)
-from hosts h left join containers c on c.host_id = h.id
-where h.state = 'online' group by h.agent_version`).Scan(&version, &assigned); err != nil {
+		if err := p.pool.QueryRow(ctx, "select agent_version from hosts where state = 'online'").Scan(&version); err != nil {
 			return false
-		}
-		if version == old.version && assigned > 0 {
-			t.Fatalf("%d containers assigned to the host on the old release", assigned)
 		}
 		return version == head.version
 	})

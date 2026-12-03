@@ -126,8 +126,10 @@ func (q *Queries) ReserveProofHost(ctx context.Context, arg ReserveProofHostPara
 }
 
 const reserveSessionHost = `-- name: ReserveSessionHost :one
-select phase, phase_at, reserve_mode, gpu_count, coalesce(updating_until > now(), false)::bool as updating
-from hosts where id = $1
+select h.phase, h.phase_at, h.reserve_mode, h.gpu_count,
+       coalesce(h.updating_until > now(),
+                exists (select 1 from agent_updates u where u.host_id = h.id))::bool as updating
+from hosts h where h.id = $1
 `
 
 type ReserveSessionHostRow struct {

@@ -34,5 +34,4 @@ where h.state = 'online'
   and h.phase = 'ready'
   and h.capacity_state = 'available'
   and h.last_seen_at >= now() - make_interval(secs => @timeout_seconds::float8)
-  and not exists (select 1 from agent_updates u where u.host_id = h.id)
 order by h.id;

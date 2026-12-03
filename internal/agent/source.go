@@ -89,7 +89,40 @@ func endedByLeaderContext(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// downloadStall is how long a download may deliver nothing before it is
+// abandoned: a peer that stops sending never closes the connection.
+const downloadStall = 30 * time.Second
+
+var errDownloadStalled = errors.New("the download stalled")
+
+type stallWatch struct {
+	body  io.Reader
+	timer *time.Timer
+}
+
+func (w *stallWatch) Read(p []byte) (int, error) {
+	n, err := w.body.Read(p)
+	if err != nil {
+		w.timer.Stop()
+	} else {
+		w.timer.Reset(downloadStall)
+	}
+	return n, err
+}
+
 func fetchVerified(ctx context.Context, client *http.Client, url, digest string, limit int64, consume func(io.Reader) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(downloadStall, func() { cancel(errDownloadStalled) })
+	defer timer.Stop()
+	err := fetchWatched(ctx, client, url, digest, limit, timer, consume)
+	if err != nil && errors.Is(context.Cause(ctx), errDownloadStalled) {
+		return errDownloadStalled
+	}
+	return err
+}
+
+func fetchWatched(ctx context.Context, client *http.Client, url, digest string, limit int64, timer *time.Timer, consume func(io.Reader) error) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("URL: %w", err)
@@ -103,7 +136,7 @@ func fetchVerified(ctx context.Context, client *http.Client, url, digest string,
 		return fmt.Errorf("HTTP %d", response.StatusCode)
 	}
 	hash := sha256.New()
-	limited := &io.LimitedReader{R: response.Body, N: limit + 1}
+	limited := &io.LimitedReader{R: &stallWatch{body: response.Body, timer: timer}, N: limit + 1}
 	if err := consume(io.TeeReader(limited, hash)); err != nil {
 		return err
 	}

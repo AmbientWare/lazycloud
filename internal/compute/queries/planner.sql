@@ -18,8 +18,7 @@ select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_s
        coalesce(used.packed_ids, '{}')::uuid[] as packed_ids,
        coalesce(used.move_cpu, '{}')::bigint[] as move_cpu, coalesce(used.move_memory, '{}')::bigint[] as move_memory,
        coalesce(used.move_gpu_count, '{}')::int[] as move_gpu_count, coalesce(used.move_gpus, '{}')::text[] as move_gpus,
-       coalesce(used.move_region, '{}')::text[] as move_region,
-       exists (select 1 from agent_updates u where u.host_id = h.id)::bool as update_due
+       coalesce(used.move_region, '{}')::text[] as move_region
 from hosts h
 left join lateral (
     select sum(c.cpu_millis) as cpu, sum(c.memory_bytes) as memory,

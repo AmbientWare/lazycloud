@@ -36,7 +36,10 @@ type AgentRelease struct {
 	Build string
 }
 
-const updateWindow = 5 * time.Minute
+const (
+	updateWindow = 5 * time.Minute
+	updateRetry  = 10 * time.Minute
+)
 
 func releaseOf(version string, amd64, arm64 *string, rollout int32, build *string) AgentRelease {
 	r := AgentRelease{Version: version, SHA256: map[string]string{}, RolloutPercent: int(rollout), Build: pick.Value(build)}
@@ -147,31 +150,27 @@ type AgentUpdate struct {
 	SHA256  string
 }
 
-// UpdateFor returns the update host's agent must install, or nil: the
-// target release when, by the agent's last Hello, it can update itself,
-// runs another release, did not roll back from the target, the rollout
-// reaches it and an archive exists for its architecture. Placement gives
-// such a host no work.
-func (c *Compute) UpdateFor(ctx context.Context, host HostID) (*AgentUpdate, error) {
-	row, err := c.queries.AgentUpdate(ctx, uuid.UUID(host))
+// OfferUpdate returns the update to send host now, or nil, and opens its
+// update window. The update is the target release when, by the agent's
+// last Hello, it can update itself, runs another release, did not roll back
+// from the target, the rollout reaches it and an archive exists for its
+// architecture. Until updateWindow passes the host is not lost while it
+// restarts into the release; it takes work throughout. An agent that has
+// not moved by then failed to install it and is offered the update once
+// more after updateRetry, or as soon as it opens a new session.
+func (c *Compute) OfferUpdate(ctx context.Context, host HostID) (*AgentUpdate, error) {
+	row, err := c.queries.OfferAgentUpdate(ctx, OfferAgentUpdateParams{
+		ID: uuid.UUID(host), WindowSeconds: updateWindow.Seconds(), RetrySeconds: updateRetry.Seconds(),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read agent update: %w", err)
+		return nil, fmt.Errorf("offer agent update: %w", err)
 	}
 	return &AgentUpdate{
 		Version: row.Version,
 		URL:     fmt.Sprintf("%s/install/agent/%s/linux/%s", c.config.InstallURL, row.Version, row.Architecture),
 		SHA256:  row.Sha256,
 	}, nil
-}
-
-// UpdateSent records that host was told to update: while it restarts into
-// the release, within updateWindow, it is not lost.
-func (c *Compute) UpdateSent(ctx context.Context, host HostID) error {
-	if err := c.queries.MarkUpdating(ctx, MarkUpdatingParams{ID: uuid.UUID(host), Seconds: updateWindow.Seconds()}); err != nil {
-		return fmt.Errorf("mark updating: %w", err)
-	}
-	return nil
 }

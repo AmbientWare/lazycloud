@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs"
 )
 
 const (
@@ -41,6 +42,10 @@ const (
 	maxReleaseEntries = 50_000
 	smokeTimeout      = 30 * time.Second
 	trialTimeout      = 5 * time.Minute
+	installAttempts   = 3
+	installBackoff    = 2 * time.Second
+	quietWait         = 90 * time.Second
+	quietPoll         = time.Second
 )
 
 // ErrUpdateInstalled ends Run after a new release is installed; the service
@@ -96,7 +101,10 @@ func (a *Agent) update(offer *hostproto.UpdateAgent) {
 		return
 	}
 	a.goOwned(func(ctx context.Context) {
-		err := installRelease(ctx, a.http, a.cfg.AgentRoot, a.cfg.StateDir, offer)
+		err := a.installWithRetry(ctx, offer)
+		if err == nil {
+			a.awaitQuiet(ctx)
+		}
 		a.mu.Lock()
 		a.updating = false
 		a.mu.Unlock()
@@ -107,6 +115,23 @@ func (a *Agent) update(offer *hostproto.UpdateAgent) {
 		a.log.Info("agent update installed; restarting", "from", a.cfg.Version, "to", version)
 		a.restart(ErrUpdateInstalled)
 	})
+}
+
+func (a *Agent) installWithRetry(ctx context.Context, offer *hostproto.UpdateAgent) error {
+	return imagefs.Retry(ctx, installAttempts, installBackoff, func(error) bool { return false }, func() error {
+		err := installRelease(ctx, a.http, a.cfg.AgentRoot, a.cfg.StateDir, offer)
+		if err != nil {
+			a.log.Warn("agent update attempt failed", "version", offer.GetVersion(), "error", err)
+		}
+		return err
+	})
+}
+
+func (a *Agent) awaitQuiet(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, quietWait)
+	defer cancel()
+	for slices.ContainsFunc(a.trackedContainers(), (*container).startingOrBuilding) && hostproto.Sleep(ctx, quietPoll) {
+	}
 }
 
 func installRelease(ctx context.Context, httpClient *http.Client, root, stateDir string, offer *hostproto.UpdateAgent) error {

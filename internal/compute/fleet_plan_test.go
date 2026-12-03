@@ -115,11 +115,6 @@ func TestPlanBuysTheLowerTotalCostForTheWarmTarget(t *testing.T) {
 			t.Errorf("target %+v left %+v short", c.target, mp.Shortfall)
 		}
 	}
-	updating := planHost(1, planSmall, FleetServing)
-	updating.UpdateDue = true
-	if plan := PlanFleet(planPolicy(small, FleetCapacity{}), planSnapshot(t, updating)); len(plan.Actions) > 0 {
-		t.Errorf("a warm host due an agent update: %+v", plan.Actions)
-	}
 	t.Run("a GPU market's share is whole cards", func(t *testing.T) {
 		typ := mustType(t, "g6.xlarge")
 		busy := func(id byte, state FleetState) FleetHost {
@@ -338,10 +333,6 @@ func TestPlanPlacesDemandOnReadyRoomThenStartingHostsThenReservesThenPurchases(t
 	s.Pending = []DemandGroup{g}
 	if plan := PlanFleet(p, s); len(plan.Actions) > 0 || waitOf(t, plan, id).Wait != nil {
 		t.Fatalf("ready room: %+v %+v", plan.Actions, waitOf(t, plan, id))
-	}
-	s.Hosts[0].UpdateDue = true
-	if plan := PlanFleet(p, s); len(actionsOf(plan, ActionBuy)) != 1 {
-		t.Fatalf("room on a host due an agent update: %+v, want one host bought", plan.Actions)
 	}
 
 	s = planSnapshot(t, planHost(1, planSmall, FleetStarting), planHost(2, planSmall, FleetStarting))

@@ -70,13 +70,6 @@ func (c *Compute) ReserveSync(ctx context.Context, host HostID) (ReserveStep, *R
 	if row.Updating {
 		return ReserveWait, nil, nil
 	}
-	update, err := c.UpdateFor(ctx, host)
-	if err != nil {
-		return "", nil, err
-	}
-	if update != nil {
-		return ReserveWait, nil, nil
-	}
 	mode := ReserveStop
 	if row.ReserveMode != nil {
 		mode = ReserveMode(*row.ReserveMode)

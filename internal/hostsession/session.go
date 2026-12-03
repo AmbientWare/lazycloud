@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -150,14 +149,8 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 	for _, r := range reports {
 		sess.observe(r)
 	}
-	update, err := s.compute.UpdateFor(ctx, host)
-	if err != nil {
-		return s.grpcError(ctx, err)
-	}
-	if update != nil {
-		if err := sess.sendUpdate(ctx, update); err != nil {
-			return err
-		}
+	if err := sess.offerUpdate(ctx); err != nil {
+		return err
 	}
 	actions, err := s.execution.ReconcileHost(ctx, host, reports)
 	if err != nil {
@@ -221,14 +214,8 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 			if err := touched(); err != nil {
 				return err
 			}
-			update, err := s.compute.UpdateFor(ctx, host)
-			if err != nil {
-				return s.grpcError(ctx, err)
-			}
-			if update != nil && !sess.sent["update:"+update.Version] {
-				if err := sess.sendUpdate(ctx, update); err != nil {
-					return err
-				}
+			if err := sess.offerUpdate(ctx); err != nil {
+				return err
 			}
 		}
 		// An Ack that has already arrived settles its grant before sync
@@ -387,11 +374,6 @@ func (sess *session) syncCommands(ctx context.Context) error {
 	}
 	if err := sess.syncStopped(ctx, derived); err != nil {
 		return err
-	}
-	for id := range sess.sent {
-		if strings.HasPrefix(id, "update:") {
-			derived[id] = true
-		}
 	}
 	sess.sent = derived
 	if err := sess.syncReserve(ctx); err != nil {
@@ -715,9 +697,13 @@ func exitIn(e *hostproto.ContainerExit) execution.ContainerExit {
 	return exit
 }
 
-func (sess *session) sendUpdate(ctx context.Context, update *compute.AgentUpdate) error {
-	if err := sess.server.compute.UpdateSent(ctx, sess.host); err != nil {
+func (sess *session) offerUpdate(ctx context.Context) error {
+	update, err := sess.server.compute.OfferUpdate(ctx, sess.host)
+	if err != nil {
 		return sess.server.grpcError(ctx, err)
+	}
+	if update == nil {
+		return nil
 	}
 	return sess.send(updateMessage(update))
 }
