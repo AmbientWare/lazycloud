@@ -14,6 +14,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -54,7 +55,7 @@ func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.Workspa
 		return apitypes.ArtifactUpload{}, fmt.Errorf("read artifact task: %w", err)
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.ArtifactUpload{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.ArtifactUpload{}, err
 	}
 	retention, err := s.ArtifactRetention(ctx, workspace)
 	if err != nil {
@@ -183,13 +184,10 @@ type artifactCursor struct {
 
 // ListArtifacts returns stored, unexpired artifacts, newest first.
 func (s *Storage) ListArtifacts(ctx context.Context, workspace identity.WorkspaceID, f ArtifactFilter, cursor string, limit int) (apitypes.ArtifactPage, error) {
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.ArtifactPage{}, err
-	}
+	size := database.PageSize[int32](limit)
 	params := ListArtifactsParams{
 		WorkspaceID: uuid.UUID(workspace), TaskID: f.Task, AppName: f.App, Search: f.Search, ContentType: f.ContentType,
-		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, MaxRows: maxRows,
+		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, MaxRows: size + 1,
 	}
 	if cursor != "" {
 		var c artifactCursor
@@ -202,11 +200,12 @@ func (s *Storage) ListArtifacts(ctx context.Context, workspace identity.Workspac
 	if err != nil {
 		return apitypes.ArtifactPage{}, fmt.Errorf("list artifacts: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.ArtifactPage{Artifacts: make([]apitypes.Artifact, len(rows))}
 	for n, row := range rows {
 		page.Artifacts[n] = artifactOut(row)
 	}
-	if len(rows) == limit {
+	if more {
 		last := rows[len(rows)-1]
 		next := apitypes.EncodeCursor(artifactCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 		page.NextCursor = &next

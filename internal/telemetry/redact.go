@@ -53,7 +53,7 @@ func redactAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	return out
 }
 
-var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`) //nolint:gochecknoglobals // A compiled constant.
+var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`)
 
 // redact removes the query of every URL in message: an S3 presigned URL
 // carries its signature there.

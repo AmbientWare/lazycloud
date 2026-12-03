@@ -64,7 +64,7 @@ func planCapacity(t *testing.T, o owners) compute.PlanResult {
 	t.Helper()
 	spotPrices(t, o)
 	result := plan(t, o)
-	result.Requested -= scan[int](t, o.pool, `
+	result.Requested -= dbtest.One[int](t, o.pool, `
 with floors as (
     delete from hosts h where h.phase = 'requested'
       and not exists (select 1 from containers c where c.capacity_host_id = h.id)
@@ -119,7 +119,7 @@ from hosts where phase = 'requested' order by 1`)
 
 func capacityWait(t *testing.T, o owners, container uuid.UUID) string {
 	t.Helper()
-	return scan[string](t, o.pool, "select coalesce(capacity_wait, '') from containers where id = $1", container)
+	return dbtest.One[string](t, o.pool, "select coalesce(capacity_wait, '') from containers where id = $1", container)
 }
 
 func TestCapacityBuysTheCheapestOfferEachContainerAccepts(t *testing.T) {
@@ -231,11 +231,11 @@ func TestConcurrentCapacityPassesBuyEachHostOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := scan[int](t, o.pool, `select count(distinct capacity_host_id) from containers c
+	if n := dbtest.One[int](t, o.pool, `select count(distinct capacity_host_id) from containers c
 join hosts h on h.id = c.capacity_host_id and h.phase = 'requested'`); n != 3 {
 		t.Fatalf("concurrent passes bought %d hosts for the containers, want 3, one per container", n)
 	}
-	if same := scan[int](t, o.pool, "select count(*) - count(distinct name) from hosts where phase = 'requested'"); same != 0 {
+	if same := dbtest.One[int](t, o.pool, "select count(*) - count(distinct name) from hosts where phase = 'requested'"); same != 0 {
 		t.Fatalf("%d hosts bought share a name", same)
 	}
 	if result := plan(t, o); result.Requested != 0 {
@@ -375,7 +375,7 @@ func TestAConnectedHostRecordsItsPriceWithoutTheTransferThatRankedIt(t *testing.
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	ws := newWorkspace(t, o.pool, "connected", alice)
-	conn := scan[uuid.UUID](t, o.pool, `
+	conn := dbtest.One[uuid.UUID](t, o.pool, `
 with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id),
 auth as (
     insert into cloud_authorizations (connection_id, generation, mode, slot, phase, role_arn, external_id, region)
@@ -394,7 +394,7 @@ values ('us-east-2', 'use2-az1', 'm7i.large', 40000, now(), now()), ('us-west-1'
 	container := pendingContainer(t, o.pool, ws, newRelease(t, o.pool, ws, `{"placement": {"preemptible": true}}`), 1000, gib)
 	plan(t, o)
 
-	host := scan[string](t, o.pool, `
+	host := dbtest.One[string](t, o.pool, `
 select h.region || ' ' || h.instance_type || ' ' || h.market || ' ' || h.hourly_micros
 from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1 and h.kind = 'connection'`, container)
 	want := 40_000 + (140*80_000+719)/720 + 5_000

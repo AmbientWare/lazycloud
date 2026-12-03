@@ -22,7 +22,7 @@ func TestStartStatementsDoNotGrowWithVolumes(t *testing.T) {
 			mounts = append(mounts, fmt.Sprintf(`{"name": "bucket%d", "mount_path": "bucket%d", "cloud_bucket": {"bucket": "customer-%d",
 				"region": "us-east-2", "access_key_secret": "KEY_%d", "secret_key_secret": "SECRET_%d"}}`, n, n, n, n, n))
 		}
-		ws, _ := h.startingContainerWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"],
+		ws, _ := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"],
 			"volumes": [`+strings.Join(mounts, ",")+`]}`)
 		names := []string{"TOKEN"}
 		for n := range buckets {

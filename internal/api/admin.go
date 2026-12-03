@@ -37,7 +37,7 @@ func (s *server) ListFeedback(ctx context.Context, req ListFeedbackRequestObject
 		return nil, err
 	}
 	f := identity.FeedbackFilter{Kind: (*identity.FeedbackKind)(req.Params.Kind), Search: pick.Value(req.Params.Search)}
-	page, err := s.owners.Identity.ListFeedback(ctx, p, f, (*identity.FeedbackID)(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Identity.ListFeedback(ctx, p, f, (*identity.FeedbackID)(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

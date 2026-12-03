@@ -30,11 +30,7 @@ type controlHarness struct {
 
 func startControl(t *testing.T, sshIdentity *hostproto.SshServer) *controlHarness {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "lcctl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testkit.ShortDir(t)
 	ctl, err := newControl(slog.New(slog.NewTextHandler(os.Stderr, nil)), newChildren(), sshIdentity)
 	if err != nil {
 		t.Fatal(err)

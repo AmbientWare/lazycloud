@@ -17,7 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
 // InvokeWait is how long an invocation holds the request for its result.
@@ -96,7 +96,7 @@ func queryValue(value string) json.RawMessage {
 		}
 		return json.RawMessage(text)
 	}
-	encoded, _ := json.Marshal(value) //nolint:errchkjson // a string always encodes
+	encoded, _ := json.Marshal(value) // a string always encodes
 	return encoded
 }
 
@@ -132,8 +132,8 @@ func (e *Edge) invoke(w http.ResponseWriter, r *http.Request, t target) {
 		writeError(w, http.StatusMethodNotAllowed, "a function is invoked with POST")
 		return
 	}
-	body, err := pick.ReadAtMost(r.Body, execution.MaxPayloadBytes)
-	if errors.Is(err, pick.ErrTooLarge) {
+	body, err := limitio.ReadAtMost(r.Body, execution.MaxPayloadBytes)
+	if errors.Is(err, limitio.ErrTooLarge) {
 		err = errBodyTooLarge
 	}
 	if err != nil {

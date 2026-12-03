@@ -25,7 +25,7 @@ import (
 const fireBatch = 100
 
 // noArgumentsPickle is pickle protocol 4 of `{"args": [], "kwargs": {}}`.
-var noArgumentsPickle = []byte("\x80\x04\x95\x19\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x04args\x94]\x94\x8c\x06kwargs\x94}\x94u.") //nolint:gochecknoglobals // constant bytes
+const noArgumentsPickle = "\x80\x04\x95\x19\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x04args\x94]\x94\x8c\x06kwargs\x94}\x94u."
 
 // Apply makes workload's schedule match expression, the normalized cron of
 // its active release, inside the deploy transaction tx. An unchanged
@@ -133,7 +133,7 @@ func (s *Schedules) admit(ctx context.Context, tx pgx.Tx, row LockDueSchedulesRo
 			Workspace:    identity.WorkspaceID(row.WorkspaceID),
 			App:          row.AppName,
 			Function:     row.FunctionName,
-			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingCloudpickle, Data: noArgumentsPickle}}},
+			Inputs:       []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingCloudpickle, Data: []byte(noArgumentsPickle)}}},
 			ScheduledFor: &scheduledFor,
 		})
 		if err != nil {
@@ -181,7 +181,7 @@ type Schedule struct {
 func (s *Schedules) ForFunction(ctx context.Context, workspace identity.WorkspaceID, app, function string) (*Schedule, error) {
 	row, err := s.queries.FunctionSchedule(ctx, FunctionScheduleParams{WorkspaceID: uuid.UUID(workspace), AppName: app, Name: function})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // An unscheduled function has no schedule.
+		return nil, nil // An unscheduled function has no schedule.
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read schedule: %w", err)

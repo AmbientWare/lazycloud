@@ -53,7 +53,7 @@ func installService(args []string) error {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // a directory the agent traverses
+	if err := os.Chmod(state, 0o700); err != nil {
 		return fmt.Errorf("restrict state directory: %w", err)
 	}
 	joinArgs := serviceArgs(j)
@@ -72,7 +72,7 @@ func installService(args []string) error {
 		return err
 	}
 	unit := filepath.Join(systemdUnits, *name+".service")
-	if err := os.WriteFile(unit, []byte(renderUnit(root, state, wrapper, joinArgs)), 0o644); err != nil { //nolint:gosec // units are world-readable
+	if err := os.WriteFile(unit, []byte(renderUnit(root, state, wrapper, joinArgs)), 0o644); err != nil {
 		return fmt.Errorf("write systemd unit: %w", err)
 	}
 	return systemctl(os.Stderr, []string{"daemon-reload"}, []string{"enable", *name + ".service"}, []string{"restart", *name + ".service"})
@@ -80,7 +80,7 @@ func installService(args []string) error {
 
 func systemctl(out io.Writer, commands ...[]string) error {
 	for _, command := range commands {
-		cmd := exec.CommandContext(context.Background(), "systemctl", command...) //nolint:gosec // fixed subcommands and checked unit names
+		cmd := exec.CommandContext(context.Background(), "systemctl", command...)
 		cmd.Stdout, cmd.Stderr = out, out
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("systemctl %s: %w", strings.Join(command, " "), err)

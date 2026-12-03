@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
 
@@ -86,15 +87,8 @@ func TestQueueDeliversEachMessageOnceInOrder(t *testing.T) {
 
 func emptyReads(t *testing.T, pool *pgxpool.Pool) (*pgxpool.Pool, <-chan struct{}) {
 	t.Helper()
-	cfg := pool.Config()
 	empty := make(chan struct{}, 16)
-	cfg.ConnConfig.Tracer = emptyTracer(empty)
-	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(traced.Close)
-	return traced, empty
+	return dbtest.Traced(t, pool, emptyTracer(empty)), empty
 }
 
 type emptyTracer chan<- struct{}
@@ -296,8 +290,8 @@ func TestMapExpiryKeysAndStats(t *testing.T) {
 		t.Fatalf("first prefix page: %+v err=%v", page, err)
 	}
 	page, err = s.ListMapKeys(ctx, f.ws, "m", "a/", *page.NextCursor, 2)
-	if err != nil || !slices.Equal(page.Keys, []string{"a/3", "a/expiring"}) {
-		t.Fatalf("second prefix page: %+v err=%v", page, err)
+	if err != nil || !slices.Equal(page.Keys, []string{"a/3", "a/expiring"}) || page.NextCursor != nil {
+		t.Fatalf("full last prefix page: %+v err=%v", page, err)
 	}
 
 	if _, err := f.pool.Exec(ctx, `update map_entries set expires_at = now() - interval '1 second' where key = 'a/expiring'`); err != nil {

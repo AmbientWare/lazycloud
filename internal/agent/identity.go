@@ -81,7 +81,7 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 			break
 		}
 		code := status.Code(err)
-		if slices.Contains(refusals, code) {
+		if slices.Contains([]codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound}, code) {
 			return identity{}, fmt.Errorf("%w: %w", ErrEnrollmentRefused, err)
 		}
 		if code != codes.Unavailable {
@@ -107,8 +107,6 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 	cfg.Logger.Info("enrolled", "host_id", id.HostID)
 	return id, nil
 }
-
-var refusals = []codes.Code{codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound} //nolint:gochecknoglobals // constant table
 
 func removeJoinToken(cfg Config) {
 	if cfg.JoinTokenFile == "" {

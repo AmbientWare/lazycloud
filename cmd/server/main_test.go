@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,13 +10,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -30,12 +29,7 @@ import (
 // recorded.
 func TestServeDrainsOnShutdown(t *testing.T) {
 	pool := dbtest.New(t)
-	key := filepath.Join(t.TempDir(), "secrets.key")
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret)
-	if err := os.WriteFile(key, secret, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	key := secretstest.KeyFile(t)
 	ident := identity.NewIdentity(pool, identity.Config{})
 	if _, err := ident.CreateUser(t.Context(), "drain@example.com", false); err != nil {
 		t.Fatal(err)
@@ -46,7 +40,7 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	}
 	cfg := serveConfig{objectStore: storagetest.Config(t), secretsKey: key, drainDelay: 500 * time.Millisecond}
 	cfg.images.Registry = "127.0.0.1:1"
-	ls := listeners{http: listen(t), grpc: listen(t), health: listen(t), edge: listen(t), relay: listen(t)}
+	ls := listeners{http: testkit.Listen(t), grpc: testkit.Listen(t), health: testkit.Listen(t), edge: testkit.Listen(t), relay: testkit.Listen(t)}
 	cfg.edgeURL, cfg.relayURL = "http://lazycloud.localhost:8082", ls.relay.Addr().String()
 	api := "http://" + ls.http.Addr().String()
 	probes := "http://" + ls.health.Addr().String()
@@ -101,16 +95,6 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select last_used_at from api_tokens where name = 'drain'").Scan(&used); err != nil || used == nil {
 		t.Fatalf("token use during the drain was not recorded: %v %v", used, err)
 	}
-}
-
-func listen(t *testing.T) net.Listener {
-	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l
 }
 
 func get(t *testing.T, url, token string) int {

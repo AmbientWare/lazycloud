@@ -157,14 +157,7 @@ func (s *statements) await(t *testing.T, n int64) {
 func countedExecution(t *testing.T, pool *pgxpool.Pool) (*Execution, *statements) {
 	t.Helper()
 	counter := &statements{done: make(chan struct{}, 1)}
-	cfg := pool.Config().Copy()
-	cfg.ConnConfig.Tracer = counter
-	counted, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(counted.Close)
-	return NewExecution(counted), counter
+	return NewExecution(dbtest.Traced(t, pool, counter)), counter
 }
 
 func afterFirstPass[T any](t *testing.T, pool *pgxpool.Pool, probe func(*Execution), call func(*Execution) T) <-chan T {

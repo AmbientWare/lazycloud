@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -91,7 +92,7 @@ func (sess *session) recordNetwork(ctx context.Context, container execution.Cont
 		return nil
 	}
 	if err := sess.server.execution.NetworkApplied(ctx, sess.host, container, version, report.GetNetworkError()); err != nil {
-		return err //nolint:wrapcheck // The caller maps it.
+		return err
 	}
 	sess.networks[container] = version
 	return nil
@@ -176,20 +177,7 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 	received := make(chan error, 1)
 	// Recv unblocks when the RPC ends, which happens once this handler
 	// returns.
-	s.receivers.Go(func() {
-		for {
-			msg, err := stream.Recv()
-			if err != nil {
-				received <- err
-				return
-			}
-			select {
-			case inbox <- msg:
-			case <-ctx.Done():
-				return
-			}
-		}
-	})
+	s.receivers.Go(func() { hostproto.Pump(ctx, stream.Recv, inbox, received) })
 
 	touched := func() error {
 		current, err := s.compute.Touch(ctx, host, epoch)
@@ -241,6 +229,13 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 				if err := sess.sendUpdate(ctx, update); err != nil {
 					return err
 				}
+			}
+		}
+		// An Ack that has already arrived settles its grant before sync
+		// would send it again.
+		for queued := len(inbox); queued > 0; queued-- {
+			if err := sess.handle(ctx, <-inbox); err != nil {
+				return err
 			}
 		}
 		if err := sess.sync(ctx); err != nil {
@@ -570,7 +565,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		http = httpServing(start.Spec)
 		function = &hostproto.FunctionWorkload{
 			Handler:   pick.Value(start.Spec.Handler),
-			Slots:     int32(start.Slots), //nolint:gosec // The schema caps concurrency at 256.
+			Slots:     arith.ClampInt32(start.Slots),
 			InProcess: start.Spec.InProcess != nil && *start.Spec.InProcess,
 			Hooks:     hooksOut(start.Spec.LifecycleHooks),
 		}
@@ -646,7 +641,7 @@ func httpServing(spec apitypes.WorkloadSpec) *hostproto.HttpServing {
 		kind = hostproto.HttpKind_HTTP_KIND_REALTIME
 	case apitypes.HttpKindEndpoint:
 	}
-	return &hostproto.HttpServing{Kind: kind, Concurrency: int32(concurrency)} //nolint:gosec // The schema caps concurrency at 256.
+	return &hostproto.HttpServing{Kind: kind, Concurrency: int32(concurrency)}
 }
 
 func cancelMessage(id string, cancel execution.CancelCommand) *hostproto.ServerMessage {

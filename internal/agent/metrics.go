@@ -86,12 +86,7 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 		case <-ticker.C:
 		}
 		began := time.Now()
-		a.mu.Lock()
-		containers := make([]*container, 0, len(a.containers))
-		for _, c := range a.containers {
-			containers = append(containers, c)
-		}
-		a.mu.Unlock()
+		containers := a.trackedContainers()
 		var gpus map[string]*hostproto.GPUSample
 		var samples []*hostproto.ContainerSample
 		sampled := make(map[*usageSource]*usageCounters, len(previous))
@@ -174,7 +169,7 @@ func delta(current, prev uint64) uint64 {
 }
 
 func readNumber(path string) (uint64, bool) {
-	data, err := os.ReadFile(path) //nolint:gosec // A cgroup file the agent located.
+	data, err := os.ReadFile(path) //nolint:gosec // A fixed file name in the kernel's cgroup for a Docker-reported pid.
 	if err != nil {
 		return 0, false
 	}
@@ -184,7 +179,7 @@ func readNumber(path string) (uint64, bool) {
 
 func readKeyed(path string) map[string]uint64 {
 	out := map[string]uint64{}
-	data, err := os.ReadFile(path) //nolint:gosec // A cgroup file the agent located.
+	data, err := os.ReadFile(path) //nolint:gosec // A fixed file name in the kernel's cgroup for a Docker-reported pid.
 	if err != nil {
 		return out
 	}
@@ -201,7 +196,7 @@ func readKeyed(path string) map[string]uint64 {
 }
 
 func readIOStat(path string) (read, write uint64) {
-	data, err := os.ReadFile(path) //nolint:gosec // A cgroup file the agent located.
+	data, err := os.ReadFile(path) //nolint:gosec // A fixed file name in the kernel's cgroup for a Docker-reported pid.
 	if err != nil {
 		return 0, 0
 	}
@@ -225,7 +220,7 @@ func readIOStat(path string) (read, write uint64) {
 }
 
 func readNetDev(path string) (rx, tx uint64) {
-	data, err := os.ReadFile(path) //nolint:gosec // The proc file of the container's process.
+	data, err := os.ReadFile(path) //nolint:gosec // /proc/<pid>/net/dev with an integer pid.
 	if err != nil {
 		return 0, 0
 	}

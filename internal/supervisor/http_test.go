@@ -197,14 +197,8 @@ func TestSupervisorDrainFinishesRequestsAndRefusesNewOnes(t *testing.T) {
 	if status := <-done; status != http.StatusOK {
 		t.Fatalf("request in flight at the drain: %d", status)
 	}
-	select {
-	case err := <-h.result:
-		h.result <- err
-		if err != nil {
-			t.Fatalf("drain returned %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after draining")
+	if err := h.exitResult(t); err != nil {
+		t.Fatalf("drain returned %v", err)
 	}
 }
 

@@ -14,34 +14,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
-func (h *harness) count(query string, args ...any) int {
-	h.t.Helper()
-	var n int
-	if err := h.pool.QueryRow(h.t.Context(), query, args...).Scan(&n); err != nil {
-		h.t.Fatal(err)
-	}
-	return n
-}
-
-func openNaming(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, platform ...string) hostStream {
-	t.Helper()
-	return openRunning(t, ctx, client, platform, nil)
-}
-
-func openRunning(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, platform, running []string) hostStream {
-	t.Helper()
-	stream, err := client.Session(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: &hostproto.Hello{
-		BootId: "boot-1", Capacity: &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}, PlatformImages: platform, RunningPlatformImages: running,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	return stream
-}
-
 func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	t.Parallel()
 	const lifetime = 1500 * time.Millisecond
@@ -56,7 +28,7 @@ func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	in := commands(t, openNaming(t, ctx, h.client, ready, failing))
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PlatformImages: []string{ready, failing}}))
 	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
 	sent := map[string]*hostproto.PlatformImage{}
 	for _, image := range first {
@@ -105,7 +77,7 @@ func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 		!time.Now().Before(sent[ready].GetLayers()[0].GetExpiresAt().AsTime()) {
 		t.Fatal("fresh grants come before the first expire")
 	}
-	if n := h.count("select count(*) from image_reference_uses where reference = any($1)", []string{readyMirror, failingMirror}); n != 2 {
+	if n := dbtest.One[int](t, h.pool, "select count(*) from image_reference_uses where reference = any($1)", []string{readyMirror, failingMirror}); n != 2 {
 		t.Fatalf("%d of the sent copies are live for the layer sweep", n)
 	}
 }
@@ -145,7 +117,7 @@ func TestAnAgentOfAnotherReleaseGetsItsUpdate(t *testing.T) {
 	if failure != "not a platform image of this release" {
 		t.Fatalf("the unknown builder failed with %q", failure)
 	}
-	if n := h.count("select count(*) from platform_images where reference = $1", old); n != 0 {
+	if n := dbtest.One[int](t, h.pool, "select count(*) from platform_images where reference = $1", old); n != 0 {
 		t.Fatal("the server converts an image it does not know")
 	}
 }
@@ -164,7 +136,7 @@ func TestAFailedPlatformImageIsReadAgainAfterItsRetryPeriod(t *testing.T) {
 	if _, err := hold.Exec(t.Context(), "select 1 from hosts where id = $1 for update", host); err != nil {
 		t.Fatal(err)
 	}
-	in := commands(t, openNaming(t, ctx, h.client, platformimages.Mount))
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PlatformImages: []string{platformimages.Mount}}))
 	dbtest.WaitForLockWaits(t, h.pool, 1)
 	if _, err := hold.Exec(t.Context(), `insert into platform_images (reference, architecture, failure, failed_at)
 		values ($1, 'amd64', 'a layer cannot be converted', clock_timestamp() - interval '10 minutes' + make_interval(secs => $2))`,
@@ -203,7 +175,9 @@ func TestRunningPlatformCopiesKeepTheirGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	unknown := reference("unknown-copy")
-	in := commands(t, openRunning(t, ctx, h.client, []string{platformimages.Mount}, []string{old, current, unknown}))
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{
+		BootId: "boot-1", PlatformImages: []string{platformimages.Mount}, RunningPlatformImages: []string{old, current, unknown},
+	}))
 	grants := map[string]int{}
 	for grants[old] < 2 || grants[current] < 2 {
 		m := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil })
@@ -225,9 +199,9 @@ func TestARunningCopyIsGrantedWithNoNamedImages(t *testing.T) {
 	_, ctx := h.enroll()
 	mirror, layer := reference("mount-copy"), h.storeLayer("mount")
 	h.publish(mirror, layer)
-	h.exec(`insert into platform_images (reference, architecture, mirror) values ($1, 'amd64', $2)`, platformimages.Mount, mirror)
-	h.exec("alter table image_layers rename to image_layers_hidden")
-	in := commands(t, openRunning(t, ctx, h.client, nil, []string{mirror}))
+	dbtest.Exec(t, h.pool, `insert into platform_images (reference, architecture, mirror) values ($1, 'amd64', $2)`, platformimages.Mount, mirror)
+	dbtest.Exec(t, h.pool, "alter table image_layers rename to image_layers_hidden")
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", RunningPlatformImages: []string{mirror}}))
 	select {
 	case m := <-in:
 		if m.GetPlatformImages() != nil {
@@ -235,7 +209,7 @@ func TestARunningCopyIsGrantedWithNoNamedImages(t *testing.T) {
 		}
 	case <-time.After(300 * time.Millisecond):
 	}
-	h.exec("alter table image_layers_hidden rename to image_layers")
+	dbtest.Exec(t, h.pool, "alter table image_layers_hidden rename to image_layers")
 	got := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetPlatformImages() != nil }).GetPlatformImages().GetImages()
 	if len(got) != 1 || got[0].GetImage() != mirror || got[0].GetLayers()[0].GetDiffId() != string(layer.diffID) {
 		t.Fatalf("the running copy's grant: %v", got)

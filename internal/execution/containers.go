@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const startFailureLimit = 3
@@ -165,5 +165,5 @@ func int32Of(v *int) *int32 {
 	if v == nil {
 		return nil
 	}
-	return new(pick.ClampInt32(*v))
+	return new(arith.ClampInt32(*v))
 }

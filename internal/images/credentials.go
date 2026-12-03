@@ -78,7 +78,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 		}
 	}
 	if len(creds) == 0 {
-		return nil, nil //nolint:nilnil // No credentials means anonymous access.
+		return nil, nil // No credentials means anonymous access.
 	}
 	switch {
 	case ecrHost.MatchString(host):
@@ -120,7 +120,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 		if token := creds[githubToken]; token != "" {
 			return &Auth{Username: githubTokenOnlyAccount, Password: token}, nil
 		}
-		return nil, nil //nolint:nilnil // Anonymous.
+		return nil, nil // Anonymous.
 	}
 	for _, name := range []string{ngcAPIKey, githubToken, dockerhubToken} {
 		if token := creds[name]; token != "" && (name != githubToken || creds[githubUsername] == "") {
@@ -132,7 +132,7 @@ func registryAuth(ctx context.Context, host string, given map[string]string, exc
 			return auth, err
 		}
 	}
-	return nil, nil //nolint:nilnil // Anonymous.
+	return nil, nil // Anonymous.
 }
 
 func hostIn(host string, suffixes ...string) bool {
@@ -158,10 +158,10 @@ func basicPair(creds map[string]string, user, password string) (*Auth, error) {
 	u, p := creds[user], creds[password]
 	switch {
 	case u == "" && p == "":
-		return nil, nil //nolint:nilnil // Neither is set.
+		return nil, nil // Neither is set.
 	case u == "" || p == "":
 		if user == githubUsername && u == "" {
-			return nil, nil //nolint:nilnil // A token alone is handled by the caller.
+			return nil, nil // A token alone is handled by the caller.
 		}
 		return nil, apitypes.Invalid("set both %s and %s", user, password)
 	}

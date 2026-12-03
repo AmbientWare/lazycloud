@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -47,9 +48,9 @@ func (e *Execution) PublishEndpointLoads(ctx context.Context, edge uuid.UUID, lo
 	}
 	for n, l := range loads {
 		params.ReleaseIds[n] = l.Release
-		params.InFlight[n] = pick.ClampInt32(max(l.InFlight, 0))
-		params.Waiting[n] = pick.ClampInt32(max(l.Waiting, 0))
-		params.WindowPeak[n] = pick.ClampInt32(max(l.WindowPeak, 0))
+		params.InFlight[n] = arith.ClampInt32(max(l.InFlight, 0))
+		params.Waiting[n] = arith.ClampInt32(max(l.Waiting, 0))
+		params.WindowPeak[n] = arith.ClampInt32(max(l.WindowPeak, 0))
 	}
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if err := e.queries.WithTx(tx).UpsertEndpointLoads(ctx, params); err != nil {
@@ -170,7 +171,7 @@ func (e *Execution) AdmitCold(ctx context.Context, workspace uuid.UUID, spec api
 	req.Cold = true
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		_, err := billing.Admit(ctx, tx, req)
-		return err //nolint:wrapcheck // billing's refusal passes through typed
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("admit a cold request: %w", err)

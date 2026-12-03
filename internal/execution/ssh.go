@@ -99,10 +99,10 @@ func (k *SSHKeys) Authority(ctx context.Context, workspace identity.WorkspaceID)
 	signer, public, _, err := k.readOrCreateKey(ctx, "ssh-authority:"+ws.String(), "lazycloud-user-ca",
 		func() (keyRow, error) {
 			r, err := k.queries.SSHAuthority(ctx, ws)
-			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // readOrCreateKey wraps it.
+			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err
 		},
 		func(r keyRow) error {
-			return k.queries.InsertSSHAuthority(ctx, InsertSSHAuthorityParams{WorkspaceID: ws, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // readOrCreateKey wraps it.
+			return k.queries.InsertSSHAuthority(ctx, InsertSSHAuthorityParams{WorkspaceID: ws, PublicKey: r.public, SealedKey: r.sealed})
 		})
 	if err != nil {
 		return nil, "", fmt.Errorf("workspace SSH authority: %w", err)
@@ -115,10 +115,10 @@ func (k *SSHKeys) HostKey(ctx context.Context, workload uuid.UUID) ([]byte, stri
 	_, public, private, err := k.readOrCreateKey(ctx, "ssh-host-key:"+workload.String(), "lazycloud-host",
 		func() (keyRow, error) {
 			r, err := k.queries.SSHHostKey(ctx, workload)
-			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err //nolint:wrapcheck // readOrCreateKey wraps it.
+			return keyRow{public: r.PublicKey, sealed: r.SealedKey}, err
 		},
 		func(r keyRow) error {
-			return k.queries.InsertSSHHostKey(ctx, InsertSSHHostKeyParams{WorkloadID: workload, PublicKey: r.public, SealedKey: r.sealed}) //nolint:wrapcheck // readOrCreateKey wraps it.
+			return k.queries.InsertSSHHostKey(ctx, InsertSSHHostKeyParams{WorkloadID: workload, PublicKey: r.public, SealedKey: r.sealed})
 		})
 	if err != nil {
 		return nil, "", fmt.Errorf("pod host key: %w", err)
@@ -208,8 +208,8 @@ func (k *SSHKeys) Hosts(ctx context.Context, workspace identity.Workspace, filte
 		return nil, "", fmt.Errorf("list SSH hosts: %w", err)
 	}
 	next := ""
-	if len(rows) > int(size) {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		next = apitypes.EncodeCursor(sshCursor{App: rows[len(rows)-1].AppName, Pod: rows[len(rows)-1].PodName})
 	}
 	out := make([]SSHHost, len(rows))

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
@@ -201,7 +201,7 @@ func (s *Storage) GrantDiskRead(ctx context.Context, host compute.HostID, contai
 }
 
 func (s *Storage) withDiskLease(ctx context.Context, host compute.HostID, container, disk uuid.UUID, token []byte, fn func(*Queries, LockLeasedDiskRow) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { //nolint:wrapcheck // Callers wrap.
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
 		row, err := q.LockLeasedDisk(ctx, LockLeasedDiskParams{ID: disk, ContainerID: &container, LeaseToken: token, HostID: host.Ref()})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -243,7 +243,7 @@ func (s *Storage) RecordDiskGeneration(ctx context.Context, host compute.HostID,
 	})
 	if errors.Is(err, ErrStaleLease) {
 		if recordErr := s.queries.RecordOrphanedIndex(ctx, RecordOrphanedIndexParams{
-			ID: disk, ContainerID: container, HostID: host.Ref(), Name: indexName(g),
+			ID: disk, ContainerID: container, HostID: host.Ref(), Name: hostproto.DiskIndexName(g.Generation, g.IndexSHA256),
 		}); recordErr != nil {
 			err = errors.Join(err, fmt.Errorf("record the orphaned index: %w", recordErr))
 		}
@@ -253,8 +253,6 @@ func (s *Storage) RecordDiskGeneration(ctx context.Context, host compute.HostID,
 	}
 	return orphans, nil
 }
-
-func indexName(g DiskGeneration) string { return fmt.Sprintf("%012d-%s", g.Generation, g.IndexSHA256) }
 
 const maxCollectKeys = 1000
 
@@ -297,20 +295,12 @@ func (s *Storage) CollectDisk(ctx context.Context, host compute.HostID, containe
 	return nil
 }
 
-var (
-	collectIndex = regexp.MustCompile(`^\d{12}-[0-9a-f]{64}$`)
-	collectFrame = regexp.MustCompile(`^frames/[0-9a-f]{64}$`)
-)
-
 func collectable(disk uuid.UUID, row LockLeasedDiskRow, key string) bool {
-	rest, ok := strings.CutPrefix(key, diskPrefix(disk))
-	if !ok {
-		return false
+	if name, ok := hostproto.StoredDiskIndex(disk.String(), key); ok {
+		return row.IndexSha256 == nil || name != hostproto.DiskIndexName(row.Generation, *row.IndexSha256)
 	}
-	if name, ok := strings.CutPrefix(rest, "manifests/"); ok && collectIndex.MatchString(name) {
-		return row.IndexSha256 == nil || name != indexName(DiskGeneration{Generation: row.Generation, IndexSHA256: *row.IndexSha256})
-	}
-	return collectFrame.MatchString(rest)
+	_, frame := hostproto.StoredDiskFrame(disk.String(), key)
+	return frame
 }
 
 // ReleaseDisk ends a lease after the holder's final publish, clearing any
@@ -378,19 +368,17 @@ func (s *Storage) ListDisks(ctx context.Context, workspace identity.WorkspaceID,
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return apitypes.DiskPage{}, err
 	}
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.DiskPage{}, err
-	}
-	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.DiskPage{}, fmt.Errorf("list disks: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.DiskPage{Disks: make([]apitypes.Disk, len(rows))}
 	for n, row := range rows {
 		page.Disks[n] = diskOut(row)
 	}
-	if len(rows) == limit {
+	if more {
 		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
@@ -398,14 +386,14 @@ func (s *Storage) ListDisks(ctx context.Context, workspace identity.WorkspaceID,
 
 // GetDisk returns the active disk with name.
 func (s *Storage) GetDisk(ctx context.Context, workspace identity.WorkspaceID, name string) (apitypes.Disk, error) {
-	row, err := s.queries.ActiveDisk(ctx, ActiveDiskParams{WorkspaceID: uuid.UUID(workspace), Name: name})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.Disk{}, ErrNotFound
-	}
+	rows, err := s.queries.ListDisks(ctx, ListDisksParams{WorkspaceID: uuid.UUID(workspace), Name: &name, MaxRows: 1})
 	if err != nil {
 		return apitypes.Disk{}, fmt.Errorf("read disk: %w", err)
 	}
-	return diskOut(ListDisksRow(row)), nil
+	if len(rows) == 0 {
+		return apitypes.Disk{}, ErrNotFound
+	}
+	return diskOut(rows[0]), nil
 }
 
 // DeleteDisk marks the disk deleting, which frees its name; the sweep

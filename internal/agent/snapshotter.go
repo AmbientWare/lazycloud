@@ -5,15 +5,13 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/moby/moby/client"
-
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
 
 func (a *Agent) replaceSnapshotter(ctx context.Context) error {
-	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID)})
+	list, err := a.hostContainers(ctx, false)
 	if err != nil {
-		return fmt.Errorf("list running containers: %w", err)
+		return err
 	}
 	attached := false
 	if a.diskErr == nil {
@@ -25,14 +23,14 @@ func (a *Agent) replaceSnapshotter(ctx context.Context) error {
 			attached = attached || d.Attached
 		}
 	}
-	if len(list.Items) > 0 || attached {
+	if len(list) > 0 || attached {
 		return nil
 	}
 	if changed, err := layersource.Install(a.cfg.Executable); err != nil || !changed {
-		return err //nolint:wrapcheck // It names the step.
+		return err
 	}
 	// The unit is Type=notify, so the restart returns once it serves.
-	if out, err := exec.CommandContext(ctx, "systemctl", "restart", layersource.Unit).CombinedOutput(); err != nil { //nolint:gosec // A fixed unit name.
+	if out, err := exec.CommandContext(ctx, "systemctl", "restart", layersource.Unit).CombinedOutput(); err != nil {
 		return fmt.Errorf("restart the snapshotter: %w: %s", err, out)
 	}
 	a.log.Info("replaced the snapshotter with the release's")

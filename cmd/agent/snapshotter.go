@@ -57,7 +57,7 @@ func installSnapshotter(executable string, out io.Writer) error {
 	if _, err := os.Stat(agent.ContainerdSocket); err != nil {
 		return fmt.Errorf("the snapshotter needs Docker on the system containerd at %s: %w", agent.ContainerdSocket, err)
 	}
-	active := exec.CommandContext(context.Background(), "systemctl", "is-active", "--quiet", layersource.Unit).Run() == nil //nolint:gosec // a fixed unit name
+	active := exec.CommandContext(context.Background(), "systemctl", "is-active", "--quiet", layersource.Unit).Run() == nil
 	if active {
 		_, _ = fmt.Fprintln(out, "lazycloud-snapshotter is running; the agent replaces it once the host runs no container")
 	} else if _, err := layersource.Install(executable); err != nil {
@@ -101,7 +101,7 @@ func checkDocker() error {
 }
 
 func addContainerdProxy(path string) (bool, error) {
-	current, err := os.ReadFile(path) //nolint:gosec // containerd's fixed configuration path
+	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant containerdConfig.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("read containerd configuration: %w", err)
 	}
@@ -112,7 +112,7 @@ func addContainerdProxy(path string) (bool, error) {
 }
 
 func setDockerStorage(path string) (bool, error) {
-	current, err := os.ReadFile(path) //nolint:gosec // Docker's fixed configuration path
+	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant dockerConfig.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("read Docker configuration: %w", err)
 	}
@@ -143,10 +143,10 @@ func setDockerStorage(path string) (bool, error) {
 }
 
 func writeIfChanged(path string, data []byte, perm os.FileMode) (bool, error) {
-	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) { //nolint:gosec // fixed configuration paths
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) { //nolint:gosec // Callers pass constant paths under /etc.
 		return false, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // configuration directories are world-readable
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 	if err := hostproto.WriteFile(path, data, perm); err != nil {

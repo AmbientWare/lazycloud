@@ -51,7 +51,7 @@ func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
 		}
 		a.deliver(ctx, deadline, "filesystem image", func(ctx context.Context) error {
 			_, err := a.payload.CompleteFilesystemImage(ctx, result)
-			return err //nolint:wrapcheck // deliver inspects the status
+			return err
 		})
 	})
 }
@@ -197,7 +197,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	if c.n > c.max {
 		return n, errArchiveTooLarge
 	}
-	return n, err //nolint:wrapcheck // readers compare io.EOF
+	return n, err
 }
 
 func imageChanges(environment []string, workingDir string, entrypoint, cmd []string, user string) ([]string, error) {

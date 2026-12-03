@@ -13,8 +13,8 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -53,7 +53,7 @@ func (ix Index) Marshal() ([]byte, error) {
 			Uid:            e.UID,
 			Gid:            e.GID,
 			ModTimeSeconds: e.ModTime.Unix(),
-			ModTimeNanos:   int32(e.ModTime.Nanosecond()), //nolint:gosec // Below 1e9.
+			ModTimeNanos:   arith.ClampInt32(e.ModTime.Nanosecond()),
 			LinkTarget:     e.LinkTarget,
 			DevMajor:       e.DevMajor,
 			DevMinor:       e.DevMinor,
@@ -196,7 +196,7 @@ func (ix Index) validate() error {
 	if err := ix.Layer.Check(); err != nil {
 		return err
 	}
-	if ix.StreamSize < 0 || int64(len(ix.Frames)) != pick.CeilDiv(ix.StreamSize, FrameSize) {
+	if ix.StreamSize < 0 || int64(len(ix.Frames)) != arith.CeilDiv(ix.StreamSize, FrameSize) {
 		return fmt.Errorf("%d frames for a %d byte stream", len(ix.Frames), ix.StreamSize)
 	}
 	var offset int64

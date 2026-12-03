@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -130,7 +131,7 @@ func TestLargeStatementsPublishGroupedChanges(t *testing.T) {
 		t.Fatalf("grouped change %+v", c)
 	}
 
-	f.exec1("update tasks set status = 'cancelled', finished_at = now() where workload_id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update tasks set status = 'cancelled', finished_at = now() where workload_id = $1", f.workload)
 	e, event = nextEvent(t, sub)
 	if c := event.Changes[0]; len(e.Frame) >= 8000 || c.Count == nil || *c.Count != 2000 || c.Change != apitypes.ChangeKindUpdated {
 		t.Fatalf("grouped update %+v", event)
@@ -154,17 +155,17 @@ func TestContainerAppAndDeploymentChangesArePublished(t *testing.T) {
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicContainers || *c.Status != string(execution.ContainerDraining) {
 		t.Fatalf("drain change %+v", event)
 	}
-	f.exec1("update apps set state = 'paused' where id = $1", f.app)
+	dbtest.Exec(t, f.pool, "update apps set state = 'paused' where id = $1", f.app)
 	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicApps || *c.Status != "paused" || *c.AppId != f.app {
 		t.Fatalf("app change %+v", event)
 	}
-	f.exec1("update workloads set desired_state = 'deleted' where id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update workloads set desired_state = 'deleted' where id = $1", f.workload)
 	_, event = nextEvent(t, sub)
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicDeployments || c.Change != apitypes.ChangeKindDeleted {
 		t.Fatalf("deployment change %+v", event)
 	}
-	f.exec1("update workloads set next_version = next_version + 1 where id = $1", f.workload)
+	dbtest.Exec(t, f.pool, "update workloads set next_version = next_version + 1 where id = $1", f.workload)
 	f.quiet(sub, f.workspace)
 }
 
@@ -205,11 +206,11 @@ func TestVolumeAndUsageChangesArePublished(t *testing.T) {
 	if c := event.Changes[0]; c.Topic != apitypes.ChangeTopicStorageVolumes || c.Change != apitypes.ChangeKindCreated || *c.ResourceId != volume.String() {
 		t.Fatalf("volume created %+v", event)
 	}
-	f.exec1("update volumes set size_bytes = 4096, size_measured_at = now() where id = $1", volume)
+	dbtest.Exec(t, f.pool, "update volumes set size_bytes = 4096, size_measured_at = now() where id = $1", volume)
 	if _, event = nextEvent(t, sub); event.Changes[0].Change != apitypes.ChangeKindUpdated {
 		t.Fatalf("volume measured %+v", event)
 	}
-	f.exec1("update volumes set state = 'deleting', deleted_at = now() where id = $1", volume)
+	dbtest.Exec(t, f.pool, "update volumes set state = 'deleting', deleted_at = now() where id = $1", volume)
 	if _, event = nextEvent(t, sub); event.Changes[0].Change != apitypes.ChangeKindDeleted {
 		t.Fatalf("volume deleted %+v", event)
 	}
@@ -221,14 +222,14 @@ func TestVolumeAndUsageChangesArePublished(t *testing.T) {
 	if _, event = nextEvent(t, sub); event.Changes[0].Topic != apitypes.ChangeTopicStorageDisks || event.Changes[0].Change != apitypes.ChangeKindCreated {
 		t.Fatalf("disk created %+v", event)
 	}
-	f.exec1("update disks set generation = 1, index_sha256 = repeat('a', 64), stored_bytes = 4096 where id = $1", disk)
-	f.exec1("update disks set failed_operation = 'publish', failure_message = 'the store refused it', failed_at = now() where id = $1", disk)
+	dbtest.Exec(t, f.pool, "update disks set generation = 1, index_sha256 = repeat('a', 64), stored_bytes = 4096 where id = $1", disk)
+	dbtest.Exec(t, f.pool, "update disks set failed_operation = 'publish', failure_message = 'the store refused it', failed_at = now() where id = $1", disk)
 	if _, event = nextEvent(t, sub); event.Changes[0].Topic != apitypes.ChangeTopicStorageDisks || event.Changes[0].Change != apitypes.ChangeKindUpdated ||
 		*event.Changes[0].ResourceId != disk.String() {
 		t.Fatalf("disk failure %+v, want it published and the generation alone not", event)
 	}
 
-	f.exec1(`insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, billing_owner, rate_class,
+	dbtest.Exec(t, f.pool, `insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, billing_owner, rate_class,
                             gpu_count, cpu_millis, memory_bytes, pricing_version, container_nanos, cpu_nanos, memory_nanos, gpu_nanos)
 select 'container', gen_random_uuid(), now() - interval '1 minute' * g, now() - interval '1 minute' * (g - 1), m.user_id, $1,
        'platform_fleet', 'auto', 0, 1000, 1 << 30, 'v1', 1, 1, 1, 0
@@ -252,7 +253,7 @@ from generate_series(1, 5) g,
      lateral (select case when g <= 3 then $2::uuid else $4::uuid end as workload,
                      case when g <= 3 then $3::uuid else $5::uuid end as release) w
 on conflict (id) do nothing`
-	f.exec1(insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
+	dbtest.Exec(t, f.pool, insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
 	_, event := nextEvent(t, sub)
 	counts := map[uuid.UUID]int{}
 	for _, c := range event.Changes {
@@ -266,6 +267,6 @@ on conflict (id) do nothing`
 		t.Fatalf("request counts by deployment %v", counts)
 	}
 
-	f.exec1(insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
+	dbtest.Exec(t, f.pool, insert, uuid.UUID(f.workspace), f.workload, f.release, api, apiRelease)
 	f.quiet(sub, f.workspace)
 }

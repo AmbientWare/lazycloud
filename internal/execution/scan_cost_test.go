@@ -1,15 +1,12 @@
 package execution
 
 import (
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -63,58 +60,6 @@ func summary(plan string) string {
 	return timing + ", " + buffers
 }
 
-// explainAs explains query as a prepared statement under plan_cache_mode
-// mode, in a transaction it rolls back: force_custom_plan plans it with the
-// arguments, force_generic_plan as a statement reused across arguments may.
-// The arguments go into the EXECUTE as literals of the statement's parameter
-// types, since an EXPLAIN given parameters plans with their values in either
-// mode.
-func explainAs(t *testing.T, pool *pgxpool.Pool, mode, query string, args ...any) string {
-	t.Helper()
-	errRollback := errors.New("rollback")
-	var plan string
-	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), "select set_config('plan_cache_mode', $1, true)", mode); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(t.Context(), "prepare explained as "+query); err != nil {
-			return err
-		}
-		var types []string
-		if err := tx.QueryRow(t.Context(), "select parameter_types::text[] from pg_prepared_statements where name = 'explained'").Scan(&types); err != nil {
-			return err
-		}
-		literals := make([]string, len(args))
-		for n, arg := range args {
-			if err := tx.QueryRow(t.Context(), "select quote_nullable($1::"+types[n]+")", arg).Scan(&literals[n]); err != nil {
-				return err
-			}
-			literals[n] += "::" + types[n]
-		}
-		execute := "execute explained"
-		if len(literals) > 0 {
-			execute += "(" + strings.Join(literals, ", ") + ")"
-		}
-		rows, err := tx.Query(t.Context(), "explain (analyze, buffers, costs off) "+execute)
-		if err != nil {
-			return err
-		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		plan = strings.Join(lines, "\n")
-		if _, err := tx.Exec(t.Context(), "deallocate explained"); err != nil {
-			return err
-		}
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("explain: %v", err)
-	}
-	return plan
-}
-
 // buffers is the most shared buffers one relation scan of a plan touched
 // while executing, over all its loops, which a walk over many rows
 // dominates. Planning is left out, and so are the writes and locks of the
@@ -140,17 +85,7 @@ func buffers(plan string) int {
 		if !scanning || !strings.HasPrefix(line, "Buffers:") {
 			continue
 		}
-		total := 0
-		for _, field := range strings.Fields(line) {
-			for _, kind := range []string{"hit=", "read="} {
-				if n, ok := strings.CutPrefix(field, kind); ok {
-					if v, err := strconv.Atoi(n); err == nil {
-						total += v
-					}
-				}
-			}
-		}
-		most = max(most, total)
+		most = max(most, dbtest.BufferPages(line))
 	}
 	return most
 }
@@ -166,9 +101,9 @@ func costAt(t *testing.T, pool *pgxpool.Pool, scans []scan, label string, limit 
 	cost := map[string]int{}
 	for _, s := range scans {
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			plan := explainAs(t, pool, mode, s.query, s.args...)
+			plan := dbtest.Explain(t, pool, mode, s.query, s.args...)
 			cost[s.name] = max(cost[s.name], buffers(plan))
-			node, rows := widestRead(plan)
+			node, rows := dbtest.WidestRead(plan, "tasks", "attempts", "containers")
 			t.Logf("%s, %s, %s: %s, scans read %d, widest read %d rows", label, s.name, mode, summary(plan), buffers(plan), rows)
 			if limit > 0 && rows > limit {
 				t.Errorf("%s: %s (%s) reads %d rows in %q:\n%s", label, s.name, mode, rows, node, plan)
@@ -176,52 +111,6 @@ func costAt(t *testing.T, pool *pgxpool.Pool, scans []scan, label string, limit 
 		}
 	}
 	return cost
-}
-
-func widestRead(plan string) (string, int) {
-	var node, widest string
-	most := 0
-	for _, line := range strings.Split(plan, "\n") {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "->"))
-		if strings.Contains(trimmed, "(actual") {
-			node = ""
-			for _, table := range []string{" on tasks", " on attempts", " on containers"} {
-				if strings.Contains(trimmed, table) {
-					node = trimmed
-				}
-			}
-			if node != "" {
-				rows := planNumber(trimmed, "rows=") * max(planNumber(trimmed, "loops="), 1)
-				if rows > most {
-					most, widest = rows, node
-				}
-			}
-			continue
-		}
-		if node != "" && strings.HasPrefix(trimmed, "Rows Removed by") {
-			_, n, _ := strings.Cut(trimmed, ": ")
-			if v, err := strconv.Atoi(n); err == nil && v > most {
-				most, widest = v, node
-			}
-		}
-	}
-	return widest, most
-}
-
-func planNumber(line, key string) int {
-	_, rest, ok := strings.Cut(line, key)
-	if !ok {
-		return 0
-	}
-	end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
-	if end < 0 {
-		end = len(rest)
-	}
-	v, err := strconv.Atoi(rest[:end])
-	if err != nil {
-		return 0
-	}
-	return v
 }
 
 const costSlack = 20

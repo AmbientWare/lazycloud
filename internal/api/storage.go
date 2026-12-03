@@ -12,7 +12,7 @@ import (
 
 func (s *server) ListVolumes(ctx context.Context, req ListVolumesRequestObject) (ListVolumesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListVolumes(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListVolumes(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (s *server) AbortVolumeUpload(ctx context.Context, req AbortVolumeUploadReq
 
 func (s *server) ListDisks(ctx context.Context, req ListDisksRequestObject) (ListDisksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListDisks(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListDisks(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func (s *server) ListArtifacts(ctx context.Context, req ListArtifactsRequestObje
 	page, err := s.owners.Storage.ListArtifacts(ctx, ws.ID, storage.ArtifactFilter{
 		Task: p.TaskId, App: p.App, Search: p.Search, ContentType: p.ContentType,
 		CreatedAfter: p.CreatedAfter, CreatedBefore: p.CreatedBefore,
-	}, pick.Value(p.Cursor), pick.Or(p.Limit, 50))
+	}, pick.Value(p.Cursor), pick.Or(p.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func (s *server) DeleteArtifacts(ctx context.Context, req DeleteArtifactsRequest
 
 func (s *server) ListQueues(ctx context.Context, req ListQueuesRequestObject) (ListQueuesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListQueues(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListQueues(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +271,7 @@ func (s *server) PeekQueueMessage(ctx context.Context, req PeekQueueMessageReque
 
 func (s *server) ListMaps(ctx context.Context, req ListMapsRequestObject) (ListMapsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Storage.ListMaps(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Storage.ListMaps(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

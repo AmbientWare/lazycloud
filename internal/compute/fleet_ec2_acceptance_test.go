@@ -150,7 +150,7 @@ func launchReserve(t *testing.T, o owners, client *ec2.Client, network compute.N
 		t.Fatalf("%s is not in the catalog", c.instanceType)
 	}
 	for _, subnet := range network.Subnets {
-		host := scan[uuid.UUID](t, o.pool, `
+		host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, availability_zone,
                    instance_type, market, reserve_mode)
 values ('acceptance', 'offline', 'platform', 'aws', 'requested', $1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''))
@@ -196,7 +196,7 @@ type liveReserve struct {
 }
 
 func (r liveReserve) phase() string {
-	return scan[string](r.t, r.o.pool, "select phase from hosts where id = $1", r.host)
+	return dbtest.One[string](r.t, r.o.pool, "select phase from hosts where id = $1", r.host)
 }
 
 func (r liveReserve) move(to compute.Phase) {
@@ -217,7 +217,7 @@ func (r liveReserve) reconcile() {
 }
 
 func (r liveReserve) instance() ec2types.Instance {
-	id := scan[string](r.t, r.o.pool, "select instance_id from hosts where id = $1", r.host)
+	id := dbtest.One[string](r.t, r.o.pool, "select instance_id from hosts where id = $1", r.host)
 	for start := time.Now(); ; time.Sleep(2 * time.Second) {
 		out, err := r.client.DescribeInstances(r.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
 		// EC2 may not list an instance for a few seconds after launching it.
@@ -263,14 +263,14 @@ func (r liveReserve) cycle(launched time.Time) {
 	}
 	r.move(compute.PhaseStopping)
 	deadline := time.Now().Add(6 * time.Minute)
-	for !scan[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
+	for !dbtest.One[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
 		if time.Now().After(deadline) {
-			t.Fatalf("stop not accepted; host %s: %s", r.phase(), scan[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
+			t.Fatalf("stop not accepted; host %s: %s", r.phase(), dbtest.One[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
 		}
 		time.Sleep(2 * time.Second)
 		r.act()
 	}
-	accepted := scan[time.Time](t, r.o.pool, "select stop_requested_at from hosts where id = $1", r.host)
+	accepted := dbtest.One[time.Time](t, r.o.pool, "select stop_requested_at from hosts where id = $1", r.host)
 	stopped := r.until(ec2types.InstanceStateNameStopped, 15*time.Minute, r.act)
 	kind := "stop"
 	if r.c.mode == compute.ReserveHibernate {
@@ -287,7 +287,7 @@ func (r liveReserve) cycle(launched time.Time) {
 		r.act()
 	}
 	reason := aws.ToString(r.instance().StateReason.Code)
-	evidence := scan[string](t, r.o.pool, "select image_evidence from hosts where id = $1", r.host)
+	evidence := dbtest.One[string](t, r.o.pool, "select image_evidence from hosts where id = $1", r.host)
 	wantReason, wantEvidence := "Client.UserInitiatedShutdown", compute.EvidenceUnavailable
 	if r.c.mode == compute.ReserveHibernate {
 		wantReason, wantEvidence = "Client.UserInitiatedHibernate", compute.EvidenceSaved
@@ -300,10 +300,10 @@ func (r liveReserve) cycle(launched time.Time) {
 	asked := time.Now()
 	r.act()
 	refused := false
-	for scan[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
+	for dbtest.One[bool](t, r.o.pool, "select stop_requested_at is not null from hosts where id = $1", r.host) {
 		if r.phase() == string(compute.PhaseStopped) {
 			refused = true
-			t.Logf("%s: start refused, back in the reserve: %s", r.c.name(), scan[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
+			t.Logf("%s: start refused, back in the reserve: %s", r.c.name(), dbtest.One[string](t, r.o.pool, "select phase_message from hosts where id = $1", r.host))
 			break
 		}
 		if time.Since(asked) > 3*time.Minute {
@@ -360,7 +360,7 @@ func (r liveReserve) checkLaunch() {
 	hibernates := r.c.mode == compute.ReserveHibernate
 	root := typ.RootGiB(hibernates)
 	configured := i.HibernationOptions != nil && aws.ToBool(i.HibernationOptions.Configured)
-	recorded := scan[bool](t, r.o.pool, "select hibernation_configured from hosts where id = $1", r.host)
+	recorded := dbtest.One[bool](t, r.o.pool, "select hibernation_configured from hosts where id = $1", r.host)
 	if configured != hibernates || recorded != hibernates {
 		t.Errorf("hibernation configured %t, recorded %t, want %t", configured, recorded, hibernates)
 	}
@@ -385,7 +385,7 @@ func (r liveReserve) checkLaunch() {
 	if spot != (r.c.market == compute.MarketSpot) {
 		t.Errorf("instance lifecycle %q for a %s host", i.InstanceLifecycle, r.c.market)
 	}
-	request := scan[*string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
+	request := dbtest.One[*string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
 	if !spot {
 		if request != nil {
 			t.Errorf("on-demand host recorded spot request %s", *request)
@@ -417,7 +417,7 @@ func (r liveReserve) checkLaunch() {
 
 func (r liveReserve) checkRequestEnded() {
 	t := r.t
-	request := scan[string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
+	request := dbtest.One[string](t, r.o.pool, "select spot_request_id from hosts where id = $1", r.host)
 	out, err := r.client.DescribeSpotInstanceRequests(t.Context(), &ec2.DescribeSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{request}})
 	if err != nil || len(out.SpotInstanceRequests) != 1 || out.SpotInstanceRequests[0].State != ec2types.SpotInstanceStateCancelled {
 		t.Fatalf("spot request %s after retirement %v: %v, want cancelled", request, out, err)

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -66,7 +67,7 @@ func (w *recordingWriter) Write(p []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
-	return n, err //nolint:wrapcheck // passed through
+	return n, err
 }
 
 // Unwrap lets http.ResponseController reach the connection.
@@ -80,7 +81,7 @@ type countingBody struct {
 func (b *countingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.n += int64(n)
-	return n, err //nolint:wrapcheck // a body's EOF must pass through unwrapped
+	return n, err
 }
 
 func (e *Edge) serveRecorded(w http.ResponseWriter, r *http.Request, t target, serve func(http.ResponseWriter, *http.Request, *requestRecord)) {
@@ -234,7 +235,7 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 		p.ContainerIds = append(p.ContainerIds, rec.container)
 		p.Methods = append(p.Methods, rec.method)
 		p.Paths = append(p.Paths, rec.path)
-		p.Statuses = append(p.Statuses, int32(rec.status)) //nolint:gosec // HTTP status codes fit
+		p.Statuses = append(p.Statuses, arith.ClampInt32(rec.status))
 		p.StartedAts = append(p.StartedAts, rec.started)
 		p.Durations = append(p.Durations, rec.duration.Milliseconds())
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
@@ -257,12 +258,12 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 		}
 		if callbacks.Queued > 0 {
 			if err := database.Notify(ctx, tx, database.ChannelCallback, ""); err != nil {
-				return err //nolint:wrapcheck // Notify names the channel
+				return err
 			}
 		}
 		for _, egress := range egressOf(batch) {
 			if err := billing.RecordEgress(ctx, tx, egress); err != nil {
-				return err //nolint:wrapcheck // billing names the failure
+				return err
 			}
 		}
 		return nil
@@ -276,16 +277,17 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 // ListRequests returns an app's requests, newest first, optionally of one
 // workload and older than before, and the cursor of the next page.
 func (e *Edge) ListRequests(ctx context.Context, workspace identity.WorkspaceID, app string, name *string, before *uuid.UUID, limit int) ([]apitypes.HttpRequest, *uuid.UUID, error) {
+	size := database.PageSize[int32](limit)
 	rows, err := e.queries.ListRequests(ctx, ListRequestsParams{
-		WorkspaceID: uuid.UUID(workspace), AppName: app, Name: name, Before: before, MaxRows: int32(limit + 1), //nolint:gosec // bounded by the API
+		WorkspaceID: uuid.UUID(workspace), AppName: app, Name: name, Before: before, MaxRows: size + 1,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list requests: %w", err)
 	}
 	var next *uuid.UUID
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = &rows[limit-1].ID
+	rows, more := database.Page(rows, size)
+	if more {
+		next = &rows[len(rows)-1].ID
 	}
 	out := make([]apitypes.HttpRequest, len(rows))
 	for n, row := range rows {

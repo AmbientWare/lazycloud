@@ -2,11 +2,9 @@ package agent
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,34 +25,12 @@ import (
 func newForwardingAgent(t *testing.T) (*dataServer, *container) {
 	t.Helper()
 	server := newHostServer()
-	grpcServer, address := server.serve(t, "127.0.0.1:0")
-	conn, err := dialServer(Config{Server: address, ServerPlaintext: true}, server.hostToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := testkit.ShortDir(t)
-	layers, _ := testLayerSources(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{
-		cfg:        Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
-		log:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		payload:    hostproto.NewHostServiceClient(conn),
-		layers:     layers,
-		ctx:        ctx,
-		drain:      ctx,
-		containers: map[string]*container{},
-	}
+	a, conn := newTestAgent(t, server)
 	c := a.newContainer(uuid.NewString(), "", 1, nil, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	c.started = true
 	a.containers[c.id] = c
 	data := &dataLink{a: a, client: hostproto.NewHostDataClient(conn)}
 	a.goOwned(data.run)
-	t.Cleanup(func() {
-		cancel()
-		a.work.Wait()
-		_ = conn.Close()
-		grpcServer.Stop()
-	})
 	if err := os.MkdirAll(c.linkDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}

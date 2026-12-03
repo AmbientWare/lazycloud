@@ -189,7 +189,7 @@ func (i *Images) convertPlatformImage(ctx context.Context, reference, architectu
 		return fmt.Errorf("claim platform image: %w", err)
 	}
 	if claimed.Converted {
-		return pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error { return c.finish(ctx, tx, *claimed.Mirror) }) //nolint:wrapcheck // finish names its step.
+		return pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error { return c.finish(ctx, tx, *claimed.Mirror) })
 	}
 	convertCtx, cancel := context.WithTimeout(ctx, platformConversionTimeout)
 	defer cancel()
@@ -395,7 +395,7 @@ func (i *Images) convertPlatformLayers(ctx context.Context, image name.Digest, a
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, err //nolint:wrapcheck // Each conversion's error names its layer.
+		return nil, err
 	}
 	files := make(map[string]*imagefs.ConvertedFile, len(offers))
 	for n, o := range offers {
@@ -496,7 +496,7 @@ func (i *Images) uploadPlatformLayers(ctx context.Context, uploads []LayerUpload
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, err //nolint:wrapcheck // Each upload's error names its layer.
+		return nil, err
 	}
 	return out, nil
 }
@@ -506,5 +506,5 @@ func (i *Images) retryPlatform(ctx context.Context, fn func() error) error {
 		var unconvertible *ConversionError
 		return errors.As(err, &unconvertible) || errors.Is(err, ErrServerDisk)
 	}
-	return imagefs.Retry(ctx, platformTransferAttempts, i.config.PlatformTransferBackoff, final, fn) //nolint:wrapcheck // fn's error.
+	return imagefs.Retry(ctx, platformTransferAttempts, i.config.PlatformTransferBackoff, final, fn)
 }

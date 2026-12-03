@@ -71,7 +71,7 @@ func (l *link) API(stream hostproto.ContainerLink_APIServer) error {
 			return nil
 		}
 		if err != nil {
-			return err //nolint:wrapcheck // The status passes through to the supervisor.
+			return err
 		}
 		if err := stream.Send(msg); err != nil {
 			return fmt.Errorf("forward response: %w", err)

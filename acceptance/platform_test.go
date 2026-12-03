@@ -70,11 +70,11 @@ const (
 	testLabel     = "lazycloud.acceptance"
 )
 
-var supervisorBinary, registry string //nolint:gochecknoglobals // Set once in TestMain.
+var supervisorBinary, registry string
 
-var objectStore storage.Config //nolint:gochecknoglobals // Set once in TestMain.
+var objectStore storage.Config
 
-var tlsStore storagetest.HTTPS //nolint:gochecknoglobals // Set once in TestMain.
+var tlsStore storagetest.HTTPS
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "lcaccept")
@@ -164,7 +164,7 @@ type platform struct {
 	// agents counts the agents runAgent started: a Prometheus registry
 	// refuses a second agent's metrics.
 	agents int
-	ctx    context.Context //nolint:containedctx // The platform's lifetime.
+	ctx    context.Context
 	wg     *sync.WaitGroup
 	logger *slog.Logger
 	tel    *telemetry.Telemetry
@@ -177,15 +177,6 @@ type serverOptions struct {
 func (p *platform) port() string {
 	_, port, _ := net.SplitHostPort(p.edgeAddr)
 	return port
-}
-
-func listenLoopback(t *testing.T) net.Listener {
-	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l
 }
 
 func runtimeDir(t *testing.T) string {
@@ -279,7 +270,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	}
 
 	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelExecution)...)
-	edgeListener, relayListener := listenLoopback(t), listenLoopback(t)
+	edgeListener, relayListener := testkit.Listen(t), testkit.Listen(t)
 	p.edgeAddr = edgeListener.Addr().String()
 	p.newEdge = func(url, relay string) (*edge.Edge, error) {
 		return edge.NewEdge(pool, ident, p.execution, listener, edge.Config{URL: url, RelayAddress: relay, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval}, logger)
@@ -296,7 +287,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 		},
 		MaxIdleConnsPerHost: 1024,
 	}}
-	apiListener := listenLoopback(t)
+	apiListener := testkit.Listen(t)
 	p.api = "http://" + apiListener.Addr().String()
 	p.compute = compute.NewCompute(pool, p.execution, compute.Config{InstallURL: p.api})
 	vault := secretstest.New(t, pool)
@@ -331,7 +322,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	grpcServer := grpc.NewServer(append(hosts.ServerOptions(), tel.GRPCServerOption())...)
 	hostproto.RegisterHostServiceServer(grpcServer, hosts)
 	hostproto.RegisterHostDataServer(grpcServer, p.edge.DataServer(hostsession.HostFrom))
-	grpcListener := listenLoopback(t)
+	grpcListener := testkit.Listen(t)
 	p.hosts = grpcListener.Addr().String()
 	edgeServer := &http.Server{Handler: tel.EdgeHandler(p.edge), ReadHeaderTimeout: 10 * time.Second}
 	apiServer := &http.Server{Handler: tel.HTTPHandler(apiHandler), ReadHeaderTimeout: 10 * time.Second}
@@ -408,12 +399,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	if p.join, _, err = p.compute.CreateJoinToken(ctx, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	socketDir, err := os.MkdirTemp("", "lcs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
-	p.socketDir = socketDir
+	p.socketDir = testkit.ShortDir(t)
 	geesefs, err := filepath.Abs("../bin/geesefs")
 	if err != nil {
 		t.Fatal(err)
@@ -705,7 +691,7 @@ func (p *platform) apiCall(method, path string, body any, out any) int {
 func (p *platform) startEdge() string {
 	p.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	traffic, relay := listenLoopback(p.t), listenLoopback(p.t)
+	traffic, relay := testkit.Listen(p.t), testkit.Listen(p.t)
 	e, err := p.newEdge("http://lazycloud.localhost:"+p.port(), relay.Addr().String())
 	if err != nil {
 		p.t.Fatal(err)

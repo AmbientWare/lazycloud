@@ -88,8 +88,3 @@ func (f *fixture) tokenPrincipal(email, workspace string) Principal {
 	}
 	return p
 }
-
-func (f *fixture) exec(sql string, args ...any) {
-	f.t.Helper()
-	dbtest.Exec(f.t, f.pool, sql, args...)
-}

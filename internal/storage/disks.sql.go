@@ -12,72 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const activeDisk = `-- name: ActiveDisk :one
-select d.id, d.name, d.size_bytes, d.stored_bytes, d.generation, d.holder_container_id,
-       c.state as holder_state, c.stop_reason as holder_stop_reason, h.state as holder_host_state, d.released_at,
-       d.created_at, d.updated_at, d.failed_operation, d.failure_message, d.failed_at,
-       a.name as holder_app, w.kind as holder_kind, w.name as holder_workload
-from disks d
-left join containers c on c.id = d.holder_container_id
-left join hosts h on h.id = c.host_id
-left join releases r on r.id = c.release_id
-left join workloads w on w.id = r.workload_id
-left join apps a on a.id = w.app_id
-where d.workspace_id = $1 and d.state = 'active' and d.name = $2
-`
-
-type ActiveDiskParams struct {
-	WorkspaceID uuid.UUID
-	Name        string
-}
-
-type ActiveDiskRow struct {
-	ID                uuid.UUID
-	Name              string
-	SizeBytes         int64
-	StoredBytes       int64
-	Generation        int64
-	HolderContainerID *uuid.UUID
-	HolderState       *string
-	HolderStopReason  *string
-	HolderHostState   *string
-	ReleasedAt        *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	FailedOperation   *string
-	FailureMessage    *string
-	FailedAt          *time.Time
-	HolderApp         *string
-	HolderKind        *string
-	HolderWorkload    *string
-}
-
-func (q *Queries) ActiveDisk(ctx context.Context, arg ActiveDiskParams) (ActiveDiskRow, error) {
-	row := q.db.QueryRow(ctx, activeDisk, arg.WorkspaceID, arg.Name)
-	var i ActiveDiskRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.SizeBytes,
-		&i.StoredBytes,
-		&i.Generation,
-		&i.HolderContainerID,
-		&i.HolderState,
-		&i.HolderStopReason,
-		&i.HolderHostState,
-		&i.ReleasedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.FailedOperation,
-		&i.FailureMessage,
-		&i.FailedAt,
-		&i.HolderApp,
-		&i.HolderKind,
-		&i.HolderWorkload,
-	)
-	return i, err
-}
-
 const advanceDisk = `-- name: AdvanceDisk :exec
 update disks
 set generation = $1, index_sha256 = $2, stored_bytes = stored_bytes + $3,
@@ -256,13 +190,15 @@ left join releases r on r.id = c.release_id
 left join workloads w on w.id = r.workload_id
 left join apps a on a.id = w.app_id
 where d.workspace_id = $1 and d.state = 'active' and d.name > $2::text
+  and ($3::text is null or d.name = $3::text)
 order by d.name
-limit $3
+limit $4
 `
 
 type ListDisksParams struct {
 	WorkspaceID uuid.UUID
 	After       string
+	Name        *string
 	MaxRows     int32
 }
 
@@ -287,8 +223,14 @@ type ListDisksRow struct {
 	HolderWorkload    *string
 }
 
+// Active disks by name: those after a cursor, or the one called name.
 func (q *Queries) ListDisks(ctx context.Context, arg ListDisksParams) ([]ListDisksRow, error) {
-	rows, err := q.db.Query(ctx, listDisks, arg.WorkspaceID, arg.After, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listDisks,
+		arg.WorkspaceID,
+		arg.After,
+		arg.Name,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

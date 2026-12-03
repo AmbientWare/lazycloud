@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 // TaskID identifies a task.
@@ -205,7 +205,7 @@ func (p RetryPolicy) NextAttemptDelay(next int) time.Duration {
 	if p.Exponential {
 		doublings = next - 2
 	}
-	return pick.Doubled(p.Delay, limit, doublings)
+	return arith.Doubled(p.Delay, limit, doublings)
 }
 
 func seconds(s float64) time.Duration {

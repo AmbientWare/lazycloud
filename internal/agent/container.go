@@ -25,7 +25,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -173,7 +173,7 @@ func (c *container) configure() *hostproto.Configure {
 		return configure
 	}
 	configure.Handler = c.handler
-	configure.Slots = int32(c.slots) //nolint:gosec // slots come from an int32
+	configure.Slots = arith.ClampInt32(c.slots)
 	configure.RunnerCommand = []string{"python3", "-m", "runner"}
 	configure.WorkingDirectory = containerWorkspace
 	configure.InProcess = c.runtime.InProcess
@@ -225,7 +225,7 @@ func (c *container) report() {
 }
 
 func (c *container) launch(ctx context.Context, spec *hostproto.StartContainer) {
-	startCtx, span := telemetry.StartIn(c.work, c.a.tracer(), spec.GetTraceparent(), "agent.start", trace.WithAttributes( //nolint:contextcheck // as prepare
+	startCtx, span := telemetry.StartIn(c.work, c.a.tracer(), spec.GetTraceparent(), "agent.start", trace.WithAttributes(
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID), attribute.String(telemetry.AttrImage, spec.GetImage())))
 	c.mu.Lock()
 	c.startSpan = span
@@ -455,7 +455,7 @@ func (a *Agent) pythonRuntime(version string) (string, error) {
 
 func (c *container) prepareWorkspace(ctx context.Context, source *hostproto.Source) error {
 	if source == nil && c.pod != nil {
-		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil { //nolint:gosec // the container reads its workspace
+		if err := os.MkdirAll(c.workspaceDir(), 0o755); err != nil {
 			return fmt.Errorf("create workspace: %w", err)
 		}
 		return nil
@@ -513,7 +513,7 @@ func (c *container) observeExit(ctx context.Context) {
 	if inspectErr != nil {
 		exit.Message = inspectErr.Error()
 	} else {
-		exit.ExitCode = pick.ClampInt32(state.ExitCode)
+		exit.ExitCode = arith.ClampInt32(state.ExitCode)
 		exit.Message = fmt.Sprintf("container exited with code %d", state.ExitCode)
 		if state.Error != "" {
 			exit.Message += ": " + state.Error
@@ -807,7 +807,7 @@ func (c *container) claimLoop(ctx context.Context) {
 		callCtx, cancel := context.WithTimeout(ctx, (claimWaitSeconds+10)*time.Second)
 		response, err := c.a.payload.ClaimTasks(callCtx, &hostproto.ClaimTasksRequest{
 			ContainerId: c.id,
-			MaxTasks:    int32(free), //nolint:gosec // bounded by slots
+			MaxTasks:    arith.ClampInt32(free),
 			WaitSeconds: claimWaitSeconds,
 		})
 		cancel()
@@ -846,7 +846,7 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 		return
 	}
 	c.running[attempt] = struct{}{}
-	_, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes( //nolint:spancheck // Completion or cancel ends it.
+	_, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes( // Completion or cancel ends it.
 		telemetry.Task(task.GetTaskId()), attribute.String("lazycloud."+telemetry.KeyAttempt, attempt),
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID)))
 	c.traces[attempt] = attemptTrace{task: task.GetTaskId(), span: span}
@@ -925,7 +925,7 @@ func (c *container) complete(ctx context.Context, seq uint64, finished *hostprot
 	defer span.End()
 	deliverOutcome(ctx, c.a.drain, c.log.With("attempt_id", finished.GetAttemptId()), "task", completeCallTimeout, func(ctx context.Context) error {
 		_, err := c.a.payload.CompleteTask(ctx, request)
-		return err //nolint:wrapcheck // deliverOutcome reads the call's status.
+		return err
 	})
 }
 

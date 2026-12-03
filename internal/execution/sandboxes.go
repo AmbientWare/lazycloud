@@ -62,8 +62,8 @@ func (e *Execution) ListSandboxes(ctx context.Context, workspace identity.Worksp
 		return SandboxPage{}, fmt.Errorf("list sandboxes: %w", err)
 	}
 	var page SandboxPage
-	if len(rows) > int(size) {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].ID)
 	}
 	page.Sandboxes = make([]apitypes.Sandbox, len(rows))

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -51,10 +52,11 @@ func (e *Edge) RoundTrip(ctx context.Context, host, container uuid.UUID, target 
 	upgrade := strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != ""
 	header := req.Header.Clone()
 	for name := range header {
-		if isHop(name) && (!upgrade || (name != "Connection" && name != "Upgrade")) {
+		if hostproto.IsHopHeader(name) && (!upgrade || (name != "Connection" && name != "Upgrade")) {
 			header.Del(name)
 		}
 	}
+	header.Del("Content-Length")
 	if req.ContentLength > 0 && !upgrade {
 		header.Set("Content-Length", fmt.Sprint(req.ContentLength))
 	}
@@ -63,7 +65,7 @@ func (e *Edge) RoundTrip(ctx context.Context, host, container uuid.UUID, target 
 	if target.Port == 0 {
 		rh.Kind = &hostproto.RequestHead_Control{Control: head}
 	} else {
-		rh.Kind = &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{Port: int32(target.Port), Http: head}} //nolint:gosec // Ports fit.
+		rh.Kind = &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{Port: arith.ClampInt32(target.Port), Http: head}}
 	}
 	if err := p.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: rh}}); err != nil {
 		return fail(fmt.Errorf("send request head: %w", err))
@@ -77,7 +79,7 @@ func (e *Edge) RoundTrip(ctx context.Context, host, container uuid.UUID, target 
 		}
 		sending <- nil
 	} else {
-		go func() { //nolint:gocritic // the response body's Close waits for it
+		go func() { // the response body's Close waits for it
 			sending <- sendRequestBody(p, &requestBody{stream: req.Body})
 		}()
 	}
@@ -180,8 +182,4 @@ func (b *containerBody) Close() error {
 		b.p.finish(nil)
 	})
 	return nil
-}
-
-func isHop(name string) bool {
-	return hostproto.IsHopHeader(name) || strings.EqualFold(name, "Content-Length")
 }

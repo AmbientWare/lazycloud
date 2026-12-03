@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,13 +35,6 @@ type Cloudflare struct {
 func NewCloudflare(base, zone, token string) *Cloudflare {
 	return &Cloudflare{base: strings.TrimSuffix(base, "/"), zone: zone, token: token, client: &http.Client{Timeout: 30 * time.Second}}
 }
-
-// Certificate states Cloudflare reports while it is still working; anything
-// else short of active is for the customer to fix.
-var (
-	cfValidating = map[string]bool{"initializing": true, "pending_issuance": true, "pending_deployment": true, "pending_cleanup": true} //nolint:gochecknoglobals // constant sets
-	cfAwaiting   = map[string]bool{"pending_validation": true}                                                                          //nolint:gochecknoglobals // constant sets
-)
 
 type cfHostname struct {
 	ID     string `json:"id"`
@@ -169,12 +163,14 @@ func (h cfHostname) state() (ProviderHostname, error) {
 		return ProviderHostname{}, &apitypes.Error{Code: apitypes.Unavailable, Message: "Cloudflare reported success without a custom hostname"}
 	}
 	out := ProviderHostname{ID: h.ID}
+	// Cloudflare is still working in the pending states; anything else short
+	// of active is for the customer to fix.
 	switch {
 	case h.SSL.Status == "active" && h.Status == "active":
 		out.Phase = apitypes.DomainPhaseReady
-	case cfAwaiting[h.SSL.Status]:
+	case h.SSL.Status == "pending_validation":
 		out.Phase = apitypes.DomainPhaseAwaitingVerification
-	case cfValidating[h.SSL.Status] || h.Status == "pending":
+	case h.Status == "pending" || slices.Contains([]string{"initializing", "pending_issuance", "pending_deployment", "pending_cleanup"}, h.SSL.Status):
 		out.Phase = apitypes.DomainPhaseValidating
 	default:
 		out.Phase = apitypes.DomainPhaseActionRequired

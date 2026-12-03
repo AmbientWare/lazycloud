@@ -34,7 +34,7 @@ func hasToken(header http.Header, name, token string) bool {
 	return false
 }
 
-var errAlreadyAnswered = errors.New("the request was already answered") //nolint:gochecknoglobals // sentinel
+var errAlreadyAnswered = errors.New("the request was already answered")
 
 func checkUpgrade(r *http.Request) error {
 	if !hasToken(r.Header, "Connection", "upgrade") || !hasToken(r.Header, "Upgrade", TunnelProtocol) {

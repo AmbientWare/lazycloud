@@ -15,7 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -122,8 +122,8 @@ func (b Bucket) Get(ctx context.Context, key string, limit int64) ([]byte, error
 		return nil, fmt.Errorf("get s3://%s/%s: %w", b.name, key, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	data, err := pick.ReadAtMost(out.Body, limit)
-	if errors.Is(err, pick.ErrTooLarge) {
+	data, err := limitio.ReadAtMost(out.Body, limit)
+	if errors.Is(err, limitio.ErrTooLarge) {
 		return nil, fmt.Errorf("%w: s3://%s/%s: %w", ErrInvalidIndex, b.name, key, err)
 	}
 	if err != nil {
@@ -212,8 +212,8 @@ func FetchIndex(ctx context.Context, client *http.Client, url string) ([]byte, I
 	if resp.StatusCode != http.StatusOK {
 		return nil, Index{}, statusError(resp)
 	}
-	raw, err := pick.ReadAtMost(resp.Body, int64(maxStoredIndex))
-	if errors.Is(err, pick.ErrTooLarge) {
+	raw, err := limitio.ReadAtMost(resp.Body, int64(maxStoredIndex))
+	if errors.Is(err, limitio.ErrTooLarge) {
 		return nil, Index{}, fmt.Errorf("%w: stored index: %w", ErrInvalidIndex, err)
 	}
 	if err != nil {

@@ -1,14 +1,18 @@
-// Package testkit gives tests short socket directories and waits on
-// expected state.
+// Package testkit gives tests short socket directories, HTTP reads and waits
+// on expected state.
 package testkit
 
 import (
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"testing"
 	"time"
 )
 
-const waitLimit = 3 * time.Minute
+// WaitLimit bounds a test's wait on expected state, far above any real wait.
+const WaitLimit = 3 * time.Minute
 
 // ShortDir is a directory removed when the test ends, short enough to hold
 // Unix sockets, which a test's own directory may not be.
@@ -22,10 +26,60 @@ func ShortDir(t testing.TB) string {
 	return dir
 }
 
+// Listen opens a TCP listener on a free loopback port.
+func Listen(t testing.TB) net.Listener {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// FreeAddr is a loopback address nothing listens on.
+func FreeAddr(t testing.TB) string {
+	t.Helper()
+	l := Listen(t)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return l.Addr().String()
+}
+
+// Get reads url with the given request headers and returns the response's
+// status, body and headers.
+func Get(t testing.TB, url string, header http.Header) (int, []byte, http.Header) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, body, resp.Header
+}
+
 // Eventually fails t unless ok holds within a limit far above any real wait.
 func Eventually(t testing.TB, what string, ok func() bool) {
 	t.Helper()
-	if !within(ok) {
+	EventuallyWithin(t, WaitLimit, what, ok)
+}
+
+// EventuallyWithin is Eventually for a wait whose real duration can exceed
+// WaitLimit; limit stays far above that duration.
+func EventuallyWithin(t testing.TB, limit time.Duration, what string, ok func() bool) {
+	t.Helper()
+	if !within(limit, ok) {
 		t.Fatalf("timed out waiting until %s", what)
 	}
 }
@@ -35,7 +89,7 @@ func Eventually(t testing.TB, what string, ok func() bool) {
 func Await[T any](t testing.TB, what string, poll func() (T, bool)) T {
 	t.Helper()
 	var v T
-	if !within(func() bool {
+	if !within(WaitLimit, func() bool {
 		var done bool
 		v, done = poll()
 		return done
@@ -45,8 +99,8 @@ func Await[T any](t testing.TB, what string, poll func() (T, bool)) T {
 	return v
 }
 
-func within(ok func() bool) bool {
-	deadline := time.Now().Add(waitLimit)
+func within(limit time.Duration, ok func() bool) bool {
+	deadline := time.Now().Add(limit)
 	for !ok() {
 		if time.Now().After(deadline) {
 			return false

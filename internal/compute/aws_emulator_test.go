@@ -59,7 +59,7 @@ func newAWS(t *testing.T) *awsEmulator {
 	return a
 }
 
-var credentialPattern = regexp.MustCompile(`Credential=([^/,\s]+)/`) //nolint:gochecknoglobals // Compiled once for the emulator.
+var credentialPattern = regexp.MustCompile(`Credential=([^/,\s]+)/`)
 
 func (a *awsEmulator) serve(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {

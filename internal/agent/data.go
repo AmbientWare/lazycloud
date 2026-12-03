@@ -13,7 +13,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
@@ -50,20 +50,7 @@ func (d *dataLink) listen(ctx context.Context) error {
 	}
 	received := make(chan *hostproto.ListenEvent)
 	failed := make(chan error, 1)
-	d.streams.Go(func() {
-		for {
-			event, err := events.Recv()
-			if err != nil {
-				failed <- err
-				return
-			}
-			select {
-			case received <- event:
-			case <-ctx.Done():
-				return
-			}
-		}
-	})
+	d.streams.Go(func() { hostproto.Pump(ctx, events.Recv, received, failed) })
 	d.topUp(ctx)
 	ticker := time.NewTicker(topUpInterval)
 	defer ticker.Stop()
@@ -216,7 +203,7 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 		return
 	}
 	if err := stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Head{Head: &hostproto.ResponseHead{
-		Status: pick.ClampInt32(resp.StatusCode), Headers: hostproto.HeadersOut(resp.Header),
+		Status: arith.ClampInt32(resp.StatusCode), Headers: hostproto.HeadersOut(resp.Header),
 	}}}); err != nil {
 		return
 	}

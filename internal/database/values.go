@@ -55,6 +55,16 @@ func IntOf(v *int32) *int {
 	return &n
 }
 
+// IDs is ids as another identifier type over the same sixteen bytes, such as
+// typed identifiers as the uuid.UUIDs a query takes.
+func IDs[To, From ~[16]byte](ids []From) []To {
+	out := make([]To, len(ids))
+	for n, id := range ids {
+		out[n] = To(id)
+	}
+	return out
+}
+
 // MaxPage is the most rows one listing page returns.
 const MaxPage = 1000
 
@@ -63,5 +73,14 @@ func PageSize[T ~int | ~int32](limit int) T {
 	if limit <= 0 {
 		return 100
 	}
-	return T(min(limit, MaxPage)) //nolint:gosec // At most MaxPage.
+	return T(min(limit, MaxPage))
+}
+
+// Page is the first size of rows read with a limit of size+1, and whether
+// more rows follow them.
+func Page[R any, T ~int | ~int32](rows []R, size T) ([]R, bool) {
+	if len(rows) <= int(size) {
+		return rows, false
+	}
+	return rows[:size], true
 }

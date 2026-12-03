@@ -7,6 +7,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -21,7 +22,7 @@ func (s *server) ListApps(ctx context.Context, req ListAppsRequestObject) (ListA
 		state = &st
 	}
 	page, err := s.owners.Control.ListApps(ctx, ws.ID, control.AppFilter{State: state, Search: req.Params.Search},
-		pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
+		pick.Or(req.Params.Limit, defaultPageLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func (s *server) ListWorkloads(ctx context.Context, req ListWorkloadsRequestObje
 	ws := workspaceFrom(ctx)
 	p := req.Params
 	page, err := s.owners.Control.ListWorkloads(ctx, ws.ID, control.WorkloadFilter{App: p.App, Kind: p.Kind, Name: p.Name, ID: p.Id, Search: p.Search},
-		pick.Value(p.Limit), pick.Value(p.Cursor))
+		pick.Or(p.Limit, defaultPageLimit), pick.Value(p.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +135,7 @@ func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) 
 	case apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindAsgi:
 		urls, err := s.owners.Edge.HTTPUrls(ctx, ws.Name, req.App, uuid.UUID(id), release)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // the edge's typed errors map to responses
+			return nil, err
 		}
 		out.Http = &urls
 		out.Release.Url, out.Release.InvokePath = &urls.Url, &urls.InvokePath
@@ -199,7 +200,7 @@ func (s *server) ListWorkloadVersions(ctx context.Context, req ListWorkloadVersi
 	if err != nil {
 		return nil, err
 	}
-	page, err := s.owners.Control.ListVersions(ctx, ws.ID, id, pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
+	page, err := s.owners.Control.ListVersions(ctx, ws.ID, id, pick.Or(req.Params.Limit, defaultPageLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func (s *server) ListTasks(ctx context.Context, req ListTasksRequestObject) (Lis
 		st := execution.TaskStatus(*req.Params.Status)
 		filter.Status = &st
 	}
-	page, err := s.owners.Execution.ListTasks(ctx, ws.ID, filter, pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
+	page, err := s.owners.Execution.ListTasks(ctx, ws.ID, filter, pick.Or(req.Params.Limit, defaultPageLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -238,23 +239,11 @@ func (s *server) ListTasks(ctx context.Context, req ListTasksRequestObject) (Lis
 
 func (s *server) StopTasks(ctx context.Context, req StopTasksRequestObject) (StopTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	ids := make([]execution.TaskID, len(req.Body.TaskIds))
-	for n, id := range req.Body.TaskIds {
-		ids[n] = execution.TaskID(id)
-	}
-	result, err := s.owners.Execution.StopTasks(ctx, ws.ID, ids)
+	result, err := s.owners.Execution.StopTasks(ctx, ws.ID, database.IDs[execution.TaskID](req.Body.TaskIds))
 	if err != nil {
 		return nil, err
 	}
-	return StopTasks200JSONResponse{Stopped: taskUUIDs(result.Stopped), Skipped: taskUUIDs(result.Skipped)}, nil
-}
-
-func taskUUIDs(ids []execution.TaskID) []uuid.UUID {
-	out := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		out[n] = uuid.UUID(id)
-	}
-	return out
+	return StopTasks200JSONResponse{Stopped: database.IDs[uuid.UUID](result.Stopped), Skipped: database.IDs[uuid.UUID](result.Skipped)}, nil
 }
 
 func (s *server) RerunTask(ctx context.Context, req RerunTaskRequestObject) (RerunTaskResponseObject, error) {
@@ -270,7 +259,7 @@ func (s *server) ListContainers(ctx context.Context, req ListContainersRequestOb
 	ws := workspaceFrom(ctx)
 	p := req.Params
 	filter := execution.ContainerFilter{Live: pick.Value(p.Live), App: p.App, Workload: p.WorkloadId}
-	page, err := s.owners.Execution.ListContainers(ctx, ws.ID, filter, pick.Value(p.Limit), pick.Value(p.Cursor))
+	page, err := s.owners.Execution.ListContainers(ctx, ws.ID, filter, pick.Or(p.Limit, defaultPageLimit), pick.Value(p.Cursor))
 	if err != nil {
 		return nil, err
 	}

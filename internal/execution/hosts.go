@@ -111,17 +111,9 @@ func (e *Execution) StoppedAmong(ctx context.Context, ids []ContainerID) ([]Cont
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	raw := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		raw[n] = uuid.UUID(id)
-	}
-	rows, err := e.queries.StoppedContainersAmong(ctx, raw)
+	rows, err := e.queries.StoppedContainersAmong(ctx, database.IDs[uuid.UUID](ids))
 	if err != nil {
 		return nil, fmt.Errorf("read stopped containers: %w", err)
 	}
-	out := make([]ContainerID, len(rows))
-	for n, row := range rows {
-		out[n] = ContainerID(row)
-	}
-	return out, nil
+	return database.IDs[ContainerID](rows), nil
 }

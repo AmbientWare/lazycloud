@@ -174,7 +174,7 @@ func TestPendingWorkResumesAReadyReserveBeforeBuying(t *testing.T) {
 	if w := capacityWait(t, o, container); w != string(compute.WaitProvisioning) {
 		t.Fatalf("container waits %q, want provisioning", w)
 	}
-	if got := scan[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(reserve) {
+	if got := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(reserve) {
 		t.Fatalf("container waits for %s, want the resumed reserve", got)
 	}
 	if r := planCapacity(t, o); r.Resumed != 0 || r.Requested != 0 {
@@ -202,7 +202,7 @@ func TestSpotWorkResumesAnOnDemandReserveOnlyWhileSpotCannotHostItAboveTheTarget
 			spotPrices(t, o)
 		}
 		plan(t, o)
-		host := scan[*uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container)
+		host := dbtest.One[*uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container)
 		if borrowed := host != nil && slices.Contains(reserves, *host); borrowed != c.borrows {
 			t.Errorf("with %d on-demand reserves and Spot quoted %v: the Spot container waits for %v, borrowed %v", c.reserves, c.spot, host, borrowed)
 		}
@@ -298,7 +298,7 @@ func TestAReserveWhoseAgentNeverAnswersFails(t *testing.T) {
 
 func offerCooled(t *testing.T, o owners, typ string) bool {
 	t.Helper()
-	return scan[bool](t, o.pool, `select exists (select 1 from capacity_cooldowns where connection_key = 'platform'
+	return dbtest.One[bool](t, o.pool, `select exists (select 1 from capacity_cooldowns where connection_key = 'platform'
 and region = 'us-east-2' and instance_type = $1 and market = 'on_demand' and until > now())`, typ)
 }
 
@@ -321,7 +321,7 @@ func TestARefusedReserveDrainsAndCoolsItsOffer(t *testing.T) {
 	if !offerCooled(t, o, "m7i.2xlarge") {
 		t.Fatal("the refused host's offer did not cool")
 	}
-	if n := scan[int](t, o.pool, `select count(*) from hosts where phase = 'requested' and instance_type = 'm7i.2xlarge'
+	if n := dbtest.One[int](t, o.pool, `select count(*) from hosts where phase = 'requested' and instance_type = 'm7i.2xlarge'
 and region = 'us-east-2' and market = 'on_demand'`); n != 0 {
 		t.Fatalf("bought %d more of the refused host's offer", n)
 	}
@@ -387,7 +387,7 @@ func TestThePassPublishesEachMarketAndLogsOnlyChangedDecisions(t *testing.T) {
 		if _, err := o.compute.Plan(t.Context(), logger); err != nil {
 			t.Fatal(err)
 		}
-		return scan[time.Time](t, o.pool, "select max(generated_at) from fleet_markets")
+		return dbtest.One[time.Time](t, o.pool, "select max(generated_at) from fleet_markets")
 	}
 	first := pass()
 	if n := strings.Count(logs.String(), "fleet market plan"); n != 8 {
@@ -557,7 +557,7 @@ func TestAnEmptyFleetBuysTheFloorsAsServingHostsAndReserves(t *testing.T) {
 		t.Fatalf("plan %+v, want floors bought", r)
 	}
 	count := func(market, where string) int {
-		return scan[int](t, o.pool, "select count(*) from hosts where phase = 'requested' and market = $1 and "+where, market)
+		return dbtest.One[int](t, o.pool, "select count(*) from hosts where phase = 'requested' and market = $1 and "+where, market)
 	}
 	for _, market := range []string{"spot", "on_demand"} {
 		serving := count(market, "gpu_count = 0 and reserve_mode is null")
@@ -567,7 +567,7 @@ func TestAnEmptyFleetBuysTheFloorsAsServingHostsAndReserves(t *testing.T) {
 			t.Errorf("%s CPU market bought %d serving hosts, %d reserves that hibernate and %d others", market, serving, reserves, others)
 		}
 	}
-	models := scan[[]string](t, o.pool, `select coalesce(array_agg(gpu_type order by gpu_type), '{}') from hosts
+	models := dbtest.One[[]string](t, o.pool, `select coalesce(array_agg(gpu_type order by gpu_type), '{}') from hosts
 where phase = 'requested' and gpu_count > 0 and market = 'spot' and reserve_mode = 'stop'`)
 	if !slices.Equal(models, []string{"A10G", "L4", "T4"}) || count("on_demand", "gpu_count > 0") > 0 || count("spot", "gpu_count > 0") != 3 {
 		t.Errorf("GPU reserves %v, want one stopping Spot reserve per model and nothing else", models)
@@ -592,7 +592,7 @@ func TestSurplusReservesRetire(t *testing.T) {
 		t.Fatalf("plan %+v, want two of four reserves retired and a host bought for the slot", r)
 	}
 	for phase, want := range map[string]int{"terminating": 2, "stopped": 2} {
-		if n := scan[int](t, o.pool, "select count(*) from hosts where id = any($1) and phase = $2", reserves, phase); n != want {
+		if n := dbtest.One[int](t, o.pool, "select count(*) from hosts where id = any($1) and phase = $2", reserves, phase); n != want {
 			t.Errorf("%d reserves %s, want %d", n, phase, want)
 		}
 	}
@@ -613,7 +613,7 @@ where phase = 'requested'`)
 
 func onDemandReserves(t *testing.T, o owners) (floor, large compute.HostID) {
 	t.Helper()
-	ids := scan[[]uuid.UUID](t, o.pool, `select coalesce(array_agg(id order by cpu_millis, id), '{}') from hosts
+	ids := dbtest.One[[]uuid.UUID](t, o.pool, `select coalesce(array_agg(id order by cpu_millis, id), '{}') from hosts
 where reserve_mode is not null and market = 'on_demand'`)
 	if len(ids) != 2 {
 		t.Fatalf("on-demand reserves %v, want a floor and a large-shape one", ids)
@@ -623,7 +623,7 @@ where reserve_mode is not null and market = 'on_demand'`)
 
 func largeBought(t *testing.T, o owners) int {
 	t.Helper()
-	return scan[int](t, o.pool, "select count(*)::int from hosts where phase = 'requested' and market = 'on_demand' and cpu_millis >= 8000")
+	return dbtest.One[int](t, o.pool, "select count(*)::int from hosts where phase = 'requested' and market = 'on_demand' and cpu_millis >= 8000")
 }
 
 func serveFromReserve(t *testing.T, o owners, host compute.HostID) {
@@ -645,7 +645,7 @@ func TestAtZeroLoadEachCPUMarketHoldsAFloorReserveAndALargeShapeReserve(t *testi
 	spotPrices(t, o)
 	settledFleet(t, o)
 	for _, market := range []compute.Market{compute.MarketSpot, compute.MarketOnDemand} {
-		cpus := scan[[]int64](t, o.pool, `select coalesce(array_agg(cpu_millis order by cpu_millis), '{}') from hosts
+		cpus := dbtest.One[[]int64](t, o.pool, `select coalesce(array_agg(cpu_millis order by cpu_millis), '{}') from hosts
 where reserve_mode is not null and market = $1 and gpu_count = 0`, string(market))
 		if len(cpus) != 2 || cpus[0] < 3000 || cpus[0] >= 8000 || cpus[1] < 8000 {
 			t.Errorf("%s reserves of %v millicpus, want one for the 3 CPU floor and one of 8 CPU", market, cpus)
@@ -667,7 +667,7 @@ func TestTheLargeShapeReserveHoldsTheDisksRecentWorkAttached(t *testing.T) {
     assigned_at, ready_at, stopped_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'stopped', 1, 1000, 1 << 30, 'auto', 'platform_fleet', now(), now(), now())`, ws, release)
 	plan(t, o)
-	if cpus := scan[int64](t, o.pool, `select coalesce(max(cpu_millis), 0) from hosts
+	if cpus := dbtest.One[int64](t, o.pool, `select coalesce(max(cpu_millis), 0) from hosts
 where reserve_mode is not null and market = 'spot' and gpu_count = 0`); cpus < 12000 {
 		t.Fatalf("largest Spot reserve %d millicpus, want twelve cores for twelve disks", cpus)
 	}
@@ -710,7 +710,7 @@ func TestAnEightCPURequestResumesTheLargeShapeReserve(t *testing.T) {
 		hostRowOf(t, o, floor).Phase != string(compute.PhaseStopped) {
 		t.Fatalf("plan %+v, want only the large-shape reserve resumed", r)
 	}
-	if got := scan[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(large) {
+	if got := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(large) {
 		t.Fatalf("container waits for %s, want the large-shape reserve", got)
 	}
 	serveFromReserve(t, o, large)
@@ -759,7 +759,7 @@ func TestABurstOnTheLargeShapeReserveBuysNoReplacementWithinTheKeepWindow(t *tes
 
 func floorBought(t *testing.T, o owners) int {
 	t.Helper()
-	return scan[int](t, o.pool, `select count(*) from hosts
+	return dbtest.One[int](t, o.pool, `select count(*) from hosts
 where market = 'on_demand' and reserve_mode is not null and phase = 'requested' and cpu_millis < 16000`)
 }
 
@@ -800,7 +800,7 @@ func TestAfterABurstTheResumedHostReturnsAndTheWarmHostStays(t *testing.T) {
 	used(t, o)
 	settledFleet(t, o)
 	floor, _ := onDemandReserves(t, o)
-	warm := compute.HostID(scan[uuid.UUID](t, o.pool, `select id from hosts
+	warm := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `select id from hosts
 where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
@@ -871,7 +871,7 @@ func TestABurstOfFiveSmallStartsLeavesAtMostTwoHosts(t *testing.T) {
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
 	used(t, o)
 	settledFleet(t, o)
-	warm := compute.HostID(scan[uuid.UUID](t, o.pool, `select id from hosts
+	warm := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `select id from hosts
 where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
@@ -884,7 +884,7 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	if r := plan(t, o); r.Resumed != 1 || r.Requested != 0 {
 		t.Fatalf("plan %+v, want one reserve resumed and nothing bought", r)
 	}
-	resumed := compute.HostID(scan[uuid.UUID](t, o.pool, "select id from hosts where market = 'on_demand' and phase = 'resuming'"))
+	resumed := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, "select id from hosts where market = 'on_demand' and phase = 'resuming'"))
 	serveFromReserve(t, o, resumed)
 	placeOn(t, o, burst[0], warm)
 	for _, c := range burst[1:] {
@@ -893,7 +893,7 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 	if r := plan(t, o); r.Resumed != 0 || r.Requested != 0 {
 		t.Fatalf("plan once the burst runs %+v, want no warm refill", r)
 	}
-	if n := scan[int](t, o.pool, `select count(*) from hosts where market = 'on_demand' and reserve_mode is null
+	if n := dbtest.One[int](t, o.pool, `select count(*) from hosts where market = 'on_demand' and reserve_mode is null
 and phase in ('requested', 'provisioning', 'booting', 'joining', 'resuming', 'ready')`); n > 2 {
 		t.Fatalf("the burst left %d on-demand hosts, want at most two", n)
 	}
@@ -909,16 +909,11 @@ func buildShape(t *testing.T) (cpuMillis, memoryBytes int64) {
 	return int64(reserved), memory
 }
 
-func pendingBuild(t *testing.T, o owners, workspace uuid.UUID) uuid.UUID {
-	t.Helper()
-	return buildContainer(t, o, workspace, "pending", 0)
-}
-
 func buildContainer(t *testing.T, o owners, workspace uuid.UUID, state string, age time.Duration) uuid.UUID {
 	t.Helper()
 	seed := uuid.NewString()
 	cpuMillis, memory := buildShape(t)
-	return scan[uuid.UUID](t, o.pool, `
+	return dbtest.One[uuid.UUID](t, o.pool, `
 with image as (
     insert into images (digest, id, dockerfile, python_version, architecture)
     values (sha256($1::bytea), 'img_' || left(encode(sha256($1::bytea), 'hex'), 24), 'FROM x', '3.12', 'amd64') returning digest
@@ -941,8 +936,8 @@ func TestABuildAfterIdleResumesAReserveAndLaunchesNothing(t *testing.T) {
 	settledFleet(t, o)
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
-	reserves := scan[[]uuid.UUID](t, o.pool, "select array_agg(id) from hosts where market = 'spot' and reserve_mode is not null")
-	build := pendingBuild(t, o, dev)
+	reserves := dbtest.One[[]uuid.UUID](t, o.pool, "select array_agg(id) from hosts where market = 'spot' and reserve_mode is not null")
+	build := buildContainer(t, o, dev, "pending", 0)
 
 	r, err := o.compute.Plan(t.Context(), discard())
 	if err != nil {
@@ -951,7 +946,7 @@ func TestABuildAfterIdleResumesAReserveAndLaunchesNothing(t *testing.T) {
 	if r.Resumed != 1 || r.Requested != 0 {
 		t.Fatalf("plan %+v, want a Spot reserve resumed for the build and nothing bought", r)
 	}
-	if host := scan[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", build); !slices.Contains(reserves, host) {
+	if host := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", build); !slices.Contains(reserves, host) {
 		t.Fatalf("the build waits for %s, want one of the Spot reserves %v", host, reserves)
 	}
 	if r := plan(t, o); r.Requested != 0 {
@@ -963,7 +958,7 @@ func TestAConnectedAccountKeepsThePlatformsReserves(t *testing.T) {
 	t.Parallel()
 	bought := func(o owners) []string {
 		plan(t, o)
-		return scan[[]string](t, o.pool, `
+		return dbtest.One[[]string](t, o.pool, `
 select coalesce(array_agg(instance_type || ' ' || market || ' ' || coalesce(reserve_mode, 'serving') || ' ' || availability_zone_id
                           order by 1), '{}')
 from hosts where phase = 'requested'`)

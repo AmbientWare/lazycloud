@@ -29,6 +29,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type storedLayer struct {
@@ -175,27 +176,6 @@ func diffIDs(grants []*imagefsproto.LayerGrant) []string {
 	return out
 }
 
-func get(t *testing.T, target string, header http.Header) (int, []byte) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k, v := range header {
-		req.Header[k] = v
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp.StatusCode, body
-}
-
 func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -251,6 +231,22 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	}
 }
 
+func TestGrantDueInTheSyncOfItsStartIsSignedAgain(t *testing.T) {
+	t.Parallel()
+	h := start(t, grantsLasting(time.Nanosecond))
+	host, ctx := h.enroll()
+	ref := reference("a")
+	h.publish(ref, h.storeLayer("granted"))
+	h.startingImage(host, ref)
+
+	in := commands(t, open(t, ctx, h.client))
+	first := next(t, in, testkit.WaitLimit, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
+	refresh := next(t, in, testkit.WaitLimit, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()[0]
+	if !refresh.GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) {
+		t.Fatalf("refresh expires %s, start %s", refresh.GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
+	}
+}
+
 func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	t.Parallel()
 	const lifetime = 2 * time.Second
@@ -265,11 +261,11 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	in := commands(t, open(t, ctx, h.client))
 	first := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
 
-	status, body := get(t, first.GetIndexUrl(), nil)
+	status, body, _ := testkit.Get(t, first.GetIndexUrl(), nil)
 	if status != http.StatusOK || !bytes.Equal(body, layer.index) {
 		t.Fatalf("granted index: %d", status)
 	}
-	if status, _ := get(t, first.GetDataUrl(), http.Header{"Range": {"bytes=0-3"}}); status != http.StatusPartialContent {
+	if status, _, _ := testkit.Get(t, first.GetDataUrl(), http.Header{"Range": {"bytes=0-3"}}); status != http.StatusPartialContent {
 		t.Fatalf("range read of granted data: %d", status)
 	}
 	swapped := map[string]string{
@@ -281,7 +277,7 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 		if target == first.GetIndexUrl() || target == first.GetDataUrl() {
 			t.Fatalf("%s: the URL did not change", name)
 		}
-		if status, _ := get(t, target, nil); status != http.StatusForbidden {
+		if status, _, _ := testkit.Get(t, target, nil); status != http.StatusForbidden {
 			t.Fatalf("%s with a granted signature: %d", name, status)
 		}
 	}
@@ -296,19 +292,15 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	if !refresh[0].GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) || !time.Now().Before(first.GetExpiresAt().AsTime()) {
 		t.Fatalf("refresh expires %s, first %s", refresh[0].GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
 	}
-	for refused := false; !refused; {
-		status, _ := get(t, first.GetIndexUrl(), nil)
-		refused = status != http.StatusOK
-		if !refused && time.Now().After(first.GetExpiresAt().AsTime().Add(5*time.Second)) {
-			t.Fatal("an expired URL still reads")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testkit.Eventually(t, "the expired URL is refused", func() bool {
+		status, _, _ := testkit.Get(t, first.GetIndexUrl(), nil)
+		return status != http.StatusOK
+	})
 	latest := next(t, in, lifetime, func(m *hostproto.ServerMessage) bool {
 		layers := m.GetLayerGrants().GetLayers()
 		return len(layers) > 0 && time.Until(layers[0].GetExpiresAt().AsTime()) > time.Second
 	}).GetLayerGrants().GetLayers()[0]
-	if status, body := get(t, latest.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
+	if status, body, _ := testkit.Get(t, latest.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
 		t.Fatalf("refreshed index after the first expired: %d", status)
 	}
 
@@ -384,7 +376,7 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	const recheck = 500 * time.Millisecond
 	h := serveWith(t, dbtest.New(t), cfg, func(c *hostsession.Config) { c.ReplicaRecheck = recheck })
 	host, ctx := h.enroll()
-	h.exec("update hosts set region = $1 where id = $2", cfg.Region, uuid.UUID(host))
+	dbtest.Exec(t, h.pool, "update hosts set region = $1 where id = $2", cfg.Region, uuid.UUID(host))
 	layer := h.storeLayer("regional")
 	ref := reference("regional")
 	h.publish(ref, layer)
@@ -395,9 +387,9 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	if bucketOf(t, first.GetIndexUrl()) != cfg.LayerBucket || bucketOf(t, first.GetDataUrl()) != cfg.LayerBucket {
 		t.Fatalf("an unconfirmed copy was granted: %s", first.GetIndexUrl())
 	}
-	for h.count("select count(*) from image_layer_replicas where confirmed_at is null") == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testkit.Eventually(t, "the copy awaits confirmation", func() bool {
+		return dbtest.One[int](t, h.pool, "select count(*) from image_layer_replicas where confirmed_at is null") > 0
+	})
 	quiet := time.After(2 * recheck)
 	for waiting := true; waiting; {
 		select {
@@ -428,7 +420,7 @@ func TestALateCopyIsGrantedOnceTheRecheckFindsIt(t *testing.T) {
 	if bucketOf(t, copied.GetDataUrl()) != cfg.Bucket {
 		t.Fatalf("the copy's grant reads data from %s", copied.GetDataUrl())
 	}
-	if status, body := get(t, copied.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
+	if status, body, _ := testkit.Get(t, copied.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
 		t.Fatalf("the copy's index: %d", status)
 	}
 }
@@ -439,7 +431,7 @@ func TestAFailedLayerGrantIsIssuedAtALaterSync(t *testing.T) {
 	host, ctx := h.enroll()
 	ref := reference("late")
 	container := h.startingImage(host, ref)
-	h.exec("update containers set state = 'ready', ready_at = now(), image_reference = $2 where id = $1", container, ref)
+	dbtest.Exec(t, h.pool, "update containers set state = 'ready', ready_at = now(), image_reference = $2 where id = $1", container, ref)
 	in := commands(t, open(t, ctx, h.client, &hostproto.ContainerReport{
 		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
 	}))

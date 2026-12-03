@@ -31,7 +31,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -116,14 +116,14 @@ func (a *Agent) startBuild(spec *hostproto.StartContainer) {
 	}
 }
 
-func (c *container) runBuild(ctx context.Context, spec *hostproto.StartContainer) { //nolint:contextcheck // The build works within the container's work, which outlives ctx.
+func (c *container) runBuild(ctx context.Context, spec *hostproto.StartContainer) {
 	build := spec.GetBuild()
 	began := time.Now()
 	logs := newBuildLogs(c.a.payload, c.id, c.log)
 	c.a.goOwned(func(context.Context) { logs.run(c.work) }) //nolint:contextcheck // output lives as long as the container's work
 	work, cancel := context.WithDeadline(c.work, build.GetDeadline().AsTime())
 	defer cancel()
-	work, span := telemetry.StartIn(work, c.a.tracer(), spec.GetTraceparent(), "agent.build", trace.WithAttributes( //nolint:contextcheck // as runBuilder
+	work, span := telemetry.StartIn(work, c.a.tracer(), spec.GetTraceparent(), "agent.build", trace.WithAttributes(
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID), attribute.String(telemetry.AttrBuild, build.GetBuildId()),
 		attribute.Int("lazycloud.attempt", int(build.GetAttempt()))))
 	defer span.End()
@@ -152,7 +152,7 @@ func (c *container) buildAndPublish(ctx, work context.Context, spec *hostproto.S
 	var early sync.WaitGroup
 	publish := func(outcome *hostproto.CompleteImageBuildRequest) {
 		publishCtx, publish := telemetry.Start(work, "agent.build_publish")
-		c.publishBuild(trace.ContextWithSpan(ctx, publish), publishCtx, layers, outcome, logs) //nolint:contextcheck // as runBuilder
+		c.publishBuild(trace.ContextWithSpan(ctx, publish), publishCtx, layers, outcome, logs)
 		publish.End()
 	}
 	exported := func(manifest string) { layers.convertBuiltSince(manifest, began) } //nolint:contextcheck // Conversions ahead run within the publish's own context.
@@ -170,7 +170,7 @@ func (c *container) buildAndPublish(ctx, work context.Context, spec *hostproto.S
 }
 
 func (c *container) newBuildLayers(ctx context.Context, build *hostproto.ImageBuild, cache string, logs buildLogs) (*layerPublish, error) {
-	if err := os.MkdirAll(c.dir, 0o755); err != nil { //nolint:gosec // The builder reads the build's files as another user.
+	if err := os.MkdirAll(c.dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create the build directory: %w", err)
 	}
 	dir, err := os.MkdirTemp(c.dir, "layers")
@@ -290,7 +290,7 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 		return exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: err.Error()})
 	}
 	lines := tail()
-	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, ExitCode: pick.ClampInt32(state.ExitCode)}
+	exit := &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_STOPPED, ExitCode: arith.ClampInt32(state.ExitCode)}
 	switch {
 	case state.OOMKilled:
 		exit.Reason, exit.Message = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY, "the builder ran out of memory"
@@ -351,14 +351,14 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 		if err := extractWorkspace(archive, contextDir); err != nil {
 			return err
 		}
-	} else if err := os.MkdirAll(contextDir, 0o755); err != nil { //nolint:gosec // The builder reads it as another user.
+	} else if err := os.MkdirAll(contextDir, 0o755); err != nil {
 		return fmt.Errorf("create build context: %w", err)
 	}
 	dockerfileDir := filepath.Join(c.dir, "dockerfile")
-	if err := os.MkdirAll(dockerfileDir, 0o755); err != nil { //nolint:gosec // The builder reads it as another user.
+	if err := os.MkdirAll(dockerfileDir, 0o755); err != nil {
 		return fmt.Errorf("create dockerfile directory: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dockerfileDir, "Dockerfile"), []byte(build.GetDockerfile()), 0o644); err != nil { //nolint:gosec // As above.
+	if err := os.WriteFile(filepath.Join(dockerfileDir, "Dockerfile"), []byte(build.GetDockerfile()), 0o644); err != nil {
 		return fmt.Errorf("write Dockerfile: %w", err)
 	}
 	for _, dir := range []string{"out", "docker"} {
@@ -366,7 +366,7 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			return fmt.Errorf("create build directory: %w", err)
 		}
-		if err := os.Chmod(path, 0o777); err != nil { //nolint:gosec // Only the builder and the agent use the directory.
+		if err := os.Chmod(path, 0o777); err != nil {
 			return fmt.Errorf("open build directory: %w", err)
 		}
 	}
@@ -374,7 +374,7 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(c.dir, "docker", "config.json"), config, 0o644); err != nil { //nolint:gosec // The builder reads it as another user; the directory goes when the container does.
+	if err := os.WriteFile(filepath.Join(c.dir, "docker", "config.json"), config, 0o644); err != nil {
 		return fmt.Errorf("write registry logins: %w", err)
 	}
 	if len(build.GetSecrets()) == 0 {
@@ -384,14 +384,14 @@ func (c *container) prepareBuildFiles(ctx context.Context, build *hostproto.Imag
 	if err := os.MkdirAll(secrets, 0o700); err != nil {
 		return fmt.Errorf("create build secrets directory: %w", err)
 	}
-	if err := os.Chmod(secrets, 0o755); err != nil { //nolint:gosec // The builder reads it as another user.
+	if err := os.Chmod(secrets, 0o755); err != nil {
 		return fmt.Errorf("open build secrets directory: %w", err)
 	}
 	for name, value := range build.GetSecrets() {
 		if !envName.MatchString(name) {
 			return fmt.Errorf("build secret name %q is invalid", name)
 		}
-		if err := os.WriteFile(filepath.Join(secrets, name), []byte(value), 0o644); err != nil { //nolint:gosec // As above.
+		if err := os.WriteFile(filepath.Join(secrets, name), []byte(value), 0o644); err != nil {
 			return fmt.Errorf("write build secret: %w", err)
 		}
 	}
@@ -540,10 +540,10 @@ func writeBuildCDI(ctx context.Context, dir string, gpus []string) (*buildGPU, e
 	if err != nil {
 		return nil, fmt.Errorf("encode the GPU CDI spec: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // The builder reads it as another user.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create CDI directory: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "nvidia.json"), encoded, 0o644); err != nil { //nolint:gosec // As above.
+	if err := os.WriteFile(filepath.Join(dir, "nvidia.json"), encoded, 0o644); err != nil {
 		return nil, fmt.Errorf("write the GPU CDI spec: %w", err)
 	}
 	return gpu, nil
@@ -728,7 +728,7 @@ func readBuildLines(r io.Reader, line func(string)) error {
 }
 
 func readBuildDigest(path string) (string, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // The path is the agent's own.
+	data, err := os.ReadFile(path) //nolint:gosec // out/metadata.json in the container's directory, whose id start parsed as a UUID.
 	if err != nil {
 		return "", fmt.Errorf("read build metadata: %w", err)
 	}
@@ -759,7 +759,7 @@ func (c *container) completeBuild(ctx context.Context, request *hostproto.Comple
 	deliverOutcome(ctx, c.a.drain, c.log, "build", publishCallTimeout, func(ctx context.Context) error {
 		var err error
 		resp, err = c.a.payload.CompleteImageBuild(ctx, request)
-		return err //nolint:wrapcheck // deliverOutcome reads the call's status.
+		return err
 	})
 	return resp
 }

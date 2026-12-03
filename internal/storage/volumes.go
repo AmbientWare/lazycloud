@@ -17,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -40,7 +41,7 @@ func (s *Storage) CreateVolume(ctx context.Context, workspace identity.Workspace
 		return existing, err
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.Volume{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.Volume{}, err
 	}
 	if err := s.queries.InsertVolumes(ctx, InsertVolumesParams{WorkspaceID: uuid.UUID(workspace), Names: []string{name}}); err != nil {
 		return apitypes.Volume{}, fmt.Errorf("insert volume: %w", err)
@@ -70,14 +71,12 @@ func (s *Storage) ListVolumes(ctx context.Context, workspace identity.WorkspaceI
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return apitypes.VolumePage{}, err
 	}
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.VolumePage{}, err
-	}
-	rows, err := s.queries.ListVolumes(ctx, ListVolumesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListVolumes(ctx, ListVolumesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.VolumePage{}, fmt.Errorf("list volumes: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.VolumePage{Volumes: make([]apitypes.Volume, len(rows))}
 	for n, row := range rows {
 		page.Volumes[n] = volumeOut(row.ID, row.Name, row.SizeBytes, row.SizeMeasuredAt, row.CreatedAt)
@@ -85,7 +84,7 @@ func (s *Storage) ListVolumes(ctx context.Context, workspace identity.WorkspaceI
 	if err := s.addVolumeUsers(ctx, workspace, page.Volumes); err != nil {
 		return apitypes.VolumePage{}, err
 	}
-	if len(rows) == limit {
+	if more {
 		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
@@ -280,13 +279,9 @@ func (s *Storage) ListVolumeFiles(ctx context.Context, workspace identity.Worksp
 	if rel != "" {
 		listed += rel + "/"
 	}
-	maxKeys, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.VolumeFilePage{}, err
-	}
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket.name), Prefix: aws.String(listed), Delimiter: aws.String("/"),
-		MaxKeys: aws.Int32(maxKeys),
+		MaxKeys: aws.Int32(database.PageSize[int32](limit)),
 	}
 	var token string
 	if err := apitypes.DecodeCursor(cursor, &token); err != nil {
@@ -450,7 +445,7 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 	lifetime := presignLifetime(req.ExpiresSeconds)
 	if req.Method == apitypes.PresignVolumeFileRequestMethodPut || req.Method == apitypes.PresignVolumeFileRequestMethodUploadPart {
 		if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-			return apitypes.PresignedUrl{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+			return apitypes.PresignedUrl{}, err
 		}
 		if lifetime, err = s.signedLifetime(ctx, bucket.client, min(lifetime, uploadLifetime)); err != nil {
 			return apitypes.PresignedUrl{}, err
@@ -501,7 +496,7 @@ func (s *Storage) CreateVolumeUpload(ctx context.Context, workspace identity.Wor
 		return apitypes.MultipartUpload{}, err
 	}
 	if err := billing.AdmitStorage(ctx, s.pool, uuid.UUID(workspace)); err != nil {
-		return apitypes.MultipartUpload{}, err //nolint:wrapcheck // billing's typed refusal maps to 402
+		return apitypes.MultipartUpload{}, err
 	}
 	partSize := int64(5 << 20)
 	if req.PartSizeBytes != nil {
@@ -549,8 +544,6 @@ func (s *Storage) AbortVolumeUpload(ctx context.Context, workspace identity.Work
 	return s.abortMultipart(ctx, bucket, prefix+rel, req.UploadId)
 }
 
-var reservedMountRoots = [...]string{"/opt/lazycloud", "/run/lazycloud", "/workspace", "/proc", "/sys", "/dev"} //nolint:gochecknoglobals // A constant table.
-
 // ValidateVolumes checks a workload's volume specs: unique names and mount
 // paths, none on a path the runtime owns, no ':' in a platform volume's
 // path, which the preload library's colon-separated path list cannot
@@ -559,6 +552,7 @@ var reservedMountRoots = [...]string{"/opt/lazycloud", "/run/lazycloud", "/works
 func ValidateVolumes(specs []apitypes.VolumeMountSpec) error {
 	names := map[string]bool{}
 	paths := map[string]bool{}
+	reserved := [...]string{"/opt/lazycloud", "/run/lazycloud", "/workspace", "/proc", "/sys", "/dev"}
 	for _, spec := range specs {
 		if b := spec.CloudBucket; b != nil {
 			if p := pick.Value(b.Prefix); p != "" && (!strings.HasSuffix(p, "/") || slices.ContainsFunc(strings.Split(strings.TrimSuffix(p, "/"), "/"),
@@ -585,7 +579,7 @@ func ValidateVolumes(specs []apitypes.VolumeMountSpec) error {
 				return apitypes.Invalid("volume %s cannot mount at %s, below volume %s", spec.Name, target, other.Name)
 			}
 		}
-		for _, root := range reservedMountRoots {
+		for _, root := range reserved {
 			if target == root || strings.HasPrefix(target, root+"/") {
 				return apitypes.Invalid("volume %s cannot mount under %s", spec.Name, root)
 			}

@@ -37,26 +37,17 @@ func newFixture(t testing.TB, spec string) *fixture {
 	f.storage, f.bucket = NewStorage(pool, f.cfg, compute.NewCompute(pool, nil, compute.Config{})), f.cfg.Bucket
 	f.ws = f.workspace("ws-" + uuid.NewString()[:8])
 	var app, workload uuid.UUID
-	f.exec(`insert into apps (workspace_id, name, state) values ($1, 'app', 'active') returning id`, &app, uuid.UUID(f.ws))
-	f.exec(`insert into workloads (app_id, kind, name, desired_state) values ($1, 'function', 'fn', 'active') returning id`, &workload, app)
+	app = dbtest.One[uuid.UUID](f.t, f.pool, `insert into apps (workspace_id, name, state) values ($1, 'app', 'active') returning id`, uuid.UUID(f.ws))
+	workload = dbtest.One[uuid.UUID](f.t, f.pool, `insert into workloads (app_id, kind, name, desired_state) values ($1, 'function', 'fn', 'active') returning id`, app)
 	digest := make([]byte, 32)
 	_, _ = rand.Read(digest)
-	f.exec(`insert into releases (workload_id, version, spec, spec_digest, source_sha256) values ($1, 1, $2, $3, $3) returning id`,
-		&f.release, workload, spec, digest)
+	f.release = dbtest.One[uuid.UUID](f.t, f.pool, `insert into releases (workload_id, version, spec, spec_digest, source_sha256) values ($1, 1, $2, $3, $3) returning id`, workload, spec, digest)
 	if _, err := pool.Exec(t.Context(), `update workloads set active_release_id = $1 where id = $2`, f.release, workload); err != nil {
 		t.Fatal(err)
 	}
-	var host uuid.UUID
-	f.exec(`insert into hosts (name, token_hash, state, cpu_millis, memory_bytes) values ('h', $1, 'online', 1000, 1000) returning id`, &host, digest)
+	host := dbtest.One[uuid.UUID](f.t, f.pool, `insert into hosts (name, token_hash, state, cpu_millis, memory_bytes) values ('h', $1, 'online', 1000, 1000) returning id`, digest)
 	f.host = compute.HostID(host)
 	return f
-}
-
-func (f *fixture) exec(sql string, into *uuid.UUID, args ...any) {
-	f.t.Helper()
-	if err := f.pool.QueryRow(f.t.Context(), sql, args...).Scan(into); err != nil {
-		f.t.Fatalf("%s: %v", sql, err)
-	}
 }
 
 func (f *fixture) workspace(name string) identity.WorkspaceID {
@@ -68,9 +59,8 @@ func (f *fixture) workspace(name string) identity.WorkspaceID {
 
 func (f *fixture) container() uuid.UUID {
 	f.t.Helper()
-	var id uuid.UUID
-	f.exec(`insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
-		values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1000) returning id`, &id, uuid.UUID(f.ws), f.release, uuid.UUID(f.host))
+	id := dbtest.One[uuid.UUID](f.t, f.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+		values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1000) returning id`, uuid.UUID(f.ws), f.release, uuid.UUID(f.host))
 	return id
 }
 
@@ -83,9 +73,8 @@ func (f *fixture) stop(container uuid.UUID, reason string) {
 
 func (f *fixture) task() uuid.UUID {
 	f.t.Helper()
-	var id uuid.UUID
-	f.exec(`insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
-		select $1, workload_id, id, 'running', 1 from releases where id = $2 returning id`, &id, uuid.UUID(f.ws), f.release)
+	id := dbtest.One[uuid.UUID](f.t, f.pool, `insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
+		select $1, workload_id, id, 'running', 1 from releases where id = $2 returning id`, uuid.UUID(f.ws), f.release)
 	return id
 }
 
@@ -119,22 +108,4 @@ func withLinks(t testing.TB, store func() *Storage) Config {
 	cfg := storagetest.Config(t)
 	cfg.Links = Links{URL: links.URL + "/v1/links/", Key: []byte("download links of the storage tests")}
 	return cfg
-}
-
-func get(t *testing.T, url string) (int, []byte, http.Header) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp.StatusCode, data, resp.Header
 }

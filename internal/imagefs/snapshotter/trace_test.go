@@ -267,12 +267,12 @@ type holdingTransport struct {
 func (h *holdingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err != nil || h.pass.Load() {
-		return resp, err //nolint:wrapcheck // the store's own answer
+		return resp, err
 	}
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the store's own answer
+		return nil, err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	h.waiting.Add(1)

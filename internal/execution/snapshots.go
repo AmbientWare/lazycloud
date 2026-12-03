@@ -275,7 +275,7 @@ type Restore struct {
 func (e *Execution) RestoreFor(ctx context.Context, container ContainerID) (*Restore, error) {
 	row, err := e.queries.RestoreSnapshot(ctx, uuid.UUID(container))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // No snapshot to restore is not an error.
+		return nil, nil // No snapshot to restore is not an error.
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read restore snapshot: %w", err)

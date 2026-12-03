@@ -14,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 
 	"github.com/google/uuid"
@@ -174,7 +174,7 @@ func (br *budgetReader) Read(p []byte) (int, error) {
 		}
 		br.reserved += int64(n)
 	}
-	return n, err //nolint:wrapcheck // a body reader's EOF must pass through unwrapped
+	return n, err
 }
 
 func (e *Edge) readBody(r *http.Request, endpoint bool) (*requestBody, error) {
@@ -188,9 +188,9 @@ func (e *Edge) readBody(r *http.Request, endpoint bool) (*requestBody, error) {
 	if endpoint || (r.ContentLength > 0 && r.ContentLength <= limit) {
 		reader := &budgetReader{r: r.Body, budget: &e.bodies}
 		release := func() { e.bodies.used.Add(-reader.reserved) }
-		data, err := pick.ReadAtMost(reader, limit)
+		data, err := limitio.ReadAtMost(reader, limit)
 		switch {
-		case errors.Is(err, pick.ErrTooLarge):
+		case errors.Is(err, limitio.ErrTooLarge):
 			release()
 			return nil, errBodyTooLarge
 		case errors.Is(err, errBufferFull):
@@ -299,7 +299,7 @@ func (e *Edge) tracedAcquire(ctx context.Context, t target, deadline time.Time) 
 		}
 	}
 	telemetry.Fail(span, err)
-	return l, err //nolint:wrapcheck // acquire's own errors, which fail maps.
+	return l, err
 }
 
 func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool, body *requestBody, request uuid.UUID) *hostproto.HttpRequest {
@@ -365,7 +365,7 @@ func (e *Edge) exchange(ctx context.Context, l *lease, rc *http.ResponseControll
 		return nil, fmt.Errorf("send request head: %w", err)
 	}
 	ex.started = true
-	go func() { //nolint:gocritic // ex.close waits on sending
+	go func() { // ex.close waits on sending
 		defer close(ex.sending)
 		_ = sendRequestBody(p, body)
 	}()
@@ -523,15 +523,5 @@ func sleepUntil(ctx context.Context, d time.Duration, deadline time.Time) bool {
 	if time.Now().Add(d).After(deadline) {
 		return false
 	}
-	if d <= 0 {
-		return true
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+	return hostproto.Sleep(ctx, d)
 }

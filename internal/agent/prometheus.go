@@ -40,14 +40,8 @@ type containerCollector struct{ a *Agent }
 func (containerCollector) Describe(ch chan<- *prometheus.Desc) { ch <- containersDesc }
 
 func (c containerCollector) Collect(ch chan<- prometheus.Metric) {
-	c.a.mu.Lock()
-	list := make([]*container, 0, len(c.a.containers))
-	for _, ctr := range c.a.containers {
-		list = append(list, ctr)
-	}
-	c.a.mu.Unlock()
 	counts := map[hostproto.ContainerPhase]int{}
-	for _, ctr := range list {
+	for _, ctr := range c.a.trackedContainers() {
 		ctr.mu.Lock()
 		counts[ctr.phase]++
 		ctr.mu.Unlock()

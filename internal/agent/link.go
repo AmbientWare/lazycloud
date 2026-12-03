@@ -41,7 +41,7 @@ func listenLink(ctx context.Context, c *container, dir string) (*link, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create link directory: %w", err)
 	}
-	if err := os.Chmod(dir, anyUserLinkDirMode); err != nil { //nolint:gosec // the supervisor runs as any user
+	if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
 	l := &link{c: c, path: filepath.Join(dir, linkSocketName)}

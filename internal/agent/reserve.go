@@ -10,8 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/moby/moby/client"
-
 	"github.com/AmbientWare/lazycloud/internal/diskengine"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -25,7 +23,7 @@ type sleepAttempt struct {
 }
 
 func loadSleepAttempt(stateDir string) (sleepAttempt, error) {
-	data, err := os.ReadFile(filepath.Join(stateDir, sleepAttemptFile)) //nolint:gosec // A file this package names.
+	data, err := os.ReadFile(filepath.Join(stateDir, sleepAttemptFile)) //nolint:gosec // A constant name in the operator's state directory.
 	if errors.Is(err, os.ErrNotExist) {
 		return sleepAttempt{}, nil
 	}
@@ -121,19 +119,17 @@ func (a *Agent) reserveBlocker(ctx context.Context) string {
 	if live > 0 {
 		return fmt.Sprintf("containers still run here (%d)", live)
 	}
-	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID),
-	})
+	list, err := a.hostContainers(ctx, true)
 	if err != nil {
-		return "listing containers failed: " + err.Error()
+		return err.Error()
 	}
-	for _, summary := range list.Items {
+	for _, summary := range list {
 		if summary.Labels[labelKind] == kindMount {
 			return "a volume is mounted"
 		}
 	}
-	if len(list.Items) > 0 {
-		return fmt.Sprintf("containers remain in Docker (%d)", len(list.Items))
+	if len(list) > 0 {
+		return fmt.Sprintf("containers remain in Docker (%d)", len(list))
 	}
 	if leases, err := os.ReadDir(a.leaseDir()); err == nil && len(leases) > 0 {
 		return "a disk lease is held"

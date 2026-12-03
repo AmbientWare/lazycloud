@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
 // A converted image layer is the pair layers/<id>/index and layers/<id>/data
@@ -64,7 +65,7 @@ func (s *Storage) CreateLayerUpload(ctx context.Context, id uuid.UUID, dataBytes
 }
 
 // LayerDataParts is how many parts a data object of size bytes takes.
-func LayerDataParts(size int64) int64 { return pick.CeilDiv(size, LayerPartBytes) }
+func LayerDataParts(size int64) int64 { return arith.CeilDiv(size, LayerPartBytes) }
 
 // PresignLayerUpload signs, for up to lifetime, the index PUT of indexBytes
 // and every data part of the multipart upload uploadID for dataBytes. A
@@ -188,7 +189,7 @@ func (s *Storage) ReadLayer(ctx context.Context, id uuid.UUID, object LayerObjec
 		return nil, fmt.Errorf("read layer %s: %w", object, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	b, err := pick.ReadAtMost(out.Body, limit)
+	b, err := limitio.ReadAtMost(out.Body, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read layer %s %s: %w", id, object, err)
 	}

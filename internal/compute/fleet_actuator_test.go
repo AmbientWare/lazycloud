@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func reserveFleet(t *testing.T) (owners, *awsEmulator, *fakeEC2) {
@@ -76,7 +77,7 @@ func TestReserveLaunchesHibernateOnAPersistentSpotRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	insert := func(market compute.Market, mode compute.ReserveMode, instanceType string) compute.HostID {
-		return compute.HostID(scan[uuid.UUID](t, o.pool, `
+		return compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market, reserve_mode)
 values ('r', 'offline', 'platform', 'aws', 'requested', 1500, 6::bigint << 30, 'us-east-2', $1, $2, $3) returning id`,
 			instanceType, string(market), string(mode)))
@@ -85,7 +86,7 @@ values ('r', 'offline', 'platform', 'aws', 'requested', 1500, 6::bigint << 30, '
 	plain := insert(compute.MarketOnDemand, compute.ReserveStop, "m7i.large")
 	// 192 GiB is over EC2's hibernation limit: it stops plainly.
 	large := insert(compute.MarketOnDemand, compute.ReserveHibernate, "g4dn.12xlarge")
-	serving := compute.HostID(scan[uuid.UUID](t, o.pool, `
+	serving := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market)
 values ('s', 'offline', 'platform', 'aws', 'requested', 4000, 16::bigint << 30, 'us-east-2', 'c6a.2xlarge', 'on_demand') returning id`))
 	if n := launch(t, o); n != 4 {
@@ -121,11 +122,11 @@ values ('s', 'offline', 'platform', 'aws', 'requested', 4000, 16::bigint << 30, 
 		uuid.UUID(spot)).Scan(&request, &image, &configured); err != nil {
 		t.Fatal(err)
 	}
-	instance := scan[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(spot))
+	instance := dbtest.One[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(spot))
 	if request == "" || request != ec2.get(instance).SpotRequest || image != "ami-0resolved" || !configured {
 		t.Fatalf("spot reserve recorded request %q image %q hibernation %t", request, image, configured)
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from hosts where id = any($1) and spot_request_id is null and not hibernation_configured",
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from hosts where id = any($1) and spot_request_id is null and not hibernation_configured",
 		[]uuid.UUID{uuid.UUID(plain), uuid.UUID(large)}); n != 2 {
 		t.Fatalf("%d plain reserves recorded without a request or hibernation, want 2", n)
 	}
@@ -409,9 +410,9 @@ func TestResumeStartsTheReserveOnceAndARefusedStartKeepsIt(t *testing.T) {
 	if f := stopOf(t, o, spot); f.Phase != "stopped" {
 		t.Fatalf("reserve whose start EC2 refused %+v, want stopped in the reserve", f)
 	}
-	cooled := scan[string](t, o.pool, `select region || '/' || availability_zone_id || '/' || instance_type || '/' || market
+	cooled := dbtest.One[string](t, o.pool, `select region || '/' || availability_zone_id || '/' || instance_type || '/' || market
 from capacity_cooldowns where until > now()`)
-	want := scan[string](t, o.pool, `select region || '/' || coalesce(availability_zone_id, '') || '/' || instance_type || '/' || market
+	want := dbtest.One[string](t, o.pool, `select region || '/' || coalesce(availability_zone_id, '') || '/' || instance_type || '/' || market
 from hosts where id = $1`, uuid.UUID(spot))
 	if cooled != want {
 		t.Fatalf("cooldown %q, want the refused zone %q", cooled, want)
@@ -500,17 +501,17 @@ func TestReconcileKeepsReservesStoppedAndCancelsOrphanSpotRequests(t *testing.T)
 func TestServingSpotHostsTerminateWithoutTheirOneTimeRequest(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market)
 values ('s', 'offline', 'platform', 'aws', 'requested', 1500, 6::bigint << 30, 'us-east-2', 'm7i.large', 'spot') returning id`)
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d, want 1", n)
 	}
-	instance := scan[string](t, o.pool, "select instance_id from hosts where id = $1", host)
+	instance := dbtest.One[string](t, o.pool, "select instance_id from hosts where id = $1", host)
 	if ec2.get(instance).SpotRequest == "" {
 		t.Fatal("the fake launched a Spot instance without a request")
 	}
-	if request := scan[*string](t, o.pool, "select spot_request_id from hosts where id = $1", host); request != nil {
+	if request := dbtest.One[*string](t, o.pool, "select spot_request_id from hosts where id = $1", host); request != nil {
 		t.Fatalf("serving host recorded one-time request %s", *request)
 	}
 	dbtest.Exec(t, o.pool, "update hosts set phase = 'terminating' where id = $1", host)
@@ -607,7 +608,7 @@ func TestHostHistoryRecordsEachPhaseAndTheCostOfAtLossHosts(t *testing.T) {
 	host := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000c031")
 	ec2.add(fakeInstance{ID: "i-0000000000000c031", State: "stopped"}, host.String())
 	actuate(t, o)
-	if got := scan[string](t, o.pool, `select string_agg(phase, ' ' order by at) from host_phase_changes where host_id = $1`, uuid.UUID(host)); got != "stopping stopped" {
+	if got := dbtest.One[string](t, o.pool, `select string_agg(phase, ' ' order by at) from host_phase_changes where host_id = $1`, uuid.UUID(host)); got != "stopping stopped" {
 		t.Fatalf("history %q, want stopping then stopped", got)
 	}
 
@@ -616,7 +617,7 @@ func TestHostHistoryRecordsEachPhaseAndTheCostOfAtLossHosts(t *testing.T) {
 	dbtest.Exec(t, o.pool, `update hosts set margin_waived = true, hourly_micros = 3600000 where id = $1`, uuid.UUID(ready))
 	dbtest.Exec(t, o.pool, `update host_phase_changes set at = greatest(now() - interval '10 minutes', date_trunc('day', now() at time zone 'utc') at time zone 'utc')
 where host_id = $1`, uuid.UUID(ready))
-	ran := scan[float64](t, o.pool, `select extract(epoch from now() - min(at)) from host_phase_changes where host_id = $1`, uuid.UUID(ready))
+	ran := dbtest.One[float64](t, o.pool, `select extract(epoch from now() - min(at)) from host_phase_changes where host_id = $1`, uuid.UUID(ready))
 	spent, err := compute.New(o.pool).AtLossSpentToday(t.Context(), compute.BilledPhases())
 	if err != nil {
 		t.Fatal(err)
@@ -641,7 +642,7 @@ func TestARefusedStopCoolsItsOfferSoTheNextPassBuysElsewhere(t *testing.T) {
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseTerminating) {
 		t.Fatalf("host whose stop was refused is %s, want terminating", phase)
 	}
-	cooled := scan[bool](t, o.pool, `select exists (select 1 from capacity_cooldowns where connection_key = 'platform'
+	cooled := dbtest.One[bool](t, o.pool, `select exists (select 1 from capacity_cooldowns where connection_key = 'platform'
 and region = 'us-east-2' and instance_type = 'c6a.2xlarge' and market = 'on_demand' and until > now())`)
 	if !cooled {
 		t.Fatal("the refused host's offer did not cool")
@@ -649,7 +650,7 @@ and region = 'us-east-2' and instance_type = 'c6a.2xlarge' and market = 'on_dema
 	if r := plan(t, o); r.Requested == 0 {
 		t.Fatalf("reserve pass %+v, want the reserve bought", r)
 	}
-	if n := scan[int](t, o.pool, `select count(*) from hosts where phase = 'requested' and instance_type = 'c6a.2xlarge'
+	if n := dbtest.One[int](t, o.pool, `select count(*) from hosts where phase = 'requested' and instance_type = 'c6a.2xlarge'
 and region = 'us-east-2' and market = 'on_demand'`); n != 0 {
 		t.Fatalf("bought %d more of the refused offer", n)
 	}
@@ -732,7 +733,7 @@ func TestSpotGPUWorkHostsLaunchOnPersistentRequests(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	insert := func(instanceType string, gpus int) compute.HostID {
-		return compute.HostID(scan[uuid.UUID](t, o.pool, `
+		return compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, instance_type, market, gpu_type, gpu_count)
 values ('w', 'offline', 'platform', 'aws', 'requested', 2000, 8::bigint << 30, 'us-east-2', $1, 'spot', $2, $3) returning id`,
 			instanceType, map[int]string{0: "", 1: "T4"}[gpus], gpus))
@@ -752,8 +753,8 @@ values ('w', 'offline', 'platform', 'aws', 'requested', 2000, 8::bigint << 30, '
 	if f := calls[cpuHost.String()].Form; f.Get("InstanceMarketOptions.SpotOptions.SpotInstanceType") != "one-time" {
 		t.Errorf("Spot CPU work launch %v, want a one-time request", f)
 	}
-	request := scan[*string](t, o.pool, "select spot_request_id from hosts where id = $1", uuid.UUID(gpu))
-	if instance := scan[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(gpu)); request == nil || *request != ec2.get(instance).SpotRequest {
+	request := dbtest.One[*string](t, o.pool, "select spot_request_id from hosts where id = $1", uuid.UUID(gpu))
+	if instance := dbtest.One[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(gpu)); request == nil || *request != ec2.get(instance).SpotRequest {
 		t.Fatalf("Spot GPU work host recorded request %v, want its persistent request", request)
 	}
 }
@@ -819,15 +820,9 @@ func TestOneActuatorTerminatesEachInstanceOnce(t *testing.T) {
 		})
 	}
 	loop(300*time.Millisecond, func(ctx context.Context) { _ = o.compute.Reconcile(ctx, discard()) })
-	deadline := time.After(time.Minute)
-	for ended := 0; ended < len(instances); {
-		select {
-		case <-deadline:
-			t.Fatal("the instances' hosts never ended")
-		case <-time.After(50 * time.Millisecond):
-		}
-		ended = scan[int](t, o.pool, "select count(*)::int from hosts where instance_id = any($1) and phase in ('deleted', 'failed')", instances)
-	}
+	testkit.Eventually(t, "the instances' hosts end", func() bool {
+		return dbtest.One[int](t, o.pool, "select count(*)::int from hosts where instance_id = any($1) and phase in ('deleted', 'failed')", instances) == len(instances)
+	})
 	cancel()
 	wg.Wait()
 	calls := map[string]int{}
@@ -875,7 +870,7 @@ func TestAConnectedAccountsReserveSleepsAndWakesThroughItsRole(t *testing.T) {
 	ec2 := newFakeEC2(emulator)
 	publish(t, o.compute)
 	conn := connected(t, o, customer, newUser(t, o.pool, "alice@example.com"))
-	host := compute.HostID(scan[uuid.UUID](t, o.pool, `
+	host := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, connection_id, phase, cpu_millis, memory_bytes, region, instance_type, market, reserve_mode)
 values ('r', 'offline', 'connection', 'aws', $1, 'requested', 1500, 6::bigint << 30, 'us-east-2', 'm7i.large', 'spot', 'hibernate')
 returning id`, conn.ID))
@@ -888,7 +883,7 @@ returning id`, conn.ID))
 		runs[0].Form.Get("InstanceMarketOptions.SpotOptions.SpotInstanceType") != "persistent" {
 		t.Fatalf("RunInstances %v, want a hibernating persistent Spot reserve through the connection role", runs)
 	}
-	instance := scan[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(host))
+	instance := dbtest.One[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(host))
 	ec2.set(instance, func(i *fakeInstance) { i.State, i.Launched = "running", time.Now().Add(-3*time.Minute) })
 	dbtest.Exec(t, o.pool, "update hosts set phase = 'stopping', launch_lease_until = null where id = $1", uuid.UUID(host))
 	if r := actuate(t, o); r.Stopped != 1 {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -101,7 +102,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 		}
 		updated, err := q.SetConnectionPhase(ctx, SetConnectionPhaseParams{
 			ID: id, Phase: string(phase), StepAttempts: row.StepAttempts,
-			NextStepAt: new(time.Now().Add(5 * time.Minute)),
+			StepDelaySeconds: new((5 * time.Minute).Seconds()),
 		})
 		if err != nil {
 			return fmt.Errorf("set connection phase: %w", err)
@@ -145,7 +146,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			case conn.Active == nil && (failure.step != nil || failure.code == ErrAssumeRoleDenied || failure.code == ErrUpstreamUnavailabl):
 				phase = ConnAwaiting
 			}
-			return setPhase(ctx, q, id, phase, new(time.Now().Add(nextCheck(target, failure, attempts))), attempts, nil)
+			return setPhase(ctx, q, id, phase, new(nextCheck(target, failure, attempts)), attempts, nil)
 		}
 		if err := q.AuthorizationValidated(ctx, AuthorizationValidatedParams{
 			ID: target.ID, StackID: pick.NilIfZero(result.stackID),
@@ -165,7 +166,7 @@ func (c *Compute) validateConnection(ctx context.Context, id uuid.UUID, manual b
 			return fmt.Errorf("activate authorization: %w", err)
 		}
 		if conn.Active != nil {
-			return setPhase(ctx, q, id, ConnRetiring, now(), 0, nil)
+			return setPhase(ctx, q, id, ConnRetiring, dueNow(), 0, nil)
 		}
 		if err := setPhase(ctx, q, id, ConnReady, nil, 0, nil); err != nil {
 			return err
@@ -334,7 +335,7 @@ func nextCheck(a Authorization, failure *validationFailure, attempts int32) time
 	if failure.step != nil && time.Since(a.CreatedAt) < setupChecks {
 		return setupCheck
 	}
-	return pick.Doubled(time.Second, 300*time.Second, int(attempts-1))
+	return arith.Doubled(time.Second, 300*time.Second, int(attempts-1))
 }
 
 func stackProgress(ctx context.Context, cf *cloudformation.Client, stack cftypes.Stack) string {

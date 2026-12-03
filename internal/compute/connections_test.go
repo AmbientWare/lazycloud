@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -267,11 +266,11 @@ func current(t *testing.T, o owners, account identity.UserID) *compute.Connectio
 func TestConnectingAWSNeedsThePlanThatIncludesIt(t *testing.T) {
 	t.Parallel()
 	o, _, _ := connectionFleet(t)
-	free := identity.UserID(scan[uuid.UUID](t, o.pool, "insert into users (email) values ('free@example.com') returning id"))
+	free := identity.UserID(dbtest.One[uuid.UUID](t, o.pool, "insert into users (email) values ('free@example.com') returning id"))
 	if _, err := o.compute.Connect(t.Context(), free, compute.ConnectRequest{AWSAccountID: "111111111111"}); apitypes.CodeOf(err) != apitypes.PaymentRequired {
 		t.Fatalf("a Free account connected AWS: %v", err)
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from cloud_connections"); n != 0 {
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_connections"); n != 0 {
 		t.Fatalf("%d connections recorded", n)
 	}
 }
@@ -718,7 +717,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		t.Fatalf("ModifyImageAttribute calls %v, want the platform removing 111111111111's launch permission on ami-0baked",
 			emulator.calls("ModifyImageAttribute"))
 	}
-	if n := scan[int](t, o.pool, `select (select count(*) from capacity_cooldowns where connection_key = $1::text) +
+	if n := dbtest.One[int](t, o.pool, `select (select count(*) from capacity_cooldowns where connection_key = $1::text) +
 (select count(*) from fleet_markets where starts_with(market, $1::text)) +
 (select count(*) from fleet_networks where owner = $1::text)`, conn.ID); n != 0 {
 		t.Fatalf("%d cooldown, market and network rows of the removed connection remain", n)
@@ -777,7 +776,7 @@ func TestARefusedNetworkWaitsBeforeTheNextTry(t *testing.T) {
 	if n := len(emulator.calls("CreateVpc")); n != tries {
 		t.Fatalf("%d CreateVpc calls after the second pass, want still %d", n, tries)
 	}
-	if reason := scan[string](t, o.pool, "select error from fleet_networks where owner = $1 limit 1", conn.ID.String()); !strings.Contains(reason, "VpcLimitExceeded") {
+	if reason := dbtest.One[string](t, o.pool, "select error from fleet_networks where owner = $1 limit 1", conn.ID.String()); !strings.Contains(reason, "VpcLimitExceeded") {
 		t.Fatalf("recorded failure %q, want AWS's reason", reason)
 	}
 }
@@ -798,7 +797,7 @@ func TestAStackReadWithoutAnAnswerIsRetried(t *testing.T) {
 	if after == nil || after.Phase != compute.ConnRevoking || after.NextRetryAt == nil || len(emulator.calls("DescribeStacks")) == 0 {
 		t.Fatalf("after DescribeStacks failed: %+v, want still revoking with a retry scheduled", after)
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 {
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 {
 		t.Fatal("the stack was recorded deleted")
 	}
 }
@@ -891,7 +890,7 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseFailed) {
 		t.Fatalf("the forgotten connection's host is %s, want failed", phase)
 	}
-	if enrolled := scan[bool](t, o.pool, "select token_hash is not null from hosts where id = $1", uuid.UUID(host)); enrolled {
+	if enrolled := dbtest.One[bool](t, o.pool, "select token_hash is not null from hosts where id = $1", uuid.UUID(host)); enrolled {
 		t.Fatal("the forgotten connection's host keeps its agent token")
 	}
 }
@@ -1154,24 +1153,8 @@ func TestAWorkspaceCreatedDuringADisconnectBlocksIt(t *testing.T) {
 			_, err := o.compute.Disconnect(ctx, alice)
 			disconnected <- err
 		}()
-		waiting, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			blocked, err := dbtest.LockWaits(waiting, o.pool)
-			if err != nil {
-				return id, err
-			}
-			if blocked > 0 {
-				return id, nil
-			}
-			select {
-			case <-waiting.Done():
-				return id, errors.New("the disconnect never waited for the workspace being created")
-			case <-tick.C:
-			}
-		}
+		dbtest.WaitForLockWaits(t, o.pool, 1) //nolint:contextcheck // ctx is t.Context().
+		return id, nil
 	}
 	admin := identity.Principal{User: alice, IsAdmin: true}
 	if _, err := identity.NewIdentity(o.pool, identity.Config{}).CreateOwnedWorkspace(ctx, admin, "prod", place); err != nil {

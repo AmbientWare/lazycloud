@@ -16,11 +16,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func (h *harness) exec(sql string, args ...any) {
-	h.t.Helper()
-	dbtest.Exec(h.t, h.pool, sql, args...)
-}
-
 type reserveHost struct {
 	phase, message  string
 	attempt         *uuid.UUID
@@ -48,21 +43,6 @@ func (h *harness) waitPhase(host compute.HostID, phase string) reserveHost {
 		r := h.reserveHost(host)
 		return r, r.phase == phase
 	})
-}
-
-func openHello(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, hello *hostproto.Hello) hostStream {
-	t.Helper()
-	stream, err := client.Session(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hello.Capacity == nil {
-		hello.Capacity = &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}
-	}
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: hello}}); err != nil {
-		t.Fatal(err)
-	}
-	return stream
 }
 
 func (h *harness) helloSettled(ctx context.Context, host compute.HostID, hello *hostproto.Hello) {
@@ -106,7 +86,7 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 	stream := open(t, ctx, h.client)
 	h.waitPhase(host, "ready")
 
-	h.exec("update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'hibernate' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'hibernate' where id = $1", uuid.UUID(host))
 	refused := prepareReserve(t, stream)
 	ready := readyFor(refused)
 	ready.Refused = "a volume is mounted"
@@ -115,7 +95,7 @@ func TestReserveStopsOnlyOnTheAgentsProof(t *testing.T) {
 		t.Fatalf("after a refusal %+v", r)
 	}
 
-	h.exec("update hosts set phase = 'preparing', phase_at = now() where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now() where id = $1", uuid.UUID(host))
 	p := prepareReserve(t, stream)
 	if p.GetRequestId() == refused.GetRequestId() {
 		t.Fatal("a new return to the reserve reused the request id")
@@ -140,7 +120,7 @@ func TestReserveSupersededAttemptIsStale(t *testing.T) {
 	host, ctx := h.enroll()
 	first := open(t, ctx, h.client)
 	h.waitPhase(host, "ready")
-	h.exec("update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop' where id = $1", uuid.UUID(host))
 	old := prepareReserve(t, first)
 	_ = first.CloseSend()
 
@@ -171,7 +151,7 @@ func TestReserveRefusesUnprovenHosts(t *testing.T) {
 	}{
 		{"old agent", nil, func(r *hostproto.ReserveReady) { r.AgentVersion = "v1" }, "the agent runs v1, not the target release's build"},
 		{"missing GPU", func(host compute.HostID) {
-			h.exec("update hosts set gpu_count = 2, gpu_type = 'T4' where id = $1", uuid.UUID(host))
+			dbtest.Exec(t, h.pool, "update hosts set gpu_count = 2, gpu_type = 'T4' where id = $1", uuid.UUID(host))
 		}, func(r *hostproto.ReserveReady) { r.Gpus = 1 }, "the driver found 1 of 2 GPUs"},
 		{"assigned container", func(host compute.HostID) { h.startingContainer(host) }, nil, "containers are still assigned to it (1)"},
 	} {
@@ -182,7 +162,7 @@ func TestReserveRefusesUnprovenHosts(t *testing.T) {
 			if c.setup != nil {
 				c.setup(host)
 			}
-			h.exec("update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop' where id = $1", uuid.UUID(host))
+			dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop' where id = $1", uuid.UUID(host))
 			p := prepareReserve(t, stream)
 			ready := readyFor(p)
 			ready.AgentVersion, ready.Gpus = "v2", p.GetGpus()
@@ -203,7 +183,7 @@ func TestGPUReserveRecordsItsProof(t *testing.T) {
 	host, ctx := h.enroll()
 	stream := open(t, ctx, h.client)
 	h.waitPhase(host, "ready")
-	h.exec("update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop', gpu_count = 4, gpu_type = 'T4' where id = $1", uuid.UUID(host))
+	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'stop', gpu_count = 4, gpu_type = 'T4' where id = $1", uuid.UUID(host))
 	p := prepareReserve(t, stream)
 	if p.GetGpus() != 4 {
 		t.Fatalf("asked for %d GPUs", p.GetGpus())
@@ -218,7 +198,7 @@ func TestGPUReserveRecordsItsProof(t *testing.T) {
 
 func (h *harness) stoppedReserve(host compute.HostID, phase, evidence string, mode *string, attempt uuid.UUID) {
 	h.t.Helper()
-	h.exec(`update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', phase = $2, phase_at = now(),
+	dbtest.Exec(h.t, h.pool, `update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', phase = $2, phase_at = now(),
         image_evidence = $3, reserve_mode = $4, sleep_attempt_id = $5, sleep_boot_id = 'boot-1',
         stop_requested_at = now() - interval '5 minutes', force_stop_at = now(), hibernate_refused_at = now(),
         stopped_at = now() - interval '4 minutes'
@@ -329,7 +309,7 @@ func TestFirstSessionOfALaunchedHost(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			host, ctx := h.enroll()
-			h.exec(`update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', reserve_mode = $2
+			dbtest.Exec(t, h.pool, `update hosts set provider = 'aws', instance_type = 'm7i.large', region = 'us-east-2', reserve_mode = $2
                 where id = $1`, uuid.UUID(host), c.mode)
 			open(t, ctx, h.client)
 			h.waitPhase(host, c.want)
@@ -343,7 +323,7 @@ func TestResumeOfAHostThatNeverStopped(t *testing.T) {
 	host, ctx := h.enroll()
 	stream := open(t, ctx, h.client)
 	h.waitPhase(host, "ready")
-	h.exec(`update hosts set phase = 'resuming', phase_at = now(), sleep_boot_id = 'boot-1'
+	dbtest.Exec(t, h.pool, `update hosts set phase = 'resuming', phase_at = now(), sleep_boot_id = 'boot-1'
         where id = $1`, uuid.UUID(host))
 	ended := make(chan error, 1)
 	go func() {
@@ -364,21 +344,6 @@ func TestResumeOfAHostThatNeverStopped(t *testing.T) {
 	}
 	open(t, ctx, h.client)
 	h.waitPhase(host, "ready")
-}
-
-func pump(stream hostStream) <-chan *hostproto.ServerMessage {
-	out := make(chan *hostproto.ServerMessage, 64)
-	go func() {
-		defer close(out)
-		for {
-			msg, err := stream.Recv()
-			if err != nil {
-				return
-			}
-			out <- msg
-		}
-	}()
-	return out
 }
 
 func nextPrepare(t *testing.T, commands <-chan *hostproto.ServerMessage, within time.Duration) *hostproto.PrepareReserve {
@@ -409,24 +374,24 @@ func TestReserveWaitsOutAnAgentUpdate(t *testing.T) {
 	}
 	host, ctx := h.enroll()
 	old := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Updatable: true})
-	commands := pump(old)
+	in := commands(t, old)
 	h.waitPhase(host, "ready")
-	h.exec("update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'hibernate' where id = $1", uuid.UUID(host))
-	if p := nextPrepare(t, commands, 500*time.Millisecond); p != nil {
+	dbtest.Exec(t, h.pool, "update hosts set phase = 'preparing', phase_at = now(), reserve_mode = 'hibernate' where id = $1", uuid.UUID(host))
+	if p := nextPrepare(t, in, 500*time.Millisecond); p != nil {
 		t.Fatalf("asked an updating host to stop: %v", p)
 	}
 	_ = old.CloseSend()
 
 	updated := openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v2", Updatable: true})
-	commands = pump(updated)
-	p := nextPrepare(t, commands, 5*time.Second)
+	in = commands(t, updated)
+	p := nextPrepare(t, in, 5*time.Second)
 	if p == nil {
 		t.Fatal("the updated host was not asked to stop")
 	}
 	trial := readyFor(p)
 	trial.AgentVersion, trial.Refused, trial.Updating = "v2", "an agent update is in flight", true
 	answer(t, updated, trial)
-	again := nextPrepare(t, commands, 5*time.Second)
+	again := nextPrepare(t, in, 5*time.Second)
 	if again == nil || again.GetAttemptId() == p.GetAttemptId() {
 		t.Fatalf("after the update refusal the host was asked %v", again)
 	}

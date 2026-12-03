@@ -23,7 +23,7 @@ func BenchmarkPlanAndPlace(b *testing.B) {
 insert into tasks (workspace_id, workload_id, release_id, status, max_attempts)
 select $1, (select workload_id from releases where id = $2), $2, 'queued', 1 from generate_series(1, 2000)`, r.workspace, r.id)
 	for range 5 {
-		newHost(b, pool, 16000, 32*gib, 0)
+		dbtest.NewHost(b, pool, 16000, 32*gib)
 	}
 	dbtest.Exec(b, pool, "analyze")
 

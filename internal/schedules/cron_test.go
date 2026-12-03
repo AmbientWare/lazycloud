@@ -12,7 +12,7 @@ type cronCase struct {
 	err        string
 }
 
-var croniterStarts = []time.Time{ //nolint:gochecknoglobals // test table
+var croniterStarts = []time.Time{
 	time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC),
 	time.Date(2026, 12, 31, 23, 59, 30, 0, time.UTC),
 	time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC),
@@ -20,8 +20,6 @@ var croniterStarts = []time.Time{ //nolint:gochecknoglobals // test table
 
 // croniterCases record what croniter 6.2.4 computes for the same
 // normalization. "0 0 30 2 *" would never fire, so deploy rejects it.
-//
-//nolint:gochecknoglobals // test table
 var croniterCases = []cronCase{
 	{expression: "*/15 * * * *", normalized: "*/15 * * * *", next: []string{"2026-09-07T12:15:00Z", "2027-01-01T00:00:00Z", "2027-02-28T00:15:00Z"}},
 	{expression: "0 3 * * 1", normalized: "0 3 * * 1", next: []string{"2026-09-14T03:00:00Z", "2027-01-04T03:00:00Z", "2027-03-01T03:00:00Z"}},

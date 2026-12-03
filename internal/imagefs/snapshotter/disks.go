@@ -206,10 +206,10 @@ func (d *disks) open(ctx context.Context, k *disk, req *imagefsproto.ServeDiskRe
 
 func (d *disks) index(ctx context.Context, k *disk, req *imagefsproto.ServeDiskRequest) ([]byte, error) {
 	path := req.GetIndexPath()
-	raw, err := os.ReadFile(path) //nolint:gosec // The disk engine's file; only root reaches the socket.
+	raw, err := os.ReadFile(path)
 	fetched := errors.Is(err, fs.ErrNotExist)
 	if fetched {
-		key := imagefs.DiskIndexKey(k.id, req.GetGeneration(), req.GetIndexSha256())
+		key := hostproto.DiskIndexKey(k.id, req.GetGeneration(), req.GetIndexSha256())
 		err = retry(ctx, func() error {
 			grant, err := k.liveGrant()
 			if err != nil {
@@ -230,7 +230,7 @@ func (d *disks) index(ctx context.Context, k *disk, req *imagefsproto.ServeDiskR
 	}
 	if fetched {
 		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil { //nolint:gosec // As the read above.
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 			return nil, fmt.Errorf("keep the index of disk %s: %w", k.id, err)
 		}
 		if err := os.Rename(tmp, path); err != nil {
@@ -374,12 +374,12 @@ func (g *diskGeneration) fetch(ctx context.Context, frame int) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		packed, err := grant.Get(ctx, imagefs.DiskPrefix(g.disk.id)+f.Name(), f.Size)
+		packed, err := grant.Get(ctx, hostproto.DiskPrefix(g.disk.id)+f.Name(), f.Size)
 		if err != nil {
 			return err
 		}
 		data, err = g.cache.reader.DecodeDiskFrame(packed, f, g.index.FrameLen(frame))
-		return err //nolint:wrapcheck // wrapped below
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read frame %d of disk %s generation %d: %w", frame, g.disk.id, g.generation, err)

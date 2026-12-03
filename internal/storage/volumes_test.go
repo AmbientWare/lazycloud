@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const volumeSpec = `{"name":"fn","volumes":[{"name":"data"},{"name":"bucket","cloud_bucket":{"bucket":"elsewhere"}}]}`
@@ -94,7 +95,7 @@ func TestVolumeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, _ := get(t, url.Url); status != http.StatusOK || string(body) != "gamma" {
+	if status, body, _ := testkit.Get(t, url.Url, nil); status != http.StatusOK || string(body) != "gamma" {
 		t.Fatalf("read moved file: %d %q", status, body)
 	}
 
@@ -153,7 +154,7 @@ func TestBrowserUploadsFromTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, header := get(t, saved.Url); status != http.StatusOK || string(body) != "notes" ||
+	if status, body, header := testkit.Get(t, saved.Url, nil); status != http.StatusOK || string(body) != "notes" ||
 		header.Get("Content-Disposition") != `attachment; filename=notes.txt` {
 		t.Fatalf("download: %d %q %q", status, body, header.Get("Content-Disposition"))
 	}
@@ -177,7 +178,7 @@ func TestMoveKeepsNamesThatLookEscaped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status, body, _ := get(t, url.Url); status != http.StatusOK || string(body) != want {
+		if status, body, _ := testkit.Get(t, url.Url, nil); status != http.StatusOK || string(body) != want {
 			t.Fatalf("%s after move: %d %q, want %q", name, status, body, want)
 		}
 	}

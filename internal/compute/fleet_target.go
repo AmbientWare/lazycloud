@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 type LoadPeak struct {
@@ -131,10 +131,10 @@ func split(c, bound FleetCapacity) []FleetCapacity {
 	n := int64(1)
 	for _, d := range [][2]int64{{int64(c.CPUMillis), int64(bound.CPUMillis)}, {c.MemoryBytes, bound.MemoryBytes}, {int64(c.GPUs), int64(bound.GPUs)}} {
 		if d[1] > 0 {
-			n = max(n, pick.CeilDiv(d[0], d[1]))
+			n = max(n, arith.CeilDiv(d[0], d[1]))
 		}
 	}
-	up := func(v int64) int64 { return pick.CeilDiv(v, n) }
+	up := func(v int64) int64 { return arith.CeilDiv(v, n) }
 	part := FleetCapacity{CPUMillis: cpu.Millis(up(int64(c.CPUMillis))), MemoryBytes: up(c.MemoryBytes), GPUs: int(up(int64(c.GPUs)))}
 	return slices.Repeat([]FleetCapacity{part}, int(n))
 }

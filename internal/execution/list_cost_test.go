@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // Listings read one page, so their cost does not grow with retained
@@ -196,15 +197,8 @@ func (*recorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData
 
 func listingCost(t *testing.T, pool *pgxpool.Pool, listings []listing, label string, limit int) map[string]int {
 	t.Helper()
-	config := pool.Config().Copy()
 	recorded := &recorder{}
-	config.ConnConfig.Tracer = recorded
-	traced, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer traced.Close()
-	e := NewExecution(traced)
+	e := NewExecution(dbtest.Traced(t, pool, recorded))
 	var scans []scan
 	for _, l := range listings {
 		recorded.runs = nil
@@ -224,21 +218,9 @@ func listingCost(t *testing.T, pool *pgxpool.Pool, listings []listing, label str
 // that wrote to it is not yet flushed.
 func settle(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for {
+	testkit.Eventually(t, "tasks and containers are all-visible", func() bool {
 		dbtest.Exec(t, pool, "vacuum analyze")
-		var settled bool
-		err := pool.QueryRow(t.Context(), `select bool_and(relallvisible = relpages) from pg_class
-where relname in ('tasks', 'containers')`).Scan(&settled)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if settled {
-			return
-		}
-		select {
-		case <-t.Context().Done():
-			t.Fatal("tasks and containers never became all-visible")
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+		return dbtest.One[bool](t, pool, `select bool_and(relallvisible = relpages) from pg_class
+where relname in ('tasks', 'containers')`)
+	})
 }

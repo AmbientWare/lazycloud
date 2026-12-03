@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func saveArtifact(t *testing.T, f *fixture, task uuid.UUID, name, contentType string, body []byte) apitypes.Artifact {
@@ -88,7 +89,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body, header := get(t, url.Url)
+	status, body, header := testkit.Get(t, url.Url, nil)
 	if status != http.StatusOK || string(body) != "<p>hi</p>" || !strings.HasPrefix(header.Get("Content-Disposition"), "attachment") {
 		t.Fatalf("download: %d %q disposition %q", status, body, header.Get("Content-Disposition"))
 	}
@@ -115,7 +116,7 @@ func TestArtifactLifecycle(t *testing.T) {
 	if err != nil || result.Artifacts != 1 {
 		t.Fatalf("sweep removed %d artifacts, err=%v", result.Artifacts, err)
 	}
-	if status, _, _ := get(t, url.Url); status != http.StatusNotFound {
+	if status, _, _ := testkit.Get(t, url.Url, nil); status != http.StatusNotFound {
 		t.Fatalf("expired artifact's bytes: status %d", status)
 	}
 }

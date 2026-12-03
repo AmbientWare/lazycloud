@@ -58,19 +58,11 @@ func TestAvailableCapacitySubtractsLiveContainers(t *testing.T) {
 		t.Fatalf("free %d millicores, %d bytes; want the host minus three live containers", hosts[0].FreeCPUMillis, hosts[0].FreeMemoryBytes)
 	}
 
-	var lines []string
-	rows, err := pool.Query(t.Context(), "explain (analyze, buffers, costs off) "+availableCapacity, LivenessTimeout.Seconds())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lines, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-		t.Fatal(err)
-	}
-	plan := strings.Join(lines, "\n")
+	plan := dbtest.Explain(t, pool, "force_custom_plan", availableCapacity, LivenessTimeout.Seconds())
 	if strings.Contains(plan, "Seq Scan on containers") {
 		t.Fatalf("capacity reads stopped containers:\n%s", plan)
 	}
-	t.Logf("capacity with 10000 stopped containers: %s", lines[len(lines)-1])
+	t.Logf("capacity with 10000 stopped containers: %s", plan[strings.LastIndex(plan, "\n")+1:])
 }
 
 func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {

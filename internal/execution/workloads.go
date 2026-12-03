@@ -13,12 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -169,7 +169,7 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 	params := InsertInstanceParams{
 		WorkspaceID: uuid.UUID(workspace), ReleaseID: row.ID,
 		CpuMillis: cpu.Millis(spec.Resources.CpuMillis), MemoryBytes: int64(spec.Resources.MemoryMib)<<20 + mountReserve(row.Mounters),
-		GpuCount:  pick.ClampInt32(declared.GPUs),
+		GpuCount:  arith.ClampInt32(declared.GPUs),
 		RateClass: string(billing.RateClassFor(declared.Pinned, preemptible(spec))),
 		Purpose:   string(PurposeInstance), Command: req.Command, SnapshotID: req.Snapshot,
 		AllowList: []string{}, ExposedPorts: []int32{},
@@ -187,7 +187,7 @@ func instanceParams(workspace identity.WorkspaceID, row InstanceReleaseRow, spec
 		keepWarm = *req.Timeout
 	}
 	if keepWarm > 0 {
-		params.KeepWarmSeconds = new(pick.ClampInt32(keepWarm))
+		params.KeepWarmSeconds = new(arith.ClampInt32(keepWarm))
 	}
 	if p := spec.Pod; p != nil {
 		params.BlockNetwork = p.BlockNetwork != nil && *p.BlockNetwork
@@ -269,7 +269,7 @@ func (e *Execution) HoldContainers(ctx context.Context, holder uuid.UUID, contai
 		return nil
 	}
 	if err := e.queries.UpsertContainerLeases(ctx, UpsertContainerLeasesParams{
-		ContainerIds: containerUUIDs(containers), HolderID: holder, TtlSeconds: LeaseTTL.Seconds(),
+		ContainerIds: database.IDs[uuid.UUID](containers), HolderID: holder, TtlSeconds: LeaseTTL.Seconds(),
 	}); err != nil {
 		return fmt.Errorf("hold containers: %w", err)
 	}
@@ -283,7 +283,7 @@ func (e *Execution) ReleaseContainers(ctx context.Context, holder uuid.UUID, con
 		return nil
 	}
 	if err := e.queries.EndContainerLeases(ctx, EndContainerLeasesParams{
-		HolderID: holder, ContainerIds: containerUUIDs(containers),
+		HolderID: holder, ContainerIds: database.IDs[uuid.UUID](containers),
 	}); err != nil {
 		return fmt.Errorf("release containers: %w", err)
 	}
@@ -298,14 +298,6 @@ func (e *Execution) Touch(ctx context.Context, container ContainerID) error {
 	return nil
 }
 
-func containerUUIDs(ids []ContainerID) []uuid.UUID {
-	out := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		out[n] = uuid.UUID(id)
-	}
-	return out
-}
-
 // TTL is an instance's idle lifetime after a change.
 type TTL struct {
 	Seconds   int
@@ -317,7 +309,7 @@ type TTL struct {
 func (e *Execution) SetTTL(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
 	var keepWarm *int32
 	if ttl > 0 {
-		keepWarm = new(pick.ClampInt32(ttl))
+		keepWarm = new(arith.ClampInt32(ttl))
 	}
 	row, err := e.queries.SetContainerTTL(ctx, SetContainerTTLParams{
 		KeepWarmSeconds: keepWarm, ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
@@ -445,7 +437,7 @@ func (e *Execution) NetworkApplied(ctx context.Context, host compute.HostID, con
 	if failure != "" {
 		reason = &failure
 	}
-	return pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error { //nolint:wrapcheck // Wrapped inside.
+	return pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		_, err := e.queries.WithTx(tx).RecordNetworkApplied(ctx, RecordNetworkAppliedParams{
 			Version: version, Error: reason, ID: uuid.UUID(container), HostID: host.Ref(),
 		})
@@ -473,7 +465,7 @@ func (e *Execution) Network(ctx context.Context, workspace identity.WorkspaceID,
 
 // ExposePort makes a live container answer HTTP on port through the edge.
 func (e *Execution) ExposePort(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, port int) error {
-	_, err := e.queries.ExposePort(ctx, ExposePortParams{Port: pick.ClampInt32(port), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
+	_, err := e.queries.ExposePort(ctx, ExposePortParams{Port: arith.ClampInt32(port), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped or does not exist"}
 	}

@@ -52,7 +52,7 @@ func (l *layerSources) grant(ctx context.Context, name string, layers []*imagefs
 	l.smu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, grantTimeout)
 	defer cancel()
-	return l.client.Grant(ctx, name, layers) //nolint:wrapcheck // The client names the call.
+	return l.client.Grant(ctx, name, layers)
 }
 
 func (l *layerSources) refresh(layers []*imagefsproto.LayerGrant) {
@@ -180,7 +180,7 @@ func (l *layerSources) start(ctx context.Context, log *slog.Logger, container st
 	defer cancel()
 	if err := l.client.Grant(ctx, container, spec.GetLayers()); err != nil {
 		telemetry.Fail(span, err)
-		return startupUntraced, err //nolint:wrapcheck // The client names the call.
+		return startupUntraced, err
 	}
 	defer span.End()
 	prefetching := false

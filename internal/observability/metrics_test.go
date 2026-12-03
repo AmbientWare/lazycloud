@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -26,7 +27,7 @@ func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	host, container := f.placedContainer(f.release)
 	stranger, _ := f.placedContainer(f.release)
 	now := time.Now()
-	f.exec1("update containers set created_at = $1 where id = $2", now.Add(-time.Minute), uuid.UUID(container))
+	dbtest.Exec(t, f.pool, "update containers set created_at = $1 where id = $2", now.Add(-time.Minute), uuid.UUID(container))
 	stored, err := f.obs.StoreSamples(t.Context(), []observability.MetricSample{
 		sample(host, container, now.Add(-10*time.Second), 2_500_000, 64<<20),
 		sample(host, container, now.Add(-5*time.Second), 5_000_000, 96<<20),
@@ -45,7 +46,7 @@ func TestMetricSamplesComeOnlyFromTheAssignedHost(t *testing.T) {
 	if p := metrics.Points[1]; p.CpuMillicores != 1000 || p.MemoryRssBytes != 96<<20 || p.NetworkRecvBytes != 100 || p.GpuUtilizationPct != nil {
 		t.Fatalf("second point %+v", p)
 	}
-	f.exec1("update container_metric_rollup set rolled_through = $1", now.Add(time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", now.Add(time.Minute))
 	if late, err := f.obs.StoreSamples(t.Context(), []observability.MetricSample{sample(host, container, now, 1, 1)}); err != nil || late != 0 {
 		t.Fatalf("late sample stored %d: %v", late, err)
 	}
@@ -59,7 +60,7 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 	f := newFixture(t, `{}`)
 	host, container := f.placedContainer(f.release)
 	minute := time.Now().Truncate(time.Minute).Add(-30 * time.Minute)
-	f.exec1("update container_metric_rollup set rolled_through = $1", minute)
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", minute)
 	var samples []observability.MetricSample
 	for i := range 240 {
 		samples = append(samples, sample(host, container, minute.Add(time.Duration(i)*5*time.Second), 1_000_000, uint64(i)<<20))
@@ -106,8 +107,8 @@ func TestRollupFoldsMinutesAndKeepsWhatIsNotFolded(t *testing.T) {
 		}
 	}
 
-	f.exec1("update container_metric_samples set sampled_at = sampled_at - interval '2 hours'")
-	f.exec1("update container_metric_rollup set rolled_through = $1", minute.Add(-2*time.Hour+5*time.Minute))
+	dbtest.Exec(t, f.pool, "update container_metric_samples set sampled_at = sampled_at - interval '2 hours'")
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", minute.Add(-2*time.Hour+5*time.Minute))
 	pruned, err := f.obs.RollUp(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +128,7 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	host, container := f.placedContainer(f.release)
 	stranger, _ := f.placedContainer(f.release)
 	assigned := time.Now().Add(-3 * time.Second)
-	f.exec1("update containers set created_at = $1, assigned_at = $2 where id = $3",
+	dbtest.Exec(t, f.pool, "update containers set created_at = $1, assigned_at = $2 where id = $3",
 		assigned.Add(-time.Second), assigned, uuid.UUID(container))
 	stages := []observability.StartupStage{
 		{Kind: observability.StageImage, StartedAt: assigned, FinishedAt: assigned.Add(time.Second), Cached: true},

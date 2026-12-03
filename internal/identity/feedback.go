@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -132,7 +133,8 @@ func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilt
 	if err := requireAccountAdmin(p, "manage accounts"); err != nil {
 		return FeedbackPage{}, err
 	}
-	params := ListFeedbackParams{Before: (*uuid.UUID)(before), RowLimit: int32(limit + 1)} //nolint:gosec // The API bounds limit.
+	size := database.PageSize[int32](limit)
+	params := ListFeedbackParams{Before: (*uuid.UUID)(before), RowLimit: size + 1}
 	if f.Search != "" {
 		params.Pattern = "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.Search) + "%"
 	}
@@ -148,12 +150,11 @@ func (i *Identity) ListFeedback(ctx context.Context, p Principal, f FeedbackFilt
 		return FeedbackPage{}, fmt.Errorf("list feedback: %w", err)
 	}
 	var page FeedbackPage
-	for n, row := range rows {
-		if n == limit {
-			last := page.Feedback[n-1].ID
-			page.Next = &last
-			break
-		}
+	rows, more := database.Page(rows, size)
+	if more {
+		page.Next = new(FeedbackID(rows[len(rows)-1].ID))
+	}
+	for _, row := range rows {
 		page.Feedback = append(page.Feedback, Feedback{
 			ID: FeedbackID(row.ID), Kind: FeedbackKind(row.Kind), Message: row.Message, CreatedAt: row.CreatedAt,
 			Author: User{

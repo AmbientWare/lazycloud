@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
@@ -21,8 +22,9 @@ func generation(n int64) DiskGeneration {
 	return DiskGeneration{Generation: n, IndexSHA256: fmt.Sprintf("%064d", n)}
 }
 
-func indexKey(disk uuid.UUID, n int64) string {
-	return fmt.Sprintf("disks/%s/manifests/%012d-%064d", disk, n, n)
+// indexKey spells the stored layout, which indexes already in buckets depend on.
+func indexKey(disk uuid.UUID, g DiskGeneration) string {
+	return fmt.Sprintf("disks/%s/manifests/%012d-%s", disk, g.Generation, g.IndexSHA256)
 }
 
 func TestDiskLeaseFencesHolders(t *testing.T) {
@@ -142,9 +144,9 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 	if err != nil || read.Bucket != lease.Read.Bucket || read.AccessKeyID == "" {
 		t.Fatalf("read grant of the holder: %+v err=%v", read, err)
 	}
-	prefix := "disks/" + lease.Disk.String() + "/"
+	prefix := hostproto.DiskPrefix(lease.Disk.String())
 	sum := fmt.Sprintf("%064x", 9)
-	oldManifest := indexKey(lease.Disk, 1)
+	oldManifest := indexKey(lease.Disk, generation(1))
 	chunk := prefix + "frames/" + sum
 	other := "disks/" + uuid.NewString() + "/frames/" + sum
 	for _, key := range []string{oldManifest, chunk, other} {
@@ -156,7 +158,7 @@ func TestDiskCollectionIsFencedByTheLease(t *testing.T) {
 		_, err := storagetest.Client().HeadObject(ctx, &s3.HeadObjectInput{Bucket: &read.Bucket, Key: aws.String(key)})
 		return err == nil
 	}
-	for _, keys := range [][]string{{other}, {indexKey(lease.Disk, 2)}, {prefix + "../volumes/x"}} {
+	for _, keys := range [][]string{{other}, {indexKey(lease.Disk, generation(2))}, {prefix + "../volumes/x"}} {
 		if err := s.CollectDisk(ctx, f.host, first, lease.Disk, lease.Token, 2, keys, 1); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Errorf("collecting %v: %v, want Invalid", keys, err)
 		}

@@ -176,20 +176,20 @@ func oldRelease(t *testing.T) release {
 	if dir == "" {
 		t.Skip("LAZYCLOUD_TEST_OLD_AGENT names no directory holding the previous release's lazycloud-agent and supervisor")
 	}
-	out, err := exec.CommandContext(t.Context(), filepath.Join(dir, "lazycloud-agent"), "--version").Output() //nolint:gosec // The test's own build.
+	out, err := exec.CommandContext(t.Context(), filepath.Join(dir, "lazycloud-agent"), "--version").Output()
 	if err != nil {
 		t.Fatalf("old agent version: %v", err)
 	}
 	return release{version: strings.TrimSpace(string(out)), dir: dir}
 }
 
-var headRelease = sync.OnceValues(buildHead) //nolint:gochecknoglobals // Built once per test binary.
+var headRelease = sync.OnceValues(buildHead)
 
 func buildHead() (release, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	r := release{version: "head-" + hex.EncodeToString(suffix), dir: filepath.Join(filepath.Dir(supervisorBinary), "head")}
-	if err := os.MkdirAll(r.dir, 0o755); err != nil { //nolint:gosec // Test files.
+	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return r, err
 	}
 	build := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", filepath.Join(r.dir, "lazycloud-agent"), "../cmd/agent")
@@ -203,7 +203,7 @@ func buildHead() (release, error) {
 	}
 	files := map[string][]byte{hostproto.ReleaseVersionFile: []byte(r.version + "\n"), "supervisor": supervisor}
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(r.dir, name), data, 0o755); err != nil { //nolint:gosec // The release's files.
+		if err := os.WriteFile(filepath.Join(r.dir, name), data, 0o755); err != nil {
 			return r, err
 		}
 	}
@@ -211,7 +211,7 @@ func buildHead() (release, error) {
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
 	for _, name := range []string{"VERSION", "lazycloud-agent", "supervisor"} {
-		data, err := os.ReadFile(filepath.Join(r.dir, name)) //nolint:gosec // The test's own build.
+		data, err := os.ReadFile(filepath.Join(r.dir, name))
 		if err != nil {
 			return r, err
 		}
@@ -238,10 +238,10 @@ func offerHead(t *testing.T, dist string) release {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dist, r.version, compute.ArchiveName(goruntime.GOARCH))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // Test files.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, r.archive, 0o644); err != nil { //nolint:gosec // Test files.
+	if err := os.WriteFile(path, r.archive, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -249,11 +249,11 @@ func offerHead(t *testing.T, dist string) release {
 
 func copyFile(t *testing.T, from, to string) {
 	t.Helper()
-	data, err := os.ReadFile(from) //nolint:gosec // The test's own files.
+	data, err := os.ReadFile(from)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(to, data, 0o755); err != nil { //nolint:gosec // An executable.
+	if err := os.WriteFile(to, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -263,7 +263,7 @@ func (p *platform) installRelease(r release) (root, state string) {
 	t.Helper()
 	root, state = p.dir(), p.dir()
 	dir := filepath.Join(root, "releases", r.version)
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // Test files.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"VERSION", "lazycloud-agent", "supervisor"} {
@@ -303,7 +303,7 @@ func (p *platform) startHostAgent(root, state string) *hostAgent {
 	p.wg.Go(func() {
 		defer close(a.done)
 		for {
-			cmd := exec.CommandContext(ctx, "sh", args...) //nolint:gosec // The test's own wrapper.
+			cmd := exec.CommandContext(ctx, "sh", args...)
 			cmd.Env = append(os.Environ(), "LAZYCLOUD_AGENT_ROOT="+root, "LAZYCLOUD_AGENT_STATE_DIR="+state)
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

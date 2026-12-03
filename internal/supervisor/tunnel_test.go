@@ -24,6 +24,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type tunnelConn struct {
@@ -57,10 +58,7 @@ func (h *controlHarness) dialTunnel(target string) (*tunnelConn, int, []byte) {
 
 func TestPortTunnelSplicesBothWaysWithHalfClose(t *testing.T) {
 	h := startControl(t, nil)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	defer func() { _ = listener.Close() }()
 	go func() {
 		conn, err := listener.Accept()
@@ -167,7 +165,7 @@ func (h *controlHarness) sshClient(keys sshKeys, user string, signer ssh.Signer)
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, "control", config)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the test reads the handshake error
+		return nil, err
 	}
 	client := ssh.NewClient(c, chans, reqs)
 	h.t.Cleanup(func() { _ = client.Close() })
@@ -279,10 +277,7 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 		t.Fatalf("sftp upload %q", got)
 	}
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	defer func() { _ = listener.Close() }()
 	go func() {
 		conn, err := listener.Accept()

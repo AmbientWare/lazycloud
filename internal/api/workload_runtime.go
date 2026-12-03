@@ -4,19 +4,24 @@ import (
 	"context"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
-const defaultPageSize = 100
+// The defaults of the contract's Limit and PageLimit parameters.
+const (
+	defaultLimit     = 50
+	defaultPageLimit = 100
+)
 
 func pageOf[T any](rows []T, limit int, cursor func(T) any) ([]T, *string) {
-	if len(rows) <= limit {
+	rows, more := database.Page(rows, limit)
+	if !more {
 		return rows, nil
 	}
-	next := apitypes.EncodeCursor(cursor(rows[limit-1]))
-	return rows[:limit], &next
+	return rows, new(apitypes.EncodeCursor(cursor(rows[len(rows)-1])))
 }
 
 func secretOut(s secrets.Secret) apitypes.Secret {
@@ -29,7 +34,7 @@ func secretOut(s secrets.Secret) apitypes.Secret {
 
 func (s *server) ListSecrets(ctx context.Context, req ListSecretsRequestObject) (ListSecretsResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, next, err := s.owners.Secrets.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultPageSize))
+	page, next, err := s.owners.Secrets.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

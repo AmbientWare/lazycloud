@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/api"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -147,7 +148,7 @@ func (w *apiResponseWriter) FlushError() error {
 	w.WriteHeader(http.StatusOK)
 	msg := &hostproto.APIResponse{}
 	if !w.sent {
-		msg.Head = &hostproto.ResponseHead{Status: int32(w.status), Headers: hostproto.HeadersOut(w.header)} //nolint:gosec // HTTP status codes fit
+		msg.Head = &hostproto.ResponseHead{Status: arith.ClampInt32(w.status), Headers: hostproto.HeadersOut(w.header)}
 	}
 	for w.buf.Len() > 0 || msg.Head != nil {
 		msg.Body = w.buf.Next(hostproto.APIChunk)

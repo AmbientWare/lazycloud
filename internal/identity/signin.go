@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -77,12 +78,8 @@ type gitHub struct {
 }
 
 func newGitHub(cfg GitHubConfig, redirectURI string) *gitHub {
-	if cfg.OAuthURL == "" {
-		cfg.OAuthURL = "https://github.com"
-	}
-	if cfg.APIURL == "" {
-		cfg.APIURL = "https://api.github.com"
-	}
+	cfg.OAuthURL = strings.TrimRight(cmp.Or(cfg.OAuthURL, "https://github.com"), "/")
+	cfg.APIURL = strings.TrimRight(cmp.Or(cfg.APIURL, "https://api.github.com"), "/")
 	return &gitHub{cfg: cfg, redirectURI: redirectURI, client: &http.Client{Timeout: 10 * time.Second}}
 }
 
@@ -124,7 +121,7 @@ func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
 		"code_challenge_method": {"S256"},
 	}
 	return SignInStart{
-		AuthorizeURL: strings.TrimRight(i.github.cfg.OAuthURL, "/") + "/login/oauth/authorize?" + query.Encode(),
+		AuthorizeURL: i.github.cfg.OAuthURL + "/login/oauth/authorize?" + query.Encode(),
 		Cookie:       state + "." + verifier + "." + base64.RawURLEncoding.EncodeToString([]byte(returnTo)),
 	}, nil
 }
@@ -408,7 +405,7 @@ func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubPro
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(g.cfg.OAuthURL, "/")+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.cfg.OAuthURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return gitHubProfile{}, fmt.Errorf("build github token request: %w", err)
 	}
@@ -463,7 +460,7 @@ func (g *gitHub) identify(ctx context.Context, code, verifier string) (gitHubPro
 }
 
 func (g *gitHub) get(ctx context.Context, path, accessToken string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.cfg.APIURL, "/")+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.cfg.APIURL+path, nil)
 	if err != nil {
 		return fmt.Errorf("build github request: %w", err)
 	}

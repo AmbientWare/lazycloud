@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -194,7 +196,7 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 		return nil, err
 	}
 	out := waitTasksResponse{
-		Tasks: make([]apitypes.FinishedTask, len(found.Finished)), MissingTaskIds: taskUUIDs(found.Missing),
+		Tasks: make([]apitypes.FinishedTask, len(found.Finished)), MissingTaskIds: database.IDs[uuid.UUID](found.Missing),
 	}
 	for n, f := range found.Finished {
 		out.Tasks[n] = apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
@@ -285,30 +287,64 @@ func (f written) VisitDeleteContainerDirectoryResponse(w http.ResponseWriter) er
 	return f(w)
 }
 
+const streamWriteTimeout = 30 * time.Second
+
+// ndjsonLines writes newline-delimited JSON to one response. Each write
+// extends the write deadline, so a client that stops reading ends the stream.
+type ndjsonLines struct {
+	w   http.ResponseWriter
+	rc  *http.ResponseController
+	enc *json.Encoder
+}
+
+func startNDJSON(w http.ResponseWriter) ndjsonLines {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	return ndjsonLines{w: w, rc: http.NewResponseController(w), enc: json.NewEncoder(w)}
+}
+
+// write sends lines and flushes them; with no lines it sends a blank
+// heartbeat line.
+func (n ndjsonLines) write(lines ...any) error {
+	if err := extendWriteDeadline(n.rc, streamWriteTimeout); err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		if _, err := n.w.Write([]byte("\n")); err != nil {
+			return fmt.Errorf("write heartbeat: %w", err)
+		}
+	}
+	for _, line := range lines {
+		if err := n.enc.Encode(line); err != nil {
+			return fmt.Errorf("write line: %w", err)
+		}
+	}
+	if err := n.rc.Flush(); err != nil {
+		return fmt.Errorf("flush lines: %w", err)
+	}
+	return nil
+}
+
+func extendWriteDeadline(rc *http.ResponseController, timeout time.Duration) error {
+	err := rc.SetWriteDeadline(time.Now().Add(timeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("extend the write deadline: %w", err)
+	}
+	return nil
+}
+
 func ndjson[E, L any](s *server, ctx context.Context, line func(E) L, stream func(emit func([]E) error) error, what string, attrs ...any) written {
 	return func(w http.ResponseWriter) error {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		w.WriteHeader(http.StatusOK)
-		flush := http.NewResponseController(w)
-		if err := flush.Flush(); err != nil {
+		out := startNDJSON(w)
+		if err := out.rc.Flush(); err != nil {
 			return nil //nolint:nilerr // The client is gone.
 		}
-		enc := json.NewEncoder(w)
 		err := stream(func(batch []E) error {
-			if len(batch) == 0 {
-				if _, err := w.Write([]byte("\n")); err != nil {
-					return fmt.Errorf("write heartbeat: %w", err)
-				}
+			lines := make([]any, len(batch))
+			for n, entry := range batch {
+				lines[n] = line(entry)
 			}
-			for _, entry := range batch {
-				if err := enc.Encode(line(entry)); err != nil {
-					return fmt.Errorf("write entry: %w", err)
-				}
-			}
-			if err := flush.Flush(); err != nil {
-				return fmt.Errorf("flush entries: %w", err)
-			}
-			return nil
+			return out.write(lines...)
 		})
 		if err != nil && ctx.Err() == nil {
 			s.logger.WarnContext(ctx, what+" ended early", append(attrs, "error", err)...)

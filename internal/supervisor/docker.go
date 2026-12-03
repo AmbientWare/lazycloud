@@ -22,10 +22,6 @@ const (
 	dockerMaxBackoff   = 30 * time.Second
 )
 
-var dockerdArgs = []string{ //nolint:gochecknoglobals // constant command line
-	"dockerd", "--iptables=false", "--ip6tables=false", "--bridge=none", "--storage-driver=vfs", "--userland-proxy=false",
-}
-
 type dockerDaemon struct {
 	s      *Supervisor
 	cancel context.CancelFunc
@@ -62,7 +58,7 @@ func (s *Supervisor) startDocker(ctx context.Context) (*dockerDaemon, error) {
 func (d *dockerDaemon) supervise(ctx context.Context, started chan<- error) {
 	retry := hostproto.NewBackoff(time.Second, dockerMaxBackoff)
 	for first := true; ; first = false {
-		cmd := exec.Command(dockerdArgs[0], dockerdArgs[1:]...) //nolint:gosec,noctx // stopped through its group
+		cmd := exec.Command("dockerd", "--iptables=false", "--ip6tables=false", "--bridge=none", "--storage-driver=vfs", "--userland-proxy=false")
 		cmd.Env = containerEnvironment()
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

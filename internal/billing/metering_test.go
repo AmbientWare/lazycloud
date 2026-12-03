@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
@@ -42,8 +44,8 @@ func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
 
 	// A second pass, and a cursor lost with it, write nothing twice.
 	f.meter()
-	f.exec("delete from usage_cursors")
-	f.exec("delete from metering_state")
+	dbtest.Exec(t, f.pool, "delete from usage_cursors")
+	dbtest.Exec(t, f.pool, "delete from metering_state")
 	f.meter()
 	if again := f.ledger(c); len(again) != len(got) {
 		t.Fatalf("repeated passes wrote %d entries, want %d", len(again), len(got))
@@ -93,7 +95,7 @@ func TestMeteringStopsAtTheHostsLastReport(t *testing.T) {
 	}
 
 	// The host reports again: the cursor resumes where it stopped.
-	f.exec("update hosts set last_seen_at = $1 where id = (select host_id from containers where id = $2)", now, live)
+	dbtest.Exec(t, f.pool, "update hosts set last_seen_at = $1 where id = (select host_id from containers where id = $2)", now, live)
 	f.meter()
 	entries = f.ledger(live)
 	for n := 1; n < len(entries); n++ {
@@ -264,15 +266,15 @@ select id, 1, $4, $6, $5, $7, now() + interval '1 hour' from task returning id`,
 	if got := f.ledger(c); len(got) != 2 || !got[1].end.Equal(at(30)) {
 		t.Fatalf("while attempts run, entries %+v; want them to end at %s, the quarter-hour before the oldest", got, at(30))
 	}
-	f.exec("update attempts set state = 'succeeded', finished_at = $2 where id = $1", overlapping, at(45))
+	dbtest.Exec(t, f.pool, "update attempts set state = 'succeeded', finished_at = $2 where id = $1", overlapping, at(45))
 	attempt(at(50), "succeeded", new(at(55)))
 	// Two cores through minutes 45 to 54, which the voided time splits.
-	f.exec(`insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
+	dbtest.Exec(t, f.pool, `insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes,
             memory_swap_bytes, network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
 select $1, $2::timestamptz + interval '1 minute' * g, 12, 60000, 120000000, 0, 0, 0, 0, 0, 0
 from generate_series(0, 9) g`, c, at(45))
-	f.exec("update attempts set state = 'lost', preempted = true, finished_at = now() where id = $1", lost)
-	f.exec("update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", c)
+	dbtest.Exec(t, f.pool, "update attempts set state = 'lost', preempted = true, finished_at = now() where id = $1", lost)
+	dbtest.Exec(t, f.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1", c)
 	f.meter()
 	got := f.ledger(c)
 	if n := len(got); n != 4 || !got[0].start.Equal(at(5)) || !got[2].end.Equal(at(45)) || !got[3].start.Equal(at(50)) || !got[3].end.Equal(at(55)) {

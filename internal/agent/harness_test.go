@@ -44,7 +44,7 @@ const (
 )
 
 var (
-	supervisorBinary string //nolint:gochecknoglobals // Set once in TestMain.
+	supervisorBinary string
 	copies           = map[string]string{}
 )
 

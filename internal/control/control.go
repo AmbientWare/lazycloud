@@ -143,6 +143,23 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 	return row, nil
 }
 
+// admit refuses functions a deploy may not hold, then returns their app,
+// created when missing, once every source is registered.
+func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, functions []resolvedFunction) (UpsertAppRow, error) {
+	specs := make([]apitypes.WorkloadSpec, len(functions))
+	for n, f := range functions {
+		specs[n] = f.spec
+	}
+	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
+		return UpsertAppRow{}, err
+	}
+	appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+	if err != nil {
+		return UpsertAppRow{}, fmt.Errorf("upsert app: %w", err)
+	}
+	return appRow, requireSources(ctx, q, workspace, functions)
+}
+
 func requireSources(ctx context.Context, q *Queries, workspace identity.WorkspaceID, functions []resolvedFunction) error {
 	digests := make([][]byte, len(functions))
 	for n, f := range functions {
@@ -191,19 +208,9 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 
 	var out apitypes.Deployment
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
-		specs := make([]apitypes.WorkloadSpec, len(functions))
-		for n, f := range functions {
-			specs[n] = f.spec
-		}
-		if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
-			return err
-		}
 		q := c.queries.WithTx(tx)
-		appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+		appRow, err := admit(ctx, tx, q, workspace, app, functions)
 		if err != nil {
-			return fmt.Errorf("upsert app: %w", err)
-		}
-		if err := requireSources(ctx, q, workspace, functions); err != nil {
 			return err
 		}
 

@@ -121,14 +121,15 @@ func (e *Edge) RegisterDomain(ctx context.Context, user identity.UserID, value s
 // ListDomains lists the user's registrations by hostname, re-reading those
 // the provider is still working on.
 func (e *Edge) ListDomains(ctx context.Context, user identity.UserID, after string, limit int) ([]apitypes.Domain, string, error) {
-	rows, err := e.queries.ListDomains(ctx, ListDomainsParams{UserID: uuid.UUID(user), After: after, MaxRows: int32(limit + 1)}) //nolint:gosec // bounded by the API
+	size := database.PageSize[int32](limit)
+	rows, err := e.queries.ListDomains(ctx, ListDomainsParams{UserID: uuid.UUID(user), After: after, MaxRows: size + 1})
 	if err != nil {
 		return nil, "", fmt.Errorf("list domains: %w", err)
 	}
 	next := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = rows[limit-1].Hostname
+	rows, more := database.Page(rows, size)
+	if more {
+		next = rows[len(rows)-1].Hostname
 	}
 	out := make([]apitypes.Domain, len(rows))
 	for n, row := range rows {

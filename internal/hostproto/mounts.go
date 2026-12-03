@@ -24,10 +24,6 @@ type Mount struct {
 	Options []string
 }
 
-// mountPath undoes the octal escapes the kernel writes in a mount point's
-// path.
-var mountPath = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`) //nolint:gochecknoglobals // A constant table.
-
 // ReadMounts lists this mount namespace's mounts in mount order. It reads
 // /proc rather than asking a filesystem: a stat of a FUSE root waits for
 // its server, for good once the server stopped serving.
@@ -36,13 +32,15 @@ func ReadMounts() ([]Mount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read mounts: %w", err)
 	}
+	// The kernel writes octal escapes in a mount point's path.
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var mounts []Mount
 	for line := range strings.Lines(string(data)) {
 		fields := strings.Fields(line)
 		if len(fields) < 6 {
 			return nil, fmt.Errorf("invalid mountinfo record %q", line)
 		}
-		mounts = append(mounts, Mount{Device: fields[2], Path: mountPath.Replace(fields[4]), Options: strings.Split(fields[5], ",")})
+		mounts = append(mounts, Mount{Device: fields[2], Path: unescape.Replace(fields[4]), Options: strings.Split(fields[5], ",")})
 	}
 	return mounts, nil
 }

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestPlatformMetricsCountDailyActivityAcrossWorkspaces(t *testing.T) {
@@ -19,7 +21,7 @@ func TestPlatformMetricsCountDailyActivityAcrossWorkspaces(t *testing.T) {
 	f.task(otherWS, otherWL, otherRel, "succeeded", today, 0, time.Second)
 	f.task(f.workspace, f.workload, f.release, "succeeded", today.Add(-72*time.Hour), 0, time.Second)
 	for _, status := range []int{200, 503} {
-		f.exec1(`insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
 values (uuidv7($4::timestamptz - now()), $1, $2, $3, 'GET', '/', $5, $4, 1, 0, 0)`,
 			uuid.UUID(otherWS), otherWL, otherRel, yesterday.Add(2*time.Hour), status)
 	}
@@ -27,12 +29,12 @@ values (uuidv7($4::timestamptz - now()), $1, $2, $3, 'GET', '/', $5, $4, 1, 0, 0
 	stopped := created.Add(time.Minute)
 	f.container(f.release, "stopped", created, &created, &stopped, 1000)
 	f.container(f.release, "ready", created, &created, nil, 1000)
-	f.exec1(`update containers set ready_at = created_at + interval '2 seconds' where state = 'ready'`)
+	dbtest.Exec(t, f.pool, `update containers set ready_at = created_at + interval '2 seconds' where state = 'ready'`)
 	before, err := f.obs.PlatformMetrics(t.Context(), 24*time.Hour, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec1(`with u as (insert into users (email, created_at) values ('a@example.com', $1), ('b@example.com', $1 - interval '90 days') returning id)
+	dbtest.Exec(t, f.pool, `with u as (insert into users (email, created_at) values ('a@example.com', $1), ('b@example.com', $1 - interval '90 days') returning id)
 insert into sign_ins (user_id, at) select id, $1 from u union all select id, $1 + interval '1 hour' from u limit 3`, yesterday)
 
 	m, err := f.obs.PlatformMetrics(t.Context(), 24*time.Hour, 2)

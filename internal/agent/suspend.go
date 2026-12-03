@@ -89,7 +89,7 @@ func (c *kernelClock) jumped(ctx context.Context) error {
 	var buf [8]byte
 	_, err := c.timer.Read(buf[:])
 	if ctx.Err() != nil {
-		return ctx.Err() //nolint:wrapcheck // The caller's own cancellation.
+		return ctx.Err()
 	}
 	// A cancelled timer reads ECANCELED; an expired one, ten years on,
 	// reads its count. Both rearm.
@@ -189,5 +189,5 @@ func (c *trackedConn) Close() error {
 	c.tracker.mu.Lock()
 	delete(c.tracker.conns, c)
 	c.tracker.mu.Unlock()
-	return c.Conn.Close() //nolint:wrapcheck // net.Conn's own error.
+	return c.Conn.Close()
 }

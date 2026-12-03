@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 const (
@@ -43,13 +42,6 @@ func partNumber(n int) (int32, error) {
 	return int32(n), nil
 }
 
-func pageLimit(limit int) (int32, error) {
-	if limit < 1 || limit > math.MaxInt32 {
-		return 0, apitypes.Invalid("limit %d is not a positive page size", limit)
-	}
-	return int32(limit), nil
-}
-
 // presignPart returns a presigned PUT of one multipart part. A part signed
 // with a size fails its signature at any other Content-Length.
 func (s *Storage) presignPart(ctx context.Context, b bucketClient, key, uploadID string, number int, size *int64, lifetime time.Duration) (string, error) {
@@ -67,7 +59,7 @@ func (s *Storage) presignPart(ctx context.Context, b bucketClient, key, uploadID
 }
 
 func (s *Storage) startMultipart(ctx context.Context, b bucketClient, key, contentType string, size, partSize int64, lifetime time.Duration) (string, []apitypes.UploadPart, error) {
-	count := max(pick.CeilDiv(size, partSize), 1)
+	count := max(arith.CeilDiv(size, partSize), 1)
 	if count > maxParts {
 		return "", nil, apitypes.Invalid("%d bytes in parts of %d bytes needs more than %d parts", size, partSize, maxParts)
 	}

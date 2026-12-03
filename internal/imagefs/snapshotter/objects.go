@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 type objectSource interface {
@@ -44,7 +44,7 @@ func newStoredObject(key, path string, info objectInfo) *storedObject {
 	return o
 }
 
-func (o *storedObject) frameCount() int { return int(pick.CeilDiv(o.info.size, volumeFrame)) }
+func (o *storedObject) frameCount() int { return int(arith.CeilDiv(o.info.size, volumeFrame)) }
 
 func (o *storedObject) complete() bool { return o.cacheLocked.present == len(o.cacheLocked.frames) }
 
@@ -106,7 +106,7 @@ func (c *frameCache) storeObjectFrame(src objectSource, k frameKey, data []byte)
 	if k.frame >= o.frameCount() {
 		return fmt.Errorf("store object: frame %d of %s is past its %d frames", k.frame, k.object, o.frameCount())
 	}
-	file, err := os.OpenFile(o.path, os.O_WRONLY, 0) //nolint:gosec // a file of the cache
+	file, err := os.OpenFile(o.path, os.O_WRONLY, 0)
 	if err != nil {
 		return fmt.Errorf("store object frame: %w", err)
 	}
@@ -158,7 +158,7 @@ func (c *frameCache) linkObject(o *storedObject) error {
 	if err := os.Chtimes(o.path, o.info.modified, o.info.modified); err != nil {
 		return fmt.Errorf("set the file's time: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil { //nolint:gosec // Workloads read the tree.
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		return fmt.Errorf("make the link's directory: %w", err)
 	}
 	tmp := link + ".linking"
@@ -227,7 +227,7 @@ func (c *frameCache) removeObject(o *storedObject) int64 {
 }
 
 func clearLinks(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // Workloads read the tree.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create volume link tree: %w", err)
 	}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

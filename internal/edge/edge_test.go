@@ -624,6 +624,25 @@ select d.id, r.id from d, r`).Scan(&deployed, &workingTree)
 	}
 }
 
+// acquiring asks the edge for a container of release rel and returns the
+// request's target and where its result arrives, once the edge has kicked
+// the scheduler for it.
+func acquiring(t *testing.T, e *Edge, ws, wl, rel uuid.UUID) (target, <-chan error) {
+	t.Helper()
+	r, err := e.release(t.Context(), rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second))
+		done <- err
+	}()
+	waitForKick(t, e)
+	return target, done
+}
+
 func TestALoadErrorBetweenChecksFailsTheWaitingRequest(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -631,17 +650,7 @@ func TestALoadErrorBetweenChecksFailsTheWaitingRequest(t *testing.T) {
 	ctx := t.Context()
 	ws, wl, rel, _, _ := releaseFixture(t, pool)
 	dbtest.OwnWorkspaces(t, pool)
-	r, err := e.release(ctx, rel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
-	done := make(chan error, 1)
-	go func() {
-		_, err := e.acquire(ctx, target, time.Now().Add(10*time.Second))
-		done <- err
-	}()
-	waitForKick(t, e)
+	_, done := acquiring(t, e, ws, wl, rel)
 	if _, err := pool.Exec(ctx, `
 with stopped as (update containers set stop_reason = 'load_error', stopped_at = now() where release_id = $1)
 update releases set load_error = 'no database configured' where id = $1`, rel); err != nil {
@@ -688,17 +697,7 @@ update releases set start_failures = 3 where id = $2`, ws, rel, ago.Seconds(), m
 		return n
 	}
 	failStart(time.Hour, "pull image: not found")
-	r, err := e.release(ctx, rel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
-	done := make(chan error, 1)
-	go func() {
-		_, err := e.acquire(ctx, target, time.Now().Add(10*time.Second))
-		done <- err
-	}()
-	waitForKick(t, e)
+	target, done := acquiring(t, e, ws, wl, rel)
 	e.mu.Lock()
 	e.workloads[wl].wake()
 	e.mu.Unlock()
@@ -723,7 +722,7 @@ update releases set start_failures = 3 where id = $2`, ws, rel, ago.Seconds(), m
 		t.Fatal("the request did not fail once its fresh start failed")
 	}
 
-	_, err = e.acquire(ctx, target, time.Now().Add(10*time.Second))
+	_, err := e.acquire(ctx, target, time.Now().Add(10*time.Second))
 	var failed *releaseFailedError
 	if !errors.As(err, &failed) || failed.reason != want {
 		t.Fatalf("a request within the backoff ended with %v", err)

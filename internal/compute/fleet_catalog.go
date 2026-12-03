@@ -4,9 +4,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // CatalogType is an instance type the platform fleet buys.
@@ -51,7 +51,7 @@ func (t CatalogType) Usable(reportedMemory int64) FleetCapacity {
 
 func (t CatalogType) RootGiB(hibernate bool) int64 {
 	if hibernate && t.Hibernates {
-		return rootVolumeGiB + pick.CeilDiv(t.MemoryBytes, gib)
+		return rootVolumeGiB + arith.CeilDiv(t.MemoryBytes, gib)
 	}
 	return rootVolumeGiB
 }

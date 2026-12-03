@@ -13,8 +13,8 @@ import (
 	"github.com/stripe/stripe-go/v87/webhook"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -89,7 +89,7 @@ func (b *Billing) ProcessEvents(ctx context.Context) (int, error) {
 			err = b.queries.FinishEvent(ctx, FinishEventParams{ID: e.ID, LastError: database.Truncate(err.Error(), maxError)})
 		default:
 			b.logger.WarnContext(ctx, "stripe event deferred", "event", e.ID, "type", e.Type, "attempt", e.Attempts, "error", err)
-			next := time.Now().Add(pick.Doubled(10*time.Second, 2*time.Hour, int(e.Attempts)))
+			next := time.Now().Add(arith.Doubled(10*time.Second, 2*time.Hour, int(e.Attempts)))
 			err = b.queries.RetryEvent(ctx, RetryEventParams{ID: e.ID, NextAttemptAt: next, LastError: database.Truncate(err.Error(), maxError)})
 		}
 		if err != nil {

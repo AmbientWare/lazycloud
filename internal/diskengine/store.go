@@ -12,7 +12,7 @@ import (
 )
 
 // Store locates a workspace bucket, which holds each disk's objects under
-// imagefs.DiskPrefix.
+// hostproto.DiskPrefix.
 type Store struct {
 	Endpoint       string
 	Region         string

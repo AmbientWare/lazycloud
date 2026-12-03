@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -241,16 +242,15 @@ func (s *Secrets) List(ctx context.Context, workspace identity.WorkspaceID, curs
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return nil, "", err
 	}
-	rows, err := s.queries.ListSecrets(ctx, ListSecretsParams{
-		WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int32(limit) + 1, //nolint:gosec // The API caps limit at 1000.
-	})
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListSecrets(ctx, ListSecretsParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return nil, "", fmt.Errorf("list secrets: %w", err)
 	}
 	next := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = apitypes.EncodeCursor(rows[limit-1].Name)
+	rows, more := database.Page(rows, size)
+	if more {
+		next = apitypes.EncodeCursor(rows[len(rows)-1].Name)
 	}
 	out := make([]Secret, len(rows))
 	for n, row := range rows {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
 // recentCostWindow is how far back the spend beside each account reaches:
@@ -44,7 +45,8 @@ func (b *Billing) Accounts(ctx context.Context, f AccountFilter) (apitypes.Billi
 		pattern = "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.Search) + "%"
 	}
 	since := recentCostSince()
-	params := AdminAccountsParams{Since: since, After: after, Pattern: pattern, IsAdmin: f.Admin, RowLimit: int32(f.Limit + 1)} //nolint:gosec // The API bounds the limit to 200.
+	size := database.PageSize[int32](f.Limit)
+	params := AdminAccountsParams{Since: since, After: after, Pattern: pattern, IsAdmin: f.Admin, RowLimit: size + 1}
 	if f.Status != nil {
 		status := string(*f.Status)
 		params.UserStatus = &status
@@ -54,12 +56,11 @@ func (b *Billing) Accounts(ctx context.Context, f AccountFilter) (apitypes.Billi
 		return apitypes.BillingAccountAdminPage{}, fmt.Errorf("list billing accounts: %w", err)
 	}
 	out := apitypes.BillingAccountAdminPage{Accounts: []apitypes.BillingAccountAdmin{}}
-	for n, row := range rows {
-		if n == f.Limit {
-			next := apitypes.EncodeCursor(rows[n-1].ID)
-			out.NextCursor = &next
-			break
-		}
+	rows, more := database.Page(rows, size)
+	if more {
+		out.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].ID))
+	}
+	for _, row := range rows {
 		account, err := adminAccountOut(AdminAccountRow(row), since)
 		if err != nil {
 			return apitypes.BillingAccountAdminPage{}, err

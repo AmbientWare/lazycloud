@@ -102,8 +102,8 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("first pass %+v, want one host", result)
 	}
-	bought := scan[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container)
-	first := scan[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", bought)
+	bought := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container)
+	first := dbtest.One[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", bought)
 	if result := planCapacity(t, o); result.Requested != 0 {
 		t.Fatalf("pass while the host is on the way %+v, want nothing more bought", result)
 	}
@@ -112,7 +112,7 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("pass after the host joined too small %+v, want another host", result)
 	}
-	second := scan[string](t, o.pool, "select h.region || '/' || h.instance_type || '/' || h.market from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", container)
+	second := dbtest.One[string](t, o.pool, "select h.region || '/' || h.instance_type || '/' || h.market from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", container)
 	if second == first {
 		t.Fatalf("bought %s again, want another offer once %s cooled down", second, first)
 	}
@@ -189,7 +189,7 @@ func TestOnlyHostsOnTheTargetAgentReleaseTakeWork(t *testing.T) {
 	if n := place(t, o); n != 1 {
 		t.Fatalf("placed %d containers once the host runs the target, want 1", n)
 	}
-	if got := scan[*uuid.UUID](t, o.pool, "select host_id from containers where id = $1", container); got == nil || *got != uuid.UUID(host) {
+	if got := dbtest.One[*uuid.UUID](t, o.pool, "select host_id from containers where id = $1", container); got == nil || *got != uuid.UUID(host) {
 		t.Fatalf("container on %v, want %s", got, host)
 	}
 
@@ -254,7 +254,7 @@ func TestDroppingAWorkspaceDrainsItsWorkOnTheMachine(t *testing.T) {
 	if _, err := o.compute.UpdateMachineWorkspaces(ctx, alice, "gpu-1", []uuid.UUID{dev}); err != nil {
 		t.Fatal(err)
 	}
-	if state := scan[string](t, o.pool, "select state from containers where id = $1", pinned); state != "draining" {
+	if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", pinned); state != "draining" {
 		t.Fatalf("lab container on the machine is %s, want draining", state)
 	}
 
@@ -267,7 +267,7 @@ func TestConnectionLaunchesNeedTheNodeRole(t *testing.T) {
 	conn := connected(t, o, customer, alice)
 	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = null where connection_id = $1", conn.ID)
 	publish(t, o.compute)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, connection_id, phase, cpu_millis, memory_bytes, region, instance_type, market)
 values ('h', 'offline', 'connection', 'aws', $1, 'requested', 1000, 1 << 30, 'us-east-2', 'm7i.large', 'spot') returning id`, conn.ID)
 	if _, err := o.compute.Launch(t.Context(), discard()); err != nil {

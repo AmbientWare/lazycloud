@@ -23,7 +23,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func newTestContainer(t *testing.T, server *hostServer) *container {
+func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 	t.Helper()
 	grpcServer, address := server.serve(t, "127.0.0.1:0")
 	conn, err := dialServer(Config{Server: address, ServerPlaintext: true}, server.hostToken)
@@ -34,13 +34,14 @@ func newTestContainer(t *testing.T, server *hostServer) *container {
 	layers, _ := testLayerSources(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Agent{
-		cfg:     Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
-		log:     slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		payload: hostproto.NewHostServiceClient(conn),
-		http:    http.DefaultClient,
-		layers:  layers,
-		ctx:     ctx,
-		drain:   ctx,
+		cfg:        Config{StateDir: dir, SocketDir: filepath.Join(dir, "s")},
+		log:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		payload:    hostproto.NewHostServiceClient(conn),
+		http:       http.DefaultClient,
+		layers:     layers,
+		ctx:        ctx,
+		drain:      ctx,
+		containers: map[string]*container{},
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -48,6 +49,12 @@ func newTestContainer(t *testing.T, server *hostServer) *container {
 		_ = conn.Close()
 		grpcServer.Stop()
 	})
+	return a, conn
+}
+
+func newTestContainer(t *testing.T, server *hostServer) *container {
+	t.Helper()
+	a, _ := newTestAgent(t, server)
 	return a.newContainer(uuid.NewString(), "app:handle", 1, nil, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 }
 

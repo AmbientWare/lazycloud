@@ -7,13 +7,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
 )
 
 func (h *harness) replicate(container uuid.UUID, n int) {
 	h.t.Helper()
-	h.exec(`
+	dbtest.Exec(h.t, h.pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 select workspace_id, release_id, (select workload_id from releases where id = release_id), 'starting', host_id, slots, cpu_millis, memory_bytes, now()
 from containers, generate_series(1, $2) where id = $1`, container, n)
@@ -48,7 +49,7 @@ func syncStatements(t *testing.T, replicas int) (sending, waiting int64) {
 	if _, err := h.secrets.Set(t.Context(), waiterWS, "TOKEN", "hunter2-hunter2"); err != nil {
 		t.Fatal(err)
 	}
-	h.exec(`insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
+	dbtest.Exec(t, h.pool, `insert into images (digest, id, dockerfile, python_version, architecture, reference, ready_at)
 		values (sha256('unconverted'), 'img_0123456789abcdef01234567', 'FROM scratch', '3.12', 'amd64', $1, now())`, old)
 	h.replicate(waiter, replicas-1)
 

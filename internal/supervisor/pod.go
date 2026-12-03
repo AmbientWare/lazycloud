@@ -70,7 +70,7 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		}
 		pipes = append(pipes, pipe)
 	}
-	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec,noctx // the workload's command; its group is signalled explicitly
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = pod.GetWorkingDirectory()
 	cmd.Env = containerEnvironment()
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]

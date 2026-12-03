@@ -320,7 +320,7 @@ func (ps *pass) buyReservesForLoad(v *marketView, short, item FleetCapacity) {
 	}
 	var least FleetCapacity
 	if v.m.spotCPU() {
-		least = spotReserveSize(ps.p, v.holds.Stopped.Load)
+		least = v.holds.Stopped.Load.Lower(ps.p.LargestShape.Default)
 	}
 	result := ps.buyReserves(v, need, least, least)
 	v.stoppedShort = need.Aggregate.Minus(result.Supplied).Clamp()
@@ -328,10 +328,6 @@ func (ps *pass) buyReservesForLoad(v *marketView, short, item FleetCapacity) {
 		v.stoppedShort = short.Minus(result.Supplied).Clamp().Upper(item)
 	}
 	ps.reserveReason(v, item)
-}
-
-func spotReserveSize(p Policy, target FleetCapacity) FleetCapacity {
-	return target.Lower(p.LargestShape.Default)
 }
 
 func (ps *pass) buyReservesAtFloor(v *marketView, short, item FleetCapacity) {

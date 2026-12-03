@@ -19,11 +19,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/diskengine"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -113,7 +113,7 @@ func diskSlots(diskErr error) int32 {
 	if err := unix.Statfs(layersource.DiskRoot, &st); err != nil {
 		return 0
 	}
-	return pick.ClampInt32(hostproto.DiskSlots(statfsBytes(&st)))
+	return arith.ClampInt32(hostproto.DiskSlots(statfsBytes(&st)))
 }
 
 func (c *container) attachDisks(ctx context.Context, specs []*hostproto.DiskAttachment, devbox bool) ([]mount.Mount, error) {
@@ -165,7 +165,7 @@ func (c *container) attachDisk(ctx context.Context, name string) (string, error)
 		request.Base = &diskengine.Generation{Generation: g.GetGeneration(), IndexSHA256: g.GetIndexSha256()}
 	}
 	if err := c.a.diskEngine.Attach(ctx, request); err != nil {
-		return "", err //nolint:wrapcheck // The caller names the disk.
+		return "", err
 	}
 	return request.Mountpoint, nil
 }
@@ -360,7 +360,7 @@ func (a *Agent) publish(ctx context.Context, container string, d *heldDisk, fina
 		_, err := a.payload.CollectDisk(ctx, &hostproto.CollectDiskRequest{
 			ContainerId: container, DiskId: d.ID, LeaseToken: d.Token, Generation: generation, Keys: keys, RemovedBytes: bytes,
 		})
-		return err //nolint:wrapcheck // Collect wraps it.
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("collect: %w", err)
@@ -500,13 +500,7 @@ func (a *Agent) recoverDisks(ctx context.Context) {
 		return
 	}
 	running := map[string]bool{}
-	a.mu.Lock()
-	containers := make([]*container, 0, len(a.containers))
-	for _, c := range a.containers {
-		containers = append(containers, c)
-	}
-	a.mu.Unlock()
-	for _, c := range containers {
+	for _, c := range a.trackedContainers() {
 		if c.hasExited() {
 			continue
 		}

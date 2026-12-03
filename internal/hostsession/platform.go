@@ -263,5 +263,5 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 		CommandId: "platform-images:" + now.Format(time.RFC3339Nano),
 		Body:      &hostproto.ServerMessage_PlatformImages{PlatformImages: &hostproto.PlatformImages{Images: out}},
 	}
-	return sess.stream.Send(msg) //nolint:wrapcheck // The stream's status ends the session.
+	return sess.stream.Send(msg)
 }

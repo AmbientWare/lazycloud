@@ -27,7 +27,7 @@ var lazyImages = []string{testImage, alpineImage, testDockerImage, platformimage
 
 var imageLayers = map[string][]*imagefsproto.LayerGrant{}
 
-var layerBucket string //nolint:gochecknoglobals // Set once in TestMain.
+var layerBucket string
 
 func convertLazyImages(ctx context.Context, endpoint, region, bucket, accessKeyID, secretAccessKey string) error {
 	convert := exec.CommandContext(ctx, "go", "run", "../imagefs/imagefstest/convert",

@@ -103,7 +103,7 @@ func (r *statusRecorder) WriteHeader(status int) {
 
 func (r *statusRecorder) Write(b []byte) (int, error) {
 	r.wroteHeader = true
-	return r.ResponseWriter.Write(b) //nolint:wrapcheck // A writer passes its delegate's error through.
+	return r.ResponseWriter.Write(b)
 }
 
 // Unwrap lets http.ResponseController reach Flush and deadlines.

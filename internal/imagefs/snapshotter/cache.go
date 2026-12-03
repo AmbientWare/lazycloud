@@ -122,7 +122,7 @@ func newFrameCache(life context.Context, dir string, cfg Config) (*frameCache, e
 	}
 	reader, err := imagefs.NewFrameReader(frameDecoders)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the decoder names itself
+		return nil, err
 	}
 	c := &frameCache{
 		dir: dir, limit: cfg.CacheBytes, reserve: cfg.ReserveBytes, fillBytes: cfg.FillBytes, http: cfg.HTTP, log: cfg.Logger, reader: reader,
@@ -220,7 +220,7 @@ func (c *frameCache) holdLocked(keys iter.Seq[frameKey], delta int) {
 		}
 		held := c.holds[k] > 0
 		if e, ok := c.frames[k]; ok && held != was {
-			f := c.list(was).Remove(e).(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+			f := c.list(was).Remove(e).(*cachedFrame) // the lists hold *cachedFrame
 			f.held = held
 			c.frames[k] = c.list(held).PushFront(f)
 		}
@@ -239,7 +239,7 @@ func (c *frameCache) recentlyHeld(keys map[frameKey]uint32, limit int) []uint32 
 	defer c.mu.Unlock()
 	var out []uint32
 	for e := c.held.Front(); e != nil && len(out) < limit; e = e.Next() {
-		if v, ok := keys[e.Value.(*cachedFrame).key]; ok { //nolint:forcetypeassert // the lists hold *cachedFrame
+		if v, ok := keys[e.Value.(*cachedFrame).key]; ok { // the lists hold *cachedFrame
 			out = append(out, v)
 		}
 	}
@@ -268,7 +268,7 @@ func (c *frameCache) read(src frameSource, frame int, p []byte, off int64) (bool
 	data, hit := c.fromMemory(k)
 	if !hit {
 		var err error
-		if data, err = c.load(src, frame); err != nil { //nolint:contextcheck // a shared fetch runs under the cache's life
+		if data, err = c.load(src, frame); err != nil {
 			return false, 0, err
 		}
 	}
@@ -314,7 +314,7 @@ next:
 		case <-ctx.Done():
 			break next
 		}
-		wg.Go(func() { //nolint:contextcheck // a shared fetch runs under the cache's life
+		wg.Go(func() {
 			defer func() { <-c.filling }()
 			if _, err := c.load(src, i); err != nil { //nolint:contextcheck // a shared fetch runs under the cache's life
 				c.log.Debug("background fetch failed", "object", src.key(i).object, "frame", i, "error", err)
@@ -364,9 +364,9 @@ func (c *frameCache) load(src frameSource, frame int) ([]byte, error) {
 		return data, nil
 	})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the source names the frame
+		return nil, err
 	}
-	return v.([]byte), nil //nolint:forcetypeassert // the function returns []byte
+	return v.([]byte), nil // the function returns []byte
 }
 
 func retry(ctx context.Context, attempt func() error) error {
@@ -541,8 +541,8 @@ func (c *frameCache) evictLocked(evicted victims, incoming int64, keep *storedOb
 			object = nil
 		}
 		switch {
-		case object != nil && (frame == nil || object.Value.(*storedObject).cacheLocked.used.Before(frame.Value.(*cachedFrame).used)): //nolint:forcetypeassert // the lists hold their own types
-			o := object.Value.(*storedObject) //nolint:forcetypeassert // objectList holds *storedObject
+		case object != nil && (frame == nil || object.Value.(*storedObject).cacheLocked.used.Before(frame.Value.(*cachedFrame).used)): // the lists hold their own types
+			o := object.Value.(*storedObject) // objectList holds *storedObject
 			c.unlistObjectLocked(o)
 			short -= o.cacheLocked.stored
 			evicted.objects = append(evicted.objects, o)
@@ -622,7 +622,7 @@ func (c *frameCache) linkLocked(f *cachedFrame, recent bool) {
 }
 
 func (c *frameCache) unlinkLocked(e *list.Element) *cachedFrame {
-	f := e.Value.(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+	f := e.Value.(*cachedFrame) // the lists hold *cachedFrame
 	c.list(f.held).Remove(e)
 	if c.frames[f.key] == e {
 		delete(c.frames, f.key)
@@ -638,14 +638,14 @@ func (c *frameCache) touch(k frameKey) *cachedFrame {
 	if !ok {
 		return nil
 	}
-	f := e.Value.(*cachedFrame) //nolint:forcetypeassert // the lists hold *cachedFrame
+	f := e.Value.(*cachedFrame) // the lists hold *cachedFrame
 	f.used = time.Now()
 	c.list(f.held).MoveToFront(e)
 	return f
 }
 
 func readAt(path string, p []byte, off int64) error {
-	f, err := os.Open(path) //nolint:gosec // a file of the cache
+	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open cached frame: %w", err)
 	}

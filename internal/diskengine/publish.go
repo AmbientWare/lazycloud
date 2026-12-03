@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -113,7 +112,7 @@ func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, obj
 	}
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-	if err := objects.Put(ctx, imagefs.DiskIndexKey(p.id, generation, digest), raw); err != nil {
+	if err := objects.Put(ctx, hostproto.DiskIndexKey(p.id, generation, digest), raw); err != nil {
 		return false, err
 	}
 	if err := hostproto.WriteFile(p.pendingIndex(), raw, 0o600); err != nil {
@@ -128,17 +127,16 @@ func (e *Engine) publish(ctx context.Context, p diskPaths, state *diskState, obj
 	for _, f := range base.Frames {
 		if !f.Zero() && !held[f.Digest] && !freed[f.Digest] {
 			freed[f.Digest] = true
-			collect = append(collect, collectKey{Key: imagefs.DiskPrefix(p.id) + f.Name(), Bytes: f.Size})
+			collect = append(collect, collectKey{Key: hostproto.DiskPrefix(p.id) + f.Name(), Bytes: f.Size})
 		}
 	}
 	if b := state.Base; b != nil {
-		collect = append(collect, collectKey{Key: imagefs.DiskIndexKey(p.id, b.Generation, b.IndexSHA256)})
+		collect = append(collect, collectKey{Key: hostproto.DiskIndexKey(p.id, b.Generation, b.IndexSHA256)})
 	}
 	if state.Collect != nil {
 		state.Collect.Keys = slices.DeleteFunc(state.Collect.Keys, func(k collectKey) bool {
-			name, isFrame := strings.CutPrefix(k.Key, imagefs.DiskPrefix(p.id)+"frames/")
-			sum, err := hex.DecodeString(name)
-			return isFrame && err == nil && len(sum) == sha256.Size && held[[sha256.Size]byte(sum)]
+			digest, isFrame := hostproto.StoredDiskFrame(p.id, k.Key)
+			return isFrame && held[digest]
 		})
 	}
 	state.Pending = &pendingPublish{Generation: generation, IndexSHA256: digest, AddedBytes: added, Collect: collect}
@@ -256,7 +254,7 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 	}
 	var baseFile *os.File
 	if basePath != "" {
-		if baseFile, err = os.OpenFile(basePath, os.O_RDONLY|layersource.UntracedOpen, 0); err != nil { //nolint:gosec // The snapshotter's file.
+		if baseFile, err = os.OpenFile(basePath, os.O_RDONLY|layersource.UntracedOpen, 0); err != nil {
 			return 0, fmt.Errorf("open the base generation: %w", err)
 		}
 		defer func() { _ = baseFile.Close() }()
@@ -306,7 +304,7 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 				if u.err = os.WriteFile(filepath.Join(p.dir(), f.Name()), data, 0o600); u.err != nil || stored[f.Digest] {
 					return
 				}
-				if u.err = objects.Put(groupCtx, imagefs.DiskPrefix(p.id)+f.Name(), packed); u.err == nil {
+				if u.err = objects.Put(groupCtx, hostproto.DiskPrefix(p.id)+f.Name(), packed); u.err == nil {
 					added.Add(f.Size)
 				}
 			})
@@ -314,7 +312,7 @@ func storeFrames(ctx context.Context, p diskPaths, objects imagefs.Bucket, seale
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return 0, err //nolint:wrapcheck // Each frame names itself.
+		return 0, err
 	}
 	return added.Load(), nil
 }
@@ -452,7 +450,7 @@ func collectOrphans(ctx context.Context, p diskPaths, state *diskState, store St
 		named[f.Name()] = true
 	}
 	for _, o := range state.Collect.Orphans {
-		key := imagefs.DiskIndexKey(p.id, o.Generation, o.IndexSHA256)
+		key := hostproto.DiskIndexKey(p.id, o.Generation, o.IndexSHA256)
 		raw, err := objects.Get(ctx, key, imagefs.MaxIndexSize)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -461,7 +459,7 @@ func collectOrphans(ctx context.Context, p diskPaths, state *diskState, store St
 			for _, f := range ix.Frames {
 				if !f.Zero() && !named[f.Name()] {
 					named[f.Name()] = true
-					state.Collect.Keys = append(state.Collect.Keys, collectKey{Key: imagefs.DiskPrefix(p.id) + f.Name()})
+					state.Collect.Keys = append(state.Collect.Keys, collectKey{Key: hostproto.DiskPrefix(p.id) + f.Name()})
 				}
 			}
 		}

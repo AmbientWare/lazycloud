@@ -28,7 +28,7 @@ func Load(ctx context.Context, reference string, platform v1.Platform) (string, 
 	digest, _ := ref.(name.Digest)
 	repository := ref.Context().RepositoryStr()
 	tag := "lazycloud-test/" + repository[strings.LastIndex(repository, "/")+1:] + ":" + strings.TrimPrefix(digest.DigestStr(), "sha256:")[:12]
-	if exec.CommandContext(ctx, "docker", "image", "inspect", tag).Run() == nil { //nolint:gosec // The tag derives from a pinned reference.
+	if exec.CommandContext(ctx, "docker", "image", "inspect", tag).Run() == nil {
 		return tag, nil
 	}
 	img, err := Image(ctx, reference, platform)
@@ -87,20 +87,20 @@ func StartRegistry(ctx context.Context) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", image).Output() //nolint:gosec // The loaded test image.
+	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", image).Output()
 	if err != nil {
 		return "", nil, fmt.Errorf("start registry: %w", WithStderr(err))
 	}
 	id := strings.TrimSpace(string(out))
-	stop := func() { _ = exec.CommandContext(context.WithoutCancel(ctx), "docker", "rm", "-f", id).Run() } //nolint:gosec // The container Docker named.
-	port, err := exec.CommandContext(ctx, "docker", "port", id, "5000/tcp").Output()                       //nolint:gosec // The container Docker named.
+	stop := func() { _ = exec.CommandContext(context.WithoutCancel(ctx), "docker", "rm", "-f", id).Run() }
+	port, err := exec.CommandContext(ctx, "docker", "port", id, "5000/tcp").Output()
 	if err != nil {
 		stop()
 		return "", nil, fmt.Errorf("registry port: %w", WithStderr(err))
 	}
 	address := strings.TrimSpace(strings.Split(string(port), "\n")[0])
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		resp, err := http.Get("http://" + address + "/v2/") //nolint:noctx,gosec // Readiness probe of a local registry.
+		resp, err := http.Get("http://" + address + "/v2/") //nolint:noctx // Readiness probe of a local registry.
 		if err == nil {
 			_ = resp.Body.Close()
 			return address, stop, nil

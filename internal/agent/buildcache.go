@@ -90,7 +90,7 @@ func (b *buildCaches) acquireUnscoped() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create the build state: %w", err)
 	}
-	if err := os.Chmod(state, 0o777); err != nil { //nolint:gosec // The builder runs as its own unprivileged user.
+	if err := os.Chmod(state, 0o777); err != nil {
 		return "", fmt.Errorf("open the build state: %w", err)
 	}
 	b.mu.Lock()
@@ -106,7 +106,7 @@ func openState(workspace, state string) error {
 	if err := os.Mkdir(state, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create the build cache: %w", err)
 	}
-	if err := os.Chmod(state, 0o777); err != nil { //nolint:gosec // As above.
+	if err := os.Chmod(state, 0o777); err != nil {
 		return fmt.Errorf("open the build cache: %w", err)
 	}
 	now := time.Now()

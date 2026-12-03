@@ -20,17 +20,17 @@ func TestTheSnapshotterIsReplacedOnlyWhenIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := hostproto.WriteFile(layersource.Binary, installed, 0o755); err != nil { //nolint:gosec // An executable.
+		if err := hostproto.WriteFile(layersource.Binary, installed, 0o755); err != nil {
 			t.Error(err)
 		}
 	})
 	release := t.TempDir()
 	newer := append(append([]byte{}, installed...), 0)
-	if err := os.WriteFile(filepath.Join(release, layersource.Executable), newer, 0o755); err != nil { //nolint:gosec // An executable.
+	if err := os.WriteFile(filepath.Join(release, layersource.Executable), newer, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(release, AgentExecutable)
-	if err := os.WriteFile(executable, nil, 0o755); err != nil { //nolint:gosec // An executable.
+	if err := os.WriteFile(executable, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	inRelease := func(c *Config) { c.Executable = executable }

@@ -237,7 +237,7 @@ func (s *relayedStream) Send(msg *hostproto.ForwardDown) error {
 	if s.closed {
 		return io.ErrClosedPipe
 	}
-	return s.BidiStreamingClient.Send(msg) //nolint:wrapcheck // the stream's status passes through
+	return s.BidiStreamingClient.Send(msg)
 }
 
 func (s *relayedStream) closeSend() {
@@ -320,7 +320,7 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 		return status.Error(codes.Unavailable, err.Error())
 	}
 	toAgent := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(toAgent)
 		for {
 			msg, err := stream.Recv()

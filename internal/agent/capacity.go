@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -81,7 +81,7 @@ func detectTopology(root string) (cpu.Topology, error) {
 	}
 	cores := map[string]bool{}
 	for _, path := range lists {
-		siblings, err := os.ReadFile(path) //nolint:gosec // A sysfs path the glob under root found.
+		siblings, err := os.ReadFile(path) //nolint:gosec // Globbed under the constant cpuRoot.
 		if err != nil {
 			return cpu.Topology{}, fmt.Errorf("read the CPU topology: %w", err)
 		}
@@ -162,7 +162,7 @@ func resolveOffer(machine detected, limits Limits) offer {
 	o.checks = append(o.checks, check("nvidia-runtime", true, "the NVIDIA container runtime is installed", ""))
 	o.gpus = gpus
 	o.capacity.GpuType = models[0]
-	o.capacity.GpuCount = pick.ClampInt32(len(gpus))
+	o.capacity.GpuCount = arith.ClampInt32(len(gpus))
 	return o
 }
 
@@ -212,7 +212,7 @@ func detectGPUs(ctx context.Context) []gpuDevice {
 func queryGPUs(ctx context.Context, timeout time.Duration, fields string) [][]string {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+fields, "--format=csv,noheader,nounits").Output() //nolint:gosec // Fixed query names.
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+fields, "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return nil
 	}
@@ -243,12 +243,6 @@ func nvidiaRuntimeInstalled() bool {
 	return false
 }
 
-var gpuAliases = [...]struct{ alias, model string }{ //nolint:gochecknoglobals // constant table
-	{"RTXPRO6000", "RTXPro6000"},
-	{"GH200", "GH200"}, {"H200", "H200"}, {"H100", "H100"},
-	{"L40S", "L40S"}, {"L40", "L40"}, {"L4", "L4"}, {"T4", "T4"}, {"A10G", "A10G"},
-}
-
 var nonAlphanumeric = regexp.MustCompile(`[^A-Z0-9]+`)
 
 func gpuModel(name string) string {
@@ -264,7 +258,11 @@ func gpuModel(name string) string {
 			return "A100-40"
 		}
 	}
-	for _, a := range gpuAliases {
+	for _, a := range [...]struct{ alias, model string }{
+		{"RTXPRO6000", "RTXPro6000"},
+		{"GH200", "GH200"}, {"H200", "H200"}, {"H100", "H100"},
+		{"L40S", "L40S"}, {"L40", "L40"}, {"L4", "L4"}, {"T4", "T4"}, {"A10G", "A10G"},
+	} {
 		if strings.Contains(key, a.alias) {
 			return a.model
 		}
@@ -289,19 +287,17 @@ const (
 	mibPerDecimalTB = 1000 * mibPerDecimalGB
 )
 
-var memoryUnits = [...]struct { //nolint:gochecknoglobals // constant table
-	suffix string
-	mib    float64
-}{
-	{"tib", mibPerTiB}, {"tb", mibPerDecimalTB}, {"gib", mibPerGiB}, {"gb", mibPerDecimalGB}, {"gi", mibPerGiB}, {"g", mibPerDecimalGB},
-	{"mib", mibPerMiB}, {"mb", mibPerMiB}, {"mi", mibPerMiB}, {"m", mibPerMiB},
-}
-
 // ParseMemory reads a size such as 16gib, 512mb or 2048 (MB) as bytes.
 func ParseMemory(value string) (int64, error) {
 	text := strings.ToLower(strings.TrimSpace(value))
 	scale := float64(mibPerMiB)
-	for _, unit := range memoryUnits {
+	for _, unit := range [...]struct {
+		suffix string
+		mib    float64
+	}{
+		{"tib", mibPerTiB}, {"tb", mibPerDecimalTB}, {"gib", mibPerGiB}, {"gb", mibPerDecimalGB}, {"gi", mibPerGiB}, {"g", mibPerDecimalGB},
+		{"mib", mibPerMiB}, {"mb", mibPerMiB}, {"mi", mibPerMiB}, {"m", mibPerMiB},
+	} {
 		if strings.HasSuffix(text, unit.suffix) {
 			text, scale = strings.TrimSpace(strings.TrimSuffix(text, unit.suffix)), unit.mib
 			break

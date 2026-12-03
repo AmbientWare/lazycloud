@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func (f *fixture) admit(req Request) (Grant, error) {
@@ -29,13 +30,13 @@ const insertPending = `insert into containers (workspace_id, release_id, workloa
 
 func (f *fixture) live(workspace uuid.UUID, n, gpus int) {
 	f.t.Helper()
-	f.exec(insertPending, workspace, f.release(workspace).id, n, gpus)
+	dbtest.Exec(f.t, f.pool, insertPending, workspace, f.release(workspace).id, n, gpus)
 }
 
 func (f *fixture) setAccount(user uuid.UUID, assignments string, args ...any) {
 	f.t.Helper()
 	f.account(user)
-	f.exec("update billing_accounts set "+assignments+" where user_id = $1", append([]any{user}, args...)...)
+	dbtest.Exec(f.t, f.pool, "update billing_accounts set "+assignments+" where user_id = $1", append([]any{user}, args...)...)
 }
 
 func paymentRequired(err error) bool {
@@ -55,22 +56,22 @@ func TestAdmitRefusesWorkTheAccountCannotPayFor(t *testing.T) {
 	if _, err := f.admit(Request{Workspace: ws, Cold: true}); err != nil {
 		t.Fatalf("a new account's trial credit admits work: %v", err)
 	}
-	f.exec("update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) || !strings.Contains(err.Error(), "add credit") {
 		t.Fatalf("no credit: %v", err)
 	}
 	// Accrued cost of live containers counts against the balance.
-	f.exec("update billing_balances set balance_nanos = 100, accrued_nanos = 100 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 100, accrued_nanos = 100 where user_id = $1", owner)
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("credit spent by running containers: %v", err)
 	}
-	f.exec("update billing_balances set balance_nanos = $2, accrued_nanos = 0, month_spent_nanos = $2 where user_id = $1", owner, 5*NanosPerUSD)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = $2, accrued_nanos = 0, month_spent_nanos = $2 where user_id = $1", owner, 5*NanosPerUSD)
 	f.setAccount(owner, "monthly_usage_limit_nanos = $2", 5*NanosPerUSD)
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) || !strings.Contains(err.Error(), "monthly usage limit") {
 		t.Fatalf("monthly limit reached: %v", err)
 	}
 	// A limit of zero blocks new work.
-	f.exec("update billing_balances set month_spent_nanos = 0 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set month_spent_nanos = 0 where user_id = $1", owner)
 	f.setAccount(owner, "monthly_usage_limit_nanos = 0")
 	if _, err := f.admit(Request{Workspace: ws}); !paymentRequired(err) {
 		t.Fatalf("zero limit: %v", err)
@@ -81,7 +82,7 @@ func TestAdmitRefusesWorkTheAccountCannotPayFor(t *testing.T) {
 	}
 	// A waived account needs no credit and is never past due.
 	f.setAccount(owner, "complimentary_since = now()")
-	f.exec("update billing_balances set balance_nanos = -1 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = -1 where user_id = $1", owner)
 	if _, err := f.admit(Request{Workspace: ws, Start: 1}); err != nil {
 		t.Fatalf("complimentary: %v", err)
 	}
@@ -160,7 +161,7 @@ func (f *fixture) admitMember(ws uuid.UUID, who Candidate) error {
 
 func (f *fixture) member(ws, user uuid.UUID) {
 	f.t.Helper()
-	f.exec("insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", ws, user)
+	dbtest.Exec(f.t, f.pool, "insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", ws, user)
 }
 
 func (f *fixture) email(user uuid.UUID) string {
@@ -199,7 +200,7 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("Team's third seat: %v", err)
 	}
 	// An open invitation holds the last seat.
-	f.exec("insert into invitations (workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'member', sha256('i'), now() + interval '1 day')", second, f.email(bob))
+	dbtest.Exec(t, f.pool, "insert into invitations (workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'member', sha256('i'), now() + interval '1 day')", second, f.email(bob))
 	if err := f.admitMember(ws, Candidate{Email: f.email(carol)}); !limitReached(err) || !strings.Contains(err.Error(), "1 open invitations") {
 		t.Fatalf("invitation past the seats: %v", err)
 	}
@@ -217,7 +218,7 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 	}
 
 	// A pending plan change holds every plan-limited addition.
-	f.exec("insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
+	dbtest.Exec(t, f.pool, "insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
 	if err := f.admitWorkspace(owner); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("workspace during a plan change: %v", err)
 	}
@@ -317,7 +318,7 @@ func TestPlanChangesCannotGoBelowHeldLimits(t *testing.T) {
 	}
 
 	// A connected AWS account holds the account to the plan that includes it.
-	f.exec("insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '111111111111', 'ready')", owner)
+	dbtest.Exec(t, f.pool, "insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '111111111111', 'ready')", owner)
 	team, err := PlanFor(PlanTeam)
 	if err != nil {
 		t.Fatal(err)

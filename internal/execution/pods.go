@@ -10,10 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // PlanPods decides how many serve containers each pod release needs, under
@@ -121,7 +121,7 @@ func (e *Execution) ScalePod(ctx context.Context, workspace identity.WorkspaceID
 		case containers == 0 && row.AlwaysOn:
 			return apitypes.Invalid("always-on pod deployments cannot be scaled to zero")
 		}
-		if err := q.SetPodReplicas(ctx, SetPodReplicasParams{WorkloadID: workload, Replicas: new(pick.ClampInt32(containers))}); err != nil {
+		if err := q.SetPodReplicas(ctx, SetPodReplicasParams{WorkloadID: workload, Replicas: new(arith.ClampInt32(containers))}); err != nil {
 			return fmt.Errorf("set replicas: %w", err)
 		}
 		if row.ActiveReleaseID == nil {

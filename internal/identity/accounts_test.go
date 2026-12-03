@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestGitHubSignIn(t *testing.T) {
@@ -56,7 +57,7 @@ func TestGitHubSignIn(t *testing.T) {
 		t.Fatalf("unverified email linked: %+v", unverified)
 	}
 
-	f.exec("update users set status = 'disabled' where github_user_id = 101")
+	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where github_user_id = 101")
 	start, err := f.id.BeginSignIn("/activate?code=BCDF-GHJK")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +67,7 @@ func TestGitHubSignIn(t *testing.T) {
 		t.Fatalf("disabled account: %v", err)
 	}
 	sessionToken := f.sessionToken(gitHubAccount{ID: 105, Login: "temp", Email: "temp@example.com", Verified: true}, "temp")
-	f.exec("update users set status = 'disabled' where github_user_id = 105")
+	dbtest.Exec(t, f.pool, "update users set status = 'disabled' where github_user_id = 105")
 	if _, err := f.id.AuthenticateSession(ctx, sessionToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("disabled session: %v", err)
 	}
@@ -180,7 +181,7 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 	if err := f.id.SignOut(ctx, token); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("token sign-out: %v", err)
 	}
-	f.exec("update sessions set expires_at = now() - interval '1 second'")
+	dbtest.Exec(t, f.pool, "update sessions set expires_at = now() - interval '1 second'")
 	if _, err := f.id.AuthenticateSession(ctx, second); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("expired session: %v", err)
 	}
@@ -241,7 +242,7 @@ func TestDeviceLogin(t *testing.T) {
 	if _, err := f.id.DenyDeviceLogin(ctx, person, start.UserCode); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("deny after approve: %v", err)
 	}
-	f.exec("update device_codes set last_polled_at = now() - interval '1 minute'")
+	dbtest.Exec(t, f.pool, "update device_codes set last_polled_at = now() - interval '1 minute'")
 	approved := poll()
 	if approved.Status != DeviceApproved || approved.Token == "" {
 		t.Fatalf("approved poll %+v", approved)
@@ -271,7 +272,7 @@ func TestDeviceLogin(t *testing.T) {
 	}
 
 	expired, _ := f.id.StartDeviceLogin(ctx, "")
-	f.exec("update device_codes set expires_at = now() - interval '1 second' where user_code = $1", expired.UserCode)
+	dbtest.Exec(t, f.pool, "update device_codes set expires_at = now() - interval '1 second' where user_code = $1", expired.UserCode)
 	if p, err := f.id.PollDeviceLogin(ctx, expired.DeviceCode); err != nil || p.Status != DeviceExpired {
 		t.Fatalf("expired poll %+v %v", p, err)
 	}
@@ -344,7 +345,7 @@ func TestAccountTokens(t *testing.T) {
 		t.Fatalf("revoked token: %v", err)
 	}
 
-	f.exec("update api_tokens set expires_at = now() - interval '1 second' where name = 'b'")
+	dbtest.Exec(t, f.pool, "update api_tokens set expires_at = now() - interval '1 second' where name = 'b'")
 	if _, err := f.id.Authenticate(ctx, secrets["b"]); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("expired token: %v", err)
 	}
@@ -405,15 +406,15 @@ func TestASessionRollsWithUseUpToItsMaxAge(t *testing.T) {
 	if l := left(); l < SessionIdle-time.Minute || l > SessionIdle {
 		t.Fatalf("a new session expires in %s, want %s", l, SessionIdle)
 	}
-	f.exec("update sessions set expires_at = now() + interval '5 days'")
+	dbtest.Exec(t, f.pool, "update sessions set expires_at = now() + interval '5 days'")
 	if use(); left() < SessionIdle-time.Minute {
 		t.Fatalf("a session used two days after its renewal expires in %s, want %s", left(), SessionIdle)
 	}
-	f.exec("update sessions set expires_at = now() + interval '6 days 12 hours'")
+	dbtest.Exec(t, f.pool, "update sessions set expires_at = now() + interval '6 days 12 hours'")
 	if use(); left() > 6*24*time.Hour+12*time.Hour {
 		t.Fatalf("a session renewed half a day ago renewed again: expires in %s", left())
 	}
-	f.exec("update sessions set created_at = now() - interval '29 days 23 hours', expires_at = now() + interval '1 hour'")
+	dbtest.Exec(t, f.pool, "update sessions set created_at = now() - interval '29 days 23 hours', expires_at = now() + interval '1 hour'")
 	if use(); left() > time.Hour {
 		t.Fatalf("a session near its max age expires in %s, want at most an hour", left())
 	}
@@ -422,7 +423,7 @@ func TestASessionRollsWithUseUpToItsMaxAge(t *testing.T) {
 func TestSignUpAlertsAdministrators(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.exec("insert into admin_alerts (email) values ('ops@example.com')")
+	dbtest.Exec(t, f.pool, "insert into admin_alerts (email) values ('ops@example.com')")
 	if _, err := f.id.CreateUser(t.Context(), "made@example.com", false); err != nil {
 		t.Fatal(err)
 	}

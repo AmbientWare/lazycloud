@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -147,20 +148,6 @@ func TestVolumeTracesComeBackWithTheirWorkload(t *testing.T) {
 	}
 }
 
-func openPeer(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, address string) hostStream {
-	t.Helper()
-	stream, err := client.Session(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: &hostproto.Hello{
-		BootId: "boot-1", Capacity: &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}, PeerAddress: address,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	return stream
-}
-
 func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -168,25 +155,25 @@ func TestVolumePeersStayInTheirRegionAndWorkspace(t *testing.T) {
 	sibling, siblingCtx := h.enroll()
 	elsewhere, elsewhereCtx := h.enroll()
 	other, otherCtx := h.enroll()
-	h.exec(`update hosts set region = case when id = $1 then 'us-west-2' else 'us-east-2' end`, uuid.UUID(elsewhere))
+	dbtest.Exec(t, h.pool, `update hosts set region = case when id = $1 then 'us-west-2' else 'us-east-2' end`, uuid.UUID(elsewhere))
 	spec := `{"handler": "a:b", "image": {"python_version": "3.12"}, "volumes": [{"name": "data", "mount_path": "data"}]}`
 	ws, mine := h.startingWith(host, spec)
 	for _, on := range []compute.HostID{sibling, elsewhere} {
-		h.exec(`insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+		dbtest.Exec(t, h.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 			select workspace_id, release_id, workload_id, 'starting', $2, 1, 1000, 1 << 28, now() from containers where id = $1`, mine, uuid.UUID(on))
 	}
 	h.startingWith(other, spec)
 
 	grant := func(ctx context.Context, address string) *hostproto.StorageGrant {
 		t.Helper()
-		in := commands(t, openPeer(t, ctx, h.client, address))
+		in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PeerAddress: address}))
 		return next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
 	}
 	siblingGrant := grant(siblingCtx, "10.0.0.2:12122")
 	grant(elsewhereCtx, "10.0.1.2:12122")
 	grant(otherCtx, "10.0.0.3:12122")
 
-	in := commands(t, openPeer(t, ctx, h.client, "10.0.0.1:12122"))
+	in := commands(t, openHello(t, ctx, h.client, &hostproto.Hello{BootId: "boot-1", PeerAddress: "10.0.0.1:12122"}))
 	mineGrant := next(t, in, 5*time.Second, func(m *hostproto.ServerMessage) bool { return m.GetStorageGrant() != nil }).GetStorageGrant()
 	if mineGrant.GetWorkspaceId() != ws.String() || len(mineGrant.GetPeerKey()) != 32 || !bytes.Equal(mineGrant.GetPeerKey(), siblingGrant.GetPeerKey()) {
 		t.Fatalf("the host's grant for %s carries peer key %x, the sibling's %x", mineGrant.GetWorkspaceId(), mineGrant.GetPeerKey(), siblingGrant.GetPeerKey())

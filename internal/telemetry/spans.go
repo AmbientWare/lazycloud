@@ -16,7 +16,7 @@ func tracerOf(ctx context.Context) trace.Tracer {
 
 // Start starts a child of ctx's span with ctx's tracer.
 func Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
-	return tracerOf(ctx).Start(ctx, name, opts...) //nolint:spancheck // The caller ends it.
+	return tracerOf(ctx).Start(ctx, name, opts...) // The caller ends it.
 }
 
 // StartIn starts a span with tracer as a child of the span traceparent
@@ -28,13 +28,13 @@ func StartIn(ctx context.Context, tracer trace.Tracer, traceparent, name string,
 	} else {
 		opts = append(opts, trace.WithNewRoot())
 	}
-	return tracer.Start(ctx, name, opts...) //nolint:spancheck // The caller ends it.
+	return tracer.Start(ctx, name, opts...) // The caller ends it.
 }
 
 // StartFor is StartIn with the tracer of ctx's span, for a step of a pass
 // or request on work that carries its own trace.
 func StartFor(ctx context.Context, traceparent, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
-	return StartIn(ctx, tracerOf(ctx), traceparent, name, opts...) //nolint:spancheck // The caller ends it.
+	return StartIn(ctx, tracerOf(ctx), traceparent, name, opts...) // The caller ends it.
 }
 
 // Step runs fn in a child span of ctx's named name, failed when fn fails.

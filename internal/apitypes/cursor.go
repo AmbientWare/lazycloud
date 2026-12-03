@@ -9,7 +9,7 @@ import (
 // EncodeCursor writes v, the position after a page's last row, as the
 // opaque cursor every listing returns.
 func EncodeCursor(v any) string {
-	data, _ := json.Marshal(v) //nolint:errchkjson // Cursor positions are plain values that always encode.
+	data, _ := json.Marshal(v) // Cursor positions are plain values that always encode.
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 

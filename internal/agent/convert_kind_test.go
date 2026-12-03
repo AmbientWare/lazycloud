@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -106,7 +107,7 @@ func (s *layerServer) complete(r *hostproto.CompleteImageBuildRequest) *hostprot
 		if l.dataBytes >= 0 {
 			prefix := s.store + "/" + strconv.Itoa(n)
 			upload.IndexUrl, upload.DataPartBytes = prefix+"/index"+signature, s.partBytes
-			for p := range (l.dataBytes + s.partBytes - 1) / s.partBytes {
+			for p := range arith.CeilDiv(l.dataBytes, s.partBytes) {
 				upload.DataPartUrls = append(upload.DataPartUrls, prefix+"/data/"+strconv.Itoa(int(p))+signature)
 			}
 		}

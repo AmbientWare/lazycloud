@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 )
@@ -26,8 +27,7 @@ func TestVolumeTracesStayWithTheirWorkload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workload uuid.UUID
-	f.exec(`select workload_id from releases where id = $1`, &workload, f.release)
+	workload := dbtest.One[uuid.UUID](t, f.pool, `select workload_id from releases where id = $1`, f.release)
 	read := func(volume, path string) *imagefsproto.VolumeRead {
 		return &imagefsproto.VolumeRead{VolumeId: volume, Path: path}
 	}
@@ -79,8 +79,7 @@ func TestAVolumeTraceKeepsItsFirstReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workload uuid.UUID
-	f.exec(`select workload_id from releases where id = $1`, &workload, f.release)
+	workload := dbtest.One[uuid.UUID](t, f.pool, `select workload_id from releases where id = $1`, f.release)
 	reads := make([]*imagefsproto.VolumeRead, hostproto.MaxVolumeReads+44)
 	for n := range reads {
 		reads[n] = &imagefsproto.VolumeRead{VolumeId: mounts[0].Volume.String(), Path: fmt.Sprintf("shard-%03d", n)}

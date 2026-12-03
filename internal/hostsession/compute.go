@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -51,7 +52,7 @@ func (s *Server) enroll(ctx context.Context, req *hostproto.EnrollRequest) (comp
 func gpusOf(r apitypes.Resources) int32 {
 	n := int32(0)
 	if r.GpuCount != nil {
-		n = int32(*r.GpuCount) //nolint:gosec // The schema caps gpu_count at 8.
+		n = arith.ClampInt32(*r.GpuCount)
 	}
 	if n == 0 && r.Gpu != nil && len(*r.Gpu) > 0 {
 		n = 1
@@ -97,7 +98,7 @@ func (sess *session) syncReserve(ctx context.Context) error {
 	}
 	attempt := uuid.New()
 	msg := &hostproto.ServerMessage{CommandId: "reserve:" + attempt.String(), Body: &hostproto.ServerMessage_PrepareReserve{PrepareReserve: &hostproto.PrepareReserve{
-		RequestId: request.ID, AttemptId: attempt.String(), Gpus: int32(request.GPUs), //nolint:gosec // GPU counts are small.
+		RequestId: request.ID, AttemptId: attempt.String(), Gpus: arith.ClampInt32(request.GPUs),
 	}}}
 	if err := sess.stream.Send(msg); err != nil {
 		return fmt.Errorf("send prepare reserve: %w", err)

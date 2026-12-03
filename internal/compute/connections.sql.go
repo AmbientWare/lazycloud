@@ -7,7 +7,6 @@ package compute
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -695,7 +694,8 @@ func (q *Queries) SetAuthorizationPhase(ctx context.Context, arg SetAuthorizatio
 
 const setConnectionPhase = `-- name: SetConnectionPhase :one
 update cloud_connections
-set phase = $1, revision = revision + 1, next_step_at = $2,
+set phase = $1, revision = revision + 1,
+    next_step_at = now() + make_interval(secs => $2::float8),
     step_attempts = $3, action_url = $4, action_label = $5,
     updated_at = now()
 where id = $6
@@ -703,18 +703,18 @@ returning id, account_id, aws_account_id, phase, revision, next_step_at, step_at
 `
 
 type SetConnectionPhaseParams struct {
-	Phase        string
-	NextStepAt   *time.Time
-	StepAttempts int32
-	ActionUrl    *string
-	ActionLabel  *string
-	ID           uuid.UUID
+	Phase            string
+	StepDelaySeconds *float64
+	StepAttempts     int32
+	ActionUrl        *string
+	ActionLabel      *string
+	ID               uuid.UUID
 }
 
 func (q *Queries) SetConnectionPhase(ctx context.Context, arg SetConnectionPhaseParams) (CloudConnection, error) {
 	row := q.db.QueryRow(ctx, setConnectionPhase,
 		arg.Phase,
-		arg.NextStepAt,
+		arg.StepDelaySeconds,
 		arg.StepAttempts,
 		arg.ActionUrl,
 		arg.ActionLabel,

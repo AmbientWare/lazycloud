@@ -47,7 +47,7 @@ func containerLogs(host hostproto.HostServiceClient, container string, log *slog
 	return newLogBatcher(func(l *hostproto.LogLine) int { return len(l.GetData()) },
 		func(ctx context.Context, lines []*hostproto.LogLine) error {
 			_, err := host.AppendLogs(ctx, &hostproto.AppendLogsRequest{ContainerId: container, Lines: lines})
-			return err //nolint:wrapcheck // The batcher reads the call's status.
+			return err
 		}, log)
 }
 
@@ -59,7 +59,7 @@ func newBuildLogs(host hostproto.HostServiceClient, container string, log *slog.
 	return buildLogs{newLogBatcher(func(l *hostproto.BuildLogLine) int { return len(l.GetData()) },
 		func(ctx context.Context, lines []*hostproto.BuildLogLine) error {
 			_, err := host.AppendImageBuildLogs(ctx, &hostproto.AppendImageBuildLogsRequest{ContainerId: container, Lines: lines})
-			return err //nolint:wrapcheck // The batcher reads the call's status.
+			return err
 		}, log)}
 }
 

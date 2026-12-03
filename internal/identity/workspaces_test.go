@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
 
@@ -36,7 +37,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "beta", nil); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into workspace_members (workspace_id, user_id, role) select w.id, u.id, 'member'
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role) select w.id, u.id, 'member'
 		from workspaces w, users u where w.name = 'alpha' and u.email = 'member@example.com'`)
 
 	renamed, err := f.id.RenameWorkspace(ctx, member, "alpha", "gamma")
@@ -141,7 +142,7 @@ func TestMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into workspace_members (workspace_id, user_id, role)
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select $1, id, case email when 'helper@example.com' then 'administrator' else 'member' end
 		from users where email in ('helper@example.com', 'plain@example.com')`, uuid.UUID(ws.ID))
 
@@ -206,7 +207,7 @@ func TestInvitations(t *testing.T) {
 	ws := workspaces[0].Name
 	plain := f.account("plain@example.com", false)
 	guest := f.account("someone-else@example.com", false)
-	f.exec(`insert into workspace_members (workspace_id, user_id, role)
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select w.id, u.id, 'member' from workspaces w, users u where w.name = $1 and u.email = 'plain@example.com'`, ws)
 
 	if _, err := f.id.Invite(ctx, plain, ws, "new@example.com", RoleMember); apitypes.CodeOf(err) != apitypes.Forbidden {
@@ -284,7 +285,7 @@ func TestInvitations(t *testing.T) {
 
 	late, _ := f.id.Invite(ctx, owner, ws, "late@example.com", RoleMember)
 	lateToken := f.invitationToken(late.ID)
-	f.exec("update invitations set expires_at = now() - interval '1 second' where id = $1", uuid.UUID(late.ID))
+	dbtest.Exec(t, f.pool, "update invitations set expires_at = now() - interval '1 second' where id = $1", uuid.UUID(late.ID))
 	if p, err := f.id.PreviewInvitation(ctx, lateToken); err != nil || !p.Expired {
 		t.Fatalf("expired preview %+v %v", p, err)
 	}

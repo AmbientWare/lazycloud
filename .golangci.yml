@@ -18,6 +18,7 @@ linters:
     - gosec
     - nilerr
     - noctx
+    - nolintlint
     - rowserrcheck
     - sqlclosecheck
     - unconvert
@@ -26,23 +27,36 @@ linters:
   settings:
     exhaustive:
       default-signifies-exhaustive: false
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+      allow-unused: false
     wrapcheck:
       ignore-package-globs:
         - github.com/AmbientWare/lazycloud/*
-      # The defaults, plus gRPC status errors: they are the transport's typed
-      # result and wrapping them would hide their code.
-      ignore-sigs:
-        - .Errorf(
-        - errors.New(
-        - errors.Unwrap(
-        - errors.Join(
-        - .Wrap(
-        - .Wrapf(
-        - .WithMessage(
-        - .WithMessagef(
-        - .WithStack(
+      extra-ignore-sigs:
+        # gRPC status errors are the transport's typed result; wrapping them
+        # would hide their code. A stream returns one, or io.EOF.
         - google.golang.org/grpc/status.Error(
         - google.golang.org/grpc/internal/status.Status).Err()
+        - (google.golang.org/grpc.BidiStreaming
+        # These return the error of the function they were given, which
+        # already names its step.
+        - github.com/jackc/pgx/v5.BeginFunc(
+        - golang.org/x/sync/errgroup.Group).Wait()
+        - golang.org/x/sync/singleflight.Group).Do(
+        # The caller's own cancellation.
+        - (context.Context).Err()
+        # A type that implements one of these by delegating returns the
+        # delegate's error as it is; readers compare io.EOF.
+        - (io.Reader).Read(
+        - (io.Writer).Write(
+        - (io.Closer).Close()
+        - (net.Conn).Close()
+        - (net/http.ResponseWriter).Write(
+        # A snapshotter hands containerd's errdefs errors back to containerd
+        # as they are.
+        - github.com/containerd/containerd/v2/core/snapshots
     depguard:
       rules:
         # Host runtime code runs on customer and platform machines. It reaches
@@ -95,6 +109,38 @@ linters:
           - gosec
           - wrapcheck
           - gochecknoglobals
+      # Test helper packages are test code other packages import.
+      - path: ^internal/([a-z]+/)+[a-z]+test/
+        linters:
+          - gosec
+          - gochecknoglobals
+      # The host runtime creates trees that workloads and builders read as
+      # other users (G301, G302, G306) and runs fixed tools and the workload's
+      # own command (G204).
+      - path: ^(cmd/agent|internal/(agent|diskengine|supervisor|imagefs/(layersource|snapshotter)))/
+        linters:
+          - gosec
+        text: ^G(204|301|302|306)\b
+      # The supervisor, disk engine and snapshotter open paths they compute
+      # from their own state (G304, G703). The agent turns control-plane and
+      # workload input into host paths, so it keeps both rules and names the
+      # validation at each site.
+      - path: ^internal/(diskengine|supervisor|imagefs/(layersource|snapshotter))/
+        linters:
+          - gosec
+        text: ^G(304|703)\b
+      # The supervisor's children outlive any one call; it stops them by
+      # signalling their process group.
+      - path: ^internal/supervisor/
+        linters:
+          - noctx
+        text: os/exec\.Command must not be called
+      # contextcheck reads the directive on SpanContextOf itself and reports
+      # nothing there, so nolintlint takes it for unused.
+      - path: ^internal/telemetry/spans\.go$
+        linters:
+          - nolintlint
+        text: unused for linter "contextcheck"
 
 formatters:
   enable:

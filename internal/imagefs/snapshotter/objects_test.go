@@ -50,7 +50,7 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 	}
 	path := link(c, v, ts, "weights")
 	testkit.Eventually(t, "the object to be linked", func() bool { _, err := os.Stat(path); return err == nil })
-	got, err := os.ReadFile(path) //nolint:gosec // the test's link
+	got, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(got, old) {
 		t.Fatalf("the linked file: %v, intact %v", err, bytes.Equal(got, old))
 	}
@@ -70,7 +70,7 @@ func TestCompleteVolumeObjectsAreLinkedForWorkloads(t *testing.T) {
 	if resp, got := get(t, base+"weights", "0-0"); resp.StatusCode != http.StatusPartialContent || got[0] != changed[0] {
 		t.Fatalf("the read after the change: %s", resp.Status)
 	}
-	if got, err := os.ReadFile(path); err == nil && bytes.Equal(got, old) { //nolint:gosec // the test's link
+	if got, err := os.ReadFile(path); err == nil && bytes.Equal(got, old) {
 		t.Fatal("the old version stays linked after the object changed")
 	}
 	c.background.Wait()

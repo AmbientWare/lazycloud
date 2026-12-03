@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 // Account is the user's billing account as the dashboard shows it: plan
@@ -139,7 +140,7 @@ func (b *Billing) SetPreferences(ctx context.Context, user uuid.UUID, p apitypes
 		}
 		if err := q.SetPreferences(ctx, SetPreferencesParams{
 			UserID: user, MonthlyUsageLimitNanos: p.MonthlyUsageLimitNanos, ReloadEnabled: p.ReloadEnabled,
-			ReloadThresholdCents: int32(p.ReloadThresholdCents), ReloadAmountCents: int32(p.ReloadAmountCents), //nolint:gosec // The API bounds both to 100000.
+			ReloadThresholdCents: arith.ClampInt32(p.ReloadThresholdCents), ReloadAmountCents: arith.ClampInt32(p.ReloadAmountCents),
 		}); err != nil {
 			return fmt.Errorf("set preferences: %w", err)
 		}

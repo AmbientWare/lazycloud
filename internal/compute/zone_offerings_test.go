@@ -48,7 +48,7 @@ func TestPurchasesSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	if stored == 0 || err == nil || !strings.Contains(err.Error(), "us-west-1") {
 		t.Fatalf("refresh stored %d (%v), want us-east-2's offerings and the us-west-1 failure", stored, err)
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from fleet_zone_offerings where region = 'us-west-1'"); n != 1 {
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from fleet_zone_offerings where region = 'us-west-1'"); n != 1 {
 		t.Fatalf("us-west-1 holds %d offerings after its read failed, want its last one", n)
 	}
 

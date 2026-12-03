@@ -173,7 +173,7 @@ func (m *mounts) mount(r lazyRef) error {
 		return nil
 	}
 	dir := filepath.Join(m.root, "snapshots", r.id)
-	raw, err := os.ReadFile(filepath.Join(dir, indexFile)) //nolint:gosec // a path under the snapshotter root
+	raw, err := os.ReadFile(filepath.Join(dir, indexFile))
 	if err != nil {
 		return fmt.Errorf("read index of layer %s: %w", r.digest, err)
 	}
@@ -236,12 +236,12 @@ func (m *mounts) needed(ctx context.Context) (map[string]lazyRef, error) {
 	err := m.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
 		names, err := storage.IDMap(ctx)
 		if err != nil {
-			return err //nolint:wrapcheck // wrapped below
+			return err
 		}
 		for id, name := range names {
 			ids[name] = id
 		}
-		return storage.WalkInfo(ctx, func(_ context.Context, info snapshots.Info) error { //nolint:wrapcheck // wrapped below
+		return storage.WalkInfo(ctx, func(_ context.Context, info snapshots.Info) error {
 			infos[info.Name] = info
 			return nil
 		})

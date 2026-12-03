@@ -1,26 +1,13 @@
 package images_test
 
 import (
-	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
 )
-
-type queryCounter struct{ n atomic.Int64 }
-
-func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.n.Add(1)
-	return ctx
-}
-
-func (*queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestStartReadsDoNotGrowWithTheImage(t *testing.T) {
 	t.Parallel()
@@ -43,30 +30,24 @@ func TestStartReadsDoNotGrowWithTheImage(t *testing.T) {
 		references = append(references, reference)
 	}
 
-	counter := &queryCounter{}
-	cfg := f.pool.Config().Copy()
-	cfg.ConnConfig.Tracer = counter
-	traced, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(traced.Close)
+	counter := &dbtest.StatementCounter{}
+	traced := dbtest.Traced(t, f.pool, counter)
 	im := newImages(t, traced, f.execution, f.secrets, f.storage, images.Config{
 		PlatformTransferBackoff: images.PlatformTransferBackoff,
 		Registry:                f.registry, Repository: "lazycloud", Insecure: true, ManagedBase: f.registry + "/library/python:{version}-slim",
 	})
 	statements := func(call func() error) int64 {
 		t.Helper()
-		before := counter.n.Load()
+		before := counter.N.Load()
 		if err := call(); err != nil {
 			t.Fatal(err)
 		}
-		return counter.n.Load() - before
+		return counter.N.Load() - before
 	}
 	reads := func(n int) []*imagefsproto.FrameRead {
 		out := make([]*imagefsproto.FrameRead, n)
 		for layer := range out {
-			out[layer] = &imagefsproto.FrameRead{Layer: uint32(layer)} //nolint:gosec // At most four.
+			out[layer] = &imagefsproto.FrameRead{Layer: uint32(layer)}
 		}
 		return out
 	}

@@ -63,8 +63,8 @@ func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, 
 		return AppPage{}, fmt.Errorf("list apps: %w", err)
 	}
 	var page AppPage
-	if len(rows) > size {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].Name)
 	}
 	page.Apps = make([]apitypes.App, len(rows))

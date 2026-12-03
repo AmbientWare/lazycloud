@@ -1,78 +1,15 @@
 package compute
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
-
-type statementCounter struct{ n atomic.Int64 }
-
-func (s *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	s.n.Add(1)
-	return ctx
-}
-
-func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-var errRollback = errors.New("rollback") //nolint:gochecknoglobals // Test sentinel.
-
-func explainPlan(t *testing.T, pool *pgxpool.Pool, mode, query string, args ...any) string {
-	t.Helper()
-	var plan string
-	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), "select set_config('plan_cache_mode', $1, true)", mode); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(t.Context(), "prepare explained as "+query); err != nil {
-			return err
-		}
-		var types []string
-		if err := tx.QueryRow(t.Context(), "select parameter_types::text[] from pg_prepared_statements where name = 'explained'").Scan(&types); err != nil {
-			return err
-		}
-		literals := make([]string, len(args))
-		for n, arg := range args {
-			if err := tx.QueryRow(t.Context(), "select quote_nullable($1::"+types[n]+")", arg).Scan(&literals[n]); err != nil {
-				return err
-			}
-			literals[n] += "::" + types[n]
-		}
-		execute := "execute explained"
-		if len(literals) > 0 {
-			execute += "(" + strings.Join(literals, ", ") + ")"
-		}
-		rows, err := tx.Query(t.Context(), "explain (analyze, buffers, costs off) "+execute)
-		if err != nil {
-			return err
-		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		plan = strings.Join(lines, "\n")
-		if _, err := tx.Exec(t.Context(), "deallocate explained"); err != nil {
-			return err
-		}
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("explain: %v", err)
-	}
-	return plan
-}
 
 func planBuffers(plan string) int {
 	most := 0
@@ -84,50 +21,7 @@ func planBuffers(plan string) int {
 		if !strings.HasPrefix(line, "Buffers:") {
 			continue
 		}
-		total := 0
-		for _, field := range strings.Fields(line) {
-			for _, kind := range []string{"hit=", "read="} {
-				if n, ok := strings.CutPrefix(field, kind); ok {
-					if v, err := strconv.Atoi(n); err == nil {
-						total += v
-					}
-				}
-			}
-		}
-		most = max(most, total)
-	}
-	return most
-}
-
-func containerRows(plan string) int {
-	most, reading := 0, false
-	number := func(line, key string) int {
-		_, rest, ok := strings.Cut(line, key)
-		if !ok {
-			return 0
-		}
-		end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
-		if end < 0 {
-			end = len(rest)
-		}
-		v, _ := strconv.Atoi(rest[:end])
-		return v
-	}
-	for _, line := range strings.Split(plan, "\n") {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "->"))
-		if strings.Contains(trimmed, "(actual") {
-			reading = strings.Contains(trimmed, " on containers") || strings.Contains(trimmed, " on tasks")
-			if reading {
-				most = max(most, number(trimmed, "rows=")*max(number(trimmed, "loops="), 1))
-			}
-			continue
-		}
-		if reading && strings.HasPrefix(trimmed, "Rows Removed by") {
-			_, n, _ := strings.Cut(trimmed, ": ")
-			if v, err := strconv.Atoi(n); err == nil {
-				most = max(most, v)
-			}
-		}
+		most = max(most, dbtest.BufferPages(line))
 	}
 	return most
 }
@@ -135,20 +29,14 @@ func containerRows(plan string) int {
 func TestPlanningPassCostStaysFlatAsBacklogAndHistoryGrow(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	counter := &statementCounter{}
-	cfg := pool.Config().Copy()
-	cfg.ConnConfig.Tracer = counter
-	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer traced.Close()
+	counter := &dbtest.StatementCounter{}
+	traced := dbtest.Traced(t, pool, counter)
 	network := func(zone, id string) Network {
 		return Network{VPCID: "vpc-1", SecurityGroupID: "sg-1", Subnets: []Subnet{{ID: "subnet-" + zone, Zone: zone, ZoneID: id}}}
 	}
 	c := NewCompute(traced, nil, Config{Fleet: Fleet{MaxHosts: 1000, StorageRegion: "us-east-1"}})
 	for region, n := range map[string]Network{"us-east-2": network("us-east-2a", "use2-az1"), "us-west-1": network("us-west-1b", "usw1-az3")} {
-		raw, _ := json.Marshal(n) //nolint:errcheck // A Network always encodes.
+		raw, _ := json.Marshal(n)
 		dbtest.Exec(t, pool, "insert into fleet_networks (owner, region, network, checked_at) values ('platform', $1, $2, now())", region, raw)
 	}
 	dbtest.Exec(t, pool, `insert into images (digest, id, dockerfile, python_version, architecture)
@@ -239,19 +127,19 @@ where state = 'pending' and (capacity_wait is not null or capacity_host_id is no
 		dbtest.Exec(t, pool, "delete from hosts where phase = 'requested'")
 		dbtest.Exec(t, pool, "delete from fleet_markets")
 		dbtest.Exec(t, pool, "analyze containers, hosts, fleet_markets")
-		counter.n.Store(0)
+		counter.N.Store(0)
 		start := time.Now()
 		result, err := c.Plan(t.Context(), slog.New(slog.DiscardHandler))
 		if err != nil || result.Skipped {
 			t.Fatalf("plan %+v %v", result, err)
 		}
-		out := cost{statements: counter.n.Load(), wall: time.Since(start), buffers: map[string]int{}}
+		out := cost{statements: counter.N.Load(), wall: time.Since(start), buffers: map[string]int{}}
 		var row []string
 		for _, s := range scans {
 			for _, mode := range []string{"auto", "force_generic_plan"} {
-				plan := explainPlan(t, pool, mode, s.query, s.args...)
+				plan := dbtest.Explain(t, pool, mode, s.query, s.args...)
 				out.buffers[s.name] = max(out.buffers[s.name], planBuffers(plan))
-				if rows := containerRows(plan); rows > 2*demandBatch+100 {
+				if _, rows := dbtest.WidestRead(plan, "containers", "tasks"); rows > 2*demandBatch+100 {
 					t.Errorf("%s: %s (%s) reads %d container or task rows:\n%s", label, s.name, mode, rows, plan)
 				}
 			}

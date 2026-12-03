@@ -14,7 +14,7 @@ func TestMirrorBuildDemandIsThePlatforms(t *testing.T) {
 	pool := dbtest.New(t)
 	owner := newUser(t, pool, "owner@example.com")
 	ws := newWorkspace(t, pool, "connected", owner)
-	connection := scan[uuid.UUID](t, pool, `
+	connection := dbtest.One[uuid.UUID](t, pool, `
 with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id)
 update workspaces set connection_id = (select id from conn) where id = $2 returning connection_id`, uuid.UUID(owner), ws)
 	build := func(mirror bool, seed string) {

@@ -32,9 +32,10 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/limitio"
 )
 
 const (
@@ -270,7 +271,7 @@ func inVolumes(r *http.Request, name, key string) bool {
 	case r.Method == http.MethodGet:
 		return strings.HasPrefix(q.Get("prefix"), volumesPrefix)
 	case r.Method == http.MethodPost && q.Has("delete"):
-		body, err := pick.ReadAtMost(r.Body, maxDeleteBody)
+		body, err := limitio.ReadAtMost(r.Body, maxDeleteBody)
 		if err != nil {
 			return false
 		}
@@ -302,7 +303,7 @@ func plainGet(h http.Header) bool {
 }
 
 func (v *volumes) rewrite(pr *httputil.ProxyRequest) {
-	f := pr.In.Context().Value(forwardedKey{}).(forwarded) //nolint:forcetypeassert // ServeHTTP sets it
+	f := pr.In.Context().Value(forwardedKey{}).(forwarded) // ServeHTTP sets it
 	pr.Out.URL = f.grant.url(f.path, pr.In.URL.RawQuery)
 	pr.Out.Host = ""
 	if err := v.sign(pr.Out, f.grant); err != nil {
@@ -395,7 +396,7 @@ func (l *listing) Read(p []byte) (int, error) {
 		l.ended = true
 		l.done(l.body.Bytes(), l.body.Len() <= maxListing)
 	}
-	return n, err //nolint:wrapcheck // the store's own body
+	return n, err
 }
 
 func (l *listing) Close() error {
@@ -403,7 +404,7 @@ func (l *listing) Close() error {
 		l.ended = true
 		l.done(nil, false)
 	}
-	return l.ReadCloser.Close() //nolint:wrapcheck // the store's own body
+	return l.ReadCloser.Close()
 }
 
 func (v *volumes) listed(f forwarded, prefix string, body []byte, whole bool) {
@@ -529,7 +530,7 @@ func (v *volumes) serveCached(w http.ResponseWriter, r *http.Request, f forwarde
 	v.reading.Add(1)
 	defer v.reading.Add(-1)
 	if ver.size <= v.cache.limit/4 && v.cache.canStore(ver.size) && !v.cache.cached(ver.key(int(first/volumeFrame))) {
-		v.fill(ver) //nolint:contextcheck // a fill runs under the cache's life, not the read's
+		v.fill(ver)
 	}
 	v.readAhead(f.mount, ver, int(first/volumeFrame), int(last/volumeFrame)) //nolint:contextcheck // a fetch runs under the cache's life
 	buf := make([]byte, min(maxRead, last-first+1))
@@ -623,7 +624,7 @@ func (v *volumes) readAhead(m *volumeMount, ver objectVersion, from, to int) {
 	if seen && from >= last-1 && from <= last+1 || !seen && from == 0 {
 		end += readAheadFrames
 	}
-	frames := int(pick.CeilDiv(ver.size, volumeFrame))
+	frames := int(arith.CeilDiv(ver.size, volumeFrame))
 	for frame := from + 1; frame < min(frames, end+1); frame++ {
 		if _, ok := v.cache.fromMemory(ver.key(frame)); ok || v.cache.cached(ver.key(frame)) {
 			continue
@@ -715,7 +716,7 @@ func (o objectVersion) frameLen(frame int) int {
 
 func (o objectVersion) frames() iter.Seq2[frameSource, int] {
 	return func(yield func(frameSource, int) bool) {
-		for i := range int(pick.CeilDiv(o.size, volumeFrame)) {
+		for i := range int(arith.CeilDiv(o.size, volumeFrame)) {
 			if !yield(o, i) {
 				return
 			}

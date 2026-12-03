@@ -92,7 +92,7 @@ func TestPlacementScoresRankAScarcePoolBelowASlightlyDearerOne(t *testing.T) {
 		dev := newWorkspace(t, o.pool, "dev", alice)
 		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 4000, 8*gib)
 		plan(t, o)
-		got := scan[string](t, o.pool, `
+		got := dbtest.One[string](t, o.pool, `
 select h.instance_type || ' ' || h.market || ' ' || h.availability_zone_id
 from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, container)
 		if want := "c6a.2xlarge spot " + c.want; got != want {
@@ -171,7 +171,7 @@ func TestThePassAfterAnOutageRefreshesStaleSpotPricesFirst(t *testing.T) {
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["L4"]}}`), 2000, 12*gib)
 	plan(t, o)
-	got := scan[*string](t, o.pool, `
+	got := dbtest.One[*string](t, o.pool, `
 select h.instance_type || ' ' || h.market from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, container)
 	if got == nil || *got != "g6.xlarge spot" {
 		t.Fatalf("bought %v, want a Spot g6.xlarge priced by a refresh", got)
@@ -202,7 +202,7 @@ values ($1, 'us-east-2', $2, 'c6a.2xlarge', 'spot', now() + interval '10 minutes
 		dev := newWorkspace(t, o.pool, "dev", alice)
 		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 4000, 8*gib)
 		plan(t, o)
-		got := scan[string](t, o.pool, `
+		got := dbtest.One[string](t, o.pool, `
 select h.instance_type || ' ' || h.market || ' ' || h.availability_zone_id
 from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, container)
 		if want := "c6a.2xlarge spot " + c.want; got != want {

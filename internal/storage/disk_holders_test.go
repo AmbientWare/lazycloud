@@ -21,9 +21,8 @@ func (f *fixture) secondHost() compute.HostID {
 
 func (f *fixture) containerOn(host compute.HostID) uuid.UUID {
 	f.t.Helper()
-	var id uuid.UUID
-	f.exec(`insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
-		values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1000) returning id`, &id, uuid.UUID(f.ws), f.release, uuid.UUID(host))
+	id := dbtest.One[uuid.UUID](f.t, f.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
+		values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1000) returning id`, uuid.UUID(f.ws), f.release, uuid.UUID(host))
 	return id
 }
 
@@ -123,13 +122,10 @@ func TestSupersededUploadsGoToTheHolder(t *testing.T) {
 			t.Fatalf("the holder's next generation returned orphans %v, %v; want the lost upload", orphans, err)
 		}
 	}
-	key := func(g DiskGeneration) string {
-		return fmt.Sprintf("disks/%s/manifests/%012d-%s", next.Disk, g.Generation, g.IndexSHA256)
-	}
-	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{key(generation(2))}, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{indexKey(next.Disk, generation(2))}, 0); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("collecting the recorded index: %v", err)
 	}
-	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{key(lost)}, 0); err != nil {
+	if err := s.CollectDisk(ctx, f.host, second, next.Disk, next.Token, 2, []string{indexKey(next.Disk, lost)}, 0); err != nil {
 		t.Fatalf("collecting the orphaned index: %v", err)
 	}
 	if orphans, err := s.RecordDiskGeneration(ctx, f.host, second, next.Disk, next.Token, generation(3), 100); err != nil || len(orphans) != 0 {

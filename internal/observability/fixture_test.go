@@ -93,11 +93,6 @@ func (f *fixture) submit(n int) []execution.Task {
 	return tasks
 }
 
-func (f *fixture) exec1(sql string, args ...any) {
-	f.t.Helper()
-	dbtest.Exec(f.t, f.pool, sql, args...)
-}
-
 func runHub(t *testing.T, pool *pgxpool.Pool, cfg observability.ChangesConfig, ws identity.WorkspaceID) (*observability.Changes, *observability.Subscription) {
 	t.Helper()
 	hub, err := observability.NewChanges(pool, cfg, nil, slog.New(slog.DiscardHandler))

@@ -14,7 +14,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -29,7 +29,7 @@ const uploadParts = 4
 func (f *ConvertedFile) Upload(ctx context.Context, client *http.Client, partURLs []string, partBytes int64, indexURL string,
 	retry func(context.Context, func() error) error,
 ) ([]string, error) {
-	if partBytes <= 0 || int64(len(partURLs)) != pick.CeilDiv(f.DataBytes, partBytes) {
+	if partBytes <= 0 || int64(len(partURLs)) != arith.CeilDiv(f.DataBytes, partBytes) {
 		return nil, fmt.Errorf("%d parts of %d bytes cannot hold %d bytes", len(partURLs), partBytes, f.DataBytes)
 	}
 	data, err := os.Open(f.Path)
@@ -56,7 +56,7 @@ func (f *ConvertedFile) Upload(ctx context.Context, client *http.Client, partURL
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, err //nolint:wrapcheck // Each part's error names it.
+		return nil, err
 	}
 	err = retry(ctx, func() error {
 		_, err := putObject(ctx, client, indexURL, bytes.NewReader(f.Index), int64(len(f.Index)))

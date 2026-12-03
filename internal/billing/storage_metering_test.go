@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
@@ -33,7 +34,7 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 		{OwnerSelfHosted, ClassAuto, GPUL40S, 1},
 	} {
 		id := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 2000, memoryBytes: 8 << 30})
-		f.exec("update containers set billing_owner = $2, rate_class = $3, gpu_type = $4, gpu_count = $5 where id = $1",
+		dbtest.Exec(t, f.pool, "update containers set billing_owner = $2, rate_class = $3, gpu_type = $4, gpu_count = $5 where id = $1",
 			id, string(c.owner), string(c.class), string(c.gpu), c.cards)
 		f.meter()
 		var got int64
@@ -63,7 +64,7 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 	// A GPU container whose model placement never recorded is not priced
 	// as free; it waits.
 	unknown := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
-	f.exec("update containers set gpu_count = 1 where id = $1", unknown)
+	dbtest.Exec(t, f.pool, "update containers set gpu_count = 1 where id = $1", unknown)
 	if result := f.meter(); result.Failed != 1 || len(f.ledger(unknown)) != 0 {
 		t.Fatalf("unknown GPU model: %+v", result)
 	}
@@ -139,7 +140,7 @@ func TestAdmitRefusesGPUModelsTheFleetDoesNotOffer(t *testing.T) {
 	if err != nil || !slices.Equal(grant.GPUModels, []GPUType{soon}) {
 		t.Fatalf("%s on a joined machine: %+v %v", soon, grant, err)
 	}
-	f.exec(`
+	dbtest.Exec(t, f.pool, `
 with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id)
 update workspaces set connection_id = (select id from conn) where id = $2`, owner, ws)
 	grant, err = f.admit(Request{Workspace: ws, Cold: true, GPUs: 1, GPUModels: []GPUType{soon}})
@@ -173,7 +174,7 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		ws, int64(100<<30), int64(5<<30), created).Scan(&disk); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`insert into artifacts (workspace_id, app_id, filename, content_type, size_bytes, state, retention_seconds, stored_at, expires_at)
+	dbtest.Exec(t, f.pool, `insert into artifacts (workspace_id, app_id, filename, content_type, size_bytes, state, retention_seconds, stored_at, expires_at)
 		values ($1, $2, 'report.html', 'text/html', $3, 'stored', 86400, $4::timestamptz, $4::timestamptz + interval '1 day')`, ws, rel.app, int64(2<<30), created)
 	f.meter()
 
@@ -309,7 +310,7 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.account(owner)
-	f.exec("insert into unfunded_periods (user_id) values ($1)", owner)
+	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id) values ($1)", owner)
 	f.meter()
 	var attached, volumeCost int64
 	if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(attached_nanos), 0) from ledger_entries where source_id = $1", disk).Scan(&attached); err != nil {
@@ -322,8 +323,8 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 		t.Fatalf("during unfunded retention the disk cost %d attached and the volume %d", attached, volumeCost)
 	}
 	// With credit the held disk pays for its declared size.
-	f.exec("delete from unfunded_periods")
-	f.exec("delete from ledger_entries; delete from usage_cursors")
+	dbtest.Exec(t, f.pool, "delete from unfunded_periods")
+	dbtest.Exec(t, f.pool, "delete from ledger_entries; delete from usage_cursors")
 	f.meter()
 	if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(attached_nanos), 0) from ledger_entries where source_id = $1", disk).Scan(&attached); err != nil {
 		t.Fatal(err)

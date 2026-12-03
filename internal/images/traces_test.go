@@ -46,7 +46,7 @@ func TestStartupTracesLastAsLongAsTheirLayers(t *testing.T) {
 	if err := f.images.SweepLayers(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
-	if f.count(t, "select count(*) from image_reference_uses") != 0 || stored() != 1 {
+	if dbtest.One[int](t, f.pool, "select count(*) from image_reference_uses") != 0 || stored() != 1 {
 		t.Fatal("the trace went with the reference's use")
 	}
 
@@ -89,7 +89,7 @@ func TestATraceRacingItsLayersRetirementIsDropped(t *testing.T) {
 	if err := <-recorded; err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_traces"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_traces"); n != 0 {
 		t.Fatal("a trace outlived its reference's layers")
 	}
 }

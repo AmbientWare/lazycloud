@@ -128,6 +128,7 @@ func (sess *session) refreshLayers(ctx context.Context, cache *syncCache) error 
 		live[image] = true
 		if g, ok := sess.layers[image]; !ok || g.due(now) {
 			due = append(due, image)
+			delete(cache.layers, image)
 		}
 	}
 	sess.signLayers(ctx, cache, due)
@@ -145,7 +146,7 @@ func (sess *session) refreshLayers(ctx context.Context, cache *syncCache) error 
 			Body:      &hostproto.ServerMessage_LayerGrants{LayerGrants: &hostproto.LayerGrants{Layers: layers}},
 		}
 		if err := sess.stream.Send(msg); err != nil {
-			return err //nolint:wrapcheck // The stream's status ends the session.
+			return err
 		}
 		sess.layers[image] = grant
 	}

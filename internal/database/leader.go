@@ -57,7 +57,7 @@ func holdLead(ctx context.Context, pool *pgxpool.Pool, name string, check time.D
 		return fmt.Errorf("acquire leader connection: %w", err)
 	}
 	conn := pooled.Hijack()
-	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // Closing a dead leader connection has no recovery.
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	for {
 		var won bool
 		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock(hashtextextended($1, 0))", name).Scan(&won); err != nil {

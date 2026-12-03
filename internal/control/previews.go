@@ -58,14 +58,8 @@ func (c *Control) CreatePreview(ctx context.Context, workspace identity.Workspac
 	out := Preview{App: app, Name: spec.Name, Kind: PreviewKind(resolved), Spec: resolved, Live: true}
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+		appRow, err := admit(ctx, tx, q, workspace, app, []resolvedFunction{f})
 		if err != nil {
-			return fmt.Errorf("upsert app: %w", err)
-		}
-		if err := requireSources(ctx, q, workspace, []resolvedFunction{f}); err != nil {
-			return err
-		}
-		if err := checkDeploy(ctx, tx, uuid.UUID(workspace), []apitypes.WorkloadSpec{resolved}); err != nil {
 			return err
 		}
 		workload, err := q.UpsertWorkload(ctx, UpsertWorkloadParams{

@@ -199,13 +199,13 @@ func TestOnlyTheStoresLastingRefusalsAreTyped(t *testing.T) {
 	}{
 		{aws(http.StatusForbidden, "AccessDenied"), "AccessDenied"},
 		{aws(http.StatusBadRequest, "InvalidBucketName"), "InvalidBucketName"},
-		{&garageError{Op: "GetBucketInfo", Status: http.StatusNotFound}, "HTTP 404"},
+		{&GarageError{Op: "GetBucketInfo", Status: http.StatusNotFound}, "HTTP 404"},
 		{aws(http.StatusBadRequest, "Throttling"), ""},
 		{aws(http.StatusTooManyRequests, "TooManyRequests"), ""},
 		{aws(http.StatusBadRequest, "RequestTimeout"), ""},
 		{aws(http.StatusServiceUnavailable, "SlowDown"), ""},
 		{aws(http.StatusInternalServerError, "InternalError"), ""},
-		{&garageError{Op: "CreateKey", Status: http.StatusInternalServerError}, ""},
+		{&GarageError{Op: "CreateKey", Status: http.StatusInternalServerError}, ""},
 		{errors.New("dial tcp: connection refused"), ""},
 	} {
 		got := storeError(c.err)

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -109,7 +110,7 @@ func (s *Storage) sweepDisks(ctx context.Context, logger *slog.Logger) (int, err
 	return sweepDeleted(ctx, s, logger, "disk", rows, diskPrefix, s.queries.DeleteDiskRow), nil
 }
 
-func diskPrefix(disk uuid.UUID) string { return "disks/" + disk.String() + "/" }
+func diskPrefix(disk uuid.UUID) string { return hostproto.DiskPrefix(disk.String()) }
 
 func sweepDeleted[R DeletingVolumesRow | DeletingDisksRow](ctx context.Context, s *Storage, logger *slog.Logger, kind string, rows []R,
 	prefix func(uuid.UUID) string, deleteRow func(context.Context, uuid.UUID) error,

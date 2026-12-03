@@ -80,10 +80,7 @@ type bucketProvider interface {
 func newBucketProvider(cfg Config) bucketProvider {
 	switch cfg.Workspaces.Provider {
 	case ProviderGarage:
-		return &garageBuckets{
-			adminURL: strings.TrimRight(cfg.Workspaces.GarageAdminURL, "/"), token: cfg.Workspaces.GarageAdminToken,
-			platformKey: cfg.AccessKeyID, http: &http.Client{Timeout: 30 * time.Second},
-		}
+		return &garageBuckets{admin: NewGarageAdmin(cfg.Workspaces.GarageAdminURL, cfg.Workspaces.GarageAdminToken), platformKey: cfg.AccessKeyID}
 	case ProviderAWS:
 		client := sts.New(sts.Options{Region: cfg.Region, Credentials: credentialProvider(cfg)})
 		role := cfg.Workspaces.RoleARN
@@ -113,7 +110,7 @@ func (e *StoreRefusedError) Error() string { return e.Err.Error() }
 func (e *StoreRefusedError) Unwrap() error { return e.Err }
 
 func storeError(err error) error {
-	var garage *garageError
+	var garage *GarageError
 	if errors.As(err, &garage) {
 		if !refusedStatus(garage.Status) {
 			return err
@@ -135,23 +132,35 @@ func refusedStatus(status int) bool {
 }
 
 type garageBuckets struct {
-	adminURL    string
-	token       string
+	admin       GarageAdmin
 	platformKey string
-	http        *http.Client
 }
 
-type garageError struct {
+// GarageAdmin calls the admin API of a Garage object store.
+type GarageAdmin struct {
+	url   string
+	token string
+	http  *http.Client
+}
+
+func NewGarageAdmin(adminURL, token string) GarageAdmin {
+	return GarageAdmin{url: strings.TrimRight(adminURL, "/"), token: token, http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// GarageError is the admin API answering a call with an error status.
+type GarageError struct {
 	Op     string
 	Status int
 	Body   string
 }
 
-func (e *garageError) Error() string {
+func (e *GarageError) Error() string {
 	return fmt.Sprintf("garage %s: HTTP %d: %s", e.Op, e.Status, e.Body)
 }
 
-func (g *garageBuckets) call(ctx context.Context, method, op string, query url.Values, body, out any) error {
+// Call runs one admin operation, sending body and decoding the answer into
+// out where they are not nil. An error status is a *GarageError.
+func (g GarageAdmin) Call(ctx context.Context, method, op string, query url.Values, body, out any) error {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -160,7 +169,7 @@ func (g *garageBuckets) call(ctx context.Context, method, op string, query url.V
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	target := g.adminURL + "/v2/" + op
+	target := g.url + "/v2/" + op
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
@@ -175,12 +184,12 @@ func (g *garageBuckets) call(ctx context.Context, method, op string, query url.V
 		return fmt.Errorf("garage %s: %w", op, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return fmt.Errorf("garage %s: read response: %w", op, err)
 	}
 	if resp.StatusCode >= 300 {
-		return &garageError{Op: op, Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &GarageError{Op: op, Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -197,7 +206,7 @@ type garagePerms struct {
 }
 
 func (g *garageBuckets) allow(ctx context.Context, bucketID, key string, perms garagePerms) error {
-	return g.call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
+	return g.admin.Call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
 		"bucketId": bucketID, "accessKeyId": key, "permissions": perms,
 	}, nil)
 }
@@ -206,19 +215,19 @@ func (g *garageBuckets) bucketID(ctx context.Context, bucket string) (string, er
 	var info struct {
 		ID string `json:"id"`
 	}
-	err := g.call(ctx, http.MethodGet, "GetBucketInfo", url.Values{"globalAlias": {bucket}}, nil, &info)
+	err := g.admin.Call(ctx, http.MethodGet, "GetBucketInfo", url.Values{"globalAlias": {bucket}}, nil, &info)
 	return info.ID, err
 }
 
 func (g *garageBuckets) ensureBucket(ctx context.Context, store bucketClient) error {
 	bucket := store.name
 	id, err := g.bucketID(ctx, bucket)
-	var missing *garageError
+	var missing *GarageError
 	if errors.As(err, &missing) && missing.Status == http.StatusNotFound {
 		var created struct {
 			ID string `json:"id"`
 		}
-		err = g.call(ctx, http.MethodPost, "CreateBucket", nil, map[string]string{"globalAlias": bucket}, &created)
+		err = g.admin.Call(ctx, http.MethodPost, "CreateBucket", nil, map[string]string{"globalAlias": bucket}, &created)
 		if errors.As(err, &missing) && missing.Status == http.StatusConflict {
 			id, err = g.bucketID(ctx, bucket)
 		} else {
@@ -241,7 +250,7 @@ func (g *garageBuckets) issue(ctx context.Context, bucket, readPrefix, name stri
 		AccessKeyID     string `json:"accessKeyId"`
 		SecretAccessKey string `json:"secretAccessKey"`
 	}
-	if err := g.call(ctx, http.MethodPost, "CreateKey", nil, map[string]any{
+	if err := g.admin.Call(ctx, http.MethodPost, "CreateKey", nil, map[string]any{
 		"name": name, "expiration": expires.Format(time.RFC3339),
 	}, &key); err != nil {
 		return aws.Credentials{}, false, err
@@ -253,8 +262,8 @@ func (g *garageBuckets) issue(ctx context.Context, bucket, readPrefix, name stri
 }
 
 func (g *garageBuckets) revoke(ctx context.Context, accessKeyID string) error {
-	err := g.call(ctx, http.MethodPost, "DeleteKey", url.Values{"id": {accessKeyID}}, nil, nil)
-	var missing *garageError
+	err := g.admin.Call(ctx, http.MethodPost, "DeleteKey", url.Values{"id": {accessKeyID}}, nil, nil)
+	var missing *GarageError
 	if errors.As(err, &missing) && missing.Status == http.StatusNotFound {
 		return nil
 	}

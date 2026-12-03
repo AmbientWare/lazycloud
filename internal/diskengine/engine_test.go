@@ -453,7 +453,7 @@ func TestHolderCollectsASupersededUpload(t *testing.T) {
 	if n := frameCount(t, store, diskID); n != 2 {
 		t.Fatalf("after collecting the lost upload the disk stores %d frames, want the holder's 2", n)
 	}
-	lostIndex := imagefs.DiskIndexKey(diskID, lost.Generation, lost.IndexSHA256)
+	lostIndex := hostproto.DiskIndexKey(diskID, lost.Generation, lost.IndexSHA256)
 	if _, err := storagetest.Client().HeadObject(ctx, &s3.HeadObjectInput{Bucket: &store.Bucket, Key: &lostIndex}); err == nil {
 		t.Fatal("the lost upload's index outlived its collection")
 	}

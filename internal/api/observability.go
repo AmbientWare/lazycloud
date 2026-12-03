@@ -50,7 +50,7 @@ func (s *server) streamOwner(ctx context.Context) string {
 
 type changeStream struct {
 	// ctx is the request's context; the generated visitor does not pass one.
-	ctx    context.Context //nolint:containedctx // Lives for one response.
+	ctx    context.Context // Lives for one response.
 	hub    *observability.Changes
 	sub    *observability.Subscription
 	resume observability.Resume
@@ -135,7 +135,7 @@ func (c changeStream) VisitStreamChangesResponse(w http.ResponseWriter) error {
 }
 
 func resetFrame(reason observability.ResetReason, latest int64, known bool) []byte {
-	data, _ := json.Marshal(apitypes.ChangeReset{Reason: apitypes.ChangeResetReason(reason)}) //nolint:errchkjson // A fixed struct.
+	data, _ := json.Marshal(apitypes.ChangeReset{Reason: apitypes.ChangeResetReason(reason)}) // A fixed struct.
 	frame := "event: reset\ndata: " + string(data) + "\n\n"
 	if known {
 		frame = "id: " + strconv.FormatInt(latest, 10) + "\n" + frame

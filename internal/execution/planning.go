@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -69,7 +69,7 @@ func (p *releasePlan) holdStart(shape ReleaseShape) bool {
 }
 
 func startBackoff(failures int32) time.Duration {
-	return pick.Doubled(startBackoffBase, startBackoffMax, int(failures)-1)
+	return arith.Doubled(startBackoffBase, startBackoffMax, int(failures)-1)
 }
 
 func (s ReleaseShape) create(workspace uuid.UUID, slots int32) CreatePendingContainersParams {
@@ -205,7 +205,7 @@ func (r PlanningReleasesRow) keepsWarmMinimum() bool {
 func (e *Execution) trim(ctx context.Context, tx pgx.Tx, plan *releasePlan, excess int, pending int32, drain func(count int) error) error {
 	if n := min(excess, int(pending)); n > 0 {
 		stopped, err := e.queries.WithTx(tx).StopNewestPendingContainers(ctx, StopNewestPendingContainersParams{
-			ReleaseID: plan.release, Count: pick.ClampInt32(n),
+			ReleaseID: plan.release, Count: arith.ClampInt32(n),
 		})
 		if err != nil {
 			return fmt.Errorf("stop pending containers: %w", err)
@@ -222,7 +222,7 @@ func (e *Execution) trim(ctx context.Context, tx pgx.Tx, plan *releasePlan, exce
 func (e *Execution) drainExcess(ctx context.Context, tx pgx.Tx, plan *releasePlan) func(count int) error {
 	return func(count int) error {
 		rows, err := e.queries.WithTx(tx).DrainExcessContainers(ctx, DrainExcessContainersParams{
-			ReleaseID: plan.release, Count: pick.ClampInt32(count),
+			ReleaseID: plan.release, Count: arith.ClampInt32(count),
 		})
 		if err != nil {
 			return fmt.Errorf("drain containers: %w", err)
@@ -304,7 +304,7 @@ func (e *Execution) start(ctx context.Context, tx pgx.Tx, plan *releasePlan, sha
 		return err
 	}
 	defer span.End()
-	create.Count, create.Replaces, create.Traceparent = pick.ClampInt32(grant.Start), replaces, telemetry.StoredTraceParent(ctx)
+	create.Count, create.Replaces, create.Traceparent = arith.ClampInt32(grant.Start), replaces, telemetry.StoredTraceParent(ctx)
 	created, err := q.CreatePendingContainers(ctx, create)
 	if err != nil {
 		return fmt.Errorf("create containers: %w", err)
@@ -339,7 +339,7 @@ func refusedToWait(err error) bool {
 }
 
 func desiredContainers(demand, tasksPerContainer, minimum, maximum int) int {
-	needed := pick.CeilDiv(demand, max(tasksPerContainer, 1))
+	needed := arith.CeilDiv(demand, max(tasksPerContainer, 1))
 	return max(min(max(needed, minimum), maximum), 0)
 }
 
@@ -351,7 +351,7 @@ func (e *Execution) drainIdle(ctx context.Context, tx pgx.Tx, plan *releasePlan,
 	q := e.queries.WithTx(tx)
 	keepWarm := float64(keepWarmSeconds)
 	locked, err := q.LockIdleContainers(ctx, LockIdleContainersParams{
-		ReleaseID: plan.release, KeepWarmSeconds: keepWarm, Count: pick.ClampInt32(count),
+		ReleaseID: plan.release, KeepWarmSeconds: keepWarm, Count: arith.ClampInt32(count),
 	})
 	if err != nil {
 		return fmt.Errorf("lock idle containers: %w", err)

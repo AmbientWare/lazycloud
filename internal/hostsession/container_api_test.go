@@ -124,21 +124,7 @@ func TestSpawnFromARunningTaskRecordsItAsParent(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
 	ws, container := h.startingContainer(host)
-	if _, err := h.pool.Exec(t.Context(), "update containers set state = 'ready', ready_at = now()"); err != nil {
-		t.Fatal(err)
-	}
-	tasks, err := h.execution.Submit(t.Context(), execution.SubmitRequest{
-		Workspace: ws, App: "reports", Function: "summarize",
-		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": []}`)}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := tasks[0].ID
-	claim, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1})
-	if err != nil || len(claim.GetTasks()) != 1 || claim.GetTasks()[0].GetRootTaskId() != parent.String() {
-		t.Fatalf("claim %v, %v", claim, err)
-	}
+	parent := h.runningTask(ctx, ws, container)
 
 	body := []byte(`{"inputs": [{"encoding": "json", "value": {"args": [1]}}]}`)
 	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/apps/reports/workloads/function/summarize/tasks", body,
@@ -196,7 +182,7 @@ func TestStartCarriesItsNamedSecrets(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
-	ws, _ := h.startingContainerWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
+	ws, _ := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
 		"secrets": ["TOKEN"], "concurrency": 1, "max_pending_tasks": 10}`)
 	if _, err := h.secrets.Set(t.Context(), ws, "TOKEN", "hunter2-hunter2"); err != nil {
 		t.Fatal(err)

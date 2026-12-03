@@ -186,7 +186,7 @@ func (loop ListenLoop) session(ctx context.Context) error {
 	}
 	// A listening connection must not return to the pool with LISTEN active.
 	conn := pooled.Hijack()
-	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck // Closing a dead listener connection has no recovery.
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	for _, channel := range loop.Channels {
 		if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{string(channel)}.Sanitize()); err != nil {
 			return fmt.Errorf("listen %s: %w", channel, err)

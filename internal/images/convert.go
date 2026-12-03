@@ -162,7 +162,7 @@ func (i *Images) adoptLayers(ctx context.Context, workspace identity.WorkspaceID
 			}
 			ids[n] = l.ID
 		}
-		return q.RecordReference(ctx, RecordReferenceParams{Reference: reference, LayerIds: ids}) //nolint:wrapcheck // Wrapped below.
+		return q.RecordReference(ctx, RecordReferenceParams{Reference: reference, LayerIds: ids})
 	})
 	if err != nil {
 		return fmt.Errorf("adopt the layers of %s: %w", mirror, err)

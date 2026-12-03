@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moby/moby/client"
-
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -73,7 +71,7 @@ func updatable(root, executable string) bool {
 }
 
 func readMarker(stateDir, name string) string {
-	data, err := os.ReadFile(filepath.Join(stateDir, name)) //nolint:gosec // a marker name this package defines
+	data, err := os.ReadFile(filepath.Join(stateDir, name)) //nolint:gosec // Callers pass constant names in the operator's state directory.
 	if err != nil {
 		return ""
 	}
@@ -157,7 +155,7 @@ func installRelease(ctx context.Context, httpClient *http.Client, root, stateDir
 }
 
 func extractRelease(archive, dir string) error {
-	f, err := os.Open(archive) //nolint:gosec // a path this agent created
+	f, err := os.Open(archive) //nolint:gosec // The temporary file downloadFile created in the releases directory.
 	if err != nil {
 		return fmt.Errorf("open release archive: %w", err)
 	}
@@ -189,7 +187,7 @@ func extractRelease(archive, dir string) error {
 		path := filepath.Join(dir, name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil { //nolint:gosec // releases are world-readable
+			if err := os.MkdirAll(path, 0o755); err != nil {
 				return fmt.Errorf("unpack release: %w", err)
 			}
 		case tar.TypeReg:
@@ -208,10 +206,10 @@ func extractRelease(archive, dir string) error {
 }
 
 func writeReleaseFile(path string, r io.Reader, size int64, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // releases are world-readable
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("unpack release: %w", err)
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o755) //nolint:gosec // inside the staging directory
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o755) //nolint:gosec // extractRelease checks filepath.IsLocal and unpacks only files and directories into a fresh directory, so no link leads out.
 	if err != nil {
 		return fmt.Errorf("unpack release: %w", err)
 	}
@@ -228,7 +226,7 @@ func writeReleaseFile(path string, r io.Reader, size int64, mode fs.FileMode) er
 func smokeRun(ctx context.Context, executable, version string) error {
 	ctx, cancel := context.WithTimeout(ctx, smokeTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, executable, "--version").Output() //nolint:gosec // the verified release
+	out, err := exec.CommandContext(ctx, executable, "--version").Output()
 	if err != nil {
 		return fmt.Errorf("run new agent --version: %w", err)
 	}
@@ -317,15 +315,12 @@ func (a *Agent) pruneReleases(ctx context.Context) error {
 			keep = append(keep, target)
 		}
 	}
-	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
-		Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID),
-	})
+	list, err := a.hostContainers(ctx, true)
 	if err != nil {
-		return fmt.Errorf("list containers: %w", err)
+		return err
 	}
 	var mounted []string
-	for _, summary := range list.Items {
+	for _, summary := range list {
 		for _, m := range summary.Mounts {
 			mounted = append(mounted, m.Source)
 		}

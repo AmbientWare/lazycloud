@@ -31,7 +31,7 @@ type control struct {
 	ssh       *ssh.ServerConfig
 
 	path   string
-	ctx    context.Context //nolint:containedctx // the lifetime of hijacked connections
+	ctx    context.Context // the lifetime of hijacked connections
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	server *http.Server

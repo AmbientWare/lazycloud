@@ -53,7 +53,7 @@ func (l *layer) fetch(ctx context.Context, frame int) ([]byte, error) {
 			return errNoGrant
 		}
 		data, err = l.cache.reader.Read(ctx, l.index, l.data, frame)
-		return err //nolint:wrapcheck // wrapped below
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read frame %d of layer %s: %w", frame, l.digest, err)
@@ -120,14 +120,14 @@ func (n *node) build(ctx context.Context) {
 			if target == nil {
 				continue
 			}
-			target.Operations().(*node).nlink++ //nolint:forcetypeassert // every inode here is a node
+			target.Operations().(*node).nlink++ // every inode here is a node
 			parent.AddChild(name, target, true)
 			continue
 		}
 		child := &node{layer: n.layer, entry: e, ino: uint64(i) + 2, nlink: 1}
 		if e.Type == imagefs.TypeDirectory {
 			child.nlink = 2
-			parent.Operations().(*node).nlink++ //nolint:forcetypeassert // every inode here is a node
+			parent.Operations().(*node).nlink++ // every inode here is a node
 		}
 		inode := parent.NewPersistentInode(ctx, child, gofs.StableAttr{Mode: fileType(e.Type), Ino: child.ino})
 		parent.AddChild(name, inode, true)

@@ -238,7 +238,7 @@ func stopUnrecordedDaemon(ctx context.Context, p diskPaths) error {
 }
 
 func readPID(path string) (int, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // A pid file under the root.
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", path, err)
 	}

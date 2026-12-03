@@ -61,7 +61,7 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(path) //nolint:gosec // the control API reads any path in the container
+	info, err := os.Stat(path)
 	if err != nil {
 		return fileError(err)
 	}
@@ -71,7 +71,7 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 		apitypes.WriteJSON(w, http.StatusOK, list)
 		return nil
 	}
-	dir, err := os.Open(path) //nolint:gosec // the control API reaches any path in the container
+	dir, err := os.Open(path)
 	if err != nil {
 		return fileError(err)
 	}
@@ -86,10 +86,10 @@ func (c *control) listFiles(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, name := range names {
 		child := filepath.Join(path, name)
-		info, err := os.Stat(child) //nolint:gosec // the control API reaches any path in the container
+		info, err := os.Stat(child)
 		if err != nil {
 			// A link whose target is gone is still an entry.
-			info, err = os.Lstat(child) //nolint:gosec // the control API reaches any path in the container
+			info, err = os.Lstat(child)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -108,7 +108,7 @@ func (c *control) statFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(path) //nolint:gosec // the control API reads any path in the container
+	info, err := os.Stat(path)
 	if err != nil {
 		return fileError(err)
 	}
@@ -117,7 +117,7 @@ func (c *control) statFile(w http.ResponseWriter, r *http.Request) error {
 }
 
 func remove(path string, dir bool) error {
-	info, err := os.Lstat(path) //nolint:gosec // and deletes any
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -130,9 +130,9 @@ func remove(path string, dir bool) error {
 	case !dir && info.IsDir():
 		return apiErr(http.StatusConflict, apitypes.Conflict, "%s is a directory", path)
 	case dir:
-		err = os.RemoveAll(path) //nolint:gosec // the control API reaches any path in the container
+		err = os.RemoveAll(path)
 	default:
-		err = os.Remove(path) //nolint:gosec // the control API reaches any path in the container
+		err = os.Remove(path)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fileError(err)
@@ -176,12 +176,12 @@ func (c *control) createDirectory(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	mode := hostproto.FileMode(uint32(bits))        //nolint:gosec // queryInt bounds bits to 0o7777.
-	if err := os.MkdirAll(path, mode); err != nil { //nolint:gosec // the control API writes any path in the container
+	mode := hostproto.FileMode(uint32(bits & 0o7777))
+	if err := os.MkdirAll(path, mode); err != nil {
 		return fileError(err)
 	}
 	// MkdirAll applies the umask and leaves an existing directory alone.
-	if err := os.Chmod(path, mode); err != nil { //nolint:gosec // the control API reaches any path in the container
+	if err := os.Chmod(path, mode); err != nil {
 		return fileError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -203,7 +203,7 @@ func (c *control) downloadFile(w http.ResponseWriter, r *http.Request) error {
 			return invalid("truncate must be true or false")
 		}
 	}
-	file, err := os.Open(path) //nolint:gosec // the control API reads any path in the container
+	file, err := os.Open(path)
 	if err != nil {
 		return fileError(err)
 	}
@@ -254,7 +254,7 @@ func (c *control) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := writeUpload(path, r.Body, hostproto.FileMode(uint32(bits))); err != nil { //nolint:gosec // queryInt bounds bits to 0o7777.
+	if err := writeUpload(path, r.Body, hostproto.FileMode(uint32(bits&0o7777))); err != nil {
 		return fileError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -262,10 +262,10 @@ func (c *control) uploadFile(w http.ResponseWriter, r *http.Request) error {
 }
 
 func writeUpload(path string, body io.Reader, mode os.FileMode) error {
-	if info, err := os.Stat(path); err == nil && info.IsDir() { //nolint:gosec // the control API reaches any path in the container
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		return apiErr(http.StatusConflict, apitypes.Conflict, "%s is a directory", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // directories in the container are world-readable as with mkdir -p
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create parent directories: %w", err)
 	}
 	err := hostproto.PlaceFile(path, body, mode, os.Rename)
@@ -316,7 +316,7 @@ func searchableText(path string) (os.FileInfo, string, bool) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxSearchedFile {
 		return nil, "", false
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // the control API reads any path in the container
+	data, err := os.ReadFile(path)
 	if err != nil || !utf8.Valid(data) {
 		return nil, "", false
 	}
@@ -386,7 +386,6 @@ func (c *control) replaceInFiles(w http.ResponseWriter, r *http.Request) error {
 			return true, nil
 		}
 		// Rewriting in place keeps the file's owner, mode and links.
-		//nolint:gosec // the control API writes any path in the container
 		if err := os.WriteFile(path, []byte(strings.ReplaceAll(content, req.Pattern, req.Replacement)), info.Mode()); err != nil {
 			return false, fmt.Errorf("rewrite %s: %w", path, err)
 		}

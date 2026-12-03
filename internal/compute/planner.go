@@ -115,7 +115,7 @@ func (c *Compute) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, er
 		if err := q.ShareConnections(ctx); err != nil {
 			return fmt.Errorf("lock connections: %w", err)
 		}
-		p := c.policy()
+		p := DefaultPolicy()
 		read, err := c.readFleet(ctx, q, p, lock.Now)
 		if err != nil {
 			return err
@@ -164,10 +164,6 @@ func (ps *fleetPass) trace(ctx context.Context) {
 		}
 		span.End()
 	}
-}
-
-func (c *Compute) policy() Policy {
-	return DefaultPolicy()
 }
 
 func unusedPolicy(p Policy) Policy {

@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -59,7 +60,7 @@ func (sess *session) imagePull(ctx context.Context, cache *syncCache, workspace 
 		p.pull, p.err = sess.server.images.ConvertedPull(ctx, workspace, key.id, key.reference)
 	}
 	cache.pulls[key] = p
-	return p.pull, p.err //nolint:wrapcheck // startFailure and the waits match the owner's errors.
+	return p.pull, p.err
 }
 
 func registryAuthOut(auth *images.Auth) *hostproto.RegistryAuth {
@@ -101,7 +102,7 @@ func (s *Server) buildStartMessage(ctx context.Context, host compute.HostID, id 
 	}
 	build := &hostproto.ImageBuild{
 		BuildId:          command.Build.String(),
-		Attempt:          int32(command.Attempt), //nolint:gosec // At most two attempts.
+		Attempt:          arith.ClampInt32(command.Attempt),
 		Dockerfile:       command.Dockerfile,
 		Platform:         command.Platform,
 		PushRepository:   command.PushRepository,
@@ -135,7 +136,7 @@ func (s *Server) buildStartMessage(ctx context.Context, host compute.HostID, id 
 		Traceparent: telemetry.TraceParentOf(ctx),
 		Resources: &hostproto.Resources{
 			CpuMillis: int64(reserved), MemoryBytes: memory, MemoryLimitBytes: memoryLimit,
-			GpuCount: int32(command.GPUs), //nolint:gosec // A build holds at most one GPU.
+			GpuCount: arith.ClampInt32(command.GPUs),
 		},
 		Build: build,
 	}}}, nil

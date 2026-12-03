@@ -22,7 +22,7 @@ func TestInterruptedHostDrainsAtOnceAndIsPreemptedBeforeReclaim(t *testing.T) {
 		InstanceID: "i-soon"})
 	ec2.add(fakeInstance{ID: "i-soon", State: "running"}, soon.String())
 	running := runningAttempt(t, o.pool, dev, release, later)
-	starting := scan[uuid.UUID](t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+	starting := dbtest.One[uuid.UUID](t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 1, 1000, 1 << 28, now()) returning id`, dev, release, uuid.UUID(later))
 	doomed := runningAttempt(t, o.pool, dev, release, soon)
 
@@ -43,14 +43,14 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 		t.Fatalf("interrupted host %s/%s reclaimed at %v, want draining/preempting at %v", phase, capacity, at, reclaim)
 	}
 	for _, c := range []uuid.UUID{running.container, starting} {
-		if state := scan[string](t, o.pool, "select state from containers where id = $1", c); state != "draining" {
+		if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", c); state != "draining" {
 			t.Errorf("container %s on the interrupted host is %s, want draining", c, state)
 		}
 	}
 	if err := o.compute.ReportInterruption(ctx, later, "spot", reclaim.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if again := scan[time.Time](t, o.pool, "select interruption_at from hosts where id = $1", uuid.UUID(later)); !again.Equal(reclaim) {
+	if again := dbtest.One[time.Time](t, o.pool, "select interruption_at from hosts where id = $1", uuid.UUID(later)); !again.Equal(reclaim) {
 		t.Fatalf("a repeated notice moved the reclaim time to %v", again)
 	}
 	pending := pendingContainer(t, o.pool, dev, release, 1000, gib)
@@ -73,7 +73,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 	if phase, _ := hostPhase(t, o.pool, later); phase != string(compute.PhaseDraining) {
 		t.Fatalf("host reclaimed later is %s, want still draining", phase)
 	}
-	if state := scan[string](t, o.pool, "select state from attempts where id = $1", running.attempt); state != "running" {
+	if state := dbtest.One[string](t, o.pool, "select state from attempts where id = $1", running.attempt); state != "running" {
 		t.Fatalf("attempt on the host reclaimed later is %s, want still running", state)
 	}
 	if n, err := o.compute.Preempt(ctx, discard()); err != nil || n != 0 {

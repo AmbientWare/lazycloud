@@ -38,7 +38,7 @@ var errLayerContent = errors.New("the layer cannot be converted")
 
 func retryTransfer(ctx context.Context, fn func() error) error {
 	content := func(err error) bool { return errors.Is(err, errLayerContent) }
-	return imagefs.Retry(ctx, transferAttempts, transferBackoff, content, fn) //nolint:wrapcheck // fn's error.
+	return imagefs.Retry(ctx, transferAttempts, transferBackoff, content, fn)
 }
 
 type layerPublish struct {
@@ -55,7 +55,7 @@ type layerPublish struct {
 	layers                map[string]*publishedLayer
 
 	preparing sync.WaitGroup
-	aheadCtx  context.Context //nolint:containedctx // Bounds the conversions ahead starts.
+	aheadCtx  context.Context // Bounds the conversions ahead starts.
 	stopAhead context.CancelFunc
 
 	mu       sync.Mutex
@@ -227,7 +227,7 @@ func acquire(ctx context.Context, tokens chan struct{}) error {
 	case tokens <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err() //nolint:wrapcheck // The caller names the step.
+		return ctx.Err()
 	}
 }
 
@@ -256,7 +256,7 @@ func (p *layerPublish) convertBuiltSince(manifest string, buildStart time.Time) 
 type madeLayer struct{ blob, diffID string }
 
 func (p *layerPublish) layersBuiltSince(manifest string, buildStart time.Time) ([]madeLayer, error) {
-	data, err := os.ReadFile(p.blobPath(manifest)) //nolint:gosec // A digest's path in the build's own store.
+	data, err := os.ReadFile(p.blobPath(manifest))
 	if err != nil {
 		return nil, fmt.Errorf("read the manifest: %w", err)
 	}
@@ -264,7 +264,7 @@ func (p *layerPublish) layersBuiltSince(manifest string, buildStart time.Time) (
 	if err != nil {
 		return nil, fmt.Errorf("decode the manifest: %w", err)
 	}
-	data, err = os.ReadFile(p.blobPath(m.Config.Digest.String())) //nolint:gosec // As above.
+	data, err = os.ReadFile(p.blobPath(m.Config.Digest.String()))
 	if err != nil {
 		return nil, fmt.Errorf("read the image config: %w", err)
 	}
@@ -368,7 +368,7 @@ func (p *layerPublish) convertLayer(ctx context.Context, ref name.Digest, diffID
 	if errors.Is(err, imagefs.ErrInvalidLayer) {
 		return nil, fmt.Errorf("%w: %w", errLayerContent, err)
 	}
-	return l, err //nolint:wrapcheck // The caller names the layer.
+	return l, err
 }
 
 func (p *layerPublish) openLayer(ctx context.Context, ref name.Digest) (io.ReadCloser, error) {
@@ -408,7 +408,7 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 	if err != nil && !errors.Is(err, io.EOF) && s.err == nil {
 		s.err = err
 	}
-	return n, err //nolint:wrapcheck // A reader passes its source's errors.
+	return n, err
 }
 
 func (p *layerPublish) upload(ctx context.Context, l *imagefs.ConvertedFile, u *hostproto.LayerUpload) (*hostproto.UploadedLayer, error) {

@@ -189,7 +189,7 @@ func (c *converter) add(hdr *tar.Header, r io.Reader) error {
 	if name, ok := strings.CutPrefix(base, whiteoutPrefix); ok && name != "" {
 		return c.put(Entry{
 			Path: path.Join(path.Dir(p), name), Type: TypeCharDevice, Whiteout: true,
-			Mode: fileMode(TypeCharDevice, uint32(hdr.Mode&07777)), //nolint:gosec // Masked to 12 bits.
+			Mode: fileMode(TypeCharDevice, uint32(hdr.Mode&07777)),
 			UID:  e.UID, GID: e.GID, ModTime: e.ModTime,
 		})
 	}
@@ -234,7 +234,7 @@ func (c *converter) add(hdr *tar.Header, r io.Reader) error {
 	if e.Type != TypeCharDevice && e.Type != TypeBlockDevice {
 		e.DevMajor, e.DevMinor = 0, 0
 	}
-	e.Mode = fileMode(e.Type, uint32(hdr.Mode&07777)) //nolint:gosec // Masked to 12 bits.
+	e.Mode = fileMode(e.Type, uint32(hdr.Mode&07777))
 	if p == "." && e.Type != TypeDirectory {
 		return fmt.Errorf("%w: the layer root is a %s", ErrInvalidLayer, e.Type)
 	}

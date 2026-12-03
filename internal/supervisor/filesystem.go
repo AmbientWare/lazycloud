@@ -121,7 +121,7 @@ func archiveEntry(archive *tar.Writer, root, path string, info fs.FileInfo, hard
 	}
 	var file *os.File
 	if header.Typeflag == tar.TypeReg {
-		file, err = os.Open(path) //nolint:gosec // the archive reads the whole filesystem
+		file, err = os.Open(path)
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -145,7 +145,7 @@ func archiveEntry(archive *tar.Writer, root, path string, info fs.FileInfo, hard
 func extendedAttributes(path string) (map[string]string, error) {
 	size, err := unix.Llistxattr(path, nil)
 	if errors.Is(err, unix.ENOTSUP) || size == 0 {
-		return nil, nil //nolint:nilnil // no attributes
+		return nil, nil // no attributes
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list attributes of %s: %w", path, err)

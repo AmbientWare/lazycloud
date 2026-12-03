@@ -13,38 +13,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
-	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func (h *harness) startingWith(host compute.HostID, spec string) (identity.WorkspaceID, uuid.UUID) {
-	h.t.Helper()
-	var ws, release, container uuid.UUID
-	err := h.pool.QueryRow(h.t.Context(), `
-with ws as (insert into workspaces (name) values ('ws-' || substr(md5(random()::text), 1, 8)) returning id),
-     app as (insert into apps (workspace_id, name, state) select id, 'reports', 'active' from ws returning id),
-     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'summarize', 'active' from app returning id),
-     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-             select id, 1, $1::jsonb, sha256('spec'), sha256('src') from wl returning id)
-select ws.id, rel.id from ws, rel`, spec).Scan(&ws, &release)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	dbtest.OwnWorkspaces(h.t, h.pool)
-	err = h.pool.QueryRow(h.t.Context(), `
-insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
-values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 1, 1000, 1 << 28, now()) returning id`, ws, release, uuid.UUID(host)).Scan(&container)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return identity.WorkspaceID(ws), container
-}
 
 func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	t.Parallel()
@@ -122,10 +98,9 @@ from containers where id = $1`, container).Scan(&state, &reason, &message); err 
 
 func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	t.Parallel()
-	const ackWait = 200 * time.Millisecond
-	h := start(t, func(c *hostsession.Config) { c.GrantAckWait = ackWait })
+	h := start(t, func(c *hostsession.Config) { c.GrantAckWait = time.Millisecond })
 	host, ctx := h.enroll()
-	h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
+	_, container := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"},
 		"volumes": [{"name": "data", "mount_path": "data"}]}`)
 	stream := open(t, ctx, h.client)
 	first := receive(t, stream)
@@ -142,16 +117,23 @@ func TestUnacknowledgedGrantsAreSentAgain(t *testing.T) {
 	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Ack{Ack: &hostproto.Ack{CommandId: again.GetCommandId()}}}); err != nil {
 		t.Fatal(err)
 	}
-	got := make(chan *hostproto.ServerMessage, 1)
-	go func() {
-		if msg, err := stream.Recv(); err == nil {
-			got <- msg
-		}
-	}()
-	select {
-	case msg := <-got:
-		t.Fatalf("sent %v after the host acknowledged its grant", msg)
-	case <-time.After(2 * ackWait):
+	// A session applies its host's messages in order, so the report that
+	// follows the acknowledgement shows when both are applied.
+	reportReady(t, stream, execution.ContainerID(container))
+	testkit.Eventually(t, "the session applies the report after the acknowledgement", func() bool {
+		return dbtest.One[string](t, h.pool, "select state from containers where id = $1", container) == "ready"
+	})
+	another := func() string {
+		return dbtest.One[uuid.UUID](t, h.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+			select workspace_id, release_id, workload_id, 'starting', host_id, 1, 1000, 1 << 28, now() from containers where id = $1 returning id`, container).String()
+	}
+	// Grants sent before the acknowledgement was applied precede the start
+	// of a container added after it.
+	for added := another(); receive(t, stream).GetStart().GetContainerId() != added; {
+	}
+	next := another()
+	if msg := receive(t, stream); msg.GetStart().GetContainerId() != next {
+		t.Fatalf("sent %s after the host acknowledged its grant, want the next start", msg.GetCommandId())
 	}
 }
 
@@ -184,20 +166,7 @@ func TestContainerStorageCallsActForTheirTask(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
 	ws, container := h.startingContainer(host)
-	if _, err := h.pool.Exec(t.Context(), "update containers set state = 'ready', ready_at = now()"); err != nil {
-		t.Fatal(err)
-	}
-	tasks, err := h.execution.Submit(t.Context(), execution.SubmitRequest{
-		Workspace: ws, App: "reports", Function: "summarize",
-		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": []}`)}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	running := tasks[0].ID.String()
-	if claim, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1}); err != nil || len(claim.GetTasks()) != 1 {
-		t.Fatalf("claim %v, %v", claim, err)
-	}
+	running := h.runningTask(ctx, ws, container).String()
 	asTask := map[string]string{hostproto.TaskHeader: running}
 
 	reply, err := call(ctx, h.client, container, "POST", "/v1/workspaces/ws/queues/jobs/messages", []byte(`{"messages": ["IjEi"]}`), asTask)

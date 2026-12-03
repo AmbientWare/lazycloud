@@ -20,7 +20,7 @@ func TestRunsPinnedToAnUnavailableMachineFailAtOnce(t *testing.T) {
 	publish(t, o.compute)
 	spec := `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
 	deployed := deploy(t, o.pool, dev, "train", spec)
-	runRelease := scan[uuid.UUID](t, o.pool, `
+	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
 insert into releases (workload_id, version, spec, spec_digest, source_sha256)
 select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
 

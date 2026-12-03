@@ -33,7 +33,7 @@ type startTrace struct {
 // so a layer two starts share counts toward the newer one.
 type startTraces struct {
 	tracer oteltrace.Tracer
-	active atomic.Int32
+	active atomic.Bool
 
 	mu      sync.Mutex
 	byName  map[string]*startTrace
@@ -71,7 +71,7 @@ func (t *startTraces) begin(name string, parent oteltrace.SpanContext, layers []
 	for _, l := range layers {
 		t.byLayer[l] = s
 	}
-	t.active.Store(int32(len(t.byName))) //nolint:gosec // at most maxTraces
+	t.active.Store(len(t.byName) > 0)
 }
 
 func (t *startTraces) removeLocked(s *startTrace) {
@@ -81,11 +81,11 @@ func (t *startTraces) removeLocked(s *startTrace) {
 			delete(t.byLayer, l)
 		}
 	}
-	t.active.Store(int32(len(t.byName))) //nolint:gosec // at most maxTraces
+	t.active.Store(len(t.byName) > 0)
 }
 
 func (t *startTraces) start(layer imagefs.Digest, name string, attrs ...attribute.KeyValue) (oteltrace.Span, bool) {
-	if t.active.Load() == 0 {
+	if !t.active.Load() {
 		return nil, false
 	}
 	t.mu.Lock()
@@ -98,7 +98,7 @@ func (t *startTraces) start(layer imagefs.Digest, name string, attrs ...attribut
 }
 
 func (t *startTraces) read(layer imagefs.Digest, hit bool, waited time.Duration, n int) {
-	if t.active.Load() == 0 {
+	if !t.active.Load() {
 		return
 	}
 	now := time.Now()

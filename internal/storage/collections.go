@@ -184,19 +184,17 @@ func (s *Storage) ListQueues(ctx context.Context, workspace identity.WorkspaceID
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return apitypes.QueuePage{}, err
 	}
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.QueuePage{}, err
-	}
-	rows, err := s.queries.ListQueues(ctx, ListQueuesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListQueues(ctx, ListQueuesParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.QueuePage{}, fmt.Errorf("list queues: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.QueuePage{Queues: make([]apitypes.QueueInfo, len(rows))}
 	for n, row := range rows {
 		page.Queues[n] = apitypes.QueueInfo{Name: row.Name, Size: row.Size, OldestMessageAt: optionalTime(row.Oldest)}
 	}
-	if len(rows) == limit {
+	if more {
 		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil
@@ -379,19 +377,17 @@ func (s *Storage) ListMapKeys(ctx context.Context, workspace identity.WorkspaceI
 	if err != nil {
 		return apitypes.MapKeyPage{}, err
 	}
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.MapKeyPage{}, err
-	}
-	keys, err := s.queries.ListMapKeys(ctx, ListMapKeysParams{MapID: id, After: after, Prefix: prefix, MaxRows: maxRows})
+	size := database.PageSize[int32](limit)
+	keys, err := s.queries.ListMapKeys(ctx, ListMapKeysParams{MapID: id, After: after, Prefix: prefix, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.MapKeyPage{}, fmt.Errorf("list map keys: %w", err)
 	}
+	keys, more := database.Page(keys, size)
 	page := apitypes.MapKeyPage{Keys: keys}
 	if page.Keys == nil {
 		page.Keys = []string{}
 	}
-	if len(keys) == limit {
+	if more {
 		page.NextCursor = new(apitypes.EncodeCursor(keys[len(keys)-1]))
 	}
 	return page, nil
@@ -423,14 +419,12 @@ func (s *Storage) ListMaps(ctx context.Context, workspace identity.WorkspaceID, 
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return apitypes.MapPage{}, err
 	}
-	maxRows, err := pageLimit(limit)
-	if err != nil {
-		return apitypes.MapPage{}, err
-	}
-	rows, err := s.queries.ListMaps(ctx, ListMapsParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: maxRows})
+	size := database.PageSize[int32](limit)
+	rows, err := s.queries.ListMaps(ctx, ListMapsParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
 	if err != nil {
 		return apitypes.MapPage{}, fmt.Errorf("list maps: %w", err)
 	}
+	rows, more := database.Page(rows, size)
 	page := apitypes.MapPage{Maps: make([]apitypes.MapInfo, len(rows))}
 	for n, row := range rows {
 		page.Maps[n] = apitypes.MapInfo{
@@ -438,7 +432,7 @@ func (s *Storage) ListMaps(ctx context.Context, workspace identity.WorkspaceID, 
 			NextExpiryAt: optionalTime(row.NextExpiryAt),
 		}
 	}
-	if len(rows) == limit {
+	if more {
 		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
 	}
 	return page, nil

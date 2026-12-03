@@ -195,12 +195,12 @@ func (s *serverSession) adoptedExit(t *testing.T, container string) *hostproto.C
 
 func copyFile(t *testing.T, src string, extra string) string {
 	t.Helper()
-	data, err := os.ReadFile(src) //nolint:gosec // Test inputs.
+	data, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), filepath.Base(src))
-	if err := os.WriteFile(dst, append(data, extra...), 0o755); err != nil { //nolint:gosec // GeeseFS is executable.
+	if err := os.WriteFile(dst, append(data, extra...), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dst
@@ -265,7 +265,7 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 		if workload, mount := e.cgroupOf("lazycloud-"+id), e.cgroupOf(e.mounter(id).ID); filepath.Dir(workload) != slice || filepath.Dir(mount) != slice {
 			t.Fatalf("the workload runs in %s and its mount in %s, not both in %s", workload, mount, slice)
 		}
-		limit, err := os.ReadFile(filepath.Join(slice, "memory.max")) //nolint:gosec // A cgroup file.
+		limit, err := os.ReadFile(filepath.Join(slice, "memory.max"))
 		if err != nil || strings.TrimSpace(string(limit)) != strconv.Itoa(256<<20+hostproto.MounterMemoryBytes) {
 			t.Fatalf("the slice's memory limit is %q (%v), want the container's with its mounter's", limit, err)
 		}
@@ -303,7 +303,7 @@ func TestLargeVolumeFilesReadWhole(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, name := range names {
 			wg.Go(func() {
-				f, err := os.Open(filepath.Join(dir, name)) //nolint:gosec // The test's mount.
+				f, err := os.Open(filepath.Join(dir, name))
 				if err != nil {
 					t.Error(err)
 					return
@@ -835,7 +835,7 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, entry := range entries {
-			body, err := os.ReadFile(filepath.Join(m.Source, entry.Name())) //nolint:gosec // The test's own state.
+			body, err := os.ReadFile(filepath.Join(m.Source, entry.Name()))
 			if err != nil || strings.Contains(string(body), store.accessKey) || strings.Contains(string(body), store.secretKey) {
 				t.Fatalf("the mount container holds %s: %s (%v)", entry.Name(), body, err)
 			}
@@ -861,7 +861,7 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	var body []byte
 	testkit.Eventually(t, linked+" is linked once read whole", func() bool {
 		var err error
-		body, err = os.ReadFile(linked) //nolint:gosec // The test's own volume.
+		body, err = os.ReadFile(linked)
 		return err == nil
 	})
 	if got := sha256.Sum256(body); `"`+hex.EncodeToString(got[:])+`"` != sum {
@@ -889,9 +889,18 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	})
 }
 
+// A stopping mount has its flush window, longer than testkit's limit,
+// before Docker kills it.
 func (e *env) mountStops(container string) {
 	e.t.Helper()
-	testkit.Eventually(e.t, "the mount stops", func() bool { return len(e.mounters(true, container)) == 0 })
+	defer func() {
+		if e.t.Failed() {
+			e.dumpMounts()
+		}
+	}()
+	testkit.EventuallyWithin(e.t, 2*mounterFlushSeconds*time.Second, "the mount stops", func() bool {
+		return len(e.mounters(true, container)) == 0
+	})
 }
 
 func (e *env) dumpMounts() {

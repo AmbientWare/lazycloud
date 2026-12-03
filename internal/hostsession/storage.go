@@ -159,7 +159,7 @@ func (sess *session) ensureGrant(ctx context.Context, workspace identity.Workspa
 
 func (sess *session) sendGrant(workspace identity.WorkspaceID, g *hostGrant) error {
 	if err := sess.stream.Send(g.msg); err != nil {
-		return err //nolint:wrapcheck // The stream's status ends the session.
+		return err
 	}
 	g.sentAt = time.Now()
 	sess.grants[workspace] = g
@@ -308,11 +308,6 @@ func (s *Server) ReleaseDisk(ctx context.Context, req *hostproto.ReleaseDiskRequ
 	return &hostproto.ReleaseDiskResponse{}, nil
 }
 
-var diskOperations = map[hostproto.DiskOperation]apitypes.DiskOperation{ //nolint:gochecknoglobals // constant table
-	hostproto.DiskOperation_DISK_OPERATION_PUBLISH: apitypes.DiskOperationPublish,
-	hostproto.DiskOperation_DISK_OPERATION_RELEASE: apitypes.DiskOperationRelease,
-}
-
 // RecordDiskFailure records or clears the holder's last disk failure.
 func (s *Server) RecordDiskFailure(ctx context.Context, req *hostproto.RecordDiskFailureRequest) (*hostproto.RecordDiskFailureResponse, error) {
 	container, disk, err := parseDiskCall(req.GetContainerId(), req.GetDiskId())
@@ -321,7 +316,10 @@ func (s *Server) RecordDiskFailure(ctx context.Context, req *hostproto.RecordDis
 	}
 	var failure *storage.DiskFailure
 	if f := req.GetFailure(); f != nil {
-		operation, ok := diskOperations[f.GetOperation()]
+		operation, ok := map[hostproto.DiskOperation]apitypes.DiskOperation{
+			hostproto.DiskOperation_DISK_OPERATION_PUBLISH: apitypes.DiskOperationPublish,
+			hostproto.DiskOperation_DISK_OPERATION_RELEASE: apitypes.DiskOperationRelease,
+		}[f.GetOperation()]
 		if !ok {
 			return nil, status.Errorf(codes.InvalidArgument, "unknown disk operation %s", f.GetOperation())
 		}

@@ -2,9 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -28,11 +25,9 @@ func (s *server) RunTask(ctx context.Context, req RunTaskRequestObject) (RunTask
 	return taskRun{ctx: ctx, server: s, workspace: ws.ID, task: tasks[0], wait: invokeWait(req.Params.WaitSeconds)}, nil
 }
 
-const runWriteTimeout = 30 * time.Second
-
 type taskRun struct {
 	// ctx is the request's context; the generated visitor does not pass one.
-	ctx       context.Context //nolint:containedctx // Lives for one response.
+	ctx       context.Context // Lives for one response.
 	server    *server
 	workspace identity.WorkspaceID
 	task      execution.Task
@@ -40,25 +35,10 @@ type taskRun struct {
 }
 
 func (t taskRun) VisitRunTaskResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	flush := http.NewResponseController(w)
-	enc := json.NewEncoder(w)
-	write := func(event apitypes.TaskRunEvent) error {
-		if err := extendWriteDeadline(flush, runWriteTimeout); err != nil {
-			return err
-		}
-		if err := enc.Encode(event); err != nil {
-			return fmt.Errorf("write task event: %w", err)
-		}
-		if err := flush.Flush(); err != nil {
-			return fmt.Errorf("flush task event: %w", err)
-		}
-		return nil
-	}
+	out := startNDJSON(w)
 	admitted := execution.APITask(t.task)
-	if err := write(apitypes.TaskRunEvent{Task: &admitted}); err != nil {
-		return nil //nolint:nilerr // The client is gone.
+	if err := out.write(apitypes.TaskRunEvent{Task: &admitted}); err != nil {
+		return nil
 	}
 	exec := t.server.owners.Execution
 	if t.wait > 0 {
@@ -68,24 +48,11 @@ func (t taskRun) VisitRunTaskResponse(w http.ResponseWriter) error {
 			execution.LogSource{Kind: execution.LogsOfTask, ID: uuid.UUID(t.task.ID)},
 			execution.LogQuery{Follow: true, Heartbeat: logHeartbeat},
 			func(batch []execution.LogEntry) error {
-				if err := extendWriteDeadline(flush, runWriteTimeout); err != nil {
-					return err
+				lines := make([]any, len(batch))
+				for n, entry := range batch {
+					lines[n] = apitypes.TaskRunEvent{Log: new(logEntryOut(entry))}
 				}
-				if len(batch) == 0 {
-					if _, err := w.Write([]byte("\n")); err != nil {
-						return fmt.Errorf("write heartbeat: %w", err)
-					}
-				}
-				for _, entry := range batch {
-					log := logEntryOut(entry)
-					if err := enc.Encode(apitypes.TaskRunEvent{Log: &log}); err != nil {
-						return fmt.Errorf("write log entry: %w", err)
-					}
-				}
-				if err := flush.Flush(); err != nil {
-					return fmt.Errorf("flush log entries: %w", err)
-				}
-				return nil
+				return out.write(lines...)
 			})
 		if err != nil && follow.Err() == nil {
 			t.warn("task run log stream ended early", err)
@@ -108,18 +75,10 @@ func (t taskRun) VisitRunTaskResponse(w http.ResponseWriter) error {
 			final.Result = new(t.server.payloadOut(t.ctx, task.ID, result))
 		}
 	}
-	_ = write(final) //nolint:errcheck // The client is gone if this fails.
+	_ = out.write(final)
 	return nil
 }
 
 func (t taskRun) warn(msg string, err error) {
 	t.server.logger.WarnContext(t.ctx, msg, "task", uuid.UUID(t.task.ID), "error", err)
-}
-
-func extendWriteDeadline(rc *http.ResponseController, timeout time.Duration) error {
-	err := rc.SetWriteDeadline(time.Now().Add(timeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("extend the write deadline: %w", err)
-	}
-	return nil
 }

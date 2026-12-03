@@ -15,7 +15,7 @@ func machineConfig() compute.Config {
 	return compute.Config{InstallURL: "https://lazycloud.test", ServerAddress: "hosts.lazycloud.test:443"}
 }
 
-var machineCapacity = compute.Capacity{CPUMillis: 8000, MemoryBytes: 16 * gib} //nolint:gochecknoglobals // Test constant.
+var machineCapacity = compute.Capacity{CPUMillis: 8000, MemoryBytes: 16 * gib}
 
 func joinMachine(t *testing.T, o owners, account identity.UserID, workspaces ...uuid.UUID) (compute.HostID, string) {
 	t.Helper()

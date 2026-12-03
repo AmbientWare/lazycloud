@@ -367,10 +367,10 @@ func TestDrainNeverOverlapsConcurrentClaims(t *testing.T) {
 					var id uuid.UUID
 					err := tx.QueryRow(ctx, "select id from containers where id = $1 and state = 'ready' for share", containers[i]).Scan(&id)
 					if err != nil {
-						return err //nolint:wrapcheck // pgx.ErrNoRows means the drain won.
+						return err
 					}
 					if _, err := tx.Exec(ctx, "select pg_sleep(0.01)"); err != nil {
-						return err //nolint:wrapcheck // Test helper.
+						return err
 					}
 					attemptOn(t, tx, f, id, 0) //nolint:contextcheck // ctx is t.Context().
 					return nil

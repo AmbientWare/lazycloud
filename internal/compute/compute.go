@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -105,7 +104,7 @@ func (c Config) CheckFleet() error {
 		return nil
 	}
 	u, err := url.Parse(c.InstallURL)
-	if c.InstallURL == "" || err != nil || u.Scheme != "https" || hostproto.LoopbackAddress(u.Hostname()) || strings.HasSuffix(u.Hostname(), ".localhost") {
+	if c.InstallURL == "" || err != nil || u.Scheme != "https" || hostproto.LocalName(u.Hostname()) {
 		return errors.New("LAZYCLOUD_INSTALL_URL must be the public https origin cloud instances download the agent from")
 	}
 	if c.ServerAddress == "" || PlaintextAgents(c.ServerAddress, false) || c.ServerPlaintext {

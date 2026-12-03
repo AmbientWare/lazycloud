@@ -149,7 +149,7 @@ func (o *Observability) StoreSamples(ctx context.Context, samples []MetricSample
 		p.ContainerIds[i] = uuid.UUID(s.Container)
 		p.HostIds[i] = uuid.UUID(s.Host)
 		p.SampledAt[i] = s.ReceivedAt
-		p.IntervalMs[i] = int32(min(s.IntervalMs, math.MaxInt32)) //nolint:gosec // Clamped.
+		p.IntervalMs[i] = int32(min(s.IntervalMs, math.MaxInt32))
 		p.CpuUsageUsec[i] = clamp(s.CPUUsageUsec)
 		p.MemoryRssBytes[i] = clamp(s.MemoryRSS)
 		p.MemorySwapBytes[i] = clamp(s.MemorySwap)
@@ -181,7 +181,7 @@ func (o *Observability) StoreSamples(ctx context.Context, samples []MetricSample
 	return stored, nil
 }
 
-func clamp(v uint64) int64 { return int64(min(v, math.MaxInt64)) } //nolint:gosec // Clamped.
+func clamp(v uint64) int64 { return int64(min(v, math.MaxInt64)) }
 
 const (
 	sampleRetention = time.Hour

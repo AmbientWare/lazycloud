@@ -133,7 +133,7 @@ func (c *frameCache) prefetch(name string, reads []frameKey, parent oteltrace.Sp
 	}
 	c.prefetches[name] = stop
 	c.pmu.Unlock()
-	c.background.Go(func() { //nolint:contextcheck // a prefetch lives with the cache, not the call
+	c.background.Go(func() {
 		defer func() {
 			cancel()
 			c.pmu.Lock()

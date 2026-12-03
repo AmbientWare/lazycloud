@@ -9,7 +9,7 @@ import (
 func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body) //nolint:errchkjson // The client is gone if this fails.
+	_ = json.NewEncoder(w).Encode(body) // The client is gone if this fails.
 }
 
 // WriteError answers with status and an Error of code and message.

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/moby/moby/client"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -58,14 +57,12 @@ const platformListTimeout = 5 * time.Second
 func (a *Agent) runningPlatformImages(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, platformListTimeout)
 	defer cancel()
-	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
-		Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID),
-	})
+	list, err := a.hostContainers(ctx, false)
 	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
+		return nil, err
 	}
 	var out []string
-	for _, summary := range list.Items {
+	for _, summary := range list {
 		switch summary.Labels[labelKind] {
 		case kindMount, kindHolder:
 			if !slices.Contains(out, summary.Image) {

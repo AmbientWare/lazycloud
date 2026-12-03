@@ -30,7 +30,8 @@ select coalesce(max(generation), 0)::int + 1 from cloud_authorizations where con
 
 -- name: SetConnectionPhase :one
 update cloud_connections
-set phase = @phase, revision = revision + 1, next_step_at = sqlc.narg(next_step_at),
+set phase = @phase, revision = revision + 1,
+    next_step_at = now() + make_interval(secs => sqlc.narg(step_delay_seconds)::float8),
     step_attempts = @step_attempts, action_url = sqlc.narg(action_url), action_label = sqlc.narg(action_label),
     updated_at = now()
 where id = @id

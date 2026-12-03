@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -90,7 +91,7 @@ func TestChangeListenerSurvivesIdleAndRecoversFromALostConnection(t *testing.T) 
 		t.Fatalf("idle checks reset the stream: %s", reason)
 	}
 
-	f.exec1("select pg_terminate_backend($1)", pid)
+	dbtest.Exec(t, f.pool, "select pg_terminate_backend($1)", pid)
 	select {
 	case <-sub.Reset():
 	case <-time.After(10 * time.Second):

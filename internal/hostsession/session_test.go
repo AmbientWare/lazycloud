@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -167,10 +166,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	g := grpc.NewServer(append(srv.ServerOptions(), grpc.StatsHandler(otelgrpc.NewServerHandler(
 		otelgrpc.WithTracerProvider(provider), otelgrpc.WithPropagators(propagation.TraceContext{}))))...)
 	hostproto.RegisterHostServiceServer(g, srv)
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := testkit.Listen(t)
 	runCtx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = listener.Run(runCtx) })
@@ -214,16 +210,20 @@ func (h *harness) enroll() (compute.HostID, context.Context) {
 
 func (h *harness) startingContainer(host compute.HostID) (identity.WorkspaceID, execution.ContainerID) {
 	h.t.Helper()
-	return h.startingContainerWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
+	ws, container := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "environment": {"MODE": "test"},
 		  "concurrency": 2, "timeout_seconds": 60, "max_pending_tasks": 10}`)
+	return ws, execution.ContainerID(container)
 }
 
-func (h *harness) startingContainerWith(host compute.HostID, spec string) (identity.WorkspaceID, execution.ContainerID) {
+// startingWith seeds a starting container of an active release with spec on
+// host, in a workspace of its own: "ws" for the test's first, numbered after.
+func (h *harness) startingWith(host compute.HostID, spec string) (identity.WorkspaceID, uuid.UUID) {
 	h.t.Helper()
 	ctx := h.t.Context()
 	var ws, release, container uuid.UUID
 	err := h.pool.QueryRow(ctx, `
-with ws as (insert into workspaces (name) values ('ws') returning id),
+with ws as (insert into workspaces (name)
+            select 'ws' || case count(*) when 0 then '' else '-' || count(*) end from workspaces returning id),
      app as (insert into apps (workspace_id, name, state) select id, 'reports', 'active' from ws returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'summarize', 'active' from app returning id),
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
@@ -233,32 +233,68 @@ select ws.id, rel.id from ws, rel`, spec).Scan(&ws, &release)
 		h.t.Fatal(err)
 	}
 	dbtest.OwnWorkspaces(h.t, h.pool)
-	if _, err := h.pool.Exec(ctx, "update workloads set active_release_id = $1, next_version = 2", release); err != nil {
-		h.t.Fatal(err)
-	}
 	err = h.pool.QueryRow(ctx, `
+with wl as (update workloads set active_release_id = $2, next_version = 2
+            where id = (select workload_id from releases where id = $2) returning id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
-values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 2, 1000, 1 << 28, now()) returning id`, ws, release, uuid.UUID(host)).Scan(&container)
+select $1, $2, wl.id, 'starting', $3, coalesce(($4::jsonb->>'concurrency')::int, 1), 1000, 1 << 28, now() from wl returning id`,
+		ws, release, uuid.UUID(host), spec).Scan(&container)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	return identity.WorkspaceID(ws), execution.ContainerID(container)
+	return identity.WorkspaceID(ws), container
 }
 
 type hostStream = grpc.BidiStreamingClient[hostproto.HostMessage, hostproto.ServerMessage]
 
 func open(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, containers ...*hostproto.ContainerReport) hostStream {
 	t.Helper()
+	return openHello(t, ctx, client, &hostproto.Hello{BootId: "boot-1", Containers: containers})
+}
+
+func openHello(t *testing.T, ctx context.Context, client hostproto.HostServiceClient, hello *hostproto.Hello) hostStream {
+	t.Helper()
 	stream, err := client.Session(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: &hostproto.Hello{
-		BootId: "boot-1", Capacity: &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}, Containers: containers,
-	}}}); err != nil {
+	if hello.Capacity == nil {
+		hello.Capacity = &hostproto.Capacity{CpuMillis: 4000, MemoryBytes: 8 << 30}
+	}
+	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Hello{Hello: hello}}); err != nil {
 		t.Fatal(err)
 	}
 	return stream
+}
+
+func reportReady(t *testing.T, stream hostStream, container execution.ContainerID) {
+	t.Helper()
+	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
+		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runningTask marks the containers ready and returns the one task it
+// submits and claims in container.
+func (h *harness) runningTask(ctx context.Context, ws identity.WorkspaceID, container execution.ContainerID) execution.TaskID {
+	h.t.Helper()
+	if _, err := h.pool.Exec(ctx, "update containers set state = 'ready', ready_at = now()"); err != nil {
+		h.t.Fatal(err)
+	}
+	tasks, err := h.execution.Submit(ctx, execution.SubmitRequest{
+		Workspace: ws, App: "reports", Function: "summarize",
+		Inputs: []execution.TaskInput{{Payload: execution.Payload{Encoding: execution.EncodingJSON, Data: []byte(`{"args": []}`)}}},
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	claim, err := h.client.ClaimTasks(ctx, &hostproto.ClaimTasksRequest{ContainerId: container.String(), MaxTasks: 1})
+	if err != nil || len(claim.GetTasks()) != 1 || claim.GetTasks()[0].GetRootTaskId() != tasks[0].ID.String() {
+		h.t.Fatalf("claim %v, %v", claim, err)
+	}
+	return tasks[0].ID
 }
 
 func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
@@ -278,8 +314,8 @@ func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
 		return msg
 	case err := <-failed:
 		t.Fatalf("receive: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no command within 5s")
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("timed out waiting for a command")
 	}
 	return nil
 }
@@ -332,11 +368,7 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 	ws, container := h.startingContainer(host)
 	stream := open(t, ctx, h.client)
 	receive(t, stream)
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
-		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	reportReady(t, stream, container)
 
 	tasks, err := h.execution.Submit(t.Context(), execution.SubmitRequest{
 		Workspace: ws, App: "reports", Function: "summarize",
@@ -411,11 +443,7 @@ func TestPickledResultsKeepOnlyAValidDisplay(t *testing.T) {
 	ws, container := h.startingContainer(host)
 	stream := open(t, ctx, h.client)
 	receive(t, stream)
-	if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_Container{Container: &hostproto.ContainerReport{
-		ContainerId: container.String(), Phase: hostproto.ContainerPhase_CONTAINER_PHASE_READY, ObservedAt: timestamppb.Now(),
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	reportReady(t, stream, container)
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nchart"))
 	displays := []struct {
 		raw  string

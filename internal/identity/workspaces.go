@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 )
@@ -162,7 +163,7 @@ type DeletingWorkspace struct {
 // DeletingWorkspaces returns up to limit workspaces being deleted, oldest
 // request first.
 func (i *Identity) DeletingWorkspaces(ctx context.Context, limit int) ([]DeletingWorkspace, error) {
-	rows, err := i.queries.DeletingWorkspaces(ctx, int32(limit)) //nolint:gosec // Small constant.
+	rows, err := i.queries.DeletingWorkspaces(ctx, arith.ClampInt32(limit))
 	if err != nil {
 		return nil, fmt.Errorf("list deleting workspaces: %w", err)
 	}

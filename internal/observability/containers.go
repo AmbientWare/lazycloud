@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -260,11 +261,7 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 	if len(ids) > maxLifecycles {
 		return nil, fmt.Errorf("%w: at most %d containers", ErrInvalidRange, maxLifecycles)
 	}
-	raw := make([]uuid.UUID, len(ids))
-	for i, id := range ids {
-		raw[i] = uuid.UUID(id)
-	}
-	rows, err := o.queries.ContainerLifecycles(ctx, ContainerLifecyclesParams{WorkspaceID: uuid.UUID(ws), Ids: raw})
+	rows, err := o.queries.ContainerLifecycles(ctx, ContainerLifecyclesParams{WorkspaceID: uuid.UUID(ws), Ids: database.IDs[uuid.UUID](ids)})
 	if err != nil {
 		return nil, fmt.Errorf("read containers: %w", err)
 	}

@@ -59,7 +59,7 @@ func (s *server) ListFleetNodes(ctx context.Context, req ListFleetNodesRequestOb
 	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := pick.Or(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultLimit)
 	nodes, err := s.owners.Compute.FleetNodes(ctx, after, limit+1)
 	if err != nil {
 		return nil, err

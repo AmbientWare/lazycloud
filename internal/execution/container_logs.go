@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // ChannelContainerLog wakes followers of a release's container output; the
@@ -74,7 +74,7 @@ func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID
 // PruneContainerLogs deletes up to limit lines written before before, the
 // oldest first, and returns how many it deleted.
 func (e *Execution) PruneContainerLogs(ctx context.Context, before time.Time, limit int) (int, error) {
-	n, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{Before: before, MaxRows: pick.ClampInt32(limit)})
+	n, err := e.queries.PruneContainerLogs(ctx, PruneContainerLogsParams{Before: before, MaxRows: arith.ClampInt32(limit)})
 	if err != nil {
 		return 0, fmt.Errorf("prune container logs: %w", err)
 	}
@@ -85,7 +85,7 @@ func (e *Execution) PruneContainerLogs(ctx context.Context, before time.Time, li
 // workspace, after the cursor, in order.
 func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, request uuid.UUID, after int64, limit int) ([]ContainerLogEntry, error) {
 	rows, err := e.queries.RequestLogsAfter(ctx, RequestLogsAfterParams{
-		RequestID: &request, WorkspaceID: workspace, After: after, MaxEntries: pick.ClampInt32(min(limit, 1000)),
+		RequestID: &request, WorkspaceID: workspace, After: after, MaxEntries: arith.ClampInt32(min(limit, 1000)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read request logs: %w", err)

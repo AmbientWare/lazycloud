@@ -126,12 +126,8 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 const claimInFlightGrace = 60 * time.Second
 
 func (e *Execution) loseOmittedAttempts(ctx context.Context, tx pgx.Tx, report ContainerReport) error {
-	reported := make([]uuid.UUID, len(report.Running))
-	for n, a := range report.Running {
-		reported[n] = uuid.UUID(a)
-	}
 	omitted, err := e.queries.WithTx(tx).OmittedRunningAttempts(ctx, OmittedRunningAttemptsParams{
-		ContainerID: uuid.UUID(report.Container), ObservedAt: report.ObservedAt, Reported: reported,
+		ContainerID: uuid.UUID(report.Container), ObservedAt: report.ObservedAt, Reported: database.IDs[uuid.UUID](report.Running),
 		GraceSeconds: claimInFlightGrace.Seconds(),
 	})
 	if err != nil {
@@ -158,11 +154,7 @@ func endedAttempts(ctx context.Context, q *Queries, container ContainerID, runni
 	if len(running) == 0 {
 		return nil, nil
 	}
-	ids := make([]uuid.UUID, len(running))
-	for n, a := range running {
-		ids[n] = uuid.UUID(a)
-	}
-	rows, err := q.AttemptStates(ctx, ids)
+	rows, err := q.AttemptStates(ctx, database.IDs[uuid.UUID](running))
 	if err != nil {
 		return nil, fmt.Errorf("read attempt states: %w", err)
 	}
@@ -171,12 +163,12 @@ func endedAttempts(ctx context.Context, q *Queries, container ContainerID, runni
 		durable[row.ID] = row
 	}
 	var cancel []CancelCommand
-	for _, id := range ids {
-		row, ok := durable[id]
+	for _, id := range running {
+		row, ok := durable[uuid.UUID(id)]
 		if ok && row.ContainerID == uuid.UUID(container) && AttemptState(row.State) == AttemptRunning {
 			continue
 		}
-		cancel = append(cancel, CancelCommand{Container: container, Attempt: AttemptID(id)})
+		cancel = append(cancel, CancelCommand{Container: container, Attempt: id})
 	}
 	return cancel, nil
 }

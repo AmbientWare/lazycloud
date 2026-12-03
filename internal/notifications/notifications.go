@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // Channel wakes delivery when a message is queued; the payload is empty.
@@ -101,7 +101,7 @@ func Discard(ctx context.Context, tx pgx.Tx, ids []MessageID) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if _, err := New(tx).DiscardQueued(ctx, uuids(ids)); err != nil {
+	if _, err := New(tx).DiscardQueued(ctx, database.IDs[uuid.UUID](ids)); err != nil {
 		return fmt.Errorf("discard queued email: %w", err)
 	}
 	return nil
@@ -113,7 +113,7 @@ func States(ctx context.Context, db DBTX, ids []MessageID) (map[MessageID]Delive
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := New(db).DeliveryStates(ctx, uuids(ids))
+	rows, err := New(db).DeliveryStates(ctx, database.IDs[uuid.UUID](ids))
 	if err != nil {
 		return nil, fmt.Errorf("read delivery states: %w", err)
 	}
@@ -121,14 +121,6 @@ func States(ctx context.Context, db DBTX, ids []MessageID) (map[MessageID]Delive
 		out[MessageID(row.ID)] = DeliveryState(row.State)
 	}
 	return out, nil
-}
-
-func uuids(ids []MessageID) []uuid.UUID {
-	out := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		out[n] = uuid.UUID(id)
-	}
-	return out
 }
 
 // Notifications delivers the outbox.
@@ -233,7 +225,7 @@ func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome
 	default:
 		n.logger.WarnContext(ctx, "email delivery will retry", "message_id", id.String(), "attempts", row.Attempts, "error", sendErr)
 		_, err := n.queries.MarkRetry(settleCtx, MarkRetryParams{
-			DelaySeconds: retryDelay(int(row.Attempts)).Seconds(), LastError: database.Truncate(sendErr.Error(), maxError),
+			DelaySeconds: arith.Doubled(retryBase, retryCap, int(row.Attempts)-1).Seconds(), LastError: database.Truncate(sendErr.Error(), maxError),
 			ID: row.ID, Attempts: row.Attempts,
 		})
 		if err != nil {
@@ -241,10 +233,6 @@ func (n *Notifications) deliverOne(ctx context.Context, row ClaimDueRow) outcome
 		}
 		return outcome{verdict: verdictRetry}
 	}
-}
-
-func retryDelay(attempts int) time.Duration {
-	return pick.Doubled(retryBase, retryCap, attempts-1)
 }
 
 // Purge empties the bodies of messages settled more than BodyRetention ago

@@ -33,6 +33,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func layerTar(t *testing.T, name string, contents []byte) []byte {
@@ -260,15 +261,6 @@ func withEnv(value string) apitypes.ImageDefinition {
 	return def
 }
 
-func (f fixture) count(t *testing.T, query string, args ...any) int {
-	t.Helper()
-	var n int
-	if err := f.pool.QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 func queryValue(t *testing.T, raw, key string) string {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -431,10 +423,10 @@ func TestImagePublishesOnceEveryLayerIsConverted(t *testing.T) {
 	if n := f.publish(t, host, container, repository, pushImage(t, repository+":second", onBase(t, base))); n != 1 {
 		t.Fatalf("an image on a converted base converts %d layers, want 1", n)
 	}
-	if n := f.count(t, "select count(*) from image_layers"); n != 4 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers"); n != 4 {
 		t.Fatalf("two images sharing two layers have %d pairs, want 4", n)
 	}
-	if n := f.count(t, "select count(*) from image_layer_uploads"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads"); n != 0 {
 		t.Fatalf("%d uploads are left after both published", n)
 	}
 }
@@ -481,10 +473,10 @@ func TestConcurrentConversionsOfOneLayerEndWithOneRecord(t *testing.T) {
 	}
 	wg.Wait()
 	baseBlob := builds[0].uploads[0].Blob
-	if n := f.count(t, "select count(*) from image_layers where blob_digest = $1", baseBlob); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where blob_digest = $1", baseBlob); n != 1 {
 		t.Fatalf("the shared layer has %d pairs", n)
 	}
-	if n := f.count(t, "select count(*) from image_reference_layers r join image_layers l on l.id = r.layer_id where l.blob_digest = $1", baseBlob); n != 2 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_layers r join image_layers l on l.id = r.layer_id where l.blob_digest = $1", baseBlob); n != 2 {
 		t.Fatalf("both images use the one pair: %d", n)
 	}
 	var loser uuid.UUID
@@ -497,7 +489,7 @@ func TestConcurrentConversionsOfOneLayerEndWithOneRecord(t *testing.T) {
 	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layer_uploads where id = $1", loser); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads where id = $1", loser); n != 0 {
 		t.Fatal("the sweep kept the losing upload")
 	}
 	if _, err := f.storage.LayerSize(t.Context(), loser, storage.LayerData); !errors.Is(err, storage.ErrNotFound) {
@@ -529,7 +521,7 @@ func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 	if n := f.publish(t, machine, container, own, pushImage(t, own+":built", onBase(t, base))); n != 2 {
 		t.Fatalf("converted %d layers, want 2", n)
 	}
-	if n := f.count(t, "select count(*) from image_layers where workspace_id = $1", uuid.UUID(a)); n != 2 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id = $1", uuid.UUID(a)); n != 2 {
 		t.Fatalf("the customer host's pairs are its workspace's: %d", n)
 	}
 
@@ -558,7 +550,7 @@ func TestCustomerHostLayersServeOnlyTheirWorkspace(t *testing.T) {
 	if err != nil || build.Status != images.BuildFailed || !strings.Contains(build.Failure, "the image config names") {
 		t.Fatalf("the build fails naming the mismatch: %+v %v", build, err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where workspace_id is null"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is null"); n != 0 {
 		t.Fatalf("%d pairs were recorded for everyone", n)
 	}
 }
@@ -583,10 +575,10 @@ func TestLayerUploadsAreBoundedAndAbortedWithTheirBuild(t *testing.T) {
 	if _, err := f.images.CompleteBuild(t.Context(), host, container, images.BuildOutcome{Failure: "the upload failed"}); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layer_uploads where expires_at > now() + interval '50 minutes' and expires_at <= now() + interval '1 hour'"); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads where expires_at > now() + interval '50 minutes' and expires_at <= now() + interval '1 hour'"); n != 1 {
 		t.Fatalf("%d uploads end when their URLs lapse", n)
 	}
-	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil || f.count(t, "select count(*) from image_layer_uploads") != 1 {
+	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil || dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads") != 1 {
 		t.Fatalf("the sweep deleted an upload whose URLs still write: %v", err)
 	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, uploads[0].DataParts[0], bytes.NewReader(h.done[uploads[0].Blob][0]))
@@ -698,14 +690,14 @@ values ('oldest-source', 'amd64', 'oldest-amd64'), ('old-source', 'amd64', 'old-
 	if err := f.images.SweepLayers(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where unreferenced_since is not null and id = any($1)", []uuid.UUID{stale, recent, idle, superseded}); n != 4 ||
-		f.count(t, "select count(*) from image_layers where unreferenced_since is not null") != 4 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null and id = any($1)", []uuid.UUID{stale, recent, idle, superseded}); n != 4 ||
+		dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null") != 4 {
 		t.Fatalf("pairs in their grace period: want stale, recent, idle and the superseded managed image only")
 	}
-	if f.count(t, "select count(*) from image_reference_uses where reference = 'old'") != 0 {
+	if dbtest.One[int](t, f.pool, "select count(*) from image_reference_uses where reference = 'old'") != 0 {
 		t.Fatal("a use older than the grace period stays")
 	}
-	if f.count(t, "select count(*) from image_layers where id = any($1) and unreferenced_since is null", []uuid.UUID{live, shared, started, newest, onlyArm, running}) != 6 {
+	if dbtest.One[int](t, f.pool, "select count(*) from image_layers where id = any($1) and unreferenced_since is null", []uuid.UUID{live, shared, started, newest, onlyArm, running}) != 6 {
 		t.Fatal("a pinned, shared or started pair started its grace period")
 	}
 	if _, err := f.pool.Exec(ctx, "update image_layers set unreferenced_since = now() - interval '25 hours' where id = $1", stale); err != nil {
@@ -714,19 +706,19 @@ values ('oldest-source', 'amd64', 'oldest-amd64'), ('old-source', 'amd64', 'old-
 	if err := f.images.SweepLayers(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where id = $1", stale); n != 0 || f.count(t, "select count(*) from image_layer_uploads") != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where id = $1", stale); n != 0 || dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads") != 0 {
 		t.Fatal("the stale pair was not retired and deleted")
 	}
-	if n := f.count(t, "select count(*) from image_layers where id = any($1)", []uuid.UUID{live, recent}); n != 2 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where id = any($1)", []uuid.UUID{live, recent}); n != 2 {
 		t.Fatal("a live or recently used pair was retired")
 	}
 	if _, err := f.storage.LayerSize(ctx, stale, storage.LayerIndex); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("the retired pair is still stored: %v", err)
 	}
-	if n := f.count(t, "select count(*) from image_reference_layers where reference = $1", gone); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_layers where reference = $1", gone); n != 0 {
 		t.Fatal("a reference that used the retired pair keeps some of its layers")
 	}
-	if n := f.count(t, "select count(*) from image_reference_layers where reference = $1", pinned); n != 2 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_layers where reference = $1", pinned); n != 2 {
 		t.Fatalf("the pinned reference has %d layers, want 2", n)
 	}
 
@@ -737,25 +729,16 @@ values ('oldest-source', 'amd64', 'oldest-amd64'), ('old-source', 'amd64', 'old-
 	if err := f.images.SweepLayers(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where id = $1 and unreferenced_since is null", recent); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where id = $1 and unreferenced_since is null", recent); n != 1 {
 		t.Fatal("a pair used again is still in its grace period")
 	}
 }
 
 func readIndex(t *testing.T, target string) imagefs.Index {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("read index: %s %v", resp.Status, err)
+	status, b, _ := testkit.Get(t, target, nil)
+	if status != http.StatusOK {
+		t.Fatalf("read index: status %d", status)
 	}
 	ix, err := imagefs.Unmarshal(b)
 	if err != nil {

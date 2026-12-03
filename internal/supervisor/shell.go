@@ -27,7 +27,7 @@ const (
 
 const originCheckedByAgent = true
 
-var termPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`) //nolint:gochecknoglobals // constant pattern
+var termPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 
 type shellMessage struct {
 	Type    string  `json:"type"`
@@ -139,7 +139,7 @@ func (c *control) openShell(w http.ResponseWriter, r *http.Request) error {
 	conn.SetReadLimit(maxShellMessage)
 	ctx := c.ctx
 	l := currentLogin()
-	cmd := exec.Command(l.shell) //nolint:gosec,noctx // the login shell; its group is signalled explicitly
+	cmd := exec.Command(l.shell)
 	cmd.Args = []string{loginArgv0(l.shell)}
 	cmd.Dir = sessionDir(l)
 	cmd.Env = loginEnvironment(c.env, l, "TERM="+term)

@@ -83,7 +83,7 @@ func (s *server) ListTokens(ctx context.Context, req ListTokensRequestObject) (L
 	if err != nil {
 		return nil, err
 	}
-	page, err := s.owners.Identity.ListTokens(ctx, p, pick.Or(req.Params.IncludeDevice, true), (*identity.TokenID)(req.Params.Cursor), pick.Or(req.Params.Limit, 50))
+	page, err := s.owners.Identity.ListTokens(ctx, p, pick.Or(req.Params.IncludeDevice, true), (*identity.TokenID)(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

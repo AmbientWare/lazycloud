@@ -245,7 +245,7 @@ func (s *server) OpenContainerShell(ctx context.Context, req OpenContainerShellR
 }
 
 type shellSocket struct {
-	ctx       context.Context //nolint:containedctx // Lives for one response.
+	ctx       context.Context // Lives for one response.
 	server    *server
 	container execution.ContainerID
 }
@@ -254,7 +254,7 @@ func (sh shellSocket) VisitOpenContainerShellResponse(w http.ResponseWriter) err
 	ctx, s := sh.ctx, sh.server
 	client, err := s.acceptSocket(ctx, w, requestFrom(ctx))
 	if err != nil {
-		return nil //nolint:nilerr // The refusal is written.
+		return nil
 	}
 	defer func() { _ = client.CloseNow() }()
 	route, err := s.waitReady(ctx, sh.container)
@@ -334,7 +334,7 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 		}
 	}
 	done := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(done)
 		copyMessages(upstream, client)
 	}()
@@ -343,7 +343,7 @@ func relaySockets(ctx context.Context, client, upstream *websocket.Conn) {
 }
 
 func sendSocketError(ctx context.Context, conn *websocket.Conn, message string) {
-	data, _ := json.Marshal(map[string]string{"type": "error", "message": message}) //nolint:errchkjson // A string map encodes.
+	data, _ := json.Marshal(map[string]string{"type": "error", "message": message}) // A string map encodes.
 	_ = conn.Write(ctx, websocket.MessageText, data)
 }
 
@@ -354,7 +354,7 @@ type containerTransport struct {
 }
 
 func (t containerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r) //nolint:wrapcheck // A transport passes errors through.
+	return t.edge.RoundTrip(r.Context(), t.host, t.container, edge.ControlAPI, r)
 }
 
 func (s *server) OpenSshTunnel(ctx context.Context, req OpenSshTunnelRequestObject) (OpenSshTunnelResponseObject, error) {
@@ -363,7 +363,7 @@ func (s *server) OpenSshTunnel(ctx context.Context, req OpenSshTunnelRequestObje
 }
 
 type sshTunnel struct {
-	ctx       context.Context //nolint:containedctx // Lives for one response.
+	ctx       context.Context // Lives for one response.
 	server    *server
 	workspace identity.WorkspaceID
 	app, pod  string
@@ -375,7 +375,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	// server does not time the handshake out while a pod wakes.
 	client, err := s.acceptSocket(ctx, w, requestFrom(ctx))
 	if err != nil {
-		return nil //nolint:nilerr // The refusal is written.
+		return nil
 	}
 	defer func() { _ = client.CloseNow() }()
 	pod, err := s.owners.Execution.PodForSSH(ctx, t.workspace, t.app, t.pod)
@@ -395,7 +395,7 @@ func (t sshTunnel) VisitOpenSshTunnelResponse(w http.ResponseWriter) error {
 	defer release()
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://container/ssh", http.NoBody)
 	if err != nil {
-		return nil //nolint:nilerr // The socket closes.
+		return nil
 	}
 	out.Header.Set("Connection", "Upgrade")
 	out.Header.Set("Upgrade", edge.TunnelProtocol)
@@ -418,7 +418,7 @@ func bridgeTunnel(ctx context.Context, client *websocket.Conn, tunnel io.ReadWri
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		defer close(done)
 		defer cancel()
 		buf := make([]byte, 64<<10)

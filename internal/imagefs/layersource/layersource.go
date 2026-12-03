@@ -72,7 +72,7 @@ func Install(executable string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve the agent executable: %w", err)
 	}
-	release, err := os.ReadFile(filepath.Join(filepath.Dir(exe), Executable)) //nolint:gosec // The agent's own release.
+	release, err := os.ReadFile(filepath.Join(filepath.Dir(exe), Executable))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -82,10 +82,10 @@ func Install(executable string) (bool, error) {
 	if current, err := os.ReadFile(Binary); err == nil && bytes.Equal(current, release) {
 		return false, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(Binary), 0o755); err != nil { //nolint:gosec // Executables are world-readable.
+	if err := os.MkdirAll(filepath.Dir(Binary), 0o755); err != nil {
 		return false, fmt.Errorf("install the snapshotter: %w", err)
 	}
-	if err := os.WriteFile(Binary+".new", release, 0o755); err != nil { //nolint:gosec // An executable.
+	if err := os.WriteFile(Binary+".new", release, 0o755); err != nil {
 		return false, fmt.Errorf("install the snapshotter: %w", err)
 	}
 	if err := os.Rename(Binary+".new", Binary); err != nil {

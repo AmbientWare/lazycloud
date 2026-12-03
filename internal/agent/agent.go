@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,7 +356,7 @@ func Run(ctx context.Context, cfg Config) error {
 	defer a.volumes.close()
 	snapshotter, err := layersource.Dial(layersource.Socket)
 	if err != nil {
-		return err //nolint:wrapcheck // The client names the call.
+		return err
 	}
 	defer func() { _ = snapshotter.Close() }()
 	a.layers = newLayerSources(snapshotter)
@@ -474,16 +476,16 @@ func (a *Agent) goOwned(fn func(context.Context)) {
 }
 
 func (a *Agent) shutdown() {
-	a.mu.Lock()
-	containers := make([]*container, 0, len(a.containers))
-	for _, c := range a.containers {
-		containers = append(containers, c)
-	}
-	a.mu.Unlock()
-	for _, c := range containers {
+	for _, c := range a.trackedContainers() {
 		c.detach()
 	}
 	a.work.Wait()
+}
+
+func (a *Agent) trackedContainers() []*container {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Collect(maps.Values(a.containers))
 }
 
 func (a *Agent) track(c *container) {

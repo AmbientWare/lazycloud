@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type tlsHostService struct {
@@ -86,10 +87,7 @@ func TestAgentDialsTheServerWithVerifiedTLS(t *testing.T) {
 	}
 	server := grpc.NewServer(grpc.Creds(creds))
 	hostproto.RegisterHostServiceServer(server, tlsHostService{})
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := testkit.Listen(t)
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = server.Serve(lis) })
 	t.Cleanup(func() { server.Stop(); wg.Wait() })

@@ -18,9 +18,9 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
@@ -246,16 +246,24 @@ func (a *Agent) removeContainer(ctx context.Context, name string) error {
 	return nil
 }
 
-func (a *Agent) adopt(ctx context.Context) error {
+func (a *Agent) hostContainers(ctx context.Context, all bool) ([]containertypes.Summary, error) {
 	list, err := a.docker.ContainerList(ctx, client.ContainerListOptions{
-		All:     true,
+		All:     all,
 		Filters: client.Filters{}.Add("label", labelHost+"="+a.identity.HostID),
 	})
 	if err != nil {
-		return fmt.Errorf("list containers: %w", err)
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	return list.Items, nil
+}
+
+func (a *Agent) adopt(ctx context.Context) error {
+	list, err := a.hostContainers(ctx, true)
+	if err != nil {
+		return err
 	}
 	var holders []containertypes.Summary
-	for _, summary := range list.Items {
+	for _, summary := range list {
 		switch summary.Labels[labelKind] {
 		case kindMount:
 			continue
@@ -309,7 +317,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 		if summary.State == containertypes.StateCreated {
 			c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: "the agent restarted before the container started"}
 		} else if state, err := a.exitState(ctx, c.dockerName()); err == nil {
-			c.exit.ExitCode = pick.ClampInt32(state.ExitCode)
+			c.exit.ExitCode = arith.ClampInt32(state.ExitCode)
 			if state.OOMKilled {
 				c.exit.Reason = hostproto.ExitReason_EXIT_REASON_OUT_OF_MEMORY
 			}
@@ -323,7 +331,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 			}
 		}
 	}
-	if err := a.volumes.adopt(ctx, list.Items); err != nil {
+	if err := a.volumes.adopt(ctx, list); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(filepath.Join(a.cfg.StateDir, "containers"))

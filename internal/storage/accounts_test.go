@@ -27,6 +27,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 const customerAccount = "222222222222"
@@ -94,11 +95,9 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 	}})
 	c.storage = NewStorage(c.pool, c.cfg, c.compute)
 
-	var user uuid.UUID
-	c.scan(`insert into users (email) values ('connected-' || gen_random_uuid() || '@example.test') returning id`, &user)
+	user := dbtest.One[uuid.UUID](t, c.pool, `insert into users (email) values ('connected-' || gen_random_uuid() || '@example.test') returning id`)
 	c.user = identity.UserID(user)
-	c.scan(`insert into cloud_connections (account_id, aws_account_id, phase) values ($1, $2, 'ready') returning id`,
-		&c.connection, user, customerAccount)
+	c.connection = dbtest.One[uuid.UUID](t, c.pool, `insert into cloud_connections (account_id, aws_account_id, phase) values ($1, $2, 'ready') returning id`, user, customerAccount)
 	c.role, c.externalID = "arn:aws:iam::"+customerAccount+":role/lazycloud-connection-g1", "external-"+uuid.NewString()
 	if _, err := c.pool.Exec(t.Context(), `insert into cloud_authorizations
 		(connection_id, generation, mode, slot, phase, role_arn, external_id, region)
@@ -108,17 +107,9 @@ func newConnectedStorage(t *testing.T) *connectedStorage {
 	return c
 }
 
-func (c *connectedStorage) scan(sql string, into *uuid.UUID, args ...any) {
-	c.t.Helper()
-	if err := c.pool.QueryRow(c.t.Context(), sql, args...).Scan(into); err != nil {
-		c.t.Fatalf("%s: %v", sql, err)
-	}
-}
-
 func (c *connectedStorage) workspace(connection *uuid.UUID) identity.WorkspaceID {
 	c.t.Helper()
-	var id uuid.UUID
-	c.scan(`insert into workspaces (name, connection_id) values ('ws-' || substr(gen_random_uuid()::text, 1, 8), $1) returning id`, &id, connection)
+	id := dbtest.One[uuid.UUID](c.t, c.pool, `insert into workspaces (name, connection_id) values ('ws-' || substr(gen_random_uuid()::text, 1, 8), $1) returning id`, connection)
 	dbtest.OwnWorkspaces(c.t, c.pool)
 	return identity.WorkspaceID(id)
 }
@@ -248,7 +239,7 @@ func TestConnectedWorkspaceKeepsItsStorageInItsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body, _ := get(t, read.Url); status != http.StatusOK || string(body) != "kept in the customer's account" {
+	if status, body, _ := testkit.Get(t, read.Url, nil); status != http.StatusOK || string(body) != "kept in the customer's account" {
 		t.Fatalf("download link: status %d body %q", status, body)
 	}
 

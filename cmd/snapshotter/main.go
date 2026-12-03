@@ -56,7 +56,7 @@ func run(args []string) int {
 		return 1
 	}
 	defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
-	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the standard library's transport
+	transport := http.DefaultTransport.(*http.Transport).Clone() // the standard library's transport
 	transport.MaxIdleConnsPerHost = fetches
 	reserve, err := wipeFrameCacheAndReserveDiskSlots()
 	if err != nil {

@@ -31,7 +31,7 @@ func docker(t *testing.T, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err //nolint:wrapcheck // the test reads the exit status
+	return strings.TrimSpace(string(out)), err
 }
 
 func mustDocker(t *testing.T, args ...string) string {

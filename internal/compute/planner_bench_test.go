@@ -20,7 +20,7 @@ func BenchmarkPlan(b *testing.B) {
 	networks := map[string]Network{"us-east-2": network("us-east-2a", "use2-az1"), "us-west-1": network("us-west-1a", "usw1-az1")}
 	c := NewCompute(pool, nil, Config{Fleet: Fleet{MaxHosts: 1000, StorageRegion: "us-east-1"}})
 	for region, n := range networks {
-		raw, _ := json.Marshal(n) //nolint:errcheck // A Network always encodes.
+		raw, _ := json.Marshal(n)
 		dbtest.Exec(b, pool, "insert into fleet_networks (owner, region, network, checked_at) values ('platform', $1, $2, now())", region, raw)
 		for _, typ := range FleetCatalog() {
 			if price, sold := typ.OnDemandMicros(region); sold {

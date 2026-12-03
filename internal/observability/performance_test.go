@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -24,14 +25,14 @@ func (f *fixture) task(workspace identity.WorkspaceID, workload, release uuid.UU
 			finished = &e
 		}
 	}
-	f.exec1(`insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
+	dbtest.Exec(f.t, f.pool, `insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
 values (uuidv7($5::timestamptz - now()), $1, $2, $3, $4, 1, $5, $6, $7)`,
 		uuid.UUID(workspace), workload, release, status, created, started, finished)
 }
 
 func (f *fixture) container(release uuid.UUID, state string, created time.Time, assigned *time.Time, stopped *time.Time, cpuMillis int64) {
 	f.t.Helper()
-	f.exec1(`with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
+	dbtest.Exec(f.t, f.pool, `with host as (insert into hosts (name, token_hash, state, cpu_millis, memory_bytes)
                      values ('h', sha256(gen_random_uuid()::text::bytea), 'online', 64000, 1 << 40) returning id)
 insert into containers (id, workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, gpu_count, created_at, assigned_at, stopped_at, stop_reason)
 select uuidv7($3::timestamptz - now()), a.workspace_id, $1, r.workload_id, $2,
@@ -94,7 +95,7 @@ func TestWorkloadPerformanceCountsEndpointRequests(t *testing.T) {
 	hour := time.Now().Truncate(time.Hour)
 	early := hour.Add(-2 * time.Hour).Add(10 * time.Minute)
 	for _, r := range []struct{ status, ms int }{{200, 100}, {200, 300}, {503, 50}, {499, 20}} {
-		f.exec1(`insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
+		dbtest.Exec(t, f.pool, `insert into http_requests (id, workspace_id, workload_id, release_id, method, path, status, started_at, duration_ms, request_bytes, response_bytes)
 values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0, 0)`,
 			uuid.UUID(f.workspace), f.workload, f.release, r.status, early, r.ms)
 	}

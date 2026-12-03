@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // An idle scheduler delivers a callback as soon as one is queued, though
@@ -31,7 +32,7 @@ func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(receiver.Close)
-	health, scrape := freeAddr(t), freeAddr(t)
+	health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
 	t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
 	t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
 	ctx, cancel := context.WithCancel(t.Context())

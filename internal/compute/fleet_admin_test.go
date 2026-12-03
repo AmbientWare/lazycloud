@@ -23,8 +23,8 @@ from generate_series(1, $2)`, phase, n)
 		dbtest.Exec(t, pool, "analyze hosts")
 		out := map[string]int{}
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			out["rollout"] = max(out["rollout"], planBuffers(explainPlan(t, pool, mode, fleetRollout, time.Now())))
-			out["nodes"] = max(out["nodes"], planBuffers(explainPlan(t, pool, mode, platformHosts, uuid.Nil, 51)))
+			out["rollout"] = max(out["rollout"], planBuffers(dbtest.Explain(t, pool, mode, fleetRollout, time.Now())))
+			out["nodes"] = max(out["nodes"], planBuffers(dbtest.Explain(t, pool, mode, platformHosts, uuid.Nil, 51)))
 		}
 		return out
 	}

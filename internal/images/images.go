@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
@@ -413,7 +414,7 @@ func (i *Images) buildsAlone(ctx context.Context, q *Queries, workspace identity
 func (i *Images) activeBuild(ctx context.Context, q *Queries, image Image, workspace identity.WorkspaceID, alone bool) (*Build, error) {
 	row, err := q.ActiveBuild(ctx, ActiveBuildParams{ImageDigest: image.digest, Forced: alone, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil //nolint:nilnil // No build runs.
+		return nil, nil // No build runs.
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read active build: %w", err)
@@ -993,13 +994,13 @@ func (i *Images) AppendLogs(ctx context.Context, host compute.HostID, container 
 			return nil
 		}
 		kept := lines[:keep]
-		count := CountBuildLogsParams{ID: build, Bytes: size, Lines: int32(keep)} //nolint:gosec // Bounded by maxLogLines.
+		count := CountBuildLogsParams{ID: build, Bytes: size, Lines: int32(keep)}
 		if keep < len(lines) {
 			kept = append(slices.Clone(kept), LogLine{
 				Data: fmt.Sprintf("build output truncated: an attempt keeps at most %d lines and %d MiB", maxLogLines, maxLogBytes>>20),
 				Time: time.Now(),
 			})
-			count.Bytes, count.Lines = size, int32(maxLogLines+1)-row.LogLines //nolint:gosec // Bounded by maxLogLines.
+			count.Bytes, count.Lines = size, int32(maxLogLines+1)-row.LogLines
 		}
 		if err := q.CountBuildLogs(ctx, count); err != nil {
 			return fmt.Errorf("count build logs: %w", err)
@@ -1018,7 +1019,7 @@ func insertLogs(ctx context.Context, tx pgx.Tx, q *Queries, build uuid.UUID, att
 		data[n], times[n] = l.Data, l.Time
 	}
 	if err := q.InsertBuildLogs(ctx, InsertBuildLogsParams{
-		BuildID: build, Attempt: int32(attempt), Data: data, LoggedAt: times, //nolint:gosec // At most maxAttempts.
+		BuildID: build, Attempt: arith.ClampInt32(attempt), Data: data, LoggedAt: times,
 	}); err != nil {
 		return fmt.Errorf("insert build logs: %w", err)
 	}

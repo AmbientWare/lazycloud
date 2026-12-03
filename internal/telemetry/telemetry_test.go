@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,10 +73,7 @@ func (r *requests) spans() []*tracepb.Span {
 
 func serveCollector(t *testing.T, buffer int) (string, *requests) {
 	t.Helper()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := testkit.Listen(t)
 	recv := &requests{got: make(chan *collector.ExportTraceServiceRequest, buffer)}
 	g := grpc.NewServer()
 	collector.RegisterTraceServiceServer(g, recv)
@@ -89,12 +85,7 @@ func serveCollector(t *testing.T, buffer int) (string, *requests) {
 func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	t.Parallel()
 	addr, recv := serveCollector(t, 16)
-	metricsLis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	metricsAddr := metricsLis.Addr().String()
-	_ = metricsLis.Close()
+	metricsAddr := testkit.FreeAddr(t)
 	tel, err := telemetry.New(t.Context(), telemetry.Config{
 		Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1, MetricsAddr: metricsAddr,
 	})

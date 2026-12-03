@@ -2,6 +2,8 @@ package billing
 
 import (
 	"testing"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 func TestUnfundedAccountsKeepTheirDataThirtyDaysAndAreWarned(t *testing.T) {
@@ -13,8 +15,8 @@ func TestUnfundedAccountsKeepTheirDataThirtyDaysAndAreWarned(t *testing.T) {
 	f.workspace(idle)
 	f.account(owner)
 	f.account(idle)
-	f.exec("insert into volumes (workspace_id, name) values ($1, 'data')", ws)
-	f.exec("update billing_balances set balance_nanos = 0")
+	dbtest.Exec(t, f.pool, "insert into volumes (workspace_id, name) values ($1, 'data')", ws)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0")
 
 	sweep := func() RetentionResult {
 		t.Helper()
@@ -42,7 +44,7 @@ func TestUnfundedAccountsKeepTheirDataThirtyDaysAndAreWarned(t *testing.T) {
 
 	// Credit restored in the window keeps the data and withdraws the
 	// unsent warning.
-	f.exec("update billing_balances set balance_nanos = 1 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 1 where user_id = $1", owner)
 	if result := sweep(); result.Ended != 1 {
 		t.Fatalf("ended %d periods", result.Ended)
 	}
@@ -51,13 +53,13 @@ func TestUnfundedAccountsKeepTheirDataThirtyDaysAndAreWarned(t *testing.T) {
 	}
 
 	// Without credit for the whole period, the workspace's data goes.
-	f.exec("update credit_lots set spent_nanos = amount_nanos where user_id = $1", owner)
-	f.exec("update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update credit_lots set spent_nanos = amount_nanos where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
 	sweep()
 	if expired, err := f.billing.ExpiredUnfunded(t.Context()); err != nil || len(expired) != 0 {
 		t.Fatalf("expired before 30 days: %+v %v", expired, err)
 	}
-	f.exec("update unfunded_periods set started_at = now() - interval '30 days 1 minute'")
+	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = now() - interval '30 days 1 minute'")
 	expired, err := f.billing.ExpiredUnfunded(t.Context())
 	if err != nil || len(expired) != 1 || expired[0].User != owner || len(expired[0].Workspaces) != 1 || expired[0].Workspaces[0] != ws {
 		t.Fatalf("expired %+v %v", expired, err)

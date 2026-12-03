@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
 // usage meters one stopped container of owner that cost about nanos and
@@ -28,6 +30,11 @@ func (f *fixture) account(user uuid.UUID) {
 	if err := ensureAccount(f.t.Context(), f.billing.queries, user); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+func (f *fixture) now() time.Time {
+	f.t.Helper()
+	return dbtest.One[time.Time](f.t, f.pool, "select now()")
 }
 
 func (f *fixture) grant(g creditGrant) uuid.UUID {
@@ -55,7 +62,7 @@ func TestTrialCoversUsageAndNewCreditPaysDebtFirst(t *testing.T) {
 	}
 
 	// Purchased later, it covers the debt before anything else.
-	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: time.Now()})
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: f.now()})
 	if !f.balance(owner).due {
 		t.Fatal("a grant does not make the balance due")
 	}
@@ -71,7 +78,7 @@ func TestTrialCoversUsageAndNewCreditPaysDebtFirst(t *testing.T) {
 		t.Fatalf("%d nanodollars of usage left uncovered", uncovered)
 	}
 	// Granting the same source again changes nothing.
-	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: time.Now()})
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: f.now()})
 	f.rollup()
 	if b := f.balance(owner); b.balance != 7*NanosPerUSD-cost {
 		t.Fatalf("a repeated grant moved the balance to %d", b.balance)
@@ -85,7 +92,7 @@ func TestExpiredCreditCoversOnlyUsageBeforeItsExpiry(t *testing.T) {
 	early := time.Now().UTC().Truncate(time.Hour).Add(-6 * time.Hour)
 	before := f.usage(owner, early, 10*time.Minute, 1000)
 	// The trial expired between the two usages; the rollup runs after both.
-	f.exec("update credit_lots set effective_at = $2, expires_at = $3 where user_id = $1 and kind = 'trial'",
+	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = $2, expires_at = $3 where user_id = $1 and kind = 'trial'",
 		owner, early.Add(-24*time.Hour), early.Add(2*time.Hour))
 	after := f.usage(owner, early.Add(3*time.Hour), 10*time.Minute, 1000)
 	f.rollup()
@@ -99,7 +106,7 @@ func TestSubscriptionCreditIsSpentBeforePurchasedCredit(t *testing.T) {
 	f := newFixture(t)
 	owner := f.user()
 	f.account(owner)
-	f.exec("update credit_lots set effective_at = now() - interval '10 days', expires_at = now() - interval '9 days' where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = now() - interval '10 days', expires_at = now() - interval '9 days' where user_id = $1", owner)
 	now := time.Now().UTC()
 	periodEnd := now.Add(20 * 24 * time.Hour)
 	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 10 * NanosPerUSD, effective: now.Add(-48 * time.Hour)})
@@ -129,8 +136,8 @@ func TestComplimentaryUsageIsPricedAndWaived(t *testing.T) {
 	f := newFixture(t)
 	owner := f.user()
 	start := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour)
-	f.exec("insert into billing_accounts (user_id, complimentary_since) values ($1, $2)", owner, start.Add(-time.Hour))
-	f.exec("insert into billing_balances (user_id, balance_nanos, month_started_at, recheck_at) values ($1, 0, now(), now())", owner)
+	dbtest.Exec(t, f.pool, "insert into billing_accounts (user_id, complimentary_since) values ($1, $2)", owner, start.Add(-time.Hour))
+	dbtest.Exec(t, f.pool, "insert into billing_balances (user_id, balance_nanos, month_started_at, recheck_at) values ($1, 0, now(), now())", owner)
 	cost := f.usage(owner, start, 2*time.Hour, 64_000)
 	f.rollup()
 	var waived int64
@@ -147,7 +154,7 @@ func TestReversalPastSpentCreditIsPaidFromOtherCredit(t *testing.T) {
 	f := newFixture(t)
 	owner := f.user()
 	f.account(owner)
-	f.exec("update credit_lots set effective_at = now() - interval '10 days', expires_at = now() - interval '9 days' where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update credit_lots set effective_at = now() - interval '10 days', expires_at = now() - interval '9 days' where user_id = $1", owner)
 	now := time.Now().UTC()
 	refunded := f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: 5 * NanosPerUSD, effective: now.Add(-48 * time.Hour)})
 	cost := f.usage(owner, now.Truncate(time.Hour).Add(-3*time.Hour), time.Hour, 32_000)

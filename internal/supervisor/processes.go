@@ -95,7 +95,7 @@ func (t *processTable) pruneLocked(now time.Time) {
 	}
 }
 
-var errRecordsFull = apiErr(http.StatusServiceUnavailable, apitypes.Unavailable, //nolint:gochecknoglobals // constant refusal
+var errRecordsFull = apiErr(http.StatusServiceUnavailable, apitypes.Unavailable,
 	"process result storage is full; retry after results expire")
 
 func (t *processTable) start(args []string, dir string, env []string) (*process, error) {
@@ -148,7 +148,7 @@ func (t *processTable) launch(p *process, args []string, env []string) (err erro
 		p.pipes = append(p.pipes, r)
 		writers = append(writers, w)
 	}
-	cmd := exec.Command(args[0], args[1:]...) //nolint:gosec,noctx // the caller chooses the command; its group is signalled explicitly
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir, cmd.Env = p.cwd, env
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -309,11 +309,6 @@ func (t *processTable) close() {
 	t.work.Wait()
 }
 
-var killSignals = map[apitypes.KillRequestSignal]unix.Signal{ //nolint:gochecknoglobals // constant table
-	"HUP": unix.SIGHUP, "INT": unix.SIGINT, "KILL": unix.SIGKILL, "QUIT": unix.SIGQUIT,
-	"TERM": unix.SIGTERM, "USR1": unix.SIGUSR1, "USR2": unix.SIGUSR2,
-}
-
 func (c *control) startProcess(w http.ResponseWriter, r *http.Request) error {
 	var req apitypes.ProcessRequest
 	if err := readJSON(r, &req, false); err != nil {
@@ -385,7 +380,10 @@ func (c *control) killProcess(w http.ResponseWriter, r *http.Request) error {
 	}
 	sig := unix.SIGTERM
 	if req.Signal != nil {
-		known, ok := killSignals[*req.Signal]
+		known, ok := map[apitypes.KillRequestSignal]unix.Signal{
+			"HUP": unix.SIGHUP, "INT": unix.SIGINT, "KILL": unix.SIGKILL, "QUIT": unix.SIGQUIT,
+			"TERM": unix.SIGTERM, "USR1": unix.SIGUSR1, "USR2": unix.SIGUSR2,
+		}[*req.Signal]
 		if !ok {
 			return invalid("unknown signal %q", *req.Signal)
 		}

@@ -253,7 +253,7 @@ func (w *webSocket) receive() string {
 	case 127:
 		ext := make([]byte, 8)
 		_, _ = io.ReadFull(w.r, ext)
-		size = int(binary.BigEndian.Uint64(ext)) //nolint:gosec // test frames are small
+		size = int(binary.BigEndian.Uint64(ext))
 	}
 	payload := make([]byte, size)
 	if _, err := io.ReadFull(w.r, payload); err != nil {

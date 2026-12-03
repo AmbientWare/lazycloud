@@ -57,18 +57,9 @@ func setNetworks(t *testing.T, o owners, owner string, networks map[string]compu
 	}
 }
 
-func scan[T any](t *testing.T, pool *pgxpool.Pool, sql string, args ...any) T {
-	t.Helper()
-	var v T
-	if err := pool.QueryRow(t.Context(), sql, args...).Scan(&v); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-	return v
-}
-
 func newUser(t *testing.T, pool *pgxpool.Pool, email string) identity.UserID {
 	t.Helper()
-	user := scan[uuid.UUID](t, pool, "insert into users (email) values ($1) returning id", email)
+	user := dbtest.One[uuid.UUID](t, pool, "insert into users (email) values ($1) returning id", email)
 	dbtest.Waive(t, pool, user)
 	return identity.UserID(user)
 }
@@ -92,7 +83,7 @@ func newRelease(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID, spec stri
 
 func deploy(t *testing.T, pool *pgxpool.Pool, workspace uuid.UUID, app, spec string) uuid.UUID {
 	t.Helper()
-	release := scan[uuid.UUID](t, pool, `
+	release := dbtest.One[uuid.UUID](t, pool, `
 with app as (insert into apps (workspace_id, name, state) values ($1, $2, 'active') returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
@@ -104,7 +95,7 @@ select id from rel`, workspace, app, spec)
 
 func pendingContainer(t *testing.T, pool *pgxpool.Pool, workspace, release uuid.UUID, cpu, memory int64) uuid.UUID {
 	t.Helper()
-	return scan[uuid.UUID](t, pool, `
+	return dbtest.One[uuid.UUID](t, pool, `
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, gpu_count)
 select $1, $2, workload_id, 'pending', 1, $3, $4, release_gpus(spec) from releases where id = $2 returning id`, workspace, release, cpu, memory)
 }
@@ -160,17 +151,17 @@ func hostPhase(t *testing.T, pool *pgxpool.Pool, host compute.HostID) (phase str
 
 func containerHost(t *testing.T, pool *pgxpool.Pool, container uuid.UUID) *uuid.UUID {
 	t.Helper()
-	return scan[*uuid.UUID](t, pool, "select host_id from containers where id = $1", container)
+	return dbtest.One[*uuid.UUID](t, pool, "select host_id from containers where id = $1", container)
 }
 
 func place(t *testing.T, o owners) int {
 	t.Helper()
 	const assigned = "select count(*) from containers where assigned_at is not null"
-	before := scan[int](t, o.pool, assigned)
+	before := dbtest.One[int](t, o.pool, assigned)
 	if _, err := o.scheduling.Place(t.Context()); err != nil {
 		t.Fatalf("place: %v", err)
 	}
-	return scan[int](t, o.pool, assigned) - before
+	return dbtest.One[int](t, o.pool, assigned) - before
 }
 
 func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
@@ -185,7 +176,7 @@ func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
 	return release
 }
 
-var joinTokenPattern = regexp.MustCompile(`--join-token (\S+)`) //nolint:gochecknoglobals // Compiled once.
+var joinTokenPattern = regexp.MustCompile(`--join-token (\S+)`)
 
 func joinToken(t *testing.T, cmd compute.JoinCommand) string {
 	t.Helper()

@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/publicip"
 )
 
@@ -98,7 +99,7 @@ func newResolver(trusted string) *resolver {
 	}
 	plain := &net.Dialer{Timeout: registryTimeout, KeepAlive: 30 * time.Second}
 	public := &net.Dialer{Timeout: registryTimeout, KeepAlive: 30 * time.Second, Control: refusePrivate}
-	transport, _ := remote.DefaultTransport.(*http.Transport) //nolint:errcheck // Checked below.
+	transport, _ := remote.DefaultTransport.(*http.Transport)
 	if transport == nil {
 		transport = &http.Transport{}
 	}
@@ -132,10 +133,7 @@ func checkRegistryHost(host string) error {
 		name = h
 	}
 	name = strings.Trim(name, "[]")
-	if strings.EqualFold(name, "localhost") || strings.HasSuffix(strings.ToLower(name), ".localhost") {
-		return apitypes.Invalid("registry %s is not a public registry", host)
-	}
-	if ip, err := netip.ParseAddr(name); err == nil && !publicip.Is(ip, publicip.AllowNAT64) {
+	if ip, err := netip.ParseAddr(name); hostproto.LocalName(name) || err == nil && !publicip.Is(ip, publicip.AllowNAT64) {
 		return apitypes.Invalid("registry %s is not a public registry", host)
 	}
 	return nil

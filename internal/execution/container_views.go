@@ -74,8 +74,8 @@ func (e *Execution) ListContainers(ctx context.Context, workspace identity.Works
 		return ContainerPage{}, fmt.Errorf("list containers: %w", err)
 	}
 	page := ContainerPage{Containers: []Container{}}
-	if len(ids) > int(size) {
-		ids = ids[:size]
+	ids, more := database.Page(ids, size)
+	if more {
 		page.Next = apitypes.EncodeCursor(ids[len(ids)-1])
 	}
 	if len(ids) == 0 {

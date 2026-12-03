@@ -46,7 +46,7 @@ var (
 )
 
 // Generation is a published generation of a disk: its number and the sha256
-// of its stored index, which imagefs.DiskIndexKey names.
+// of its stored index, which hostproto.DiskIndexKey names.
 type Generation struct {
 	Generation  int64  `json:"generation"`
 	IndexSHA256 string `json:"index_sha256"`

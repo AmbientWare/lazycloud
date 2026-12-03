@@ -39,7 +39,7 @@ func (s *server) ListComputeWorkloads(ctx context.Context, req ListComputeWorklo
 	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := pick.Or(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultLimit)
 	rows, err := s.owners.Compute.Workloads(ctx, ws.ID, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -99,7 +99,7 @@ func (s *server) ListWorkspaceMachines(ctx context.Context, req ListWorkspaceMac
 	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := pick.Or(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultLimit)
 	rows, err := s.owners.Compute.WorkspaceMachines(ctx, ws.ID, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -116,7 +116,7 @@ func (s *server) ListMachines(ctx context.Context, req ListMachinesRequestObject
 	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &after); err != nil {
 		return nil, err
 	}
-	limit := pick.Or(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, 100)
 	rows, err := s.owners.Compute.AccountMachines(ctx, p.User, after, limit+1)
 	if err != nil {
 		return nil, err
@@ -204,7 +204,7 @@ func (s *server) ListComputeInstances(ctx context.Context, req ListComputeInstan
 	if err := apitypes.DecodeCursor(pick.Value(req.Params.Cursor), &before); err != nil {
 		return nil, err
 	}
-	limit := pick.Or(req.Params.Limit, defaultPageSize)
+	limit := pick.Or(req.Params.Limit, defaultLimit)
 	rows, err := s.owners.Compute.Instances(ctx, p.User, before, limit+1)
 	if err != nil {
 		return nil, err

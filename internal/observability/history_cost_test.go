@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 )
@@ -73,18 +74,18 @@ from pg_stat_user_tables s where s.relname in ('tasks', 'containers')`).Scan(&ro
 	}
 	history := func(n int) {
 		t.Helper()
-		f.exec1(`insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
+		dbtest.Exec(t, f.pool, `insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
 select uuidv7(-make_interval(secs => s)), $1, $2, $3, 'succeeded', 1,
        now() - make_interval(secs => s), now() - make_interval(secs => s) + interval '20 ms',
        now() - make_interval(secs => s) + interval '1 s'
 from (select 86400 + random() * 29 * 86400 as s from generate_series(1, $4::int)) x`, uuid.UUID(f.workspace), f.workload, f.release, n)
-		f.exec1(`insert into containers (id, workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, created_at, assigned_at, stopped_at, stop_reason)
+		dbtest.Exec(t, f.pool, `insert into containers (id, workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, created_at, assigned_at, stopped_at, stop_reason)
 select uuidv7(-make_interval(secs => s)), $1, $2, (select workload_id from releases where id = $2), 'stopped', 1, 1000, 1 << 30,
        now() - make_interval(secs => s), now() - make_interval(secs => s), now() - make_interval(secs => s) + interval '5 minutes', 'stopped'
 from (select 86400 + random() * 29 * 86400 as s from generate_series(1, $3::int)) x`, uuid.UUID(f.workspace), f.release, n/10)
-		f.exec1("analyze tasks, containers")
+		dbtest.Exec(t, f.pool, "analyze tasks, containers")
 	}
-	f.exec1(`insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
+	dbtest.Exec(t, f.pool, `insert into tasks (id, workspace_id, workload_id, release_id, status, max_attempts, created_at, started_at, finished_at)
 select uuidv7(-make_interval(secs => g * 400)), $1, $2, $3, 'succeeded', 1, now() - make_interval(secs => g * 400),
        now() - make_interval(secs => g * 400) + interval '20 ms', now() - make_interval(secs => g * 400) + interval '1 s'
 from generate_series(1, 200) g`, uuid.UUID(f.workspace), f.workload, f.release)

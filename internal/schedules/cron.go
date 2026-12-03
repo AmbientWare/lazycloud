@@ -34,7 +34,7 @@ type Cron struct {
 // String is the normalized expression stored on releases and shown to users.
 func (c Cron) String() string { return c.expression }
 
-var intervalPattern = regexp.MustCompile(`^every\s+([1-9][0-9]*)([mhd])$`) //nolint:gochecknoglobals // compiled once
+var intervalPattern = regexp.MustCompile(`^every\s+([1-9][0-9]*)([mhd])$`)
 
 func alias(name string) (string, bool) {
 	switch name {

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -63,7 +64,7 @@ type outcome struct {
 	until  *time.Time
 }
 
-func moveTo(conn Connection, phase ConnectionPhase, next *time.Time) outcome {
+func moveTo(conn Connection, phase ConnectionPhase, next *time.Duration) outcome {
 	return outcome{done: func(ctx context.Context, _ pgx.Tx, q *Queries) error {
 		return setPhase(ctx, q, conn.ID, phase, next, 0, nil)
 	}}
@@ -98,12 +99,12 @@ func (c *Compute) settle(ctx context.Context, conn Connection, o outcome) error 
 			step.Label = database.Truncate(refused.label, maxMessage)
 			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts, &step)
 		case o.until != nil:
-			return setPhase(ctx, q, conn.ID, conn.Phase, new(pick.Earlier(*o.until, time.Now().Add(time.Minute))), attempts, nil)
+			return setPhase(ctx, q, conn.ID, conn.Phase, new(min(time.Until(*o.until), time.Minute)), attempts, nil)
 		case attempts >= cleanupAttempts:
 			return setPhase(ctx, q, conn.ID, ConnActionRequire, nil, attempts+1,
 				cmp.Or(o.action, &CustomerStep{URL: stacksURL(connectionRegion), Label: "Review LazyCloud's resources in AWS"}))
 		}
-		return setPhase(ctx, q, conn.ID, conn.Phase, new(time.Now().Add(pick.Doubled(10*time.Second, 5*time.Minute, int(attempts)))), attempts+1, nil)
+		return setPhase(ctx, q, conn.ID, conn.Phase, new(arith.Doubled(10*time.Second, 5*time.Minute, int(attempts))), attempts+1, nil)
 	})
 	if err == nil && o.err != nil && refused == nil {
 		err = fmt.Errorf("connection step: %w", o.err)
@@ -125,7 +126,7 @@ func retirePending(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) 
 	if err := q.SetAuthorizationPhase(ctx, SetAuthorizationPhaseParams{ID: conn.Pending.ID, Phase: string(AuthRetiring), Slot: new(string(slotRetiring))}); err != nil {
 		return fmt.Errorf("retire pending authorization: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, ConnRetiring, now(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, ConnRetiring, dueNow(), 0, nil); err != nil {
 		return err
 	}
 	return notifyChannel(ctx, tx, conn.ID)
@@ -137,7 +138,7 @@ func (c *Compute) drain(ctx context.Context, conn Connection) outcome {
 		return outcome{err: fmt.Errorf("count live hosts: %w", err)}
 	}
 	if live == 0 {
-		return moveTo(conn, ConnRevoking, now())
+		return moveTo(conn, ConnRevoking, dueNow())
 	}
 	action := c.instancesAction(conn)
 	if conn.Active != nil {
@@ -216,7 +217,7 @@ func (c *Compute) revoke(ctx context.Context, conn Connection) outcome {
 	case err != nil || !gone && conn.Phase == ConnVerifying:
 		return outcome{err: err, action: last.action()}
 	case !gone:
-		return moveTo(conn, ConnVerifying, new(time.Now().Add(10*time.Second)))
+		return moveTo(conn, ConnVerifying, new(10*time.Second))
 	}
 	return c.finishRevoke(ctx, conn)
 }

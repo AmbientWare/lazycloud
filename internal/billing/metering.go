@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -238,7 +239,7 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	nanos := make([]int64, 0, len(accrued))
 	live := make([]int32, 0, len(accrued))
 	for user, a := range accrued {
-		users, nanos, live = append(users, user), append(nanos, a.nanos), append(live, int32(a.live)) //nolint:gosec // Live containers per account are far below 2^31.
+		users, nanos, live = append(users, user), append(nanos, a.nanos), append(live, arith.ClampInt32(a.live))
 	}
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		q := b.queries.WithTx(tx)
@@ -578,7 +579,7 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			p.BillingOwners = append(p.BillingOwners, string(owner))
 			p.RateClasses = append(p.RateClasses, string(class))
 			p.GpuTypes = append(p.GpuTypes, string(shape.GPU))
-			p.GpuCounts = append(p.GpuCounts, int32(shape.GPUCount)) //nolint:gosec // GPU counts are small.
+			p.GpuCounts = append(p.GpuCounts, arith.ClampInt32(shape.GPUCount))
 			p.CpuMillis = append(p.CpuMillis, int64(shape.CPUMillis))
 			p.MemoryBytes = append(p.MemoryBytes, shape.MemoryBytes)
 			p.PricingVersions = append(p.PricingVersions, e.charge.Version)

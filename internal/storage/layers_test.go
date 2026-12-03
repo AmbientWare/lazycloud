@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func putPart(t *testing.T, url string, body []byte) (int, string) {
@@ -82,18 +83,8 @@ func TestLayerDataUploadsInSignedParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, read, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("the data reads back other bytes: %v", err)
+	if _, got, _ := testkit.Get(t, read, nil); !bytes.Equal(got, data) {
+		t.Fatal("the data reads back other bytes")
 	}
 
 	aborted := uuid.New()

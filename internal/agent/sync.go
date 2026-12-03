@@ -12,7 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 const removedRecord = "LAZYCLOUD.removed"
@@ -30,7 +30,7 @@ func (d *dataLink) serveSync(stream forwardStream, in *inbound, c *container) {
 	c.reload()
 	c.log.Info("workspace synced", "written", written, "removed", removed)
 	if err := stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Synced{Synced: &hostproto.SyncResult{
-		Written: pick.ClampInt32(written), Removed: pick.ClampInt32(removed),
+		Written: arith.ClampInt32(written), Removed: arith.ClampInt32(removed),
 	}}}); err != nil {
 		return
 	}

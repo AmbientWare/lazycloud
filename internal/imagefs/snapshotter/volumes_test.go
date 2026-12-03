@@ -64,7 +64,7 @@ func (u *upstream) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && resp.StatusCode == http.StatusPreconditionFailed {
 		u.refused++
 	}
-	return resp, err //nolint:wrapcheck // The transport's own error.
+	return resp, err
 }
 
 func (u *upstream) counts() (int, int) {

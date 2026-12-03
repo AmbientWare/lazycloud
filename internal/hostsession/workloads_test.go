@@ -101,7 +101,7 @@ func TestSandboxesDoNotWaitForTheirPorts(t *testing.T) {
 			t.Parallel()
 			h := start(t)
 			host, ctx := h.enroll()
-			_, container := h.startingContainerWith(host, `{"name": "box", "image": {"python_version": "3.12"},
+			_, container := h.startingWith(host, `{"name": "box", "image": {"python_version": "3.12"},
 			  "pod": {"kind": "`+c.kind+`", "command": ["sleep", "infinity"], "ports": {"http": 8000}}}`)
 			if _, err := h.pool.Exec(t.Context(), "update workloads set kind = $1", c.kind); err != nil {
 				t.Fatal(err)

@@ -162,7 +162,7 @@ func writeCredentials(dir string, creds processCredentials, keep bool) error {
 		return nil
 	}
 	text := "[default]\ncredential_process = cat /creds/credentials.json\n"
-	if err := hostproto.WriteFile(config, []byte(text), 0o644); err != nil { //nolint:gosec // Holds no secret.
+	if err := hostproto.WriteFile(config, []byte(text), 0o644); err != nil {
 		return fmt.Errorf("write credential config: %w", err)
 	}
 	return nil
@@ -263,7 +263,7 @@ func (v *volumes) mountKey(mounter string) (string, error) {
 
 func readKey(dir string) (string, error) {
 	var c processCredentials
-	data, err := os.ReadFile(filepath.Join(dir, "credentials.json")) //nolint:gosec // The agent's own key file.
+	data, err := os.ReadFile(filepath.Join(dir, "credentials.json")) //nolint:gosec // A fixed name under the state directory and a mounter name the agent built from a validated container id or read back from Docker, whose names hold no separator.
 	if err != nil {
 		return "", fmt.Errorf("read mount key: %w", err)
 	}
@@ -417,7 +417,7 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 		})
 	}
 	if err := starts.Wait(); err != nil {
-		return "", nil, err //nolint:wrapcheck // Each mount's error names it.
+		return "", nil, err
 	}
 	binds := make([]mount.Mount, 0, len(specs))
 	for n, group := range groups {
@@ -429,7 +429,7 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 			binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: source, Target: s.GetMountPath(), ReadOnly: s.GetReadOnly()})
 			if s.GetVolume() != nil {
 				dir := filepath.Join(layersource.VolumeLinkDir, s.GetVolume().GetWorkspaceId(), s.GetVolume().GetVolumeId())
-				if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // Workloads read the tree.
+				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return "", nil, fmt.Errorf("create the volume cache directory: %w", err)
 				}
 				binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: dir, Target: containerVolumeCache + s.GetMountPath(), ReadOnly: true})
@@ -486,7 +486,7 @@ func (v *volumes) bind(m *mounter, n int, dir string) (string, error) {
 			err = unix.Mkdirat(fd, name, 0o755)
 			if errors.Is(err, unix.EROFS) {
 				empty := filepath.Join(v.a.cfg.StateDir, "empty")
-				return empty, os.MkdirAll(empty, 0o555) //nolint:gosec,wrapcheck // Workloads of any user list it.
+				return empty, os.MkdirAll(empty, 0o555) //nolint:wrapcheck // Workloads of any user list it.
 			}
 			if err == nil || errors.Is(err, unix.EEXIST) {
 				next, err = unix.Openat2(fd, name, how)
@@ -682,7 +682,7 @@ func mounted(path string) bool {
 }
 
 func abortConnection(connection string) error {
-	f, err := os.OpenFile(filepath.Join(connection, "abort"), os.O_WRONLY, 0) //nolint:gosec // A kernel control file under fuseConnections.
+	f, err := os.OpenFile(filepath.Join(connection, "abort"), os.O_WRONLY, 0) //nolint:gosec // /sys/fs/fuse/connections/<minor> from the kernel's mount table.
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -764,7 +764,7 @@ func HostTrustBundle() string {
 		if path == "" {
 			continue
 		}
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { //nolint:gosec // The host's own setting, as Go's TLS reads it.
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { //nolint:gosec // The operator's SSL_CERT_FILE or a fixed path, only stat'd.
 			return path
 		}
 	}
@@ -775,7 +775,7 @@ func (v *volumes) runMount(ctx context.Context, m *mounter, image string, spec m
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		return fmt.Errorf("create mount directory: %w", err)
 	}
-	if err := os.Chmod(v.mountDir(), 0o700); err != nil { //nolint:gosec // A directory needs its search bit.
+	if err := os.Chmod(v.mountDir(), 0o700); err != nil {
 		return fmt.Errorf("restrict mount directory: %w", err)
 	}
 	target := "/mnt/" + filepath.Base(m.dir)

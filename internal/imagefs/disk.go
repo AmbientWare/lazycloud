@@ -3,17 +3,15 @@ package imagefs
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const maxDiskFrames = hostproto.MaxDiskBytes / FrameSize
@@ -40,7 +38,7 @@ type DiskFrame struct {
 func (f DiskFrame) Zero() bool { return f.Size == 0 }
 
 // Name is where the frame is stored under its disk's prefix.
-func (f DiskFrame) Name() string { return "frames/" + hex.EncodeToString(f.Digest[:]) }
+func (f DiskFrame) Name() string { return hostproto.DiskFrameName(f.Digest) }
 
 var diskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
@@ -48,18 +46,8 @@ var diskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // letter or digit, then up to 127 letters, digits, underscores or hyphens.
 func DiskID(id string) bool { return diskID.MatchString(id) }
 
-// DiskPrefix holds every object of disk id in its workspace bucket.
-func DiskPrefix(id string) string { return "disks/" + id + "/" }
-
-// DiskIndexKey is where generation's index of disk id is stored, named by
-// the sha256 of its bytes, so an upload never replaces a different index of
-// the same generation.
-func DiskIndexKey(id string, generation int64, sha256 string) string {
-	return fmt.Sprintf("%smanifests/%012d-%s", DiskPrefix(id), generation, sha256)
-}
-
 // DiskFrames is how many frames a disk of size bytes has.
-func DiskFrames(size int64) int { return int(pick.CeilDiv(size, FrameSize)) }
+func DiskFrames(size int64) int { return int(arith.CeilDiv(size, FrameSize)) }
 
 // FrameLen is the length of frame i.
 func (d DiskIndex) FrameLen(i int) int {

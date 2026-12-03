@@ -57,10 +57,10 @@ func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 	if len(seen) != 1 || !seen[want] {
 		t.Fatalf("concurrent first starts waited on %v, want %v", seen, want)
 	}
-	if n := f.count(t, "select count(*) from managed_images"); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from managed_images"); n != 1 {
 		t.Fatalf("%d managed images recorded, want 1", n)
 	}
-	if n := f.count(t, "select count(*) from image_builds"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_builds"); n != 0 {
 		t.Fatalf("%d builds started for the managed image", n)
 	}
 
@@ -76,7 +76,7 @@ func TestManagedImageIsConvertedByTheServer(t *testing.T) {
 	if err := f.images.SweepLayers(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
 		t.Fatalf("%d of the managed image's pairs started their grace period", n)
 	}
 	if _, err := f.images.ManagedPull(t.Context(), host, "3.9"); err == nil {
@@ -161,7 +161,7 @@ func TestDeployConvertsAStoredReferenceWithoutLayers(t *testing.T) {
 	if prepared, err := f.images.Prepare(t.Context(), ws, r.Image.ID); err != nil || prepared.Build == nil || prepared.Build.ID != waits[0] {
 		t.Fatalf("preparing the image returns its conversion build: %+v %v", prepared, err)
 	}
-	if waits[0] != waits[1] || f.count(t, "select count(*) from image_builds where mirror and state = 'building'") != 1 {
+	if waits[0] != waits[1] || dbtest.One[int](t, f.pool, "select count(*) from image_builds where mirror and state = 'building'") != 1 {
 		t.Fatalf("repeated deploys wait on builds %v", waits)
 	}
 	var mirrorID string
@@ -259,7 +259,7 @@ update workspaces set connection_id = (select id from conn) where id = $1`, uuid
 	host := f.host(t)
 	repository := f.imageRepository(t, mirrorOf(t, f))
 	f.publish(t, host, placeAndStart(t, f, host), repository, pushRandom(t, repository+":m"))
-	if n := f.count(t, "select count(*) from image_layers where workspace_id is null"); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is null"); n != 1 {
 		t.Fatalf("the mirror's pair serves every workspace: %d shared pairs", n)
 	}
 }
@@ -287,7 +287,7 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 		t.Fatalf("an unconverted filesystem image deploys: %v", err)
 	}
 	if again, err := f.images.RegisterFilesystem(t.Context(), ws, pushed, "amd64", "3.12"); err != nil || again != id ||
-		f.count(t, "select count(*) from image_builds where state = 'building'") != 1 {
+		dbtest.One[int](t, f.pool, "select count(*) from image_builds where state = 'building'") != 1 {
 		t.Fatalf("registering again joins the one build: %s %v", again, err)
 	}
 	host := f.host(t)
@@ -297,7 +297,7 @@ func TestFilesystemImagesPublishConverted(t *testing.T) {
 	if ref, err := f.images.Deployable(t.Context(), ws, id, "3.12"); err != nil || ref != repository+"@"+digest {
 		t.Fatalf("the converted filesystem image deploys: %s %v", ref, err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
 		t.Fatalf("%d of the filesystem's pairs serve other workspaces", n)
 	}
 }
@@ -329,7 +329,7 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	for id := range builds {
 		seen[id] = true
 	}
-	if len(seen) != 1 || f.count(t, "select count(*) from containers where image_build_id is not null") != 1 {
+	if len(seen) != 1 || dbtest.One[int](t, f.pool, "select count(*) from containers where image_build_id is not null") != 1 {
 		t.Fatalf("concurrent starts waited on %d builds", len(seen))
 	}
 
@@ -346,7 +346,7 @@ func TestPinnedReferencesConvertOnceOrFailTyped(t *testing.T) {
 	if reads := readsOf(t, f.images, reference, host); len(reads.Layers) != len(diffIDs(t, original)) || reads.Layers[0].DiffID != diffIDs(t, original)[0] {
 		t.Fatalf("the pinned reference reads the mirror's layers: %+v", reads)
 	}
-	if n := f.count(t, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where unreferenced_since is not null"); n != 0 {
 		t.Fatalf("%d adopted layers are still in their grace period", n)
 	}
 
@@ -415,10 +415,10 @@ func TestAWorkspacesOwnReferenceConvertsOnItsOwnHosts(t *testing.T) {
 	if pull, err := f.images.ConvertedPull(t.Context(), ws, r.Image.ID, reference); err != nil || pull.Reference != reference {
 		t.Fatalf("the reference converts: %+v %v", pull, err)
 	}
-	if n := f.count(t, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is distinct from $1", uuid.UUID(ws)); n != 0 {
 		t.Fatalf("%d pairs serve other workspaces", n)
 	}
-	if n := f.count(t, "select count(*) from image_reference_layers where reference like '%/lazycloud/images/%'"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_layers where reference like '%/lazycloud/images/%'"); n != 0 {
 		t.Fatalf("%d layer rows entered the shared images", n)
 	}
 }
@@ -433,7 +433,7 @@ func TestASweptImageReconvertsByMirroringItsReference(t *testing.T) {
 	digest := pushRandom(t, repository+":built")
 	f.publish(t, host, container, repository, digest)
 	reference := repository + "@" + digest
-	if n := f.count(t, "select count(*) from image_reference_uses where reference = $1", reference); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_uses where reference = $1", reference); n != 1 {
 		t.Fatal("a published reference is not recorded as used")
 	}
 	if _, err := f.pool.Exec(t.Context(), "delete from image_reference_layers where reference = $1", reference); err != nil {
@@ -448,7 +448,7 @@ func TestASweptImageReconvertsByMirroringItsReference(t *testing.T) {
 	if err := f.pool.QueryRow(t.Context(), "select mirror from image_builds where id = $1", again.Build.ID).Scan(&mirror); err != nil || !mirror {
 		t.Fatalf("the build is a mirror of the reference: %v %v", mirror, err)
 	}
-	if n := f.count(t, "select count(*) from image_builds b join images i on i.digest = b.image_digest where i.id = $1", r.Image.ID); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_builds b join images i on i.digest = b.image_digest where i.id = $1", r.Image.ID); n != 1 {
 		t.Fatalf("the image's steps ran %d times", n)
 	}
 	mirrorRepository := f.imageRepository(t, mirrorOf(t, f))
@@ -557,10 +557,10 @@ update billing_balances set balance_nanos = 0`); err != nil {
 	if _, err := billing.NewBilling(f.pool, billing.Config{SessionPool: f.pool}, slog.New(slog.DiscardHandler)).Meter(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select coalesce(sum(live_containers), 0)::int from billing_balances"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select coalesce(sum(live_containers), 0)::int from billing_balances"); n != 0 {
 		t.Fatalf("accounts hold %d live containers for the mirror", n)
 	}
-	if n := f.count(t, "select count(*) from usage_cursors where source_id = $1", container); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from usage_cursors where source_id = $1", container); n != 0 {
 		t.Fatal("the mirror's container is metered")
 	}
 
@@ -574,7 +574,7 @@ update billing_balances set balance_nanos = 0`); err != nil {
 	if f.conversion(t, b, r.Image.ID, stored) != build {
 		t.Fatal("the retry failed the mirror for every workspace")
 	}
-	if n := f.count(t, "select count(*) from containers where image_build_id = $1 and state = 'pending'", build); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from containers where image_build_id = $1 and state = 'pending'", build); n != 1 {
 		t.Fatalf("%d retry containers, want 1", n)
 	}
 }

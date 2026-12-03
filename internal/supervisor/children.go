@@ -78,7 +78,7 @@ func (c *children) reapExited() {
 }
 
 func parentPID(pid string) int {
-	status, err := os.ReadFile("/proc/" + pid + "/status") //nolint:gosec // pid is a /proc entry name
+	status, err := os.ReadFile("/proc/" + pid + "/status")
 	if err != nil {
 		return 0
 	}

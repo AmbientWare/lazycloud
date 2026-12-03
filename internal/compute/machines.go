@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -196,7 +197,7 @@ func PlaintextAgents(address string, serverTLS bool) bool {
 // name.
 func (c *Compute) AccountMachines(ctx context.Context, account identity.UserID, after string, limit int) ([]Machine, error) {
 	id := uuid.UUID(account)
-	rows, err := c.queries.AccountMachines(ctx, AccountMachinesParams{AccountID: &id, AfterName: after, MaxRows: int32(limit)}) //nolint:gosec // The API caps limit.
+	rows, err := c.queries.AccountMachines(ctx, AccountMachinesParams{AccountID: &id, AfterName: after, MaxRows: arith.ClampInt32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("list machines: %w", err)
 	}
@@ -214,7 +215,7 @@ func (c *Compute) AccountMachines(ctx context.Context, account identity.UserID, 
 // WorkspaceMachines lists the machines that serve a workspace.
 func (c *Compute) WorkspaceMachines(ctx context.Context, workspace identity.WorkspaceID, after string, limit int) ([]Machine, error) {
 	rows, err := c.queries.WorkspaceMachines(ctx, WorkspaceMachinesParams{
-		WorkspaceID: uuid.UUID(workspace), AfterName: after, MaxRows: int32(limit), //nolint:gosec // The API caps limit.
+		WorkspaceID: uuid.UUID(workspace), AfterName: after, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list workspace machines: %w", err)

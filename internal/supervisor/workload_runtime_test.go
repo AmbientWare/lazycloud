@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,11 +148,7 @@ func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
 }
 
 func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
-	dir, err := os.MkdirTemp("", "lcapi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	dir := testkit.ShortDir(t)
 	socket := filepath.Join(dir, "api.sock")
 	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "agent.sock"))
 	if err != nil {

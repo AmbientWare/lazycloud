@@ -10,11 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 // LogStream names a task output stream.
@@ -264,7 +264,7 @@ func (e *Execution) startCursor(ctx context.Context, source LogSource, query Log
 	if query.Tail <= 0 {
 		return cursor, nil
 	}
-	n := pick.ClampInt32(min(query.Tail, database.MaxPage))
+	n := arith.ClampInt32(min(query.Tail, database.MaxPage))
 	var tail logPosition
 	var err error
 	switch source.Kind {

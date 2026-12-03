@@ -65,7 +65,7 @@ func Run(ctx context.Context, spec Spec) error {
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return err //nolint:wrapcheck // The conversion names its image.
+		return err
 	}
 	var converted int
 	if err := pool.QueryRow(ctx, "select count(*) from platform_images where mirror is not null").Scan(&converted); err != nil {

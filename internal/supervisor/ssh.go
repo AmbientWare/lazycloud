@@ -35,7 +35,7 @@ const (
 	forwardDialTimeout  = 10 * time.Second
 )
 
-var sshEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`) //nolint:gochecknoglobals // constant pattern
+var sshEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func sshServerConfig(identity *hostproto.SshServer) (*ssh.ServerConfig, error) {
 	hostKey, err := ssh.ParsePrivateKey(identity.GetHostKey())
@@ -225,7 +225,7 @@ func (s *sshSession) start(command string) bool {
 	}
 	s.started = true
 	l := currentLogin()
-	cmd := exec.Command(l.shell) //nolint:gosec,noctx // the login shell; its group is signalled explicitly
+	cmd := exec.Command(l.shell)
 	if command == "" {
 		cmd.Args = []string{loginArgv0(l.shell)}
 	} else {

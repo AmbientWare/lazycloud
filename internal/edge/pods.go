@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -272,7 +271,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		return
 	}
 	for name, values := range resp.Header {
-		if isHop(name) && !strings.EqualFold(name, "Content-Length") {
+		if hostproto.IsHopHeader(name) {
 			continue
 		}
 		for _, v := range values {
@@ -285,7 +284,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil { //nolint:gosec // the workload's own response, passed through
+			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
 			_ = rc.Flush()

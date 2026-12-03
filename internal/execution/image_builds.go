@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
@@ -63,7 +64,7 @@ func (e *Execution) CreatePlatformBuildContainer(ctx context.Context, tx pgx.Tx,
 func (e *Execution) createBuildContainer(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, build uuid.UUID, cpuMillis cpu.Millis, memoryBytes int64, gpus int) (ContainerID, error) {
 	id, err := e.queries.WithTx(tx).CreateBuildContainer(ctx, CreateBuildContainerParams{
 		WorkspaceID: uuid.UUID(workspace), ImageBuildID: &build, CpuMillis: cpuMillis, MemoryBytes: memoryBytes,
-		GpuCount:    pick.ClampInt32(gpus),
+		GpuCount:    arith.ClampInt32(gpus),
 		Traceparent: telemetry.StoredTraceParent(ctx),
 	})
 	if err != nil {

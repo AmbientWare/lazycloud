@@ -242,7 +242,7 @@ func (b *requestBody) Read(p []byte) (int, error) {
 		b.sawEOF = true
 		b.mu.Unlock()
 	}
-	return n, err //nolint:wrapcheck // a body's EOF must pass through unwrapped
+	return n, err
 }
 
 func (b *requestBody) Close() error {
@@ -250,7 +250,7 @@ func (b *requestBody) Close() error {
 	ended := b.sawEOF
 	b.mu.Unlock()
 	if ended {
-		return b.ReadCloser.Close() //nolint:wrapcheck // passed through
+		return b.ReadCloser.Close()
 	}
 	_ = b.rc.SetReadDeadline(time.Now())
 	return nil

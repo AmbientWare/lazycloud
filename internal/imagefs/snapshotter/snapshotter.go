@@ -160,7 +160,7 @@ func (s *snapshotter) Close() error {
 	s.teardowns.Wait()
 	s.cache.background.Wait()
 	s.cache.writer.Wait()
-	return s.Snapshotter.Close() //nolint:wrapcheck // the metadata store's own error
+	return s.Snapshotter.Close()
 }
 
 // Prepare makes a layer present lazily when the pull marked it, and
@@ -215,15 +215,15 @@ func (s *snapshotter) Remove(ctx context.Context, key string) error {
 	if err := s.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
 		id, info, _, err := storage.GetInfo(ctx, key)
 		ref, lazy = lazyRefOf(id, info)
-		return err //nolint:wrapcheck // containerd's typed errors pass through
+		return err
 	}); err != nil {
-		return err //nolint:wrapcheck // containerd's typed errors pass through
+		return err
 	}
 	if lazy {
 		return s.removeLazy(ctx, ref.id, func() error { return s.Snapshotter.Remove(ctx, key) })
 	}
 	if err := s.Snapshotter.Remove(ctx, key); err != nil {
-		return err //nolint:wrapcheck // containerd's typed errors pass through
+		return err
 	}
 	if err := s.reconcileNow(ctx); err != nil {
 		s.log.WarnContext(ctx, "unmounting unused layers failed", "error", err)
@@ -234,8 +234,8 @@ func (s *snapshotter) Remove(ctx context.Context, key string) error {
 // Cleanup removes abandoned snapshot directories and unmounts layers no
 // snapshot needs.
 func (s *snapshotter) Cleanup(ctx context.Context) error {
-	if err := s.Snapshotter.(snapshots.Cleaner).Cleanup(ctx); err != nil { //nolint:forcetypeassert // overlay cleans up
-		return err //nolint:wrapcheck // containerd's typed errors pass through
+	if err := s.Snapshotter.(snapshots.Cleaner).Cleanup(ctx); err != nil { // overlay cleans up
+		return err
 	}
 	return s.reconcileNow(ctx)
 }
@@ -263,7 +263,7 @@ func (s *snapshotter) prepareLazy(ctx context.Context, key, parent string, label
 		if err == nil && ix.Layer != digest {
 			err = fmt.Errorf("%w: the index granted for layer %s is layer %s's", imagefs.ErrInvalidIndex, digest, ix.Layer)
 		}
-		return err //nolint:wrapcheck // wrapped below
+		return err
 	})
 	if traced {
 		span.SetAttributes(attribute.Int("lazycloud.index_bytes", len(raw)), attribute.Int("lazycloud.frames", len(ix.Frames)))
@@ -279,13 +279,13 @@ func (s *snapshotter) prepareLazy(ctx context.Context, key, parent string, label
 	err = s.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
 		active, err := storage.CreateSnapshot(ctx, snapshots.KindActive, key+prepareSuffix, parent, snapshots.WithLabels(labels))
 		if err != nil {
-			return err //nolint:wrapcheck // containerd's typed errors pass through
+			return err
 		}
 		dir = filepath.Join(s.root, "snapshots", active.ID)
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("clear snapshot directory: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Join(dir, "fs"), 0o755); err != nil { //nolint:gosec // the mount point overlayfs reads
+		if err := os.MkdirAll(filepath.Join(dir, "fs"), 0o755); err != nil {
 			return fmt.Errorf("create snapshot directory: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, indexFile), raw, 0o600); err != nil {
@@ -293,7 +293,7 @@ func (s *snapshotter) prepareLazy(ctx context.Context, key, parent string, label
 		}
 		usage := snapshots.Usage{Size: ix.StreamSize, Inodes: int64(len(ix.Entries))}
 		_, err = storage.CommitActive(ctx, key+prepareSuffix, key, usage, snapshots.WithLabels(labels))
-		return err //nolint:wrapcheck // containerd's typed errors pass through
+		return err
 	})
 	if err != nil {
 		if dir != "" {
@@ -310,7 +310,7 @@ func (s *snapshotter) lazyAncestors(ctx context.Context, name string) ([]lazyRef
 		for name != "" {
 			id, info, _, err := storage.GetInfo(ctx, name)
 			if err != nil {
-				return err //nolint:wrapcheck // containerd's typed errors pass through
+				return err
 			}
 			if ref, ok := lazyRefOf(id, info); ok {
 				refs = append(refs, ref)
@@ -320,7 +320,7 @@ func (s *snapshotter) lazyAncestors(ctx context.Context, name string) ([]lazyRef
 		return nil
 	})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // containerd's typed errors pass through
+		return nil, err
 	}
 	return refs, nil
 }

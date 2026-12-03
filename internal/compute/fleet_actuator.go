@@ -13,6 +13,7 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
@@ -46,7 +47,7 @@ type ActuateResult struct {
 
 func (c *Compute) claimHosts(ctx context.Context, phases []string, batch int) ([]ClaimHostActionsRow, error) {
 	claimed, err := c.queries.ClaimHostActions(ctx, ClaimHostActionsParams{
-		Phases: phases, LeaseSeconds: actionLease.Seconds(), BatchSize: int32(batch), //nolint:gosec // A small constant.
+		Phases: phases, LeaseSeconds: actionLease.Seconds(), BatchSize: arith.ClampInt32(batch),
 		SettleSeconds: stopSettle.Seconds(), ReclaimGraceSeconds: ReclaimGrace.Seconds(),
 	})
 	if err != nil {

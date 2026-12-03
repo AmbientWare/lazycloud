@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
 // Token expiry bounds for account tokens; no expiry means it lasts until
@@ -80,20 +81,19 @@ func (i *Identity) ListTokens(ctx context.Context, p Principal, includeDevice bo
 	if err := p.RequireAccount("list tokens"); err != nil {
 		return TokenPage{}, err
 	}
+	size := database.PageSize[int32](limit)
 	rows, err := i.queries.ListUserTokens(ctx, ListUserTokensParams{
-		UserID: uuid.UUID(p.User), IncludeDevice: includeDevice, Before: (*uuid.UUID)(before),
-		RowLimit: int32(limit + 1), //nolint:gosec // The API bounds limit.
+		UserID: uuid.UUID(p.User), IncludeDevice: includeDevice, Before: (*uuid.UUID)(before), RowLimit: size + 1,
 	})
 	if err != nil {
 		return TokenPage{}, fmt.Errorf("list tokens: %w", err)
 	}
 	var page TokenPage
-	for n, row := range rows {
-		if n == limit {
-			last := page.Tokens[n-1].ID
-			page.Next = &last
-			break
-		}
+	rows, more := database.Page(rows, size)
+	if more {
+		page.Next = new(TokenID(rows[len(rows)-1].ID))
+	}
+	for _, row := range rows {
 		page.Tokens = append(page.Tokens, Token{
 			ID: TokenID(row.ID), Name: row.Name, Prefix: row.Prefix, Workspace: (*WorkspaceID)(row.WorkspaceID), Device: row.Device,
 			CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt, LastUsedAt: row.LastUsedAt,

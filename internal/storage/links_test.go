@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
@@ -33,7 +34,7 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	if time.Until(long.ExpiresAt) < 7*24*time.Hour-time.Minute {
 		t.Fatalf("a week-long link expires at %s", long.ExpiresAt)
 	}
-	if status, body, _ := get(t, long.Url); status != http.StatusOK || string(body) != "alpha" {
+	if status, body, _ := testkit.Get(t, long.Url, nil); status != http.StatusOK || string(body) != "alpha" {
 		t.Fatalf("follow a link: %d %q", status, body)
 	}
 	head := read(apitypes.PresignVolumeFileRequestMethodHead, nil)
@@ -70,14 +71,14 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	putFile(t, s, f, "a.txt", []byte("replaced"))
 	putFile(t, s, f, "b.txt", []byte("later"))
 	for name, url := range map[string]string{"replaced": long.Url, "made before the file": before.Url} {
-		if status, body, _ := get(t, url); status != http.StatusNotFound {
+		if status, body, _ := testkit.Get(t, url, nil); status != http.StatusNotFound {
 			t.Errorf("%s: %d %q, want 404", name, status, body)
 		}
 	}
 	second := 1
 	short := read(apitypes.PresignVolumeFileRequestMethodGet, &second)
 	current := read(apitypes.PresignVolumeFileRequestMethodGet, nil)
-	if status, body, _ := get(t, current.Url); status != http.StatusOK || string(body) != "replaced" {
+	if status, body, _ := testkit.Get(t, current.Url, nil); status != http.StatusOK || string(body) != "replaced" {
 		t.Fatalf("a new link to the new file: %d %q", status, body)
 	}
 
@@ -85,7 +86,7 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 	if _, err := s.OpenLink(ctx, short.Url[strings.LastIndex(short.Url, "/")+1:], false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired link: %v, want ErrNotFound", err)
 	}
-	if status, body, _ := get(t, current.Url); status != http.StatusOK || string(body) != "replaced" {
+	if status, body, _ := testkit.Get(t, current.Url, nil); status != http.StatusOK || string(body) != "replaced" {
 		t.Fatalf("an unexpired link beside an expired one: %d %q", status, body)
 	}
 }

@@ -2,19 +2,17 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
@@ -23,7 +21,7 @@ import (
 // loops and health server on shutdown.
 func TestSchedulerReadinessAndShutdown(t *testing.T) {
 	pool := dbtest.New(t)
-	addr := freeAddr(t)
+	addr := testkit.FreeAddr(t)
 	schedulerEnv(t, pool)
 	t.Setenv("LAZYCLOUD_HEALTH_ADDR", addr)
 
@@ -120,12 +118,7 @@ func holdLeadership(t *testing.T, pool *pgxpool.Pool) (release func()) {
 
 func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	key := filepath.Join(t.TempDir(), "secrets.key")
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret)
-	if err := os.WriteFile(key, secret, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	key := secretstest.KeyFile(t)
 	store := storagetest.Config(t)
 	for name, value := range map[string]string{
 		"LAZYCLOUD_DATABASE_URL":                   pool.Config().ConnString(),
@@ -145,20 +138,6 @@ func schedulerEnv(t *testing.T, pool *pgxpool.Pool) {
 	} {
 		t.Setenv(name, value)
 	}
-}
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	var lc net.ListenConfig
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
 }
 
 func runScheduler(ctx context.Context, t *testing.T) (stopped func()) {

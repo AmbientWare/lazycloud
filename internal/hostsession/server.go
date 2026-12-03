@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -97,7 +98,7 @@ type Server struct {
 	logger    *slog.Logger
 	tracer    trace.Tracer
 
-	lifetime    context.Context //nolint:containedctx // The server's own lifetime, cancelled by Shutdown.
+	lifetime    context.Context // The server's own lifetime, cancelled by Shutdown.
 	shutdown    context.CancelFunc
 	receivers   sync.WaitGroup
 	completions completions
@@ -204,7 +205,7 @@ func (s *Server) authenticateUnary(ctx context.Context, req any, info *grpc.Unar
 
 type authenticatedStream struct {
 	grpc.ServerStream
-	ctx context.Context //nolint:containedctx // Carries the host for the stream's lifetime.
+	ctx context.Context // Carries the host for the stream's lifetime.
 }
 
 func (a authenticatedStream) Context() context.Context { return a.ctx }
@@ -296,12 +297,12 @@ func (s *Server) ClaimTasks(ctx context.Context, req *hostproto.ClaimTasksReques
 		out.Tasks[n] = &hostproto.ClaimedTask{
 			TaskId:        c.Task.String(),
 			AttemptId:     c.Attempt.String(),
-			AttemptNumber: int32(c.Number), //nolint:gosec // Attempts are capped at 100.
+			AttemptNumber: arith.ClampInt32(c.Number),
 			InputEncoding: encodingOut(c.Input.Encoding),
 			Input:         c.Input.Data,
 			Deadline:      timestamppb.New(c.Deadline),
 			RootTaskId:    c.Root.String(),
-			MaxAttempts:   int32(c.MaxAttempts), //nolint:gosec // Attempts are capped at 100.
+			MaxAttempts:   arith.ClampInt32(c.MaxAttempts),
 			Traceparent:   c.TraceParent,
 		}
 		if c.Parent != nil {

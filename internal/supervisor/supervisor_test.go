@@ -67,11 +67,7 @@ func startSupervisor(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Setenv("PYTHONPATH", runtime)
-	dir, err := os.MkdirTemp("", "lcsup")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testkit.ShortDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{
 		t: t, socket: filepath.Join(dir, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4)},
@@ -250,14 +246,8 @@ func TestSupervisorReportsLoadFailure(t *testing.T) {
 	if e := m.GetLoadFailed().GetError(); e.GetType() != "RuntimeError" || !strings.Contains(e.GetTraceback(), "broken.py") {
 		t.Fatalf("load failure %v", e)
 	}
-	select {
-	case err := <-h.result:
-		h.result <- err
-		if !errors.Is(err, ErrLoadFailed) {
-			t.Fatalf("run returned %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor kept running after a load failure")
+	if err := h.exitResult(t); !errors.Is(err, ErrLoadFailed) {
+		t.Fatalf("run returned %v", err)
 	}
 }
 
@@ -273,14 +263,8 @@ func TestSupervisorDrainFinishesRunningAttempts(t *testing.T) {
 	if string(m.GetFinished().GetSuccess().GetResult()) != `"slept"` {
 		t.Fatalf("drained attempt: %v", m)
 	}
-	select {
-	case err := <-h.result:
-		h.result <- err
-		if err != nil {
-			t.Fatalf("drain returned %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after draining")
+	if err := h.exitResult(t); err != nil {
+		t.Fatalf("drain returned %v", err)
 	}
 }
 

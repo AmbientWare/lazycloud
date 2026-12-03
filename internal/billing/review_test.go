@@ -24,8 +24,8 @@ func (f *fixture) reloadingAccount(balance int64) uuid.UUID {
 	owner := f.user()
 	f.setAccount(owner, "stripe_customer_id = $2, payment_method_attached_at = now(), reload_enabled = true, reload_threshold_cents = 1000, reload_amount_cents = 2000",
 		"cus_"+owner.String())
-	f.exec("update credit_lots set expires_at = effective_at + interval '1 second' where user_id = $1", owner)
-	f.exec("update billing_balances set balance_nanos = $2, due = false where user_id = $1", owner, balance)
+	dbtest.Exec(f.t, f.pool, "update credit_lots set expires_at = effective_at + interval '1 second' where user_id = $1", owner)
+	dbtest.Exec(f.t, f.pool, "update billing_balances set balance_nanos = $2, due = false where user_id = $1", owner, balance)
 	return owner
 }
 
@@ -35,8 +35,8 @@ func TestReloadDecidesFromASettledBalanceOnce(t *testing.T) {
 	owner := f.reloadingAccount(NanosPerUSD)
 	// A reload that already succeeded granted its credit; the balance row
 	// has not rolled it in yet.
-	f.exec("insert into credit_purchases (user_id, kind, amount_nanos, status) values ($1, 'automatic', $2, 'succeeded')", owner, 20*NanosPerUSD)
-	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:done", amount: 20 * NanosPerUSD, effective: time.Now()})
+	dbtest.Exec(t, f.pool, "insert into credit_purchases (user_id, kind, amount_nanos, status) values ($1, 'automatic', $2, 'succeeded')", owner, 20*NanosPerUSD)
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:done", amount: 20 * NanosPerUSD, effective: f.now()})
 	if _, started, err := f.billing.startReload(t.Context(), owner); err != nil || started {
 		t.Fatalf("reload with $21 settled: started %v, %v", started, err)
 	}
@@ -106,16 +106,7 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := f.billing.Meter(t.Context()); done <- err }()
 	// Metering queues on the balance the rollup holds.
-	for len(done) == 0 {
-		waiting, err := dbtest.LockWaits(t.Context(), f.pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	dbtest.WaitForLockWaitsOr(t, f.pool, 1, func() bool { return len(done) > 0 })
 	if err := rollup.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -133,18 +124,18 @@ func TestRetentionKeepsDataOfAnAccountFundedOnTheLastDay(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	f.account(owner)
-	f.exec("insert into volumes (workspace_id, name) values ($1, 'data')", ws)
-	f.exec("update credit_lots set expires_at = effective_at + interval '1 second', effective_at = now() - interval '40 days' where user_id = $1", owner)
-	f.exec("update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
-	f.exec("insert into unfunded_periods (user_id, started_at) values ($1, now() - interval '31 days')", owner)
+	dbtest.Exec(t, f.pool, "insert into volumes (workspace_id, name) values ($1, 'data')", ws)
+	dbtest.Exec(t, f.pool, "update credit_lots set expires_at = effective_at + interval '1 second', effective_at = now() - interval '40 days' where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "insert into unfunded_periods (user_id, started_at) values ($1, now() - interval '31 days')", owner)
 	// Credit arrives; the balance has not been rolled up yet.
-	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:late", amount: 5 * NanosPerUSD, effective: time.Now()})
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:late", amount: 5 * NanosPerUSD, effective: f.now()})
 	expired, err := f.billing.ExpiredUnfunded(t.Context())
 	if err != nil || len(expired) != 0 {
 		t.Fatalf("expired %+v, %v; credit added on the last day keeps the data", expired, err)
 	}
-	f.exec("update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
-	f.exec("update credit_lots set spent_nanos = amount_nanos where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0, due = false where user_id = $1", owner)
+	dbtest.Exec(t, f.pool, "update credit_lots set spent_nanos = amount_nanos where user_id = $1", owner)
 	if expired, err := f.billing.ExpiredUnfunded(t.Context()); err != nil || len(expired) != 1 {
 		t.Fatalf("still unfunded: %+v %v", expired, err)
 	}
@@ -202,7 +193,7 @@ func TestAContainerReadLiveAndStoppedIsWrittenOnce(t *testing.T) {
 	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: stopped.Add(-2 * time.Minute), stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
 	// As both reads saw it: still draining to the first, stopped to the
 	// second.
-	f.exec("update containers set state = 'draining' where id = $1", c)
+	dbtest.Exec(t, f.pool, "update containers set state = 'draining' where id = $1", c)
 	if result := f.meter(); result.Failed != 0 || len(f.ledger(c)) == 0 {
 		t.Fatalf("meter %+v, %d entries", result, len(f.ledger(c)))
 	}

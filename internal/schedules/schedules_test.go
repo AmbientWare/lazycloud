@@ -18,7 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 )
 
-var source = strings.Repeat("ab", 32) //nolint:gochecknoglobals // test constant
+var source = strings.Repeat("ab", 32)
 
 type fixture struct {
 	pool      *pgxpool.Pool

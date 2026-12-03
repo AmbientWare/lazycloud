@@ -14,11 +14,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -196,7 +196,7 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			WorkspaceID:  uuid.UUID(req.Workspace),
 			WorkloadID:   fn.ID,
 			ReleaseID:    fn.ReleaseID,
-			MaxAttempts:  pick.ClampInt32(RetryPolicyOf(spec).MaxAttempts),
+			MaxAttempts:  arith.ClampInt32(RetryPolicyOf(spec).MaxAttempts),
 			ParentTaskID: parent,
 			RootTaskID:   root,
 			ScheduledFor: req.ScheduledFor,

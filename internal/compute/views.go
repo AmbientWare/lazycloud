@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -71,7 +72,7 @@ type WorkloadCursor struct {
 // the cursor.
 func (c *Compute) Workloads(ctx context.Context, workspace identity.WorkspaceID, after WorkloadCursor, limit int) ([]Workload, error) {
 	rows, err := c.queries.ComputeWorkloads(ctx, ComputeWorkloadsParams{
-		WorkspaceID: uuid.UUID(workspace), AfterApp: after.App, AfterName: after.Name, MaxRows: int32(limit), //nolint:gosec // The API caps limit.
+		WorkspaceID: uuid.UUID(workspace), AfterApp: after.App, AfterName: after.Name, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list compute workloads: %w", err)
@@ -134,7 +135,7 @@ func (c *Compute) Instances(ctx context.Context, account identity.UserID, before
 		cursor = *before
 	}
 	rows, err := c.queries.ConnectionInstances(ctx, ConnectionInstancesParams{
-		AccountID: uuid.UUID(account), BeforeID: cursor, MaxRows: int32(limit), //nolint:gosec // The API caps limit.
+		AccountID: uuid.UUID(account), BeforeID: cursor, MaxRows: arith.ClampInt32(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)

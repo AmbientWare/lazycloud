@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/AmbientWare/lazycloud/internal/imagefs"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/snapshotter"
@@ -31,7 +31,7 @@ import (
 
 func frameCount(t *testing.T, store Store, diskID string) int {
 	t.Helper()
-	prefix := imagefs.DiskPrefix(diskID) + "frames/"
+	prefix := hostproto.DiskPrefix(diskID) + "frames/"
 	out, err := storagetest.Client().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String(store.Bucket), Prefix: aws.String(prefix)})
 	if err != nil {
 		t.Fatal(err)

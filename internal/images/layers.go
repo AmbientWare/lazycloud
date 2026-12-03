@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
@@ -143,7 +144,7 @@ func (i *Images) ConfirmReplicas(ctx context.Context, reference, region string, 
 		err := pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 			n, err := i.queries.WithTx(tx).ConfirmReplicas(ctx, ConfirmReplicasParams{Region: region, LayerIds: held})
 			if err != nil || n == 0 {
-				return err //nolint:wrapcheck // Wrapped below.
+				return err
 			}
 			return database.Notify(ctx, tx, database.ChannelImageBuild, ReplicasConfirmed(region))
 		})
@@ -263,7 +264,7 @@ func (i *Images) checkConversions(ctx context.Context, pushed publication, repor
 		}
 		out = append(out, RecordLayerParams{
 			ID: u.ID, BlobDigest: u.BlobDigest, DiffID: want, WorkspaceID: pushed.scope,
-			Frames: int32(len(ix.Frames)), //nolint:gosec // imagefs bounds it below 2^31.
+			Frames: arith.ClampInt32(len(ix.Frames)),
 		})
 	}
 	return out, "", nil

@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -120,7 +121,7 @@ func (e *Execution) claimOnce(ctx context.Context, host compute.HostID, containe
 		}
 		rows, err := q.ClaimQueuedTasks(ctx, ClaimQueuedTasksParams{
 			ReleaseID:      c.ReleaseID,
-			MaxTasks:       pick.ClampInt32(limit),
+			MaxTasks:       arith.ClampInt32(limit),
 			MaxInputBytes:  MaxClaimInputBytes,
 			ContainerID:    uuid.UUID(container),
 			TimeoutSeconds: float64(timeout),

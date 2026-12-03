@@ -2,10 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +34,7 @@ func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	var metrics []string
 	var stops []func()
 	for range 2 {
-		health, scrape := freeAddr(t), freeAddr(t)
+		health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
 		t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
 		t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
 		stops = append(stops, runScheduler(ctx, t))
@@ -102,17 +102,9 @@ func total(counts map[string]float64) float64 {
 
 func passes(t *testing.T, url string) map[string]float64 {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
+	_, body, _ := testkit.Get(t, url, nil)
 	out := map[string]float64{}
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(bytes.NewReader(body))
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "lazycloud_scheduler_pass_seconds_count{pass=\"") {

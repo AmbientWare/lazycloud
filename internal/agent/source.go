@@ -81,7 +81,7 @@ func shared[T any](ctx context.Context, group *singleflight.Group, key string, f
 			continue
 		}
 		result, _ := v.(T)
-		return result, err //nolint:wrapcheck // fn's error.
+		return result, err
 	}
 }
 
@@ -144,7 +144,7 @@ func extractWorkspace(archive, dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("clear workspace: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the container reads its workspace
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create workspace: %w", err)
 	}
 	reader, err := zip.OpenReader(archive)
@@ -209,7 +209,7 @@ func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int
 		err = closeErr
 	}
 	if err != nil {
-		return n, err //nolint:wrapcheck // extractWorkspace adds the entry name
+		return n, err
 	}
 	if n > budget {
 		return n, fmt.Errorf("workspace exceeds %d bytes", maxWorkspaceBytes)

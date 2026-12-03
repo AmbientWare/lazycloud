@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -92,7 +93,7 @@ func (c *Compute) PublishAgentRelease(ctx context.Context, release AgentRelease)
 		q := c.queries.WithTx(tx)
 		n, err := q.UpsertAgentRelease(ctx, UpsertAgentReleaseParams{
 			Version: release.Version, Sha256Amd64: digest("amd64"), Sha256Arm64: digest("arm64"),
-			RolloutPercent: int32(release.RolloutPercent), //nolint:gosec // The schema bounds it to 0-100.
+			RolloutPercent: arith.ClampInt32(release.RolloutPercent),
 			Build:          pick.NilIfZero(release.Build),
 		})
 		if err != nil {

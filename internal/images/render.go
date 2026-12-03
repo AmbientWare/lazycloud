@@ -225,7 +225,7 @@ func cleanStep(step apitypes.ImageStep) (*apitypes.ImageStep, error) {
 	switch step.Kind {
 	case apitypes.Shell:
 		if step.Command == nil || strings.TrimSpace(*step.Command) == "" {
-			return nil, nil //nolint:nilnil // An empty command is no step.
+			return nil, nil // An empty command is no step.
 		}
 		command := strings.TrimSpace(*step.Command)
 		out.Command = &command
@@ -251,7 +251,7 @@ func cleanStep(step apitypes.ImageStep) (*apitypes.ImageStep, error) {
 	}
 	if step.Kind != apitypes.Shell {
 		if len(args) == 0 {
-			return nil, nil //nolint:nilnil // An install of nothing is no step.
+			return nil, nil // An install of nothing is no step.
 		}
 		out.Args = &args
 	}
@@ -721,7 +721,7 @@ type buildInputs struct {
 }
 
 func imageDigest(dockerfile, architecture string, context []byte, inputs buildInputs) []byte {
-	encoded, _ := json.Marshal(struct { //nolint:errchkjson // Strings, bytes and string maps always encode.
+	encoded, _ := json.Marshal(struct { // Strings, bytes and string maps always encode.
 		Version      int    `json:"version"`
 		Architecture string `json:"architecture"`
 		Dockerfile   string `json:"dockerfile"`
@@ -736,7 +736,7 @@ func dockerValue(value string) string {
 	if plainEnvValue.MatchString(value) {
 		return value
 	}
-	quoted, _ := json.Marshal(value) //nolint:errchkjson // A string always encodes.
+	quoted, _ := json.Marshal(value) // A string always encodes.
 	return string(quoted)
 }
 

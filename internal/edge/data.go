@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -243,7 +244,7 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID) (*parkedStream, 
 		opened := pool.opened
 		if pool.demand != nil {
 			select {
-			case pool.demand <- int32(min(pool.waiting, maxIdleStreams)): //nolint:gosec // bounded by maxIdleStreams
+			case pool.demand <- arith.ClampInt32(min(pool.waiting, maxIdleStreams)):
 			default:
 			}
 		}

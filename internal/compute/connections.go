@@ -574,8 +574,11 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 	return nil
 }
 
-func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Time, attempts int32, action *CustomerStep) error {
-	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), NextStepAt: next, StepAttempts: attempts}
+func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPhase, next *time.Duration, attempts int32, action *CustomerStep) error {
+	params := SetConnectionPhaseParams{ID: id, Phase: string(phase), StepAttempts: attempts}
+	if next != nil {
+		params.StepDelaySeconds = new(next.Seconds())
+	}
 	if action != nil {
 		params.ActionUrl, params.ActionLabel = &action.URL, &action.Label
 	}
@@ -585,7 +588,7 @@ func setPhase(ctx context.Context, q *Queries, id uuid.UUID, phase ConnectionPha
 	return nil
 }
 
-func now() *time.Time { t := time.Now(); return &t }
+func dueNow() *time.Duration { return new(time.Duration(0)) }
 
 // Reconnect starts a replacement authorization while the active one keeps
 // serving. An existing-role connection must name the role to revalidate.
@@ -627,7 +630,7 @@ func (c *Compute) Reconnect(ctx context.Context, account identity.UserID, roleAR
 		if err := c.insertAuthorization(ctx, q, row, gen, req); err != nil {
 			return err
 		}
-		return setPhase(ctx, q, row.ID, ConnReconnecting, now(), 0, nil)
+		return setPhase(ctx, q, row.ID, ConnReconnecting, dueNow(), 0, nil)
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("reconnect AWS: %w", err)
@@ -735,7 +738,7 @@ func beginRemoval(ctx context.Context, tx pgx.Tx, q *Queries, conn Connection) (
 	if err := q.RequestRemoval(ctx, conn.ID); err != nil {
 		return false, fmt.Errorf("record removal: %w", err)
 	}
-	if err := setPhase(ctx, q, conn.ID, phase, now(), 0, nil); err != nil {
+	if err := setPhase(ctx, q, conn.ID, phase, dueNow(), 0, nil); err != nil {
 		return false, err
 	}
 	return false, notifyChannel(ctx, tx, conn.ID)
@@ -840,12 +843,12 @@ func (c *Compute) Retry(ctx context.Context, account identity.UserID) (Connectio
 			} else if err := q.RequestRemoval(ctx, row.ID); err != nil {
 				return fmt.Errorf("record removal: %w", err)
 			}
-			if err := setPhase(ctx, q, row.ID, next, now(), 0, nil); err != nil {
+			if err := setPhase(ctx, q, row.ID, next, dueNow(), 0, nil); err != nil {
 				return err
 			}
 			return notifyChannel(ctx, tx, row.ID)
 		case ConnDegraded, ConnAwaiting, ConnReconnecting:
-			return setPhase(ctx, q, row.ID, conn.Phase, now(), 0, nil)
+			return setPhase(ctx, q, row.ID, conn.Phase, dueNow(), 0, nil)
 		case ConnValidating, ConnReady, ConnRetiring, ConnDraining, ConnRevoking, ConnVerifying:
 		}
 		return nil

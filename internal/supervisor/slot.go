@@ -241,7 +241,7 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 
 	// The slot terminates the whole process group itself, so no context kills
 	// only the leader.
-	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec,noctx // the agent chooses the runner command
+	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = cfg.GetWorkingDirectory()
 	cmd.Env = runnerEnvironment(cfg.GetHttp() != nil)
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]

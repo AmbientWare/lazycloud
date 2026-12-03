@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -41,7 +42,7 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 	out.Idle = out.Devbox && len(out.Command) == 0
 	out.Ports = readinessPorts(p.Kind, spec)
 	if h := p.HealthCheck; h != nil && h.Port != nil {
-		out.Health = &hostproto.HealthCheck{Path: h.Path, Port: int32(*h.Port)} //nolint:gosec // The schema bounds ports.
+		out.Health = &hostproto.HealthCheck{Path: h.Path, Port: arith.ClampInt32(*h.Port)}
 	}
 	if execution.ServesSSH(spec) {
 		if s.config.SSH == nil {
@@ -67,7 +68,7 @@ func readinessPorts(kind apitypes.PodKind, spec apitypes.WorkloadSpec) []int32 {
 	}
 	var ports []int32
 	for _, port := range execution.PodPorts(spec) {
-		ports = append(ports, int32(port)) //nolint:gosec // The schema bounds ports.
+		ports = append(ports, arith.ClampInt32(port))
 	}
 	return ports
 }
@@ -114,8 +115,8 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 		}
 		if r := snap.Ready; r != nil {
 			msg.Ready = &hostproto.ReadinessProbe{
-				Path: *r.ReadinessPath, Port: pick.ClampInt32(*r.ReadinessPort),
-				TimeoutSeconds:  pick.ClampInt32(pick.Or(r.ReadinessTimeoutSeconds, 600)),
+				Path: *r.ReadinessPath, Port: arith.ClampInt32(*r.ReadinessPort),
+				TimeoutSeconds:  arith.ClampInt32(pick.Or(r.ReadinessTimeoutSeconds, 600)),
 				IntervalSeconds: pick.Or(r.ReadinessIntervalSeconds, 1),
 			}
 		}
@@ -149,7 +150,7 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 		}
 		msg := &hostproto.UpdateNetwork{
 			ContainerId: n.Container.String(), Policy: &hostproto.NetworkPolicy{Block: n.Policy.Block, Allow: n.Policy.Allow},
-			Version: int32(n.Version), //nolint:gosec // Versions count policy changes.
+			Version: arith.ClampInt32(n.Version),
 		}
 		if err := sess.send(&hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Network{Network: msg}}); err != nil {
 			return err

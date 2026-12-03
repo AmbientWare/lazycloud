@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -84,14 +85,7 @@ func countedHarness(t *testing.T, configure ...func(*hostsession.Config)) (h *ha
 	t.Helper()
 	base = dbtest.New(t)
 	queries = &queryCounter{}
-	cfg := base.Config().Copy()
-	cfg.ConnConfig.Tracer = queries
-	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(traced.Close)
-	h = serveWith(t, traced, storagetest.Config(t), configure...)
+	h = serveWith(t, dbtest.Traced(t, base, queries), storagetest.Config(t), configure...)
 	queries.spans = h.spans
 	return h, base, queries
 }
@@ -139,16 +133,8 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 	host, ctx := h.enroll()
 	const n = 60
 	container, attempts := h.runningAttempts(host, n)
-	listen, err := base.Acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listen.Release()
-	for _, channel := range []string{"lc_task", "lc_execution"} {
-		if _, err := listen.Exec(t.Context(), "listen "+channel); err != nil {
-			t.Fatal(err)
-		}
-	}
+	const counted database.Channel = "burst_counted"
+	notified := dbtest.Listen(t, base, database.ChannelTask, database.ChannelExecution, counted)
 
 	hold, err := base.Begin(t.Context())
 	if err != nil {
@@ -189,14 +175,9 @@ func TestABurstOfCompletionsSharesTransactionsAndNotifications(t *testing.T) {
 where a.container_id = $1 and a.state = 'succeeded' and t.status = 'succeeded'`, uuid.UUID(container)).Scan(&succeeded); err != nil {
 		t.Fatal(err)
 	}
+	dbtest.Exec(t, base, "select pg_notify($1, '')", string(counted))
 	notes := 0
-	for {
-		wait, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		_, err := listen.Conn().WaitForNotification(wait)
-		cancel()
-		if err != nil {
-			break
-		}
+	for notified().Channel != string(counted) {
 		notes++
 	}
 	t.Logf("%d completions: %d transactions, %d task and execution notifications", n+1, writes.completions(), notes)

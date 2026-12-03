@@ -92,7 +92,10 @@ func moveDir(src, dst string) error {
 	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
 		return fmt.Errorf("copy checkpoint: %w", err)
 	}
-	return os.RemoveAll(src) //nolint:wrapcheck // the copy is complete
+	if err := os.RemoveAll(src); err != nil {
+		return fmt.Errorf("remove the copied checkpoint: %w", err)
+	}
+	return nil
 }
 
 func (c *container) coldStart(snapshot string, err error) {
@@ -176,7 +179,7 @@ func (a *Agent) snapshot(request *hostproto.SnapshotContainer) {
 		}
 		a.deliver(ctx, deadline, "snapshot", func(ctx context.Context) error {
 			_, err := a.payload.CompleteSnapshot(ctx, result)
-			return err //nolint:wrapcheck // deliver inspects the status
+			return err
 		})
 	})
 }
@@ -391,7 +394,7 @@ type countingWriter struct {
 func (c *countingWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n += int64(n)
-	return n, err //nolint:wrapcheck // hashes never fail
+	return n, err
 }
 
 func tarDir(w io.Writer, dir string) error {
@@ -417,7 +420,7 @@ func tarDir(w io.Writer, dir string) error {
 		header := &tar.Header{Name: filepath.ToSlash(name), Mode: int64(info.Mode().Perm()), ModTime: info.ModTime().Truncate(time.Second), Format: tar.FormatPAX}
 		if info.IsDir() {
 			header.Typeflag, header.Name = tar.TypeDir, header.Name+"/"
-			return archive.WriteHeader(header) //nolint:wrapcheck // wrapped below
+			return archive.WriteHeader(header)
 		}
 		header.Typeflag, header.Size = tar.TypeReg, info.Size()
 		if err := archive.WriteHeader(header); err != nil {
@@ -482,7 +485,7 @@ func untarDir(r io.Reader, dir string) error {
 				return fmt.Errorf("unpack %s: %w", header.Name, err)
 			}
 		}
-		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(header.Mode).Perm()|0o600) //nolint:gosec // the mode is masked to permission bits
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, header.FileInfo().Mode().Perm()|0o600)
 		if err != nil {
 			return fmt.Errorf("unpack %s: %w", header.Name, err)
 		}

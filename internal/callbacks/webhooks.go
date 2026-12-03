@@ -68,17 +68,17 @@ func (h *Webhooks) List(ctx context.Context, workspace identity.WorkspaceID, cur
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return apitypes.WebhookPage{}, err
 	}
-	rows, err := h.queries.ListWebhooks(ctx, ListWebhooksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int64(limit) + 1})
+	size := database.PageSize[int](limit)
+	rows, err := h.queries.ListWebhooks(ctx, ListWebhooksParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: int64(size) + 1})
 	if err != nil {
 		return apitypes.WebhookPage{}, fmt.Errorf("list webhooks: %w", err)
 	}
 	page := apitypes.WebhookPage{Webhooks: []apitypes.Webhook{}}
-	for n, row := range rows {
-		if n == limit {
-			next := apitypes.EncodeCursor(rows[n-1].ID)
-			page.NextCursor = &next
-			break
-		}
+	rows, more := database.Page(rows, size)
+	if more {
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].ID))
+	}
+	for _, row := range rows {
 		page.Webhooks = append(page.Webhooks, webhookOut(row))
 	}
 	return page, nil
@@ -198,19 +198,19 @@ func (h *Webhooks) Deliveries(ctx context.Context, workspace identity.WorkspaceI
 	if err := apitypes.DecodeCursor(cursor, &before); err != nil {
 		return apitypes.WebhookDeliveryPage{}, err
 	}
+	size := database.PageSize[int](limit)
 	rows, err := h.queries.ListWebhookDeliveries(ctx, ListWebhookDeliveriesParams{
-		WorkspaceID: uuid.UUID(workspace), WebhookID: id, Before: before, MaxRows: int64(limit) + 1,
+		WorkspaceID: uuid.UUID(workspace), WebhookID: id, Before: before, MaxRows: int64(size) + 1,
 	})
 	if err != nil {
 		return apitypes.WebhookDeliveryPage{}, fmt.Errorf("list deliveries: %w", err)
 	}
 	page := apitypes.WebhookDeliveryPage{Deliveries: []apitypes.WebhookDelivery{}}
-	for n, row := range rows {
-		if n == limit {
-			next := apitypes.EncodeCursor(rows[n-1].ID)
-			page.NextCursor = &next
-			break
-		}
+	rows, more := database.Page(rows, size)
+	if more {
+		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].ID))
+	}
+	for _, row := range rows {
 		page.Deliveries = append(page.Deliveries, deliveryOut(row))
 	}
 	return page, nil

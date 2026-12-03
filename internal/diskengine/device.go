@@ -190,7 +190,7 @@ func formatExt4(ctx context.Context, device string) error {
 }
 
 func mountExt4(device, mountpoint string) error {
-	if err := os.MkdirAll(mountpoint, 0o755); err != nil { //nolint:gosec // Workloads read the mountpoint.
+	if err := os.MkdirAll(mountpoint, 0o755); err != nil {
 		return fmt.Errorf("create mountpoint %s: %w", mountpoint, err)
 	}
 	// Online discard turns deleted files into zero clusters in the head, so

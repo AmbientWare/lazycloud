@@ -150,10 +150,7 @@ const (
 // has no task for, each in the order of ids. With wait above zero it holds
 // until it finds either, wait passes or ctx ends.
 func (e *Execution) WaitTasks(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, ids []TaskID, wait time.Duration) (TaskWait, error) {
-	keys := make([]uuid.UUID, len(ids))
-	for n, id := range ids {
-		keys[n] = uuid.UUID(id)
-	}
+	keys := database.IDs[uuid.UUID](ids)
 	var missing []TaskID
 	found, _, err := rereadOnWake(ctx, listener, database.ChannelTaskFinished, uuidStrings(keys), deadlineIn(wait),
 		func() (reading[TaskWait], error) {
@@ -300,8 +297,8 @@ func (e *Execution) ListTasks(ctx context.Context, workspace identity.WorkspaceI
 		return TaskPage{}, fmt.Errorf("list tasks: %w", err)
 	}
 	page := TaskPage{Tasks: []Task{}}
-	if len(ids) > int(size) {
-		ids = ids[:size]
+	ids, more := database.Page(ids, size)
+	if more {
 		page.Next = apitypes.EncodeCursor(ids[len(ids)-1])
 	}
 	if len(ids) == 0 {

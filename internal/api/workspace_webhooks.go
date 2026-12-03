@@ -8,7 +8,7 @@ import (
 
 func (s *server) ListWebhooks(ctx context.Context, req ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Webhooks.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultPageSize))
+	page, err := s.owners.Webhooks.List(ctx, ws.ID, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (s *server) TestWebhook(ctx context.Context, req TestWebhookRequestObject) 
 
 func (s *server) ListWebhookDeliveries(ctx context.Context, req ListWebhookDeliveriesRequestObject) (ListWebhookDeliveriesResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	page, err := s.owners.Webhooks.Deliveries(ctx, ws.ID, req.Webhook, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultPageSize))
+	page, err := s.owners.Webhooks.Deliveries(ctx, ws.ID, req.Webhook, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

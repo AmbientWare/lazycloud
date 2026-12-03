@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -176,7 +177,7 @@ type poolCooldown struct {
 }
 
 func (c *Compute) poolInputs(ctx context.Context, h ClaimHostActionsRow) (*OfferInputs, error) {
-	r, err := readOffers(ctx, c.queries, c.policy(), time.Now(), c.fleet.CapacityCooldown)
+	r, err := readOffers(ctx, c.queries, DefaultPolicy(), time.Now(), c.fleet.CapacityCooldown)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +221,7 @@ func (c *Compute) nextPool(ctx context.Context, h ClaimHostActionsRow, in *Offer
 		class, _ := QuotaClassOf(t.Name)
 		in.QuotaUsed[QuotaKey{Region: h.Region, Class: class, Market: market}] -= t.VCPUs()
 	}
-	next, ok := fallbackPool(c.policy(), h, waiters, *in, c.imaged)
+	next, ok := fallbackPool(DefaultPolicy(), h, waiters, *in, c.imaged)
 	return next, ok, nil
 }
 
@@ -507,15 +508,15 @@ type launchOptions struct {
 func launchOptionsFor(h ClaimHostActionsRow) launchOptions {
 	t, _ := CatalogTypeNamed(h.InstanceType)
 	opts := launchOptions{
-		rootGiB: rootVolumeGiB, rootMiBps: int32(t.RootMiBps()), //nolint:gosec // At most buildMiBps.
-		dataGiB: int32(t.DataVolumeGiB()), //nolint:gosec // At most a few TiB.
+		rootGiB: rootVolumeGiB, rootMiBps: arith.ClampInt32(t.RootMiBps()),
+		dataGiB: arith.ClampInt32(t.DataVolumeGiB()),
 	}
 	opts.persistent = h.Market != nil && Market(*h.Market) == MarketSpot && (h.ReserveMode != nil || h.GpuCount > 0)
 	if h.ReserveMode == nil {
 		return opts
 	}
 	opts.hibernate = ReserveMode(*h.ReserveMode) == ReserveHibernate && t.Hibernates
-	opts.rootGiB = int32(t.RootGiB(opts.hibernate)) //nolint:gosec // At most 250: only types under 150 GiB of RAM hibernate.
+	opts.rootGiB = arith.ClampInt32(t.RootGiB(opts.hibernate))
 	return opts
 }
 

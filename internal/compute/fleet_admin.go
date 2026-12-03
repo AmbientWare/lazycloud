@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -89,7 +90,7 @@ type FleetSummary struct {
 // FleetNodes lists live platform hosts with an instance, by id after the
 // cursor.
 func (c *Compute) FleetNodes(ctx context.Context, after uuid.UUID, limit int) ([]FleetNode, error) {
-	rows, err := c.queries.PlatformHosts(ctx, PlatformHostsParams{AfterID: after, MaxRows: int32(limit)}) //nolint:gosec // The API bounds the page.
+	rows, err := c.queries.PlatformHosts(ctx, PlatformHostsParams{AfterID: after, MaxRows: arith.ClampInt32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("list platform hosts: %w", err)
 	}

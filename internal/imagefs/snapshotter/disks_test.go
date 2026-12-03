@@ -20,10 +20,12 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type storedDisk struct {
@@ -51,7 +53,7 @@ func (ts *testStore) disk(t *testing.T, id string, frames [][]byte, start []uint
 		f, packed := enc.Encode(data)
 		ix.Frames = append(ix.Frames, f)
 		if packed != nil {
-			ts.putRoot(t, imagefs.DiskPrefix(id)+f.Name(), packed)
+			ts.putRoot(t, hostproto.DiskPrefix(id)+f.Name(), packed)
 		}
 	}
 	raw, err := ix.Marshal()
@@ -59,7 +61,7 @@ func (ts *testStore) disk(t *testing.T, id string, frames [][]byte, start []uint
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(raw)
-	ts.putRoot(t, imagefs.DiskIndexKey(id, 1, hex.EncodeToString(sum[:])), raw)
+	ts.putRoot(t, hostproto.DiskIndexKey(id, 1, hex.EncodeToString(sum[:])), raw)
 	return storedDisk{id: id, index: ix, sum: hex.EncodeToString(sum[:])}
 }
 
@@ -100,7 +102,7 @@ func (d *disks) grantTest(t *testing.T, ts *testStore, id string) {
 
 func readFile(t *testing.T, path string, off int64, n int) []byte {
 	t.Helper()
-	f, err := os.Open(path) //nolint:gosec // A test file.
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,16 +144,16 @@ func TestDiskReadsFetchOnlyTheTouchedFrames(t *testing.T) {
 		t.Fatalf("reading a hole and a cached frame sent %d more requests", n-1)
 	}
 
-	f, err := os.Open(path) //nolint:gosec // A test file.
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	hole, err := unix.Seek(int(f.Fd()), 0, unix.SEEK_HOLE) //nolint:gosec // Descriptors fit an int.
+	hole, err := unix.Seek(int(f.Fd()), 0, unix.SEEK_HOLE)
 	if err != nil || hole != imagefs.FrameSize {
 		t.Fatalf("the first hole is at %d, %v; want frame 1", hole, err)
 	}
-	data, err := unix.Seek(int(f.Fd()), imagefs.FrameSize, unix.SEEK_DATA) //nolint:gosec // Descriptors fit an int.
+	data, err := unix.Seek(int(f.Fd()), imagefs.FrameSize, unix.SEEK_DATA)
 	if err != nil || data != 2*imagefs.FrameSize {
 		t.Fatalf("data after the hole is at %d, %v; want frame 2", data, err)
 	}
@@ -172,13 +174,9 @@ func TestDiskServePrefetchesAndTraces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for !d.cache.cached(g.key(4)) || !d.cache.cached(g.key(1)) {
-		select {
-		case <-t.Context().Done():
-			t.Fatal("the start frames were never prefetched")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	testkit.Eventually(t, "the start frames are prefetched", func() bool {
+		return d.cache.cached(g.key(4)) && d.cache.cached(g.key(1))
+	})
 	if d.cache.cached(g.key(0)) {
 		t.Fatal("a frame outside the start trace was prefetched")
 	}
@@ -284,7 +282,7 @@ func TestDiskReleaseStopsItsPrefetch(t *testing.T) {
 	ts := newTestStore(t)
 	frames, start := make([][]byte, 16), make([]uint32, 16)
 	for i := range frames {
-		frames[i], start[i] = bytes.Repeat([]byte{byte(i + 1)}, imagefs.FrameSize), uint32(i) //nolint:gosec // A test's frame numbers.
+		frames[i], start[i] = bytes.Repeat([]byte{byte(i + 1)}, imagefs.FrameSize), uint32(i)
 	}
 	stored := ts.disk(t, "d3", frames, start)
 	slow := &delayedTransport{delay: 100 * time.Millisecond}

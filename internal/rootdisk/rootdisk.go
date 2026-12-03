@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 const (
@@ -28,7 +28,7 @@ const (
 // is imageBytes: the image rounded up to whole GiB plus headroom, and at
 // least MinBytes.
 func Needed(imageBytes int64) int64 {
-	return max(pick.CeilDiv(imageBytes, gib)*gib+headroomBytes, MinBytes)
+	return max(arith.CeilDiv(imageBytes, gib)*gib+headroomBytes, MinBytes)
 }
 
 // GiB is bytes in GiB to one decimal place, without a trailing ".0".

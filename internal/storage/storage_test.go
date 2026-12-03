@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func workspace(t *testing.T, pool *pgxpool.Pool) identity.WorkspaceID {
@@ -86,17 +87,7 @@ func TestSourceRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	got, err := io.ReadAll(resp.Body)
-	if err != nil || !bytes.Equal(got, archive) {
-		t.Fatalf("download: status %d, %d bytes, err %v", resp.StatusCode, len(got), err)
+	if status, got, _ := testkit.Get(t, url, nil); !bytes.Equal(got, archive) {
+		t.Fatalf("download: status %d, %d bytes", status, len(got))
 	}
 }

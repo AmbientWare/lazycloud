@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -61,7 +62,7 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 	if err != nil || pulls[0].Pull != nil || pulls[0].Failure != "" || pulls[0].Architecture != "amd64" {
 		t.Fatalf("an image another replica converts waits: %+v %v", pulls, err)
 	}
-	if n := f.count(t, "select count(*) from image_layers"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers"); n != 0 {
 		t.Fatalf("a held lease converted %d layers", n)
 	}
 
@@ -85,16 +86,16 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 			t.Fatalf("a converted platform image pulls its copy %s: %+v %v", mirror, pulls, err)
 		}
 	}
-	if n := f.count(t, "select count(*) from image_layers where workspace_id is null"); n != 2 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers where workspace_id is null"); n != 2 {
 		t.Fatalf("%d shared pairs, want 2", n)
 	}
-	if n := f.count(t, "select count(*) from image_layer_uploads"); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layer_uploads"); n != 0 {
 		t.Fatalf("%d uploads left: a second conversion ran", n)
 	}
-	if n := f.count(t, "select count(*) from platform_images where lease_token is null and failure is null"); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where lease_token is null and failure is null"); n != 1 {
 		t.Fatal("the conversion's lease and failure stayed")
 	}
-	if n := f.count(t, "select count(*) from image_reference_uses where reference = $1", mirror); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_reference_uses where reference = $1", mirror); n != 1 {
 		t.Fatal("the converted copy is not live for the layer sweep")
 	}
 	var got []imagefs.Digest
@@ -114,7 +115,7 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 	if err := f.images.ConvertPlatformImage(ctx, f.registry+"/tools/mount:1@"+derivedDigest, "amd64"); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from image_layers"); n != 3 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from image_layers"); n != 3 {
 		t.Fatalf("an image on a converted base made %d pairs in all, want 3", n)
 	}
 }
@@ -173,7 +174,7 @@ func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
 	if err != nil || pulls[0].Failure != "" || pulls[0].Pull != nil {
 		t.Fatalf("requests wait through a transient failure: %+v %v", pulls, err)
 	}
-	if n := f.count(t, "select count(*) from platform_images where reference = $1 and failure_transient and leased_until is null", unreachable); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = $1 and failure_transient and leased_until is null", unreachable); n != 1 {
 		t.Fatal("a transient failure is recorded and ends its lease")
 	}
 	first = failedAt(unreachable)
@@ -204,7 +205,7 @@ func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
 			t.Errorf("%s converts", refused[n])
 		}
 	}
-	if n := f.count(t, "select count(*) from platform_images where reference = any($1)", refused); n != 0 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = any($1)", refused); n != 0 {
 		t.Fatalf("refused references left %d rows", n)
 	}
 }
@@ -235,7 +236,7 @@ func TestAServerWithoutWritableTempFailsItsConversionsVisibly(t *testing.T) {
 	if err := f.images.ConvertPlatformImage(ctx, reference, "amd64"); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "select count(*) from platform_images where reference = $1 and failure is not null", reference); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = $1 and failure is not null", reference); n != 1 {
 		t.Fatal("a disk failure was converted again within the short retry period")
 	}
 	t.Setenv("TMPDIR", tmp)
@@ -306,7 +307,7 @@ func TestADataFileTheServerCannotWriteIsItsDiskFailure(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		_, _ = w.Write(body[:len(body)/2])
-		w.(http.Flusher).Flush() //nolint:forcetypeassert // httptest's writer.
+		w.(http.Flusher).Flush()
 		dir := conversionDir()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 			if blobs, _ := filepath.Glob(filepath.Join(dir, "blob-*")); len(blobs) > 0 || time.Now().After(deadline) {
@@ -383,7 +384,7 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, "select leased_until from platform_images where reference = $1", reference).Scan(&firstUntil); err != nil {
 		t.Fatal(err)
 	}
-	testkit.Eventually(t, "the first lease ends", func() bool { return f.count(t, "select (now() > $1)::int", firstUntil) == 1 })
+	testkit.Eventually(t, "the first lease ends", func() bool { return dbtest.One[int](t, f.pool, "select (now() > $1)::int", firstUntil) == 1 })
 	if err := try(); err != nil || token() != held {
 		t.Fatalf("a running conversion's lease passed to another replica past its length: %v", err)
 	}
@@ -409,7 +410,7 @@ func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
 	if err := try(); err == nil {
 		t.Fatal("the replica that took the lapsed lease did not convert")
 	}
-	if n := f.count(t, "select count(*) from platform_images where reference = $1 and lease_token is null and failure_transient", reference); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = $1 and lease_token is null and failure_transient", reference); n != 1 {
 		t.Fatal("the lapsed lease was not taken over")
 	}
 }
@@ -471,7 +472,7 @@ func TestCutDownloadsAreTransientAndTruncatedLayersAreContent(t *testing.T) {
 	if err == nil || errors.As(err, &unconvertible) || !errors.Is(err, images.ErrRegistryUnavailable) {
 		t.Fatalf("a cut download is the registry's failure: %v", err)
 	}
-	if n := f.count(t, "select count(*) from platform_images where reference = $1 and failure_transient", reference); n != 1 {
+	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = $1 and failure_transient", reference); n != 1 {
 		t.Fatal("the cut download is not recorded as transient")
 	}
 

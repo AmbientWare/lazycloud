@@ -57,7 +57,7 @@ func requestedHost(t *testing.T, o owners, workspace uuid.UUID, spec string) com
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("plan capacity %+v, want one host requested", result)
 	}
-	return compute.HostID(scan[uuid.UUID](t, o.pool, "select id from hosts where phase = 'requested' order by created_at desc limit 1"))
+	return compute.HostID(dbtest.One[uuid.UUID](t, o.pool, "select id from hosts where phase = 'requested' order by created_at desc limit 1"))
 }
 
 func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
@@ -133,7 +133,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 func launchAll(t *testing.T, o owners) {
 	t.Helper()
 	for range 20 {
-		if scan[int64](t, o.pool, "select count(*) from hosts where phase = 'requested'") == 0 {
+		if dbtest.One[int64](t, o.pool, "select count(*) from hosts where phase = 'requested'") == 0 {
 			return
 		}
 		launch(t, o)
@@ -151,7 +151,7 @@ func TestCapacityRefusalCoolsEveryPoolAndTheNextPassWaits(t *testing.T) {
 	emulator.on("RunInstances", refuseCapacity)
 	alice := newUser(t, o.pool, "alice@example.com")
 	refused := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
-	offer := scan[string](t, o.pool, "select region || '/' || availability_zone_id || '/' || instance_type || '/' || market from hosts where id = $1", uuid.UUID(refused))
+	offer := dbtest.One[string](t, o.pool, "select region || '/' || availability_zone_id || '/' || instance_type || '/' || market from hosts where id = $1", uuid.UUID(refused))
 
 	if n := launch(t, o); n != 0 {
 		t.Fatalf("launched %d with no capacity", n)
@@ -166,12 +166,12 @@ func TestCapacityRefusalCoolsEveryPoolAndTheNextPassWaits(t *testing.T) {
 	if phase, _ := hostPhase(t, o.pool, refused); phase != string(compute.PhaseFailed) {
 		t.Fatalf("refused host is %s, want failed", phase)
 	}
-	cooled := scan[[]string](t, o.pool, "select array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market) from capacity_cooldowns where until > now()")
+	cooled := dbtest.One[[]string](t, o.pool, "select array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market) from capacity_cooldowns where until > now()")
 	if tried := len(emulator.calls("RunInstances")); tried < 2 || len(cooled) != tried || !slices.Contains(cooled, offer) {
 		t.Fatalf("%d pools tried, cooldowns on %v, want one on each including the bought offer %s", tried, cooled, offer)
 	}
 	planCapacity(t, o)
-	bought := scan[[]string](t, o.pool, "select coalesce(array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market), '{}') from hosts where phase = 'requested'")
+	bought := dbtest.One[[]string](t, o.pool, "select coalesce(array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market), '{}') from hosts where phase = 'requested'")
 	for _, b := range bought {
 		if slices.Contains(cooled, b) {
 			t.Fatalf("next pass bought %s, a pool that cools", b)
@@ -188,7 +188,7 @@ func TestThePoolsOneWalkRefusesCoolUntilOneEnd(t *testing.T) {
 	for walk := range 2 {
 		requestedHost(t, o, ws, `{}`)
 		launchAll(t, o)
-		ends := scan[int](t, o.pool, "select count(distinct until)::int from capacity_cooldowns where until > now()")
+		ends := dbtest.One[int](t, o.pool, "select count(distinct until)::int from capacity_cooldowns where until > now()")
 		if tried := len(emulator.calls("RunInstances")); tried <= 8*(walk+1) || ends != 1 {
 			t.Fatalf("walk %d: %d pools refused, whose cooldowns end at %d times; want more than a pass's 8, ending at one", walk+1, tried, ends)
 		}
@@ -199,7 +199,7 @@ func TestThePoolsOneWalkRefusesCoolUntilOneEnd(t *testing.T) {
 func requestedSmall(t *testing.T, o owners) compute.HostID {
 	t.Helper()
 	small, _ := compute.CatalogTypeNamed("m7i.large")
-	return compute.HostID(scan[uuid.UUID](t, o.pool, `
+	return compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market)
 values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'm7i.large', 'on_demand')
 returning id`, int64(small.Usable(0).CPUMillis), small.Usable(0).MemoryBytes))
@@ -215,10 +215,10 @@ func TestAWalkKeepsItsEndWhenAnotherWalkIsRefusedInItsPools(t *testing.T) {
 	emulator.on("RunInstances", refuseCapacity)
 	first := requestedSmall(t, o)
 	launchAll(t, o)
-	pools := scan[[]string](t, o.pool, "select array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market) from capacity_cooldowns where walk = $1", uuid.UUID(first))
+	pools := dbtest.One[[]string](t, o.pool, "select array_agg(region || '/' || availability_zone_id || '/' || instance_type || '/' || market) from capacity_cooldowns where walk = $1", uuid.UUID(first))
 	requestedSmall(t, o)
 	launchAll(t, o)
-	ends := scan[int](t, o.pool, `select count(distinct until)::int from capacity_cooldowns
+	ends := dbtest.One[int](t, o.pool, `select count(distinct until)::int from capacity_cooldowns
 where region || '/' || availability_zone_id || '/' || instance_type || '/' || market = any($1)`, pools)
 	if len(pools) < 2 || ends != 1 {
 		t.Fatalf("the first walk's %d pools cool until %d ends after a second walk was refused in them, want one", len(pools), ends)
@@ -286,7 +286,7 @@ values ('serving', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2
 			int64(small.Usable(0).CPUMillis), small.Usable(0).MemoryBytes)
 	}
 	launch(t, o)
-	if longest := scan[float64](t, o.pool, "select max(extract(epoch from until - now()))::float8 from capacity_cooldowns"); longest > 600 {
+	if longest := dbtest.One[float64](t, o.pool, "select max(extract(epoch from until - now()))::float8 from capacity_cooldowns"); longest > 600 {
 		t.Fatalf("a pool cools %.0fs after refusals in one pass, want ten minutes", longest)
 	}
 }
@@ -297,9 +297,9 @@ func TestARepeatedRefusalCoolsThePoolLongerUntilALaunchThere(t *testing.T) {
 	emulator.on("RunInstances", refuseCapacity)
 	alice := newUser(t, o.pool, "alice@example.com")
 	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
-	pool := scan[string](t, o.pool, "select region || '/' || availability_zone_id || '/' || instance_type from hosts where id = $1", uuid.UUID(host))
+	pool := dbtest.One[string](t, o.pool, "select region || '/' || availability_zone_id || '/' || instance_type from hosts where id = $1", uuid.UUID(host))
 	cooling := func() float64 {
-		return scan[float64](t, o.pool, `select coalesce(max(extract(epoch from until - now())), 0)::float8 from capacity_cooldowns
+		return dbtest.One[float64](t, o.pool, `select coalesce(max(extract(epoch from until - now())), 0)::float8 from capacity_cooldowns
 where region || '/' || availability_zone_id || '/' || instance_type = $1`, pool)
 	}
 	retry := func() {
@@ -386,7 +386,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 		emulator.on("RunInstances", refuseFirstPool(t, code))
 		alice := newUser(t, o.pool, "alice@example.com")
 		host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
-		bought := scan[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", uuid.UUID(host))
+		bought := dbtest.One[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", uuid.UUID(host))
 
 		if n := launch(t, o); n != 1 {
 			t.Fatalf("%s: launched %d, want the host in its next pool", code, n)
@@ -410,7 +410,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 		if phase != string(compute.PhaseProvisioning) || instanceType != calls[1].Form.Get("InstanceType") || memory != next.Usable(0).MemoryBytes {
 			t.Fatalf("%s: host %s as %s with %d bytes, want provisioning in the pool launched with its capacity", code, phase, instanceType, memory)
 		}
-		cooled := scan[[]string](t, o.pool, "select array_agg(region || '/' || instance_type || '/' || market) from capacity_cooldowns")
+		cooled := dbtest.One[[]string](t, o.pool, "select array_agg(region || '/' || instance_type || '/' || market) from capacity_cooldowns")
 		if len(cooled) != 1 || cooled[0] != bought {
 			t.Fatalf("%s: cooldowns %v, want only the refused pool %s", code, cooled, bought)
 		}
@@ -424,7 +424,7 @@ func TestARefusedSpotReserveMovesOnHibernatingOnAPersistentRequest(t *testing.T)
 	spotPrices(t, o)
 	small, _ := compute.CatalogTypeNamed("m7i.large")
 	usable := small.Usable(0)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, instance_type, market, reserve_mode)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'm7i.large', 'spot', 'hibernate') returning id`,
 		int64(usable.CPUMillis), usable.MemoryBytes)
@@ -476,7 +476,7 @@ insert into spot_prices (region, availability_zone_id, instance_type, hourly_mic
 values ('us-east-2', 'use2-az1', 'm7i.large', 40000, now(), now()), ('us-east-2', 'use2-az2', 'm7i.xlarge', 50000, now(), now())`)
 	small, _ := compute.CatalogTypeNamed("m7i.large")
 	usable := small.Usable(0)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, reserve_mode)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'm7i.large', 'spot', 'hibernate') returning id`,
@@ -522,7 +522,7 @@ values ('us-east-2', 'use2-az1', 'r7i.2xlarge', 100000, now(), now()), ('us-east
        ('us-east-2', 'use2-az2', 'c6a.2xlarge', 120000, now(), now())`)
 	large, _ := compute.CatalogTypeNamed("r7i.2xlarge")
 	usable := large.Usable(0)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, holds_cpu_millis, holds_memory_bytes)
 values ('w', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'r7i.2xlarge', 'spot', 4000, $3)
@@ -539,7 +539,7 @@ returning id`, int64(usable.CPUMillis), usable.MemoryBytes, 8*gib)
 		t.Fatalf("launches %v, want c6a.2xlarge after the refusal", pools)
 	}
 	small, _ := compute.CatalogTypeNamed("c6a.2xlarge")
-	if memory := scan[int64](t, o.pool, "select memory_bytes from hosts where id = $1", host); memory != small.Usable(0).MemoryBytes {
+	if memory := dbtest.One[int64](t, o.pool, "select memory_bytes from hosts where id = $1", host); memory != small.Usable(0).MemoryBytes {
 		t.Fatalf("host records %d bytes, want c6a.2xlarge's %d", memory, small.Usable(0).MemoryBytes)
 	}
 }
@@ -554,7 +554,7 @@ values ('us-east-2', 'use2-az1', 'c6a.4xlarge', 100000, now(), now()), ('us-east
        ('us-east-2', 'use2-az2', 'c6a.4xlarge', 200000, now(), now())`)
 	large, _ := compute.CatalogTypeNamed("c6a.4xlarge")
 	usable := large.Usable(0)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, holds_cpu_millis, holds_memory_bytes)
 values ('w', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', 'us-east-2a', 'use2-az1', 'c6a.4xlarge', 'spot', 2000, $3)
@@ -583,7 +583,7 @@ func TestARefusedRightsizeKeepsTheHostItWouldReplace(t *testing.T) {
 	spotPrices(t, o)
 	small, _ := compute.CatalogTypeNamed("c6a.2xlarge")
 	usable := small.Usable(0)
-	replaced := scan[uuid.UUID](t, o.pool, `
+	replaced := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, region, availability_zone, availability_zone_id,
     instance_type, market, hourly_micros)
 values ('old', 'online', 'platform', 'aws', 'ready', 16000, $1, 'us-west-1', 'us-west-1b', 'usw1-az1', 'c6i.8xlarge', 'spot', 200000)
@@ -599,7 +599,7 @@ values ('new', 'offline', 'platform', 'aws', 'requested', $1, $2, 'us-east-2', '
 	if phase, _ := hostPhase(t, o.pool, compute.HostID(replaced)); phase != "ready" {
 		t.Fatalf("replaced host is %s, want it kept", phase)
 	}
-	if !scan[bool](t, o.pool, "select rightsize_refused_at is not null from hosts where id = $1", replaced) {
+	if !dbtest.One[bool](t, o.pool, "select rightsize_refused_at is not null from hosts where id = $1", replaced) {
 		t.Fatal("rightsize refusal not recorded")
 	}
 }
@@ -618,10 +618,10 @@ func TestACapacityRefusalMovesToTheSameTypeInTheNextZone(t *testing.T) {
 		calls[0].Form.Get("SubnetId") != "subnet-east-a" || calls[1].Form.Get("SubnetId") != "subnet-east-b" {
 		t.Fatalf("launches %q then %q, want the same type in us-east-2b after us-east-2a", pool(calls[0]), pool(calls[len(calls)-1]))
 	}
-	if zone := scan[string](t, o.pool, "select availability_zone_id from capacity_cooldowns"); zone != "use2-az1" {
+	if zone := dbtest.One[string](t, o.pool, "select availability_zone_id from capacity_cooldowns"); zone != "use2-az1" {
 		t.Fatalf("cooldown in zone %q, want only use2-az1", zone)
 	}
-	if zone := scan[string](t, o.pool, "select availability_zone_id from hosts where id = $1", uuid.UUID(host)); zone != "use2-az2" {
+	if zone := dbtest.One[string](t, o.pool, "select availability_zone_id from hosts where id = $1", uuid.UUID(host)); zone != "use2-az2" {
 		t.Fatalf("host launched in %q, want use2-az2", zone)
 	}
 }
@@ -853,7 +853,7 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 			t.Fatalf("after attempt %d the host is %s, want %s", attempt, phase, want)
 		}
 	}
-	if n := scan[int](t, o.pool, "select count(*)::int from capacity_cooldowns"); n != 0 {
+	if n := dbtest.One[int](t, o.pool, "select count(*)::int from capacity_cooldowns"); n != 0 {
 		t.Fatalf("%d cooldowns after errors that were not capacity refusals", n)
 	}
 }
@@ -914,7 +914,7 @@ func TestARefusedPurchaseAtALossMovesToTheNextPool(t *testing.T) {
 	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 	typ, _ := compute.CatalogTypeNamed("g4dn.xlarge")
 	usable := typ.Usable(0)
-	host := scan[uuid.UUID](t, o.pool, `
+	host := dbtest.One[uuid.UUID](t, o.pool, `
 insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, availability_zone,
                    availability_zone_id, instance_type, market, margin_waived)
 values ('r', 'offline', 'platform', 'aws', 'requested', $1, $2, 'T4', 1, 'us-east-2', 'us-east-2a', 'use2-az1', 'g4dn.xlarge', 'on_demand', true)

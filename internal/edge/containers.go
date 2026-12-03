@@ -328,7 +328,7 @@ func (l *lease) refused(reload bool) {
 
 func (e *Edge) checkFailure(ctx context.Context, t target) error {
 	if err := e.execution.AdmitCold(ctx, uuid.UUID(t.workload.workspace), t.release.spec); err != nil {
-		return err //nolint:wrapcheck // the typed refusal reaches fail
+		return err
 	}
 	held, err := e.execution.RetryStart(ctx, t.release.id)
 	switch {

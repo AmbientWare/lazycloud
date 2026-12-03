@@ -39,19 +39,6 @@ select ws.id, rel.id from ws, rel`).Scan(&r.workspace, &r.id)
 	return r
 }
 
-func newHost(t testing.TB, pool *pgxpool.Pool, cpu, memory int64, seenAgo time.Duration) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	err := pool.QueryRow(t.Context(), `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('h', sha256(random()::text::bytea), 'online', $1, $2, now() - make_interval(secs => $3)) returning id`,
-		cpu, memory, seenAgo.Seconds()).Scan(&id)
-	if err != nil {
-		t.Fatalf("insert host: %v", err)
-	}
-	return id
-}
-
 func pendingContainer(t testing.TB, pool *pgxpool.Pool, r release, cpu, memory int64, age time.Duration) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
@@ -87,8 +74,9 @@ func TestPlacementRoundRobinsWorkspacesAndLeavesShortfallPending(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
-	host := newHost(t, pool, 4000, 8*gib, 0)
-	newHost(t, pool, 64000, 64*gib, time.Minute)
+	host := dbtest.NewHost(t, pool, 4000, 8*gib)
+	silent := dbtest.NewHost(t, pool, 64000, 64*gib)
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", silent)
 	busy, quiet := newRelease(t, pool), newRelease(t, pool)
 	var busyIDs, quietIDs []uuid.UUID
 	for i := range 4 {
@@ -130,8 +118,8 @@ func TestDisksReturnToTheirWarmHostWithinItsSlots(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
-	tight := newHost(t, pool, 2000, 2*gib, 0)
-	warm := newHost(t, pool, 8000, 8*gib, 0)
+	tight := dbtest.NewHost(t, pool, 2000, 2*gib)
+	warm := dbtest.NewHost(t, pool, 8000, 8*gib)
 	dbtest.Exec(t, pool, "update hosts set disk_slots = 1")
 	r := newRelease(t, pool)
 	dbtest.Exec(t, pool, `update releases set spec = '{"disks":[{"name":"root","size_bytes":1073741824,"mount_path":"/"}]}' where id = $1`, r.id)
@@ -165,8 +153,8 @@ func TestVolumesPlaceWorkInTheirBucketsRegion(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
-	west := newHost(t, pool, 5000, 5*gib, 0)
-	east := newHost(t, pool, 8000, 8*gib, 0)
+	west := dbtest.NewHost(t, pool, 5000, 5*gib)
+	east := dbtest.NewHost(t, pool, 8000, 8*gib)
 	dbtest.Exec(t, pool, "update hosts set region = 'us-west-2', provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 1 where id = $1", west)
 	dbtest.Exec(t, pool, "update hosts set region = 'us-east-1', market = 'spot' where id = $1", east)
 	mounts, plain, gpu := newRelease(t, pool), newRelease(t, pool), newRelease(t, pool)
@@ -281,7 +269,7 @@ func TestConcurrentPlacersNeverOversubscribeHosts(t *testing.T) {
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
 	for range 3 {
-		newHost(t, pool, 4000, 4*gib, 0)
+		dbtest.NewHost(t, pool, 4000, 4*gib)
 	}
 	releases := []release{newRelease(t, pool), newRelease(t, pool), newRelease(t, pool)}
 
@@ -319,7 +307,7 @@ func TestPlacementSkipsAHostMarkedLostConcurrently(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
-	host := newHost(t, pool, 4000, 8*gib, 0)
+	host := dbtest.NewHost(t, pool, 4000, 8*gib)
 	container := pendingContainer(t, pool, newRelease(t, pool), 1000, gib, time.Minute)
 
 	loss, err := pool.Begin(t.Context())
@@ -341,34 +329,18 @@ func TestPlacementSkipsAHostMarkedLostConcurrently(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	placed := false
-	poll := time.NewTicker(10 * time.Millisecond)
-	defer poll.Stop()
-	deadline := time.After(time.Minute)
-waitForPlacer:
-	for {
-		waiting, err := dbtest.LockWaits(t.Context(), pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
+	dbtest.WaitForLockWaitsOr(t, pool, 1, func() bool {
 		select {
 		case <-done:
-			placed = true
-			break waitForPlacer
-		case <-poll.C:
-		case <-deadline:
-			t.Fatal("placement neither finished nor waited for the host")
+			return true
+		default:
+			return false
 		}
-	}
+	})
 	if err := loss.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !placed {
-		<-done
-	}
+	<-done
 	var state string
 	var assigned *uuid.UUID
 	if err := pool.QueryRow(t.Context(), "select state, host_id from containers where id = $1", container).Scan(&state, &assigned); err != nil {
@@ -383,7 +355,7 @@ func TestGPUWorkEvictsIdleCPUWorkFirstThenBusyAndFits(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	s := newScheduling(pool)
-	host := newHost(t, pool, 4000, 16*gib, 0)
+	host := dbtest.NewHost(t, pool, 4000, 16*gib)
 	dbtest.Exec(t, pool, "update hosts set provider = 'aws', market = 'spot', gpu_type = 'T4', gpu_count = 2 where id = $1", host)
 	cpuWork, gpuWork := newRelease(t, pool), newRelease(t, pool)
 	dbtest.Exec(t, pool, `update releases set spec = '{"kind": "function", "resources": {"gpu": ["T4"]}}' where id = $1`, gpuWork.id)

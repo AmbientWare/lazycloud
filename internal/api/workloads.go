@@ -128,7 +128,7 @@ func (s *server) devbox(ctx context.Context, ws identity.Workspace, deployment u
 
 func (s *server) rootDisk(ctx context.Context, ws identity.WorkspaceID, spec apitypes.WorkloadSpec) (*apitypes.Disk, error) {
 	if spec.Disks == nil {
-		return nil, nil //nolint:nilnil // A pod without disks has no root disk.
+		return nil, nil // A pod without disks has no root disk.
 	}
 	for _, d := range *spec.Disks {
 		if d.MountPath != "/" {
@@ -136,14 +136,14 @@ func (s *server) rootDisk(ctx context.Context, ws identity.WorkspaceID, spec api
 		}
 		disk, err := s.owners.Storage.GetDisk(ctx, ws, d.Name)
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil //nolint:nilnil // The disk is created on first start.
+			return nil, nil // The disk is created on first start.
 		}
 		if err != nil {
 			return nil, err
 		}
 		return &disk, nil
 	}
-	return nil, nil //nolint:nilnil // A pod without a root disk.
+	return nil, nil // A pod without a root disk.
 }
 
 func (s *server) GetDevbox(ctx context.Context, req GetDevboxRequestObject) (GetDevboxResponseObject, error) {
@@ -270,7 +270,7 @@ func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerReque
 func (s *server) ListSandboxes(ctx context.Context, req ListSandboxesRequestObject) (ListSandboxesResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	page, err := s.owners.Execution.ListSandboxes(ctx, ws.ID, execution.SandboxFilter{App: req.Params.App, Search: req.Params.Search},
-		pick.Value(req.Params.Limit), pick.Value(req.Params.Cursor))
+		pick.Or(req.Params.Limit, defaultLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func (s *server) CreateSshCertificate(ctx context.Context, req CreateSshCertific
 func (s *server) ListSshHosts(ctx context.Context, req ListSshHostsRequestObject) (ListSshHostsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	hosts, next, err := s.owners.SSH.Hosts(ctx, ws, execution.SSHHostFilter{App: req.Params.App, Pod: req.Params.Pod, Role: req.Params.Role},
-		pick.Value(req.Params.Cursor), pick.Value(req.Params.Limit))
+		pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
 	if err != nil {
 		return nil, err
 	}

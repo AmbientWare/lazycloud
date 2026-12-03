@@ -184,7 +184,7 @@ func TestHostGrantMountsAVolume(t *testing.T) {
 		}
 	}
 
-	creds := grantCredentials(t, grant.Grant)
+	creds := writeCredentials(t, grant.AccessKeyID, grant.SecretAccessKey, grant.SessionToken)
 	source := grant.Bucket + ":" + prefix
 	mount(t, creds, grant.Location, source, `
 echo hello >/mnt/v/a.txt
@@ -308,11 +308,6 @@ func TestDottedCloudBucketMountsByPath(t *testing.T) {
 	mount(t, creds, loc, name+":data/", `test "$(cat /mnt/v/n)" = 42`)
 }
 
-func grantCredentials(t *testing.T, g storage.Grant) string {
-	t.Helper()
-	return writeCredentials(t, g.AccessKeyID, g.SecretAccessKey, g.SessionToken)
-}
-
 func writeCredentials(t *testing.T, access, secret, session string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -320,10 +315,10 @@ func writeCredentials(t *testing.T, access, secret, session string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), data, 0o644); err != nil { //nolint:gosec // Read by the mount container; removed with the test.
+	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[default]\ncredential_process = cat /creds/credentials.json\n"), 0o644); err != nil { //nolint:gosec // Holds no secret.
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[default]\ncredential_process = cat /creds/credentials.json\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -355,7 +350,7 @@ wait $pid || true
 `, loc.Endpoint, loc.Region, style, source, script)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--label", "lazycloud.check="+os.Getenv("LAZYCLOUD_AWS_CHECK_RUN"), //nolint:gosec // Fixed image and the test's own paths.
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--label", "lazycloud.check="+os.Getenv("LAZYCLOUD_AWS_CHECK_RUN"),
 		"--network", "host", "--cap-add", "SYS_ADMIN", "--device", "/dev/fuse", "--security-opt", "apparmor=unconfined",
 		"-e", "AWS_SDK_LOAD_CONFIG=1", "-e", "AWS_CONFIG_FILE=/creds/config",
 		"-v", geesefs+":/opt/geesefs:ro", "-v", agent.HostTrustBundle()+":/etc/ssl/certs/ca-certificates.crt:ro", "-v", creds+":/creds:ro",

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 )
 
 // Device-code login timing, after RFC 8628.
@@ -242,7 +243,7 @@ func (i *Identity) PollDeviceLogin(ctx context.Context, deviceCode string) (Devi
 			poll.Status = DeviceSlowDown
 			poll.Interval = interval + devicePollSlowDown
 			if err := q.RecordDevicePoll(ctx, RecordDevicePollParams{
-				PollIntervalSeconds: int32(poll.Interval / time.Second), ID: row.ID, //nolint:gosec // Bounded by the code's lifetime.
+				PollIntervalSeconds: arith.ClampInt32(poll.Interval / time.Second), ID: row.ID,
 			}); err != nil {
 				return fmt.Errorf("record device poll: %w", err)
 			}

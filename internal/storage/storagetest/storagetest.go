@@ -5,7 +5,6 @@
 package storagetest
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -37,14 +36,14 @@ import (
 const (
 	region          = "garage"
 	accessKeyID     = "GK1a2b3c4d5e6f708192a3b4c5"
-	secretAccessKey = "6c6f63616c2d6c617a79636c6f75642d6465762d7365637265742d6b65792d31" //nolint:gosec // Development key.
-	adminToken      = "local-garage-admin"                                               //nolint:gosec // Development token.
+	secretAccessKey = "6c6f63616c2d6c617a79636c6f75642d6465762d7365637265742d6b65792d31"
+	adminToken      = "local-garage-admin"
 	namePrefix      = "lazycloud-test-"
 	platformAccount = "100000000000"
 	staleAfter      = 24 * time.Hour
 )
 
-var swept struct { //nolint:gochecknoglobals // One sweep per test binary.
+var swept struct {
 	sync.Once
 	err error
 }
@@ -75,7 +74,7 @@ func Open(ctx context.Context) (cfg storage.Config, remove func(context.Context)
 	// 23 characters: workspace bucket names append an account id and a
 	// workspace id within S3's 63.
 	prefix := namePrefix + hex.EncodeToString(suffix)
-	admin := garage{url: strings.TrimRight(adminURL(), "/"), http: &http.Client{Timeout: 30 * time.Second}}
+	admin := garage{storage.NewGarageAdmin(adminURL(), adminToken)}
 	swept.Do(func() {
 		stale := time.Now().Add(-staleAfter)
 		// A bucket without an alias is out of every key's reach: a
@@ -99,7 +98,7 @@ func Open(ctx context.Context) (cfg storage.Config, remove func(context.Context)
 			Provider:         storage.ProviderGarage,
 			Prefix:           prefix,
 			AccountID:        platformAccount,
-			GarageAdminURL:   admin.url,
+			GarageAdminURL:   adminURL(),
 			GarageAdminToken: adminToken,
 		},
 	}
@@ -133,18 +132,18 @@ type Account struct {
 // with Config's.
 func ConnectedAccount(t testing.TB) Account {
 	t.Helper()
-	admin := garage{url: strings.TrimRight(adminURL(), "/"), http: &http.Client{Timeout: 30 * time.Second}}
+	admin := garage{storage.NewGarageAdmin(adminURL(), adminToken)}
 	var key struct {
 		AccessKeyID     string `json:"accessKeyId"`
 		SecretAccessKey string `json:"secretAccessKey"`
 	}
-	if err := admin.call(t.Context(), http.MethodPost, "CreateKey", nil, map[string]any{
+	if err := admin.Call(t.Context(), http.MethodPost, "CreateKey", nil, map[string]any{
 		"name": "lazycloud-test-connected", "allow": map[string]bool{"createBucket": true},
 	}, &key); err != nil {
 		t.Fatalf("test object store (docker compose -f compose.test.yaml up -d --wait): %v", err)
 	}
 	t.Cleanup(func() {
-		if err := admin.call(context.Background(), http.MethodPost, "DeleteKey", url.Values{"id": {key.AccessKeyID}}, nil, nil); present(err) != nil {
+		if err := admin.Call(context.Background(), http.MethodPost, "DeleteKey", url.Values{"id": {key.AccessKeyID}}, nil, nil); present(err) != nil {
 			t.Errorf("delete the connected account's key: %v", err)
 		}
 	})
@@ -178,11 +177,11 @@ func OpenTLS(ctx context.Context, dir string) (HTTPS, error) {
 	if caURL == "" {
 		caURL = "http://127.0.0.1:15919/pki/ca/local"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, caURL, nil) //nolint:gosec // The test stack's proxy, or one the developer names.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, caURL, nil)
 	if err != nil {
 		return HTTPS{}, fmt.Errorf("test object store CA: %w", err)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req) //nolint:gosec // As above.
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return HTTPS{}, fmt.Errorf("test object store CA (docker compose -f compose.test.yaml up -d --wait): %w", err)
 	}
@@ -201,7 +200,7 @@ func OpenTLS(ctx context.Context, dir string) (HTTPS, error) {
 		return HTTPS{}, errors.New("test object store CA: no certificate in its root")
 	}
 	ca := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(ca, []byte(authority.Root), 0o644); err != nil { //nolint:gosec // A public certificate hosts' mounts read.
+	if err := os.WriteFile(ca, []byte(authority.Root), 0o644); err != nil {
 		return HTTPS{}, fmt.Errorf("write the test object store CA: %w", err)
 	}
 	endpoint := os.Getenv("LAZYCLOUD_TEST_OBJECT_STORE_HTTPS")
@@ -214,7 +213,7 @@ func OpenTLS(ctx context.Context, dir string) (HTTPS, error) {
 // Client is an S3 client on the HTTPS store with the development key that
 // trusts only its CA, path-style or virtual-hosted.
 func (h HTTPS) Client(pathStyle bool) *s3.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // The standard library's default.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: h.pool, MinVersion: tls.VersionTLS12}
 	return s3.New(s3.Options{
 		Region: region, BaseEndpoint: aws.String(h.Endpoint), UsePathStyle: pathStyle,
@@ -237,61 +236,16 @@ func adminURL() string {
 	return "http://127.0.0.1:15903"
 }
 
-type garage struct {
-	url  string
-	http *http.Client
-}
-
-func (g garage) call(ctx context.Context, method, op string, query url.Values, body, out any) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encode garage %s: %w", op, err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	target := g.url + "/v2/" + op
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, reader)
-	if err != nil {
-		return fmt.Errorf("garage %s: %w", op, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := g.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("garage %s: %w", op, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return fmt.Errorf("garage %s: read response: %w", op, err)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		return notFoundError{op: op}
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("garage %s: HTTP %d: %s", op, resp.StatusCode, strings.TrimSpace(string(data)))
-	}
-	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("garage %s: decode response: %w", op, err)
-		}
-	}
-	return nil
-}
+type garage struct{ storage.GarageAdmin }
 
 func (g garage) createBucket(ctx context.Context, bucket string) error {
 	var created struct {
 		ID string `json:"id"`
 	}
-	if err := g.call(ctx, http.MethodPost, "CreateBucket", nil, map[string]string{"globalAlias": bucket}, &created); err != nil {
+	if err := g.Call(ctx, http.MethodPost, "CreateBucket", nil, map[string]string{"globalAlias": bucket}, &created); err != nil {
 		return err
 	}
-	return g.call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
+	return g.Call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
 		"bucketId": created.ID, "accessKeyId": accessKeyID,
 		"permissions": map[string]bool{"read": true, "write": true, "owner": true},
 	}, nil)
@@ -310,7 +264,7 @@ func (g garage) removeBuckets(ctx context.Context, match func(alias string, crea
 			Alias string `json:"alias"`
 		} `json:"localAliases"`
 	}
-	if err := g.call(ctx, http.MethodGet, "ListBuckets", nil, nil, &buckets); err != nil {
+	if err := g.Call(ctx, http.MethodGet, "ListBuckets", nil, nil, &buckets); err != nil {
 		return err
 	}
 	objects := Client()
@@ -347,7 +301,7 @@ func (g garage) removeBucket(ctx context.Context, objects *s3.Client, id, alias 
 		Objects           int64 `json:"objects"`
 		UnfinishedUploads int64 `json:"unfinishedUploads"`
 	}
-	if err := g.call(ctx, http.MethodGet, "GetBucketInfo", url.Values{"id": {id}}, nil, &info); err != nil {
+	if err := g.Call(ctx, http.MethodGet, "GetBucketInfo", url.Values{"id": {id}}, nil, &info); err != nil {
 		return present(err)
 	}
 	var errs []error
@@ -355,7 +309,7 @@ func (g garage) removeBucket(ctx context.Context, objects *s3.Client, id, alias 
 		if key.AccessKeyID == accessKeyID {
 			continue
 		}
-		if err := g.call(ctx, http.MethodPost, "DeleteKey", url.Values{"id": {key.AccessKeyID}}, nil, nil); present(err) != nil {
+		if err := g.Call(ctx, http.MethodPost, "DeleteKey", url.Values{"id": {key.AccessKeyID}}, nil, nil); present(err) != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -363,20 +317,20 @@ func (g garage) removeBucket(ctx context.Context, objects *s3.Client, id, alias 
 	// a bucket its counters show empty is deleted at once, and emptied
 	// first when they lag.
 	if info.Objects == 0 && info.UnfinishedUploads == 0 &&
-		present(g.call(ctx, http.MethodPost, "DeleteBucket", url.Values{"id": {id}}, nil, nil)) == nil {
+		present(g.Call(ctx, http.MethodPost, "DeleteBucket", url.Values{"id": {id}}, nil, nil)) == nil {
 		return errors.Join(errs...)
 	}
 	if !global {
 		if alias == "" {
 			alias = namePrefix + "orphan-" + id[:20]
 		}
-		if err := g.call(ctx, http.MethodPost, "AddBucketAlias", nil, map[string]string{"bucketId": id, "globalAlias": alias}, nil); err != nil {
+		if err := g.Call(ctx, http.MethodPost, "AddBucketAlias", nil, map[string]string{"bucketId": id, "globalAlias": alias}, nil); err != nil {
 			return errors.Join(append(errs, present(err))...)
 		}
 	}
 	// A bucket another key created through the S3 API admits the
 	// development key only once allowed.
-	if err := g.call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
+	if err := g.Call(ctx, http.MethodPost, "AllowBucketKey", nil, map[string]any{
 		"bucketId": id, "accessKeyId": accessKeyID, "permissions": map[string]bool{"read": true, "write": true, "owner": true},
 	}, nil); err != nil {
 		return errors.Join(append(errs, present(err))...)
@@ -384,20 +338,16 @@ func (g garage) removeBucket(ctx context.Context, objects *s3.Client, id, alias 
 	if err := empty(ctx, objects, alias); present(err) != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if err := g.call(ctx, http.MethodPost, "DeleteBucket", url.Values{"id": {id}}, nil, nil); present(err) != nil {
+	if err := g.Call(ctx, http.MethodPost, "DeleteBucket", url.Values{"id": {id}}, nil, nil); present(err) != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-type notFoundError struct{ op string }
-
-func (e notFoundError) Error() string { return "garage " + e.op + ": not found" }
-
 func present(err error) error {
-	var missing notFoundError
+	var garage *storage.GarageError
 	var api smithy.APIError
-	if errors.As(err, &missing) || errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket" {
+	if errors.As(err, &garage) && garage.Status == http.StatusNotFound || errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket" {
 		return nil
 	}
 	return err

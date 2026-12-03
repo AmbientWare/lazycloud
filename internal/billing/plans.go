@@ -12,8 +12,8 @@ import (
 	"github.com/stripe/stripe-go/v87"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -158,7 +158,7 @@ func (b *Billing) settlePlanChange(ctx context.Context, change planChange) error
 			return nil
 		}
 		b.logger.WarnContext(ctx, "plan change undecided", "plan_change_id", change.id, "attempt", change.attempts, "error", err)
-		next := time.Now().Add(pick.Doubled(30*time.Second, 30*time.Minute, int(change.attempts)))
+		next := time.Now().Add(arith.Doubled(30*time.Second, 30*time.Minute, int(change.attempts)))
 		if rerr := b.queries.RetryPlanChange(ctx, RetryPlanChangeParams{ID: change.id, NextAttemptAt: next, Error: database.Truncate(err.Error(), maxError)}); rerr != nil {
 			return fmt.Errorf("defer plan change: %w", rerr)
 		}

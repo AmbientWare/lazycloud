@@ -66,10 +66,7 @@ func TestPodCommandExitEndsTheSupervisorWithItsCode(t *testing.T) {
 }
 
 func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 	h := startSupervisor(t)
@@ -96,10 +93,7 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 }
 
 func TestPodHealthCheckGatesReadiness(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := testkit.Listen(t)
 	port := listener.Addr().(*net.TCPAddr).Port
 	healthy := make(chan struct{})
 	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

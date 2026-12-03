@@ -70,8 +70,8 @@ func (c *Control) ListWorkloads(ctx context.Context, workspace identity.Workspac
 		return WorkloadPage{}, fmt.Errorf("list workloads: %w", err)
 	}
 	var page WorkloadPage
-	if len(rows) > size {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		last := rows[len(rows)-1]
 		page.Next = apitypes.EncodeCursor(workloadCursor{App: last.AppName, Name: last.Name, Kind: last.Kind})
 	}
@@ -279,8 +279,8 @@ func (c *Control) ListVersions(ctx context.Context, workspace identity.Workspace
 		return VersionPage{}, fmt.Errorf("list versions: %w", err)
 	}
 	var page VersionPage
-	if len(rows) > size {
-		rows = rows[:size]
+	rows, more := database.Page(rows, size)
+	if more {
 		page.Next = apitypes.EncodeCursor(rows[len(rows)-1].Version)
 	}
 	page.Versions = make([]apitypes.Version, len(rows))

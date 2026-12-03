@@ -30,7 +30,7 @@ func (e *Edge) Sync(ctx context.Context, host, container uuid.UUID, archive io.R
 		return 0, 0, fmt.Errorf("send sync head: %w", err)
 	}
 	sent := make(chan error, 1)
-	go func() { //nolint:gocritic // waited for below
+	go func() { // waited for below
 		sent <- sendRequestBody(p, &requestBody{stream: archive})
 	}()
 	var result *hostproto.SyncResult

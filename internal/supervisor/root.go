@@ -21,8 +21,6 @@ import (
 
 const seededMarker = "var/lib/lazycloud/root-seeded"
 
-var rootBinds = []string{"/proc", "/dev", "/sys", "/run/lazycloud", "/etc/hosts", "/etc/resolv.conf"} //nolint:gochecknoglobals // constant list
-
 func enterRoot(root string) error {
 	root = filepath.Clean(root)
 	if !filepath.IsAbs(root) || root == "/" {
@@ -47,10 +45,10 @@ func enterRoot(root string) error {
 			}
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, seededMarker)), 0o755); err != nil { //nolint:gosec // a system directory
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, seededMarker)), 0o755); err != nil {
 			return fmt.Errorf("record the seeded root: %w", err)
 		}
-		if err := os.WriteFile(filepath.Join(root, seededMarker), nil, 0o644); err != nil { //nolint:gosec // see above
+		if err := os.WriteFile(filepath.Join(root, seededMarker), nil, 0o644); err != nil {
 			return fmt.Errorf("record the seeded root: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "seeded the devbox root %s in %s\n", root, time.Since(started).Round(time.Millisecond))
@@ -105,7 +103,7 @@ func dropMountPrivilege() error {
 func rootMounts(mounts []hostproto.Mount, root string) []hostproto.Mount {
 	under := func(path, dir string) bool { return path != dir && strings.HasPrefix(path, dir+"/") }
 	candidates := slices.Clone(mounts)
-	for _, path := range rootBinds {
+	for _, path := range []string{"/proc", "/dev", "/sys", "/run/lazycloud", "/etc/hosts", "/etc/resolv.conf"} {
 		if !slices.ContainsFunc(candidates, func(m hostproto.Mount) bool { return m.Path == path }) {
 			if _, err := os.Lstat(path); err == nil {
 				candidates = append(candidates, hostproto.Mount{Path: path})
@@ -134,10 +132,10 @@ func bindInto(root string, m hostproto.Mount) error {
 		return fmt.Errorf("stat mount %s: %w", m.Path, err)
 	}
 	if info.IsDir() {
-		err = os.MkdirAll(target, 0o755) //nolint:gosec // a mount point
-	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil { //nolint:gosec // see above
+		err = os.MkdirAll(target, 0o755)
+	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
 		var f *os.File
-		if f, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644); err == nil { //nolint:gosec // see above
+		if f, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 			err = f.Close()
 		}
 	}
@@ -298,12 +296,12 @@ func copyEntry(path, target string, info fs.FileInfo, hardlinks map[[2]uint64]st
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.Open(src) //nolint:gosec // seeding copies the whole image
+	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", src, err)
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // see above
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", dst, err)
 	}
