@@ -2,19 +2,25 @@ name: Go backend and host runtime
 
 on:
   pull_request:
-  # Dependencies and tools are what the build cache saves. A pull request
-  # restores the nearest entry it can see, main's or its own branch's, and
-  # a main run after a dependency change keeps the base current; a run
-  # started by hand seeds it.
+  # A pull request restores main's build cache, so its first run compiles
+  # only what changed since. Each Go change that lands on main runs
+  # validate once, which checks main and saves that cache; the host jobs
+  # run for pull requests and by hand only.
   push:
     branches: [main]
     paths:
       - go.mod
       - go.sum
+      - "**.go"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a pull request stops the run it replaces.
+concurrency:
+  group: go-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   # A pull request runs the jobs below only when it changes what they
@@ -48,9 +54,11 @@ jobs:
             deploy/local/garage-bootstrap.sh
             deploy/local/install-snapshotter.sh
             deploy/local/acceptance.sh
-            python
+            python/runner
             pyproject.toml
             uv.lock
+            deploy/agent/volume-cache
+            deploy/images/python
       # The host side: what runs on hosts and in containers, the protocols
       # they speak, the server's end of the host session, and the images
       # and scripts the host jobs install. The host jobs run only for these;
@@ -93,17 +101,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # The Go module, build and lint caches from the last run on main after
-      # a dependency change, or this pull request's own last run. Only this
-      # job saves; the host jobs restore the same entry.
+      # The Go module, build and lint caches: one entry per pull request,
+      # saved by its first run, and one per run on main. Only this job
+      # saves; the host jobs restore the same paths under the same key, since
+      # a different path list is a different cache.
       - uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
+            go-${{ hashFiles('go.sum') }}-main-
             go-${{ hashFiles('go.sum') }}-
             go-
       - name: PostgreSQL, stripe-mock and the object store
@@ -134,7 +144,7 @@ jobs:
   # as a host before anything else runs in Docker.
   host-runtime:
     needs: changes
-    if: needs.changes.outputs.host == 'true'
+    if: needs.changes.outputs.host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -149,8 +159,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ hashFiles('go.sum') }}-
+            ~/.cache/golangci-lint
+          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
+            go-${{ hashFiles('go.sum') }}-main-
             go-${{ hashFiles('go.sum') }}-
             go-
       # Test images, pinned by digest, from the run that last pulled them.
@@ -209,7 +221,7 @@ jobs:
   # this change replaces updates to it. A skipped test fails the job.
   acceptance:
     needs: changes
-    if: needs.changes.outputs.host == 'true'
+    if: needs.changes.outputs.host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     # The tests and the snapshotter trace into Jaeger; the job keeps the
     # trace of the slowest container start.
@@ -231,8 +243,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ hashFiles('go.sum') }}-
+            ~/.cache/golangci-lint
+          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
+            go-${{ hashFiles('go.sum') }}-main-
             go-${{ hashFiles('go.sum') }}-
             go-
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -260,6 +274,11 @@ jobs:
         run: |
           docker compose -f compose.test.yaml up -d --wait postgres object-store-bootstrap object-store-tls
           docker compose up -d --wait jaeger
+      # The agent release this change replaces, built once per base commit.
+      - uses: actions/cache@v6
+        with:
+          path: .lazycloud/previous-agent
+          key: previous-agent-${{ github.event.pull_request.base.sha || github.sha }}
       # GeeseFS, the managed runtime and the agent release this change
       # replaces.
       - run: deploy/local/acceptance.sh prepare

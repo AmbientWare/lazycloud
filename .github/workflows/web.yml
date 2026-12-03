@@ -70,6 +70,12 @@ jobs:
 
       # The specs mock the API, except stack.spec.ts, which skips without a
       # running platform.
+      - name: Chromium from the run that last downloaded it
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('web/bun.lock') }}
+
       - name: Install Chromium
         working-directory: web
         run: bunx playwright install --with-deps chromium
