@@ -138,11 +138,11 @@ export function MarketingHome() {
       <main className="marketing-hero-page" id="marketing-main">
         <CloudHero />
 
-        <DevboxSection />
-
         <ParitySection />
 
         <PlatformStoryRail />
+
+        <DevboxSection />
 
         <ComputeSection />
 
