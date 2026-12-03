@@ -6,7 +6,6 @@ from datetime import datetime
 
 from lazycloud import Map
 
-from purchase_approvals.access import Person
 from purchase_approvals.models import (
     PurchaseRequest,
     Refusal,
@@ -36,24 +35,21 @@ class Ledger:
             reverse=True,
         )
 
-    def submit(self, submission: Submission, by: Person, at: datetime) -> PurchaseRequest:
+    def submit(self, submission: Submission, at: datetime) -> PurchaseRequest:
         if len(self._requests) >= MAX_REQUESTS:
             raise LedgerFull(
                 f"the list holds {MAX_REQUESTS} requests; a decided one leaves after seven days"
             )
         request = PurchaseRequest(
             id=secrets.token_hex(6),
-            requested_by=by.name,
             submitted_at=at,
             **submission.model_dump(),
         )
         self._requests.set(request.id, request.model_dump(mode="json"), ttl=0)
         return request
 
-    def decide(
-        self, request_id: str, verdict: Verdict, by: Person, at: datetime
-    ) -> PurchaseRequest:
-        # A map has no compare-and-set, so this lock is what stops two approvers
+    def decide(self, request_id: str, verdict: Verdict, by: str, at: datetime) -> PurchaseRequest:
+        # A map has no compare-and-set, so this lock is what stops two people
         # from both deciding one request. It holds only while one container
         # serves the app.
         with self._deciding:

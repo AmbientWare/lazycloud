@@ -5,73 +5,266 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Fernhill: invoices with automatic reminders</title>
     <meta name="description" content="Fernhill sends your invoices and follows up on the late ones.">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="/">Fernhill</a>
-      <nav>
+    <header class="top wrap">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M1 21C4 11 8 6 12 6s8 5 11 15z" fill="#1b6a45"/>
+          <path d="M12 21V11m0 6-3-3m3 0 3-3" fill="none" stroke="#eef1ec" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        Fernhill
+      </a>
+      <nav class="links" aria-label="Main">
         <a href="/pricing/">Pricing</a>
         <a href="/about/">About</a>
         <a class="button small" href="/#waitlist">Join the waitlist</a>
       </nav>
     </header>
     <main>
-      <section class="hero">
-        <p class="eyebrow">Invoicing for freelancers and small studios</p>
-        <h1>Send the invoice once. Fernhill follows up.</h1>
-        <p class="lead">
-          Write an invoice, pick a due date and send it. When a payment is late,
-          Fernhill sends the reminder, so you do not have to write that email.
-        </p>
-        <form id="waitlist" class="waitlist">
-          <label for="email">Join the waitlist</label>
-          <div class="row">
-            <input id="email" name="email" type="email" placeholder="you@example.com" maxlength="254" required>
-            <button class="button" type="submit">Join</button>
+      <section class="hero wrap">
+        <div>
+          <h1>Send the invoice once. Fernhill follows up.</h1>
+          <p class="lead">
+            Invoicing for freelancers and small studios. When a payment is
+            late, Fernhill sends the reminder you would have had to write.
+          </p>
+          <form id="waitlist" class="waitlist" novalidate>
+            <label for="email">Email address</label>
+            <div class="field">
+              <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" maxlength="254" aria-describedby="waitlist-note">
+              <button class="button" name="join" type="submit">Join the waitlist</button>
+            </div>
+            <p id="waitlist-note" class="note" role="status" aria-live="polite">Fernhill is in private testing. We send one confirmation email, then your invite.</p>
+          </form>
+        </div>
+        <figure class="desk">
+          <div class="sheet">
+            <div class="sheet-head">
+              <strong>Marlow &amp; Finch</strong>
+              <span class="num">Invoice 0142</span>
+            </div>
+            <dl class="facts">
+              <dt>Billed to</dt>
+              <dd>Oakridge Dental</dd>
+              <dt>Issued</dt>
+              <dd>3 March</dd>
+              <dt>Due</dt>
+              <dd>14 March</dd>
+            </dl>
+            <table class="lines">
+              <tbody>
+                <tr>
+                  <th scope="row">Brand identity <span class="quiet">24 hours at $95</span></th>
+                  <td class="num">$2,280</td>
+                </tr>
+                <tr>
+                  <th scope="row">Website design <span class="quiet">18 hours at $95</span></th>
+                  <td class="num">$1,710</td>
+                </tr>
+                <tr>
+                  <th scope="row">Print files <span class="quiet">fixed price</span></th>
+                  <td class="num">$330</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">Total</th>
+                  <td class="num">$4,320</td>
+                </tr>
+              </tfoot>
+            </table>
+            <p class="stamp">Paid 19 Mar</p>
           </div>
-          <p id="waitlist-note" class="note" role="status">We send one confirmation email and then your invite.</p>
-        </form>
+          <ol class="trail">
+            <li><b>Sent 3 Mar</b> by you</li>
+            <li><b>Due 14 Mar</b> nothing arrives</li>
+            <li class="late"><b>Reminder 17 Mar</b> sent by Fernhill</li>
+            <li class="paid"><b>Paid 19 Mar</b> in full</li>
+          </ol>
+        </figure>
       </section>
-      <section class="cards">
-        <article>
-          <h2>Invoices from a template</h2>
-          <p>Save your rates and clients once. A new invoice starts filled in.</p>
-        </article>
-        <article>
-          <h2>Reminders on a schedule</h2>
-          <p>Choose when a late invoice gets a reminder and what the reminder says.</p>
-        </article>
-        <article>
-          <h2>One list of what is owed</h2>
-          <p>See every open invoice, its due date and the last reminder sent.</p>
-        </article>
+
+      <section class="band">
+        <div class="split wrap">
+          <div>
+            <h2>You set the schedule once</h2>
+            <p>
+              Pick the days a client hears from you and write each message in
+              your own words. Fernhill sends them and stops the day the
+              invoice is paid.
+            </p>
+            <ol class="schedule">
+              <li>
+                <b>3 days before</b>
+                <span>A note that the invoice is due soon</span>
+                <span class="state">On</span>
+              </li>
+              <li class="off">
+                <b>Due date</b>
+                <span>Nothing, most clients pay today</span>
+                <span class="state">Off</span>
+              </li>
+              <li>
+                <b>3 days late</b>
+                <span>First reminder, with the invoice attached</span>
+                <span class="state">On</span>
+              </li>
+              <li>
+                <b>10 days late</b>
+                <span>Second reminder, copied to you</span>
+                <span class="state">On</span>
+              </li>
+            </ol>
+          </div>
+          <figure>
+            <div class="sheet">
+              <dl class="facts">
+                <dt>From</dt>
+                <dd>Ana at Marlow &amp; Finch</dd>
+                <dt>To</dt>
+                <dd>Priya at Oakridge Dental</dd>
+                <dt>Subject</dt>
+                <dd><strong>Invoice 0142 was due on 14 March</strong></dd>
+              </dl>
+              <div class="letter">
+                <p>Hello Priya,</p>
+                <p>
+                  Invoice 0142 for $4,320 was due on 14 March and we have not
+                  received payment yet. The invoice is attached again, with
+                  our bank details at the bottom.
+                </p>
+                <p>If it is already on its way, thank you, and ignore this note.</p>
+                <p>Ana</p>
+              </div>
+            </div>
+            <figcaption class="caption">The first reminder, sent on 17 March while Ana was with another client.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="band">
+        <div class="wrap">
+          <div class="owed-head">
+            <div>
+              <h2>One list of what is owed</h2>
+              <p>Every invoice, its due date and the last thing Fernhill sent, with the latest first.</p>
+            </div>
+            <p class="owed-total"><span class="num">$8,590</span> open on 22 March, $7,440 of it late</p>
+          </div>
+          <table class="owed">
+            <thead>
+              <tr>
+                <th scope="col">Client</th>
+                <th scope="col" class="wide">Due</th>
+                <th scope="col">Status</th>
+                <th scope="col" class="wide">Last sent</th>
+                <th scope="col" class="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Hallam Architects <span class="num">0139</span></th>
+                <td class="wide">5 Mar</td>
+                <td class="is-late">17 days late</td>
+                <td class="wide">Second reminder, 15 Mar</td>
+                <td class="amount num">$6,800</td>
+              </tr>
+              <tr>
+                <th scope="row">North Pier Books <span class="num">0141</span></th>
+                <td class="wide">19 Mar</td>
+                <td class="is-late">3 days late</td>
+                <td class="wide">First reminder, today</td>
+                <td class="amount num">$640</td>
+              </tr>
+              <tr>
+                <th scope="row">Tidewater Coffee <span class="num">0143</span></th>
+                <td class="wide">28 Mar</td>
+                <td>Due in 6 days</td>
+                <td class="wide">Invoice, 14 Mar</td>
+                <td class="amount num">$1,150</td>
+              </tr>
+              <tr class="quiet">
+                <th scope="row">Oakridge Dental <span class="num">0142</span></th>
+                <td class="wide">14 Mar</td>
+                <td class="is-paid">Paid 19 Mar</td>
+                <td class="wide">First reminder, 17 Mar</td>
+                <td class="amount num">$4,320</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="band">
+        <div class="scope wrap">
+          <h2>Fernhill does one job</h2>
+          <div>
+            <h3>It does</h3>
+            <ul>
+              <li>Start a new invoice with your rates and the client filled in</li>
+              <li>Email the invoice as a PDF</li>
+              <li>Send each reminder on your schedule</li>
+              <li>Stop when you mark the invoice paid</li>
+            </ul>
+          </div>
+          <div>
+            <h3>It does not</h3>
+            <ul class="quiet">
+              <li>Keep your books or file your taxes</li>
+              <li>Hold your money or charge a fee on payments</li>
+              <li>Write to a client after the last reminder. That call is yours.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="closing">
+        <div class="wrap">
+          <div>
+            <h2>Send your next invoice with Fernhill</h2>
+            <p>We invite people in the order they joined, and the first three months are free.</p>
+          </div>
+          <a class="button" href="/#waitlist">Join the waitlist</a>
+        </div>
       </section>
     </main>
+    <footer class="foot wrap">
+      <p><a class="brand" href="/">Fernhill</a> Invoices with automatic reminders.</p>
+      <nav class="links" aria-label="Footer">
+        <a href="/pricing/">Pricing</a>
+        <a href="/about/">About</a>
+        <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+      </nav>
+    </footer>
     <script>
       const form = document.querySelector("#waitlist");
       const note = document.querySelector("#waitlist-note");
+      const show = (state, text) => {
+        form.dataset.state = state;
+        note.textContent = text;
+      };
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        note.textContent = "Adding you to the list.";
+        show("sending", "Adding you to the list.");
+        form.join.disabled = true;
         const response = await fetch("/waitlist", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: form.email.value }),
         }).catch(() => null);
+        const answer = await response?.json().catch(() => null);
+        form.join.disabled = false;
         if (response?.ok) {
           form.reset();
-          note.textContent = "You are on the list. Look for a confirmation email.";
-        } else if (response?.status === 422) {
-          note.textContent = "That email address does not look right.";
-        } else {
-          note.textContent = "That did not go through. Try again in a minute.";
+          return show("success", "You are on the list. Look for a confirmation email.");
         }
+        const detail = answer?.detail;
+        const reason = Array.isArray(detail) ? detail[0]?.msg?.replace("Value error, ", "") : detail;
+        show("error", reason ? `${reason[0].toUpperCase()}${reason.slice(1)}.` : "That did not go through. Try again in a minute.");
       });
     </script>
-    <footer>
-      <span>Fernhill</span>
-      <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
-    </footer>
   </body>
 </html>

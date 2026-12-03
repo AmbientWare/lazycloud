@@ -76,8 +76,8 @@ again.
   </Step>
   <Step title="Use">
     Open the URL in a browser, type your email address into the form and
-    press Join. The confirmation email arrives in your inbox. To see
-    everyone on the waitlist:
+    press Join the waitlist. The confirmation email arrives in your inbox.
+    To see everyone on the waitlist:
 
     ```bash
     uv run lazycloud run company_site.app:list_signups
@@ -127,7 +127,8 @@ files and deploy again.
 ```
 
 The form sends the address to `/waitlist` with a few lines of JavaScript in
-the page and shows the answer under the input.
+the page. The line under the input then says "You are on the list", or
+shows the reason the route gave for refusing the address.
 
 ```html company_site/site/index.html
         const response = await fetch("/waitlist", {
@@ -234,7 +235,9 @@ def list_signups() -> list[Signup]:
 
 ## Adapt it
 
-- The pages and the stylesheet are in `company_site/site`. `COMPANY` in
+- The pages and the stylesheet are in `company_site/site`. The colors,
+  typefaces and spacing are variables at the top of `styles.css`, and each
+  page loads its typefaces from Google Fonts with one `<link>`. `COMPANY` in
   `resend.py` sets the name in the email, and `confirmation_email` holds its
   words.
 - A public form attracts bots. Before you share the link widely, add a

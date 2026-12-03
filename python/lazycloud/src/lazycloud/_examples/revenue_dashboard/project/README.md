@@ -2,8 +2,8 @@
 
 Every 15 minutes a schedule reads recent payments and refunds from Stripe and
 stores a total for each day. One web page shows net revenue for the last
-seven days, the change against the seven days before, and a bar for each day.
-The same numbers are available as JSON. The page sits behind a key you choose.
+seven days, the change against the seven days before, and a chart of each
+day. The same numbers are available as JSON.
 
 Run these commands from this downloaded project directory:
 
@@ -15,9 +15,9 @@ uv run python -m revenue_dashboard.configure
 uv run lazycloud deploy revenue_dashboard.app:app
 ```
 
-`configure` asks for a Stripe API key and for a dashboard key of 16 or more
-characters, and stores both as workspace secrets. A Stripe test-mode key
-works, and so does a restricted key that can only read balance transactions.
+`configure` asks for a Stripe API key and stores it as a workspace secret. A
+Stripe test-mode key works, and so does a restricted key that can only read
+balance transactions.
 Deploy prints the `dashboard` URL. Fill the page now instead of waiting for
 the first scheduled sync:
 
@@ -25,13 +25,13 @@ the first scheduled sync:
 uv run lazycloud run revenue_dashboard.app:sync_revenue
 ```
 
-Open the URL and enter the dashboard key. The URL is public, and every route
-behind it needs the key, so share the key only with people who may see your
-revenue. Scripts read the same numbers with the key as a bearer token:
+The URL takes a LazyCloud access token for the workspace. With
+`LAZYCLOUD_TOKEN` set, this saves the page, and `/api/revenue` returns the
+same numbers as JSON:
 
 ```bash
-curl --fail-with-body "<dashboard-url>/api/revenue" \
-  -H "Authorization: Bearer $REVENUE_DASHBOARD_KEY"
+curl --fail-with-body "<dashboard-url>/" \
+  -H "Authorization: Bearer $LAZYCLOUD_TOKEN" -o revenue.html
 ```
 
 Amounts are whole numbers of the currency's smallest unit, such as cents, and
@@ -40,7 +40,7 @@ sync fails the page keeps the last good numbers under a warning that gives
 their time.
 
 Stop the schedule with `uv run lazycloud deployment stop sync_revenue`. Delete
-the app, the `revenue-dashboard` map and the two secrets when you no longer
+the app, the `revenue-dashboard` map and the `STRIPE_API_KEY` secret when you no longer
 need them.
 
 [Full guide](https://docs.lazycloud.dev/examples/revenue-dashboard)

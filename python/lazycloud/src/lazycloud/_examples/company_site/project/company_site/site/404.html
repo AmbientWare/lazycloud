@@ -5,27 +5,69 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Page not found - Fernhill</title>
     <meta name="description" content="This page does not exist.">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="/">Fernhill</a>
-      <nav>
+    <header class="top wrap">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M1 21C4 11 8 6 12 6s8 5 11 15z" fill="#1b6a45"/>
+          <path d="M12 21V11m0 6-3-3m3 0 3-3" fill="none" stroke="#eef1ec" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        Fernhill
+      </a>
+      <nav class="links" aria-label="Main">
         <a href="/pricing/">Pricing</a>
         <a href="/about/">About</a>
         <a class="button small" href="/#waitlist">Join the waitlist</a>
       </nav>
     </header>
     <main>
-      <section class="hero">
-        <p class="eyebrow">404</p>
-        <h1>There is no page here.</h1>
-        <p><a class="button" href="/">Go to the home page</a></p>
+      <section class="lost wrap">
+        <div>
+          <h1>There is no page here</h1>
+          <p class="lead">The link is old or the address has a typo. Nothing is owed.</p>
+          <a class="button" href="/">Go to the home page</a>
+        </div>
+        <div class="sheet">
+          <div class="sheet-head">
+            <strong>Fernhill</strong>
+            <span class="num">Invoice 0404</span>
+          </div>
+          <dl class="facts">
+            <dt>Billed to</dt>
+            <dd>Nobody</dd>
+            <dt>Issued</dt>
+            <dd>Just now</dd>
+            <dt>Due</dt>
+            <dd>Never</dd>
+          </dl>
+          <table class="lines">
+            <tbody>
+              <tr>
+                <th scope="row">The page at this address <span class="quiet">not found</span></th>
+                <td class="num">$0</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">Total</th>
+                <td class="num">$0</td>
+              </tr>
+            </tfoot>
+          </table>
+          <p class="stamp void">Void</p>
+        </div>
       </section>
     </main>
-    <footer>
-      <span>Fernhill</span>
-      <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+    <footer class="foot wrap">
+      <p><a class="brand" href="/">Fernhill</a> Invoices with automatic reminders.</p>
+      <nav class="links" aria-label="Footer">
+        <a href="/pricing/">Pricing</a>
+        <a href="/about/">About</a>
+        <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+      </nav>
     </footer>
   </body>
 </html>

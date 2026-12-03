@@ -7,16 +7,15 @@ import ExampleSetup from '/snippets/example-setup.mdx';
 
 Every 15 minutes a sync reads recent payments and refunds from Stripe and
 stores a total for each day. One web page shows net revenue for the last
-seven days, the change against the seven days before, and a bar for each
-day. The page asks for a key before it shows anything, and it always says
-when its numbers were last refreshed.
+seven days, the change against the seven days before, and a chart of each
+day. The page always says when its numbers were last refreshed.
 
 ## The ask
 
-> Build me a private web page that shows how much money we made this week
-> compared with last week, with a bar for each day. Pull the payments from
-> our Stripe account every 15 minutes. If the numbers are out of date, the
-> page should say so.
+> Build me a web page that shows how much money we made this week compared
+> with last week, with a chart of each day. Pull the payments from our
+> Stripe account every 15 minutes. If the numbers are out of date, the page
+> should say so.
 
 The rest of this page is what the agent wrote.
 
@@ -25,12 +24,11 @@ The rest of this page is what the agent wrote.
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
 | `sync_revenue` | schedule | Reads Stripe every 15 minutes and saves the daily totals | It makes a few web requests and some sums, so a quarter CPU is enough; each run is a task with its own logs and result |
-| `dashboard` | ASGI app | Serves the page, the sign-in form and the JSON route | A web app that answers requests; it starts on the first visit and stops a minute after the last one |
+| `dashboard` | ASGI app | Serves the page and the JSON route | A web app that answers requests; it starts on the first visit and stops a minute after the last one |
 
 A [map](/concepts/queues-maps#map), a small shared store of named values,
 holds the daily totals as one record. The `STRIPE_API_KEY` secret reaches
-only the sync, and the `REVENUE_DASHBOARD_KEY` secret reaches only the page.
-Between syncs and visits nothing runs.
+only the sync. Between syncs and visits nothing runs.
 
 ## Run it
 
@@ -50,11 +48,10 @@ Between syncs and visits nothing runs.
     which only the sync's remote image installs.
   </Step>
   <Step title="Configure">
-    The script asks for a Stripe API key and for a dashboard key that you
-    make up, 16 characters or longer. It stores both as secrets. A Stripe
-    test-mode key works, so you can try the example without real money. A
-    [restricted key](https://docs.stripe.com/keys) that can
-    only read balance transactions is the safest choice for a live account.
+    The script asks for a Stripe API key and stores it as a secret. A
+    Stripe test-mode key works, so you can try the example without real
+    money. A [restricted key](https://docs.stripe.com/keys) that can only
+    read balance transactions is the safest choice for a live account.
 
     ```bash
     uv run python -m revenue_dashboard.configure
@@ -75,16 +72,17 @@ Between syncs and visits nothing runs.
     uv run lazycloud run revenue_dashboard.app:sync_revenue
     ```
 
-    Open the `dashboard` URL and enter the dashboard key. The browser stays
-    signed in for 12 hours and the page reloads itself every five minutes.
-    A script reads the same numbers as JSON, with the dashboard key in
-    `REVENUE_DASHBOARD_KEY` and the printed URL in place of
-    `<dashboard-url>`:
+    The `dashboard` URL takes an
+    [access token](/platform/auth#ci-and-scripts) for the workspace. With
+    `LAZYCLOUD_TOKEN` set and the printed URL in place of `<dashboard-url>`,
+    this saves the page:
 
     ```bash
-    curl --fail-with-body "<dashboard-url>/api/revenue" \
-      -H "Authorization: Bearer $REVENUE_DASHBOARD_KEY"
+    curl --fail-with-body "<dashboard-url>/" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" -o revenue.html
     ```
+
+    `<dashboard-url>/api/revenue` returns the same numbers as JSON.
 
     `uv run lazycloud task list --app revenue_dashboard` lists the syncs
     with their logs and results.
@@ -154,12 +152,14 @@ def daily_totals(transactions: Iterable[Transaction], first: date, last: date) -
 The page turns cents into text without leaving whole numbers.
 
 ```python revenue_dashboard/page.py
-def format_money(cents: int, currency: str) -> str:
-    """`123450`, `usd` becomes `1,234.50 USD`, using whole-number arithmetic only."""
-    places = 0 if currency in ZERO_DECIMAL else 3 if currency in THREE_DECIMAL else 2
-    units, fraction = divmod(abs(cents), 10**places)
-    text = f"{units:,}" + (f".{fraction:0{places}}" if places else "")
-    return f"{'-' if cents < 0 else ''}{text} {currency.upper()}"
+def format_money(cents: int, currency: str, *, fraction: bool = True) -> str:
+    """`123450` is `$1,234.50` in `usd` and `1,234.50 SEK` in `sek`, by whole-number arithmetic."""
+    places = decimal_places(currency)
+    units, rest = divmod(abs(cents), 10**places)
+    text = f"{units:,}" + (f".{rest:0{places}}" if places and fraction else "")
+    sign = "-" if cents < 0 else ""
+    symbol = SYMBOLS.get(currency)
+    return f"{sign}{symbol}{text}" if symbol else f"{sign}{text} {currency.upper()}"
 ```
 
 ## A failed sync never looks current
@@ -167,8 +167,8 @@ def format_money(cents: int, currency: str) -> str:
 Each sync reads again every day since the last good sync and rebuilds those
 days whole, so running it twice counts nothing twice. When Stripe cannot be
 read, the sync keeps the old totals with their old refresh time, saves the
-reason and fails. The page then shows a warning with the time the numbers
-stop at and the reason. It shows the same warning when no sync has finished
+reason and fails. The page then replaces its refresh time with a warning
+that gives the time the numbers stop at and the reason. It shows the same warning when no sync has finished
 for 45 minutes, which covers a stopped schedule.
 
 ```python revenue_dashboard/sync.py
@@ -192,15 +192,14 @@ Days that nobody synced are missing from the page instead of showing as
 days without sales. The record expires from the map seven days after the
 last write, and after that the page shows no numbers at all.
 
-## A page only key holders can open
+## Access stays with LazyCloud
 
 An [ASGI app](/concepts/endpoints#require-a-token) asks for a LazyCloud
-access token by default. A browser opening a link cannot send one, so this
-app sets `authorized=False`, which makes the URL public, and checks every
-request itself.
+access token on every request, so the example has no sign-in code. Only a
+token for the workspace reaches the page or the JSON route.
 
 ```python revenue_dashboard/app.py
-api = create_api(LEDGER, DASHBOARD_KEY.name)
+api = create_api(LEDGER)
 dashboard = app.asgi(
     name="dashboard",
     image=image,
@@ -208,51 +207,17 @@ dashboard = app.asgi(
     memory="256Mi",
     concurrent_requests=8,
     keep_warm_seconds=60,
-    # A browser can't send a platform token, so the dashboard key guards every route instead.
-    authorized=False,
-    secrets=[DASHBOARD_KEY.name],
 )(api)
-```
-
-The sign-in form compares what you type with the dashboard key. A match
-sets a cookie that holds an expiry time and a signature made with the key.
-A signature is a code that only someone holding the key can compute, so
-nobody can forge the cookie or extend it. Changing the key signs everyone
-out.
-
-```python revenue_dashboard/auth.py
-def new_session(key: str, *, now: float) -> str:
-    """A cookie value that proves a sign-in until it expires or the key changes."""
-    expires = int(now) + SESSION_SECONDS
-    return f"{expires}.{_signature(key, expires)}"
-
-
-def session_valid(key: str, session: str | None, *, now: float) -> bool:
-    expires_text, _, signature = (session or "").partition(".")
-    if not expires_text.isascii() or not expires_text.isdigit() or len(expires_text) > 12:
-        return False
-    expires = int(expires_text)
-    expected = _signature(key, expires).encode()
-    return now < expires and hmac.compare_digest(signature.encode(), expected)
-```
-
-Every route that shows revenue accepts that cookie or the key as a bearer
-token, and nothing else.
-
-```python revenue_dashboard/web.py
-    def signed_in(request: Request) -> bool:
-        key = os.environ[key_name]
-        return session_valid(
-            key, request.cookies.get(SESSION_COOKIE), now=time.time()
-        ) or bearer_matches(request.headers.get("authorization"), key)
 ```
 
 ## A chart without a chart library
 
 The server draws the chart as SVG, a picture format made of text that
-browsers show directly. `page.py` builds one bar per day from a zero line,
-lighter for the earlier week, and adds a table of the same figures under
-the chart. The page ships no JavaScript and has no build step.
+browsers show directly. `page.py` draws net revenue as one line across the
+14 days, the last seven in cyan and the seven before dimmed, over grid
+lines with their amounts. It labels the best day and puts a table of the
+same figures under the chart. The page ships no JavaScript and has no build
+step. Its two fonts load from Google Fonts and fall back to system fonts.
 
 ## Adapt it
 
@@ -268,7 +233,6 @@ the chart. The page ships no JavaScript and has no build step.
 ```bash
 uv run lazycloud app delete revenue_dashboard
 uv run lazycloud secret delete STRIPE_API_KEY
-uv run lazycloud secret delete REVENUE_DASHBOARD_KEY
 uv run python -c "from revenue_dashboard.app import LEDGER; LEDGER.delete()"
 ```
 

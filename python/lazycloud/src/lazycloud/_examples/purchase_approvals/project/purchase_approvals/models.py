@@ -9,10 +9,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from purchase_approvals.access import Person, Role
-
 MAX_AMOUNT_CENTS = 100_000_00
 
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Item = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 AmountCents = Annotated[int, Field(strict=True, gt=0, le=MAX_AMOUNT_CENTS)]
@@ -29,10 +28,6 @@ class InvalidSubmission(Refusal):
 
 
 class UnknownRequest(Refusal):
-    pass
-
-
-class NotAllowed(Refusal):
     pass
 
 
@@ -73,22 +68,26 @@ class Submission(BaseModel):
     item: Item
     amount_cents: AmountCents
     reason: Reason
+    requested_by: Name
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decided_by: Name
 
 
 class PurchaseRequest(Submission):
     id: str
-    requested_by: str
     submitted_at: datetime
     status: Status = Status.PENDING
     decided_by: str | None = None
     decided_at: datetime | None = None
 
-    def decide(self, verdict: Verdict, by: Person, at: datetime) -> PurchaseRequest:
-        """The decided copy of a pending request. Only an approver gets one."""
-        if by.role is not Role.APPROVER:
-            raise NotAllowed(f"{by.name} signed in with the team key, not the approver key")
+    def decide(self, verdict: Verdict, by: str, at: datetime) -> PurchaseRequest:
+        """The decided copy of a pending request."""
         if self.status is not Status.PENDING:
             raise AlreadyDecided(f"{self.decided_by} already {self.status} this request")
         return self.model_copy(
-            update={"status": OUTCOMES[verdict], "decided_by": by.name, "decided_at": at}
+            update={"status": OUTCOMES[verdict], "decided_by": by, "decided_at": at}
         )

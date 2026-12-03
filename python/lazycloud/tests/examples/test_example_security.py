@@ -51,17 +51,14 @@ from invoice_reader.export import rows_csv
 from invoice_reader.models import Invoice, InvoiceRow, review_reason
 from lora_sql.queries import QueryError, SchemaError, run_query
 from lora_sql.resources import run_dir
-from purchase_approvals.access import AccessKeys, Person, Role, identify
 from purchase_approvals.models import (
     AlreadyDecided,
     InvalidSubmission,
-    NotAllowed,
     PurchaseRequest,
     Verdict,
     parse_dollars,
 )
 from purchase_approvals.slack import SlackError, decision_message, post_decision
-from revenue_dashboard.auth import new_session, session_valid
 from revenue_dashboard.models import Transaction
 from revenue_dashboard.totals import daily_totals
 from video_highlights.manifest import HighlightManifest, HighlightRun
@@ -152,20 +149,9 @@ def refusing_slack() -> Iterator[str]:
         server.server_close()
 
 
-def test_purchase_approvals_only_an_approver_decides_once_and_amounts_are_exact_cents(
+def test_purchase_approvals_a_request_is_decided_once_and_amounts_are_exact_cents(
     refusing_slack: str,
 ) -> None:
-    keys = AccessKeys(team="team-key-for-tests", approver="approver-key-for-tests")
-
-    def signed_in(name: str, password: str) -> Person | None:
-        return identify("Basic " + base64.b64encode(f"{name}:{password}".encode()).decode(), keys)
-
-    assert signed_in("Ana", keys.team) == Person("Ana", Role.REQUESTER)
-    assert signed_in("Ana", "a-guess") is None
-    approver = signed_in("Sam", keys.approver)
-    assert approver is not None
-    assert approver.role is Role.APPROVER
-
     now = datetime(2026, 3, 2, 9, tzinfo=UTC)
     request = PurchaseRequest(
         id="r1",
@@ -180,11 +166,9 @@ def test_purchase_approvals_only_an_approver_decides_once_and_amounts_are_exact_
         with pytest.raises(InvalidSubmission):
             parse_dollars(malformed)
 
-    with pytest.raises(NotAllowed):
-        request.decide(Verdict.APPROVE, Person("Ana", Role.REQUESTER), now)
-    approved = request.decide(Verdict.APPROVE, approver, now)
+    approved = request.decide(Verdict.APPROVE, "Sam", now)
     with pytest.raises(AlreadyDecided):
-        approved.decide(Verdict.REJECT, approver, now)
+        approved.decide(Verdict.REJECT, "Lee", now)
 
     text = decision_message(approved)["text"]
     assert "<!channel>" not in text
@@ -194,16 +178,7 @@ def test_purchase_approvals_only_an_approver_decides_once_and_amounts_are_exact_
     assert "hook-secret" not in "".join(traceback.format_exception(rejected.value))
 
 
-def test_revenue_dashboard_sessions_end_and_refunds_lower_revenue_in_their_own_currency() -> None:
-    key, now = "a-dashboard-key-for-tests", 1_800_000_000.0
-    session = new_session(key, now=now)
-    expires, _, signature = session.partition(".")
-    assert session_valid(key, session, now=now)
-    assert not session_valid(key, session, now=float(expires))
-    assert not session_valid("another-dashboard-key", session, now=now)
-    assert not session_valid(key, f"{int(expires) + 3600}.{signature}", now=now)
-    assert not session_valid(key, None, now=now)
-
+def test_revenue_dashboard_refunds_lower_revenue_in_their_own_currency_and_fees_do_not() -> None:
     day = datetime(2026, 3, 2, 12, tzinfo=UTC)
 
     def moved(kind: str, amount: int, currency: str) -> Transaction:

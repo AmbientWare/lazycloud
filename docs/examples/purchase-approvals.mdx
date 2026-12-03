@@ -6,16 +6,18 @@ description: "An internal page where a team submits purchase requests, an approv
 import ExampleSetup from '/snippets/example-setup.mdx';
 
 Your team opens one page to ask for a purchase: the item, the amount and the
-reason. An approver sees the same page with Approve and Reject buttons. Each
-decision posts a message to a Slack channel, so the person who asked finds
-out without checking back.
+reason. Every pending request has Approve and Reject buttons, and whoever
+clicks one decides it under the name they typed. Each decision posts a
+message to a Slack channel, so the person who asked finds out without
+checking back.
 
 ## The ask
 
 > Build us a small internal page for purchase requests. Anyone on the team
 > can ask to buy something by giving the item, the price and the reason, and
-> only our approvers can approve or reject it. Post each decision to our
-> Slack channel, and make sure nobody can approve the same request twice.
+> anyone on the team can approve or reject it under their name. Post each
+> decision to our Slack channel, and make sure nobody can decide the same
+> request twice.
 
 The rest of this page is what the agent wrote.
 
@@ -24,13 +26,12 @@ The rest of this page is what the agent wrote.
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
 | `approvals` | ASGI app | Serves the page and the JSON routes, stores each request and records each decision | A page and its routes are one small web app, a program that answers browser requests. It runs in one container on a quarter CPU and stops two minutes after the last request |
-| `notify-decision` | CPU function | Posts one decision to Slack | A function call runs in the background with its own retries, so the approver's click returns at once and a Slack outage does not lose the message |
+| `notify-decision` | CPU function | Posts one decision to Slack | A function call runs in the background with its own retries, so the click on Approve returns at once and a Slack outage does not lose the message |
 
 A [map](/concepts/queues-maps#map), a small shared key and value store,
-holds one entry per request. Three [secrets](/concepts/secrets) hold the
-values that must stay out of the code. `PURCHASE_TEAM_KEY` and
-`PURCHASE_APPROVER_KEY` reach only `approvals`, and `SLACK_WEBHOOK_URL`
-reaches only `notify-decision`. Nothing runs while nobody uses the page.
+holds one entry per request. One [secret](/concepts/secrets),
+`SLACK_WEBHOOK_URL`, keeps the Slack address out of the code and reaches
+only `notify-decision`. Nothing runs while nobody uses the page.
 
 ## Run it
 
@@ -50,18 +51,14 @@ reaches only `notify-decision`. Nothing runs while nobody uses the page.
     group, which only the function's image installs.
   </Step>
   <Step title="Configure">
-    The script asks you to choose a team key and an approver key, each of 16
-    or more characters, and asks for a Slack
-    [incoming webhook](https://api.slack.com/messaging/webhooks) URL. A
-    webhook URL is an address Slack gives you that posts to one channel. The
-    script stores all three as secrets.
+    The script asks for a Slack
+    [incoming webhook](https://api.slack.com/messaging/webhooks) URL, an
+    address Slack gives you that posts to one channel, and stores it as a
+    secret.
 
     ```bash
     uv run python -m purchase_approvals.configure
     ```
-
-    Give the team key to everyone who may ask, and the approver key only to
-    the people who may decide.
   </Step>
   <Step title="Deploy">
     ```bash
@@ -71,23 +68,28 @@ reaches only `notify-decision`. Nothing runs while nobody uses the page.
     The deploy builds both images and prints the `approvals` URL.
   </Step>
   <Step title="Use">
-    Open the URL. The browser asks for a username and a password. Type your
-    name and the team key, then submit a request with the form. Amounts are
-    typed in dollars, such as `1,249.50`.
+    Every request to the URL needs an
+    [access token](/platform/auth#ci-and-scripts) for the workspace in an
+    `Authorization: Bearer` header, the same one the `curl` calls below
+    send.
 
-    To decide, open the URL in a private window and sign in with your name
-    and the approver key. Each pending request now has Approve and Reject
-    buttons, and each click posts to Slack.
+    Type your name in the field at the top right. The page remembers it in
+    that browser. Submit a request with the form. Amounts are typed in
+    dollars, such as `1,249.50`. Approve or Reject on a pending row records
+    the decision under your name and posts it to Slack.
 
-    The JSON routes take the same sign-in. With the printed URL in place of
-    `<approvals-url>` and the team key in `PURCHASE_TEAM_KEY`:
+    The JSON routes do the same work. With `LAZYCLOUD_TOKEN` set and the
+    printed URL in place of `<approvals-url>`:
 
     ```bash
     curl --fail-with-body "<approvals-url>/api/requests" \
-      -u "Dana:$PURCHASE_TEAM_KEY" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" \
       -H "Content-Type: application/json" \
-      -d '{"item": "Standing desk", "amount_cents": 44900, "reason": "Replaces a broken one"}'
+      -d '{"item": "Standing desk", "amount_cents": 44900, "reason": "Replaces a broken one", "requested_by": "Dana"}'
     ```
+
+    A decision is a `POST` to `/api/requests/<id>/approve` or
+    `/api/requests/<id>/reject` with `{"decided_by": "Sam"}`.
 
     `uv run lazycloud task list --app purchase_approvals` lists the Slack
     posts with their retries.
@@ -118,28 +120,26 @@ def format_cents(cents: int) -> str:
 The JSON routes take `amount_cents` directly and accept only a whole number
 above zero.
 
-## One rule for who may decide, and only once
+## A request is decided once
 
-Both rules sit in one method, so the page and the JSON routes cannot
-disagree. A person without the approver key is refused, and so is a second
-decision on the same request.
+The rule sits in one method, so the page and the JSON routes cannot
+disagree. A second decision on the same request is refused and names who
+decided it first.
 
 ```python purchase_approvals/models.py
-    def decide(self, verdict: Verdict, by: Person, at: datetime) -> PurchaseRequest:
-        """The decided copy of a pending request. Only an approver gets one."""
-        if by.role is not Role.APPROVER:
-            raise NotAllowed(f"{by.name} signed in with the team key, not the approver key")
+    def decide(self, verdict: Verdict, by: str, at: datetime) -> PurchaseRequest:
+        """The decided copy of a pending request."""
         if self.status is not Status.PENDING:
             raise AlreadyDecided(f"{self.decided_by} already {self.status} this request")
         return self.model_copy(
-            update={"status": OUTCOMES[verdict], "decided_by": by.name, "decided_at": at}
+            update={"status": OUTCOMES[verdict], "decided_by": by, "decided_at": at}
         )
 ```
 
-## A lock so two approvers cannot both win
+## A lock so two people cannot both win
 
 Deciding takes two steps, reading the request and writing it back. If two
-approvers click at the same moment, both could read "pending" before either
+people click at the same moment, both could read "pending" before either
 writes. A map cannot check and write in one step, so the app holds a lock,
 which lets one decision through at a time.
 
@@ -158,16 +158,18 @@ A pending request is stored with `ttl=0` and never expires. A decided one
 takes the map's default and leaves after seven days, which keeps the list
 short. The Slack message is the lasting record.
 
-## Two keys guard a public URL
+## Who can reach it
 
-A LazyCloud URL normally needs a workspace
-[access token](/concepts/endpoints#require-a-token), which a browser cannot
-send. `authorized=False` makes the URL public and leaves the check to the
-app. The lock above lives in one container's memory, so the app is limited
-to one container.
+The app has no sign-in of its own. LazyCloud checks every request to the
+URL for a workspace [access token](/concepts/endpoints#require-a-token)
+before the app sees it. Anyone who gets through can submit and decide, and
+the app records the name they typed without checking it.
+
+The lock above lives in one container's memory, so the app is limited to
+one container.
 
 ```python purchase_approvals/app.py
-api = create_api(Ledger(REQUESTS), keys=access_keys, notify=notify_decision.spawn)
+api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
 service = app.asgi(
     name="approvals",
     image=image,
@@ -175,37 +177,25 @@ service = app.asgi(
     memory="256Mi",
     concurrent_requests=8,
     keep_warm_seconds=120,
-    # A second container would have its own decision lock, and two approvers
+    # A second container would have its own decision lock, and two people
     # could then both decide one request.
     autoscaler=Autoscaler(max_containers=1),
-    # A browser cannot send a workspace token, so the two keys guard every route.
-    authorized=False,
-    secrets=[TEAM_KEY.name, APPROVER_KEY.name],
 )(api)
 ```
 
-The check uses the browser's built-in sign-in box. The username is the
-person's name, which the app records but cannot verify. The password picks
-the role.
+The page has one "Your name" field. A few lines of script keep it in the
+browser and copy it into whichever form is sent.
 
-```python purchase_approvals/access.py
-    if _same(password, keys.approver):
-        return Person(name, Role.APPROVER)
-    if _same(password, keys.team):
-        return Person(name, Role.REQUESTER)
-    return None
-```
-
-A browser sends a saved sign-in with every request to the site, including
-one that a form on another website triggers. The app refuses any change that
-the browser reports as coming from another site.
-
-```python purchase_approvals/web.py
-def same_site(request: Request, sec_fetch_site: Annotated[str | None, Header()] = None) -> None:
-    # A browser adds the saved sign-in to every request for this site, even
-    # one a form on another site sends. Sec-Fetch-Site says where it came from.
-    if request.method != "GET" and sec_fetch_site not in (None, "same-origin", "none"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "this request came from another site")
+```python purchase_approvals/pages.py
+REMEMBER_NAME = """
+const who = document.getElementById("name");
+who.value = localStorage.getItem("name") || "";
+who.addEventListener("input", () => localStorage.setItem("name", who.value));
+document.addEventListener("submit", (event) => {
+  if (who.reportValidity()) event.target.elements.namedItem("name").value = who.value;
+  else event.preventDefault();
+});
+"""
 ```
 
 ## A Slack message that retries
@@ -234,11 +224,11 @@ def notify_decision(request: PurchaseRequest) -> None:
 ```
 
 If the call cannot be queued at all, the decision still stands, and the
-approver sees an error that says the Slack message was not sent.
+person who decided sees an error that says the Slack message was not sent.
 
 ```python purchase_approvals/web.py
-    def decide(request_id: str, verdict: Verdict, person: Person) -> PurchaseRequest:
-        decided = ledger.decide(request_id, verdict, person, datetime.now(UTC))
+    def decide(request_id: str, verdict: Verdict, decision: Decision) -> PurchaseRequest:
+        decided = ledger.decide(request_id, verdict, decision.decided_by, datetime.now(UTC))
         try:
             notify(decided)
         except SdkError as error:
@@ -262,8 +252,6 @@ approver sees an error that says the Slack message was not sent.
 
 ```bash
 uv run lazycloud app delete purchase_approvals
-uv run lazycloud secret delete PURCHASE_TEAM_KEY
-uv run lazycloud secret delete PURCHASE_APPROVER_KEY
 uv run lazycloud secret delete SLACK_WEBHOOK_URL
 uv run python -c "from purchase_approvals.app import REQUESTS; REQUESTS.delete()"
 ```

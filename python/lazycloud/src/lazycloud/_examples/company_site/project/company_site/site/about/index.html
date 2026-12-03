@@ -5,41 +5,89 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>About - Fernhill</title>
     <meta name="description" content="Why we are building Fernhill.">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="/">Fernhill</a>
-      <nav>
+    <header class="top wrap">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M1 21C4 11 8 6 12 6s8 5 11 15z" fill="#1b6a45"/>
+          <path d="M12 21V11m0 6-3-3m3 0 3-3" fill="none" stroke="#eef1ec" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        Fernhill
+      </a>
+      <nav class="links" aria-label="Main">
         <a href="/pricing/">Pricing</a>
-        <a href="/about/">About</a>
+        <a href="/about/" aria-current="page">About</a>
         <a class="button small" href="/#waitlist">Join the waitlist</a>
       </nav>
     </header>
     <main>
-      <section class="hero">
-        <p class="eyebrow">About</p>
-        <h1>We got tired of asking twice.</h1>
-        <p class="lead">
-          Fernhill started in a two-person design studio. The work was fine.
-          Getting paid for it took a second job's worth of polite emails.
-        </p>
-        <p>
-          So we are building the tool we wanted: it sends the invoice, keeps
-          track of the due date and writes the follow-up when the date passes.
-          It does that one job.
-        </p>
-        <p>
-          Fernhill is in private testing. Join the waitlist and we will email
-          you when there is a place for you. Questions go to
-          <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>.
-        </p>
-        <p><a class="button" href="/#waitlist">Join the waitlist</a></p>
+      <section class="opening wrap">
+        <h1>We got tired of asking twice</h1>
+      </section>
+      <section class="story wrap">
+        <div class="prose">
+          <p class="lead">
+            Fernhill started in a two-person design studio. The work was
+            fine. Getting paid for it took a second job's worth of polite
+            emails.
+          </p>
+          <blockquote>
+            <p>"Just following up on the invoice below, in case it got buried."</p>
+            <footer>The email we wrote most months, and no longer want to.</footer>
+          </blockquote>
+          <p>
+            None of our clients meant to pay late. An invoice arrived in a
+            busy week and sank down the inbox. One short reminder a few days
+            after the due date was nearly always enough. Writing it was the
+            hard part, because it felt like nagging someone we liked.
+          </p>
+          <p>
+            So we are building the tool we wanted. It sends the invoice,
+            keeps track of the due date and sends the follow-up when the
+            date passes. It does that one job.
+          </p>
+          <p>
+            Fernhill is in private testing with a few studios we know. Join
+            the waitlist and we will email you when there is a place for
+            you.
+          </p>
+        </div>
+        <dl class="people">
+          <div>
+            <dt>Design and support</dt>
+            <dd>Ines Marlow</dd>
+          </div>
+          <div>
+            <dt>Code and billing</dt>
+            <dd>Tom Finch</dd>
+          </div>
+          <div>
+            <dt>Write to us</dt>
+            <dd><a href="mailto:hello@fernhill.example">hello@fernhill.example</a></dd>
+            <dd class="quiet">One of us reads every message.</dd>
+          </div>
+        </dl>
+      </section>
+      <section class="closing">
+        <div class="wrap">
+          <div>
+            <h2>Send your next invoice with Fernhill</h2>
+            <p>We invite people in the order they joined, and the first three months are free.</p>
+          </div>
+          <a class="button" href="/#waitlist">Join the waitlist</a>
+        </div>
       </section>
     </main>
-    <footer>
-      <span>Fernhill</span>
-      <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+    <footer class="foot wrap">
+      <p><a class="brand" href="/">Fernhill</a> Invoices with automatic reminders.</p>
+      <nav class="links" aria-label="Footer">
+        <a href="/pricing/">Pricing</a>
+        <a href="/about/">About</a>
+        <a href="mailto:hello@fernhill.example">hello@fernhill.example</a>
+      </nav>
     </footer>
   </body>
 </html>

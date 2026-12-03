@@ -1,6 +1,6 @@
-"""A private sales dashboard fed by Stripe.
+"""A sales dashboard fed by Stripe.
 
-Store the secrets with `uv run python -m revenue_dashboard.configure`, then
+Store the Stripe key with `uv run python -m revenue_dashboard.configure`, then
 deploy with `uv run lazycloud deploy revenue_dashboard.app:app`.
 """
 
@@ -18,7 +18,6 @@ from revenue_dashboard.web import create_api
 app = App("revenue_dashboard")
 
 STRIPE_API_KEY = Secret("STRIPE_API_KEY")
-DASHBOARD_KEY = Secret("REVENUE_DASHBOARD_KEY")
 
 # A map key written without a ttl expires after seven days, so a ledger no
 # sync has refreshed for a week disappears and the page shows no numbers.
@@ -45,7 +44,7 @@ def sync_revenue() -> Ledger:
     return refresh_ledger(LEDGER, fetch=fetch, now=datetime.now(UTC))
 
 
-api = create_api(LEDGER, DASHBOARD_KEY.name)
+api = create_api(LEDGER)
 dashboard = app.asgi(
     name="dashboard",
     image=image,
@@ -53,7 +52,4 @@ dashboard = app.asgi(
     memory="256Mi",
     concurrent_requests=8,
     keep_warm_seconds=60,
-    # A browser can't send a platform token, so the dashboard key guards every route instead.
-    authorized=False,
-    secrets=[DASHBOARD_KEY.name],
 )(api)

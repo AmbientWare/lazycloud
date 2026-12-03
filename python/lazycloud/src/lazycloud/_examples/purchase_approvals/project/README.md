@@ -1,8 +1,8 @@
 # Purchase approvals
 
 An internal page where your team asks to buy things. Each request has an item,
-an amount and a reason. An approver approves or rejects it, and every decision
-posts a message to a Slack channel. The same app serves the page and the JSON
+an amount and a reason. Anyone on the page approves or rejects it under their
+name, and every decision posts a message to a Slack channel. The same app serves the page and the JSON
 routes behind it.
 
 Run these commands from this downloaded project directory:
@@ -15,30 +15,32 @@ uv run python -m purchase_approvals.configure
 uv run lazycloud deploy purchase_approvals.app:app
 ```
 
-`configure` asks you to choose a team key and an approver key of 16 or more
-characters each, asks for a Slack incoming webhook URL, and stores all three
-as workspace secrets. Deploy prints the `approvals` URL.
+`configure` asks for a Slack incoming webhook URL and stores it as a workspace
+secret. Deploy prints the `approvals` URL.
 
-Open the URL. The browser asks for a username and a password: type your name
-and the team key. The page lists the requests and has a form to submit one.
-Someone who signs in with the approver key also gets Approve and Reject
-buttons. The routes work without the page too:
+Every request to the URL needs a LazyCloud
+[access token](https://docs.lazycloud.dev/platform/auth#ci-and-scripts) for the
+workspace in an `Authorization: Bearer` header, the same one the `curl` calls
+below send.
+
+Type your name in the field at the top right, then submit a request with the
+form or decide a pending one with Approve or Reject. The routes work without
+the page too:
 
 ```bash
 curl --fail-with-body "<approvals-url>/api/requests" \
-  -u "Dana:$PURCHASE_TEAM_KEY" \
+  -H "Authorization: Bearer $LAZYCLOUD_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"item": "Standing desk", "amount_cents": 44900, "reason": "Replaces a broken one"}'
+  -d '{"item": "Standing desk", "amount_cents": 44900, "reason": "Replaces a broken one", "requested_by": "Dana"}'
 ```
 
-The `approvals` URL is public, and the two keys guard it. Anyone with the team
-key can read and submit requests under any name, and anyone with the approver
-key can decide them. A request can be decided once. A decided request leaves
-the page after seven days, and its Slack message stays.
+The app has no sign-in of its own. Anyone who reaches it can submit and decide
+requests, and it records the name they typed without checking it. A request can
+be decided once. A decided request leaves the page after seven days, and its
+Slack message stays.
 
 Clean up with `uv run lazycloud app delete purchase_approvals`, then delete the
-`purchase-approvals-requests` map and the `PURCHASE_TEAM_KEY`,
-`PURCHASE_APPROVER_KEY` and `SLACK_WEBHOOK_URL` secrets.
+`purchase-approvals-requests` map and the `SLACK_WEBHOOK_URL` secret.
 
 [Full guide](https://docs.lazycloud.dev/examples/purchase-approvals)
 

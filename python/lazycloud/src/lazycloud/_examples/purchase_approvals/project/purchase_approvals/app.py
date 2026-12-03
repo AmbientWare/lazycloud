@@ -1,6 +1,6 @@
-"""Purchase requests that an approver decides, with a Slack message for each decision.
+"""Purchase requests that a teammate decides, with a Slack message for each decision.
 
-Store the secrets with `uv run python -m purchase_approvals.configure`, then
+Store the Slack webhook URL with `uv run python -m purchase_approvals.configure`, then
 deploy with `uv run lazycloud deploy purchase_approvals.app:app`.
 """
 
@@ -8,15 +8,12 @@ import os
 
 from lazycloud import App, Autoscaler, Image, Map, Secret
 
-from purchase_approvals.access import AccessKeys
 from purchase_approvals.ledger import Ledger
 from purchase_approvals.models import PurchaseRequest
 from purchase_approvals.web import create_api
 
 app = App("purchase_approvals")
 
-TEAM_KEY = Secret("PURCHASE_TEAM_KEY")
-APPROVER_KEY = Secret("PURCHASE_APPROVER_KEY")
 SLACK_WEBHOOK_URL = Secret("SLACK_WEBHOOK_URL")
 
 REQUESTS = Map("purchase-approvals-requests")
@@ -41,11 +38,7 @@ def notify_decision(request: PurchaseRequest) -> None:
     post_decision(os.environ[SLACK_WEBHOOK_URL.name], request)
 
 
-def access_keys() -> AccessKeys:
-    return AccessKeys(team=os.environ[TEAM_KEY.name], approver=os.environ[APPROVER_KEY.name])
-
-
-api = create_api(Ledger(REQUESTS), keys=access_keys, notify=notify_decision.spawn)
+api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
 service = app.asgi(
     name="approvals",
     image=image,
@@ -53,10 +46,7 @@ service = app.asgi(
     memory="256Mi",
     concurrent_requests=8,
     keep_warm_seconds=120,
-    # A second container would have its own decision lock, and two approvers
+    # A second container would have its own decision lock, and two people
     # could then both decide one request.
     autoscaler=Autoscaler(max_containers=1),
-    # A browser cannot send a workspace token, so the two keys guard every route.
-    authorized=False,
-    secrets=[TEAM_KEY.name, APPROVER_KEY.name],
 )(api)
