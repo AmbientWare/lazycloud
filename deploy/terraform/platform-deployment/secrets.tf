@@ -1,5 +1,5 @@
 # Two Secrets Manager documents. Terraform writes <deployment>/platform
-# whole. <deployment>/operator holds what operators provide (GitHub App,
+# whole. <deployment>/operator holds what operators provide (WorkOS,
 # Stripe and Resend keys, Cloudflare tokens); it exists before this root and
 # outlives it, so Terraform only looks it up and its values never enter
 # state. The chart maps each property to the processes that read it.

@@ -55,7 +55,7 @@ refuse "a host load balancer without a certificate" --set server.hostService.cer
 refuse "a NodePort host service" --set server.hostService.type=NodePort
 refuse "fleet networks without node images" --set config.LAZYCLOUD_FLEET_IMAGES=null
 refuse "a chart-owned setting in config" --set config.LAZYCLOUD_PUBLIC_URL=https://elsewhere.example.com
-refuse "a secret in config" --set server.config.LAZYCLOUD_GITHUB_CLIENT_SECRET=plain
+refuse "a secret in config" --set server.config.LAZYCLOUD_WORKOS_API_KEY=plain
 
 docker run --rm -v "$out:/manifests:ro" -v "$PWD/deploy/argocd:/argocd:ro" "$kubeconform" -strict -summary \
   -kubernetes-version "$kubernetes" -schema-location "$k8s_schemas" -schema-location "$crd_schemas" \

@@ -33,7 +33,7 @@ the operator writes and Terraform only reads. All variables carry the
 | `SECRETS_MASTER_KEY` | platform document, as file `secrets.key` (`SECRETS_KEY_FILE`) | server, scheduler |
 | `STRIPE_WEBHOOK_SECRET` | platform document | server |
 | `CLOUDFLARE_TUNNEL_CREDENTIALS` | platform document, as file `credentials.json` | cloudflared |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | operator document | server |
+| `WORKOS_CLIENT_ID`, `WORKOS_API_KEY` | operator document | server |
 | `STRIPE_API_KEY` | operator document | server, scheduler |
 | `RESEND_WEBHOOK_SECRET` | operator document | server |
 | `RESEND_API_KEY` | operator document | scheduler |
@@ -67,7 +67,7 @@ document in us-east-1 and the account's GitHub OIDC provider.
    get svc server-hosts server-tcp`. They exist only after the first sync.
 7. Create the first administrator: `kubectl -n lazycloud-prod exec
    deploy/server -- /usr/local/bin/server admin create-user --email <owner>
-   --admin`, then sign in with GitHub and provision billing through the
+   --admin`, then sign in with that email and provision billing through the
    service.
 
 ## Constraints
