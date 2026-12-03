@@ -158,9 +158,7 @@ function AccountTable({ controller }: { controller: AdminSettingsController }) {
       </Table>
       <InfiniteScrollBoundary
         nextCursor={controller.nextCursor}
-        loading={controller.loadingMore}
-        error={controller.loadMoreError}
-        onLoadMore={controller.loadMore}
+        query={controller.nextPage}
         resourceLabel="accounts"
       />
     </div>

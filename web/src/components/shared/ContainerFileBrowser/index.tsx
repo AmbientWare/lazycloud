@@ -16,7 +16,7 @@ import {
   uploadContainerFileMutationOptions,
 } from "@/lib/queries/container-files";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-import { cn, asError } from "@/lib/utils";
+import { asError } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { ContainerFilePreviewDialog, type PreviewTarget } from "./FilePreviewDialog";
@@ -25,12 +25,10 @@ export function ContainerFileBrowser({
   containerId,
   rootPath,
   writable,
-  className,
 }: {
   containerId: string;
   rootPath: string;
   writable: boolean;
-  className?: string;
 }) {
   const { workspace } = useWorkspace();
   const queryClient = useQueryClient();
@@ -77,7 +75,7 @@ export function ContainerFileBrowser({
   };
 
   return (
-    <div className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-10 items-center gap-1 border-b border-border px-3 py-2 text-xs">
           <FileBreadcrumbs

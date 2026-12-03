@@ -18,7 +18,6 @@ import {
 } from "@/components/ui/table";
 import { startupBetween } from "@/lib/format";
 import { isRequest, rowFacts, type TaskRow } from "@/lib/queries/tasks";
-import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 export function TaskTable({
@@ -28,7 +27,6 @@ export function TaskTable({
   showWorkload = true,
   compact = false,
   emptyMessage = "No tasks",
-  className,
   continuation,
 }: {
   tasks: readonly TaskRow[] | undefined;
@@ -37,7 +35,6 @@ export function TaskTable({
   showWorkload?: boolean;
   compact?: boolean;
   emptyMessage?: string;
-  className?: string;
   continuation?: ReactNode;
 }) {
   const { workspace } = useWorkspace();
@@ -47,7 +44,7 @@ export function TaskTable({
     <ContentTransition
       pending={!tasks}
       data-task-table-scroll=""
-      className={cn("overflow-auto", className)}
+      className="min-h-0 flex-1 overflow-auto"
     >
       {!tasks ? (
         <RowsSkeleton rows={5} height="h-10" />

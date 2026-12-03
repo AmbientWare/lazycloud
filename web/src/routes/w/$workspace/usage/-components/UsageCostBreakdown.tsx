@@ -73,13 +73,7 @@ export function UsageCostBreakdown({
           currency={currency}
         />
       ))}
-      <InfiniteScrollBoundary
-        nextCursor={nextCursor}
-        loading={costs.isFetchingNextPage}
-        error={costs.isFetchNextPageError}
-        onLoadMore={() => void costs.fetchNextPage()}
-        resourceLabel="usage"
-      />
+      <InfiniteScrollBoundary nextCursor={nextCursor} query={costs} resourceLabel="usage" />
     </div>
   );
 }

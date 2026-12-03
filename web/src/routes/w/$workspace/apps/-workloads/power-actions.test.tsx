@@ -1,25 +1,21 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { stubFetch } from "@/test/fetch";
-import { testQueryClient } from "@/test/query-client";
+import { workload as workloadFixture } from "@/test/fixtures";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { DevboxActions, DevboxConnect } from "./DevboxDetail";
 import { PodActions } from "./PodActions";
 
-const workload: Schemas["Workload"] = {
+const workload = workloadFixture({
   id: "11111111-1111-4111-8111-111111111111",
   app: "tools",
   name: "box",
   kind: "pod",
-  state: "active",
-  app_state: "active",
-  running_containers: 0,
-  created_at: "2026-10-07T10:00:00Z",
-};
+});
 
 const fetchMock = stubFetch();
 
@@ -51,7 +47,7 @@ function serve(status: Schemas["Devbox"] | Schemas["Workload"]): string[] {
 }
 
 function renderWith(node: ReactNode) {
-  render(<QueryClientProvider client={testQueryClient()}>{node}</QueryClientProvider>);
+  render(node, { wrapper: queryClientWrapper() });
 }
 
 it.each([

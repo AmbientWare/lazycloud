@@ -1,4 +1,3 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -15,7 +14,8 @@ import type { Schemas } from "@/lib/api/client";
 import { clearStoredAuthToken, setStoredAuthToken } from "@/lib/auth";
 import { useWorkspace } from "@/lib/workspace-context";
 import { stubFetch } from "@/test/fetch";
-import { testQueryClient } from "@/test/query-client";
+import { sessionUser, workspace } from "@/test/fixtures";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { Route as WorkspaceRoute } from "./route";
 
@@ -40,8 +40,10 @@ afterEach(() => {
 
 it("re-reads the session once for a workspace it does not list yet", async () => {
   fetchMock
-    .mockResolvedValueOnce(Response.json(me([workspace("dev")])))
-    .mockResolvedValueOnce(Response.json(me([workspace("dev"), workspace("research")])));
+    .mockResolvedValueOnce(Response.json(me([workspace("id-dev", "dev")])))
+    .mockResolvedValueOnce(
+      Response.json(me([workspace("id-dev", "dev"), workspace("id-research", "research")])),
+    );
   await renderWorkspace("research");
 
   expect(await screen.findByText("Shell for research")).toBeVisible();
@@ -49,7 +51,7 @@ it("re-reads the session once for a workspace it does not list yet", async () =>
 });
 
 it("calls a workspace not found after one re-read still lacks it", async () => {
-  fetchMock.mockImplementation(async () => Response.json(me([workspace("dev")])));
+  fetchMock.mockImplementation(async () => Response.json(me([workspace("id-dev", "dev")])));
   await renderWorkspace("research");
 
   expect(await screen.findByText("Workspace not found")).toBeVisible();
@@ -69,36 +71,13 @@ async function renderWorkspace(name: string) {
     routeTree: root.addChildren([layout.addChildren([apps])]),
     history: createMemoryHistory({ initialEntries: [`/w/${name}`] }),
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
   await act(() => router.load());
 }
 
 function me(workspaces: Schemas["Workspace"][]): Schemas["Me"] {
   return {
-    user: {
-      id: "user-1",
-      display_name: "owner",
-      email: "",
-      avatar_url: "",
-      github_login: "",
-      is_admin: false,
-      status: "active",
-      created_at: "2026-07-21T10:00:00Z",
-    },
+    user: sessionUser({ is_admin: false }),
     workspaces,
-  };
-}
-
-function workspace(name: string): Schemas["Workspace"] {
-  return {
-    id: `id-${name}`,
-    name,
-    state: "active",
-    role: "owner",
-    created_at: "2026-07-21T10:00:00Z",
   };
 }

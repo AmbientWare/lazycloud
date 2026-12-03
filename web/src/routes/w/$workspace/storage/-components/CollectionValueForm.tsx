@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ApiError, type Schemas } from "@/lib/api/client";
+import { exactTime } from "@/lib/format";
 import { base64ToBytes } from "@/lib/files";
 import {
   mapValueQueryOptions,
@@ -172,8 +173,7 @@ export function CollectionValueForm({
         ) : null}
         {entry ? (
           <p className="text-xs text-muted-foreground">
-            Current expiry:{" "}
-            {entry.expires_at ? new Date(entry.expires_at).toLocaleString() : "No expiry"}
+            Current expiry: {entry.expires_at ? exactTime(entry.expires_at) : "No expiry"}
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">

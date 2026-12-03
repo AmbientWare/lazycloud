@@ -36,7 +36,7 @@ const SIGNATURES: Signature[] = [
   { label: "Zip archive", matches: startsWith([0x50, 0x4b, 0x05, 0x06]) },
   {
     label: "bzip2 archive",
-    matches: (bytes) => startsWith(ascii("BZh"))(bytes) && looksBinary(bytes),
+    matches: (bytes) => startsWith(ascii("BZh"))(bytes) && hasNulByte(bytes),
   },
   { label: "xz archive", matches: startsWith([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) },
   { label: "Zstandard archive", matches: startsWith([0x28, 0xb5, 0x2f, 0xfd]) },
@@ -48,7 +48,7 @@ const SIGNATURES: Signature[] = [
   { label: "WebAssembly module", matches: startsWith([0x00, 0x61, 0x73, 0x6d]) },
   {
     label: "Windows executable",
-    matches: (bytes) => startsWith(ascii("MZ"))(bytes) && looksBinary(bytes),
+    matches: (bytes) => startsWith(ascii("MZ"))(bytes) && hasNulByte(bytes),
   },
   { label: "Mach-O executable", matches: startsWith([0xcf, 0xfa, 0xed, 0xfe]) },
   { label: "Mach-O executable", matches: startsWith([0xce, 0xfa, 0xed, 0xfe]) },
@@ -67,7 +67,7 @@ export function describeFileContents(
       ? { kind: "image", label: signature.label, mime: signature.image }
       : { kind: "binary", label: signature.label };
   }
-  if (looksBinary(bytes)) return { kind: "binary", label: "Binary data" };
+  if (hasNulByte(bytes)) return { kind: "binary", label: "Binary data" };
 
   const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
   if (complete && imageMimeForName(name) === "image/svg+xml" && /<svg[\s>]/.test(text)) {
@@ -163,7 +163,7 @@ function hasInterpreter(view: DataView, is64: boolean, littleEndian: boolean): b
   return false;
 }
 
-function looksBinary(bytes: Uint8Array): boolean {
+function hasNulByte(bytes: Uint8Array): boolean {
   return bytes.subarray(0, 8192).includes(0);
 }
 

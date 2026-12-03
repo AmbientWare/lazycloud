@@ -1,10 +1,10 @@
 import { deferred } from "@/test/deferred";
+import { awsConnection } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Schemas } from "@/lib/api/client";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 
 import { useAwsConnectionController } from "./controller";
@@ -120,37 +120,4 @@ async function runAndSettle(
 ) {
   act(run);
   await waitFor(() => expect(result.current.activeAction).toBeNull());
-}
-
-function awsConnection(phase: "ready" | "disconnect_draining" = "ready"): Schemas["AwsConnection"] {
-  return {
-    id: "00000000-0000-4000-8000-000000000001",
-    account_id: "123456789012",
-    phase,
-    active_authorization: {
-      generation: 1,
-      authorization_mode: "managed_stack",
-      managed_authorization: {
-        stack_name: "compute-connection-test-g1",
-        region: "us-east-1",
-        generation: 1,
-        stack_id:
-          "arn:aws:cloudformation:us-east-1:123456789012:stack/compute-connection-test-g1/stack-id",
-        template_version: "test.v1",
-        template_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      },
-      phase: "ready",
-      last_validation_started_at: "2026-07-20T00:00:00Z",
-      last_validated_at: "2026-07-20T00:00:01Z",
-      created_at: "2026-07-20T00:00:00Z",
-      updated_at: "2026-07-20T00:00:01Z",
-    },
-    revision: 1,
-    hosts_workloads: phase === "ready",
-    can_manage_existing_capacity: phase === "ready",
-    available_actions: phase === "ready" ? ["validate", "reconnect", "remove"] : [],
-    detail: "AWS connection state",
-    created_at: "2026-07-20T00:00:00Z",
-    updated_at: "2026-07-20T00:00:01Z",
-  };
 }

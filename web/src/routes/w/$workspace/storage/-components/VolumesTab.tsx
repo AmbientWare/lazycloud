@@ -64,7 +64,7 @@ export function VolumesTab({
             />
           ) : null}
           {query.isPending ? (
-            <TitledRowsSkeleton rows={3} />
+            <TitledRowsSkeleton />
           ) : query.isError ? (
             <PanelError message={query.error.message} />
           ) : query.data.length === 0 && !creating ? (

@@ -317,9 +317,7 @@ export function Artifacts({ taskId }: { taskId?: string }) {
         <InfiniteScrollBoundary
           key={JSON.stringify(filters)}
           nextCursor={nextCursor}
-          loading={query.isFetchingNextPage}
-          error={query.isFetchNextPageError}
-          onLoadMore={() => void query.fetchNextPage()}
+          query={query}
           resourceLabel="artifacts"
         />
       </ContentTransition>

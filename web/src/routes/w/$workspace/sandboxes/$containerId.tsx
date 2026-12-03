@@ -108,12 +108,7 @@ function SandboxDetailPage() {
           <TabsContent value="files" className="m-0 min-h-0 flex-1 overflow-hidden p-3">
             {running ? (
               <PanelErrorBoundary key={containerId} title="Files could not be displayed">
-                <ContainerFileBrowser
-                  containerId={containerId}
-                  rootPath="/workspace"
-                  writable
-                  className="h-full"
-                />
+                <ContainerFileBrowser containerId={containerId} rootPath="/workspace" writable />
               </PanelErrorBoundary>
             ) : (
               <PanelEmpty message="Sandbox is not running" className="h-56" />

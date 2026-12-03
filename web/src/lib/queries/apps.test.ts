@@ -1,36 +1,10 @@
+import { app, workload } from "@/test/fixtures";
 import { testQueryClient } from "@/test/query-client";
 import { afterEach, expect, it, vi } from "vitest";
-
-import type { Schemas } from "@/lib/api/client";
 
 import { appSummariesQueryOptions } from "./apps";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function app(name: string, running = 0): Schemas["App"] {
-  return {
-    id: `${name}-id`,
-    name,
-    state: "active",
-    workloads: 1,
-    running_containers: running,
-    created_at: "2026-07-10T12:00:00Z",
-  };
-}
-
-function workload(appName: string, name: string, deployedAt: string): Schemas["Workload"] {
-  return {
-    id: `${appName}-${name}`,
-    app: appName,
-    name,
-    kind: "function",
-    state: "active",
-    version: 1,
-    running_containers: 0,
-    created_at: deployedAt,
-    deployed_at: deployedAt,
-  };
-}
 
 it("builds every app's card from complete lists and never reads containers", async () => {
   const requests: URL[] = [];
@@ -42,17 +16,41 @@ it("builds every app's card from complete lists and never reads containers", asy
       const cursor = url.searchParams.get("cursor");
       if (url.pathname.endsWith("/apps")) {
         return Response.json(
-          cursor ? { apps: [app("shop", 2)] } : { apps: [app("blog", 3)], next_cursor: "blog" },
+          cursor
+            ? { apps: [app({ id: "shop-id", name: "shop", running_containers: 2 })] }
+            : {
+                apps: [app({ id: "blog-id", name: "blog", running_containers: 3 })],
+                next_cursor: "blog",
+              },
         );
       }
       if (url.pathname.endsWith("/workloads")) {
         return Response.json(
           cursor
-            ? { workloads: [workload("shop", "checkout", "2026-07-10T12:00:00Z")] }
+            ? {
+                workloads: [
+                  workload({
+                    id: "shop-checkout",
+                    app: "shop",
+                    name: "checkout",
+                    deployed_at: "2026-07-10T12:00:00Z",
+                  }),
+                ],
+              }
             : {
                 workloads: [
-                  workload("blog", "render", "2026-07-09T12:00:00Z"),
-                  workload("blog", "publish", "2026-07-10T09:00:00Z"),
+                  workload({
+                    id: "blog-render",
+                    app: "blog",
+                    name: "render",
+                    deployed_at: "2026-07-09T12:00:00Z",
+                  }),
+                  workload({
+                    id: "blog-publish",
+                    app: "blog",
+                    name: "publish",
+                    deployed_at: "2026-07-10T09:00:00Z",
+                  }),
                 ],
                 next_cursor: "blog/render",
               },

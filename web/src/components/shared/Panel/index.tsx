@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 
 export function Panel({
   title,
-  description,
   action,
   children,
   className,
@@ -14,7 +13,6 @@ export function Panel({
   pending = false,
 }: {
   title: ReactNode;
-  description?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -35,9 +33,6 @@ export function Panel({
       >
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium text-foreground">{title}</h2>
-          {description ? (
-            <p className="mt-0.5 truncate text-2xs text-muted-foreground">{description}</p>
-          ) : null}
         </div>
         {action}
       </div>

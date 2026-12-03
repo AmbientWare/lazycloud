@@ -1,9 +1,8 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { testQueryClient } from "@/test/query-client";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { FleetSettings } from "./FleetSettings";
 
@@ -54,11 +53,7 @@ function serve(summary: Schemas["FleetSummary"], nodes: Schemas["FleetNode"][] =
     }
     return Response.json(summary);
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <FleetSettings />
-    </QueryClientProvider>,
-  );
+  render(<FleetSettings />, { wrapper: queryClientWrapper() });
 }
 
 const observed = "2026-10-02T12:00:00Z";

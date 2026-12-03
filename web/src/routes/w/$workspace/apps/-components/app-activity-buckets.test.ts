@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
+import { statusCounts } from "@/test/fixtures";
 
 import { appRunActivity } from "./app-activity-buckets";
-
-function counts(partial: Partial<Schemas["TaskStatusCounts"]>): Schemas["TaskStatusCounts"] {
-  return { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, ...partial };
-}
 
 function series(
   fn: string,
@@ -18,7 +15,7 @@ function series(
     total: 0,
     buckets: buckets.map((bucket) => ({
       timestamp: bucket.timestamp,
-      status_counts: counts(bucket.counts),
+      status_counts: statusCounts(bucket.counts),
     })),
   };
 }

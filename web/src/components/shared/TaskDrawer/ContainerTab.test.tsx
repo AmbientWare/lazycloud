@@ -1,6 +1,5 @@
-import { testQueryClient } from "@/test/query-client";
+import { queryClientWrapper } from "@/test/query-client";
 import { render, screen } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -50,11 +49,9 @@ it("names a function container's image and host, with no pod command or ports", 
     }
     return Response.json(container);
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <ContainerTab workspace="dev" containerId={container.id} waiting={false} live={false} />
-    </QueryClientProvider>,
-  );
+  render(<ContainerTab workspace="dev" containerId={container.id} waiting={false} live={false} />, {
+    wrapper: queryClientWrapper(),
+  });
 
   expect(await screen.findByText("registry.example/shop@sha256:abc")).toBeVisible();
   expect(await screen.findByText("host-a")).toBeVisible();

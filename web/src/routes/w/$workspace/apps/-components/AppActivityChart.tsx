@@ -42,21 +42,12 @@ export function AppActivityChart({
   );
 }
 
-export function AppActivityLegend({
-  activity,
-  className,
-}: {
-  activity: AppRunActivity;
-  className?: string;
-}) {
+export function AppActivityLegend({ activity }: { activity: AppRunActivity }) {
   const bands: TaskActivityBand[] = ["succeeded", "inFlight", "failed"];
   if (activity.totals.other > 0) bands.push("other");
 
   return (
-    <span
-      className={cn("flex items-center gap-3 text-2xs text-muted-foreground", className)}
-      aria-hidden="true"
-    >
+    <span className="flex items-center gap-3 text-2xs text-muted-foreground" aria-hidden="true">
       {bands.map((band) => (
         <span key={band} className="flex items-center gap-1.5">
           <span className={cn("size-1.5", taskActivityBandStyle[band])} />

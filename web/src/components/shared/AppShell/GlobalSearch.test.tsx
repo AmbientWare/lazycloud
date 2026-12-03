@@ -1,4 +1,3 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -10,17 +9,12 @@ import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext } from "@/lib/workspace-context";
-import { testQueryClient } from "@/test/query-client";
+import { workspace } from "@/test/fixtures";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { GlobalSearch } from "./GlobalSearch";
 
-const workspace: Schemas["Workspace"] = {
-  id: "workspace-1",
-  name: "dev",
-  state: "active",
-  role: "owner",
-  created_at: "2026-07-21T10:00:00Z",
-};
+const workspaceValue = workspace("workspace-1", "dev");
 
 it("asks the server for matching apps, workloads, tasks and sandboxes", async () => {
   // cmdk measures its list; jsdom has no layout to observe.
@@ -84,7 +78,9 @@ it("asks the server for matching apps, workloads, tasks and sandboxes", async ()
   });
   const root = createRootRoute({
     component: () => (
-      <WorkspaceContext.Provider value={{ workspace, workspaces: [workspace] }}>
+      <WorkspaceContext.Provider
+        value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}
+      >
         <GlobalSearch open onOpenChange={() => undefined} />
       </WorkspaceContext.Provider>
     ),
@@ -93,11 +89,7 @@ it("asks the server for matching apps, workloads, tasks and sandboxes", async ()
     routeTree: root,
     history: createMemoryHistory({ initialEntries: ["/w/dev/apps"] }),
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
   await act(() => router.load());
 
   fireEvent.change(await screen.findByPlaceholderText("Search workspace…"), {

@@ -69,7 +69,6 @@ function WorkloadRuns({
       })}
       emptyMessage={requests ? "No requests yet" : "No tasks yet"}
       compact
-      className="min-h-0 flex-1"
     />
   );
 }

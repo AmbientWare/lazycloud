@@ -165,13 +165,10 @@ function TasksPage() {
                   ? "No tasks match these filters"
                   : "No tasks yet. Run a function to see its tasks here."
               }
-              className="min-h-0 flex-1"
               continuation={
                 <InfiniteScrollBoundary
                   nextCursor={taskList.nextCursor}
-                  loading={tasks.isFetchingNextPage}
-                  error={tasks.isFetchNextPageError}
-                  onLoadMore={() => void tasks.fetchNextPage()}
+                  query={tasks}
                   resourceLabel="tasks"
                 />
               }

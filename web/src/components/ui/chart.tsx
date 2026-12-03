@@ -321,12 +321,28 @@ function getPayloadConfigFromPayload(config: ChartConfig, payload: unknown, key:
   return configLabelKey in config ? config[configLabelKey] : config[key];
 }
 
+const axisStyle = {
+  stroke: "var(--muted-foreground)",
+  tickLine: false,
+  axisLine: false,
+  tick: { fontSize: 11 },
+} as const;
+
 /**
  * Fixed Y-axis ticks for a plot with nothing to draw. Recharts draws no ticks
  * on an axis without data unless its domain may overflow.
  */
 function emptyAxis(empty: boolean, ticks: number[]) {
   return empty ? { domain: [0, ticks.at(-1) ?? 0], ticks, allowDataOverflow: true } : {};
+}
+
+function formatChartValue(
+  value: TooltipValueType | undefined,
+  formatValue: (value: number) => string,
+): string {
+  if (value === undefined || value === null) return "";
+  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
+  return Number.isFinite(numberValue) ? formatValue(numberValue) : String(value);
 }
 
 function ChartTooltipRow({ name, value }: { name: React.ReactNode; value: React.ReactNode }) {
@@ -339,7 +355,9 @@ function ChartTooltipRow({ name, value }: { name: React.ReactNode; value: React.
 }
 
 export {
+  axisStyle,
   emptyAxis,
+  formatChartValue,
   ChartTooltipRow,
   ChartContainer,
   ChartTooltip,

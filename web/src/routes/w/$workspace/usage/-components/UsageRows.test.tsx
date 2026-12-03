@@ -1,4 +1,3 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -9,7 +8,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
-import { testQueryClient } from "@/test/query-client";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { UsageRows } from "./UsageRows";
 
@@ -59,11 +58,7 @@ it("lists a workload's runs with View run when its row opens", async () => {
     routeTree: root,
     history: createMemoryHistory({ initialEntries: ["/w/dev/usage"] }),
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
   await act(() => router.load());
 
   const workload = await screen.findByText("summarize");

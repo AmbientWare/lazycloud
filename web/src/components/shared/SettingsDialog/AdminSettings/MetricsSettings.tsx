@@ -12,6 +12,7 @@ import {
   ChartTooltip,
   ChartTooltipContent,
   ChartTooltipRow,
+  axisStyle,
   emptyAxis,
   type ChartConfig,
 } from "@/components/ui/chart";
@@ -278,23 +279,12 @@ function BucketChart({
       >
         <Chart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={24}
-            tickMargin={6}
-            tick={{ fontSize: 11 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={24} tickMargin={6} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={46}
             allowDecimals={unit === "percent"}
             {...emptyAxis(!plotted, EMPTY_TICKS[unit])}
-            tick={{ fontSize: 11 }}
             tickFormatter={(value: number) => formatValue(unit, value)}
           />
           <ChartTooltip

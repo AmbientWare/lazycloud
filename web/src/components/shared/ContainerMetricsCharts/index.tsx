@@ -8,7 +8,9 @@ import {
   ChartTooltip,
   ChartTooltipContent,
   ChartTooltipRow,
+  axisStyle,
   emptyAxis,
+  formatChartValue,
   type ChartConfig,
 } from "@/components/ui/chart";
 import type { Schemas } from "@/lib/api/client";
@@ -28,9 +30,9 @@ type RateKey = keyof Pick<
   MetricDatum,
   "networkRecvRate" | "networkSentRate" | "diskReadRate" | "diskWriteRate"
 >;
-type BytesKey = keyof Pick<
+type LevelKey = keyof Pick<
   MetricDatum,
-  "memoryUsed" | "memoryTotal" | "gpuMemoryUsed" | "gpuMemoryTotal"
+  "cpuUsed" | "cpuTotal" | "memoryUsed" | "memoryTotal" | "gpuMemoryUsed" | "gpuMemoryTotal"
 >;
 
 export function ContainerMetricsCharts({
@@ -64,25 +66,43 @@ export function ContainerMetricsCharts({
       aria-busy={pending}
       className={cn("grid grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-2", className)}
     >
-      <CpuChart data={data} readout={readout?.cpu} empty={emptyLabel} />
-      <MemoryChart
+      <LevelChart
+        title="CPU"
+        data={data}
+        usedKey="cpuUsed"
+        totalKey="cpuTotal"
+        usedLabel="Used"
+        totalLabel="Reserved"
+        color="var(--chart-1)"
+        ticks={EMPTY_CPU_TICKS}
+        format={formatCpu}
+        readout={readout?.cpu}
+        empty={emptyLabel}
+      />
+      <LevelChart
         title="Memory"
         data={data}
         usedKey="memoryUsed"
         totalKey="memoryTotal"
         usedLabel="RSS"
+        totalLabel="Total"
         color="var(--chart-2)"
+        ticks={EMPTY_BYTE_TICKS}
+        format={formatBytes}
         readout={readout?.memory}
         empty={emptyLabel}
       />
       {hasGpu ? (
-        <MemoryChart
+        <LevelChart
           title="GPU memory"
           data={data}
           usedKey="gpuMemoryUsed"
           totalKey="gpuMemoryTotal"
           usedLabel="Used"
+          totalLabel="Total"
           color="var(--chart-3)"
+          ticks={EMPTY_BYTE_TICKS}
+          format={formatBytes}
           readout={gpuReadout}
           empty={emptyLabel}
         />
@@ -132,99 +152,34 @@ function ChartHeader({ title, readout }: { title: string; readout?: string }) {
   );
 }
 
-function CpuChart({
-  data,
-  readout,
-  empty,
-}: {
-  data: MetricDatum[];
-  readout?: string;
-  empty?: string;
-}) {
-  const config: ChartConfig = {
-    cpuUsed: { label: "Used", color: "var(--chart-1)" },
-    cpuTotal: { label: "Reserved", color: "var(--muted-foreground)" },
-  };
-
-  return (
-    <section className="space-y-2" aria-label="CPU">
-      <ChartHeader title="CPU" readout={readout} />
-      <ChartContainer config={config} className="h-44 w-full" empty={empty}>
-        <ComposedChart
-          data={data}
-          syncId={METRICS_SYNC_ID}
-          margin={{ top: 8, right: 8, bottom: 4, left: 0 }}
-        >
-          <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={28}
-            tickMargin={8}
-            tick={{ fontSize: 11 }}
-          />
-          <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            width={76}
-            {...emptyAxis(data.length === 0, EMPTY_CPU_TICKS)}
-            tickFormatter={(value: number | string) => formatAxisValue(value, formatCpu)}
-            tick={{ fontSize: 11 }}
-          />
-          <ChartTooltip content={<ChartTooltipContent formatter={cpuTooltipFormatter} />} />
-          <Area
-            type="monotone"
-            dataKey="cpuUsed"
-            name="Used"
-            stroke="var(--color-cpuUsed)"
-            fill="var(--color-cpuUsed)"
-            fillOpacity={0.18}
-            strokeWidth={2}
-            dot={false}
-            isAnimationActive={false}
-          />
-          <Line
-            type="monotone"
-            dataKey="cpuTotal"
-            name="Reserved"
-            stroke="var(--color-cpuTotal)"
-            strokeWidth={1.5}
-            dot={false}
-            strokeDasharray="4 3"
-            isAnimationActive={false}
-          />
-          <ChartLegend content={<ChartLegendContent />} />
-        </ComposedChart>
-      </ChartContainer>
-    </section>
-  );
-}
-
-function MemoryChart({
+function LevelChart({
   title,
   data,
   usedKey,
   totalKey,
   usedLabel,
+  totalLabel,
   color,
+  ticks,
+  format,
   readout,
   empty,
 }: {
   title: string;
   data: MetricDatum[];
-  usedKey: BytesKey;
-  totalKey: BytesKey;
+  usedKey: LevelKey;
+  totalKey: LevelKey;
   usedLabel: string;
+  totalLabel: string;
   color: string;
+  ticks: number[];
+  format: (value: number) => string;
   readout?: string;
   empty?: string;
 }) {
   const config: ChartConfig = {
     [usedKey]: { label: usedLabel, color },
-    [totalKey]: { label: "Total", color: "var(--muted-foreground)" },
+    [totalKey]: { label: totalLabel, color: "var(--muted-foreground)" },
   };
 
   return (
@@ -237,25 +192,14 @@ function MemoryChart({
           margin={{ top: 8, right: 8, bottom: 4, left: 0 }}
         >
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={28}
-            tickMargin={8}
-            tick={{ fontSize: 11 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={28} tickMargin={8} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={76}
-            {...emptyAxis(data.length === 0, EMPTY_BYTE_TICKS)}
-            tickFormatter={(value: number | string) => formatAxisValue(value, formatBytes)}
-            tick={{ fontSize: 11 }}
+            {...emptyAxis(data.length === 0, ticks)}
+            tickFormatter={(value: number | string) => formatChartValue(value, format)}
           />
-          <ChartTooltip content={<ChartTooltipContent formatter={bytesTooltipFormatter} />} />
+          <ChartTooltip content={<ChartTooltipContent formatter={tooltipFormatter(format)} />} />
           <Area
             type="monotone"
             dataKey={usedKey}
@@ -270,7 +214,7 @@ function MemoryChart({
           <Line
             type="monotone"
             dataKey={totalKey}
-            name="Total"
+            name={totalLabel}
             stroke={`var(--color-${totalKey})`}
             strokeWidth={1.5}
             dot={false}
@@ -320,25 +264,18 @@ function RatePairChart({
           margin={{ top: 8, right: 8, bottom: 4, left: 0 }}
         >
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={28}
-            tickMargin={8}
-            tick={{ fontSize: 11 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={28} tickMargin={8} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={76}
             {...emptyAxis(data.length === 0, EMPTY_RATE_TICKS)}
-            tickFormatter={(value: number | string) => formatAxisValue(value, formatBytesPerSecond)}
-            tick={{ fontSize: 11 }}
+            tickFormatter={(value: number | string) =>
+              formatChartValue(value, formatBytesPerSecond)
+            }
           />
-          <ChartTooltip content={<ChartTooltipContent formatter={rateTooltipFormatter} />} />
+          <ChartTooltip
+            content={<ChartTooltipContent formatter={tooltipFormatter(formatBytesPerSecond)} />}
+          />
           <Line
             type="monotone"
             dataKey={primaryKey}
@@ -365,44 +302,8 @@ function RatePairChart({
   );
 }
 
-function cpuTooltipFormatter(
-  value: TooltipValueType | undefined,
-  name: number | string | undefined,
-) {
-  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatCpu)} />;
-}
-
-function bytesTooltipFormatter(
-  value: TooltipValueType | undefined,
-  name: number | string | undefined,
-) {
-  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatBytes)} />;
-}
-
-function rateTooltipFormatter(
-  value: TooltipValueType | undefined,
-  name: number | string | undefined,
-) {
-  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatBytesPerSecond)} />;
-}
-
-function formatAxisValue(value: number | string, formatValue: (value: number) => string): string {
-  const numberValue = toNumber(value);
-  if (numberValue === null) return String(value);
-  return formatValue(numberValue);
-}
-
-function formatTooltipValue(
-  value: TooltipValueType | undefined,
-  formatValue: (value: number) => string,
-): string {
-  if (value === undefined) return "";
-  const numberValue = toNumber(value);
-  if (numberValue === null) return String(value);
-  return formatValue(numberValue);
-}
-
-function toNumber(value: TooltipValueType | number | string | undefined): number | null {
-  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
-  return Number.isFinite(numberValue) ? numberValue : null;
+function tooltipFormatter(format: (value: number) => string) {
+  return (value: TooltipValueType | undefined, name: number | string | undefined) => (
+    <ChartTooltipRow name={name} value={formatChartValue(value, format)} />
+  );
 }

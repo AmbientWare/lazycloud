@@ -1,8 +1,7 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
-import { testQueryClient } from "@/test/query-client";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { AccessTokens } from ".";
 
@@ -23,11 +22,7 @@ it("shows CLI login tokens only when the device toggle is on", async () => {
     });
   });
 
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <AccessTokens />
-    </QueryClientProvider>,
-  );
+  render(<AccessTokens />, { wrapper: queryClientWrapper() });
   const toggle = screen.getByRole("switch", { name: "Show device tokens" });
   expect(toggle).not.toBeChecked();
   expect(await screen.findByText(manual.name)).toBeVisible();

@@ -397,7 +397,6 @@ export function DevboxWorkspace({
                 containerId={devbox.container_id}
                 rootPath="/"
                 writable={false}
-                className="h-full"
               />
             </PanelErrorBoundary>
           ) : (

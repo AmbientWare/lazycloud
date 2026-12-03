@@ -54,9 +54,7 @@ export function VersionHistory({
       </div>
       <InfiniteScrollBoundary
         nextCursor={list.nextCursor}
-        loading={versions.isFetchingNextPage}
-        error={versions.isFetchNextPageError}
-        onLoadMore={() => void versions.fetchNextPage()}
+        query={versions}
         resourceLabel="deployment versions"
       />
     </div>

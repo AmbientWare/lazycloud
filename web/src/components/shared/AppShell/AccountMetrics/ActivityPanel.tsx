@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { format, parseISO } from "date-fns";
 import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts";
 import type { BarShapeProps } from "recharts";
 
@@ -12,6 +11,7 @@ import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
+  axisStyle,
   type ChartConfig,
 } from "@/components/ui/chart";
 import {
@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { exactTime, shareLabel } from "@/lib/format";
+import { exactTime, formatTimestamp, shareLabel } from "@/lib/format";
 import {
   accountActivityQueryOptions,
   accountActivityRanges,
@@ -224,25 +224,14 @@ function ActivityChart({
             barCategoryGap="18%"
           >
             <CartesianGrid stroke="var(--border)" vertical={false} />
-            <XAxis
-              dataKey="label"
-              stroke="var(--muted-foreground)"
-              tickLine={false}
-              axisLine={false}
-              minTickGap={28}
-              tickMargin={6}
-              tick={{ fontSize: 11 }}
-            />
+            <XAxis {...axisStyle} dataKey="label" minTickGap={28} tickMargin={6} />
             <YAxis
-              stroke="var(--muted-foreground)"
-              tickLine={false}
-              axisLine={false}
+              {...axisStyle}
               width={46}
               allowDecimals={activity.unit !== "starts"}
               tickFormatter={(value: number | string) =>
                 formatTick(Number(value) || 0, activity.unit)
               }
-              tick={{ fontSize: 11 }}
             />
             <ChartTooltip
               cursor={{ fill: "var(--accent)", opacity: 0.5 }}
@@ -423,11 +412,7 @@ function ActivitySkeleton() {
 }
 
 function formatBucket(timestamp: string, windowSeconds: number): string {
-  try {
-    return format(parseISO(timestamp), windowSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
-  } catch {
-    return timestamp;
-  }
+  return formatTimestamp(timestamp, windowSeconds > 3600 ? "EEE HH:mm" : "HH:mm");
 }
 
 function bucketTooltipLabel(payload: readonly { payload?: unknown }[] | undefined): string {

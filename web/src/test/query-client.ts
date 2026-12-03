@@ -15,7 +15,7 @@ export function testQueryClient(config: QueryClientConfig = {}): QueryClient {
   return client;
 }
 
-export function queryClientWrapper(queryClient: QueryClient) {
+export function queryClientWrapper(queryClient = testQueryClient()) {
   return ({ children }: PropsWithChildren) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
 }

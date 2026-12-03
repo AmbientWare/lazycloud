@@ -1,5 +1,4 @@
-import { testQueryClient } from "@/test/query-client";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
@@ -35,11 +34,9 @@ it("keeps the user's draft and original revision when live data changes during a
       return Response.json({ revision: "3" });
     }),
   );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MapInspector workspace="workspace" name="map" />
-    </QueryClientProvider>,
-  );
+  render(<MapInspector workspace="workspace" name="map" />, {
+    wrapper: queryClientWrapper(queryClient),
+  });
   fireEvent.click(screen.getByRole("button", { name: "Edit value" }));
   fireEvent.change(screen.getByLabelText("Value (JSON)"), { target: { value: '{"value":2}' } });
   act(() =>
@@ -64,11 +61,9 @@ it("adds a map key only once it has a name", () => {
     pages: [{ data: [], next: "" }],
     pageParams: [""],
   });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MapInspector workspace="workspace" name="map" />
-    </QueryClientProvider>,
-  );
+  render(<MapInspector workspace="workspace" name="map" />, {
+    wrapper: queryClientWrapper(queryClient),
+  });
   fireEvent.click(screen.getByRole("button", { name: "Add key" }));
   fireEvent.change(screen.getByLabelText("Value (JSON)"), { target: { value: "{}" } });
   const submit = screen.getAllByRole("button", { name: "Add key" }).at(-1);

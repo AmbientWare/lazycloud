@@ -1,7 +1,7 @@
 import { sessionUser, workspace } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { createElement, useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -65,13 +65,7 @@ describe("workspace identity controller", () => {
           initialEntries: ["/w/acme/apps/app-1?settings=workspace#details"],
         }),
       });
-      render(
-        createElement(
-          QueryClientProvider,
-          { client: testQueryClient() },
-          createElement(RouterProvider, { router }),
-        ),
-      );
+      render(createElement(RouterProvider, { router }), { wrapper: queryClientWrapper() });
       await act(() => router.load());
 
       fireEvent.change(screen.getByRole("textbox", { name: "Workspace name" }), {
@@ -177,7 +171,7 @@ describe("workspace identity controller", () => {
         useWorkspaceRenameController({ workspace: workspaceValue, onRenamed: vi.fn() }),
       {
         initialProps: { workspaceValue: workspace("workspace-1", "acme") },
-        wrapper: queryClientWrapper(testQueryClient()),
+        wrapper: queryClientWrapper(),
       },
     );
     act(() => result.current.setDraftName("platform"));

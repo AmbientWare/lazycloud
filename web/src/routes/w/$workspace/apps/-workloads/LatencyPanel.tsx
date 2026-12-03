@@ -1,6 +1,5 @@
 import { format } from "date-fns";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
-import type { TooltipValueType } from "recharts";
 
 import { PanelError } from "@/components/shared/PanelError";
 import {
@@ -8,7 +7,9 @@ import {
   ChartTooltip,
   ChartTooltipContent,
   ChartTooltipRow,
+  axisStyle,
   emptyAxis,
+  formatChartValue,
   type ChartConfig,
 } from "@/components/ui/chart";
 import { activityHourIndex, activityHours } from "@/lib/activity-window";
@@ -76,29 +77,18 @@ export function LatencyPanel({
       >
         <LineChart data={rows} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
           <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis
-            dataKey="label"
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={24}
-            tickMargin={6}
-            tick={{ fontSize: 11 }}
-          />
+          <XAxis {...axisStyle} dataKey="label" minTickGap={24} tickMargin={6} />
           <YAxis
-            stroke="var(--muted-foreground)"
-            tickLine={false}
-            axisLine={false}
+            {...axisStyle}
             width={46}
             {...emptyAxis(!plotted, EMPTY_AXIS_TICKS)}
-            tick={{ fontSize: 11 }}
-            tickFormatter={(value: number | string) => formatAxisDuration(value)}
+            tickFormatter={(value: number | string) => formatChartValue(value, formatDuration)}
           />
           <ChartTooltip
             content={
               <ChartTooltipContent
                 formatter={(value, name) => (
-                  <ChartTooltipRow name={name} value={formatTooltipDuration(value)} />
+                  <ChartTooltipRow name={name} value={formatChartValue(value, formatDuration)} />
                 )}
               />
             }
@@ -202,17 +192,4 @@ function LatencyFact({
       </dd>
     </div>
   );
-}
-
-function formatAxisDuration(value: number | string): string {
-  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
-  if (!Number.isFinite(numberValue)) return String(value);
-  return formatDuration(numberValue);
-}
-
-function formatTooltipDuration(value: TooltipValueType | undefined): string {
-  if (value === undefined || value === null) return "";
-  const numberValue = Array.isArray(value) ? Number(value[0]) : Number(value);
-  if (!Number.isFinite(numberValue)) return String(value);
-  return formatDuration(numberValue);
 }

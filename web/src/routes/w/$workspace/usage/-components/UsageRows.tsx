@@ -46,13 +46,7 @@ export function UsageRows({
       {rows.map((row) => (
         <UsageRow key={rowKey(row)} row={row} window={window} scope={scope} currency={currency} />
       ))}
-      <InfiniteScrollBoundary
-        nextCursor={nextCursor}
-        loading={costs.isFetchingNextPage}
-        error={costs.isFetchNextPageError}
-        onLoadMore={() => void costs.fetchNextPage()}
-        resourceLabel="usage rows"
-      />
+      <InfiniteScrollBoundary nextCursor={nextCursor} query={costs} resourceLabel="usage rows" />
     </div>
   );
 }
@@ -154,13 +148,7 @@ function UsageRuns({
           </span>
         </div>
       ))}
-      <InfiniteScrollBoundary
-        nextCursor={nextCursor}
-        loading={costs.isFetchingNextPage}
-        error={costs.isFetchNextPageError}
-        onLoadMore={() => void costs.fetchNextPage()}
-        resourceLabel="runs"
-      />
+      <InfiniteScrollBoundary nextCursor={nextCursor} query={costs} resourceLabel="runs" />
     </div>
   );
 }

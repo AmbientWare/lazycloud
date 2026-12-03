@@ -3,7 +3,7 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
-import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { ChartContainer, ChartTooltip, axisStyle } from "@/components/ui/chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
 import { formatCostNanos, NANOS_PER_DOLLAR } from "@/lib/money";
@@ -65,26 +65,20 @@ export function SpendChart({
       <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="var(--border)" vertical={false} />
         <XAxis
+          {...axisStyle}
           dataKey="started_at"
           tickFormatter={(value: string) => intervalLabel(value, bucket)}
-          stroke="var(--muted-foreground)"
-          tickLine={false}
-          axisLine={false}
           minTickGap={20}
           tickMargin={8}
-          tick={{ fontSize: 11 }}
         />
         <YAxis
+          {...axisStyle}
           dataKey="cost"
           domain={series.data.cost_nanos === 0 ? [0, NANOS_PER_DOLLAR] : [0, "auto"]}
           ticks={
             series.data.cost_nanos === 0 ? [0, NANOS_PER_DOLLAR / 2, NANOS_PER_DOLLAR] : undefined
           }
-          stroke="var(--muted-foreground)"
-          tickLine={false}
-          axisLine={false}
           width={62}
-          tick={{ fontSize: 11 }}
           tickFormatter={(value: number | string) => formatCostNanos(Number(value) || 0)}
         />
         <ChartTooltip

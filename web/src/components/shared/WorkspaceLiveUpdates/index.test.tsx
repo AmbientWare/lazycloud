@@ -1,6 +1,7 @@
-import { testQueryClient } from "@/test/query-client";
+import { openStreamResponse } from "@/test/fetch";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, render } from "@testing-library/react";
-import { focusManager, QueryClientProvider, useQuery, type QueryKey } from "@tanstack/react-query";
+import { focusManager, useQuery, type QueryKey } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { criticalLiveQueryMeta, workspaceQueryKeys } from "@/lib/queries/workspace-keys";
@@ -28,22 +29,7 @@ function changeFrame(sequence: number): string {
   return `id: ${sequence}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-function openStream() {
-  const encoder = new TextEncoder();
-  let sink: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      sink = controller;
-    },
-  });
-  return {
-    response: new Response(body, {
-      status: 200,
-      headers: { "Content-Type": "text/event-stream" },
-    }),
-    write: (frame: string) => sink?.enqueue(encoder.encode(frame)),
-  };
-}
+const openStream = () => openStreamResponse("text/event-stream");
 
 /**
  * A live query nothing else would refresh. The long `staleTime` is what keeps
@@ -68,10 +54,11 @@ async function mountProvider(fetchMock: ReturnType<typeof vi.fn>) {
   const client = testQueryClient({ defaultOptions: { queries: { retry: false } } });
   const summaryFetches = vi.fn();
   const view = render(
-    <QueryClientProvider client={client}>
+    <>
       <Watcher queryKey={workspaceQueryKeys.apps.summaries(WORKSPACE)} onFetch={summaryFetches} />
       <WorkspaceLiveUpdatesProvider workspace={WORKSPACE}>{null}</WorkspaceLiveUpdatesProvider>
-    </QueryClientProvider>,
+    </>,
+    { wrapper: queryClientWrapper(client) },
   );
   await act(async () => {
     await vi.advanceTimersByTimeAsync(100);

@@ -1,4 +1,5 @@
 import { stubFetch } from "@/test/fetch";
+import { sessionUser } from "@/test/fixtures";
 import { testQueryClient } from "@/test/query-client";
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,16 +25,7 @@ import { useSession } from "./session";
 let queryClient: QueryClient;
 const fetchMock = stubFetch();
 const session: Schemas["Me"] = {
-  user: {
-    id: "user-1",
-    display_name: "owner",
-    email: "",
-    avatar_url: "",
-    github_login: "",
-    is_admin: false,
-    status: "active",
-    created_at: "2026-07-21T10:00:00Z",
-  },
+  user: sessionUser({ is_admin: false }),
   workspaces: [],
 };
 

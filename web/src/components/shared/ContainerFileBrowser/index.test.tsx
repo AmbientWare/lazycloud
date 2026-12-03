@@ -1,8 +1,9 @@
 import { File as NodeFile } from "node:buffer";
 
-import { testQueryClient } from "@/test/query-client";
+import { workspace } from "@/test/fixtures";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -11,12 +12,7 @@ import { WorkspaceContext } from "@/lib/workspace-context";
 
 import { ContainerFileBrowser } from ".";
 
-const workspace: Schemas["Workspace"] = {
-  id: "workspace-1",
-  name: "workspace",
-  state: "active",
-  created_at: "2026-09-07T00:00:00Z",
-};
+const workspaceValue = workspace("workspace-1", "workspace");
 let client: QueryClient;
 
 beforeEach(() => {
@@ -79,7 +75,11 @@ it("uploads a file's bytes unchanged to its path in the open directory", async (
 });
 
 function renderBrowser() {
-  const queryKey = workspaceQueryKeys.containers.files(workspace.name, "container-1", "/workspace");
+  const queryKey = workspaceQueryKeys.containers.files(
+    workspaceValue.name,
+    "container-1",
+    "/workspace",
+  );
   const file = { mode: 0o100644, permissions: 0o644, owner: "0", group: "0", is_dir: false };
   const listing: Schemas["ContainerFileList"] = {
     files: [
@@ -90,10 +90,9 @@ function renderBrowser() {
   };
   client.setQueryData(queryKey, listing);
   return render(
-    <QueryClientProvider client={client}>
-      <WorkspaceContext.Provider value={{ workspace, workspaces: [workspace] }}>
-        <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />
-      </WorkspaceContext.Provider>
-    </QueryClientProvider>,
+    <WorkspaceContext.Provider value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}>
+      <ContainerFileBrowser containerId="container-1" rootPath="/workspace" writable />
+    </WorkspaceContext.Provider>,
+    { wrapper: queryClientWrapper(client) },
   );
 }

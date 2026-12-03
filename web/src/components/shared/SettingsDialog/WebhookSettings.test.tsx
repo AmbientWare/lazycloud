@@ -1,19 +1,13 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
-import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext } from "@/lib/workspace-context";
-import { testQueryClient } from "@/test/query-client";
+import { workspace } from "@/test/fixtures";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { WebhookSettings } from "./WebhookSettings";
 
-const workspace: Schemas["Workspace"] = {
-  id: "workspace-1",
-  name: "acme",
-  state: "active",
-  created_at: "2026-09-07T00:00:00Z",
-};
+const workspaceValue = workspace("workspace-1", "acme");
 
 it("sends the chosen events and apps and shows the server's refusal", async () => {
   // The checkbox measures itself, and the app list scrolls its choice into view.
@@ -52,11 +46,10 @@ it("sends the chosen events and apps and shows the server's refusal", async () =
   });
 
   render(
-    <QueryClientProvider client={testQueryClient()}>
-      <WorkspaceContext.Provider value={{ workspace, workspaces: [workspace] }}>
-        <WebhookSettings />
-      </WorkspaceContext.Provider>
-    </QueryClientProvider>,
+    <WorkspaceContext.Provider value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}>
+      <WebhookSettings />
+    </WorkspaceContext.Provider>,
+    { wrapper: queryClientWrapper() },
   );
   expect(await screen.findByText("No webhooks yet")).toBeVisible();
 

@@ -118,9 +118,7 @@ export function FeedbackSettings() {
             </ul>
             <InfiniteScrollBoundary
               nextCursor={nextCursor}
-              loading={query.isFetchingNextPage}
-              error={query.isFetchNextPageError}
-              onLoadMore={() => void query.fetchNextPage()}
+              query={query}
               resourceLabel="feedback"
             />
           </div>

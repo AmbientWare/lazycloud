@@ -6,13 +6,11 @@ type ShareBarTone = "brand" | "capacity";
 
 export function ShareBar({
   share,
-  label,
   tone = "brand",
   color,
   className,
 }: {
   share: number;
-  label?: string;
   tone?: ShareBarTone;
   color?: string;
   className?: string;
@@ -21,12 +19,7 @@ export function ShareBar({
   const width = bounded === 0 ? 0 : Math.max(bounded * 100, MINIMUM_FILL_PERCENT);
 
   return (
-    <span
-      role={label ? "img" : undefined}
-      aria-label={label}
-      aria-hidden={label ? undefined : true}
-      className={cn("block h-1.5 overflow-hidden rounded-md bg-border", className)}
-    >
+    <span aria-hidden className={cn("block h-1.5 overflow-hidden rounded-md bg-border", className)}>
       <span
         className={cn(
           "block h-full rounded-md",

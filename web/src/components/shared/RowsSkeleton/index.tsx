@@ -19,10 +19,10 @@ export function RowsSkeleton({
   );
 }
 
-export function TitledRowsSkeleton({ rows }: { rows: number }) {
+export function TitledRowsSkeleton() {
   return (
     <div aria-hidden="true" className="divide-y divide-border/60">
-      {Array.from({ length: rows }, (_, index) => (
+      {Array.from({ length: 3 }, (_, index) => (
         <div key={index} className="space-y-2 px-3 py-3">
           <Skeleton className="h-4 w-32" />
           <Skeleton className="h-3 w-20" />

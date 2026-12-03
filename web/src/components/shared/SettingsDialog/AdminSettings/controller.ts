@@ -6,6 +6,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 
+import type { NextPageQuery } from "@/components/shared/InfiniteScrollBoundary";
 import { ApiError, type Schemas } from "@/lib/api/client";
 import { billingAccountsQueryOptions, setComplimentary, updateUser } from "@/lib/queries/admin";
 import {
@@ -60,9 +61,7 @@ export type AdminSettingsController = {
   loadError: Error | null;
   forbidden: boolean;
   nextCursor: string | undefined;
-  loadingMore: boolean;
-  loadMoreError: boolean;
-  loadMore: () => void;
+  nextPage: NextPageQuery;
   isSelf: (account: BillingAccountAdmin) => boolean;
   setRole: (account: BillingAccountAdmin, role: PlatformRole) => void;
   toggleStatus: (account: BillingAccountAdmin) => void;
@@ -165,9 +164,7 @@ export function useAdminSettingsController({
     loadError: query.error,
     forbidden: query.error instanceof ApiError && query.error.status === 403,
     nextCursor,
-    loadingMore: query.isFetchingNextPage,
-    loadMoreError: query.isFetchNextPageError,
-    loadMore: () => void query.fetchNextPage(),
+    nextPage: query,
     isSelf,
     setRole,
     toggleStatus,

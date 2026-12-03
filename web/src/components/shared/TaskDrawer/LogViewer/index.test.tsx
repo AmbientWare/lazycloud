@@ -1,29 +1,15 @@
-import { testQueryClient } from "@/test/query-client";
+import { openStreamResponse } from "@/test/fetch";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LogViewer } from "./index";
-
-const encoder = new TextEncoder();
 
 function line(id: number, data: string): string {
   return `${JSON.stringify({ id, task_id: "task-1", attempt: 1, stream: "stdout", time: "2026-09-07T00:00:01Z", data })}\n`;
 }
 
-function openBody() {
-  let sink: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const body = new ReadableStream<Uint8Array>({
-    start: (controller) => {
-      sink = controller;
-    },
-  });
-  return {
-    response: () => new Response(body, { headers: { "Content-Type": "application/x-ndjson" } }),
-    write: (text: string) => sink?.enqueue(encoder.encode(text)),
-    close: () => sink?.close(),
-  };
-}
+const openBody = () => openStreamResponse("application/x-ndjson");
 
 type Route = (url: URL) => Response | Promise<Response>;
 
@@ -43,11 +29,9 @@ function stubApi(routes: { follow: Route; task?: Route }) {
 
 function mount() {
   const client = testQueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <LogViewer workspace="dev" source={{ task: "task-1" }} />
-    </QueryClientProvider>,
-  );
+  return render(<LogViewer workspace="dev" source={{ task: "task-1" }} />, {
+    wrapper: queryClientWrapper(client),
+  });
 }
 
 const followCalls = (fetchMock: ReturnType<typeof stubApi>) =>
@@ -64,7 +48,7 @@ describe("log viewer", () => {
   it("appends live output and bounds the visible history during a large burst", async () => {
     vi.useFakeTimers();
     const body = openBody();
-    stubApi({ follow: () => body.response() });
+    stubApi({ follow: () => body.response });
     const view = mount();
     await act(async () => vi.advanceTimersByTimeAsync(50));
     await act(async () => {
@@ -91,7 +75,7 @@ describe("log viewer", () => {
     const bodies = [openBody(), openBody()];
     let status = "running";
     const fetchMock = stubApi({
-      follow: () => bodies[followCalls(fetchMock).length - 1].response(),
+      follow: () => bodies[followCalls(fetchMock).length - 1].response,
       task: () => Response.json({ id: "task-1", status }),
     });
     mount();
@@ -120,7 +104,7 @@ describe("log viewer", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     const bodies = [openBody(), openBody()];
     const fetchMock = stubApi({
-      follow: () => bodies[followCalls(fetchMock).length - 1].response(),
+      follow: () => bodies[followCalls(fetchMock).length - 1].response,
     });
     mount();
     await act(async () => vi.advanceTimersByTimeAsync(50));

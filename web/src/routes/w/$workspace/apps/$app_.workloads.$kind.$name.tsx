@@ -208,9 +208,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
               loading={containers.isPending}
               error={containers.isFetchNextPageError ? null : containers.error}
               nextCursor={containerList.nextCursor}
-              loadingMore={containers.isFetchingNextPage}
-              loadMoreError={containers.isFetchNextPageError}
-              onLoadMore={() => void containers.fetchNextPage()}
+              query={containers}
             />
           </TabsContent>
         ) : null}

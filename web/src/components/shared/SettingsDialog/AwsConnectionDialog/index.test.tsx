@@ -1,5 +1,5 @@
-import { testQueryClient } from "@/test/query-client";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { awsConnection } from "@/test/fixtures";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ const STACK_URL =
 describe("AWS connection dialog", () => {
   it("offers exactly the actions the API allows", () => {
     const { rerender } = renderDialog(
-      connection("reconnect_pending", {
+      awsConnection("reconnect_pending", {
         available_actions: ["authorize", "validate", "cancel_reconnect", "remove"],
         customer_action: { label: "Create the connection stack", url: STACK_URL },
       }),
@@ -25,7 +25,7 @@ describe("AWS connection dialog", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(buttonNames()).toEqual(["Check authorization", "Cancel reconnect", "Remove connection"]);
 
-    rerender(dialog(connection("action_required", { available_actions: ["retry", "forget"] })));
+    rerender(dialog(awsConnection("action_required", { available_actions: ["retry", "forget"] })));
     expect(screen.queryByRole("link")).toBeNull();
     expect(buttonNames()).toEqual(["Retry", "Forget connection"]);
   });
@@ -36,7 +36,7 @@ describe("AWS connection dialog", () => {
       setup_step: Schemas["AwsSetupStep"],
       fields: Partial<Schemas["AwsConnection"]> = {},
     ) =>
-      connection("awaiting_authorization", {
+      awsConnection("awaiting_authorization", {
         active_authorization: undefined,
         pending_authorization: {
           generation: 1,
@@ -97,7 +97,7 @@ describe("AWS connection dialog", () => {
       return Response.json({ left_in_aws: leftovers });
     });
     const { queryClient } = renderDialog(
-      connection("action_required", { available_actions: ["retry", "forget"] }),
+      awsConnection("action_required", { available_actions: ["retry", "forget"] }),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Forget connection" }));
@@ -121,11 +121,7 @@ function dialog(value: Schemas["AwsConnection"]) {
 
 function renderDialog(value: Schemas["AwsConnection"]) {
   const queryClient = testQueryClient();
-  const rendered = render(dialog(value), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    ),
-  });
+  const rendered = render(dialog(value), { wrapper: queryClientWrapper(queryClient) });
   return { ...rendered, queryClient };
 }
 
@@ -134,30 +130,4 @@ function buttonNames() {
     .getAllByRole("button")
     .map((button) => button.textContent)
     .filter((name) => name !== "Close");
-}
-
-function connection(
-  phase: Schemas["AwsConnection"]["phase"],
-  fields: Partial<Schemas["AwsConnection"]>,
-): Schemas["AwsConnection"] {
-  return {
-    id: "00000000-0000-4000-8000-000000000001",
-    account_id: "123456789012",
-    phase,
-    active_authorization: {
-      generation: 1,
-      authorization_mode: "managed_stack",
-      phase: "ready",
-      created_at: "2026-07-20T00:00:00Z",
-      updated_at: "2026-07-20T00:00:01Z",
-    },
-    revision: 1,
-    hosts_workloads: false,
-    can_manage_existing_capacity: false,
-    available_actions: [],
-    detail: "AWS connection state",
-    created_at: "2026-07-20T00:00:00Z",
-    updated_at: "2026-07-20T00:00:01Z",
-    ...fields,
-  };
 }

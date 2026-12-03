@@ -1,7 +1,5 @@
-import { format, parseISO } from "date-fns";
-
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes, formatCpu } from "@/lib/format";
+import { formatBytes, formatCpu, formatTimestamp } from "@/lib/format";
 
 export type MetricDatum = {
   timestamp: string;
@@ -25,7 +23,7 @@ export function buildMetricData(metrics: Schemas["ContainerMetrics"]): MetricDat
       const intervalSeconds = point.interval_ms > 0 ? point.interval_ms / 1000 : null;
       return {
         timestamp: point.timestamp,
-        label: formatSampleTime(point.timestamp),
+        label: formatTimestamp(point.timestamp, "HH:mm:ss"),
         cpuUsed: point.cpu_millicores,
         cpuTotal: metrics.cpu_total_millicores,
         memoryUsed: point.memory_rss_bytes,
@@ -67,12 +65,4 @@ export function formatBytesPerSecond(value: number): string {
 function perSecond(bytes: number, intervalSeconds: number | null): number | null {
   if (intervalSeconds === null) return null;
   return bytes / intervalSeconds;
-}
-
-function formatSampleTime(timestamp: string): string {
-  try {
-    return format(parseISO(timestamp), "HH:mm:ss");
-  } catch {
-    return timestamp;
-  }
 }

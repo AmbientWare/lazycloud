@@ -1,3 +1,5 @@
+import { base64ToBytes } from "@/lib/files";
+
 export type DecodedValue =
   { kind: "empty" } | { kind: "binary"; size: number } | { kind: "text"; value: string };
 
@@ -5,7 +7,7 @@ export function decodeEncodedValue(valueBase64: string): DecodedValue {
   if (!valueBase64) return { kind: "empty" };
   try {
     const bytes = base64ToBytes(valueBase64);
-    if (isBinary(bytes)) return { kind: "binary", size: bytes.length };
+    if (hasNulOrManyControlCharacters(bytes)) return { kind: "binary", size: bytes.length };
     const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     try {
       return { kind: "text", value: JSON.stringify(JSON.parse(text), null, 2) };
@@ -17,7 +19,7 @@ export function decodeEncodedValue(valueBase64: string): DecodedValue {
   }
 }
 
-function isBinary(bytes: Uint8Array): boolean {
+function hasNulOrManyControlCharacters(bytes: Uint8Array): boolean {
   const sample = bytes.subarray(0, 512);
   if (sample.some((byte) => byte === 0)) return true;
   let controlCharacters = 0;
@@ -26,4 +28,3 @@ function isBinary(bytes: Uint8Array): boolean {
   }
   return sample.length > 0 && controlCharacters / sample.length > 0.1;
 }
-import { base64ToBytes } from "@/lib/files";

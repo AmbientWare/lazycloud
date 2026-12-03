@@ -1,4 +1,4 @@
-import { jsonResponse } from "@/test/fetch";
+import { billingAccount, billingPlan, pricingCatalog } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -12,7 +12,7 @@ type Account = Schemas["BillingAccount"];
 
 describe("billing settings controller", () => {
   it("sends a cardless account to the card page and starts no plan change", async () => {
-    const requests = recordRequests(account({ payment_method_on_file: false }));
+    const requests = recordRequests(billingAccount({ payment_method_on_file: false }));
     const assign = stubNavigation();
     const { result } = await mountedController();
 
@@ -26,8 +26,8 @@ describe("billing settings controller", () => {
   });
 
   it("asks before charging a card, and sends nothing until it is answered", async () => {
-    const moved = account({ payment_method_on_file: true, plan: plan("team", "Team") });
-    const requests = recordRequests(account({ payment_method_on_file: true }), moved);
+    const moved = billingAccount({ payment_method_on_file: true, plan: billingPlan("team") });
+    const requests = recordRequests(billingAccount({ payment_method_on_file: true }), moved);
     const { result } = await mountedController();
 
     const team = result.current.offers.find((offer) => offer.id === "team");
@@ -44,16 +44,16 @@ describe("billing settings controller", () => {
   });
 
   it("confirms before moving down, then sends the plan that was confirmed", async () => {
-    const moved = account({
+    const moved = billingAccount({
       payment_method_on_file: true,
       plan: {
-        ...plan("team", "Team"),
+        ...billingPlan("team"),
         scheduled_terms_version: "free-v2",
         scheduled_change_at: "2026-09-01T00:00:00Z",
       },
     });
     const requests = recordRequests(
-      account({ payment_method_on_file: true, plan: plan("team", "Team") }),
+      billingAccount({ payment_method_on_file: true, plan: billingPlan("team") }),
       moved,
     );
     const { result } = await mountedController();
@@ -103,11 +103,11 @@ function recordRequests(initial: Account, afterChange: Account = initial) {
     const text = await request.text();
     sent.push({ path, method: request.method, body: text ? JSON.parse(text) : undefined });
     if (path === "/v1/billing/payment-method-sessions") {
-      return jsonResponse({ url: "https://provider.example/card" }, 201);
+      return Response.json({ url: "https://provider.example/card" }, { status: 201 });
     }
-    if (path === "/v1/pricing") return jsonResponse(pricingCatalog());
-    if (path === "/v1/billing/plan") return jsonResponse(afterChange);
-    return jsonResponse(initial);
+    if (path === "/v1/pricing") return Response.json(pricingCatalog());
+    if (path === "/v1/billing/plan") return Response.json(afterChange);
+    return Response.json(initial);
   });
   return {
     sent: (method: string, path: string) =>
@@ -128,116 +128,4 @@ function stubNavigation() {
     assign,
   } as unknown as Location);
   return assign;
-}
-
-function plan(id: "free" | "team", name: string): Account["plan"] {
-  return {
-    id,
-    name,
-    terms_version: id === "free" ? "free-v2" : "team-v3",
-    monthly_nanos: id === "free" ? 0 : 49_000_000_000,
-    included_nanos: id === "free" ? 0 : 10_000_000_000,
-    period_started_at: "2026-08-01T00:00:00Z",
-    period_ended_at: "2026-09-01T00:00:00Z",
-  };
-}
-
-function account(overrides: Partial<Account> = {}): Account {
-  const month = {
-    month_started_at: "2026-08-01T00:00:00Z",
-    month_ended_at: "2026-09-01T00:00:00Z",
-  };
-  return {
-    status: "active",
-    currency: "USD",
-    plan: plan("free", "Free"),
-    portal_available: true,
-    payment_method_on_file: false,
-    entitlements: entitlements(),
-    usage: {
-      concurrent_cpu_containers: 0,
-      concurrent_gpus: 0,
-      workspaces: 1,
-      members: 1,
-      connected_clouds: 0,
-      custom_domains: 0,
-    },
-    balance_nanos: 2_000_000_000,
-    usage_budget: { ...month, spent_nanos: 0 },
-    preferences: { reload_enabled: false, reload_threshold_cents: 500, reload_amount_cents: 500 },
-    automatic_reload: { ...month, monthly_payment_committed_cents: 0 },
-    plan_change_pending: false,
-    ...overrides,
-  };
-}
-
-function entitlements(): Schemas["PlanEntitlements"] {
-  return {
-    max_concurrent_cpu_containers: 30,
-    max_concurrent_gpus: 5,
-    gpu_types: ["T4", "L4", "A10G"],
-    max_workspaces: 1,
-    max_members: 1,
-    connected_cloud: false,
-    custom_domains: false,
-    self_hosted: true,
-    region_selection: false,
-    retention_days: 1,
-    max_workspace_disk_gib: 0,
-  };
-}
-
-function pricingCatalog(): Schemas["PricingCatalog"] {
-  return {
-    pricing_version: "test",
-    metered_rates_effective_at: "2026-09-11T00:00:00Z",
-    currency: "USD",
-    connected_cloud_management_fee_percent: 8,
-    credit_purchase: { minimum_cents: 2000, maximum_cents: 100000 },
-    trial: { amount_nanos: 2_000_000_000, duration_days: 30, one_time: true },
-    no_payment_method: {
-      max_concurrent_cpu_containers: 10,
-      max_concurrent_gpus: 1,
-      gpu_types: ["T4", "L4", "A10G"],
-    },
-    plans: [
-      {
-        id: "free",
-        terms_version: "free-v2",
-        name: "Free",
-        summary: "Free plan",
-        monthly_nanos: 0,
-        included_nanos: 0,
-        entitlements: entitlements(),
-        terms: [],
-      },
-      {
-        id: "team",
-        terms_version: "team-v3",
-        name: "Team",
-        summary: "Team plan",
-        monthly_nanos: 49_000_000_000,
-        included_nanos: 10_000_000_000,
-        entitlements: {
-          ...entitlements(),
-          max_concurrent_cpu_containers: 1_000,
-          max_concurrent_gpus: 50,
-          max_workspaces: undefined,
-          max_members: 3,
-          region_selection: true,
-          retention_days: 30,
-          custom_domains: true,
-        },
-        terms: [],
-      },
-    ],
-    shape_rates: [],
-    gpu_rates: [],
-    placement_rates: [],
-    platform_rate: {
-      nanos_per_egress_gib: 0,
-      nanos_per_volume_gib_month: 50_000_000,
-      storage_month_seconds: 2_592_000,
-    },
-  };
 }

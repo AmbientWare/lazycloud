@@ -12,7 +12,7 @@ import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBounda
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLiveNow } from "@/hooks/use-live-now";
 import type { Schemas } from "@/lib/api/client";
-import { countLabel, formatBytes, formatDuration } from "@/lib/format";
+import { countLabel, exactTime, formatBytes, formatDuration } from "@/lib/format";
 import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import {
   mapKeysQueryOptions,
@@ -192,11 +192,7 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
             <InfiniteScrollBoundary
               key={prefix}
               nextCursor={nextKeysCursor}
-              loading={keys.isFetchingNextPage}
-              error={keys.isFetchNextPageError}
-              onLoadMore={() => {
-                void keys.fetchNextPage();
-              }}
+              query={keys}
               resourceLabel="keys"
             />
           </div>
@@ -266,9 +262,7 @@ function MapEntryInspector({
       <p className="font-mono mb-2 break-all text-xs font-medium">{entryKey}</p>
       <EncodedValuePreview valueBase64={current.value} />
       <p className="mt-2 text-xs text-muted-foreground">
-        {current.expires_at
-          ? `Expires ${new Date(current.expires_at).toLocaleString()}`
-          : "No expiry"}
+        {current.expires_at ? `Expires ${exactTime(current.expires_at)}` : "No expiry"}
       </p>
       {!editable ? (
         <p className="mt-2 text-xs text-muted-foreground">

@@ -9,7 +9,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
 
 export function FilePreviewDialog({
   open,
@@ -91,14 +90,9 @@ export function ImagePreview({ url, alt }: { url: string; alt: string }) {
   );
 }
 
-export function TextPreview({ text, className }: { text: string; className?: string }) {
+export function TextPreview({ text }: { text: string }) {
   return (
-    <pre
-      className={cn(
-        "font-mono min-h-0 flex-1 overflow-auto p-4 text-xs whitespace-pre-wrap break-words",
-        className,
-      )}
-    >
+    <pre className="font-mono min-h-0 flex-1 overflow-auto p-4 text-xs whitespace-pre-wrap break-words">
       {text}
     </pre>
   );

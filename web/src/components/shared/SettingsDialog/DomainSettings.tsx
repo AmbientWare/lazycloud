@@ -134,9 +134,7 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
           </ul>
           <InfiniteScrollBoundary
             nextCursor={list.nextCursor}
-            loading={domains.isFetchingNextPage}
-            error={domains.isFetchNextPageError}
-            onLoadMore={() => void domains.fetchNextPage()}
+            query={domains}
             resourceLabel="domains"
           />
         </>

@@ -98,9 +98,7 @@ export function AccessTokens() {
         {!controller.isLoading && !controller.loadError ? (
           <InfiniteScrollBoundary
             nextCursor={controller.nextCursor}
-            loading={controller.loadingMore}
-            error={controller.loadMoreError}
-            onLoadMore={controller.loadMore}
+            query={controller.nextPage}
             resourceLabel="access tokens"
           />
         ) : null}
@@ -166,8 +164,8 @@ function TokenRow({
         <div className="micro-label mb-1 lg:hidden">Status</div>
         <StatusChip status={token.status} live={active} />
       </div>
-      <TokenTime label="Expires" value={token.expires_at} fallback="Never" />
-      <TokenTime label="Last used" value={token.last_used_at} fallback="Never" />
+      <TokenTime label="Expires" value={token.expires_at} />
+      <TokenTime label="Last used" value={token.last_used_at} />
       <div className="col-span-2 flex min-w-0 flex-col items-end justify-center gap-1 border-t border-border/70 pt-2 lg:col-span-2 lg:border-0 lg:pt-0">
         <ConfirmButton
           label={`Delete ${token.name}`}
@@ -182,19 +180,11 @@ function TokenRow({
   );
 }
 
-function TokenTime({
-  label,
-  value,
-  fallback,
-}: {
-  label: string;
-  value: string | undefined;
-  fallback: string;
-}) {
+function TokenTime({ label, value }: { label: string; value: string | undefined }) {
   return (
     <div className="min-w-0 text-xs text-muted-foreground lg:col-span-2">
       <div className="micro-label mb-1 lg:hidden">{label}</div>
-      {value ? <LiveRelativeTime value={value} /> : fallback}
+      {value ? <LiveRelativeTime value={value} /> : "Never"}
     </div>
   );
 }

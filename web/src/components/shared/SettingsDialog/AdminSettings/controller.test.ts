@@ -1,5 +1,4 @@
-import { jsonResponse } from "@/test/fetch";
-import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { queryClientWrapper } from "@/test/query-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -66,7 +65,7 @@ describe("admin settings controller", () => {
 
 async function mountedController(actingUserId: string) {
   const rendered = renderHook(() => useAdminSettingsController({ actingUserId }), {
-    wrapper: queryClientWrapper(testQueryClient()),
+    wrapper: queryClientWrapper(),
   });
   await waitFor(() => expect(rendered.result.current.accounts.length).toBeGreaterThan(0));
   return rendered;
@@ -83,7 +82,7 @@ function recordRequests(accounts: ApiAccount[]) {
     if (target) {
       const { user } = rowFor(accounts, target[1]!);
       const change = body as Schemas["UserUpdate"];
-      return jsonResponse({
+      return Response.json({
         ...user,
         ...(change.role && { is_admin: change.role === "administrator" }),
         ...(change.status && { status: change.status }),
@@ -92,12 +91,12 @@ function recordRequests(accounts: ApiAccount[]) {
     const waiver = path.match(/^\/v1\/billing\/accounts\/([^/]+)\/complimentary$/);
     if (waiver) {
       const granted = (body as { complimentary: boolean }).complimentary;
-      return jsonResponse({
+      return Response.json({
         ...rowFor(accounts, waiver[1]!),
         complimentary_since: granted ? "2026-09-03T00:00:00Z" : undefined,
       });
     }
-    return jsonResponse({ accounts });
+    return Response.json({ accounts });
   });
   return {
     writes: () =>

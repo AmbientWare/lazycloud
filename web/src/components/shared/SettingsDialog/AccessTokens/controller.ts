@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
+import type { NextPageQuery } from "@/components/shared/InfiniteScrollBoundary";
 import type { Schemas } from "@/lib/api/client";
 import {
   createToken,
@@ -49,9 +50,7 @@ export type AccessTokensController = {
   isLoading: boolean;
   loadError: Error | null;
   nextCursor: string | undefined;
-  loadingMore: boolean;
-  loadMoreError: boolean;
-  loadMore: () => void;
+  nextPage: NextPageQuery;
   createMode: CreateMode;
   createError: Error | null;
   issued: IssuedToken | null;
@@ -149,9 +148,7 @@ export function useAccessTokensController(showDeviceTokens: boolean): AccessToke
     isLoading: query.isPending,
     loadError: query.error,
     nextCursor,
-    loadingMore: query.isFetchingNextPage,
-    loadMoreError: query.isFetchNextPageError,
-    loadMore: () => void query.fetchNextPage(),
+    nextPage: query,
     createMode: state.create.mode,
     createError: state.create.mode === "error" ? state.create.error : null,
     issued: state.create.mode === "issued" ? state.create.issued : null,

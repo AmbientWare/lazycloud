@@ -1,4 +1,3 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -10,20 +9,14 @@ import {
 import { act, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 
-import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext } from "@/lib/workspace-context";
 import { stubFetch } from "@/test/fetch";
-import { testQueryClient } from "@/test/query-client";
+import { workspace } from "@/test/fixtures";
+import { queryClientWrapper } from "@/test/query-client";
 
 import { Route as WorkloadRoute } from "./$app_.workloads.$kind.$name";
 
-const workspace: Schemas["Workspace"] = {
-  id: "workspace-1",
-  name: "dev",
-  state: "active",
-  role: "owner",
-  created_at: "2026-07-21T10:00:00Z",
-};
+const workspaceValue = workspace("workspace-1", "dev");
 
 const fetchMock = stubFetch();
 
@@ -51,7 +44,9 @@ async function renderWorkload(path: string) {
     getParentRoute: () => root,
     path: "/w/$workspace",
     component: () => (
-      <WorkspaceContext.Provider value={{ workspace, workspaces: [workspace] }}>
+      <WorkspaceContext.Provider
+        value={{ workspace: workspaceValue, workspaces: [workspaceValue] }}
+      >
         <Outlet />
       </WorkspaceContext.Provider>
     ),
@@ -65,10 +60,6 @@ async function renderWorkload(path: string) {
     routeTree: root.addChildren([layout.addChildren([page])]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
-  render(
-    <QueryClientProvider client={testQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
   await act(() => router.load());
 }

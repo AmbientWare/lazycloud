@@ -130,9 +130,7 @@ export function WebhookSettings() {
             </ul>
             <InfiniteScrollBoundary
               nextCursor={list.nextCursor}
-              loading={webhooks.isFetchingNextPage}
-              error={webhooks.isFetchNextPageError}
-              onLoadMore={() => void webhooks.fetchNextPage()}
+              query={webhooks}
               resourceLabel="webhooks"
             />
           </>
@@ -467,9 +465,7 @@ function WebhookDeliveries({ workspace, webhook }: { workspace: string; webhook:
           </ul>
           <InfiniteScrollBoundary
             nextCursor={list.nextCursor}
-            loading={deliveries.isFetchingNextPage}
-            error={deliveries.isFetchNextPageError}
-            onLoadMore={() => void deliveries.fetchNextPage()}
+            query={deliveries}
             resourceLabel="deliveries"
           />
         </div>

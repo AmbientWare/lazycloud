@@ -41,7 +41,7 @@ export function DisksTab({ workspace }: { workspace: string }) {
       className="flex min-h-full flex-col lg:h-full lg:min-h-0"
     >
       {query.isPending ? (
-        <TitledRowsSkeleton rows={3} />
+        <TitledRowsSkeleton />
       ) : query.isError && !query.isFetchNextPageError ? (
         <PanelError message={query.error.message} />
       ) : disks.length === 0 ? (
@@ -69,13 +69,7 @@ export function DisksTab({ workspace }: { workspace: string }) {
               ))}
             </TableBody>
           </Table>
-          <InfiniteScrollBoundary
-            nextCursor={nextCursor}
-            loading={query.isFetchingNextPage}
-            error={query.isFetchNextPageError}
-            onLoadMore={() => void query.fetchNextPage()}
-            resourceLabel="disks"
-          />
+          <InfiniteScrollBoundary nextCursor={nextCursor} query={query} resourceLabel="disks" />
         </div>
       )}
     </ContentTransition>

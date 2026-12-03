@@ -31,11 +31,10 @@ export async function fileBase64(file: Blob): Promise<string> {
   return btoa(binary);
 }
 
-export function sortFileEntries<T extends { is_dir: boolean }>(
+export function sortFileEntries<T extends { is_dir: boolean; name: string }>(
   entries: readonly T[],
-  name: (entry: T) => string,
 ): T[] {
   return [...entries].sort((left, right) =>
-    left.is_dir !== right.is_dir ? (left.is_dir ? -1 : 1) : name(left).localeCompare(name(right)),
+    left.is_dir !== right.is_dir ? (left.is_dir ? -1 : 1) : left.name.localeCompare(right.name),
   );
 }

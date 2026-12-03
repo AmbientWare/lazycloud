@@ -169,7 +169,7 @@ export function FileTable<T extends FileEntry>({
           <PanelEmpty message="Empty directory" className={emptyClassName} />
         ) : (
           <>
-            {sortFileEntries(entries, (entry) => entry.name).map((entry) => (
+            {sortFileEntries(entries).map((entry) => (
               <div
                 key={entry.path}
                 className={cn(

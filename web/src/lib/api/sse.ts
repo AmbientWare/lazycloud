@@ -1,4 +1,5 @@
 import { responseApiError } from "@/lib/api/client";
+import { readLines } from "@/lib/api/lines";
 
 export type ServerSentEvent = {
   id: string;
@@ -37,9 +38,6 @@ export async function streamServerSentEvents(
   }
   onOpen?.();
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let current: ServerSentEvent = { id: "", event: "message", data: "" };
 
   const dispatch = () => {
@@ -62,14 +60,6 @@ export async function streamServerSentEvents(
     else if (field === "data") current.data += `${value}\n`;
   };
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r\n|\r|\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) consumeLine(line);
-  }
-  if (buffer) consumeLine(buffer);
+  await readLines(response.body, consumeLine);
   dispatch();
 }

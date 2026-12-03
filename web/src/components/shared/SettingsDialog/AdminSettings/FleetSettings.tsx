@@ -135,9 +135,7 @@ export function FleetSettings() {
           ) : null}
           <InfiniteScrollBoundary
             nextCursor={nodes.nextCursor}
-            loading={inventory.isFetchingNextPage}
-            error={inventory.isFetchNextPageError}
-            onLoadMore={() => void inventory.fetchNextPage()}
+            query={inventory}
             resourceLabel="nodes"
           />
         </TabsContent>

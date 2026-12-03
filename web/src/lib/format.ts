@@ -1,4 +1,4 @@
-import { formatDistanceStrict, parseISO } from "date-fns";
+import { format, formatDistanceStrict, parseISO } from "date-fns";
 
 import type { Schemas } from "@/lib/api/client";
 
@@ -21,9 +21,17 @@ export function relativeTime(value: string | undefined, now = Date.now()): strin
   }
 }
 
-export function exactTime(value: string): string {
+export function formatTimestamp(value: string, pattern: string): string {
+  try {
+    return format(parseISO(value), pattern);
+  } catch {
+    return value;
+  }
+}
+
+export function exactTime(value: string | number): string {
   const timestamp = new Date(value);
-  return Number.isNaN(timestamp.getTime()) ? value : timestamp.toLocaleString();
+  return Number.isNaN(timestamp.getTime()) ? String(value) : timestamp.toLocaleString();
 }
 
 export const RANGE_LABELS = {

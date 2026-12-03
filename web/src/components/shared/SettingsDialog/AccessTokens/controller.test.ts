@@ -1,5 +1,4 @@
 import { deferred } from "@/test/deferred";
-import { jsonResponse } from "@/test/fetch";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -21,7 +20,7 @@ describe("access tokens controller", () => {
         createRequests += 1;
         return createResponse.promise;
       }
-      return jsonResponse({ tokens: [existing] });
+      return Response.json({ tokens: [existing] });
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {
@@ -38,7 +37,9 @@ describe("access tokens controller", () => {
     expect(createRequests).toBe(1);
     expect(result.current.createMode).toBe("creating");
 
-    createResponse.resolve(jsonResponse({ token: "lc_9zzone-time-value", record: created }, 201));
+    createResponse.resolve(
+      Response.json({ token: "lc_9zzone-time-value", record: created }, { status: 201 }),
+    );
     await waitFor(() => expect(result.current.createMode).toBe("issued"));
 
     expect(result.current.issued).toEqual({
@@ -62,10 +63,10 @@ describe("access tokens controller", () => {
       if ((input as Request).method === "DELETE") {
         revokeRequests += 1;
         return revokeRequests === 1
-          ? jsonResponse({ code: "unavailable", message: "revoke unavailable" }, 503)
+          ? Response.json({ code: "unavailable", message: "revoke unavailable" }, { status: 503 })
           : new Response(null, { status: 204 });
       }
-      return jsonResponse({ tokens: [target, sibling] });
+      return Response.json({ tokens: [target, sibling] });
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {

@@ -4,7 +4,10 @@ import { Link } from "@tanstack/react-router";
 import { Check, ChevronRight, Minus, Plus, Server } from "lucide-react";
 import { toast } from "sonner";
 
-import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
+import {
+  InfiniteScrollBoundary,
+  type NextPageQuery,
+} from "@/components/shared/InfiniteScrollBoundary";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { TitledRowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { PanelError } from "@/components/shared/PanelError";
@@ -37,9 +40,7 @@ export function PodInstances({
   loading,
   error,
   nextCursor,
-  loadingMore,
-  loadMoreError,
-  onLoadMore,
+  query,
 }: {
   workspace: string;
   workload: Schemas["Workload"];
@@ -49,9 +50,7 @@ export function PodInstances({
   loading: boolean;
   error: Error | null;
   nextCursor: string | undefined;
-  loadingMore: boolean;
-  loadMoreError: boolean;
-  onLoadMore: () => void;
+  query: NextPageQuery;
 }) {
   const instances = useMemo(() => orderInstances(containers), [containers]);
   const active = instances.filter((container) => container.state !== "stopped").length;
@@ -81,7 +80,7 @@ export function PodInstances({
           aria-label="Pod instances"
         >
           {loading ? (
-            <TitledRowsSkeleton rows={3} />
+            <TitledRowsSkeleton />
           ) : error ? (
             <PanelError message={error.message} />
           ) : instances.length ? (
@@ -96,9 +95,7 @@ export function PodInstances({
               ))}
               <InfiniteScrollBoundary
                 nextCursor={nextCursor}
-                loading={loadingMore}
-                error={loadMoreError}
-                onLoadMore={onLoadMore}
+                query={query}
                 resourceLabel="instances"
               />
             </>

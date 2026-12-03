@@ -101,25 +101,19 @@ export function MarketingButton({
   to,
   hash,
   children,
-  className,
-  endIcon = <ArrowUpRight aria-hidden="true" />,
+  endIcon,
 }: {
   to: MarketingRoute;
   hash?: string;
   children: ReactNode;
-  className?: string;
-  endIcon?: ReactNode | null;
+  endIcon: ReactNode;
 }) {
   return (
     <Button
       asChild
       size="lg"
       variant="secondary"
-      className={cn(
-        "marketing-button-link justify-between text-foreground [@media(pointer:coarse)]:min-h-11 max-[479px]:w-full",
-        endIcon === null && "justify-center",
-        className,
-      )}
+      className="marketing-button-link justify-between text-foreground [@media(pointer:coarse)]:min-h-11 max-[479px]:w-full"
     >
       <Link
         to={to}
