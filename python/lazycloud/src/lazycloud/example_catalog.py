@@ -37,7 +37,7 @@ def example_catalog() -> dict[str, ExampleProject]:
         )
         if manifest.name in catalog:
             raise ValueError(f"duplicate example name: {manifest.name}")
-        content = _project_files(f"_examples/{directory.name}/project")
+        content = bundled_files(f"_examples/{directory.name}/project")
         content["pyproject.toml"] = _pin_sdk(manifest.name, content["pyproject.toml"], sdk_version)
         content.setdefault(".gitignore", b".venv/\n__pycache__/\n*.pyc\n.env\n")
         catalog[manifest.name] = ExampleProject(manifest, content)
@@ -66,7 +66,7 @@ def write_projects(projects: dict[Path, ExampleProject], *, force: bool = False)
     return [str(path) for path in destinations]
 
 
-def _project_files(resource_path: str, prefix: str = "") -> dict[str, bytes]:
+def bundled_files(resource_path: str, prefix: str = "") -> dict[str, bytes]:
     directory = files("lazycloud").joinpath(resource_path)
     result: dict[str, bytes] = {}
     for entry in sorted(directory.iterdir(), key=lambda child: child.name):
@@ -74,7 +74,7 @@ def _project_files(resource_path: str, prefix: str = "") -> dict[str, bytes]:
             continue
         name = f"{prefix}{entry.name}"
         if entry.is_dir():
-            result.update(_project_files(f"{resource_path}/{entry.name}", f"{name}/"))
+            result.update(bundled_files(f"{resource_path}/{entry.name}", f"{name}/"))
         else:
             result[name] = entry.read_bytes()
     return result

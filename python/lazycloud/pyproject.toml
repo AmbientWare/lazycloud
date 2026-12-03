@@ -39,7 +39,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*"]
+lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*", "_guidance/**/*"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]
@@ -52,6 +52,7 @@ extend-select = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "lazycloud._examples".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud._guidance".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud._invocation".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud._terminal".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.abstractions".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
@@ -69,6 +70,7 @@ extend-select = ["TID251"]
 "lazycloud.exceptions".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.json_contracts".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.progress".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
+"lazycloud.project_setup".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.references".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.schema".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
 "lazycloud.self_update".msg = "lazycloud._shared and lazycloud.contracts load in the runner and import only each other"
