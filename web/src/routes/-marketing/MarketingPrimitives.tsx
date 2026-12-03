@@ -13,7 +13,7 @@ import { MarketingReveal } from "./MarketingReveal";
 export type MarketingRoute = "/" | "/pricing" | "/legal/privacy" | "/legal/terms" | "/dashboard";
 
 export const shell =
-  "ml-[max(var(--marketing-gutter),env(safe-area-inset-left),calc((100%_-_1200px)/2))] w-auto max-w-[1200px] mr-[max(var(--marketing-gutter),env(safe-area-inset-right),calc((100%_-_1200px)/2))]";
+  "ml-[max(var(--marketing-gutter),env(safe-area-inset-left),calc((100%_-_var(--container-site))/2))] w-auto max-w-site mr-[max(var(--marketing-gutter),env(safe-area-inset-right),calc((100%_-_var(--container-site))/2))]";
 
 export function MarketingHero({
   children,
@@ -54,7 +54,7 @@ export function MarketingHero({
       <div
         className={cn(
           shell,
-          "marketing-hero-content relative z-[2] grid grid-cols-[0.84fr_1.16fr] items-center gap-10 sm:gap-12 lg:gap-8 xl:gap-16 max-lg:grid-cols-1",
+          "marketing-hero-content relative z-2 grid grid-cols-[0.84fr_1.16fr] items-center gap-10 sm:gap-12 lg:gap-8 xl:gap-16 max-lg:grid-cols-1",
         )}
       >
         {children}
@@ -67,7 +67,7 @@ export function MarketingHero({
 const marketingCardVariants = cva("overflow-hidden rounded-md border", {
   variants: {
     surface: {
-      flat: "border-input bg-[color-mix(in_oklab,var(--background-subtle)_78%,transparent)]",
+      flat: "border-input bg-background-subtle/78",
       frame: "surface-frame",
       raised: "surface-raised",
       inset: "surface-inset",
@@ -93,9 +93,8 @@ export function MarketingCard({
   );
 }
 
-/* Live status dot, shared by terminal footers and product rows. */
 export function StatusDot() {
-  return <i className="size-1.5 rounded-full bg-positive shadow-[0_0_10px_var(--positive)]" />;
+  return <i className="size-1.5 rounded-full bg-positive" />;
 }
 
 export function MarketingButton({
@@ -126,7 +125,6 @@ export function MarketingButton({
         to={to}
         hash={hash}
         onClick={() => {
-          // Repeated clicks keep the same hash, so the layout effect will not scroll.
           if (hash) {
             document.getElementById(hash)?.scrollIntoView({ block: "start" });
           }
@@ -139,13 +137,6 @@ export function MarketingButton({
   );
 }
 
-/**
- * The way in, wherever a marketing page asks for one.
- *
- * A browser that already holds a credential enters the dashboard without
- * restarting OAuth. The signed-out action remains a real anchor because leaving
- * for GitHub is a document navigation.
- */
 export function GetStartedButton({
   className,
   label = "Get started",
@@ -185,12 +176,10 @@ export function GetStartedButton({
 
 export function SectionHeading({ title, body }: { title: ReactNode; body?: string }) {
   return (
-    <MarketingReveal className="relative mb-10 max-w-[770px] sm:mb-12 lg:mb-14">
-      <h2 className="max-w-[740px] font-sans text-[clamp(2.125rem,8vw,3.625rem)] leading-[1.08] font-[550] tracking-[-0.045em] text-balance [&_em]:text-brand [&_em]:not-italic">
-        {title}
-      </h2>
+    <MarketingReveal className="relative mb-10 max-w-3xl sm:mb-12 lg:mb-14">
+      <h2 className="text-title text-balance [&_em]:text-brand [&_em]:not-italic">{title}</h2>
       {body ? (
-        <p className="mt-4 max-w-[620px] text-base leading-[1.6] text-muted-foreground sm:mt-5 sm:text-lg sm:leading-[1.55]">
+        <p className="mt-4 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-5 sm:text-lg">
           {body}
         </p>
       ) : null}
@@ -200,20 +189,20 @@ export function SectionHeading({ title, body }: { title: ReactNode; body?: strin
 
 export function FinalCta({ title, body }: { title: ReactNode; body: string }) {
   return (
-    <section className="marketing-final-cta relative !min-h-[clamp(32rem,75svh,43.125rem)] overflow-hidden border-t border-input text-foreground [@media(max-height:500px)]:!min-h-[27rem]">
+    <section className="relative min-h-[clamp(32rem,75svh,43.125rem)] overflow-hidden border-t border-input bg-background [@media(max-height:500px)]:min-h-[27rem]">
       <MarketingReveal
         className={cn(
           shell,
-          "marketing-final-inner relative z-[2] flex !min-h-[clamp(32rem,75svh,43.125rem)] flex-col items-center justify-center py-16 text-center sm:py-20 lg:py-30 [@media(max-height:500px)]:!min-h-[27rem] [@media(max-height:500px)]:py-12",
+          "relative z-2 flex min-h-[clamp(32rem,75svh,43.125rem)] flex-col items-center justify-center py-16 text-center sm:py-20 lg:py-30 [@media(max-height:500px)]:min-h-[27rem] [@media(max-height:500px)]:py-12",
         )}
       >
-        <h2 className="relative max-w-[950px] font-sans !text-[clamp(2.5rem,10vw,5rem)] leading-[1.08] font-[550] tracking-[-0.045em] text-balance [&_em]:text-brand [&_em]:not-italic">
+        <h2 className="relative max-w-4xl text-display text-balance [&_em]:text-brand [&_em]:not-italic">
           {title}
         </h2>
-        <p className="relative mt-5 max-w-[600px] !text-base leading-relaxed text-muted-foreground sm:mt-6 sm:!text-[17px]">
+        <p className="relative mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
           {body}
         </p>
-        <div className="mt-8 flex w-full max-w-[22rem] justify-center sm:w-auto sm:max-w-none">
+        <div className="mt-8 flex w-full max-w-sm justify-center sm:w-auto sm:max-w-none">
           <GetStartedButton />
         </div>
       </MarketingReveal>

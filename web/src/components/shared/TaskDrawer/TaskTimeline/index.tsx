@@ -5,14 +5,15 @@ import { Link, type LinkProps } from "@tanstack/react-router";
 import { useLiveNow } from "@/hooks/use-live-now";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { PanelError } from "@/components/shared/PanelError";
+import { statusTextClass } from "@/components/shared/StatusChip/tone";
 import { Skeleton } from "@/components/ui/skeleton";
-import { flattenCallGraph, statusColor, timelineDomain, type TimelineRow } from "./timeline";
+import { flattenCallGraph, timelineDomain, type TimelineRow } from "./timeline";
 import { LifecycleStrip } from "./LifecycleStrip";
 import { executionPhases } from "./phases";
 import { useWorkspaceLiveUpdates } from "@/lib/workspace-context";
 import type { Schemas } from "@/lib/api/client";
 import { containerLifecyclesQueryOptions } from "@/lib/queries/containers";
-import { formatDuration } from "@/lib/format";
+import { countLabel, formatDuration, humanize } from "@/lib/format";
 import {
   callGraphQueryOptions,
   isRequest,
@@ -23,10 +24,6 @@ import {
 } from "@/lib/queries/tasks";
 import { cn } from "@/lib/utils";
 
-/**
- * Parent and child tasks aligned on one elapsed-time axis. A request has no
- * call graph and shows as its one row.
- */
 export function TaskTimeline({
   workspace,
   taskLink,
@@ -76,10 +73,9 @@ export function TaskTimeline({
 
   return (
     <ContentTransition className="min-w-0">
-      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-[11px] text-muted-foreground">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-2xs text-muted-foreground">
         <span>
-          {rows.length === 1 ? "1 call" : `${rows.length} calls`} ·{" "}
-          {formatDuration(domain.endMs - domain.startMs)} total
+          {countLabel(rows.length, "call")} · {formatDuration(domain.endMs - domain.startMs)} total
         </span>
         {live && streamStatus !== "open" ? (
           <span className="text-warning" data-stream-stale="">
@@ -122,7 +118,7 @@ function TimelineBarRow({
   const { node, depth, ancestorContinues, isLastSibling } = row;
   const phases = executionPhases(node, stages, nowMs, domain);
   const label = node.function || "Task";
-  const status = statusLabel(node.status);
+  const status = humanize(node.status);
 
   return (
     <div className={cn("min-w-0 px-4 py-2.5", highlighted && "bg-muted/25")}>
@@ -135,12 +131,12 @@ function TimelineBarRow({
         <Link
           {...taskLink(node.task_id)}
           aria-current={highlighted ? "page" : undefined}
-          className="interactive-link mono min-w-0 truncate text-xs font-medium"
+          className="interactive-link font-mono min-w-0 truncate text-xs font-medium"
           title={label}
         >
           {label}
         </Link>
-        <span className="ml-auto shrink-0 text-[11px]" style={{ color: statusColor(node.status) }}>
+        <span className={cn("ml-auto shrink-0 text-2xs", statusTextClass(node.status))}>
           {status}
         </span>
       </div>
@@ -164,7 +160,7 @@ function TreeBranch({
   return (
     <span className="flex h-full shrink-0" aria-hidden="true">
       {hiddenDepth > 0 ? (
-        <span className="flex w-3 shrink-0 items-center justify-center text-[9px] text-muted-foreground">
+        <span className="flex w-3 shrink-0 items-center justify-center text-2xs text-muted-foreground">
           …
         </span>
       ) : null}
@@ -186,10 +182,6 @@ function TreeBranch({
       </span>
     </span>
   );
-}
-
-function statusLabel(status: string): string {
-  return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
 function rowAsNode(row: TaskRow): CallGraphNode {

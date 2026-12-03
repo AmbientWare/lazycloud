@@ -25,7 +25,7 @@ export function EncodedValuePreview({
   return (
     <pre
       className={cn(
-        "mono max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-foreground",
+        "font-mono max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-foreground",
         className,
       )}
     >

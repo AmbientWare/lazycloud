@@ -5,8 +5,6 @@ import {
   Activity,
   AppWindow,
   Boxes,
-  ChartNoAxesCombined,
-  Database,
   CornerDownLeft,
   Search,
   Settings,
@@ -21,7 +19,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { ContentTransition } from "@/components/shared/ContentTransition";
-import { formatKind, shortId } from "@/lib/format";
+import { countLabel, humanize, shortId, workloadKindLabel } from "@/lib/format";
 import {
   appSearchQueryOptions,
   workloadSearchQueryOptions,
@@ -29,6 +27,8 @@ import {
   sandboxSearchQueryOptions,
 } from "@/lib/queries/search";
 import { useWorkspace } from "@/lib/workspace-context";
+
+import { primaryNav } from "./navigation";
 
 const GROUPS = ["Navigate", "Apps", "Workloads", "Tasks", "Sandboxes"] as const;
 
@@ -54,8 +54,6 @@ export function GlobalSearch({
   const deferredQuery = useDeferredValue(query.trim().slice(0, 100));
   const normalizedQuery = deferredQuery.toLowerCase();
 
-  // The server answers every resource match; only the fixed destinations below are
-  // matched here.
   const apps = useQuery({ ...appSearchQueryOptions(workspace.name, deferredQuery), enabled: open });
   const workloads = useQuery({
     ...workloadSearchQueryOptions(workspace.name, deferredQuery),
@@ -77,38 +75,14 @@ export function GlobalSearch({
     const next: SearchResult[] = [];
 
     const destinations: SearchResult[] = [
-      {
-        key: "destination-apps",
-        group: "Navigate",
-        label: "Apps",
+      ...primaryNav.map((item) => ({
+        key: `destination-${item.segment}`,
+        group: "Navigate" as const,
+        label: item.label,
         detail: "",
-        href: `${base}/apps`,
-        icon: Boxes,
-      },
-      {
-        key: "destination-tasks",
-        group: "Navigate",
-        label: "Tasks",
-        detail: "",
-        href: `${base}/tasks`,
-        icon: Activity,
-      },
-      {
-        key: "destination-storage",
-        group: "Navigate",
-        label: "Storage",
-        detail: "",
-        href: `${base}/storage`,
-        icon: Database,
-      },
-      {
-        key: "destination-usage",
-        group: "Navigate",
-        label: "Usage",
-        detail: "",
-        href: `${base}/usage`,
-        icon: ChartNoAxesCombined,
-      },
+        href: `${base}/${item.segment}`,
+        icon: item.icon,
+      })),
       {
         key: "destination-settings",
         group: "Navigate",
@@ -125,7 +99,7 @@ export function GlobalSearch({
         key: `app-${app.id}`,
         group: "Apps",
         label: app.name,
-        detail: `${app.workloads} ${app.workloads === 1 ? "workload" : "workloads"}`,
+        detail: countLabel(app.workloads, "workload"),
         href: `${base}/apps/${encodeURIComponent(app.name)}`,
         icon: AppWindow,
       });
@@ -136,7 +110,7 @@ export function GlobalSearch({
         key: `workload-${workload.id}`,
         group: "Workloads",
         label: workload.name,
-        detail: formatKind(workload.kind),
+        detail: workloadKindLabel(workload.kind, workload.role),
         href: `${base}/apps/${encodeURIComponent(workload.app)}/workloads/${encodeURIComponent(workload.kind)}/${encodeURIComponent(workload.name)}`,
         icon: Boxes,
       });
@@ -147,7 +121,7 @@ export function GlobalSearch({
         key: `task-${task.id}`,
         group: "Tasks",
         label: task.function,
-        detail: `${formatKind(task.status)} · ${shortId(task.id)}`,
+        detail: `${humanize(task.status)} · ${shortId(task.id)}`,
         href: `${base}/tasks/${encodeURIComponent(task.id)}`,
         icon: Activity,
       });
@@ -158,7 +132,7 @@ export function GlobalSearch({
         key: `sandbox-${sandbox.id}`,
         group: "Sandboxes",
         label: sandbox.name,
-        detail: `${formatKind(sandbox.status)} · ${shortId(sandbox.id)}`,
+        detail: `${humanize(sandbox.status)} · ${shortId(sandbox.id)}`,
         href: `${base}/sandboxes/${encodeURIComponent(sandbox.id)}`,
         icon: SquareTerminal,
       });
@@ -167,8 +141,6 @@ export function GlobalSearch({
     return next.slice(0, 30);
   }, [apps.data, normalizedQuery, sandboxes.data, tasks.data, workspace.name, workloads.data]);
 
-  // Results arrive in group order. When the highlighted result drops out of the
-  // list, highlight the first one so Enter always opens something.
   const ordered = useMemo(
     () => GROUPS.flatMap((group) => results.filter((result) => result.group === group)),
     [results],
@@ -203,7 +175,7 @@ export function GlobalSearch({
       shouldFilter={false}
       value={highlighted}
       onValueChange={setSelected}
-      className="top-[12svh] flex max-h-[76svh] w-[calc(100%-1.5rem)] translate-y-0 gap-0 border-border bg-popover shadow-2xl sm:max-w-xl"
+      className="top-[12svh] flex max-h-[76svh] w-[calc(100%-1.5rem)] translate-y-0 gap-0 border-border bg-popover shadow-lg sm:max-w-xl"
     >
       <CommandInput
         autoFocus
@@ -269,7 +241,7 @@ export function GlobalSearch({
         ) : null}
       </CommandList>
       <div
-        className="flex shrink-0 items-center gap-4 border-t px-4 py-2 text-[11px] text-muted-foreground"
+        className="flex shrink-0 items-center gap-4 border-t px-4 py-2 text-2xs text-muted-foreground"
         aria-hidden="true"
       >
         <span>

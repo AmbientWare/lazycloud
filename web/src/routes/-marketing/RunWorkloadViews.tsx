@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { MarketingCard } from "./MarketingPrimitives";
 import type { RunModeExample } from "./runModeExamples";
 
@@ -194,13 +195,13 @@ export function CloudWorkloadView({ example }: { example: RunModeExample }) {
   );
 }
 
-function RevisionCard({ className, children }: { className: string; children: ReactNode }) {
+function RevisionCard({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className="run-revisions">
       <div className="run-revision-behind">
         <span>Revision 07</span>
       </div>
-      <MarketingCard surface="raised" className={`run-release ${className}`}>
+      <MarketingCard surface="raised" className={cn("run-release", className)}>
         <div className="run-release-heading">
           <span>Revision 08</span>
           <span>Current</span>
@@ -341,7 +342,7 @@ export function DeployedWorkloadView({ example }: { example: RunModeExample }) {
     );
   }
   return (
-    <RevisionCard className="run-api-release">
+    <RevisionCard>
       <div className="run-release-route">
         <span>{example.deployment.kind}</span>
         <strong>/count</strong>

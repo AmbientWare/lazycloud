@@ -1,5 +1,6 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +15,6 @@ import type { Schemas } from "@/lib/api/client";
 
 import { useWorkspaceRenameController } from "./controller";
 
-/** Mounted only while open, so cancelled drafts do not survive reopening. */
 export function WorkspaceRenameDialog({
   workspace,
   onClose,
@@ -65,11 +65,7 @@ export function WorkspaceRenameDialog({
             onChange={(event) => rename.setDraftName(event.target.value)}
             value={rename.draftName}
           />
-          {rename.error ? (
-            <p className="mt-2 text-xs text-destructive" role="alert">
-              {rename.error.message}
-            </p>
-          ) : null}
+          <ActionError error={rename.error} className="mt-2" />
           <DialogFooter className="mt-4">
             <Button disabled={rename.isSaving} onClick={onClose} type="button" variant="outline">
               Cancel

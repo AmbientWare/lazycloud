@@ -2,6 +2,7 @@ import { Link, useNavigate, type LinkProps } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Loader2, RotateCcw } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { ShellButton } from "@/components/shared/ShellDialog";
@@ -40,10 +41,6 @@ import { TaskTimeline } from "@/components/shared/TaskDrawer/TaskTimeline";
 import { PhaseBar } from "@/components/shared/TaskDrawer/TaskTimeline/PhaseBar";
 import { StatCell } from "@/components/shared/TaskDrawer/StatCell";
 
-/**
- * Slide-over task detail; rendered by nested routes over app and deployment
- * pages. An endpoint's or ASGI app's row opens its request record instead.
- */
 export function TaskDrawer({
   taskId,
   request = false,
@@ -51,9 +48,7 @@ export function TaskDrawer({
   onClose,
 }: {
   taskId: string;
-  /** The id names an endpoint or ASGI request record rather than a task. */
   request?: boolean;
-  /** Builds the drawer route for related tasks (timeline rows) in this page context. */
   taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
   onClose: () => void;
 }) {
@@ -80,7 +75,6 @@ export function TaskDrawer({
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.tasks.lists(workspace.name),
       });
-      // Move the drawer to the freshly submitted task in the same page context.
       void navigate(taskLink(created.id));
     },
   });
@@ -130,7 +124,6 @@ export function TaskDrawer({
   );
 }
 
-/** Layout-matched placeholder while the task record loads. */
 function TaskDrawerSkeleton() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-hidden="true">
@@ -260,9 +253,7 @@ function TaskDrawerBody({
             ) : null}
           </div>
         </div>
-        {cancelError || rerunError ? (
-          <p className="mt-1.5 text-xs text-destructive">{cancelError ?? rerunError}</p>
-        ) : null}
+        <ActionError error={cancelError ?? rerunError} className="mt-1.5" />
       </DrawerHeader>
       {task ? <TaskPendingNotice task={task} /> : null}
 

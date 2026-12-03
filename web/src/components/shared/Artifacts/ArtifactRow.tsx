@@ -11,8 +11,9 @@ import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { useLiveNow } from "@/hooks/use-live-now";
 import { FilePreviewDialog } from "@/components/shared/FilePreview";
 import { artifactUrl } from "@/lib/queries/artifacts";
-import { saveUrl } from "@/lib/queries/storage";
-import { ArtifactPreview, type PreviewKind } from "./ArtifactPreview";
+import { downloadUrl } from "@/lib/files";
+import { asError } from "@/lib/utils";
+import { ArtifactPreview, type ArtifactPreviewKind } from "./ArtifactPreview";
 
 function ArtifactDeletionTime({ expiresAt }: { expiresAt: string }) {
   const now = useLiveNow(true);
@@ -26,12 +27,6 @@ function ArtifactDeletionTime({ expiresAt }: { expiresAt: string }) {
   );
 }
 
-/**
- * Types that are plain text but are not spelled `text/*`. These are what
- * Python's `mimetypes` actually returns for the file extensions a task is
- * likely to save, so they belong in the text branch rather than falling
- * through to download-only.
- */
 const TEXTUAL_CONTENT_TYPES = new Set([
   "application/javascript",
   "application/json",
@@ -41,11 +36,7 @@ const TEXTUAL_CONTENT_TYPES = new Set([
   "application/yaml",
 ]);
 
-/**
- * How to render an artifact. The stored content type decides, which is why the
- * SDK infers it at save time rather than leaving everything octet-stream.
- */
-function previewKind(contentType: string): PreviewKind | "none" {
+function previewKind(contentType: string): ArtifactPreviewKind | "none" {
   if (contentType.startsWith("image/")) return "image";
   if (contentType === "application/pdf") return "pdf";
   if (contentType.startsWith("text/") || TEXTUAL_CONTENT_TYPES.has(contentType)) return "text";
@@ -78,10 +69,10 @@ export function ArtifactRow({
   async function download(): Promise<void> {
     setDownloading(true);
     try {
-      saveUrl(await artifactUrl(workspace, artifact.id, true), artifact.filename);
+      downloadUrl(artifact.filename, await artifactUrl(workspace, artifact.id, true));
     } catch (error) {
       toast.error("Download failed", {
-        description: error instanceof Error ? error.message : "unknown error",
+        description: asError(error, "unknown error").message,
       });
     } finally {
       setDownloading(false);
@@ -133,8 +124,8 @@ export function ArtifactRow({
     <div className="flex shrink-0 items-center justify-end gap-0.5">
       <Button
         variant="ghost"
-        size="icon"
-        className="size-7 text-muted-foreground"
+        size="icon-sm"
+        className="text-muted-foreground"
         aria-label={`Download ${artifact.filename}`}
         title="Download"
         disabled={downloading || unavailable}
@@ -148,8 +139,8 @@ export function ArtifactRow({
       </Button>
       <Button
         variant="ghost"
-        size="icon"
-        className="size-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+        size="icon-sm"
+        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         aria-label={`Delete ${artifact.filename}`}
         title="Delete"
         onClick={onDelete}

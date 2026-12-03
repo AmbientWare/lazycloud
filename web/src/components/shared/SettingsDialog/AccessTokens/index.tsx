@@ -1,13 +1,15 @@
 import { useId, useState } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { CopyButton } from "@/components/shared/CopyButton";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
-import { PanelError } from "@/components/shared/PanelError";
+import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +20,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import type { Schemas } from "@/lib/api/client";
 
@@ -64,8 +65,8 @@ export function AccessTokens() {
               controller.actionMode !== "idle" ||
               controller.isCommandPending
             }
+            icon={<Plus />}
           >
-            <Plus />
             Create token
           </Button>
         </div>
@@ -82,12 +83,13 @@ export function AccessTokens() {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {controller.isLoading ? (
-          <TokenTableSkeleton />
+          <RowsSkeleton rows={3} height="h-9" className="space-y-3" />
         ) : controller.loadError ? (
-          <PanelError message="Couldn't load access tokens. Try again." />
+          <ApiErrorNotice error={controller.loadError} title="Could not load access tokens" />
         ) : tokens.length === 0 && !controller.nextCursor ? (
           <PanelEmpty
             message={showDeviceTokens ? "No tokens yet" : "No access tokens yet"}
+            detail="Create a token to use the CLI or API from CI and scripts."
             className="min-h-full p-4"
           />
         ) : (
@@ -153,7 +155,7 @@ function TokenRow({
       <div className="col-span-2 min-w-0 lg:col-span-4">
         <div className="truncate text-sm font-medium">{token.name}</div>
         <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <code className="mono shrink-0">{token.prefix}...</code>
+          <code className="font-mono shrink-0">{token.prefix}...</code>
           <span aria-hidden="true">/</span>
           <span className="truncate">
             Created <LiveRelativeTime value={token.created_at} />
@@ -174,11 +176,7 @@ function TokenRow({
           pending={running}
           onConfirm={() => controller.revoke(token)}
         />
-        {controller.actionError && owned ? (
-          <p className="text-right text-xs text-destructive" role="alert">
-            {controller.actionError.message}
-          </p>
-        ) : null}
+        <ActionError error={owned ? controller.actionError : null} className="text-right" />
       </div>
     </li>
   );
@@ -201,30 +199,24 @@ function TokenTime({
   );
 }
 
-/**
- * The one moment on this tab that cannot be repeated, so it is the one loud thing.
- *
- * The value stays masked until it is asked for, copying never requires revealing it,
- * and dismissing drops the only copy the browser holds.
- */
 function IssuedTokenNotice({ issued, onDismiss }: { issued: IssuedToken; onDismiss: () => void }) {
   const [revealed, setRevealed] = useState(false);
 
   return (
     <section
       aria-live="polite"
-      className="shrink-0 border-b border-l-2 border-border border-l-brand bg-brand/[0.04] px-4 py-3"
+      className="shrink-0 border-b border-l-2 border-border border-l-brand bg-brand/5 px-4 py-3"
     >
       <div className="flex flex-wrap items-baseline gap-x-2">
         <h3 className="text-sm font-medium">Token created</h3>
         <span className="min-w-0 truncate text-xs text-muted-foreground">{issued.name}</span>
       </div>
-      <p className="mt-0.5 text-[11px] text-muted-foreground">
+      <p className="mt-0.5 text-2xs text-muted-foreground">
         Copy this token now. Dismissing it clears the value from this browser. Store it with{" "}
-        <code className="mono">lazycloud token set</code>.
+        <code className="font-mono">lazycloud token set</code>.
       </p>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <code className="mono min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-input bg-background px-3 py-2 text-xs">
+        <code className="font-mono min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-md border border-input bg-muted px-3 py-2 text-xs">
           {revealed ? issued.secret : `${issued.prefix}${"•".repeat(24)}`}
         </code>
         <Button
@@ -269,7 +261,7 @@ function CreateTokenForm({ controller }: { controller: AccessTokensController })
           disabled={creating}
           onChange={(event) => setName(event.target.value)}
           placeholder="ci-deploy"
-          className="h-8 bg-background"
+          className="h-8"
         />
       </label>
       <label className="grid gap-1.5">
@@ -307,25 +299,11 @@ function CreateTokenForm({ controller }: { controller: AccessTokensController })
           Create token
         </Button>
       </div>
-      {controller.createError ? (
-        <p className="text-xs text-destructive sm:col-span-3" role="alert">
-          {controller.createError.message}
-        </p>
-      ) : null}
+      <ActionError error={controller.createError} className="sm:col-span-3" />
     </form>
   );
 }
 
 function isExpiry(value: string): value is Expiry {
   return (EXPIRY_VALUES as readonly string[]).includes(value);
-}
-
-function TokenTableSkeleton() {
-  return (
-    <div className="space-y-3 p-4">
-      {[0, 1, 2].map((item) => (
-        <Skeleton key={item} className="h-9 w-full" />
-      ))}
-    </div>
-  );
 }

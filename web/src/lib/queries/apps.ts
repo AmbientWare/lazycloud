@@ -2,23 +2,26 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { activityStart } from "@/lib/activity-window";
 import { api, ok, type Schemas } from "@/lib/api/client";
+import type { operations } from "@/lib/api/generated/openapi";
 
 import { listWorkloads, newestFirst } from "./deployments";
 import { allPages } from "./infinite-list";
 import { criticalLiveQueryMeta, workspaceQueryKeys } from "./workspace-keys";
 
+export function listAppsPage(
+  workspace: string,
+  query: operations["listApps"]["parameters"]["query"],
+): Promise<Schemas["AppPage"]> {
+  return ok(api.GET("/v1/workspaces/{workspace}/apps", { params: { path: { workspace }, query } }));
+}
+
 function listApps(workspace: string): Promise<Schemas["App"][]> {
   return allPages(async (cursor) => {
-    const page = await ok(
-      api.GET("/v1/workspaces/{workspace}/apps", {
-        params: { path: { workspace }, query: { limit: 1000, cursor } },
-      }),
-    );
+    const page = await listAppsPage(workspace, { limit: 1000, cursor });
     return { items: page.apps, next: page.next_cursor };
   });
 }
 
-/** The workspace's live apps by name. */
 export function appsQueryOptions(workspace: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.apps.list(workspace),
@@ -51,7 +54,6 @@ function taskActivity(workspace: string, app?: string): Promise<Schemas["TaskAct
   );
 }
 
-/** The app's tasks per hour and status over the last 24 hours, one series per function. */
 export function appActivityQueryOptions(workspace: string, app: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.apps.activity(workspace, app),
@@ -62,15 +64,10 @@ export function appActivityQueryOptions(workspace: string, app: string) {
 
 export type AppSummary = {
   app: Schemas["App"];
-  /** Deployed workloads, newest deploy first. */
   workloads: Schemas["Workload"][];
   activity: Schemas["ActivitySeries"] | undefined;
 };
 
-/**
- * Every app with what its card shows: the apps, the workspace's deployed
- * workloads and one read of the last 24 hours of task activity per app.
- */
 export function appSummariesQueryOptions(workspace: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.apps.summaries(workspace),
@@ -97,6 +94,13 @@ export function invalidateAppLists(queryClient: QueryClient, workspace: string) 
       (queryKey) => queryClient.invalidateQueries({ queryKey }),
     ),
   );
+}
+
+export function invalidateWorkloadState(queryClient: QueryClient, workspace: string) {
+  return Promise.all([
+    invalidateAppLists(queryClient, workspace),
+    queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.containers.root(workspace) }),
+  ]);
 }
 
 const appPath = (workspace: string, app: string) => ({ params: { path: { workspace, app } } });

@@ -1,15 +1,5 @@
-import { useEffect, useState } from "react";
-
-import { useReducedMotion } from "./useReducedMotion";
-import { usePreviewActivity } from "./usePreviewActivity";
+import { usePreviewActivity, usePreviewClock } from "./usePreviewActivity";
 import { MarketingCard } from "./MarketingPrimitives";
-
-/* Live sandbox preview: an agent's terminal session replayed on a loop --
-   commands typed out character by character, with a Processes / Files /
-   Network state strip that updates as the session progresses. The script is
-   fixed data and the clock starts settled on the completed session, so the
-   prerendered markup matches the first client render; motion starts only
-   after mount and reduced-motion viewers keep the finished frame. */
 
 const TICK_MS = 80;
 const TYPE_CHARS_PER_TICK = 3;
@@ -22,13 +12,9 @@ type SessionLine = {
   at: number;
   kind: LineKind;
   text: string;
-  /* True for everything the agent process does inside the sandbox; the launch
-     command and the SDK lifecycle calls stay on the host side of the rail. */
   sandbox?: boolean;
 };
 
-/* One agent work loop: reproduce a failing test, patch the file through the
-   sandbox filesystem, hit the egress policy, re-run green, snapshot, exit. */
 const SESSION: SessionLine[] = [
   {
     at: 2,
@@ -139,7 +125,7 @@ function LineText({ line, clock }: { line: SessionLine; clock: number }) {
     line.kind === "ok"
       ? "text-positive"
       : line.kind === "err"
-        ? "text-warning"
+        ? "text-destructive"
         : "text-muted-foreground";
   return <span className={`break-words ${tone}`}>{line.text}</span>;
 }
@@ -154,34 +140,25 @@ function StateCell({
   dotClass: string;
 }) {
   return (
-    <MarketingCard surface="raised" className="min-w-0 px-2.5 py-2">
-      <div className="flex items-center gap-1.5 text-[9px] uppercase tracking-[0.14em] text-muted-foreground">
+    <MarketingCard surface="raised">
+      <div className="flex items-center gap-1.5 text-3xs uppercase tracking-widest text-muted-foreground">
         <i aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
         {label}
       </div>
-      <div className="mt-1 truncate text-[11px] text-foreground">{state.value}</div>
-      <div className="truncate text-[10px] text-muted-foreground">{state.sub}</div>
+      <div className="mt-1 truncate text-2xs text-foreground">{state.value}</div>
+      <div className="truncate text-3xs text-muted-foreground">{state.sub}</div>
     </MarketingCard>
   );
 }
 
 export function LiveSandboxPreview() {
-  const reducedMotion = useReducedMotion();
-  const { active, previewRef } = usePreviewActivity();
-  const [clock, setClock] = useState(0);
-
-  useEffect(() => {
-    if (reducedMotion || !active) return;
-
-    /* The terminal begins empty on activation. Inactive panels unmount, so
-       their clocks and timers are discarded instead of pausing mid-session. */
-    const timer = window.setInterval(() => {
-      setClock((current) => (current >= TOTAL_TICKS + HOLD_TICKS ? 0 : current + 1));
-    }, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, reducedMotion]);
-
-  const visibleClock = reducedMotion ? TOTAL_TICKS : clock;
+  const { active, previewRef, animationState } = usePreviewActivity();
+  const visibleClock = usePreviewClock({
+    active,
+    tickMs: TICK_MS,
+    loopAfter: TOTAL_TICKS + HOLD_TICKS,
+    settled: TOTAL_TICKS,
+  });
 
   const visible = SESSION.filter((line) => line.at <= visibleClock);
   const processes = latestState(PROCESS_STATES, visibleClock);
@@ -190,13 +167,13 @@ export function LiveSandboxPreview() {
 
   return (
     <div
-      className="marketing-sandbox-preview flex min-h-0 flex-1 flex-col gap-2.5 px-4 pt-3 pb-4 font-mono"
-      data-animation-state={reducedMotion ? "settled" : active ? "running" : "paused"}
+      className="marketing-sandbox-preview flex min-h-0 flex-1 flex-col gap-2.5 font-mono"
+      data-animation-state={animationState}
       ref={previewRef}
     >
       <div
         aria-hidden="true"
-        className="flex items-center justify-between text-[10px] tracking-[0.08em]"
+        className="flex items-center justify-between text-3xs tracking-widest"
       >
         <div className="flex gap-1">
           {INSPECTOR_TABS.map((tab) => (
@@ -216,7 +193,7 @@ export function LiveSandboxPreview() {
       </div>
       <MarketingCard
         surface="inset"
-        className="flex min-h-0 min-w-0 flex-1 flex-col justify-end px-3 py-2.5 text-[11px] leading-[1.55] [overflow-wrap:anywhere]"
+        className="flex min-h-0 min-w-0 flex-1 flex-col justify-end px-3 py-2.5 [overflow-wrap:anywhere]"
         data-marketing-terminal-surface=""
       >
         {visible.map((line) => (

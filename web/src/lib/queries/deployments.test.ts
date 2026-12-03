@@ -60,7 +60,6 @@ it("reads the workload at its address, and reads it again once a missing one is 
   const unsubscribe = observer.subscribe(() => {});
   try {
     await vi.waitFor(() => expect(workloadNotFound(observer.getCurrentResult().error)).toBe(true));
-    // Absence is an answer, not a failure to retry.
     expect(requests.map((url) => url.pathname)).toEqual([
       "/v1/workspaces/dev/apps/journey/workloads/function/greet",
     ]);

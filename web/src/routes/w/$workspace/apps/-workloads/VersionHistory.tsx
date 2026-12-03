@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Pause, Play, Trash2 } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { PanelError } from "@/components/shared/PanelError";
@@ -20,7 +21,6 @@ import {
   workloadRunning,
 } from "@/lib/queries/deployments";
 
-/** The workload's deployed versions, newest first, with the actions each offers. */
 export function VersionHistory({
   workspace,
   workload,
@@ -35,8 +35,6 @@ export function VersionHistory({
     return <PanelError message={versions.error.message} />;
   }
   const newest = list.items[0]?.version;
-  // Deleting removes the workload with every version, so only its one
-  // remaining version offers it.
   const onlyVersion = list.items.length === 1 && !list.nextCursor;
 
   return (
@@ -70,7 +68,7 @@ const VERSION_COLUMNS = "@2xl:grid @2xl:grid-cols-[6rem_6rem_minmax(0,1fr)_auto]
 function VersionListHeader() {
   return (
     <div
-      className={`hidden min-h-9 shrink-0 gap-3 border-b border-border/80 px-3 text-[10px] font-medium text-muted-foreground ${VERSION_COLUMNS}`}
+      className={`hidden min-h-9 shrink-0 gap-3 border-b border-border/80 px-3 text-2xs font-medium text-muted-foreground ${VERSION_COLUMNS}`}
       aria-hidden="true"
     >
       <span>Version</span>
@@ -125,8 +123,8 @@ function VersionRow({
       className={`grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-3 text-sm ${VERSION_COLUMNS}`}
     >
       <span className="flex min-w-0 items-center gap-2">
-        <span className="mono font-medium">v{version.version}</span>
-        {latest ? <span className="micro-label text-muted-foreground">Latest</span> : null}
+        <span className="font-mono font-medium">v{version.version}</span>
+        {latest ? <span className="micro-label">Latest</span> : null}
       </span>
       <span className="flex min-w-0 justify-end @2xl:justify-start">
         <StatusChip status={running ? "active" : "stopped"} />
@@ -156,7 +154,7 @@ function VersionRow({
             title="Pause deployment"
             disabled={pending}
             onClick={() => stop.mutate()}
-          ></Button>
+          />
         ) : (
           <Button
             pending={start.isPending}
@@ -168,7 +166,7 @@ function VersionRow({
             title="Resume deployment"
             disabled={pending}
             onClick={() => start.mutate()}
-          ></Button>
+          />
         )}
         {canDelete ? (
           <ConfirmButton
@@ -180,11 +178,7 @@ function VersionRow({
           />
         ) : null}
       </span>
-      {error ? (
-        <span className="col-span-full text-xs text-destructive @2xl:text-right" role="alert">
-          {error.message}
-        </span>
-      ) : null}
+      <ActionError error={error} className="col-span-full @2xl:text-right" />
     </div>
   );
 }

@@ -1,6 +1,5 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { jsonResponse } from "@/test/fetch";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -67,21 +66,12 @@ describe("admin settings controller", () => {
 
 async function mountedController(actingUserId: string) {
   const rendered = renderHook(() => useAdminSettingsController({ actingUserId }), {
-    wrapper: wrapper(testQueryClient()),
+    wrapper: queryClientWrapper(testQueryClient()),
   });
   await waitFor(() => expect(rendered.result.current.accounts.length).toBeGreaterThan(0));
   return rendered;
 }
 
-function wrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
-/**
- * Every call the controller makes, answered the way the server would: a role or
- * status change returns the user, a waiver change returns the whole account.
- */
 function recordRequests(accounts: ApiAccount[]) {
   const sent: { path: string; method: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -102,7 +92,6 @@ function recordRequests(accounts: ApiAccount[]) {
     const waiver = path.match(/^\/v1\/billing\/accounts\/([^/]+)\/complimentary$/);
     if (waiver) {
       const granted = (body as { complimentary: boolean }).complimentary;
-      // An absent complimentary_since is how the API says the waiver is off.
       return jsonResponse({
         ...rowFor(accounts, waiver[1]!),
         complimentary_since: granted ? "2026-09-03T00:00:00Z" : undefined,
@@ -148,11 +137,4 @@ function account(
     recent_cost_nanos: 0,
     recent_cost_since: "2026-08-04T00:00:00Z",
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }

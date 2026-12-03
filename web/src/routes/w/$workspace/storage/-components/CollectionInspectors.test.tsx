@@ -16,7 +16,7 @@ it("keeps the user's draft and original revision when live data changes during a
     expiring_count: 0,
   });
   queryClient.setQueryData([...workspaceQueryKeys.collections.mapKeys("workspace", "map"), ""], {
-    pages: [{ keys: ["key"] }],
+    pages: [{ data: ["key"], next: "" }],
     pageParams: [""],
   });
   const valueKey = workspaceQueryKeys.collections.mapValue("workspace", "map", "key");
@@ -61,7 +61,7 @@ it("adds a map key only once it has a name", () => {
     expiring_count: 0,
   });
   queryClient.setQueryData([...workspaceQueryKeys.collections.mapKeys("workspace", "map"), ""], {
-    pages: [{ keys: [] }],
+    pages: [{ data: [], next: "" }],
     pageParams: [""],
   });
   render(

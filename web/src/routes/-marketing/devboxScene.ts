@@ -1,8 +1,11 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { scenePalette } from "@/components/canvasui/scenePalette";
 
 import { createDevboxFocus } from "./devboxFocus";
+import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
+import { watchOnScreen } from "@/lib/on-screen";
 
 const AGENTS = ["codex", "claude-code", "opencode", "pi"];
 const ASSEMBLED_COUNT = 27;
@@ -46,7 +49,9 @@ export async function createDevboxScene(
   stage: HTMLButtonElement,
   onContextLost: () => void,
 ) {
-  const grainSource = getComputedStyle(stage).getPropertyValue("--surface-grain").trim();
+  const theme = getComputedStyle(stage);
+  const brand = new THREE.Color(theme.getPropertyValue("--brand").trim());
+  const grainSource = theme.getPropertyValue("--surface-grain").trim();
   const grainUrl = /^url\(["']?(.*?)["']?\)$/.exec(grainSource)?.[1];
   if (!grainUrl) throw new Error("The surface grain texture is unavailable");
   const [agentImages, logoImage, grainImage] = await Promise.all([
@@ -56,13 +61,13 @@ export async function createDevboxScene(
   ]);
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setClearColor(0x000000, 0);
+  renderer.setClearColor(scenePalette.black, 0);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight("#e0e5e9", "#111519", 1.2));
-  const key = new THREE.DirectionalLight("#c2eaf8", 2);
+  scene.add(new THREE.HemisphereLight(scenePalette.devboxSky, scenePalette.devboxGround, 1.2));
+  const key = new THREE.DirectionalLight(scenePalette.devboxKey, 2);
   key.position.set(-3, 7, 4);
-  const rim = new THREE.DirectionalLight("#76d6f5", 0.8);
+  const rim = new THREE.DirectionalLight(brand, 0.8);
   rim.position.set(4, 2, -5);
   scene.add(key, rim);
   const studio = new RoomEnvironment();
@@ -89,15 +94,18 @@ export async function createDevboxScene(
   const grainContext = grainBitmap.getContext("2d");
   if (!grainContext) throw new Error("The surface texture canvas is unavailable");
   const face = grainContext.createLinearGradient(0, 0, 360, 360);
-  face.addColorStop(0, "#263c48");
-  face.addColorStop(0.45, "#141e26");
-  face.addColorStop(1, "#1a303b");
+  face.addColorStop(0, scenePalette.devboxFace[0]);
+  face.addColorStop(0.45, scenePalette.devboxFace[1]);
+  face.addColorStop(1, scenePalette.devboxFace[2]);
   grainContext.fillStyle = face;
   grainContext.fillRect(0, 0, 360, 360);
   const highlight = grainContext.createRadialGradient(40, 0, 0, 40, 0, 340);
-  highlight.addColorStop(0, "rgb(118 214 245 / 12%)");
-  highlight.addColorStop(0.5, "rgb(118 214 245 / 3%)");
-  highlight.addColorStop(1, "rgb(118 214 245 / 0%)");
+  const glow = brand.getRGB({ r: 0, g: 0, b: 0 }, THREE.SRGBColorSpace);
+  const glowAt = (alpha: number) =>
+    `rgb(${glow.r * 255} ${glow.g * 255} ${glow.b * 255} / ${alpha}%)`;
+  highlight.addColorStop(0, glowAt(12));
+  highlight.addColorStop(0.5, glowAt(3));
+  highlight.addColorStop(1, glowAt(0));
   grainContext.fillStyle = highlight;
   grainContext.fillRect(0, 0, 360, 360);
   grainContext.globalAlpha = 0.8;
@@ -113,16 +121,16 @@ export async function createDevboxScene(
       roughness: 0.94,
       metalness: 0.04,
       map: grain,
-      emissive: "#ffffff",
+      emissive: scenePalette.white,
       emissiveMap: grain,
       emissiveIntensity: 0.18,
     });
     materials.push(material);
     return material;
   }
-  const bodyMaterial = surface("#ffffff");
-  const capMaterial = surface("#b1c6d2");
-  const seamMaterial = new THREE.MeshBasicMaterial({ color: "#456b7b" });
+  const bodyMaterial = surface(scenePalette.white);
+  const capMaterial = surface(scenePalette.devboxCap);
+  const seamMaterial = new THREE.MeshBasicMaterial({ color: scenePalette.devboxSeam });
   materials.push(seamMaterial);
   const bodyGeometry = new RoundedBoxGeometry(0.94, 0.94, 0.94, 4, 0.055);
   const capGeometry = new RoundedBoxGeometry(0.86, 0.024, 0.86, 3, 0.01);
@@ -148,7 +156,7 @@ export async function createDevboxScene(
     context.drawImage(image, (256 - width) / 2, (256 - height) / 2, width, height);
     if (agent !== "opencode") {
       context.globalCompositeOperation = "source-in";
-      context.fillStyle = "#d0dce2";
+      context.fillStyle = scenePalette.devboxMark;
       context.fillRect(0, 0, 256, 256);
     }
     const texture = new THREE.CanvasTexture(bitmap);
@@ -173,7 +181,7 @@ export async function createDevboxScene(
 
   const shellGeometry = new RoundedBoxGeometry(2.87, 2.87, 2.87, 5, 0.09);
   geometries.push(shellGeometry);
-  const shellMaterial = surface("#ffffff");
+  const shellMaterial = surface(scenePalette.white);
   shellMaterial.transparent = true;
   const shell = new THREE.Mesh(shellGeometry, shellMaterial);
   scene.add(shell);
@@ -236,7 +244,7 @@ export async function createDevboxScene(
     mesh.frustumCulled = false;
   }
 
-  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const motion = window.matchMedia(REDUCED_MOTION_QUERY);
   let expansion = 0;
   let fromExpansion = 0;
   let targetExpansion = 0;
@@ -350,7 +358,7 @@ export async function createDevboxScene(
   }
   function tick(now: number) {
     animation = 0;
-    if (disposed || lost || !visible || document.hidden) return;
+    if (disposed || lost || !visible) return;
     const delta = previousTime ? Math.min(now - previousTime, 100) : 0;
     previousTime = now;
     if (!motion.matches) ambientTime += delta / 1000;
@@ -367,7 +375,7 @@ export async function createDevboxScene(
       animation = requestAnimationFrame(tick);
   }
   function requestDraw() {
-    if (disposed || lost || animation || !visible || document.hidden) return;
+    if (disposed || lost || animation || !visible) return;
     previousTime = 0;
     animation = requestAnimationFrame(tick);
   }
@@ -467,37 +475,40 @@ export async function createDevboxScene(
     animation = 0;
     onContextLost();
   }
-  const intersection = new IntersectionObserver(
-    ([entry]) => {
-      visible = entry.isIntersecting;
-      const coverage =
-        entry.intersectionRect.height /
-        Math.min(entry.boundingClientRect.height, window.innerHeight);
-      const arriving = coverage > previousVisibility;
-      if (!entered && coverage >= 0.6 && arriving) {
-        entered = true;
-        transitionTo(1);
-      } else if (entered && coverage <= 0.85 && !arriving) {
-        entered = false;
-        transitionTo(0);
-      }
-      previousVisibility = coverage;
-      if (!visible) {
-        expansion = fromExpansion = targetExpansion = 0;
-        transitionElapsed = transitionDuration;
-        stage.setAttribute("aria-pressed", "false");
-      }
+  const stopWatching = watchOnScreen(
+    stage,
+    (onScreen) => {
+      visible = onScreen;
       syncMotion();
     },
-    { threshold: [0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 1] },
+    {
+      threshold: [0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 1],
+      onIntersect: (entry) => {
+        const coverage =
+          entry.intersectionRect.height /
+          Math.min(entry.boundingClientRect.height, window.innerHeight);
+        const arriving = coverage > previousVisibility;
+        if (!entered && coverage >= 0.6 && arriving) {
+          entered = true;
+          transitionTo(1);
+        } else if (entered && coverage <= 0.85 && !arriving) {
+          entered = false;
+          transitionTo(0);
+        }
+        previousVisibility = coverage;
+        if (!entry.isIntersecting) {
+          expansion = fromExpansion = targetExpansion = 0;
+          transitionElapsed = transitionDuration;
+          stage.setAttribute("aria-pressed", "false");
+        }
+      },
+    },
   );
   const resizeObserver = new ResizeObserver(resize);
-  intersection.observe(stage);
   resizeObserver.observe(stage);
   stage.setAttribute("aria-pressed", "false");
   stage.addEventListener("click", toggleExpansion);
   canvas.addEventListener("webglcontextlost", contextLost);
-  document.addEventListener("visibilitychange", syncMotion);
   motion.addEventListener("change", syncMotion);
   resize();
 
@@ -505,11 +516,10 @@ export async function createDevboxScene(
     dispose() {
       disposed = true;
       cancelAnimationFrame(animation);
-      intersection.disconnect();
+      stopWatching();
       resizeObserver.disconnect();
       stage.removeEventListener("click", toggleExpansion);
       canvas.removeEventListener("webglcontextlost", contextLost);
-      document.removeEventListener("visibilitychange", syncMotion);
       motion.removeEventListener("change", syncMotion);
       for (const mesh of instances) mesh.dispose();
       for (const geometry of geometries) geometry.dispose();

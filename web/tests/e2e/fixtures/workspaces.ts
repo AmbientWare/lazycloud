@@ -8,7 +8,7 @@ export function activeWorkspace(id: string, name: string): Schemas["Workspace"] 
   return { id, name, state: "active", role: "member", created_at: "2026-01-01T00:00:00Z" };
 }
 
-export const testUser: Schemas["User"] = {
+const testUser: Schemas["User"] = {
   id: "user-test",
   display_name: "Test User",
   email: "test@example.com",
@@ -19,17 +19,10 @@ export const testUser: Schemas["User"] = {
   created_at: "2026-01-01T00:00:00Z",
 };
 
-/**
- * Leave the page as the sign-in callback does: the HttpOnly cookie is the
- * server's, so the page keeps only its session marker, and `GET /v1/me`
- * answers with the account and the workspaces it reaches.
- */
 export async function signIn(page: Page, workspaces: Schemas["Workspace"][]) {
   await page.addInitScript(() => {
     localStorage.setItem("lazycloud_web_token", "session");
   });
-  // A read the spec does not mock never reaches a real server, whose 401
-  // would sign the page out. Routes added later take precedence.
   await page.route(/\/v1\//, (route) =>
     route.fulfill({ status: 404, json: { code: "not_found", message: "not mocked" } }),
   );
@@ -38,7 +31,6 @@ export async function signIn(page: Page, workspaces: Schemas["Workspace"][]) {
   );
 }
 
-/** A workspace-scoped collection route, such as `apps` for `/v1/workspaces/{name}/apps`. */
 export function workspaceRoute(collection: string): RegExp {
   return new RegExp(`/v1/workspaces/[^/]+/${collection}(?:\\?.*)?$`);
 }
@@ -57,7 +49,6 @@ const freeEntitlements: Schemas["PlanEntitlements"] = {
   max_workspace_disk_gib: 0,
 };
 
-/** What the public `GET /v1/pricing` answers: one plan and one automatic placement. */
 export const pricingCatalog: Schemas["PricingCatalog"] = {
   pricing_version: "e2e",
   metered_rates_effective_at: "2026-09-11T00:00:00Z",

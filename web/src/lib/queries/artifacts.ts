@@ -1,17 +1,16 @@
 import { queryOptions, infiniteQueryOptions } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
+import type { operations } from "@/lib/api/generated/openapi";
 
+import { nextListCursor } from "./infinite-list";
+import { READ_URL_TTL_SECONDS } from "./storage";
 import { workspaceQueryKeys } from "./workspace-keys";
 
-export type ArtifactFilters = {
-  search?: string;
-  task_id?: string;
-  app?: string;
-  content_type?: string;
-  created_after?: string;
-  created_before?: string;
-};
+export type ArtifactFilters = Omit<
+  NonNullable<operations["listArtifacts"]["parameters"]["query"]>,
+  "cursor" | "limit"
+>;
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,11 +18,10 @@ export function artifactsQuery(workspace: string, filters: ArtifactFilters) {
   return infiniteQueryOptions({
     queryKey: [...workspaceQueryKeys.storage.artifacts(workspace), "list", filters],
     initialPageParam: "",
-    queryFn: async ({ pageParam }): Promise<Schemas["ArtifactPage"]> => {
+    queryFn: async ({ pageParam }) => {
       const taskId = filters.task_id?.trim();
-      // Artifacts match whole task IDs; a partial one matches none.
-      if (taskId && !TASK_ID.test(taskId)) return { artifacts: [] };
-      return ok(
+      if (taskId && !TASK_ID.test(taskId)) return { data: [], next: "" };
+      const page = await ok(
         api.GET("/v1/workspaces/{workspace}/artifacts", {
           params: {
             path: { workspace },
@@ -40,8 +38,9 @@ export function artifactsQuery(workspace: string, filters: ArtifactFilters) {
           },
         }),
       );
+      return { data: page.artifacts, next: page.next_cursor ?? "" };
     },
-    getNextPageParam: (page) => page.next_cursor,
+    getNextPageParam: nextListCursor,
     refetchInterval: 15_000,
   });
 }
@@ -59,7 +58,6 @@ export function artifactStorageQuery(workspace: string) {
   });
 }
 
-/** Deletes up to 100 artifacts; one already gone counts as deleted. */
 export function deleteArtifacts(workspace: string, ids: string[]) {
   return ok(
     api.POST("/v1/workspaces/{workspace}/artifacts/delete", {
@@ -69,7 +67,6 @@ export function deleteArtifacts(workspace: string, ids: string[]) {
   );
 }
 
-/** A short-lived download link; with `download` browsers save the file rather than show it. */
 export async function artifactUrl(
   workspace: string,
   artifact: string,
@@ -79,18 +76,13 @@ export async function artifactUrl(
   const presigned = await ok(
     api.POST("/v1/workspaces/{workspace}/artifacts/{artifact}/url", {
       params: { path: { workspace, artifact } },
-      body: { expires_seconds: 300, download },
+      body: { expires_seconds: READ_URL_TTL_SECONDS, download },
       signal,
     }),
   );
   return presigned.url;
 }
 
-/**
- * An artifact's bytes for a preview. The Blob is returned rather than an
- * object URL so the component that renders it also owns creating and
- * revoking the URL.
- */
 export function artifactContentQueryOptions(workspace: string, artifact: Schemas["Artifact"]) {
   return queryOptions({
     queryKey: [...workspaceQueryKeys.storage.artifacts(workspace), "content", artifact.id],

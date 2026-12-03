@@ -5,13 +5,10 @@ import { downloadBlob } from "@/lib/files";
 
 import { workspaceQueryKeys } from "./workspace-keys";
 
-/** The most entries one directory listing shows; the server reports whether it stopped short. */
 export const CONTAINER_FILE_LIST_LIMIT = 1000;
 
-/** How much of a file a preview reads. */
 export const CONTAINER_FILE_PREVIEW_BYTES = 256 * 1024;
 
-/** The largest image a preview reads whole to draw it; a larger one previews as bytes. */
 export const CONTAINER_FILE_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 
 export function containerFilesQueryOptions(workspace: string, containerId: string, path: string) {
@@ -31,7 +28,6 @@ export function containerFilesQueryOptions(workspace: string, containerId: strin
   });
 }
 
-/** Save a whole container file, up to the server's download limit, to the person's machine. */
 export async function saveContainerFile(
   workspace: string,
   containerId: string,
@@ -47,12 +43,6 @@ export async function saveContainerFile(
   downloadBlob(filename, blob as Blob);
 }
 
-/**
- * The first `maxBytes` of a file, with `truncated` set when there is more.
- *
- * Read afresh whenever a preview mounts and dropped once it unmounts, so a
- * reopened file shows its current bytes and a closed preview holds none.
- */
 export function containerFilePreviewQueryOptions(
   workspace: string,
   containerId: string,
@@ -92,7 +82,6 @@ export function uploadContainerFileMutationOptions(workspace: string, containerI
       ok(
         api.PUT("/v1/workspaces/{workspace}/containers/{container}/files/content", {
           params: { path: { workspace, container: containerId }, query: { path } },
-          // The body is the file's bytes, sent as they are.
           body: "",
           bodySerializer: () => file,
           headers: { "Content-Type": "application/octet-stream" },

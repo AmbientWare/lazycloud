@@ -11,7 +11,6 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
-/** The dialog a file opens in: its name, one line about it, header actions, and the preview. */
 export function FilePreviewDialog({
   open,
   onOpenChange,
@@ -26,7 +25,6 @@ export function FilePreviewDialog({
   title: string;
   description: ReactNode;
   actions?: ReactNode;
-  /** Where focus goes when the dialog closes, since no trigger element opened it. */
   returnFocus: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
@@ -49,7 +47,7 @@ export function FilePreviewDialog({
             <DialogTitle
               ref={titleRef}
               tabIndex={-1}
-              className="mono truncate text-sm outline-none"
+              className="font-mono truncate text-sm outline-none"
               title={title}
             >
               {title}
@@ -64,7 +62,6 @@ export function FilePreviewDialog({
   );
 }
 
-/** The region a preview renders in, with a centered spinner while it loads. */
 export function FilePreviewBody({ pending, children }: { pending: boolean; children: ReactNode }) {
   return (
     <div
@@ -78,10 +75,7 @@ export function FilePreviewBody({ pending, children }: { pending: boolean; child
           aria-label="Loading preview"
           className="absolute inset-0 flex items-center justify-center"
         >
-          <Loader2
-            className="size-5 animate-spin text-muted-foreground motion-reduce:animate-none"
-            aria-hidden="true"
-          />
+          <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden="true" />
         </ContentTransition>
       )}
       {children}
@@ -89,10 +83,6 @@ export function FilePreviewBody({ pending, children }: { pending: boolean; child
   );
 }
 
-/**
- * An image from an object URL. An `<img>` never runs script, which is what makes
- * it the one safe way to show an SVG someone else wrote.
- */
 export function ImagePreview({ url, alt }: { url: string; alt: string }) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-3">
@@ -105,7 +95,7 @@ export function TextPreview({ text, className }: { text: string; className?: str
   return (
     <pre
       className={cn(
-        "mono min-h-0 flex-1 overflow-auto p-4 text-xs whitespace-pre-wrap break-words",
+        "font-mono min-h-0 flex-1 overflow-auto p-4 text-xs whitespace-pre-wrap break-words",
         className,
       )}
     >

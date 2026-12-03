@@ -76,7 +76,6 @@ describe("task lists", () => {
         search: "0199",
         limit: "50",
       });
-      // The server answered for the filter, so a child it returns is not dropped here.
       expect(result.data?.pages.flatMap((page) => page.data.map((task) => task.id))).toEqual([
         "newest",
         "older",

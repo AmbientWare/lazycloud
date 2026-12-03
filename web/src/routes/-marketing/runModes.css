@@ -1,12 +1,3 @@
-.marketing-site main > .marketing-parity {
-  --marketing-section-background: var(--background);
-  --surface-border: #353d42;
-  --surface-frame: linear-gradient(135deg, #21272b, #191f23 45%, #12181c);
-  --surface-raised: linear-gradient(145deg, #252c31, #1b2328);
-  --surface-inset: linear-gradient(155deg, #11171b, #182025);
-  background: var(--marketing-section-background);
-}
-
 .definition-tab {
   position: relative;
   border-bottom: 0;
@@ -52,7 +43,7 @@
   min-width: 0;
   height: 356px;
   margin-top: auto;
-  font: 11px/1.6 var(--font-mono);
+  font: var(--text-2xs)/1.6 var(--font-mono);
   color: var(--muted-foreground);
 }
 .run-preview-heading,
@@ -71,7 +62,7 @@
 .run-preview-footer {
   margin-top: auto;
   padding-top: 18px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-success {
   color: var(--positive);
@@ -83,7 +74,7 @@
   min-height: 160px;
   flex-shrink: 0;
   padding: 10px 0 38px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-editor > div {
   display: flex;
@@ -119,15 +110,15 @@
 .run-inspector .run-inspector-heading {
   margin-bottom: 8px;
   color: var(--foreground);
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-inspector-heading span {
   color: var(--muted-foreground);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-inspector code {
   color: var(--positive);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-execution {
   margin-bottom: 18px;
@@ -136,7 +127,7 @@
   display: flex;
   justify-content: space-between;
   margin-left: 65px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-execution-row {
   display: grid;
@@ -184,11 +175,11 @@
   gap: 3px;
 }
 .run-result > div > span:last-child {
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-result code {
   color: var(--foreground);
-  font: 400 16px/1 var(--font-mono);
+  font: 400 var(--text-base)/1 var(--font-mono);
 }
 .run-revisions {
   position: relative;
@@ -201,7 +192,7 @@
   padding: 5px 12px;
   border: 1px solid var(--surface-border);
   background: var(--surface-inset);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-release {
   position: relative;
@@ -218,7 +209,7 @@
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-release-definition + .run-release-definition {
   margin-top: 5px;
@@ -241,11 +232,11 @@
 }
 .run-release-route > span {
   color: var(--brand);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-release-route strong {
   color: var(--foreground);
-  font-size: 19px;
+  font-size: var(--text-lg);
   font-weight: 400;
 }
 .run-response {
@@ -253,7 +244,7 @@
   gap: 18px;
   margin-top: 12px;
   padding: 10px 16px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-response > span {
   color: var(--positive);
@@ -266,7 +257,7 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 16px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-view-label > :first-child {
   color: var(--foreground);
@@ -309,18 +300,18 @@
 }
 .run-batch-bars code {
   color: var(--foreground);
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-test-console > code,
 .run-process-console > code {
   color: var(--foreground);
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-test-row {
   display: flex;
   justify-content: space-between;
   margin-top: 6px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-test-row > :last-child {
   color: var(--positive);
@@ -346,18 +337,18 @@
 }
 .run-browser-address > span {
   color: var(--brand);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-browser-address code {
   color: var(--foreground);
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-schema {
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding-top: 10px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-schema code {
   color: var(--positive);
@@ -369,7 +360,7 @@
 }
 .run-process-console p {
   margin-block: 8px 20px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-port-probe {
   display: flex;
@@ -377,11 +368,11 @@
   gap: 12px;
 }
 .run-port-probe > :first-child {
-  font-size: 20px;
+  font-size: var(--text-xl);
   color: var(--brand);
 }
 .run-port-probe > :last-child {
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-port-probe i {
   flex: 1;
@@ -394,7 +385,7 @@
   gap: 8px;
   padding-left: 10px;
   border-left: 2px solid var(--positive);
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-job-step + .run-job-step {
   padding-top: 8px;
@@ -407,17 +398,17 @@
 }
 .run-job-duration strong {
   color: var(--foreground);
-  font-size: 22px;
+  font-size: var(--text-xl);
   font-weight: 400;
   line-height: 1;
 }
 .run-job-duration small {
-  font-size: 10px;
+  font-size: var(--text-3xs);
   color: var(--muted-foreground);
   padding-left: 4px;
 }
 .run-job-duration > span {
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-function-worker,
 .run-workspace-view,
@@ -432,11 +423,11 @@
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 10px;
+  font-size: var(--text-3xs);
 }
 .run-call-heading {
   color: var(--muted-foreground);
-  font-size: 9px;
+  font-size: var(--text-3xs);
   padding-bottom: 5px;
 }
 .run-call-row {
@@ -456,14 +447,14 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-workspace-split > div + div {
   border-left: 1px solid var(--border);
   padding-left: 14px;
 }
 .run-workspace-split strong {
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-weight: 400;
   color: var(--foreground);
 }
@@ -475,7 +466,7 @@
   justify-content: space-between;
   gap: 6px;
   margin-top: 16px;
-  font-size: 8px;
+  font-size: var(--text-3xs);
 }
 .run-workspace-mount code {
   color: var(--brand);
@@ -485,7 +476,7 @@
   grid-template-columns: 24px 1fr auto;
   gap: 8px;
   padding-block: 6px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-route-table-row > :first-child {
   color: var(--brand);
@@ -510,7 +501,7 @@
   gap: 12px;
   align-items: center;
   margin-block: 17px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-resource-meter > div {
   height: 6px;
@@ -535,11 +526,11 @@
 .run-pod-port strong {
   color: var(--foreground);
   font-weight: 400;
-  font-size: 23px;
+  font-size: var(--text-2xl);
 }
 .run-pod-port > :last-child {
   margin-left: auto;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-calendar-days {
   display: grid;
@@ -549,7 +540,7 @@
 }
 .run-calendar-days > div {
   text-align: center;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-calendar-days i {
   display: block;
@@ -566,7 +557,7 @@
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-calendar-entry + .run-calendar-entry {
   margin-top: 6px;
@@ -580,14 +571,14 @@
   padding: 5px 8px;
 }
 .run-inputs > span {
-  font-size: 8px;
+  font-size: var(--text-3xs);
   margin-left: auto;
 }
 .run-inspector .run-file-preview,
 .run-inspector .run-console-line {
   flex-direction: column;
   gap: 3px;
-  font-size: 9px;
+  font-size: var(--text-3xs);
 }
 .run-file-preview code {
   padding-left: 12px;
@@ -608,10 +599,10 @@
   align-items: center;
 }
 .run-cron-fields small {
-  font-size: 7px;
+  font-size: var(--text-3xs);
 }
 .run-cron-fields code {
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 @keyframes run-bar-grow {
   from {
@@ -653,13 +644,13 @@
 }
 @media (max-width: 359px) {
   .run-editor {
-    font-size: 9px;
+    font-size: var(--text-3xs);
   }
   .run-release-route strong {
-    font-size: 16px;
+    font-size: var(--text-base);
   }
   .run-preview-heading {
-    font-size: 10px;
+    font-size: var(--text-3xs);
   }
 }
 @media (prefers-reduced-motion: reduce) {

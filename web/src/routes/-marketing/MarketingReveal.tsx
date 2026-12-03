@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef, type ComponentPropsWithoutRef } from "react";
 
+import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
+import { watchOnScreen } from "@/lib/on-screen";
+
 export function MarketingReveal({
   delay = 0,
   ...props
@@ -10,7 +13,7 @@ export function MarketingReveal({
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element || entered.current) return;
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const motion = window.matchMedia(REDUCED_MOTION_QUERY);
     const bounds = element.getBoundingClientRect();
     if (motion.matches || (bounds.top < window.innerHeight && bounds.bottom > 0)) {
       entered.current = true;
@@ -19,11 +22,12 @@ export function MarketingReveal({
 
     element.dataset.marketingReveal = "pending";
     let animation: Animation | undefined;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
+    const stopWatching = watchOnScreen(
+      element,
+      (onScreen) => {
+        if (!onScreen || entered.current) return;
         entered.current = true;
-        observer.disconnect();
+        stopWatching();
         element.dataset.marketingReveal = "entered";
         animation = element.animate(
           [
@@ -38,18 +42,17 @@ export function MarketingReveal({
     );
     const finish = () => {
       entered.current = true;
-      observer.disconnect();
+      stopWatching();
       animation?.cancel();
       element.dataset.marketingReveal = "entered";
     };
     const onMotionChange = () => {
       if (motion.matches) finish();
     };
-    observer.observe(element);
     element.addEventListener("focusin", finish);
     motion.addEventListener("change", onMotionChange);
     return () => {
-      observer.disconnect();
+      stopWatching();
       animation?.cancel();
       element.dataset.marketingReveal = "";
       element.removeEventListener("focusin", finish);

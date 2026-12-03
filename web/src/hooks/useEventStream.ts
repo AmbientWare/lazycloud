@@ -11,25 +11,12 @@ const STABLE_CONNECTION_RESET_MS = 30_000;
 export type EventStreamStatus =
   "idle" | "connecting" | "open" | "reconnecting" | "closed" | "error";
 
-/**
- * One connection of a resumable stream. It calls `onOpen` once the server
- * answers, keeps its resume point in `cursor`, which lives as long as the
- * subscription, and resolves "done" when nothing more can arrive or
- * "reconnect" when the server ended a stream that has more to send.
- */
 type StreamConnect = (session: {
   signal: AbortSignal;
   cursor: { value?: string };
   onOpen: () => void;
 }) => Promise<"done" | "reconnect">;
 
-/**
- * Keep a stream connected while `key` is set: reconnect with jittered
- * exponential backoff after a close or a failure, reset the backoff once a
- * connection stays up, and stop on "done" or a client error the server will
- * answer the same way again. A new key starts a new subscription; `connect`
- * is read on each attempt, so it may change between renders.
- */
 export function useReconnectingStream(
   key: string | null,
   connect: StreamConnect,
@@ -121,10 +108,6 @@ export function useReconnectingStream(
   return key === null ? "idle" : status;
 }
 
-/**
- * Follow a server-sent-event endpoint, resuming with `Last-Event-ID` after
- * each reconnect. The latest render's `onEvent` receives every parsed frame.
- */
 export function useEventStream(
   url: string | null,
   {

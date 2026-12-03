@@ -23,8 +23,6 @@ test("canonical marketing routes are public, responsive, and accessible", async 
 
   await page.goto("/");
 
-  // The public route is not behind the sign-in gate. Matched on the gate's
-  // heading rather than its text, so a marketing sign-in link stays legal.
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
 
   const sandboxTab = page.getByRole("tab", { name: "Sandboxes" });
@@ -47,8 +45,6 @@ test("canonical marketing routes are public, responsive, and accessible", async 
     "Marketing accessibility violations",
   ).toEqual([]);
 
-  // Pricing is the one navigation entry with a page behind it, so it links
-  // rather than sitting inert like the destinations that have none.
   await expect(marketingSurface.getByRole("button", { name: "Pricing" })).toHaveCount(0);
   expect(await marketingSurface.locator('a[href="/pricing"]').count()).toBeGreaterThan(0);
 

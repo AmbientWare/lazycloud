@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Fact } from "@/components/shared/Fact";
+import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useLiveNow } from "@/hooks/use-live-now";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel, formatBytes, formatDuration } from "@/lib/format";
+import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import {
   mapKeysQueryOptions,
   mapQueryOptions,
@@ -26,7 +29,6 @@ import { EncodedValuePreview } from "./EncodedValuePreview";
 import { CollectionValueForm, editableJson } from "./CollectionValueForm";
 import { ConfirmCollectionAction, DeleteCollection } from "./CollectionActions";
 
-/** How far `at` lies from now, ticking while it is shown; null when absent. */
 function useDistance(at: string | undefined): string | null {
   const now = useLiveNow(at !== undefined);
   return at === undefined ? null : formatDuration(Math.abs(Date.parse(at) - now));
@@ -50,11 +52,7 @@ export function QueueInspector({ workspace, name }: { workspace: string; name: s
   return (
     <div className="content-transition min-w-0 px-4 py-3">
       <InspectorHeader label="Head message" count={depth} singular="message" />
-      {error ? (
-        <p role="alert" className="mt-2 text-xs text-destructive">
-          {error.message}
-        </p>
-      ) : null}
+      <ActionError error={error} className="mt-2" />
       <CollectionStats items={[{ label: "Oldest", value: oldest ?? "Empty" }]} />
       <div className="mt-3 min-w-0 border-t border-border/60 pt-3">
         <EncodedValuePreview
@@ -109,7 +107,11 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
   const keys = useInfiniteQuery(mapKeysQueryOptions(workspace, name, prefix));
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const nextExpiry = useDistance(map.data?.next_expiry_at);
-  const allKeys = [...new Set(keys.data?.pages.flatMap((page) => page.keys) ?? [])];
+  const { items: allKeys, nextCursor: nextKeysCursor } = selectInfiniteList(
+    keys.data,
+    keys.hasNextPage,
+    (key) => key,
+  );
   const effectiveSelectedKey = selectedKey ?? allKeys[0] ?? null;
   const error = map.error;
   if (error && !map.data) return <PanelError message={error.message} />;
@@ -122,11 +124,7 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
   return (
     <div className="content-transition min-w-0 px-4 py-3">
       <InspectorHeader label="Value" count={keyCount} singular="key" />
-      {error ? (
-        <p role="alert" className="mt-2 text-xs text-destructive">
-          {error.message}
-        </p>
-      ) : null}
+      <ActionError error={error} className="mt-2" />
       <CollectionStats
         items={[
           { label: "Stored", value: formatBytes(map.data.size_bytes) },
@@ -161,7 +159,7 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
             placeholder="Filter keys by prefix"
             value={prefix}
             onChange={(event) => setPrefix(event.target.value)}
-            className="mono mb-2"
+            className="font-mono mb-2"
           />
           <div
             className="max-h-72 overflow-y-auto rounded-md border border-border"
@@ -173,7 +171,7 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
                 type="button"
                 aria-pressed={key === effectiveSelectedKey}
                 onClick={() => setSelectedKey(key)}
-                className={`mono block w-full truncate px-3 py-2 text-left text-xs hover:bg-muted ${key === effectiveSelectedKey ? "bg-muted font-medium" : ""}`}
+                className={`font-mono block w-full truncate px-3 py-2 text-left text-xs hover:bg-muted ${key === effectiveSelectedKey ? "bg-muted font-medium" : ""}`}
               >
                 {key}
               </button>
@@ -184,18 +182,16 @@ export function MapInspector({ workspace, name }: { workspace: string; name: str
               </div>
             ) : null}
             {!keys.isPending && !allKeys.length && !keys.hasNextPage ? (
-              <p className="p-3 text-xs text-muted-foreground">
-                {prefix ? "No matching keys" : "Map is empty"}
-              </p>
+              <PanelEmpty
+                message={prefix ? "No matching keys" : "Map is empty"}
+                detail={prefix ? undefined : "Add a key to store a value."}
+                className="p-3"
+              />
             ) : null}
-            {keys.isError ? (
-              <p role="alert" className="p-3 text-xs text-destructive">
-                {keys.error.message}
-              </p>
-            ) : null}
+            {keys.isError ? <PanelError message={keys.error.message} /> : null}
             <InfiniteScrollBoundary
               key={prefix}
-              nextCursor={keys.data?.pages.at(-1)?.next_cursor}
+              nextCursor={nextKeysCursor}
               loading={keys.isFetchingNextPage}
               error={keys.isFetchNextPageError}
               onLoadMore={() => {
@@ -267,7 +263,7 @@ function MapEntryInspector({
   const editable = editableJson(current) !== null;
   return (
     <div className="content-transition min-w-0">
-      <p className="mono mb-2 break-all text-xs font-medium">{entryKey}</p>
+      <p className="font-mono mb-2 break-all text-xs font-medium">{entryKey}</p>
       <EncodedValuePreview valueBase64={current.value} />
       <p className="mt-2 text-xs text-muted-foreground">
         {current.expires_at
@@ -317,7 +313,7 @@ function InspectorHeader({
   return (
     <div className="flex min-w-0 items-center justify-between gap-3">
       <p className="micro-label truncate">{label}</p>
-      <p className="shrink-0 text-[11px] text-muted-foreground">{countLabel(count, singular)}</p>
+      <p className="shrink-0 text-2xs text-muted-foreground">{countLabel(count, singular)}</p>
     </div>
   );
 }

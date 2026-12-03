@@ -1,0 +1,18 @@
+export const scenePalette = {
+  white: "#ffffff",
+  black: "#000000",
+  glint: "#e8faff",
+  cloudsTint: [0.48, 0.48, 0.48],
+  mascotBody: "#87dcfa",
+  mascotInk: "#092c43",
+  mascotSky: "#c8eeff",
+  mascotGround: "#12324d",
+  mascotKey: "#e4faff",
+  devboxSky: "#e0e5e9",
+  devboxGround: "#111519",
+  devboxKey: "#c2eaf8",
+  devboxFace: ["#263c48", "#141e26", "#1a303b"],
+  devboxCap: "#b1c6d2",
+  devboxSeam: "#456b7b",
+  devboxMark: "#d0dce2",
+} as const;

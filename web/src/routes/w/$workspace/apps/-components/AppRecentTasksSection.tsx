@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { Panel } from "@/components/shared/Panel";
+import { PanelError } from "@/components/shared/PanelError";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { LiveDuration, LiveRelativeTime } from "@/components/shared/LiveTime";
@@ -31,14 +32,12 @@ export function AppRecentTasksSection({
       <Panel
         pending={pending}
         title={<span id="app-recent-tasks-heading">Recent tasks</span>}
-        action={<span className="text-[11px] text-muted-foreground">15 most recent</span>}
+        action={<span className="text-2xs text-muted-foreground">15 most recent</span>}
         className="h-full"
         contentClassName="p-0"
       >
         {error ? (
-          <div className="flex min-h-32 items-center justify-center px-4 text-sm text-destructive">
-            {error}
-          </div>
+          <PanelError message={error} layout="centered" />
         ) : pending ? (
           <RowsSkeleton rows={4} height="h-14" />
         ) : (tasks?.length ?? 0) === 0 ? (
@@ -75,7 +74,7 @@ function RecentRunsList({
             >
               {task.function}
             </Link>
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
               <StubKindIcon kind="function" className="size-3" />
               <Link
                 to="/w/$workspace/apps/$app/workloads/$kind/$name"
@@ -84,11 +83,11 @@ function RecentRunsList({
               >
                 {task.function}
               </Link>
-              {task.version ? <span className="mono shrink-0">v{task.version}</span> : null}
+              {task.version ? <span className="font-mono shrink-0">v{task.version}</span> : null}
             </span>
           </span>
           <StatusChip status={task.status} live={task.status === "running"} />
-          <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
+          <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
             <span>
               Requested <LiveRelativeTime value={task.created_at} />
             </span>

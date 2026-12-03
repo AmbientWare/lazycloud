@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CircleCheck } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { FeedbackKindIcon } from "@/components/shared/FeedbackKindIcon";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
 import type { Schemas } from "@/lib/api/client";
 import { FEEDBACK_KINDS, FEEDBACK_MAX_LENGTH, submitFeedback } from "@/lib/queries/feedback";
 import { cn } from "@/lib/utils";
@@ -23,7 +25,6 @@ const PROMPTS: Record<Kind, string> = {
   support: "What do you need help with?",
 };
 
-/** The counter turns to a warning once this share of the limit is used. */
 const NEAR_LIMIT = 0.9;
 
 export function FeedbackDialog({ onClose }: { onClose: () => void }) {
@@ -92,7 +93,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                 })}
               </div>
               <div>
-                <textarea
+                <Textarea
                   autoFocus
                   aria-label="Message"
                   rows={6}
@@ -107,7 +108,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                     }
                   }}
                   placeholder={PROMPTS[kind]}
-                  className="block w-full resize-y rounded-md border border-input bg-background p-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring"
+                  className="resize-y p-3 leading-relaxed"
                 />
                 <p
                   aria-live="polite"
@@ -119,11 +120,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
                   {message.length.toLocaleString()} / {FEEDBACK_MAX_LENGTH.toLocaleString()}
                 </p>
               </div>
-              {send.isError ? (
-                <p role="alert" className="text-xs text-destructive">
-                  {send.error.message}
-                </p>
-              ) : null}
+              <ActionError error={send.error} />
               <div className="flex items-center justify-end gap-2">
                 <Button
                   type="button"

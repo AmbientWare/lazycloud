@@ -1,10 +1,9 @@
-import type { Schemas } from "@/lib/api/client";
+import { formatDuration, parseMs } from "@/lib/format";
 import type { CallGraphNode } from "@/lib/queries/tasks";
 
 export type TimelineRow = {
   node: CallGraphNode;
   depth: number;
-  /** Vertical tree lines that continue through this row at each ancestor depth. */
   ancestorContinues: boolean[];
   isLastSibling: boolean;
 };
@@ -40,7 +39,6 @@ const TICK_INTERVALS_MS = [
   24 * 60 * 60_000,
 ] as const;
 
-/** Depth-first flatten of the call graph, preserving server child order and branch shape. */
 export function flattenCallGraph(nodes: CallGraphNode[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
   const visit = (
@@ -63,10 +61,6 @@ export function flattenCallGraph(nodes: CallGraphNode[]): TimelineRow[] {
   return rows;
 }
 
-/**
- * Shared time window covering every row: earliest creation to the latest
- * finish, extended to `nowMs` while any task is still unfinished.
- */
 export function timelineDomain(rows: TimelineRow[], nowMs: number): TimeDomain | null {
   let startMs = Number.POSITIVE_INFINITY;
   let endMs = Number.NEGATIVE_INFINITY;
@@ -82,7 +76,6 @@ export function timelineDomain(rows: TimelineRow[], nowMs: number): TimeDomain |
   return { startMs, endMs };
 }
 
-/** Elapsed-time ticks using operationally useful 1/2/5-style intervals. */
 export function axisTicks(domain: TimeDomain, targetIntervals = 4): AxisTick[] {
   const spanMs = domain.endMs - domain.startMs;
   const desiredInterval = spanMs / Math.max(targetIntervals, 1);
@@ -100,46 +93,7 @@ export function axisTicks(domain: TimeDomain, targetIntervals = 4): AxisTick[] {
 
   return offsets.map((offset) => ({
     leftPct: (offset / spanMs) * 100,
-    label: elapsedLabel(offset),
+    label: formatDuration(offset, { minUnit: "s" }),
     timestampMs: domain.startMs + offset,
   }));
-}
-
-export function elapsedLabel(milliseconds: number): string {
-  const seconds = Math.max(milliseconds, 0) / 1_000;
-  if (seconds < 60) return `${formatElapsedNumber(seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    const remainder = Math.round(seconds % 60);
-    return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`;
-  }
-  const hours = Math.floor(minutes / 60);
-  const remainder = minutes % 60;
-  return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
-}
-
-export function statusColor(status: Schemas["TaskStatus"]): string {
-  switch (status) {
-    case "succeeded":
-    case "running":
-      return "var(--positive)";
-    case "queued":
-      return "var(--warning)";
-    case "failed":
-      return "var(--destructive)";
-    case "cancelled":
-      return "var(--muted-foreground)";
-  }
-}
-
-function parseMs(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? null : ms;
-}
-
-function formatElapsedNumber(value: number): string {
-  if (value === 0) return "0";
-  if (value < 10) return value.toFixed(1).replace(/\.0$/, "");
-  return String(Math.round(value));
 }

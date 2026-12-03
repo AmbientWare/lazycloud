@@ -101,7 +101,7 @@ describe("AWS connection dialog", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Forget connection" }));
-    const confirm = screen.getByRole("alertdialog");
+    const confirm = screen.getByRole("dialog");
     expect(sent).toEqual([]);
     fireEvent.click(within(confirm).getByRole("button", { name: "Forget connection" }));
 
@@ -129,7 +129,6 @@ function renderDialog(value: Schemas["AwsConnection"]) {
   return { ...rendered, queryClient };
 }
 
-/** The dialog's buttons, without its close control. */
 function buttonNames() {
   return within(screen.getByRole("dialog"))
     .getAllByRole("button")

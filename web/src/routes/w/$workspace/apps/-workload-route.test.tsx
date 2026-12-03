@@ -8,10 +8,11 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, render, screen } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext } from "@/lib/workspace-context";
+import { stubFetch } from "@/test/fetch";
 import { testQueryClient } from "@/test/query-client";
 
 import { Route as WorkloadRoute } from "./$app_.workloads.$kind.$name";
@@ -24,12 +25,7 @@ const workspace: Schemas["Workspace"] = {
   created_at: "2026-07-21T10:00:00Z",
 };
 
-const fetchMock = vi.fn<typeof fetch>();
-
-beforeEach(() => {
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
-});
+const fetchMock = stubFetch();
 
 it("calls a kind the API does not define not found without asking the server", async () => {
   await renderWorkload("/w/dev/apps/reports/workloads/devbox/box");
@@ -60,7 +56,6 @@ async function renderWorkload(path: string) {
       </WorkspaceContext.Provider>
     ),
   });
-  // As the generated route tree attaches it.
   const page = WorkloadRoute.update({
     id: "/apps/$app_/workloads/$kind/$name",
     path: "/apps/$app/workloads/$kind/$name",

@@ -11,6 +11,7 @@ import {
 } from "@/lib/queries/billing";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
+import { asError } from "@/lib/utils";
 
 type Account = Schemas["BillingAccount"];
 
@@ -34,7 +35,6 @@ function offerAction(published: Schemas["PublishedPlan"], account: Account): Pla
   if (published.id === current.id && published.terms_version === current.terms_version) {
     return "current";
   }
-  // Returning from card setup must not authorize a subscription charge.
   if (published.monthly_nanos > 0 && !account.payment_method_on_file) return "card";
   return published.monthly_nanos < current.monthly_nanos ? "downgrade" : "switch";
 }
@@ -44,7 +44,6 @@ export type BillingSettingsController = {
   isLoading: boolean;
   loadError: Error | null;
   offers: readonly PlanOffer[];
-  /** The GPU models the platform fleet runs, which an offer's models are read against. */
   offeredGpuTypes: readonly string[];
   settling: boolean;
   cancelScheduledChange: () => void;
@@ -97,7 +96,7 @@ export function useBillingSettingsController({
       setLeaving(null);
       toast.error(
         which === "card" ? "Could not open the payment page" : "Could not open billing management",
-        { description: error instanceof Error ? error.message : undefined },
+        { description: asError(error).message },
       );
     });
   };

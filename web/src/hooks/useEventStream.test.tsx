@@ -1,22 +1,9 @@
+import { streamResponse } from "@/test/fetch";
 import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { useEventStream, useReconnectingStream } from "@/hooks/useEventStream";
 import type { ServerSentEvent } from "@/lib/api/sse";
-
-function streamResponse(chunks: string[]): Response {
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
-      controller.close();
-    },
-  });
-  return new Response(body, {
-    status: 200,
-    headers: { "Content-Type": "text/event-stream" },
-  });
-}
 
 describe("useEventStream", () => {
   it("resumes after the last delivered event when the server ends the stream", async () => {

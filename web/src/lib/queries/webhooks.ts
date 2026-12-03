@@ -5,14 +5,12 @@ import { api, ok, type Schemas } from "@/lib/api/client";
 import { LIVE_LIST_MAX_PAGES, nextListCursor } from "./infinite-list";
 import { workspaceQueryKeys } from "./workspace-keys";
 
-/** How often an open delivery list rereads while a delivery is still being sent. */
 const PENDING_DELIVERY_POLL_MS = 3_000;
 
 const webhookPath = (workspace: string, webhook: string) => ({
   params: { path: { workspace, webhook } },
 });
 
-/** The workspace's webhooks, oldest first, a page at a time. */
 export function webhooksQueryOptions(workspace: string) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.webhooks.list(workspace),
@@ -29,8 +27,6 @@ export function webhooksQueryOptions(workspace: string) {
   });
 }
 
-/** The webhook's deliveries, newest first, a page at a time. The pages reread
- * while the newest page still has a delivery being sent. */
 export function webhookDeliveriesQueryOptions(workspace: string, webhook: string) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.webhooks.deliveries(workspace, webhook),

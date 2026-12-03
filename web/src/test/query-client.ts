@@ -1,4 +1,5 @@
-import { QueryClient, type QueryClientConfig } from "@tanstack/react-query";
+import { createElement, type PropsWithChildren } from "react";
+import { QueryClient, QueryClientProvider, type QueryClientConfig } from "@tanstack/react-query";
 import { onTestFinished } from "vitest";
 
 export function testQueryClient(config: QueryClientConfig = {}): QueryClient {
@@ -12,4 +13,9 @@ export function testQueryClient(config: QueryClientConfig = {}): QueryClient {
   });
   onTestFinished(() => client.clear());
   return client;
+}
+
+export function queryClientWrapper(queryClient: QueryClient) {
+  return ({ children }: PropsWithChildren) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
 }

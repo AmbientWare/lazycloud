@@ -2,6 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { activityStart } from "@/lib/activity-window";
 import { ApiError, api, ok, type Schemas } from "@/lib/api/client";
+import type { operations } from "@/lib/api/generated/openapi";
 
 import {
   allPages,
@@ -16,20 +17,22 @@ import {
   workspaceQueryKeys,
 } from "./workspace-keys";
 
-/** Every page of a cursor listing, for a list that answers a whole view. */
-/** Deployed workloads, by app and name, of the workspace or one app. */
+export function listWorkloadsPage(
+  workspace: string,
+  query: operations["listWorkloads"]["parameters"]["query"],
+): Promise<Schemas["WorkloadPage"]> {
+  return ok(
+    api.GET("/v1/workspaces/{workspace}/workloads", { params: { path: { workspace }, query } }),
+  );
+}
+
 export function listWorkloads(workspace: string, app?: string): Promise<Schemas["Workload"][]> {
   return allPages(async (cursor) => {
-    const page = await ok(
-      api.GET("/v1/workspaces/{workspace}/workloads", {
-        params: { path: { workspace }, query: { app, limit: 1000, cursor } },
-      }),
-    );
+    const page = await listWorkloadsPage(workspace, { app, limit: 1000, cursor });
     return { items: page.workloads, next: page.next_cursor };
   });
 }
 
-/** Deployed workloads of the workspace, or of one app, newest deploy first. */
 export function workloadsQueryOptions(workspace: string, app?: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.workloads.list(workspace, app ?? null),
@@ -46,7 +49,6 @@ export function newestFirst(workloads: Schemas["Workload"][]): Schemas["Workload
   return [...workloads].sort((left, right) => deployedAt(right).localeCompare(deployedAt(left)));
 }
 
-/** Whether the workload admits work: started, in a running app, on a deployed version. */
 export function workloadRunning(workload: Schemas["Workload"]): boolean {
   return workload.state === "active" && workload.app_state !== "paused";
 }
@@ -59,12 +61,10 @@ const WORKLOAD_KINDS = {
   sandbox: true,
 } satisfies Record<Schemas["WorkloadKind"], true>;
 
-/** Whether a route's kind segment names a workload kind the API addresses. */
 export function isWorkloadKind(kind: string): kind is Schemas["WorkloadKind"] {
   return Object.hasOwn(WORKLOAD_KINDS, kind);
 }
 
-/** Whether the app deploys no live workload of that kind and name. */
 export function workloadNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
@@ -76,7 +76,6 @@ const workloadPath = (workspace: string, { app, kind, name }: WorkloadRef) => ({
   name,
 });
 
-/** One deployed workload, the definition its active version runs and where it answers. */
 export function workloadQueryOptions(workspace: string, workload: WorkloadRef) {
   return queryOptions({
     queryKey: workspaceQueryKeys.workloads.detail(workspace, workload),
@@ -92,17 +91,12 @@ export function workloadQueryOptions(workspace: string, workload: WorkloadRef) {
   });
 }
 
-/**
- * Where the workload answers callers: an endpoint or ASGI app on its own
- * host, a function on this origin's invoke operation.
- */
 export function invokeUrl(workspace: string, { workload, http }: Schemas["WorkloadDetail"]) {
   if (http) return http.url;
   const [ws, app, name] = [workspace, workload.app, workload.name].map(encodeURIComponent);
   return `${window.location.origin}/v1/workspaces/${ws}/apps/${app}/workloads/function/${name}/invoke`;
 }
 
-/** The workload's deployed versions, newest first. */
 export function versionsInfiniteQueryOptions(workspace: string, workload: WorkloadRef) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.workloads.versions(workspace, workload),
@@ -130,7 +124,6 @@ export function selectVersionList(
   return selectInfiniteList(data, hasNextPage, (version) => String(version.version));
 }
 
-/** Run time percentiles, outcomes and cold starts per hour over the drawn activity window. */
 export function performanceQueryOptions(workspace: string, workload: Schemas["Workload"]) {
   const windowSeconds = 3600;
   return queryOptions({
@@ -149,7 +142,6 @@ export function performanceQueryOptions(workspace: string, workload: Schemas["Wo
   });
 }
 
-/** Starts the workload, on `version` when one is named, which then becomes the active one. */
 export function startWorkloadMutationOptions(
   workspace: string,
   workload: WorkloadRef,
@@ -177,7 +169,6 @@ export function stopWorkloadMutationOptions(workspace: string, workload: Workloa
   };
 }
 
-/** Deletes the workload with every version of it. */
 export function deleteWorkloadMutationOptions(workspace: string, workload: WorkloadRef) {
   return {
     mutationFn: () =>
@@ -189,7 +180,6 @@ export function deleteWorkloadMutationOptions(workspace: string, workload: Workl
   };
 }
 
-/** Holds a pod at a number of containers until the next scale. */
 export function scaleWorkloadMutationOptions(workspace: string, workload: WorkloadRef) {
   return {
     mutationFn: (containers: number) =>
@@ -202,7 +192,6 @@ export function scaleWorkloadMutationOptions(workspace: string, workload: Worklo
   };
 }
 
-/** The phases a devbox rests in; in every other one it is on its way to one of these. */
 export const SETTLED_DEVBOX_PHASES = new Set<Schemas["DevboxPhase"]>([
   "running",
   "stopped",
@@ -211,17 +200,10 @@ export const SETTLED_DEVBOX_PHASES = new Set<Schemas["DevboxPhase"]>([
 const SETTLED_DEVBOX_REFRESH_MS = 15_000;
 const CHANGING_DEVBOX_REFRESH_MS = 3_000;
 
-/** A devbox is always a pod, so its app and name address it. */
 type DevboxRef = Pick<WorkloadRef, "app" | "name">;
 
 const devboxPath = (workspace: string, { app, name }: DevboxRef) => ({ workspace, app, name });
 
-/**
- * A devbox's status. Connections and the idle deadline change without a
- * workspace change, so it refreshes on an interval: quickly while the devbox
- * is changing state or the caller waits for a change it asked for, slowly
- * once it has settled.
- */
 export function devboxQueryOptions(
   workspace: string,
   devbox: DevboxRef,
@@ -244,7 +226,6 @@ export function devboxQueryOptions(
   });
 }
 
-/** Starts the devbox now; the server answers with its status without waiting. */
 export function startDevboxMutationOptions(workspace: string, devbox: DevboxRef) {
   return {
     mutationFn: () =>
@@ -256,7 +237,6 @@ export function startDevboxMutationOptions(workspace: string, devbox: DevboxRef)
   };
 }
 
-/** Stops the devbox's container now; its workload stays on. */
 export function stopDevboxMutationOptions(workspace: string, devbox: DevboxRef) {
   return {
     mutationFn: () =>

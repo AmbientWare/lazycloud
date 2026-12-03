@@ -57,7 +57,7 @@ export function DevboxSection() {
       <div className="devbox-layout">
         <div className="devbox-art-space" aria-hidden="true" />
         <div className="devbox-copy">
-          <h2 id="devboxes-title">
+          <h2 id="devboxes-title" className="text-title">
             <em>A computer</em> for every coding agent.
           </h2>
           <p className="devbox-intro">

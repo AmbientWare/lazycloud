@@ -5,11 +5,13 @@ import { SquareTerminal } from "lucide-react";
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { PanelError } from "@/components/shared/PanelError";
+import { StatusChip } from "@/components/shared/StatusChip";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Skeleton } from "@/components/ui/skeleton";
-import { countLabel, formatKind } from "@/lib/format";
+import type { Schemas } from "@/lib/api/client";
+import { countLabel, workloadKindLabel } from "@/lib/format";
 import {
   appSummariesQueryOptions,
   deleteAppMutationOptions,
@@ -39,8 +41,6 @@ function AppsPage() {
       title="Apps"
       pending={apps.isPending}
       description={
-        // Gated on the data rather than on pending alone: reported as three
-        // zeroes, a failed read of the workspace reads as an empty workspace.
         apps.data ? (
           <PageFacts
             items={[
@@ -87,8 +87,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
   const latest = workloads[0];
   const lastDeployedAt = latest ? deployedAt(latest) : app.created_at;
   const active = app.state === "active";
-  // Devboxes are counted on their own, not as pods.
-  const kindCounts = new Map<string, number>();
+  const kindCounts = new Map<Schemas["WorkloadKind"], number>();
   let devboxCount = 0;
   for (const workload of workloads) {
     if (workload.role === "devbox") devboxCount++;
@@ -109,16 +108,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-2">
               <h3 className="truncate text-base font-semibold text-foreground">{app.name}</h3>
-              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    active ? "bg-positive" : "bg-muted-foreground",
-                  )}
-                  aria-hidden="true"
-                />
-                {active ? "Active" : "Inactive"}
-              </span>
+              <StatusChip status={active ? "Active" : "Inactive"} live={active} />
             </div>
             <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span className="shrink-0">Latest workload</span>
@@ -126,7 +116,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
               {latest ? (
                 <span className="flex min-w-0 items-center gap-1.5 text-foreground">
                   <StubKindIcon kind={latest.kind} className="size-3.5" />
-                  <span className="mono truncate">{latest.name}</span>
+                  <span className="font-mono truncate">{latest.name}</span>
                 </span>
               ) : (
                 <span>None</span>
@@ -138,7 +128,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
         <section className="mt-6" aria-label="24 hour activity">
           <div className="micro-label">Tasks · 24 hours</div>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="readout text-xl leading-none text-foreground">
+            <span className="readout text-figure text-foreground">
               {activity.total.toLocaleString()}
             </span>
             <span
@@ -170,15 +160,15 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
           {workloadKinds.map(([kind, count]) => (
             <span key={kind} className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <StubKindIcon kind={kind} className="size-3.5" />
-              <span>{formatKind(kind)}</span>
-              <span className="mono tabular-nums text-foreground">{count}</span>
+              <span>{workloadKindLabel(kind)}</span>
+              <span className="font-mono tabular-nums text-foreground">{count}</span>
             </span>
           ))}
           {devboxCount > 0 ? (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <SquareTerminal className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{devboxCount === 1 ? "Devbox" : "Devboxes"}</span>
-              <span className="mono tabular-nums text-foreground">{devboxCount}</span>
+              <span className="font-mono tabular-nums text-foreground">{devboxCount}</span>
             </span>
           ) : null}
           {workloadKinds.length === 0 && devboxCount === 0 ? (
@@ -195,8 +185,7 @@ function AppCard({ item, workspace }: { item: AppSummary; workspace: string }) {
             description="This permanently deletes the app and stops its deployments and containers."
             cancelLabel="Keep app"
             remove={deleteAppMutationOptions(workspace, app.name).mutationFn}
-            triggerClassName="size-7 bg-card/85"
-            menuClassName="w-44"
+            triggerClassName="bg-card/85"
           />
         ) : null}
       </div>
@@ -208,7 +197,7 @@ function AppCardsSkeleton() {
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
       {Array.from({ length: 6 }, (_, index) => (
-        <div key={index} className="panel min-h-[17.5rem] rounded-md bg-card p-4">
+        <div key={index} className="panel min-h-[17.5rem] rounded-md p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="space-y-2">
               <Skeleton className="h-4 w-36" />

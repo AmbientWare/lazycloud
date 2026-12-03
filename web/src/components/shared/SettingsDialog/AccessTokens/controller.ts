@@ -1,10 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import {
-  useInfiniteQuery,
-  useQueryClient,
-  type InfiniteData,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import type { Schemas } from "@/lib/api/client";
 import {
@@ -13,23 +8,27 @@ import {
   tokensQueryOptions,
   type CreateTokenInput,
 } from "@/lib/queries/tokens";
+import {
+  prependListItem,
+  selectInfiniteList,
+  updateListItems,
+  type InfiniteListQueryData,
+} from "@/lib/queries/infinite-list";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
+import { asError } from "@/lib/utils";
 
 type Token = Schemas["Token"];
-type TokenPages = InfiniteData<Schemas["TokenList"]>;
+type TokenPages = InfiniteListQueryData<Token>;
 
 type CreateMode = "closed" | "drafting" | "creating" | "issued" | "error";
 type ActionMode = "idle" | "running" | "error";
 
-/** A secret and just enough of its record to name what was created. */
 export type IssuedToken = {
   secret: string;
   name: string;
   prefix: string;
 };
 
-// Unions rather than one wide record: the secret exists in exactly one state, so
-// there is no shape where a stale secret can survive alongside another mode.
 type CreateState =
   | { mode: "closed" | "drafting" | "creating" }
   | { mode: "issued"; issued: IssuedToken }
@@ -75,10 +74,11 @@ const IDLE: ControllerState = {
 export function useAccessTokensController(showDeviceTokens: boolean): AccessTokensController {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery(tokensQueryOptions(showDeviceTokens));
-  const tokens = useMemo(() => uniqueTokens(query.data), [query.data]);
+  const { items: tokens, nextCursor } = useMemo(
+    () => selectInfiniteList(query.data, query.hasNextPage, (token) => token.id),
+    [query.data, query.hasNextPage],
+  );
   const [state, setState] = useState<ControllerState>(IDLE);
-  // One command at a time, so a double submit cannot mint two credentials or
-  // revoke twice.
   const commandRunning = useRef(false);
 
   const beginCreate = () => {
@@ -120,21 +120,16 @@ export function useAccessTokensController(showDeviceTokens: boolean): AccessToke
       });
   };
 
-  /** Drops the only copy of the secret the browser holds. */
   const dismissIssued = () => {
     if (state.create.mode !== "issued") return;
     setState(IDLE);
   };
 
-  /** Asked for once the row's control has confirmed it. */
   const revoke = (token: Token) => {
     if (commandRunning.current || state.create.mode !== "closed") return;
     const tokenId = token.id;
     commandRunning.current = true;
     setState({ create: { mode: "closed" }, action: { mode: "running", tokenId } });
-    // Revoked rather than removed: the row is the only record the account has that
-    // the credential existed and when it stopped working. The server stops listing
-    // it, so it leaves the table either way.
     void revokeToken(tokenId)
       .then(() => removeTokenRecord(queryClient, tokenId))
       .then(() => setState(IDLE))
@@ -153,7 +148,7 @@ export function useAccessTokensController(showDeviceTokens: boolean): AccessToke
     tokens,
     isLoading: query.isPending,
     loadError: query.error,
-    nextCursor: query.hasNextPage ? query.data?.pages.at(-1)?.next_cursor : undefined,
+    nextCursor,
     loadingMore: query.isFetchingNextPage,
     loadMoreError: query.isFetchNextPageError,
     loadMore: () => void query.fetchNextPage(),
@@ -172,45 +167,22 @@ export function useAccessTokensController(showDeviceTokens: boolean): AccessToke
   };
 }
 
-/** A token created while later pages load can appear twice; the first copy wins. */
-function uniqueTokens(data: TokenPages | undefined): Token[] {
-  const seen = new Set<string>();
-  const tokens: Token[] = [];
-  for (const token of (data?.pages ?? []).flatMap((page) => page.tokens)) {
-    if (seen.has(token.id)) continue;
-    seen.add(token.id);
-    tokens.push(token);
-  }
-  return tokens;
-}
-
 function isDraftable(mode: CreateMode): boolean {
   return mode === "drafting" || mode === "error";
 }
 
-/** Newest first, matching the order the server pages in, so the row lands where it will stay. */
 function insertTokenRecord(queryClient: QueryClient, record: Token): void {
-  queryClient.setQueriesData<TokenPages>({ queryKey: accountQueryKeys.tokens() }, (current) => {
-    if (!current) return current;
-    const [first, ...rest] = withoutToken(current.pages, record.id);
-    if (!first) return current;
-    return { ...current, pages: [{ ...first, tokens: [record, ...first.tokens] }, ...rest] };
-  });
+  queryClient.setQueriesData<TokenPages>({ queryKey: accountQueryKeys.tokens() }, (current) =>
+    prependListItem(withoutToken(current, record.id), record),
+  );
 }
 
 function removeTokenRecord(queryClient: QueryClient, tokenId: string): void {
   queryClient.setQueriesData<TokenPages>({ queryKey: accountQueryKeys.tokens() }, (current) =>
-    current ? { ...current, pages: withoutToken(current.pages, tokenId) } : current,
+    withoutToken(current, tokenId),
   );
 }
 
-function withoutToken(pages: Schemas["TokenList"][], tokenId: string): Schemas["TokenList"][] {
-  return pages.map((page) => ({
-    ...page,
-    tokens: page.tokens.filter((token) => token.id !== tokenId),
-  }));
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
+function withoutToken(current: TokenPages | undefined, tokenId: string): TokenPages | undefined {
+  return updateListItems(current, (token) => (token.id === tokenId ? null : token));
 }

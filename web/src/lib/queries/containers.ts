@@ -15,7 +15,6 @@ import {
   workspaceQueryKeys,
 } from "./workspace-keys";
 
-/** The containers of the workload's releases, newest first; `live` keeps those not stopped. */
 export function containersQueryOptions(
   workspace: string,
   workload: WorkloadRef & { id: string },
@@ -75,7 +74,6 @@ export function stopContainerMutationOptions(workspace: string, containerId: str
   });
 }
 
-/** The container's last hour of life, at the finest step the API keeps. */
 export function containerMetricsQueryOptions(
   workspace: string,
   containerId: string,
@@ -90,34 +88,42 @@ export function containerMetricsQueryOptions(
           signal,
         }),
       ),
-    // Hosts sample every 5 seconds; samples are not change events.
     refetchInterval: live ? 5_000 : false,
   });
 }
 
-/**
- * When the container waited for a host, each start stage and the drain. A
- * stage changes with the container's state, so the change stream refreshes
- * this and nothing polls it. A container without a record answers null.
- */
+async function containerLifecycles(
+  workspace: string,
+  ids: string[],
+  signal: AbortSignal,
+): Promise<Schemas["ContainerLifecycle"][]> {
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += 200) {
+    batches.push(ids.slice(index, index + 200));
+  }
+  const pages = await Promise.all(
+    batches.map((container_ids) =>
+      ok(
+        api.POST("/v1/workspaces/{workspace}/containers/lifecycles", {
+          params: { path: { workspace } },
+          body: { container_ids },
+          signal,
+        }),
+      ),
+    ),
+  );
+  return pages.flatMap((page) => page.lifecycles);
+}
+
 export function containerLifecycleQueryOptions(workspace: string, containerId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.containers.lifecycle(workspace, containerId),
-    queryFn: async ({ signal }): Promise<Schemas["ContainerLifecycle"] | null> => {
-      const page = await ok(
-        api.POST("/v1/workspaces/{workspace}/containers/lifecycles", {
-          params: { path: { workspace } },
-          body: { container_ids: [containerId] },
-          signal,
-        }),
-      );
-      return page.lifecycles[0] ?? null;
-    },
+    queryFn: async ({ signal }): Promise<Schemas["ContainerLifecycle"] | null> =>
+      (await containerLifecycles(workspace, [containerId], signal))[0] ?? null,
     meta: workspaceLiveQueryMeta(false),
   });
 }
 
-/** The lifecycles of a call graph's containers, up to 200 a call. */
 export function containerLifecyclesQueryOptions(
   workspace: string,
   rootTaskId: string,
@@ -127,24 +133,7 @@ export function containerLifecyclesQueryOptions(
   const ids = [...new Set(containerIds)].sort();
   return queryOptions({
     queryKey: [...workspaceQueryKeys.tasks.callGraph(workspace, rootTaskId), "lifecycle", ids],
-    queryFn: async ({ signal }): Promise<Schemas["ContainerLifecycle"][]> => {
-      const batches: string[][] = [];
-      for (let index = 0; index < ids.length; index += 200) {
-        batches.push(ids.slice(index, index + 200));
-      }
-      const pages = await Promise.all(
-        batches.map((container_ids) =>
-          ok(
-            api.POST("/v1/workspaces/{workspace}/containers/lifecycles", {
-              params: { path: { workspace } },
-              body: { container_ids },
-              signal,
-            }),
-          ),
-        ),
-      );
-      return pages.flatMap((page) => page.lifecycles);
-    },
+    queryFn: ({ signal }) => containerLifecycles(workspace, ids, signal),
     enabled: ids.length > 0,
     meta: workspaceLiveQueryMeta(false, live),
   });

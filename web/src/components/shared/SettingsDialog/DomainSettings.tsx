@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 
-import { useCopyToClipboard } from "@/components/shared/CopyButton/useCopyToClipboard";
+import { ActionError } from "@/components/shared/ActionError";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { CopyId } from "@/components/shared/CopyId";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
+import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
 import {
   customDomainsQueryOptions,
@@ -97,19 +99,17 @@ export function DomainSettings({ onUpgrade }: { onUpgrade: () => void }) {
       }
     >
       {billing.error || (domains.error && !domains.isFetchNextPageError) ? (
-        <p className="border-b border-border/80 px-4 py-2 text-sm text-destructive" role="alert">
-          {(billing.error ?? domains.error)?.message}
-        </p>
-      ) : failure ? (
-        <p className="border-b border-border/80 px-4 py-2 text-[11px] text-destructive">
-          {failure}
-        </p>
-      ) : null}
+        <ApiErrorNotice
+          error={billing.error ?? domains.error}
+          title="Could not load domains"
+          compact
+          className="border-b border-border/80"
+        />
+      ) : (
+        <ActionError error={failure} className="border-b border-border/80 px-4 py-2" />
+      )}
       {domains.isPending || billing.isPending ? (
-        <div className="space-y-2 p-4">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-8 w-full" />
-        </div>
+        <RowsSkeleton rows={2} height="h-8" />
       ) : rows.length === 0 ? (
         <PanelEmpty
           message="No domains yet"
@@ -161,15 +161,10 @@ function DomainRow({
           <span className="truncate text-sm text-foreground">{domain.hostname}</span>
           <StatusChip status={domain.phase} />
         </div>
-        {/* The one thing the customer has to act on, so it is shown until it stops
-            mattering, and shown as the record they have to create rather than as prose
-            they would have to translate into one. */}
         {domain.phase !== "ready" && domain.cname_target ? (
           <DnsInstructions domain={domain} />
         ) : null}
-        {domain.error_message ? (
-          <p className="mt-0.5 text-[11px] text-destructive">{domain.error_message}</p>
-        ) : null}
+        <ActionError error={domain.error_message} className="mt-0.5" />
       </div>
       <Button
         variant="ghost"
@@ -184,28 +179,27 @@ function DomainRow({
   );
 }
 
-/** The record to create, laid out the way a DNS form asks for it. */
 function DnsInstructions({ domain }: { domain: Domain }) {
   return (
     <div className="mt-1.5 space-y-1.5">
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-2xs text-muted-foreground">
         Add this record with your DNS provider. Changes may take a few minutes.
       </p>
       <dl className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1">
-        <dt className="text-[11px] text-muted-foreground">Type</dt>
-        <dd className="mono text-[11px] text-foreground">CNAME</dd>
-        <dt className="text-[11px] text-muted-foreground">Name</dt>
+        <dt className="text-2xs text-muted-foreground">Type</dt>
+        <dd className="font-mono text-2xs text-foreground">CNAME</dd>
+        <dt className="text-2xs text-muted-foreground">Name</dt>
         <dd>
-          <CopyValue value={domain.hostname} label="record name" />
+          <CopyId value={domain.hostname} label="record name" />
         </dd>
-        <dt className="text-[11px] text-muted-foreground">Target</dt>
+        <dt className="text-2xs text-muted-foreground">Target</dt>
         <dd>
-          <CopyValue value={domain.cname_target} label="record target" />
+          <CopyId value={domain.cname_target} label="record target" />
         </dd>
       </dl>
       {domain.required_records.length > 0 ? (
         <div className="space-y-1">
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             {domain.required_records.length === 1
               ? "Add this record to verify domain ownership:"
               : "Add these records to verify domain ownership:"}
@@ -215,40 +209,20 @@ function DnsInstructions({ domain }: { domain: Domain }) {
               key={`${record.type}:${record.name}:${record.value}`}
               className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1"
             >
-              <dt className="text-[11px] text-muted-foreground">Type</dt>
-              <dd className="mono text-[11px] text-foreground">{record.type}</dd>
-              <dt className="text-[11px] text-muted-foreground">Name</dt>
+              <dt className="text-2xs text-muted-foreground">Type</dt>
+              <dd className="font-mono text-2xs text-foreground">{record.type}</dd>
+              <dt className="text-2xs text-muted-foreground">Name</dt>
               <dd>
-                <CopyValue value={record.name} label="record name" />
+                <CopyId value={record.name} label="record name" />
               </dd>
-              <dt className="text-[11px] text-muted-foreground">Value</dt>
+              <dt className="text-2xs text-muted-foreground">Value</dt>
               <dd>
-                <CopyValue value={record.value} label="record value" />
+                <CopyId value={record.value} label="record value" />
               </dd>
             </dl>
           ))}
         </div>
       ) : null}
     </div>
-  );
-}
-
-function CopyValue({ value, label }: { value: string; label: string }) {
-  const { copied, copy } = useCopyToClipboard(value);
-  return (
-    <button
-      type="button"
-      aria-label={`Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-      onClick={copy}
-      className="mono inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
-    >
-      <span className="truncate">{value}</span>
-      {copied ? (
-        <Check className="size-3 shrink-0 text-positive" />
-      ) : (
-        <Copy className="size-3 shrink-0 opacity-60" />
-      )}
-    </button>
   );
 }

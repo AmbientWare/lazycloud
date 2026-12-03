@@ -28,7 +28,6 @@ function changeFrame(sequence: number): string {
   return `id: ${sequence}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-/** One open server-sent-event response the test writes frames into. */
 function openStream() {
   const encoder = new TextEncoder();
   let sink: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -118,7 +117,6 @@ describe("workspace live updates", () => {
     const { summaryFetches, view } = await mountProvider(fetchMock);
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/v1/workspaces/dev/changes/stream");
 
-    // A resumed stream skips the reconcile on open; the reset is what reloads.
     stream.write(changeFrame(1));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(16_000);

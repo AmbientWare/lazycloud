@@ -1,12 +1,11 @@
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeTone } from "@/components/ui/badge";
 import type { Schemas } from "@/lib/api/client";
+import { humanize } from "@/lib/format";
 import { capacityBadge } from "@/lib/machine-lifecycle";
 
 type MachineLifecycle = Schemas["MachineLifecycle"];
 
-type Tone = "success" | "warning" | "danger" | "muted";
-
-const tones: Record<MachineLifecycle, Tone> = {
+const tones: Record<MachineLifecycle, BadgeTone> = {
   requested: "warning",
   provisioning: "warning",
   booting: "warning",
@@ -21,29 +20,13 @@ const tones: Record<MachineLifecycle, Tone> = {
   failed: "danger",
 };
 
-const labels: Record<MachineLifecycle, string> = {
-  requested: "Requested",
-  provisioning: "Provisioning",
-  booting: "Booting",
-  joining: "Joining",
-  ready: "Ready",
-  draining: "Draining",
-  stopping: "Stopping",
-  stopped: "Stopped",
-  resuming: "Resuming",
-  terminating: "Terminating",
-  deleted: "Deleted",
-  failed: "Failed",
-};
-
-/** The one chip for where a machine is in its life; the row beside it carries the message. */
 export function LifecycleChip({ lifecycle }: { lifecycle: MachineLifecycle }) {
   return (
     <Badge tone={tones[lifecycle]} className="gap-1.5">
       {lifecycle === "ready" ? (
         <span className="pulse-live size-1.5 rounded-full bg-current" aria-hidden="true" />
       ) : null}
-      {labels[lifecycle]}
+      {humanize(lifecycle)}
     </Badge>
   );
 }

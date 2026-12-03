@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Check, ChevronRight, Loader2, Minus, Plus, Server } from "lucide-react";
+import { Check, ChevronRight, Minus, Plus, Server } from "lucide-react";
 import { toast } from "sonner";
 
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
+import { TitledRowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { PanelError } from "@/components/shared/PanelError";
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { StatusChip } from "@/components/shared/StatusChip";
@@ -17,12 +18,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel } from "@/lib/format";
 import { useLiveNow } from "@/hooks/use-live-now";
 import { scaleWorkloadMutationOptions, workloadRunning } from "@/lib/queries/deployments";
-import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
+import { invalidateWorkloadState } from "@/lib/queries/apps";
 
 import { podInstanceUptime } from "./pod-instance-format";
 
@@ -61,9 +61,7 @@ export function PodInstances({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/80 px-3 py-2">
-        {/* The header already states how many are running; what it cannot say is
-            how many the Pod was told to hold. */}
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {countLabel(active, "active", "active")} · {configuredReplicaLabel(workload)} configured
         </p>
         <InstanceControls
@@ -83,7 +81,7 @@ export function PodInstances({
           aria-label="Pod instances"
         >
           {loading ? (
-            <InstanceListSkeleton />
+            <TitledRowsSkeleton rows={3} />
           ) : error ? (
             <PanelError message={error.message} />
           ) : instances.length ? (
@@ -162,29 +160,18 @@ function ReplicaControl({
   const scale = useMutation({
     ...scaleWorkloadMutationOptions(workspace, workload),
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: workspaceQueryKeys.workloads.root(workspace),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: workspaceQueryKeys.containers.root(workspace),
-          refetchType: "active",
-        }),
-        queryClient.invalidateQueries({
-          queryKey: workspaceQueryKeys.apps.detail(workspace, workload.app),
-        }),
-      ]);
+      await invalidateWorkloadState(queryClient, workspace);
       setDraft(null);
-      toast.success(`Configured ${replicas} ${replicas === 1 ? "replica" : "replicas"}`);
+      toast.success(`Configured ${countLabel(replicas, "replica")}`);
     },
     onError: (error) => toast.error("Pod could not be scaled", { description: error.message }),
   });
 
-  // Only an active pod of an active app scales.
   if (!workloadRunning(workload)) {
     return (
       <div className="text-right text-xs text-muted-foreground">
-        <span className="mono text-foreground">{configuredReplicaLabel(workload)}</span> configured
+        <span className="font-mono text-foreground">{configuredReplicaLabel(workload)}</span>{" "}
+        configured
       </div>
     );
   }
@@ -196,8 +183,7 @@ function ReplicaControl({
       <Button
         type="button"
         variant="outline"
-        size="icon"
-        className="size-7"
+        size="icon-sm"
         aria-label="Decrease replicas"
         title="Decrease replicas"
         disabled={scale.isPending || replicas === 0}
@@ -208,15 +194,14 @@ function ReplicaControl({
       <output
         aria-label="Configured replicas"
         aria-live="polite"
-        className="mono flex h-7 w-10 items-center justify-center rounded-md border border-input bg-background px-1 text-center text-xs tabular-nums"
+        className="font-mono flex h-7 w-10 items-center justify-center rounded-md border border-input bg-muted px-1 text-center text-xs tabular-nums"
       >
         {replicas}
       </output>
       <Button
         type="button"
         variant="outline"
-        size="icon"
-        className="size-7"
+        size="icon-sm"
         aria-label="Increase replicas"
         title="Increase replicas"
         disabled={scale.isPending}
@@ -229,14 +214,11 @@ function ReplicaControl({
         size="sm"
         className="w-16 gap-1 px-1"
         aria-label="Apply"
-        disabled={!changed || scale.isPending}
+        pending={scale.isPending}
+        icon={scale.isSuccess ? <Check /> : null}
+        disabled={!changed}
         onClick={() => scale.mutate(replicas)}
       >
-        {scale.isPending ? (
-          <Loader2 className="animate-spin" />
-        ) : scale.isSuccess ? (
-          <Check />
-        ) : null}
         Apply
       </Button>
     </div>
@@ -257,11 +239,7 @@ function InstanceStatusFilter({
         if (next === "active" || next === "all") onChange(next);
       }}
     >
-      <SelectTrigger
-        aria-label="Instance status"
-        size="sm"
-        className="h-7 w-20 bg-background px-2 text-xs"
-      >
+      <SelectTrigger aria-label="Instance status" size="sm" className="h-7 w-20 px-2 text-xs">
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
@@ -274,7 +252,7 @@ function InstanceStatusFilter({
 
 function InstanceListHeader() {
   return (
-    <div className="hidden min-h-9 shrink-0 grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem] items-center gap-3 border-b border-border/80 px-3 text-[10px] font-medium text-muted-foreground lg:grid">
+    <div className="hidden min-h-9 shrink-0 grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem] items-center gap-3 border-b border-border/80 px-3 text-2xs font-medium text-muted-foreground lg:grid">
       <span>Instance</span>
       <span>State</span>
       <span>Uptime</span>
@@ -308,7 +286,7 @@ function InstanceRow({
         className="group grid min-h-12 grid-cols-[minmax(8rem,1fr)_auto] items-center gap-x-3 px-3 py-2 text-left outline-none transition-colors hover:bg-accent/55 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem]"
       >
         <span className="min-w-0">
-          <span className="mono block truncate text-sm font-medium">{container.id}</span>
+          <span className="font-mono block truncate text-sm font-medium">{container.id}</span>
           <span className="mt-1 block lg:hidden">
             <StatusChip status={container.state} live={running} />
           </span>
@@ -316,7 +294,7 @@ function InstanceRow({
         <span className="hidden lg:block">
           <StatusChip status={container.state} live={running} />
         </span>
-        <span className="mono hidden truncate text-xs tabular-nums text-muted-foreground lg:block">
+        <span className="font-mono hidden truncate text-xs tabular-nums text-muted-foreground lg:block">
           {podInstanceUptime(container, now)}
         </span>
         <ChevronRight
@@ -328,26 +306,6 @@ function InstanceRow({
   );
 }
 
-function InstanceListSkeleton() {
-  return (
-    <div aria-hidden="true">
-      {Array.from({ length: 3 }, (_, index) => (
-        <div
-          key={index}
-          className="flex min-h-12 items-center gap-3 border-b border-border/70 px-3"
-        >
-          <div className="min-w-0 flex-1 space-y-2">
-            <Skeleton className="h-3.5 w-24" />
-            <Skeleton className="h-3 w-16" />
-          </div>
-          <Skeleton className="h-4 w-4" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Serving first, then starting, then draining and stopped; newest first within each. */
 function orderInstances(containers: Schemas["Container"][]): Schemas["Container"][] {
   return [...containers].sort((left, right) => {
     const stateOrder = STATE_RANK[left.state] - STATE_RANK[right.state];

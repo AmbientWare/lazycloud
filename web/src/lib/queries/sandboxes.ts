@@ -1,24 +1,29 @@
 import { mutationOptions, queryOptions } from "@tanstack/react-query";
 
-import { api, ok } from "@/lib/api/client";
+import { api, ok, type Schemas } from "@/lib/api/client";
+import type { operations } from "@/lib/api/generated/openapi";
 
 import { criticalLiveQueryMeta, workspaceQueryKeys } from "./workspace-keys";
+import { LIST_PAGE_SIZE } from "./infinite-list";
 
-/** How many of an app's newest sandboxes its page lists. */
-const APP_SANDBOX_LIMIT = 50;
+export async function listSandboxes(
+  workspace: string,
+  query: operations["listSandboxes"]["parameters"]["query"],
+  signal?: AbortSignal,
+): Promise<Schemas["Sandbox"][]> {
+  const page = await ok(
+    api.GET("/v1/workspaces/{workspace}/sandboxes", {
+      params: { path: { workspace }, query },
+      signal,
+    }),
+  );
+  return page.sandboxes;
+}
 
 export function sandboxesQueryOptions(workspace: string, app: string) {
   return queryOptions({
-    queryKey: workspaceQueryKeys.sandboxes.list(workspace, app, APP_SANDBOX_LIMIT),
-    queryFn: async ({ signal }) => {
-      const page = await ok(
-        api.GET("/v1/workspaces/{workspace}/sandboxes", {
-          params: { path: { workspace }, query: { app, limit: APP_SANDBOX_LIMIT } },
-          signal,
-        }),
-      );
-      return page.sandboxes;
-    },
+    queryKey: workspaceQueryKeys.sandboxes.list(workspace, app, LIST_PAGE_SIZE),
+    queryFn: ({ signal }) => listSandboxes(workspace, { app, limit: LIST_PAGE_SIZE }, signal),
     meta: criticalLiveQueryMeta,
   });
 }
@@ -37,7 +42,6 @@ export function sandboxStatsQueryOptions(workspace: string, app: string) {
   });
 }
 
-/** Processes publish no changes, so the list polls while it is shown. */
 export function sandboxProcessesQueryOptions(workspace: string, containerId: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.sandboxes.processes(workspace, containerId),
@@ -54,7 +58,6 @@ export function sandboxProcessesQueryOptions(workspace: string, containerId: str
   });
 }
 
-/** A port exposed from inside the sandbox publishes no change, so the list polls. */
 export function sandboxPortsQueryOptions(workspace: string, containerId: string, enabled: boolean) {
   return queryOptions({
     queryKey: workspaceQueryKeys.sandboxes.ports(workspace, containerId),

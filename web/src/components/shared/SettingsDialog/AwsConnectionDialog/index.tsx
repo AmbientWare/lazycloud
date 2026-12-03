@@ -12,17 +12,10 @@ import {
   X,
 } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { StatusChip } from "@/components/shared/StatusChip";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -137,12 +130,9 @@ function AwsConnectionFlow({
               type="submit"
               form={AWS_CONNECT_FORM_ID}
               disabled={!accountValid || controller.activeAction !== null}
+              pending={controller.activeAction === "create"}
+              icon={<ShieldCheck />}
             >
-              {controller.activeAction === "create" ? (
-                <Loader2 className="animate-spin" />
-              ) : (
-                <ShieldCheck />
-              )}
               Create connection
             </Button>
           </DialogFooter>
@@ -219,7 +209,7 @@ function ConnectForm({
         access or secret keys.
       </p>
 
-      {error ? <ErrorNotice error={error} /> : null}
+      <ActionError error={error} />
     </form>
   );
 }
@@ -260,12 +250,12 @@ function ConnectionActions({
       <div className="space-y-5">
         <div className="flex items-center justify-between gap-4">
           <h3 className="text-sm font-medium">
-            Account <span className="mono">{connection.account_id}</span>
+            Account <span className="font-mono">{connection.account_id}</span>
           </h3>
           <StatusChip status={presentation.label} live={presentation.live} />
         </div>
         <SetupTrack connection={connection} step={setupStep} />
-        {error ? <ErrorNotice error={error} /> : null}
+        <ActionError error={error} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-4">
           <Button
             pending={checking}
@@ -309,9 +299,9 @@ function ConnectionActions({
               size="sm"
               className="ml-auto text-destructive"
               disabled={pending}
+              icon={<Trash2 />}
               onClick={() => onConfirm("remove")}
             >
-              <Trash2 />
               Cancel setup
             </Button>
           ) : null}
@@ -331,7 +321,7 @@ function ConnectionActions({
       </div>
 
       {showCapacity ? (
-        <dl className="border border-border bg-card text-xs">
+        <dl className="panel text-xs">
           <ConnectionDetail
             label="New workloads"
             value={connection.hosts_workloads ? "Available" : "Unavailable"}
@@ -352,7 +342,7 @@ function ConnectionActions({
       ) : null}
 
       {customerAction ? (
-        <div className="space-y-3 border border-border bg-card p-4 text-xs">
+        <div className="panel space-y-3 p-4 text-xs">
           <p className="leading-5">
             {authorizing
               ? "In the AWS Console, review the stack, tick the IAM acknowledgement and choose Create stack. This dialog updates by itself once the stack is ready."
@@ -367,7 +357,7 @@ function ConnectionActions({
         </div>
       ) : null}
 
-      {error ? <ErrorNotice error={error} /> : null}
+      <ActionError error={error} />
 
       {showActionBar ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
@@ -390,9 +380,9 @@ function ConnectionActions({
               variant="ghost"
               className="ml-auto text-destructive"
               disabled={pending}
+              icon={<CloudOff />}
               onClick={() => onConfirm("forget")}
             >
-              <CloudOff />
               Forget connection
             </Button>
           ) : null}
@@ -402,9 +392,9 @@ function ConnectionActions({
               variant="ghost"
               className={actionPlan.forget ? "text-destructive" : "ml-auto text-destructive"}
               disabled={pending}
+              icon={<Trash2 />}
               onClick={() => onConfirm("remove")}
             >
-              <Trash2 />
               {connection.active_authorization ? "Remove connection" : "Cancel setup"}
             </Button>
           ) : null}
@@ -424,10 +414,9 @@ const quotaMarketLabels: Record<Schemas["AwsBlockedQuota"]["market"], string> = 
   spot: "Spot",
 };
 
-/** Quotas too small for one machine, each with the AWS page that raises it. */
 function BlockedQuotas({ quotas }: { quotas: Schemas["AwsBlockedQuota"][] }) {
   return (
-    <div className="space-y-2 border border-border bg-card p-4 text-xs">
+    <div className="panel space-y-2 p-4 text-xs">
       <p className="leading-5">
         AWS limits this account below the smallest machine LazyCloud buys here. Ask AWS to raise
         these quotas.
@@ -440,7 +429,7 @@ function BlockedQuotas({ quotas }: { quotas: Schemas["AwsBlockedQuota"][] }) {
           >
             <span>
               {quotaMarketLabels[quota.market]} {quotaClassLabels[quota.quota_class]} in{" "}
-              <span className="mono">{quota.region}</span>: {quota.vcpus} vCPUs, needs{" "}
+              <span className="font-mono">{quota.region}</span>: {quota.vcpus} vCPUs, needs{" "}
               {quota.needed_vcpus}
             </span>
             <Button asChild variant="outline" size="sm">
@@ -456,7 +445,6 @@ function BlockedQuotas({ quotas }: { quotas: Schemas["AwsBlockedQuota"][] }) {
   );
 }
 
-/** The setup's steps in order; the customer's stack decides which one is current. */
 function SetupTrack({
   connection,
   step,
@@ -490,7 +478,7 @@ function SetupTrack({
       {step === "stack_failed" ? (
         <SetupStepRow state="failed" marker="2" title="The stack failed in AWS">
           {connection.pending_authorization?.error_message ? (
-            <p className="mono border border-destructive/40 bg-destructive/5 p-2.5 text-[11px] text-foreground">
+            <p className="font-mono border border-destructive/40 bg-destructive/5 p-2.5 text-2xs text-foreground">
               {connection.pending_authorization.error_message}
             </p>
           ) : null}
@@ -561,16 +549,17 @@ function SetupStepRow({
           aria-hidden="true"
           className={cn(
             "absolute top-7 -bottom-3 left-3 w-px",
-            state === "done" ? "bg-brand" : "bg-border",
+            state === "done" ? "bg-positive" : "bg-border",
           )}
         />
       )}
       <span
         aria-hidden="true"
         className={cn(
-          "mono flex size-6 items-center justify-center border text-[11px]",
-          state === "done" && "border-brand bg-brand text-brand-foreground",
-          (state === "current" || state === "working") && "border-brand text-brand",
+          "font-mono flex size-6 items-center justify-center border text-2xs",
+          state === "done" && "border-positive bg-positive text-positive-foreground",
+          state === "current" && "border-brand text-brand",
+          state === "working" && "border-warning text-warning",
           state === "failed" && "border-destructive text-destructive",
           state === "upcoming" && "border-border text-muted-foreground/70",
         )}
@@ -676,7 +665,6 @@ function ConfirmConnectionDialog({
   onRemove: () => void;
   onForget: () => void;
 }) {
-  // The closing animation keeps showing the action that was being confirmed.
   const [shown, setShown] = useState(action);
   if (action !== null && action !== shown) setShown(action);
   const forgetting = (action ?? shown) === "forget";
@@ -685,31 +673,18 @@ function ConfirmConnectionDialog({
     : awsRemovalConfirmation(connection);
   const Icon = forgetting ? CloudOff : Trash2;
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={action !== null}
-      onOpenChange={(open) => {
-        if (!open) onCancel();
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{confirmation.title}</AlertDialogTitle>
-          <AlertDialogDescription>{confirmation.description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        {error ? <ErrorNotice error={error} /> : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>{confirmation.cancelLabel}</AlertDialogCancel>
-          <Button
-            pending={pending}
-            icon={<Icon />}
-            variant="destructive"
-            onClick={forgetting ? onForget : onRemove}
-          >
-            {confirmation.confirmLabel}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      onCancel={onCancel}
+      title={confirmation.title}
+      description={confirmation.description}
+      cancelLabel={confirmation.cancelLabel}
+      confirmLabel={confirmation.confirmLabel}
+      icon={<Icon />}
+      pending={pending}
+      error={error}
+      onConfirm={forgetting ? onForget : onRemove}
+    />
   );
 }
 
@@ -722,7 +697,7 @@ function LeftInAws({ leftovers }: { leftovers: Schemas["AwsLeftover"][] }) {
       <p className="text-xs leading-5 text-muted-foreground">
         These stay in your AWS account. Delete each one in the AWS Console.
       </p>
-      <ul className="border border-border bg-card text-xs">
+      <ul className="panel text-xs">
         {leftovers.map((leftover) => (
           <li
             key={`${leftover.kind}:${leftover.region}:${leftover.id}`}
@@ -732,10 +707,8 @@ function LeftInAws({ leftovers }: { leftovers: Schemas["AwsLeftover"][] }) {
               {leftover.kind === "stack" ? "Stack" : "Instance"}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="mono block truncate text-foreground">{leftover.id}</span>
-              <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                {leftover.region}
-              </span>
+              <span className="font-mono block truncate text-foreground">{leftover.id}</span>
+              <span className="mt-0.5 block text-2xs text-muted-foreground">{leftover.region}</span>
             </span>
             <Button asChild variant="outline" size="sm">
               <a href={leftover.console_url} target="_blank" rel="noopener">
@@ -756,16 +729,5 @@ function ConnectionDetail({ label, value }: { label: string; value: ReactNode })
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-foreground">{value}</dd>
     </div>
-  );
-}
-
-function ErrorNotice({ error }: { error: Error }) {
-  return (
-    <p
-      className="border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
-      role="alert"
-    >
-      {error.message}
-    </p>
   );
 }

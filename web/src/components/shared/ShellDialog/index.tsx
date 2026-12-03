@@ -9,15 +9,11 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-context";
 
 type ShellButtonProps = {
-  /** Null while the workload has no container to attach to. */
   containerId: string | null;
-  /** Gate the button on a running container; disabled otherwise. */
   running: boolean;
-  /** Shown on hover while the button is disabled. */
   disabledReason?: string;
 };
 
-/** Opens the shared centered terminal for any server-authorized container. */
 export function ShellButton({
   containerId,
   running,
@@ -27,7 +23,6 @@ export function ShellButton({
   const available = running && containerId !== null;
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      {/* A disabled button takes no pointer events, so the wrapper carries its reason. */}
       <span className="inline-flex" title={available ? undefined : disabledReason}>
         <Dialog.Trigger asChild>
           <Button
@@ -51,8 +46,8 @@ function ShellDialog({ containerId }: { containerId: string }) {
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
-      <Dialog.Content className="fixed left-1/2 top-1/2 z-[60] flex h-[min(46rem,calc(100dvh-1rem))] w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-md border border-border bg-background shadow-2xl outline-none duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:h-[min(80dvh,46rem)] sm:w-[min(92vw,72rem)]">
+      <Dialog.Overlay className="fixed inset-0 z-60 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
+      <Dialog.Content className="fixed left-1/2 top-1/2 z-60 flex h-[min(46rem,calc(100dvh-1rem))] w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-md border border-border bg-background shadow-lg outline-none duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:h-[min(80dvh,46rem)] sm:w-[min(92vw,72rem)]">
         <DrawerHeader className="flex min-h-14 items-center gap-3">
           <TerminalSquare className="size-4 shrink-0 text-brand" aria-hidden="true" />
           <Dialog.Title className="text-base font-semibold text-foreground">Shell</Dialog.Title>

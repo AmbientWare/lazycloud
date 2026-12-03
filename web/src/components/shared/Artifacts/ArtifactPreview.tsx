@@ -3,12 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ContentTransition } from "@/components/shared/ContentTransition";
 import { FilePreviewBody, ImagePreview, TextPreview } from "@/components/shared/FilePreview";
+import { useBlobUrl } from "@/components/shared/FilePreview/useBlobUrl";
 import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
 import { artifactContentQueryOptions } from "@/lib/queries/artifacts";
 
-export type PreviewKind = "image" | "pdf" | "text";
+export type ArtifactPreviewKind = "image" | "pdf" | "text";
 
 export function ArtifactPreview({
   artifact,
@@ -17,43 +18,39 @@ export function ArtifactPreview({
 }: {
   artifact: Schemas["Artifact"];
   workspace: string;
-  kind: PreviewKind;
+  kind: ArtifactPreviewKind;
 }) {
   const query = useQuery(artifactContentQueryOptions(workspace, artifact));
   const blob = query.data;
-  const [decoded, setDecoded] = useState<{ blob: Blob; url: string; text: string | null } | null>(
-    null,
-  );
-  const [decodeFailure, setDecodeFailure] = useState<Blob | null>(null);
+  const preview = useBlobUrl(blob, kind === "image");
+  const [text, setText] = useState<{ blob: Blob; value: string | null } | null>(null);
   const [pdfLoaded, setPdfLoaded] = useState(false);
-  const content = decoded?.blob === blob ? decoded : null;
+  const currentText = text?.blob === blob ? text : null;
+  const textValue = currentText?.value ?? null;
+  const content =
+    preview.url && (kind !== "text" || textValue !== null)
+      ? { url: preview.url, text: textValue }
+      : null;
   const failure =
     query.error?.message ??
-    (decodeFailure && decodeFailure === blob
+    (preview.failed || (currentText && currentText.value === null)
       ? "This file could not be previewed. Download it to inspect the file."
       : null);
   const pending = !failure && (!content || (kind === "pdf" && !pdfLoaded));
 
   useEffect(() => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
+    if (!blob || kind !== "text") return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const text = kind === "text" ? await blob.text() : null;
-        if (kind === "image") {
-          const image = new Image();
-          image.src = url;
-          await image.decode();
-        }
-        if (!cancelled) setDecoded({ blob, url, text });
-      } catch {
-        if (!cancelled) setDecodeFailure(blob);
-      }
-    })();
+    blob.text().then(
+      (value) => {
+        if (!cancelled) setText({ blob, value });
+      },
+      () => {
+        if (!cancelled) setText({ blob, value: null });
+      },
+    );
     return () => {
       cancelled = true;
-      URL.revokeObjectURL(url);
     };
   }, [blob, kind]);
 

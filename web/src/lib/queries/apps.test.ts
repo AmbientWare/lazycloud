@@ -41,7 +41,6 @@ it("builds every app's card from complete lists and never reads containers", asy
       requests.push(url);
       const cursor = url.searchParams.get("cursor");
       if (url.pathname.endsWith("/apps")) {
-        // Two pages: an app past the first page still gets a card.
         return Response.json(
           cursor ? { apps: [app("shop", 2)] } : { apps: [app("blog", 3)], next_cursor: "blog" },
         );

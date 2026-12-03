@@ -11,11 +11,6 @@ import { cn } from "@/lib/utils";
 
 type RichDisplay = Schemas["RichDisplay"];
 
-/**
- * A task's recorded outcome. A Python result shows the display the runner
- * made of the value where it ran; the pickle itself is only ever offered as
- * a file.
- */
 export function ResultBody({
   error,
   result,
@@ -93,7 +88,7 @@ function PythonResult({
       ) : showRich ? (
         <RichView rich={rich} />
       ) : (
-        <pre className="mono min-h-0 flex-1 whitespace-pre-wrap break-all p-3 text-xs">
+        <pre className="font-mono min-h-0 flex-1 whitespace-pre-wrap break-all p-3 text-xs">
           {display.text}
         </pre>
       )}
@@ -154,7 +149,6 @@ function RichDownload({ rich }: { rich: RichDisplay }) {
 
 function RichView({ rich }: { rich: RichDisplay }) {
   if (rich.kind === "image") {
-    // Always a PNG data URL: the server keeps no other image.
     return (
       <div className="min-h-0 flex-1 overflow-auto p-3">
         <img
@@ -176,9 +170,6 @@ function RichView({ rich }: { rich: RichDisplay }) {
   );
 }
 
-// What inertHtml removes, as the host session does before it keeps a
-// display: elements that navigate the frame, load a document or run code,
-// and attributes that navigate, load or submit.
 const DROPPED_ELEMENTS =
   "script,iframe,frame,frameset,object,applet,noscript,template,form,portal,meta,base,link,embed,set,animate,animateMotion,animateTransform";
 const DROPPED_ATTRIBUTES = new Set([
@@ -198,11 +189,6 @@ const DROPPED_ATTRIBUTES = new Set([
   "target",
 ]);
 
-/**
- * The HTML with everything that could redirect the frame, load from the
- * network or run code removed. DOMParser builds an inert document: nothing
- * in it runs or loads while it is cleaned.
- */
 function inertHtml(html: string): string {
   const doc = new DOMParser().parseFromString(`<!doctype html><body>${html}`, "text/html");
   doc.querySelectorAll(DROPPED_ELEMENTS).forEach((element) => element.remove());
@@ -218,13 +204,6 @@ function inertHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
-/**
- * The HTML a result renders runs in a frame with no scripts, its own opaque
- * origin and a policy that loads nothing from the network, so it can neither
- * act on the dashboard nor reveal who viewed it, and without anything that
- * could navigate the frame. The frame cannot read our stylesheet, so the
- * rules a bare table needs on the dark panel travel with the document.
- */
 function htmlDocument(html: string): string {
   return (
     '<!doctype html><html><head><meta charset="utf-8">' +
@@ -279,7 +258,7 @@ function TextResult({
       </div>
       <pre
         className={cn(
-          "mono min-h-0 flex-1 whitespace-pre-wrap break-all p-3 text-xs",
+          "font-mono min-h-0 flex-1 whitespace-pre-wrap break-all p-3 text-xs",
           tone === "error" && "text-destructive",
         )}
       >

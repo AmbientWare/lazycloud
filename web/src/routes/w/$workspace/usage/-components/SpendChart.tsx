@@ -6,7 +6,7 @@ import { PanelError } from "@/components/shared/PanelError";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { formatCostNanos } from "@/lib/money";
+import { formatCostNanos, NANOS_PER_DOLLAR } from "@/lib/money";
 import { accountCostSeriesQueryOptions, type UsageCostWindow } from "@/lib/queries/usage";
 
 import { intervalLabel } from "./ranges";
@@ -72,17 +72,19 @@ export function SpendChart({
           axisLine={false}
           minTickGap={20}
           tickMargin={8}
-          tick={{ fontSize: 10 }}
+          tick={{ fontSize: 11 }}
         />
         <YAxis
           dataKey="cost"
-          domain={series.data.cost_nanos === 0 ? [0, 1_000_000_000] : [0, "auto"]}
-          ticks={series.data.cost_nanos === 0 ? [0, 500_000_000, 1_000_000_000] : undefined}
+          domain={series.data.cost_nanos === 0 ? [0, NANOS_PER_DOLLAR] : [0, "auto"]}
+          ticks={
+            series.data.cost_nanos === 0 ? [0, NANOS_PER_DOLLAR / 2, NANOS_PER_DOLLAR] : undefined
+          }
           stroke="var(--muted-foreground)"
           tickLine={false}
           axisLine={false}
           width={62}
-          tick={{ fontSize: 10 }}
+          tick={{ fontSize: 11 }}
           tickFormatter={(value: number | string) => formatCostNanos(Number(value) || 0)}
         />
         <ChartTooltip
@@ -91,7 +93,7 @@ export function SpendChart({
             const interval = data.find((row) => row.started_at === label);
             if (!active || !interval) return null;
             return (
-              <div className="grid min-w-48 gap-2 rounded-lg border border-border/50 bg-background px-2.5 py-2 text-xs shadow-xl">
+              <div className="grid min-w-48 gap-2 rounded-md border border-border/50 bg-popover px-2.5 py-2 text-xs shadow-lg">
                 <p className="text-muted-foreground">
                   {intervalLabel(interval.started_at, bucket)} UTC
                 </p>
@@ -120,7 +122,6 @@ export function SpendChart({
   );
 }
 
-/** What one interval cost, and which invoice lines it was charged under. */
 function IntervalBreakdown({
   cost,
   dimensions,
@@ -134,7 +135,7 @@ function IntervalBreakdown({
     <div className="flex flex-1 flex-col gap-1">
       <div className="flex items-center justify-between gap-6 leading-none">
         <span className="text-muted-foreground">Cost</span>
-        <span className="mono font-medium tabular-nums text-foreground">
+        <span className="font-mono font-medium tabular-nums text-foreground">
           {formatCostNanos(cost, currency)}
         </span>
       </div>
@@ -151,7 +152,9 @@ function IntervalBreakdown({
             />
             {COST_DIMENSIONS[total.dimension].label}
           </span>
-          <span className="mono tabular-nums">{formatCostNanos(total.cost_nanos, currency)}</span>
+          <span className="font-mono tabular-nums">
+            {formatCostNanos(total.cost_nanos, currency)}
+          </span>
         </div>
       ))}
     </div>

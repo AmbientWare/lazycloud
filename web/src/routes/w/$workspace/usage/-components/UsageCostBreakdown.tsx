@@ -1,19 +1,14 @@
 import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import type { Schemas } from "@/lib/api/client";
 import { formatCostNanos } from "@/lib/money";
-import {
-  accountCostsQueryOptions,
-  type UsageCostWindow,
-  type UsageCostScope,
-} from "@/lib/queries/usage";
+import type { UsageCostScope, UsageCostWindow } from "@/lib/queries/usage";
 import { CostComponents } from "./CostComponents";
-import { UsageRows } from "./UsageRows";
+import { rowKey, UsageRows, useCostRows } from "./UsageRows";
 
 type UsageCostRow = Schemas["UsageCostRow"];
 
@@ -24,11 +19,7 @@ export function UsageCostBreakdown({
   window: UsageCostWindow;
   caption: string;
 }) {
-  const costs = useInfiniteQuery(accountCostsQueryOptions(window, { groupBy: "app" }));
-  const pages = costs.data?.pages ?? [];
-  const rows = pages.flatMap((page) => page.rows);
-  const nextCursor = costs.hasNextPage ? pages.at(-1)?.next_cursor : undefined;
-  const currency = pages[0]?.currency ?? "USD";
+  const { costs, rows, nextCursor, currency } = useCostRows(window, { groupBy: "app" });
   if (costs.isPending) return <RowsSkeleton rows={5} height="h-10" />;
   if (costs.isError && !costs.isFetchNextPageError)
     return <PanelError message={costs.error.message} />;
@@ -113,17 +104,14 @@ function UsageGroup({
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm outline-none hover:bg-muted/20 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <ChevronRight
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/cost:rotate-90 motion-reduce:transition-none"
-        />
+        <DisclosureChevron className="group-open/cost:rotate-90 group-open/cost:text-brand" />
         <span className="min-w-0 flex-1">
           <span className="font-medium">{title}</span>
           <span className="ml-3 inline-block text-xs text-muted-foreground">
             {row.workspace_name || "Workspace removed"}
           </span>
         </span>
-        <span className="mono shrink-0 text-xs tabular-nums">
+        <span className="font-mono shrink-0 text-xs tabular-nums">
           {formatCostNanos(row.cost_nanos, currency)}
         </span>
       </summary>
@@ -143,8 +131,4 @@ function UsageGroup({
         ))}
     </details>
   );
-}
-
-function rowKey(row: UsageCostRow): string {
-  return [row.workspace_id, row.app_id, row.category, row.disk_id].join("|");
 }

@@ -7,6 +7,7 @@ import { Panel } from "@/components/shared/Panel";
 import { RangeControl } from "@/components/shared/RangeControl";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { accountCostSeriesQueryOptions } from "@/lib/queries/usage";
+import { pickOption } from "@/lib/utils";
 
 import { UsageCostBreakdown } from "./-components/UsageCostBreakdown";
 import {
@@ -24,9 +25,7 @@ type UsageSearch = {
 
 export const Route = createFileRoute("/w/$workspace/usage/")({
   validateSearch: (search: Record<string, unknown>): UsageSearch => ({
-    range: usageRangeKeys.includes(search.range as UsageRangeKey)
-      ? (search.range as UsageRangeKey)
-      : "month",
+    range: pickOption(search.range, usageRangeKeys) ?? "month",
   }),
   component: UsagePage,
   errorComponent: RouteErrorFallback,
@@ -35,7 +34,6 @@ export const Route = createFileRoute("/w/$workspace/usage/")({
 function UsagePage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  // Keep the window fixed while paging so every section reads the same interval.
   const range = useMemo(() => usageRange(search.range, new Date()), [search.range]);
   const series = useQuery(accountCostSeriesQueryOptions(range.window, range.bucket));
 

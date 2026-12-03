@@ -8,7 +8,6 @@ import {
 } from "./ActivitySparkline";
 import type { AppRunActivity } from "./app-activity-buckets";
 
-/** App cards and detail views share the same activity bands and tooltips. */
 export function AppActivityChart({
   activity,
   label,
@@ -32,7 +31,7 @@ export function AppActivityChart({
       />
       {showAxis ? (
         <div
-          className="mt-1 flex shrink-0 justify-between text-[10px] text-muted-foreground"
+          className="mt-1 flex shrink-0 justify-between text-2xs text-muted-foreground"
           aria-hidden="true"
         >
           <span>24h ago</span>
@@ -50,14 +49,12 @@ export function AppActivityLegend({
   activity: AppRunActivity;
   className?: string;
 }) {
-  // "Other" only earns a swatch when something landed there; cancelled work and
-  // statuses this build does not know are both rare enough to be noise otherwise.
   const bands: TaskActivityBand[] = ["succeeded", "inFlight", "failed"];
   if (activity.totals.other > 0) bands.push("other");
 
   return (
     <span
-      className={cn("flex items-center gap-3 text-[10px] text-muted-foreground", className)}
+      className={cn("flex items-center gap-3 text-2xs text-muted-foreground", className)}
       aria-hidden="true"
     >
       {bands.map((band) => (

@@ -1,23 +1,16 @@
 import { api, ok, type Schemas } from "@/lib/api/client";
 import { readNdjson } from "@/lib/api/ndjson";
+import { taskFinished } from "@/lib/queries/tasks";
 
-/** One output line; task, container and request logs all carry these fields. */
 export type LogLine = Schemas["ContainerLogEntry"];
 
-/**
- * Whose output a log view shows: a task's, the tasks a container ran, what a
- * container wrote outside task attempts, or a request's, which is complete
- * once it exists.
- */
 export type LogSource =
   { task: string } | { container: string } | { output: string } | { request: string };
 
 type StreamSource = Exclude<LogSource, { request: string }>;
 
-/** The stored lines a log view opens with. */
 const LOG_HISTORY_LINES = 200;
 
-/** A followed stream sends a keep-alive every 15 seconds; two missed ones is a dead stream. */
 const LOG_FOLLOW_IDLE_MS = 30_000;
 
 const REQUEST_LOG_PAGE = 1000;
@@ -36,8 +29,7 @@ function openStream(
           params: { path: { workspace, task: source.task }, query },
         })
       : "output" in source
-        ? // Container output has no tail; the history keeps the newest lines.
-          api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
+        ? api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
             ...options,
             params: {
               path: { workspace, container: source.output },
@@ -52,7 +44,6 @@ function openStream(
   ).then((body) => (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream());
 }
 
-/** The newest `LOG_HISTORY_LINES` stored lines of the source, oldest first. */
 export async function readLogHistory(
   workspace: string,
   source: LogSource,
@@ -73,10 +64,6 @@ export async function readLogHistory(
   return lines;
 }
 
-/**
- * The request log API reads forward from a cursor, so the newest lines are
- * the last of a walk to its end, keeping only that many on the way.
- */
 async function readRequestLogTail(
   workspace: string,
   requestId: string,
@@ -101,7 +88,6 @@ async function readRequestLogTail(
   }
 }
 
-/** Whether a task or container can write no more output. */
 async function sourceFinished(
   workspace: string,
   source: StreamSource,
@@ -114,7 +100,7 @@ async function sourceFinished(
         signal,
       }),
     );
-    return task.status === "succeeded" || task.status === "failed" || task.status === "cancelled";
+    return taskFinished(task.status);
   }
   const container = await ok(
     api.GET("/v1/workspaces/{workspace}/containers/{container}", {
@@ -127,13 +113,6 @@ async function sourceFinished(
   return container.state === "stopped";
 }
 
-/**
- * Follow a task's or container's output from the line after `after`. The
- * server ends a followed stream when the source finishes, and also when it
- * restarts or redeploys, so a clean end resolves "finished" only once the
- * source is terminal and "reconnect" otherwise. A stream silent past the
- * keep-alive interval rejects with `StreamIdleError`.
- */
 export async function followLogs(
   workspace: string,
   source: StreamSource,

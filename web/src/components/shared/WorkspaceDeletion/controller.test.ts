@@ -1,6 +1,6 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { sessionUser, workspace } from "@/test/fixtures";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -117,7 +117,6 @@ describe("workspace deletion controller", () => {
     );
     const last = controller([research, deleting]);
     expect(last.current.availability(research).allowed).toBe(false);
-    // An accepted deletion can always be resumed.
     expect(last.current.availability(deleting).allowed).toBe(true);
   });
 });
@@ -129,34 +128,6 @@ function renderController({
   queryClient: QueryClient;
 }) {
   return renderHook(() => useWorkspaceDeletionController(options), {
-    wrapper: controllerWrapper(queryClient),
+    wrapper: queryClientWrapper(queryClient),
   });
-}
-
-function controllerWrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
-function sessionUser(): Schemas["User"] {
-  return {
-    id: "user-1",
-    display_name: "owner",
-    email: "",
-    avatar_url: "",
-    github_login: "",
-    is_admin: true,
-    status: "active",
-    created_at: "2026-07-21T10:00:00Z",
-  };
-}
-
-function workspace(id: string, name: string): Workspace {
-  return {
-    id,
-    name,
-    state: "active",
-    role: "owner",
-    created_at: "2026-07-21T10:00:00Z",
-  };
 }

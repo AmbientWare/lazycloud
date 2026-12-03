@@ -18,14 +18,7 @@ export function TabsTrigger({
   className,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
-  return (
-    <TabsPrimitive.Trigger
-      /* Underline tab: selection is carried by the marker and ink weight, never
-         by a filled surface, so a tab never reads as a button. */
-      className={cn(tabTriggerClassName, className)}
-      {...props}
-    />
-  );
+  return <TabsPrimitive.Trigger className={cn(tabTriggerClassName, className)} {...props} />;
 }
 
 export function TabsContent({

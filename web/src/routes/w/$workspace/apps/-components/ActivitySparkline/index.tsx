@@ -1,14 +1,13 @@
-import type { TaskActivityBand } from "@/lib/format";
+import { countLabel, type TaskActivityBand } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-/** Top to bottom within a bar: failures sit at the cap, finished work at the base. */
 const drawOrder: readonly TaskActivityBand[] = ["failed", "inFlight", "other", "succeeded"];
 
 export const taskActivityBandStyle: Record<TaskActivityBand, string> = {
   failed: "bg-destructive",
   inFlight: "bg-warning",
   other: "bg-muted-foreground/40",
-  succeeded: "bg-positive/75",
+  succeeded: "bg-positive",
 };
 
 export const taskActivityBandLabel: Record<TaskActivityBand, string> = {
@@ -27,11 +26,6 @@ export function ActivitySparkline({
   className,
 }: {
   values: number[];
-  /** Per-hour counts for each band, indexed alongside `values`.
-
-      Whatever a bar's total exceeds the bands supplied for it is drawn as
-      `other`, so a caller that can only name its failures says so instead of
-      having the rest painted as success. */
   bands?: ActivityBands;
   label: string;
   className?: string;
@@ -101,7 +95,7 @@ function barSegments(
 }
 
 function barTitle(value: number, segments: Record<TaskActivityBand, number>): string {
-  const total = `${value} task${value === 1 ? "" : "s"}`;
+  const total = countLabel(value, "task");
   const parts = drawOrder
     .filter((band) => segments[band] > 0)
     .map((band) => `${segments[band]} ${taskActivityBandLabel[band].toLowerCase()}`);

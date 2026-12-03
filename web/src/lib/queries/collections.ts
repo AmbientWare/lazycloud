@@ -8,17 +8,11 @@ import {
 import { api, ok } from "@/lib/api/client";
 import { fileBase64 } from "@/lib/files";
 
-import { allPages } from "./infinite-list";
+import { allPages, nextListCursor } from "./infinite-list";
 import { workspaceQueryKeys } from "./workspace-keys";
 
 export type CollectionKind = "maps" | "queues";
 
-/**
- * Queues and maps are written by running user code, which the change stream
- * says nothing about: its topics cover the platform's own records. A queue
- * draining is exactly what somebody has this inspector open to watch, so it
- * asks, and stops asking with the tab.
- */
 const LIVE_INTERVAL_MS = 2_000;
 
 const queuePath = (workspace: string, queue: string) => ({
@@ -95,16 +89,18 @@ export function mapKeysQueryOptions(workspace: string, name: string, prefix = ""
   return infiniteQueryOptions({
     queryKey: [...workspaceQueryKeys.collections.mapKeys(workspace, name), prefix],
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      ok(
+    queryFn: async ({ pageParam }) => {
+      const page = await ok(
         api.GET("/v1/workspaces/{workspace}/maps/{map}/keys", {
           params: {
             ...mapPath(workspace, name).params,
             query: { prefix: prefix || undefined, cursor: pageParam || undefined },
           },
         }),
-      ),
-    getNextPageParam: (page) => page.next_cursor,
+      );
+      return { data: page.keys, next: page.next_cursor ?? "" };
+    },
+    getNextPageParam: nextListCursor,
     refetchInterval: 15_000,
   });
 }
@@ -126,7 +122,6 @@ export function mapValueQueryOptions(workspace: string, name: string, key: strin
   });
 }
 
-/** The compact JSON a value is stored as; a parse failure throws. */
 export function parseCollectionJson(text: string): string {
   const serialized = JSON.stringify(JSON.parse(text));
   if (new TextEncoder().encode(serialized).length > 1024 * 1024) {
@@ -139,11 +134,6 @@ function encodeJson(json: string): Promise<string> {
   return fileBase64(new Blob([parseCollectionJson(json)]));
 }
 
-/**
- * Write a key. With `revision` the write applies only while the key still
- * holds it, without one only while the key is missing; either failed
- * condition is a conflict. A null `ttlSeconds` keeps the current expiry.
- */
 export async function setMapValue(
   workspace: string,
   name: string,

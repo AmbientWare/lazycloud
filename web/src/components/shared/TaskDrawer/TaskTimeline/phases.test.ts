@@ -3,12 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Schemas } from "@/lib/api/client";
 
 import { executionPhaseDomain, executionPhases } from "./phases";
-
-const T0 = "2026-07-01T00:00:00Z";
-const T5 = "2026-07-01T00:00:05Z";
-const T10 = "2026-07-01T00:00:10Z";
-const T20 = "2026-07-01T00:00:20Z";
-const T40 = "2026-07-01T00:00:40Z";
+import { T0, T5, T10, T20, T40 } from "./test-times";
 
 function stage(
   kind: Schemas["LifecycleStageKind"],

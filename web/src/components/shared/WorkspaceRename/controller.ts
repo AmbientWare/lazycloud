@@ -5,6 +5,7 @@ import { ApiProtocolError } from "@/lib/api/client";
 import type { Schemas } from "@/lib/api/client";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import { updateWorkspace } from "@/lib/queries/workspace";
+import { asError } from "@/lib/utils";
 
 type Workspace = Schemas["Workspace"];
 
@@ -59,8 +60,6 @@ export function useWorkspaceRenameController({
       return updated;
     },
     onSuccess: (updated, command) => {
-      // The session is what the shell and this dialog read, so the rename has to land
-      // there; a second list nothing observes would just go stale.
       queryClient.setQueryData<Schemas["Me"]>(currentSessionQueryOptions().queryKey, (session) =>
         session
           ? {
@@ -90,7 +89,7 @@ export function useWorkspaceRenameController({
         return {
           ...current,
           mode: "error",
-          error: asError(error),
+          error: asError(error, "Workspace could not be renamed"),
         };
       });
     },
@@ -166,8 +165,4 @@ function normalizeWorkspaceName(name: string): string {
 
 function validWorkspaceName(name: string): boolean {
   return /^[a-z][a-z0-9-]{0,62}$/.test(name);
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error("Workspace could not be renamed");
 }

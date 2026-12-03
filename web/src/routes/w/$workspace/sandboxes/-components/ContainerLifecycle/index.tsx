@@ -1,4 +1,4 @@
-import { formatDuration } from "@/lib/format";
+import { elapsedMs, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type LifecycleStage = {
@@ -24,13 +24,13 @@ export function ContainerLifecycle({
     {
       label: "Started",
       timestamp: startedAt,
-      elapsedMs: differenceMs(createdAt, startedAt),
+      elapsedMs: elapsedMs(createdAt, startedAt),
       active: Boolean(startedAt),
     },
     {
       label: running ? "Running" : "Finished",
       timestamp: running ? null : finishedAt,
-      elapsedMs: differenceMs(startedAt, running ? new Date().toISOString() : finishedAt),
+      elapsedMs: elapsedMs(startedAt, running ? new Date().toISOString() : finishedAt),
       active: running || Boolean(finishedAt),
     },
   ];
@@ -61,19 +61,19 @@ export function ContainerLifecycle({
                 className={cn(
                   "mb-2 size-2.5 rounded-full border-2 bg-background",
                   stage.active ? "border-positive" : "border-muted-foreground/40",
-                  running && index === stages.length - 1 ? "animate-pulse" : null,
+                  running && index === stages.length - 1 ? "pulse-live" : null,
                 )}
                 aria-hidden="true"
               />
               <span className="text-xs font-medium text-foreground">{stage.label}</span>
               <span
-                className="mono mt-0.5 max-w-[6.5rem] truncate text-[11px] tabular-nums text-muted-foreground sm:max-w-none"
+                className="font-mono mt-0.5 max-w-[6.5rem] truncate text-2xs tabular-nums text-muted-foreground sm:max-w-none"
                 title={stage.timestamp ? stageTime(stage.timestamp) : undefined}
               >
                 {stage.timestamp ? stageTime(stage.timestamp) : running ? "Now" : "Not reached"}
               </span>
               {stage.elapsedMs !== null ? (
-                <span className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                <span className="mt-0.5 text-2xs tabular-nums text-muted-foreground">
                   {index === 1 ? "Queued " : "Elapsed "}
                   {formatDuration(stage.elapsedMs)}
                 </span>
@@ -84,17 +84,6 @@ export function ContainerLifecycle({
       </ol>
     </div>
   );
-}
-
-function differenceMs(
-  start: string | null | undefined,
-  end: string | null | undefined,
-): number | null {
-  if (!start || !end) return null;
-  const startMs = Date.parse(start);
-  const endMs = Date.parse(end);
-  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
-  return endMs - startMs;
 }
 
 function stageTime(value: string): string {

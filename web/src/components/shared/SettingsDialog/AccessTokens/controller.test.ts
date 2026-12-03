@@ -1,6 +1,7 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
+import { deferred } from "@/test/deferred";
+import { jsonResponse } from "@/test/fetch";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -24,7 +25,7 @@ describe("access tokens controller", () => {
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {
-      wrapper: wrapper(queryClient),
+      wrapper: queryClientWrapper(queryClient),
     });
     await waitFor(() => expect(ids(result.current.tokens)).toEqual(["existing"]));
 
@@ -68,7 +69,7 @@ describe("access tokens controller", () => {
     });
     const queryClient = testQueryClient();
     const { result } = renderHook(() => useAccessTokensController(false), {
-      wrapper: wrapper(queryClient),
+      wrapper: queryClientWrapper(queryClient),
     });
     await waitFor(() => expect(result.current.tokens).toHaveLength(2));
 
@@ -87,20 +88,13 @@ describe("access tokens controller", () => {
   });
 });
 
-function wrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
 function ids(tokens: readonly { id: string }[]): string[] {
   return tokens.map((item) => item.id);
 }
 
 function cachedTokens(queryClient: QueryClient): { id: string }[] {
-  const cache = queryClient.getQueryData<InfiniteData<Schemas["TokenList"]>>(
-    tokensQueryOptions(false).queryKey,
-  );
-  return (cache?.pages ?? []).flatMap((page) => page.tokens);
+  const cache = queryClient.getQueryData(tokensQueryOptions(false).queryKey);
+  return (cache?.pages ?? []).flatMap((page) => page.data);
 }
 
 function serializedQueryState(queryClient: QueryClient): string {
@@ -112,7 +106,6 @@ function serializedQueryState(queryClient: QueryClient): string {
   );
 }
 
-/** A token as GET /v1/tokens returns it. */
 function token(overrides: Partial<Schemas["Token"]> = {}): Schemas["Token"] {
   return {
     id: "token-1",
@@ -123,19 +116,4 @@ function token(overrides: Partial<Schemas["Token"]> = {}): Schemas["Token"] {
     created_at: "2026-07-21T12:00:00Z",
     ...overrides,
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function deferred<T>() {
-  let resolvePromise: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((resolve) => {
-    resolvePromise = resolve;
-  });
-  return { promise, resolve: resolvePromise };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { computeDestinations } from "./computeDestinations";
+import { prefersReducedMotion, useMediaQuery } from "@/hooks/use-media-query";
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 const ease = (value: number) => value * value * (3 - 2 * value);
@@ -9,15 +10,7 @@ const scrollDuration = computeDestinations.length - 2 * slideDuration;
 export function useComputeScroll() {
   const sectionRef = useRef<HTMLElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [isDesktop, setIsDesktop] = useState(false);
-
-  useEffect(() => {
-    const media = matchMedia("(min-width: 1024px)");
-    const update = () => setIsDesktop(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -73,7 +66,7 @@ export function useComputeScroll() {
     const distance = section.offsetHeight - sticky.offsetHeight;
     scroller.scrollTo({
       top: start + (distance * (index + 0.5 - slideDuration)) / scrollDuration,
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      behavior: prefersReducedMotion() ? "instant" : "smooth",
     });
   }, []);
 

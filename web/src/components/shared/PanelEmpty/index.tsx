@@ -3,17 +3,6 @@ import type { LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-/**
- * The absence a region reports where its content would be.
- *
- * The fill — a fixed height, a `min-h-*` floor, `flex-1`, `h-full` — arrives
- * through `className` and stays the caller's decision: it is what holds a
- * region the size it was while loading, and one value would crush a result pane
- * and stretch a panel in the same stroke.
- *
- * With a `detail`, the message carries the weight and the detail stays muted,
- * so the two lines read in order rather than competing.
- */
 export function PanelEmpty({
   message,
   detail,

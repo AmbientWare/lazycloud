@@ -16,10 +16,6 @@ import { WorkspaceContext, type WorkspaceContextValue } from "@/lib/workspace-co
 import { useWorkspaceSelection } from "@/lib/workspace-selection";
 
 export const Route = createFileRoute("/w/$workspace")({
-  // Settings opens as a layer over whichever page you were on, so it is addressed by
-  // a search param rather than a route: a link still reaches it, back closes it, and
-  // you keep your place underneath. Declared on the layout so every page below can
-  // carry it.
   validateSearch: (search: Record<string, unknown>): { settings?: SettingsView } => {
     const view = settingsView(search.settings);
     return view ? { settings: view } : {};
@@ -79,7 +75,7 @@ function WorkspaceDeletionRecovery({ workspace }: { workspace: Schemas["Workspac
       <div className="flex items-start gap-3">
         <TriangleAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-semibold">Deletion is incomplete for {workspace.name}</h1>
+          <h1 className="text-xl font-semibold">Deletion is incomplete for {workspace.name}</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
             Workspace operations are paused until cleanup finishes. Resume deletion or switch
             workspaces.
@@ -114,9 +110,9 @@ function WorkspaceNotFound({
 }) {
   return (
     <PreShellScreen>
-      <h1 className="text-lg font-semibold">Workspace not found</h1>
+      <h1 className="text-xl font-semibold">Workspace not found</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        You cannot access a workspace named <code className="mono">{workspaceName}</code>.
+        You cannot access a workspace named <code className="font-mono">{workspaceName}</code>.
       </p>
       <div className="mt-4 space-y-1">
         {workspaceNames.map((name) => (

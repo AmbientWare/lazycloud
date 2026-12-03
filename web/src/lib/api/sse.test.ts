@@ -1,20 +1,7 @@
+import { streamResponse } from "@/test/fetch";
 import { describe, expect, it, vi } from "vitest";
 
 import { streamServerSentEvents, type ServerSentEvent } from "@/lib/api/sse";
-
-function streamResponse(chunks: string[]): Response {
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
-      controller.close();
-    },
-  });
-  return new Response(body, {
-    status: 200,
-    headers: { "Content-Type": "text/event-stream" },
-  });
-}
 
 describe("streamServerSentEvents", () => {
   it("parses frames split across network chunks, skipping comments", async () => {

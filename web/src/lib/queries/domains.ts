@@ -5,7 +5,6 @@ import { api, ok } from "@/lib/api/client";
 import { nextListCursor } from "./infinite-list";
 import { accountQueryKeys } from "./workspace-keys";
 
-/** The account's domains in hostname order, a page at a time. */
 export function customDomainsQueryOptions() {
   return infiniteQueryOptions({
     queryKey: accountQueryKeys.domains(),
@@ -17,8 +16,6 @@ export function customDomainsQueryOptions() {
       return { data: page.data, next: page.next ?? "" };
     },
     getNextPageParam: nextListCursor,
-    // The server re-reads unsettled domains from the edge on every read, so a short
-    // window is what makes a certificate appear without the page being reloaded.
     staleTime: 15_000,
   });
 }

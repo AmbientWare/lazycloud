@@ -2,7 +2,7 @@ import type * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-type BadgeTone = "success" | "warning" | "danger" | "muted";
+export type BadgeTone = "success" | "warning" | "danger" | "muted";
 
 const tones: Record<BadgeTone, string> = {
   success: "border-positive/30 bg-positive/15 text-positive",
@@ -19,7 +19,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex h-5 items-center rounded-md border px-1.5 text-[11px] font-medium",
+        "inline-flex h-5 items-center rounded-md border px-1.5 text-2xs font-medium",
         tones[tone],
         className,
       )}

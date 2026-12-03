@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Archive, Camera, Square } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { CopyId } from "@/components/shared/CopyId";
 import { StopCause } from "@/components/shared/StopCause";
 import { Fact } from "@/components/shared/Fact";
@@ -41,16 +42,7 @@ export const Route = createFileRoute("/w/$workspace/sandboxes/$containerId")({
 function SandboxDetailPage() {
   const { containerId } = Route.useParams();
   const { workspace } = useWorkspace();
-  const queryClient = useQueryClient();
   const container = useQuery(containerQueryOptions(workspace.name, containerId));
-  const stop = useMutation({
-    ...stopContainerMutationOptions(workspace.name, containerId),
-    onSuccess: (stopped) =>
-      queryClient.setQueryData(
-        workspaceQueryKeys.containers.detail(workspace.name, containerId),
-        stopped,
-      ),
-  });
 
   if (container.isPending) return <SandboxSkeleton />;
   if (container.isError) {
@@ -62,19 +54,18 @@ function SandboxDetailPage() {
 
   return (
     <WorkspacePage
-      title={<span className="mono">{record.function}</span>}
+      title={<span className="font-mono">{record.function}</span>}
       description={<ContainerLineage record={record} workspaceName={workspace.name} />}
       actions={
         <>
           <StatusChip status={record.state} live={running} />
-          <SandboxActions record={record} onStop={() => stop.mutate()} stopping={stop.isPending} />
-          {stop.isError ? <p className="text-xs text-destructive">{stop.error.message}</p> : null}
+          <SandboxActions record={record} />
         </>
       }
       contentClassName="overflow-y-auto lg:overflow-hidden"
     >
-      <div className="grid min-h-full gap-4 lg:h-full lg:min-h-0 lg:grid-rows-[auto_minmax(0,1fr)]">
-        <div className="grid shrink-0 gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
+      <div className="grid min-h-full gap-3 lg:h-full lg:min-h-0 lg:grid-rows-[auto_minmax(0,1fr)]">
+        <div className="grid shrink-0 gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
           <Panel title="Lifecycle" contentClassName="px-4 py-3">
             <ContainerLifecycle
               createdAt={record.created_at}
@@ -148,19 +139,20 @@ function SandboxDetailPage() {
   );
 }
 
-function SandboxActions({
-  record,
-  onStop,
-  stopping,
-}: {
-  record: Schemas["Container"];
-  onStop: () => void;
-  stopping: boolean;
-}) {
+function SandboxActions({ record }: { record: Schemas["Container"] }) {
   const { workspace } = useWorkspace();
+  const queryClient = useQueryClient();
   const image = useMutation(createSandboxImageMutationOptions(workspace.name, record.id));
   const memory = useMutation(snapshotSandboxMemoryMutationOptions(workspace.name, record.id));
-  const actionError = image.error || memory.error;
+  const stop = useMutation({
+    ...stopContainerMutationOptions(workspace.name, record.id),
+    onSuccess: (stopped) =>
+      queryClient.setQueryData(
+        workspaceQueryKeys.containers.detail(workspace.name, record.id),
+        stopped,
+      ),
+  });
+  const actionError = image.error || memory.error || stop.error;
   const running = record.state === "ready";
   return (
     <div className="flex max-w-full flex-wrap justify-end gap-2">
@@ -191,9 +183,15 @@ function SandboxActions({
         </Button>
       ) : null}
       {record.state !== "stopped" ? (
-        <Button type="button" variant="destructive" size="sm" disabled={stopping} onClick={onStop}>
-          <Square className="fill-current" />
-          {stopping ? "Stopping" : "Stop"}
+        <Button
+          pending={stop.isPending}
+          icon={<Square className="fill-current" />}
+          type="button"
+          variant="destructive"
+          size="sm"
+          onClick={() => stop.mutate()}
+        >
+          Stop
         </Button>
       ) : null}
       {image.data ? (
@@ -206,11 +204,7 @@ function SandboxActions({
           Checkpoint <CopyId value={memory.data.id} />
         </span>
       ) : null}
-      {actionError ? (
-        <span className="basis-full text-right text-xs text-destructive">
-          {actionError.message}
-        </span>
-      ) : null}
+      <ActionError error={actionError} className="basis-full text-right" />
     </div>
   );
 }
@@ -271,7 +265,7 @@ function SandboxNetwork({
   const exposed = [...ports.data].sort((a, b) => a.port - b.port);
   return (
     <div className="content-transition h-full min-h-0 overflow-auto">
-      <div className="sticky top-0 grid grid-cols-[5rem_minmax(0,1fr)] border-b border-border bg-card px-3 py-2 text-[11px] uppercase text-muted-foreground sm:grid-cols-[7rem_minmax(0,1fr)]">
+      <div className="sticky top-0 grid grid-cols-[5rem_minmax(0,1fr)] border-b border-border bg-card px-3 py-2 micro-label sm:grid-cols-[7rem_minmax(0,1fr)]">
         <span>Port</span>
         <span>Endpoint</span>
       </div>
@@ -281,12 +275,12 @@ function SandboxNetwork({
             key={port}
             className="grid grid-cols-[5rem_minmax(0,1fr)] border-b border-border/60 px-3 py-2 text-xs last:border-0 sm:grid-cols-[7rem_minmax(0,1fr)]"
           >
-            <span className="mono">{port}</span>
+            <span className="font-mono">{port}</span>
             <a
               href={url}
               target="_blank"
               rel="noreferrer"
-              className="mono min-w-0 truncate text-brand hover:underline"
+              className="font-mono min-w-0 truncate text-brand hover:underline"
             >
               {url}
             </a>
@@ -303,10 +297,10 @@ function SandboxSkeleton() {
   return (
     <WorkspacePage pending title={<Skeleton className="h-7 w-72" />}>
       <div
-        className="grid h-full min-h-0 gap-4 lg:grid-rows-[8rem_minmax(0,1fr)]"
+        className="grid h-full min-h-0 gap-3 lg:grid-rows-[8rem_minmax(0,1fr)]"
         aria-hidden="true"
       >
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
           <Skeleton className="h-full min-h-32 w-full" />
           <Skeleton className="h-full min-h-32 w-full" />
         </div>

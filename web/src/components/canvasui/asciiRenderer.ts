@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { scenePalette } from "./scenePalette";
 
 // ASCII shape matching adapted from Canvas UI. See LICENSE.md in this directory.
 const POST_VERT = `
@@ -215,7 +216,7 @@ export function createAsciiRenderer(canvas: HTMLCanvasElement) {
     antialias: false,
     powerPreference: "low-power",
   });
-  renderer.setClearColor(0x000000, 0);
+  renderer.setClearColor(scenePalette.black, 0);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const target = new THREE.WebGLRenderTarget(1, 1, { samples: 4 });
   target.texture.colorSpace = THREE.SRGBColorSpace;
@@ -237,7 +238,7 @@ export function createAsciiRenderer(canvas: HTMLCanvasElement) {
   const rows = Math.ceil(glyphs.length / cols);
   surface.width = cols * padW;
   surface.height = rows * padH;
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = scenePalette.white;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = `600 ${Math.floor(cellH * 0.92)}px monospace`;

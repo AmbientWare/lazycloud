@@ -1,14 +1,8 @@
-/**
- * What a container file's leading bytes are, for its preview. Nothing here runs
- * or parses the content beyond reading format headers and `JSON.parse`.
- */
-
 export type FileContents =
   | { kind: "image"; label: string; mime: string }
   | { kind: "text"; label: string; text: string }
   | { kind: "binary"; label: string };
 
-/** Image types a preview draws; each also names the MIME type its blob needs. */
 const IMAGE_EXTENSIONS: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -18,7 +12,6 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
-/** The image MIME type a file's extension names; a dotfile or a name with no dot has none. */
 export function imageMimeForName(name: string): string | undefined {
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return undefined;
@@ -61,12 +54,6 @@ const SIGNATURES: Signature[] = [
   { label: "Mach-O executable", matches: startsWith([0xce, 0xfa, 0xed, 0xfe]) },
 ];
 
-/**
- * Classify a file from its name and leading bytes.
- *
- * `complete` says the bytes are the whole file: an image drawn from part of one
- * would render broken, and JSON cut short does not parse.
- */
 export function describeFileContents(
   name: string,
   bytes: Uint8Array,
@@ -91,7 +78,6 @@ export function describeFileContents(
   return { kind: "text", label: "Text", text };
 }
 
-/** Offset, hex and printable columns, sixteen bytes to a row. */
 export function hexDump(bytes: Uint8Array): string {
   const rows: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 16) {
@@ -108,7 +94,6 @@ export function hexDump(bytes: Uint8Array): string {
   return rows.join("\n");
 }
 
-/** `ls -l` permissions from a stat mode, or undefined when the listing carried none. */
 export function formatMode(mode: number): string | undefined {
   if (!mode) return undefined;
   const type: Record<number, string> = {
@@ -160,7 +145,6 @@ function elfKind(type: number | undefined, interpreted: () => boolean): string {
   return "file";
 }
 
-/** Whether the program headers ask for a dynamic loader, which a position-independent executable does and a library does not. */
 function hasInterpreter(view: DataView, is64: boolean, littleEndian: boolean): boolean {
   const read = (offset: number, width: 2 | 4 | 8): number | undefined => {
     if (offset + width > view.byteLength) return undefined;
@@ -183,13 +167,6 @@ function looksBinary(bytes: Uint8Array): boolean {
   return bytes.subarray(0, 8192).includes(0);
 }
 
-/**
- * Minified JSON, indented. JSON its author already laid out is shown as written.
- *
- * Parsing only confirms the text is JSON; the output re-spaces the original
- * characters, because a parse and re-serialize would round large numbers and
- * drop duplicate keys, and the preview would no longer be the file.
- */
 function prettyJson(name: string, text: string): string | undefined {
   const trimmed = text.trim();
   if (trimmed.includes("\n")) return undefined;
@@ -208,7 +185,6 @@ function prettyJson(name: string, text: string): string | undefined {
   return indentJson(trimmed);
 }
 
-/** Valid JSON with two-space indentation, changing only the whitespace between tokens. */
 function indentJson(json: string): string {
   let result = "";
   let depth = 0;

@@ -56,9 +56,6 @@ export function WorkspaceSwitcher({
             size="sm"
             aria-label="Workspace"
             className={cn(
-              // A surface rather than a ghost: this is what every row beneath it
-              // is scoped to, and at the same weight as those rows it would read
-              // as one of them.
               "h-10 w-full justify-between rounded-md border border-sidebar-border bg-sidebar-accent/50 px-2.5 text-sm font-medium text-foreground shadow-none hover:bg-sidebar-accent",
               compact && "h-9 max-w-44 text-xs",
               className,
@@ -66,10 +63,8 @@ export function WorkspaceSwitcher({
           >
             <span className="flex min-w-0 items-center gap-2">
               <span className="truncate">{workspace.name}</span>
-              {/* Named rather than shaded: two dot colours cannot tell four
-                  statuses apart, and a dot reaches sighted readers alone. */}
               {workspace.state === "active" ? null : (
-                <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                <span className="shrink-0 text-2xs font-normal text-muted-foreground">
                   {workspace.state}
                 </span>
               )}
@@ -78,17 +73,13 @@ export function WorkspaceSwitcher({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64 p-1.5">
-          {/* Creating a workspace is an account-level action rather than one of
-              the workspaces below it, so it leads the menu instead of joining
-              that list. Administrators only, which is who the platform lets
-              create one at all. */}
           {user.is_admin ? (
             <DropdownMenuItem className="min-h-10" onSelect={() => setCreating(true)}>
               <Plus className="text-muted-foreground" />
               Create workspace
             </DropdownMenuItem>
           ) : null}
-          <div className="px-2 pb-1.5 pt-1 text-[11px] font-medium text-muted-foreground">
+          <div className="px-2 pb-1.5 pt-1 text-2xs font-medium text-muted-foreground">
             Workspaces
           </div>
           {workspaces.map((item) => {
@@ -101,15 +92,12 @@ export function WorkspaceSwitcher({
                 >
                   <span className="min-w-0 flex-1 truncate">{item.name}</span>
                   {item.state === "active" ? null : (
-                    <span className="shrink-0 text-[11px] text-muted-foreground">{item.state}</span>
+                    <span className="shrink-0 text-2xs text-muted-foreground">{item.state}</span>
                   )}
                   {item.id === workspace.id ? (
                     <Check className="text-brand" aria-label="Selected" />
                   ) : null}
                 </DropdownMenuItem>
-                {/* Renaming is open to anyone who can see the workspace; deleting
-                  is not, so the submenu is always offered and only its
-                  destructive entry is gated. */}
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
                     aria-label={`Manage ${item.name} workspace`}

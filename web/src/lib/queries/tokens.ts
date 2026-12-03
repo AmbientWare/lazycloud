@@ -1,39 +1,33 @@
 import { infiniteQueryOptions } from "@tanstack/react-query";
 
 import { api, ok, type Schemas } from "@/lib/api/client";
+import { nextListCursor, LIST_PAGE_SIZE } from "@/lib/queries/infinite-list";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
-
-const PAGE_SIZE = 50;
 
 export type CreateTokenInput = {
   name: string;
-  /** Lifetime in seconds, or null for a token that never expires. */
   expiresInSeconds: number | null;
 };
 
-/**
- * Every token the account holds, addressed without a workspace.
- *
- * A token reaches every workspace its account belongs to, so the list is the same
- * answer everywhere and stays out of the workspace keys that a switch invalidates.
- */
 export function tokensQueryOptions(includeDevice: boolean) {
   return infiniteQueryOptions({
     queryKey: [...accountQueryKeys.tokens(), { includeDevice }],
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      ok(
+    queryFn: async ({ pageParam }) => {
+      const page = await ok(
         api.GET("/v1/tokens", {
           params: {
             query: {
-              limit: PAGE_SIZE,
+              limit: LIST_PAGE_SIZE,
               include_device: includeDevice,
               cursor: pageParam || undefined,
             },
           },
         }),
-      ),
-    getNextPageParam: (page) => page.next_cursor,
+      );
+      return { data: page.tokens, next: page.next_cursor ?? "" };
+    },
+    getNextPageParam: nextListCursor,
   });
 }
 

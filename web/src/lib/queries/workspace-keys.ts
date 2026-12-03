@@ -1,7 +1,9 @@
 import type { Schemas } from "@/lib/api/client";
 import type { LogSource } from "@/lib/api/logs";
 
-/** A workload's address: /apps/{app}/workloads/{kind}/{name}. */
+import type { AccountActivityRange } from "./account-metrics";
+import type { CollectionKind } from "./collections";
+
 export type WorkloadRef = Pick<Schemas["Workload"], "app" | "kind" | "name">;
 
 type TaskListKeyParts = {
@@ -9,32 +11,32 @@ type TaskListKeyParts = {
   limit: number;
   app: string | null;
   function: string | null;
-  status: string | null;
+  status: Schemas["TaskStatus"] | null;
   version: number | null;
   search: string | null;
   rootOnly: boolean;
 };
 
 type AccountActivityKeyParts = {
-  measure: string;
-  range: string;
+  measure: Schemas["ActivityMeasure"];
+  range: AccountActivityRange;
   limit: number;
 };
 
 type AccountCostKeyParts = {
   start: string;
   end: string;
-  groupBy: string;
+  groupBy: Schemas["UsageCostGroup"];
   appId: string | null;
   workspaceId: string | null;
   workloadId: string | null;
-  category: string | null;
+  category: Schemas["UsageCostCategory"] | null;
 };
 
 type AccountCostSeriesKeyParts = {
   start: string;
   end: string;
-  bucket: string;
+  bucket: Schemas["UsageCostBucket"];
 };
 
 const workspaceRoot = (workspaceId: string) => ["workspace", workspaceId] as const;
@@ -67,15 +69,12 @@ export const workspaceQueryKeys = {
     lists: (workspace: string) => [...workspaceRoot(workspace), "workloads", "list"] as const,
     list: (workspace: string, app: string | null) =>
       [...workspaceRoot(workspace), "workloads", "list", { app }] as const,
-    // Container changes refresh every detail, which holds running counts and
-    // devbox status.
     details: (workspace: string) => [...workspaceRoot(workspace), "workloads", "detail"] as const,
     detail: workloadKey,
     devbox: (workspace: string, { app, name }: Pick<WorkloadRef, "app" | "name">) =>
       [...workloadKey(workspace, { app, kind: "pod", name }), "devbox"] as const,
     versions: (workspace: string, { app, kind, name }: WorkloadRef) =>
       [...workspaceRoot(workspace), "workloads", "versions", app, kind, name] as const,
-    // Keyed by id, which every task, request and container change names.
     activities: (workspace: string) =>
       [...workspaceRoot(workspace), "workloads", "activity"] as const,
     activity: (workspace: string, workloadId: string) =>
@@ -133,7 +132,6 @@ export const workspaceQueryKeys = {
         containerId,
         ...(path ? [path] : []),
       ] as const,
-    // Outside "containers" so container list refreshes never refetch a preview.
     filePreview: (workspace: string, containerId: string, path: string, maxBytes: number) =>
       [
         ...workspaceRoot(workspace),
@@ -144,7 +142,6 @@ export const workspaceQueryKeys = {
       ] as const,
   },
   sandboxes: {
-    // Under the container lists, so the container changes that refresh those refresh these.
     list: (workspace: string, app: string, limit: number) =>
       [...workspaceRoot(workspace), "containers", "list", "sandboxes", { app, limit }] as const,
     stats: (workspace: string, app: string) =>
@@ -175,7 +172,7 @@ export const workspaceQueryKeys = {
       ] as const,
   },
   collections: {
-    list: (workspace: string, kind: "maps" | "queues") =>
+    list: (workspace: string, kind: CollectionKind) =>
       [...workspaceRoot(workspace), "collections", kind] as const,
     resource: (workspace: string, kind: "map" | "queue", name: string) =>
       [...workspaceRoot(workspace), "collections", kind, name] as const,
@@ -201,32 +198,21 @@ export const workspaceQueryKeys = {
   },
 } as const;
 
-/** How the administrator's account list is narrowed on the server. */
 export type AccountScope = {
   search: string;
   role: Schemas["PlatformRole"] | null;
   status: Schemas["UserStatus"] | null;
 };
 
-/** How the administrator's feedback list is narrowed on the server. */
 export type FeedbackScope = {
   kind: Schemas["FeedbackKind"] | null;
   search: string;
 };
 
-/** The unnarrowed list, and the key every mutation patches. */
 export const EVERY_ACCOUNT: AccountScope = { search: "", role: null, status: null };
 
 const accountRoot = ["account"] as const;
 
-/**
- * Keys for records a person owns rather than a workspace.
- *
- * Deliberately outside `workspaceRoot`: the connected cloud, its instances, the
- * joined machines, the registered domains, and the access tokens answer the same
- * in every workspace the account holds. Keying them per workspace would cache one
- * answer N times and refetch all of it on a switch that cannot have changed it.
- */
 export const accountQueryKeys = {
   root: () => accountRoot,
   compute: {
@@ -242,12 +228,6 @@ export const accountQueryKeys = {
     activity: (scope: AccountActivityKeyParts) =>
       [...accountRoot, "metrics", "activity", scope] as const,
   },
-  /**
-   * Spend is invoiced to the account, so it is cached against the account and
-   * not against whichever workspace happened to be selected when it was read.
-   * Kept apart from `billing`, which answers the plan: a plan change should not
-   * refetch two windowed aggregates over the ledger.
-   */
   usage: {
     root: () => [...accountRoot, "usage"] as const,
     costs: (scope: AccountCostKeyParts) => [...accountRoot, "usage", "costs", scope] as const,
@@ -256,13 +236,7 @@ export const accountQueryKeys = {
   },
   domains: () => [...accountRoot, "custom-domains"] as const,
   tokens: () => [...accountRoot, "tokens"] as const,
-  /** Keyed on the link's own secret, so two open invitations never share a cache entry. */
   invitation: (token: string) => [...accountRoot, "invitation", token] as const,
-  /**
-   * What an administrator sees of every account on the platform. Under the
-   * account root because who may read it is decided by the signed-in person,
-   * not by the workspace in the address bar, and a switch cannot change it.
-   */
   admin: {
     root: () => [...accountRoot, "admin"] as const,
     fleet: {
@@ -274,13 +248,10 @@ export const accountQueryKeys = {
     alerts: () => [...accountRoot, "admin", "alerts"] as const,
     metrics: (range: Schemas["AdminMetricsRange"]) =>
       [...accountRoot, "admin", "metrics", range] as const,
-    // Keyed on the narrowing, like accounts.
     feedback: Object.assign(
       (scope: FeedbackScope) => [...accountRoot, "admin", "feedback", scope] as const,
       { root: () => [...accountRoot, "admin", "feedback"] as const },
     ),
-    // Keyed on the narrowing, so each search and filter caches its own pages
-    // and changing one starts a fresh walk rather than appending to the last.
     accounts: Object.assign(
       (scope: AccountScope = EVERY_ACCOUNT) =>
         [...accountRoot, "admin", "accounts", scope] as const,
@@ -307,5 +278,4 @@ export function workspaceLiveQueryMeta(
   };
 }
 
-/** Meta of a query the workspace stream keeps fresh and must recover. */
 export const criticalLiveQueryMeta = workspaceLiveQueryMeta(true);

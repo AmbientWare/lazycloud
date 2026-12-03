@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Cloud, CloudCog, Plus, Server } from "lucide-react";
+import { Cloud, CloudCog, Plus, Server } from "lucide-react";
 
 import {
   awsConnectionIsRemoving,
@@ -8,16 +8,17 @@ import {
   awsConnectionPresentation,
   awsSetupStep,
 } from "./AwsConnectionDialog/lifecycle";
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
+import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { CapacityBadge, LifecycleChip } from "@/components/shared/LifecycleChip";
 import { Panel } from "@/components/shared/Panel";
-import { PanelError } from "@/components/shared/PanelError";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
-import { formatCpu } from "@/lib/format";
+import { countLabel, formatCpu, humanize, formatMemoryMib } from "@/lib/format";
 import {
   awsConnectionQueryOptions,
   computeSummaryQueryOptions,
@@ -25,8 +26,6 @@ import {
   machinesQueryOptions,
 } from "@/lib/queries/compute";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
-import { humanize } from "@/lib/machine-lifecycle";
-import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { AwsConnectionDialog } from "./AwsConnectionDialog";
@@ -57,13 +56,11 @@ export function ComputeSettings({ onUpgrade }: { onUpgrade: () => void }) {
   if (loadError) {
     return (
       <Panel title="Compute" className="min-h-0 flex-1">
-        <PanelError message={loadError.message} />
+        <ApiErrorNotice error={loadError} title="Could not load compute" />
       </Panel>
     );
   }
 
-  // The server classifies by placement: the connection's list holds machines
-  // placed on the connection, the self-hosted list those placed on themselves.
   const awsInstances = instances.data?.instances ?? [];
   const counts = summary.data?.instances ?? { total: 0, ready: 0, pending: 0, degraded: 0 };
   const selfHostedMachines = machines.data?.machines ?? [];
@@ -192,7 +189,6 @@ function ConnectAwsButton({
   onConnect: () => void;
   onUpgrade: () => void;
 }) {
-  // The connection's own row manages it once it exists.
   if (connection || billingError) return null;
   if (!connectedCloudEnabled) {
     return (
@@ -202,9 +198,8 @@ function ConnectAwsButton({
     );
   }
   return (
-    <Button size="sm" className="whitespace-nowrap" onClick={onConnect}>
+    <Button size="sm" className="whitespace-nowrap" icon={<Plus />} onClick={onConnect}>
       Connect AWS
-      <Plus />
     </Button>
   );
 }
@@ -224,13 +219,11 @@ function CloudProviderRow({
   onToggle: () => void;
   onManage: () => void;
 }) {
-  // Counted by the server from the same list the rows come from.
   const { ready, pending } = counts;
   const presentation = awsConnectionPresentation(connection);
   const usable = awsConnectionIsUsable(connection);
   const removing = awsConnectionIsRemoving(connection);
   const actionLabel = connectionActionLabel(connection);
-  // The chip says where the setup stands.
   const settingUp = !connection.active_authorization && awsSetupStep(connection) !== null;
 
   return (
@@ -243,15 +236,7 @@ function CloudProviderRow({
         onClick={onToggle}
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {usable ? (
-            <ChevronRight
-              className={cn(
-                "size-4 text-muted-foreground transition-transform",
-                expanded && "rotate-90 text-brand",
-              )}
-              aria-hidden="true"
-            />
-          ) : null}
+          {usable ? <DisclosureChevron open={expanded} /> : null}
         </span>
         <span className="flex min-w-0 items-center gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center border border-border bg-muted/30 text-brand">
@@ -259,7 +244,7 @@ function CloudProviderRow({
           </span>
           <span className="min-w-0">
             <span className="block text-sm font-medium">Amazon Web Services</span>
-            <span className="mono mt-0.5 block truncate text-[11px] text-muted-foreground">
+            <span className="font-mono mt-0.5 block truncate text-2xs text-muted-foreground">
               {connection.account_id}
             </span>
           </span>
@@ -270,10 +255,10 @@ function CloudProviderRow({
       </span>
       {usable ? (
         <span className="min-w-24 text-left sm:text-right">
-          <span className="mono block text-xs text-foreground">
-            {instances.length} {instances.length === 1 ? "instance" : "instances"}
+          <span className="font-mono block text-xs text-foreground">
+            {countLabel(instances.length, "instance")}
           </span>
-          <span className="mt-0.5 block text-[10px] text-muted-foreground">
+          <span className="mt-0.5 block text-2xs text-muted-foreground">
             {ready} ready{pending > 0 ? ` · ${pending} pending` : ""}
           </span>
         </span>
@@ -299,9 +284,7 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
   return (
     <section className="min-w-0 p-4">
       {instances.length === 0 ? (
-        <div className="border-y border-border p-4 text-center">
-          <p className="text-sm font-medium">No AWS instances running</p>
-        </div>
+        <PanelEmpty message="No AWS instances running" className="border-y border-border p-4" />
       ) : (
         <ul
           aria-label="AWS compute instances"
@@ -313,10 +296,10 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
               className="interactive-row grid gap-2 px-3 py-3 sm:grid-cols-[minmax(10rem,1fr)_auto_auto] sm:items-center"
             >
               <div className="min-w-0">
-                <code className="mono block truncate text-xs">
+                <code className="font-mono block truncate text-xs">
                   {instance.instance_id || instance.id}
                 </code>
-                <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                <p className="mt-0.5 truncate text-2xs text-muted-foreground">
                   {[
                     instance.instance_type || "AWS instance",
                     instance.availability_zone || instance.region,
@@ -325,7 +308,7 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
                     .join(" · ")}
                 </p>
                 <p
-                  className="mt-0.5 truncate text-[11px] text-muted-foreground"
+                  className="mt-0.5 truncate text-2xs text-muted-foreground"
                   title={instance.lifecycle_message}
                 >
                   {instance.lifecycle === "failed" && instance.lifecycle_failure
@@ -341,9 +324,9 @@ function CloudInstances({ instances }: { instances: ComputeInstance[] }) {
                   capacityState={instance.capacity_state}
                 />
               </span>
-              <div className="text-left text-[11px] text-muted-foreground sm:text-right">
-                <p className="mono text-foreground">
-                  {formatCpu(instance.cpu_millicores)} · {formatMemory(instance.memory_mb)}
+              <div className="text-left text-2xs text-muted-foreground sm:text-right">
+                <p className="font-mono text-foreground">
+                  {formatCpu(instance.cpu_millicores)} · {formatMemoryMib(instance.memory_mb)}
                 </p>
                 <LiveRelativeTime value={instance.launched_at ?? instance.created_at} />
               </div>
@@ -373,8 +356,7 @@ function SelfHostedPanel({
       title="Self-hosted machines"
       pending={loading}
       action={
-        <Button size="sm" variant="outline" onClick={onJoin}>
-          <Server />
+        <Button size="sm" variant="outline" icon={<Server />} onClick={onJoin}>
           Join machine
         </Button>
       }
@@ -384,9 +366,13 @@ function SelfHostedPanel({
       {loading ? (
         <RowsSkeleton rows={2} height="h-10" />
       ) : error ? (
-        <PanelError message={error.message} />
+        <ApiErrorNotice error={error} title="Could not load self-hosted machines" />
       ) : machines.length === 0 ? (
-        <PanelEmpty message="No self-hosted machines connected" className="min-h-full p-4" />
+        <PanelEmpty
+          message="No self-hosted machines connected"
+          detail="Join a machine to run workloads on your own hardware."
+          className="min-h-full p-4"
+        />
       ) : (
         <ul aria-label="Self-hosted machines" className="divide-y divide-border">
           {machines.map((machine) => (
@@ -395,9 +381,11 @@ function SelfHostedPanel({
               className="interactive-row grid gap-2 px-4 py-3 sm:grid-cols-[minmax(10rem,1fr)_auto_auto_auto] sm:items-center"
             >
               <div className="min-w-0">
-                <code className="mono block truncate text-xs">{machine.name || machine.id}</code>
+                <code className="font-mono block truncate text-xs">
+                  {machine.name || machine.id}
+                </code>
                 <p
-                  className="mt-0.5 truncate text-[11px] text-muted-foreground"
+                  className="mt-0.5 truncate text-2xs text-muted-foreground"
                   title={machine.lifecycle_message}
                 >
                   {machine.lifecycle === "failed" && machine.lifecycle_failure
@@ -405,7 +393,7 @@ function SelfHostedPanel({
                     : machine.lifecycle_message}
                 </p>
                 <p
-                  className="mono mt-0.5 truncate text-[11px] text-muted-foreground"
+                  className="font-mono mt-0.5 truncate text-2xs text-muted-foreground"
                   title={machine.workspaces.join(", ")}
                 >
                   {machine.workspaces.length === 0
@@ -421,8 +409,8 @@ function SelfHostedPanel({
                   capacityState={machine.capacity_state}
                 />
               </span>
-              <p className="mono text-[11px] text-muted-foreground sm:text-right">
-                {formatCpu(machine.cpu)} · {formatMemory(machine.memory)}
+              <p className="font-mono text-2xs text-muted-foreground sm:text-right">
+                {formatCpu(machine.cpu)} · {formatMemoryMib(machine.memory)}
               </p>
               <Button
                 type="button"
@@ -480,9 +468,4 @@ function connectionActionLabel(connection: AwsConnection): string | null {
     return "Review";
   }
   return "Manage";
-}
-
-function formatMemory(mebibytes: number): string {
-  if (mebibytes < 1024) return `${mebibytes} MiB`;
-  return `${(mebibytes / 1024).toFixed(1)} GiB`;
 }

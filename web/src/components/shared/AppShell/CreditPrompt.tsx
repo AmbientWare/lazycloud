@@ -17,7 +17,7 @@ export function CreditPrompt({ onOpenSettings }: { onOpenSettings: () => void })
     <Button
       type="button"
       onClick={onOpenSettings}
-      className="mb-3 h-10 w-full justify-start gap-2 px-3 text-[13px]"
+      className="mb-3 h-10 w-full justify-start gap-2 px-3 text-sm"
     >
       <Plus className="shrink-0" aria-hidden="true" />
       <span className="flex-1 whitespace-nowrap text-left">Add credits</span>

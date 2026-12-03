@@ -112,8 +112,6 @@ it("asks the server for matching apps, workloads, tasks and sandboxes", async ()
     .map((url) => url.pathname.split("/").at(-1));
   expect([...new Set(searched)].sort()).toEqual(["apps", "sandboxes", "tasks", "workloads"]);
 
-  // The query filtered out the highlighted "Apps" destination, so the first
-  // remaining result is highlighted and Enter opens it.
   const highlighted = document.querySelector('[cmdk-item][data-selected="true"]');
   expect(highlighted?.textContent).toContain("greet");
   fireEvent.keyDown(screen.getByPlaceholderText("Search workspace…"), { key: "Enter" });

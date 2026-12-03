@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Panel } from "@/components/shared/Panel";
+import { PanelError } from "@/components/shared/PanelError";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
@@ -35,7 +36,7 @@ export function AppSandboxesSection({
         title={<span id="app-sandboxes-heading">Sandboxes</span>}
         action={
           sandboxes && stats ? (
-            <span className="whitespace-nowrap text-[11px] text-muted-foreground">
+            <span className="whitespace-nowrap text-2xs text-muted-foreground">
               {countLabel(running, "running", "running")} ·{" "}
               {countLabel(sandboxes.length, "recent", "recent")}
             </span>
@@ -45,9 +46,7 @@ export function AppSandboxesSection({
         contentClassName="p-0"
       >
         {error ? (
-          <div className="flex min-h-32 items-center justify-center px-4 text-sm text-destructive">
-            {error}
-          </div>
+          <PanelError message={error} layout="centered" />
         ) : pending ? (
           <RowsSkeleton rows={3} height="h-12" />
         ) : (sandboxes?.length ?? 0) === 0 ? (
@@ -80,10 +79,10 @@ function SandboxRowContent({ sandbox }: { sandbox: Schemas["Sandbox"] }) {
   return (
     <>
       <span className="min-w-0">
-        <span className="mono block truncate text-sm font-medium text-foreground">
+        <span className="font-mono block truncate text-sm font-medium text-foreground">
           {sandbox.name}
         </span>
-        <span className="mt-0.5 block text-[11px] text-muted-foreground">
+        <span className="mt-0.5 block text-2xs text-muted-foreground">
           {sandbox.gpu.length > 0 ? sandbox.gpu.join(" → ") : "CPU"}
         </span>
       </span>
@@ -94,7 +93,7 @@ function SandboxRowContent({ sandbox }: { sandbox: Schemas["Sandbox"] }) {
           aria-hidden="true"
         />
       </span>
-      <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
+      <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
         <span>Startup {startup}</span>
         <span aria-hidden="true">·</span>
         <span>Lifetime {lifetime}</span>

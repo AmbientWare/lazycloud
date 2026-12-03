@@ -22,7 +22,6 @@ it("acts only on the second, deliberate press", () => {
   expect(onConfirm).not.toHaveBeenCalled();
   expect(trigger()).toHaveAccessibleName("Cancel");
 
-  // A double click lands on cancel, which sits where the icon was.
   fireEvent.click(trigger());
   expect(trigger()).toHaveAccessibleName("Delete feedback");
   expect(onConfirm).not.toHaveBeenCalled();

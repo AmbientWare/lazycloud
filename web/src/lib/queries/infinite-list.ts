@@ -1,7 +1,7 @@
-/** Bounds the pages a live list retains and refetches on each change. */
 export const LIVE_LIST_MAX_PAGES = 3;
 
-/** A repeated cursor ends the list rather than fetching the same page forever. */
+export const LIST_PAGE_SIZE = 50;
+
 export function nextListCursor(
   lastPage: { next: string },
   pages: readonly { next: string }[],
@@ -20,12 +20,37 @@ export type InfiniteListQueryData<TItem> = {
   }[];
 };
 
+export function updateListItems<TItem>(
+  data: InfiniteListQueryData<TItem> | undefined,
+  update: (item: TItem) => TItem | null,
+): InfiniteListQueryData<TItem> | undefined {
+  if (!data) return data;
+  return {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      data: page.data.flatMap((item) => {
+        const next = update(item);
+        return next === null ? [] : [next];
+      }),
+    })),
+  };
+}
+
+export function prependListItem<TItem>(
+  data: InfiniteListQueryData<TItem> | undefined,
+  item: TItem,
+): InfiniteListQueryData<TItem> | undefined {
+  const [first, ...rest] = data?.pages ?? [];
+  if (!data || !first) return data;
+  return { ...data, pages: [{ ...first, data: [item, ...first.data] }, ...rest] };
+}
+
 type InfiniteListSelection<TItem> = {
   items: TItem[];
   nextCursor: string | undefined;
 };
 
-/** Translate TanStack's page collection and the API list envelope into UI list state. */
 export function selectInfiniteList<TItem>(
   data: InfiniteListQueryData<TItem> | undefined,
   hasNextPage: boolean | undefined,
@@ -51,7 +76,6 @@ export function selectInfiniteList<TItem>(
   };
 }
 
-/** Every item of a cursor collection, reading pages until the last. */
 export async function allPages<T>(
   read: (cursor: string | undefined) => Promise<{ items: T[]; next?: string }>,
 ): Promise<T[]> {

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { useSession } from "@/components/shared/AuthGate/session";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
+import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -33,13 +34,6 @@ import {
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspaceSelection } from "@/lib/workspace-selection";
 
-/**
- * What the server says became of the invitation email.
- *
- * Only outcomes worth acting on get a line. Queued and sent both mean the
- * platform did its part and nobody has reported back, which is the ordinary
- * state and not worth putting in front of anyone.
- */
 type Workspace = Schemas["Workspace"];
 type InvitableRole = Schemas["InvitationRole"];
 
@@ -55,13 +49,6 @@ const ROLE_LABELS: Record<Schemas["WorkspaceRole"], string> = {
   member: "Member",
 };
 
-/**
- * Who reaches a workspace, and the offers still waiting on an answer.
- *
- * An owner or administrator invites by email, changes roles, revokes and resends
- * invitations, and removes members. Everyone else reads the list and can leave.
- * Ownership is not editable here: it moves by transfer, not by picking a role.
- */
 export function WorkspaceMembersDialog({
   workspace,
   onClose,
@@ -102,9 +89,7 @@ export function WorkspaceMembersDialog({
             <Skeleton className="h-12 w-full" />
           </div>
         ) : members.error ? (
-          <p className="text-sm text-destructive" role="alert">
-            {members.error.message}
-          </p>
+          <PanelError message={members.error.message} />
         ) : (
           <ul className="content-transition divide-y divide-border border-y border-border">
             {(members.data?.members ?? []).map((member) => (
@@ -128,11 +113,7 @@ export function WorkspaceMembersDialog({
               : null}
           </ul>
         )}
-        {manages && invitations.error ? (
-          <p className="text-sm text-destructive" role="alert">
-            {invitations.error.message}
-          </p>
-        ) : null}
+        {manages && invitations.error ? <PanelError message={invitations.error.message} /> : null}
       </DialogContent>
     </Dialog>
   );
@@ -152,8 +133,6 @@ function InviteForm({ workspace }: { workspace: Workspace }) {
       });
     },
     onError: (error) => {
-      // A 503 here means the row exists and the email did not go out; the list
-      // refetch is what surfaces it with a resend action.
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.invitations(workspace.name),
       });
@@ -252,10 +231,6 @@ function MemberRow({
     mutationFn: () => removeWorkspaceMember(workspace.name, member.user_id),
     onSuccess: async () => {
       if (self) {
-        // Leave the workspace's own pages first. Refetching the session while the
-        // shell is still mounted here would fire every workspace-scoped query
-        // against a workspace this account no longer reaches, and paint their
-        // 403s on the way out.
         onLeft();
         forgetWorkspaceName(workspace.name);
         await navigate({ to: "/dashboard" });
@@ -270,7 +245,6 @@ function MemberRow({
       }),
   });
   const label = member.display_name || member.email;
-  // The owner leaves by transferring the workspace, so neither control is theirs.
   const editable = manages && member.role !== "owner" && !self;
   const removable = member.role !== "owner" && (self || manages);
 

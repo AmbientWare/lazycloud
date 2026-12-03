@@ -1,3 +1,4 @@
+import { stubFetch } from "@/test/fetch";
 import { testQueryClient } from "@/test/query-client";
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,7 +11,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { getStoredAuthToken, setStoredAuthToken, clearStoredAuthToken } from "@/lib/auth";
 import type { Schemas } from "@/lib/api/client";
@@ -21,8 +22,7 @@ import { AuthGate } from ".";
 import { useSession } from "./session";
 
 let queryClient: QueryClient;
-const fetchMock = vi.fn<typeof fetch>();
-// GET /v1/me: who the session cookie belongs to.
+const fetchMock = stubFetch();
 const session: Schemas["Me"] = {
   user: {
     id: "user-1",
@@ -41,8 +41,6 @@ beforeEach(() => {
   queryClient = testQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   });
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
   setStoredAuthToken("test-session");
 });
 
@@ -69,8 +67,6 @@ it("returns an expired session to sign-in with its full destination", async () =
   await renderSession();
   const link = await screen.findByRole("link", { name: "Continue with GitHub" });
   expect(getStoredAuthToken()).toBeNull();
-  // The server's callback returns the browser to /callback, whose fragment
-  // names the full destination.
   expect(
     new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
   ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
@@ -94,11 +90,8 @@ it("redeems a callback once under StrictMode, decodes its destination once and c
   });
   queryClient.setQueryData(["apps", "previous-workspace"], { private: true });
   clearStoredAuthToken();
-  // The destination's own query holds the literal text `%41`; decoding it twice
-  // would turn that into `A`.
   const callback = `/callback#code=${encodeURIComponent("/dashboard?q=%2541#logs")}`;
   window.history.replaceState(null, "", callback);
-  // The read that confirms the cookie the server set is also the shell's session.
   fetchMock.mockImplementation(async () => Response.json(session));
   const router = await renderSession(callback);
 

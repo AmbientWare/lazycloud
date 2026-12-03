@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Pause, Play, Trash2 } from "lucide-react";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
@@ -76,11 +77,7 @@ export function AppLifecycleActions({
         pending={remove.isPending}
         onConfirm={() => remove.mutate()}
       />
-      {error ? (
-        <span className="basis-full text-right text-xs text-destructive" role="alert">
-          {error.message}
-        </span>
-      ) : null}
+      <ActionError error={error} className="basis-full text-right" />
     </div>
   );
 }

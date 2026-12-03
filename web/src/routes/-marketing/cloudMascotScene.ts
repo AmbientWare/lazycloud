@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { createAsciiRenderer } from "@/components/canvasui/asciiRenderer";
+import { scenePalette } from "@/components/canvasui/scenePalette";
 import { createHeroFireworks } from "./heroFireworks";
+import { REDUCED_MOTION_QUERY } from "@/hooks/use-media-query";
+import { watchOnScreen } from "@/lib/on-screen";
 
 const IDLE_AFTER = 2500;
 
@@ -18,17 +21,20 @@ export function createCloudMascotScene(
   const cloud = new THREE.Group();
   const face = new THREE.Group();
   cloud.add(face);
-  scene.add(cloud, new THREE.HemisphereLight("#c8eeff", "#12324d", 1.5));
-  const light = new THREE.DirectionalLight("#e4faff", 3.5);
+  scene.add(
+    cloud,
+    new THREE.HemisphereLight(scenePalette.mascotSky, scenePalette.mascotGround, 1.5),
+  );
+  const light = new THREE.DirectionalLight(scenePalette.mascotKey, 3.5);
   light.position.set(-4, 6, 3);
   scene.add(light);
   const material = new THREE.MeshStandardMaterial({
-    color: "#87dcfa",
+    color: scenePalette.mascotBody,
     roughness: 0.62,
     metalness: 0,
   });
-  const ink = new THREE.MeshBasicMaterial({ color: "#092c43" });
-  const highlight = new THREE.MeshBasicMaterial({ color: "#e8faff" });
+  const ink = new THREE.MeshBasicMaterial({ color: scenePalette.mascotInk });
+  const highlight = new THREE.MeshBasicMaterial({ color: scenePalette.glint });
   const geometries: THREE.BufferGeometry[] = [];
 
   const outline = new THREE.Path();
@@ -109,7 +115,7 @@ export function createCloudMascotScene(
   face.add(surprised);
   face.position.z = 0.64;
 
-  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const motion = window.matchMedia(REDUCED_MOTION_QUERY);
   const pointer = new THREE.Vector2();
   const glance = new THREE.Vector2();
   const look = new THREE.Vector2();
@@ -183,9 +189,8 @@ export function createCloudMascotScene(
   function syncMotion() {
     cancelAnimationFrame(animation);
     previousTime = 0;
-    if (!visible || document.hidden) celebrationAt = -Infinity;
-    if (!disposed && visible && !document.hidden && !motion.matches)
-      animation = requestAnimationFrame(tick);
+    if (!visible) celebrationAt = -Infinity;
+    if (!disposed && visible && !motion.matches) animation = requestAnimationFrame(tick);
     draw();
   }
   function resize() {
@@ -239,15 +244,13 @@ export function createCloudMascotScene(
   const fireworks = createHeroFireworks(fireworksCanvas, hero, celebrate);
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
-  const intersection = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting;
+  const stopWatching = watchOnScreen(stage, (onScreen) => {
+    visible = onScreen;
     syncMotion();
   });
-  intersection.observe(stage);
   hero.addEventListener("pointermove", follow);
   hero.addEventListener("pointerleave", reset);
   window.addEventListener("blur", reset);
-  document.addEventListener("visibilitychange", syncMotion);
   motion.addEventListener("change", syncMotion);
   resize();
   syncMotion();
@@ -258,11 +261,10 @@ export function createCloudMascotScene(
       window.clearTimeout(reactionTimer);
       fireworks.dispose();
       resizeObserver.disconnect();
-      intersection.disconnect();
+      stopWatching();
       hero.removeEventListener("pointermove", follow);
       hero.removeEventListener("pointerleave", reset);
       window.removeEventListener("blur", reset);
-      document.removeEventListener("visibilitychange", syncMotion);
       motion.removeEventListener("change", syncMotion);
       for (const geometry of geometries) geometry.dispose();
       material.dispose();

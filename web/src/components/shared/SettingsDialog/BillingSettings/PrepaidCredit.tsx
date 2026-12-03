@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
+import { ActionError } from "@/components/shared/ActionError";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { billingAccountQueryOptions, purchaseCredit } from "@/lib/queries/billing";
-import { formatCostNanos } from "@/lib/money";
+import { CENTS_PER_DOLLAR, dollarsToCents, formatCostNanos } from "@/lib/money";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
 
 import { AmountSelect } from "./AmountSelect";
@@ -17,14 +18,10 @@ export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: bo
   const inputId = useId();
   const purchase = useMutation({ mutationFn: purchaseCredit });
   const terms = pricing.data?.credit_purchase;
-  const dollars = amount ?? (terms ? String(terms.minimum_cents / 100) : "");
-  const cents = Math.round(Number(dollars) * 100);
+  const dollars = amount ?? (terms ? String(terms.minimum_cents / CENTS_PER_DOLLAR) : "");
+  const cents = dollarsToCents(dollars);
   const valid =
-    paymentMethodOnFile &&
-    terms &&
-    /^\d+(\.\d{1,2})?$/.test(dollars) &&
-    cents >= terms.minimum_cents &&
-    cents <= terms.maximum_cents;
+    paymentMethodOnFile && terms && cents >= terms.minimum_cents && cents <= terms.maximum_cents;
 
   return (
     <section
@@ -34,10 +31,7 @@ export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: bo
       <div className="min-w-0">
         <h3 className="text-sm font-medium">Available balance</h3>
         {balance.data ? (
-          <p
-            className="content-transition mt-1 font-mono text-2xl font-medium tracking-tight"
-            aria-live="polite"
-          >
+          <p className="content-transition readout mt-1 text-figure" aria-live="polite">
             {formatCostNanos(balance.data.balance_nanos)}
           </p>
         ) : balance.isPending ? (
@@ -67,8 +61,8 @@ export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: bo
             label="Amount in USD"
             value={dollars}
             presets={[5, 10, 20, 50, 100, 250, 500, 1000]}
-            minimum={terms ? terms.minimum_cents / 100 : undefined}
-            maximum={terms ? terms.maximum_cents / 100 : undefined}
+            minimum={terms ? terms.minimum_cents / CENTS_PER_DOLLAR : undefined}
+            maximum={terms ? terms.maximum_cents / CENTS_PER_DOLLAR : undefined}
             disabled={!paymentMethodOnFile || !terms || purchase.isPending}
             onChange={(value) => {
               setAmount(value);
@@ -79,16 +73,13 @@ export function PrepaidCredit({ paymentMethodOnFile }: { paymentMethodOnFile: bo
           <Button
             type="submit"
             className="shrink-0"
-            disabled={!valid || !balance.data || purchase.isPending}
+            disabled={!valid || !balance.data}
+            pending={purchase.isPending}
           >
-            {purchase.isPending ? "Opening checkout…" : "Add credits"}
+            Add credits
           </Button>
         </div>
-        {purchase.error || pricing.error || balance.error ? (
-          <p role="alert" className="text-sm text-destructive">
-            {purchase.error?.message ?? pricing.error?.message ?? balance.error?.message}
-          </p>
-        ) : null}
+        <ActionError error={purchase.error ?? pricing.error ?? balance.error} />
         {purchase.data && !purchase.data.checkout_url ? (
           <p role="status" className="text-sm">
             {purchase.data.status === "succeeded"

@@ -1,8 +1,5 @@
 import { Fragment, type ReactNode } from "react";
 
-/* Syntax colouring for the Python and shell snippets authored in this
- * repository. The tokenizer stays small because it only handles known examples. */
-
 const PYTHON_KEYWORDS = new Set([
   "and",
   "as",

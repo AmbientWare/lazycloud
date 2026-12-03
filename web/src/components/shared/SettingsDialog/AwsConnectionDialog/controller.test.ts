@@ -1,6 +1,6 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { deferred } from "@/test/deferred";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,7 +11,6 @@ import { useAwsConnectionController } from "./controller";
 
 type Sent = { method: string; path: string; body: unknown };
 
-/** Records each call and answers it with the next queued response for its method and path. */
 function serve(answers: Record<string, (() => Response | Promise<Response>)[]>): Sent[] {
   const sent: Sent[] = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -73,7 +72,6 @@ describe("AWS connection controller", () => {
     await waitFor(() => expect(result.current.activeAction).toBeNull());
 
     expect(result.current.recoveryError).toBeNull();
-    // A check leaves the dialog open on the connection's new state.
     expect(onClose).not.toHaveBeenCalled();
     expect(sent.map((call) => `${call.method} ${call.path}`)).toEqual([
       "POST /v1/aws-connection/validate",
@@ -112,8 +110,7 @@ describe("AWS connection controller", () => {
 
 function renderController(queryClient: QueryClient, onClose: () => void) {
   return renderHook(() => useAwsConnectionController({ onClose }), {
-    wrapper: ({ children }: PropsWithChildren) =>
-      createElement(QueryClientProvider, { client: queryClient }, children),
+    wrapper: queryClientWrapper(queryClient),
   });
 }
 
@@ -123,14 +120,6 @@ async function runAndSettle(
 ) {
   act(run);
   await waitFor(() => expect(result.current.activeAction).toBeNull());
-}
-
-function deferred<T>() {
-  let resolvePromise: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((resolve) => {
-    resolvePromise = resolve;
-  });
-  return { promise, resolve: resolvePromise };
 }
 
 function awsConnection(phase: "ready" | "disconnect_draining" = "ready"): Schemas["AwsConnection"] {

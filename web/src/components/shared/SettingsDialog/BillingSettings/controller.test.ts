@@ -1,6 +1,6 @@
-import { testQueryClient } from "@/test/query-client";
-import { createElement, type PropsWithChildren } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { jsonResponse } from "@/test/fetch";
+import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,12 +12,6 @@ type Account = Schemas["BillingAccount"];
 
 describe("billing settings controller", () => {
   it("sends a cardless account to the card page and starts no plan change", async () => {
-    // The server refuses a cardless move onto a monthly plan before it writes
-    // anything, so a change started here would spend the account's one
-    // open-change slot on a request that was never going to work. Coming back
-    // from the hosted card page must not be what authorises the charge either,
-    // which is why the card is an action of its own rather than a step inside
-    // the change.
     const requests = recordRequests(account({ payment_method_on_file: false }));
     const assign = stubNavigation();
     const { result } = await mountedController();
@@ -32,8 +26,6 @@ describe("billing settings controller", () => {
   });
 
   it("asks before charging a card, and sends nothing until it is answered", async () => {
-    // The move up takes an immediate prorated charge inside the request that
-    // makes it. A dialog click is not consent to that, so the send waits.
     const moved = account({ payment_method_on_file: true, plan: plan("team", "Team") });
     const requests = recordRequests(account({ payment_method_on_file: true }), moved);
     const { result } = await mountedController();
@@ -70,7 +62,6 @@ describe("billing settings controller", () => {
     expect(free?.action).toBe("downgrade");
     act(() => result.current.choose(free!));
 
-    // Asking is not doing: nothing has been sent yet.
     expect(result.current.confirmingChangeTo?.id).toBe("free");
     expect(requests.planChanges()).toEqual([]);
 
@@ -83,7 +74,6 @@ describe("billing settings controller", () => {
     );
     expect(result.current.summary?.plan.id).toBe("team");
 
-    // Choosing the held terms again is what cancels the scheduled move.
     act(() => result.current.cancelScheduledChange());
     await waitFor(() =>
       expect(requests.planChanges()).toEqual([
@@ -98,19 +88,13 @@ async function mountedController(queryClient: QueryClient = testQueryClient()) {
   const rendered = renderHook(
     () => useBillingSettingsController({ planOpen: true, onPlanOpenChange: vi.fn() }),
     {
-      wrapper: wrapper(queryClient),
+      wrapper: queryClientWrapper(queryClient),
     },
   );
   await waitFor(() => expect(rendered.result.current.summary).toBeDefined());
   return rendered;
 }
 
-function wrapper(queryClient: QueryClient) {
-  return ({ children }: PropsWithChildren) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-}
-
-/** Every call the controller makes, with the bodies it sent. */
 function recordRequests(initial: Account, afterChange: Account = initial) {
   const sent: { path: string; method: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -256,11 +240,4 @@ function pricingCatalog(): Schemas["PricingCatalog"] {
       storage_month_seconds: 2_592_000,
     },
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 }

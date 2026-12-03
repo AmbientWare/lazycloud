@@ -39,14 +39,14 @@ export function CloudHero() {
       overlay={
         <canvas
           ref={fireworks}
-          className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
+          className="pointer-events-none absolute inset-0 z-3 h-full w-full"
           data-marketing-overlay=""
           aria-hidden="true"
         />
       }
     >
-      <div className="cloud-copy">
-        <h1>
+      <div>
+        <h1 className="text-display">
           Infrastructure
           <br />
           <em>
@@ -55,7 +55,9 @@ export function CloudHero() {
             engineering.
           </em>
         </h1>
-        <p>Building with agents is fast. Deploying with LazyCloud is too.</p>
+        <p className="mt-6 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-8 sm:text-lg">
+          Building with agents is fast. Deploying with LazyCloud is too.
+        </p>
         <div className="cloud-actions">
           <GetStartedButton />
           <Button asChild size="lg" variant="secondary" className="marketing-button-link">

@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
 
 import { MarketingCard, StatusDot } from "./MarketingPrimitives";
-import { useReducedMotion } from "./useReducedMotion";
+import { usePreviewClock } from "./usePreviewActivity";
 
 const TICK_MS = 90;
 const CHARS_PER_TICK = 3;
@@ -169,20 +168,12 @@ export function typedClientPhase(clock: number): TypedClientPhase {
 }
 
 export function useTypedClientClock(active: boolean): number {
-  const reducedMotion = useReducedMotion();
-  const [clock, setClock] = useState<number>(0);
-
-  useEffect(() => {
-    if (!active || reducedMotion) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setClock((current) => (current >= TIMELINE.total + TIMELINE.hold ? 0 : current + 1));
-    }, TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [active, reducedMotion]);
-
-  return reducedMotion ? TIMELINE.total : clock;
+  return usePreviewClock({
+    active,
+    tickMs: TICK_MS,
+    loopAfter: TIMELINE.total + TIMELINE.hold,
+    settled: TIMELINE.total,
+  });
 }
 
 function Segments({ segments, shown }: { segments: Seg[]; shown: number }) {
@@ -293,11 +284,11 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
   return (
     <MarketingCard surface="frame" className={panelState(active)}>
       <div
-        className="typed-panel-bar flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-1.5 text-[10.5px]"
+        className="typed-panel-bar flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-1.5 text-2xs"
         data-marketing-terminal-surface=""
       >
         <span className="text-brand">$</span>
-        <span className="relative min-w-[8rem] flex-1 break-words text-foreground [overflow-wrap:anywhere]">
+        <span className="relative min-w-32 flex-1 break-words text-foreground [overflow-wrap:anywhere]">
           <span aria-hidden="true" className="invisible">
             {GENERATE_COMMAND}▍
           </span>
@@ -306,7 +297,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
             {typing ? <Caret /> : null}
           </span>
         </span>
-        <span className="ml-auto grid shrink-0 text-[9px] tracking-[0.12em] text-muted-foreground uppercase">
+        <span className="ml-auto grid shrink-0 text-3xs tracking-widest text-muted-foreground uppercase">
           <span className={`col-start-1 row-start-1 ${done ? "" : "invisible"}`}>written</span>
           <span className={`col-start-1 row-start-1 ${done ? "invisible" : ""}`}>resolving</span>
         </span>
@@ -314,14 +305,14 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
 
       <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 sm:p-5">
         <div className="typed-package-heading flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-          <span className="typed-package-path min-w-0 truncate text-[12.5px] text-foreground">
+          <span className="typed-package-path min-w-0 truncate text-xs text-foreground">
             lazycloud_clients/review_app
           </span>
           <span
             className={
               versionReady
-                ? "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-positive/30 bg-positive/10 px-2 py-0.5 text-[10px] text-positive"
-                : "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-[10px] text-muted-foreground"
+                ? "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-positive/30 bg-positive/10 px-2 py-0.5 text-3xs text-positive"
+                : "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-3xs text-muted-foreground"
             }
           >
             <span className={`inline-flex ${versionReady ? "" : "invisible"}`}>
@@ -338,14 +329,11 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
           </span>
         </div>
 
-        <MarketingCard surface="inset" className="typed-file-grid grid gap-1 p-3">
+        <MarketingCard surface="inset" className="grid gap-1 p-3">
           {GENERATED_FILES.map((file, index) => {
             const ready = clock >= TIMELINE.filesAt[index];
             return (
-              <div
-                className="flex min-h-[26px] min-w-0 items-center gap-2 px-1 py-1"
-                key={file.name}
-              >
+              <div className="flex min-h-6.5 min-w-0 items-center gap-2 px-1 py-1" key={file.name}>
                 <i
                   aria-hidden="true"
                   className={`size-1 shrink-0 rounded-full ${
@@ -356,7 +344,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
                   <SkeletonBar width="w-3/4" />
                 </span>
                 <span
-                  className={`min-w-0 truncate text-[10px] text-foreground ${ready ? "" : "hidden"}`}
+                  className={`min-w-0 truncate text-3xs text-foreground ${ready ? "" : "hidden"}`}
                   title={file.note}
                 >
                   {file.name}
@@ -367,7 +355,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
         </MarketingCard>
 
         <div className="flex min-w-0 flex-col">
-          <div className="mb-1.5 flex items-center justify-between text-[9px] tracking-[0.12em] text-muted-foreground">
+          <div className="mb-1.5 flex items-center justify-between text-3xs tracking-widest text-muted-foreground">
             <span>Methods and models</span>
             <span className="uppercase">{done ? "4 symbols" : "generating"}</span>
           </div>
@@ -376,7 +364,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
               const ready = clock >= TIMELINE.symbolsAt[index];
               return (
                 <div
-                  className="typed-symbol-row relative flex min-h-[28px] min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-3"
+                  className="typed-symbol-row relative flex min-h-7 min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-3"
                   key={item.symbol}
                 >
                   <span
@@ -385,17 +373,17 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
                     <SkeletonBar width="w-2/3" />
                   </span>
                   <span
-                    className={`typed-symbol-name shrink-0 text-[11px] text-foreground ${ready ? "" : "invisible"}`}
+                    className={`typed-symbol-name shrink-0 text-2xs text-foreground ${ready ? "" : "invisible"}`}
                   >
                     {item.symbol}
                   </span>
                   <span
-                    className={`typed-symbol-signature min-w-0 flex-1 truncate text-[10.5px] ${ready ? "" : "invisible"}`}
+                    className={`typed-symbol-signature min-w-0 flex-1 truncate text-2xs ${ready ? "" : "invisible"}`}
                   >
                     <Segments segments={item.signature} shown={segmentLength(item.signature)} />
                   </span>
                   <span
-                    className={`shrink-0 text-[9px] tracking-[0.1em] text-muted-foreground uppercase max-[520px]:hidden ${
+                    className={`shrink-0 text-3xs tracking-widest text-muted-foreground uppercase max-[520px]:hidden ${
                       ready ? "" : "invisible"
                     }`}
                   >
@@ -489,12 +477,12 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
       className={panelState(active)}
       data-marketing-terminal-surface=""
     >
-      <div className="typed-editor-tabs flex min-h-9 items-center gap-1 border-b border-border px-2.5 text-[10px]">
+      <div className="typed-editor-tabs flex min-h-9 items-center gap-1 border-b border-border px-2.5 text-3xs">
         <span className="rounded-md border border-border bg-background/60 px-2 py-0.5 text-foreground">
           release.py
         </span>
         <span className="px-2 py-0.5 text-muted-foreground">pyproject.toml</span>
-        <span className="ml-auto shrink-0 truncate text-[9px] tracking-[0.12em] text-muted-foreground uppercase">
+        <span className="ml-auto shrink-0 truncate text-3xs tracking-widest text-muted-foreground uppercase">
           your codebase
         </span>
       </div>
@@ -507,7 +495,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
             const caret = shown > 0 && (shown < total || (popupOpen && index === 1));
             return (
               <div
-                className="typed-code-line flex min-w-0 gap-2.5 text-[11px] leading-[1.6]"
+                className="typed-code-line flex min-w-0 gap-2.5 text-2xs leading-relaxed"
                 key={index}
               >
                 <span className="w-4 shrink-0 text-right text-muted-foreground/50">
@@ -527,14 +515,14 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
           })}
         </MarketingCard>
 
-        <div className="flex min-h-[80px] min-w-0 flex-col justify-start">
+        <div className="flex min-h-20 min-w-0 flex-col justify-start">
           {popupOpen ? (
             <MarketingCard
               surface="raised"
               className="typed-editor-inspector ml-6 min-w-0"
               key="popup"
             >
-              <div className="flex items-center justify-between border-b border-border px-2 py-1 text-[9px] tracking-[0.12em] text-muted-foreground uppercase">
+              <div className="flex items-center justify-between border-b border-border px-2 py-1 text-3xs tracking-widest text-muted-foreground uppercase">
                 <span className="truncate">review_app.review_patch</span>
                 <span className="shrink-0">{MEMBERS.length} members</span>
               </div>
@@ -545,17 +533,17 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                   }`}
                   key={member.name}
                 >
-                  <span className="w-8 shrink-0 text-[8.5px] tracking-[0.1em] text-brand uppercase">
+                  <span className="w-8 shrink-0 text-3xs tracking-widest text-brand uppercase">
                     {member.badge}
                   </span>
                   <span
-                    className={`shrink-0 text-[11px] ${
+                    className={`shrink-0 text-2xs ${
                       index === 0 ? "text-foreground" : "text-muted-foreground"
                     }`}
                   >
                     {member.name}
                   </span>
-                  <span className="min-w-0 truncate text-[10px]">
+                  <span className="min-w-0 truncate text-3xs">
                     <Segments segments={member.detail} shown={segmentLength(member.detail)} />
                   </span>
                 </div>
@@ -568,12 +556,12 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
               key="result"
             >
               <div className="flex min-w-0 items-baseline justify-between gap-2 border-b border-border px-2 py-1">
-                <span className="min-w-0 truncate text-[10.5px]">
+                <span className="min-w-0 truncate text-2xs">
                   <span className={TONE.id}>review</span>
                   <span className={TONE.punc}>: </span>
                   <span className={TONE.type}>Review</span>
                 </span>
-                <span className="shrink-0 text-[8.5px] tracking-[0.12em] text-muted-foreground uppercase">
+                <span className="shrink-0 text-3xs tracking-widest text-muted-foreground uppercase">
                   returned
                 </span>
               </div>
@@ -586,7 +574,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                     }`}
                     key={field.name}
                   >
-                    <span className="min-w-0 truncate text-[10px]">
+                    <span className="min-w-0 truncate text-3xs">
                       <span className={read ? "text-foreground" : "text-muted-foreground"}>
                         {field.name}
                       </span>
@@ -597,7 +585,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                       />
                     </span>
                     {read ? (
-                      <span className="ml-auto shrink-0 text-[8.5px] tracking-[0.12em] text-brand uppercase">
+                      <span className="ml-auto shrink-0 text-3xs tracking-widest text-brand uppercase">
                         read
                       </span>
                     ) : null}
@@ -608,7 +596,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
           ) : null}
         </div>
 
-        <div className="flex min-h-6 items-center gap-2 border-t border-border pt-1.5 mt-auto text-[9px] tracking-[0.1em] text-muted-foreground uppercase">
+        <div className="flex min-h-6 items-center gap-2 border-t border-border pt-1.5 mt-auto text-3xs tracking-widest text-muted-foreground uppercase">
           <span
             className={`inline-flex items-center gap-1.5 ${
               settled ? "text-positive" : "text-muted-foreground"

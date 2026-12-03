@@ -16,11 +16,6 @@ import { cn } from "@/lib/utils";
 const MAX_RENDERED_LINES = 1_000;
 const MAX_LIVE_LINES = 2_000;
 
-/**
- * A task's, container's or request's output: the newest stored lines, then,
- * while following, each new line of a task or container. A request's output
- * is complete, so there is nothing to follow.
- */
 export function LogViewer({
   workspace,
   source,
@@ -38,7 +33,6 @@ export function LogViewer({
   const history = useQuery(logHistoryQueryOptions(workspace, source));
   const historyEnd = history.data?.at(-1)?.id ?? 0;
 
-  // Followed from the end of the history, so the stream sends only new lines.
   const streamKey = follow && history.isSuccess ? `${workspace}/${JSON.stringify(source)}` : null;
   const streamStatus = useReconnectingStream(streamKey, ({ signal, cursor, onOpen }) => {
     if ("request" in source) return Promise.resolve("done" as const);
@@ -80,7 +74,7 @@ export function LogViewer({
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             placeholder="Filter logs"
-            className="mono min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none"
+            className="font-mono min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none"
           />
         </label>
         <Button
@@ -93,7 +87,7 @@ export function LogViewer({
         </Button>
         {follow ? (
           <span
-            className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+            className="flex items-center gap-1.5 text-2xs text-muted-foreground"
             data-stream-stale={streamStatus === "reconnecting" ? "" : undefined}
           >
             <span
@@ -116,7 +110,7 @@ export function LogViewer({
           disabled={visible.length === 0}
         />
         {lines.length > MAX_RENDERED_LINES && !filter ? (
-          <span className="text-[11px] text-muted-foreground">Latest 1,000 lines</span>
+          <span className="text-2xs text-muted-foreground">Latest 1,000 lines</span>
         ) : null}
         <Button
           variant="ghost"
@@ -151,7 +145,7 @@ export function LogViewer({
           <PanelEmpty message="No log lines" className="h-32" />
         ) : (
           <div
-            className="content-transition mono py-2 text-xs leading-5"
+            className="content-transition font-mono py-2 text-xs leading-5"
             role="list"
             aria-label="Log output"
           >
@@ -185,7 +179,7 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
   return (
     <div role="listitem">
       {showDate ? (
-        <div className="flex items-center gap-2 px-3 py-1.5 text-[10px] text-muted-foreground">
+        <div className="flex items-center gap-2 px-3 py-1.5 text-2xs text-muted-foreground">
           <span className="shrink-0">{formatLogDate(line.time)}</span>
           <span className="h-px min-w-4 flex-1 bg-border/70" aria-hidden="true" />
         </div>
@@ -209,7 +203,7 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
           {showStream ? (
             <span
               className={cn(
-                "mr-2 inline text-[10px] font-medium uppercase text-muted-foreground",
+                "mr-2 inline text-2xs font-medium uppercase text-muted-foreground",
                 stderr && "text-destructive",
                 system && "text-brand",
               )}
@@ -253,7 +247,6 @@ function searchText(line: LogLine): string {
   return `${line.time} ${line.stream} ${line.data}`.toLowerCase();
 }
 
-/** History and live lines in id order, each once. */
 function mergeLines(history: LogLine[], live: LogLine[]): LogLine[] {
   const byId = new Map<number, LogLine>();
   for (const line of [...history, ...live]) byId.set(line.id, line);

@@ -40,7 +40,7 @@ it("shows a start's wait for its image conversion as its own stage, not as queue
   ).toEqual([
     "Queued: 100ms",
     "Image conversion: 8.9s",
-    "Container preparation: 3.0s",
-    "Execution: 8.0s",
+    "Container preparation: 3s",
+    "Execution: 8s",
   ]);
 });

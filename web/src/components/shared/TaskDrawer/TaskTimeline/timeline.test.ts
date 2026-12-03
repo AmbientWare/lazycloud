@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CallGraphNode } from "@/lib/queries/tasks";
 
 import { flattenCallGraph, timelineDomain } from "./timeline";
+import { T0, T10, T20, T40 } from "./test-times";
 
 function node(overrides: Partial<CallGraphNode> & { task_id: string }): CallGraphNode {
   return {
@@ -16,10 +17,6 @@ function node(overrides: Partial<CallGraphNode> & { task_id: string }): CallGrap
   };
 }
 
-const T0 = "2026-07-01T00:00:00Z";
-const T10 = "2026-07-01T00:00:10Z";
-const T20 = "2026-07-01T00:00:20Z";
-const T40 = "2026-07-01T00:00:40Z";
 const domain = { startMs: Date.parse(T0), endMs: Date.parse(T40) };
 
 describe("task call graph timeline projection", () => {

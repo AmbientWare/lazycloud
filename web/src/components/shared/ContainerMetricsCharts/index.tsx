@@ -7,6 +7,7 @@ import {
   ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
+  ChartTooltipRow,
   emptyAxis,
   type ChartConfig,
 } from "@/components/ui/chart";
@@ -21,7 +22,6 @@ import {
   type MetricDatum,
 } from "./metrics";
 
-/** One hover cursor across every sample chart on the page. */
 const METRICS_SYNC_ID = "container-metrics";
 
 type RateKey = keyof Pick<
@@ -33,10 +33,6 @@ type BytesKey = keyof Pick<
   "memoryUsed" | "memoryTotal" | "gpuMemoryUsed" | "gpuMemoryTotal"
 >;
 
-/**
- * A container's compute samples. Every chart keeps its size while samples
- * are pending or absent.
- */
 export function ContainerMetricsCharts({
   metrics,
   pending = false,
@@ -47,11 +43,8 @@ export function ContainerMetricsCharts({
 }: {
   metrics: Schemas["ContainerMetrics"] | undefined;
   pending?: boolean;
-  /** What the charts say while there are no samples to draw. */
   empty?: string;
-  /** Draw GPU memory before any sample reports it. */
   gpu?: boolean;
-  /** Network and disk throughput; off where a panel shows only what the container holds. */
   showIo?: boolean;
   className?: string;
 }) {
@@ -124,22 +117,21 @@ export function ContainerMetricsCharts({
   );
 }
 
-/** Charts with no samples draw 0 to 1 CPU, 0 to 1 GiB and 0 to 1 MiB/s. */
 const EMPTY_CPU_TICKS = [0, 250, 500, 750, 1000];
 const EMPTY_BYTE_TICKS = [0, 256, 512, 768, 1024].map((mebibytes) => mebibytes * 1024 ** 2);
 const EMPTY_RATE_TICKS = [0, 256, 512, 768, 1024].map((kibibytes) => kibibytes * 1024);
 
-/** Metric name and latest-sample readout. */
 function ChartHeader({ title, readout }: { title: string; readout?: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
       <div className="text-xs font-medium text-muted-foreground">{title}</div>
-      {readout ? <div className="mono text-xs tabular-nums text-foreground">{readout}</div> : null}
+      {readout ? (
+        <div className="font-mono text-xs tabular-nums text-foreground">{readout}</div>
+      ) : null}
     </div>
   );
 }
 
-/** CPU used against a dashed reservation line on one CPU axis; bursts above the reservation show. */
 function CpuChart({
   data,
   readout,
@@ -171,7 +163,7 @@ function CpuChart({
             axisLine={false}
             minTickGap={28}
             tickMargin={8}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <YAxis
             stroke="var(--muted-foreground)"
@@ -180,7 +172,7 @@ function CpuChart({
             width={76}
             {...emptyAxis(data.length === 0, EMPTY_CPU_TICKS)}
             tickFormatter={(value: number | string) => formatAxisValue(value, formatCpu)}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <ChartTooltip content={<ChartTooltipContent formatter={cpuTooltipFormatter} />} />
           <Area
@@ -211,7 +203,6 @@ function CpuChart({
   );
 }
 
-/** Working-set area against a dashed total-capacity line on one bytes axis. */
 function MemoryChart({
   title,
   data,
@@ -227,7 +218,6 @@ function MemoryChart({
   usedKey: BytesKey;
   totalKey: BytesKey;
   usedLabel: string;
-  /** Per-metric hue; the capacity line stays muted. */
   color: string;
   readout?: string;
   empty?: string;
@@ -254,7 +244,7 @@ function MemoryChart({
             axisLine={false}
             minTickGap={28}
             tickMargin={8}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <YAxis
             stroke="var(--muted-foreground)"
@@ -263,7 +253,7 @@ function MemoryChart({
             width={76}
             {...emptyAxis(data.length === 0, EMPTY_BYTE_TICKS)}
             tickFormatter={(value: number | string) => formatAxisValue(value, formatBytes)}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <ChartTooltip content={<ChartTooltipContent formatter={bytesTooltipFormatter} />} />
           <Area
@@ -294,12 +284,6 @@ function MemoryChart({
   );
 }
 
-/**
- * A directional throughput pair (received/sent, read/written) as byte/s rates
- * derived from the worker's per-interval counters, on one shared axis. The
- * secondary direction shares the hue and is dashed, so the pair stays
- * distinguishable without relying on color.
- */
 function RatePairChart({
   title,
   data,
@@ -343,7 +327,7 @@ function RatePairChart({
             axisLine={false}
             minTickGap={28}
             tickMargin={8}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <YAxis
             stroke="var(--muted-foreground)"
@@ -352,7 +336,7 @@ function RatePairChart({
             width={76}
             {...emptyAxis(data.length === 0, EMPTY_RATE_TICKS)}
             tickFormatter={(value: number | string) => formatAxisValue(value, formatBytesPerSecond)}
-            tick={{ fontSize: 10 }}
+            tick={{ fontSize: 11 }}
           />
           <ChartTooltip content={<ChartTooltipContent formatter={rateTooltipFormatter} />} />
           <Line
@@ -385,30 +369,21 @@ function cpuTooltipFormatter(
   value: TooltipValueType | undefined,
   name: number | string | undefined,
 ) {
-  return tooltipRow(name, formatTooltipValue(value, formatCpu));
+  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatCpu)} />;
 }
 
 function bytesTooltipFormatter(
   value: TooltipValueType | undefined,
   name: number | string | undefined,
 ) {
-  return tooltipRow(name, formatTooltipValue(value, formatBytes));
+  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatBytes)} />;
 }
 
 function rateTooltipFormatter(
   value: TooltipValueType | undefined,
   name: number | string | undefined,
 ) {
-  return tooltipRow(name, formatTooltipValue(value, formatBytesPerSecond));
-}
-
-function tooltipRow(name: number | string | undefined, formatted: string) {
-  return (
-    <div className="flex flex-1 items-center justify-between gap-2 leading-none">
-      <span className="text-muted-foreground">{name}</span>
-      <span className="font-mono font-medium tabular-nums text-foreground">{formatted}</span>
-    </div>
-  );
+  return <ChartTooltipRow name={name} value={formatTooltipValue(value, formatBytesPerSecond)} />;
 }
 
 function formatAxisValue(value: number | string, formatValue: (value: number) => string): string {

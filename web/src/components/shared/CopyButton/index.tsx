@@ -4,22 +4,18 @@ import { Button } from "@/components/ui/button";
 
 import { useCopyToClipboard } from "./useCopyToClipboard";
 
-/**
- * The icon control that puts a value on the clipboard.
- *
- * `label` names the thing being copied, not the action: the control writes the
- * verb, so every one of these reads the same way to a screen reader.
- */
 export function CopyButton({
   value,
   label,
   variant = "ghost",
+  size = "icon",
   disabled,
   className,
 }: {
   value: string | (() => string);
   label: string;
   variant?: "ghost" | "outline";
+  size?: "icon" | "icon-sm";
   disabled?: boolean;
   className?: string;
 }) {
@@ -29,7 +25,7 @@ export function CopyButton({
     <Button
       type="button"
       variant={variant}
-      size="icon"
+      size={size}
       disabled={disabled}
       onClick={copy}
       aria-label={`Copy ${label}`}

@@ -128,7 +128,6 @@ it("saves preset and custom amounts without changing untouched settings or confu
   expect(stored.monthly_usage_limit_nanos).toBeUndefined();
 });
 
-/** The account `GET /v1/billing` answers, holding the saved preferences. */
 function billingAccount(preferences: Schemas["BillingPreferences"]): Schemas["BillingAccount"] {
   const month = {
     month_started_at: "2026-09-01T00:00:00Z",

@@ -36,7 +36,7 @@ export function Panel({
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium text-foreground">{title}</h2>
           {description ? (
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{description}</p>
+            <p className="mt-0.5 truncate text-2xs text-muted-foreground">{description}</p>
           ) : null}
         </div>
         {action}

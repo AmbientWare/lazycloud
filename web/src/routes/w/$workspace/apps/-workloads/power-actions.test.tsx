@@ -1,9 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
+import { stubFetch } from "@/test/fetch";
 import { testQueryClient } from "@/test/query-client";
 
 import { DevboxActions, DevboxConnect } from "./DevboxDetail";
@@ -20,12 +21,7 @@ const workload: Schemas["Workload"] = {
   created_at: "2026-10-07T10:00:00Z",
 };
 
-const fetchMock = vi.fn<typeof fetch>();
-
-beforeEach(() => {
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
-});
+const fetchMock = stubFetch();
 
 function devbox(state: Schemas["DevboxState"], phase: Schemas["DevboxPhase"]): Schemas["Devbox"] {
   return {
@@ -40,7 +36,6 @@ function devbox(state: Schemas["DevboxState"], phase: Schemas["DevboxPhase"]): S
   };
 }
 
-/** Serves `status` for reads and records each POST's path. */
 function serve(status: Schemas["Devbox"] | Schemas["Workload"]): string[] {
   const posts: string[] = [];
   fetchMock.mockImplementation(async (input) => {

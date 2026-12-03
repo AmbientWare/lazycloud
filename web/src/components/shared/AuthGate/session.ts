@@ -4,7 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { Schemas } from "@/lib/api/client";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 
-/** The signed-in account and the workspaces it reaches, as `GET /v1/me` answers. */
 export type SessionContextValue = Schemas["Me"] & {
   logout: () => void;
 };
@@ -19,18 +18,10 @@ export function useSession(): SessionContextValue {
   return value;
 }
 
-/** What to call an account: an account made outside GitHub sign-in has no display name. */
 export function accountName(user: Schemas["User"]): string {
   return user.display_name || user.github_login || user.email;
 }
 
-/**
- * Whether the session is being re-read for a workspace it does not list.
- *
- * The list can trail a workspace created, joined or renamed in another tab, so a
- * name it lacks reads the session once more before the page calls it not found.
- * Each name is re-read at most once.
- */
 export function useSessionRecheck(workspaceName: string, missing: boolean): boolean {
   const queryClient = useQueryClient();
   const [checked, setChecked] = useState<string | null>(null);

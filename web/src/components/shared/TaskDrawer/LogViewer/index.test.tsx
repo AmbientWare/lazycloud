@@ -11,7 +11,6 @@ function line(id: number, data: string): string {
   return `${JSON.stringify({ id, task_id: "task-1", attempt: 1, stream: "stdout", time: "2026-09-07T00:00:01Z", data })}\n`;
 }
 
-/** A log response the test writes lines into and closes. */
 function openBody() {
   let sink: ReadableStreamDefaultController<Uint8Array> | undefined;
   const body = new ReadableStream<Uint8Array>({
@@ -98,7 +97,6 @@ describe("log viewer", () => {
     mount();
     await act(async () => vi.advanceTimersByTimeAsync(50));
 
-    // A rolling deploy ends the stream cleanly while the task still runs.
     await act(async () => {
       bodies[0].write(line(5, "before the restart"));
       bodies[0].close();
@@ -106,7 +104,6 @@ describe("log viewer", () => {
     });
     expect(followCalls(fetchMock).map((url) => url.searchParams.get("after"))).toEqual([null, "5"]);
 
-    // The task finishes and the server ends its stream: nothing more can come.
     status = "succeeded";
     await act(async () => {
       bodies[1].write(line(6, "after the restart"));
@@ -128,7 +125,6 @@ describe("log viewer", () => {
     mount();
     await act(async () => vi.advanceTimersByTimeAsync(50));
 
-    // A blank keep-alive line resets the read timeout.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20_000);
       bodies[0].write("\n");

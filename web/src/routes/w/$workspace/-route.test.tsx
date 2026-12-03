@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Schemas } from "@/lib/api/client";
 import { clearStoredAuthToken, setStoredAuthToken } from "@/lib/auth";
 import { useWorkspace } from "@/lib/workspace-context";
+import { stubFetch } from "@/test/fetch";
 import { testQueryClient } from "@/test/query-client";
 
 import { Route as WorkspaceRoute } from "./route";
@@ -27,11 +28,9 @@ vi.mock("@/components/shared/WorkspaceLiveUpdates", () => ({
   WorkspaceLiveUpdatesProvider: ({ children }: { children: ReactNode }) => children,
 }));
 
-const fetchMock = vi.fn<typeof fetch>();
+const fetchMock = stubFetch();
 
 beforeEach(() => {
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
   setStoredAuthToken("session");
 });
 

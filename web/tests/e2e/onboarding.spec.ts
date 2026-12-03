@@ -25,7 +25,6 @@ const firstWorkload: Schemas["Workload"] = {
 async function mockSession(page: Page, beforeWorkspaceChange?: Promise<void>) {
   await signIn(page, [activeWorkspace("workspace-test", "acme")]);
   await page.route(workspaceRoute("changes/stream"), async (route) => {
-    // A reconnect resumes after the change it already received, so it gets none.
     if (await route.request().headerValue("last-event-id")) {
       await route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" });
       return;
@@ -75,8 +74,6 @@ test("empty workspace guides the quickstart and flips to the grid live", async (
 
   await expect(page.getByText("Run your first function")).toBeVisible();
 
-  // The workspace change stream invalidates the summary query; the next
-  // response contains the first app and replaces the guided steps in place.
   published = true;
   publishWorkspaceChange!();
   await expect(page.getByRole("link", { name: "quickstart" })).toBeVisible();

@@ -4,13 +4,11 @@ import type { TaskActivityBand } from "@/lib/format";
 
 export type AppRunActivity = {
   tasks: number[];
-  /** Per-hour counts per band, every status the server reported placed in one. */
   bands: Record<TaskActivityBand, number[]>;
   totals: Record<TaskActivityBand, number>;
   total: number;
 };
 
-/** Unfinished work is in flight, and a cancelled task neither failed nor succeeded. */
 const STATUS_BANDS: Record<keyof Schemas["TaskStatusCounts"], TaskActivityBand> = {
   queued: "inFlight",
   running: "inFlight",
@@ -19,10 +17,6 @@ const STATUS_BANDS: Record<keyof Schemas["TaskStatusCounts"], TaskActivityBand> 
   cancelled: "other",
 };
 
-/**
- * Maps hourly activity buckets onto the current 24 UTC hours, summed over
- * the series: one per function for an app, or the app's own series.
- */
 export function appRunActivity(
   series: readonly Schemas["ActivitySeries"][] | undefined,
   now = new Date(),
