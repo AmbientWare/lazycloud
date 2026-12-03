@@ -4,6 +4,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,7 +27,7 @@ func TestAgentEnrollsWithPreflightChecks(t *testing.T) {
 	for _, check := range enroll.GetPreflight() {
 		checks[check.GetName()] = check
 	}
-	for name, message := range map[string]string{"docker": "Docker is reachable", "capacity.max_cpu": "using 2000m CPU", "capacity.max_memory": "using 8192 MB memory"} {
+	for name, message := range map[string]string{"docker": "Docker is reachable", "capacity.max_cpu": fmt.Sprintf("using %dm CPU", testHostCPUMillis), "capacity.max_memory": fmt.Sprintf("using %d MB memory", testHostMemoryBytes>>20)} {
 		if check := checks[name]; !check.GetOk() || check.GetMessage() != message {
 			t.Errorf("check %s = %v, want %q", name, check, message)
 		}
@@ -39,7 +40,7 @@ func TestAgentEnrollsWithPreflightChecks(t *testing.T) {
 		}
 		t.Logf("this host offers %d %s", capacity.GetGpuCount(), capacity.GetGpuType())
 	}
-	if hello := s.hello.GetCapacity(); hello.GetGpuCount() != enroll.GetCapacity().GetGpuCount() || hello.GetCpuMillis() != 2000 {
+	if hello := s.hello.GetCapacity(); hello.GetGpuCount() != enroll.GetCapacity().GetGpuCount() || hello.GetCpuMillis() != testHostCPUMillis {
 		t.Fatalf("hello capacity %v, enrolled %v", hello, enroll.GetCapacity())
 	}
 }

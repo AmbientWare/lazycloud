@@ -187,7 +187,8 @@ func TestContainerAcceptsOneOutcomePerRunningAttempt(t *testing.T) {
 
 func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	t.Parallel()
-	const commands, reconnects = 2000, 40
+	// No more than the queue holds, so a slow reader never has one dropped.
+	const commands, reconnects = maxLinkQueue, 40
 	c := newTestContainer(t, newHostServer())
 	l, err := listenLink(t.Context(), c, c.linkDir())
 	if err != nil {

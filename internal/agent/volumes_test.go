@@ -822,7 +822,7 @@ func TestPlatformVolumesMountThroughTheSnapshotter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if script := strings.Join(inspect.Container.Config.Entrypoint, " "); !strings.Contains(script, "'--endpoint' 'http://"+layersource.VolumeEndpoint+"'") {
+	if script := strings.Join(inspect.Container.Config.Entrypoint, " "); !strings.Contains(script, " --endpoint http://"+layersource.VolumeEndpoint+" ") {
 		t.Fatalf("the mount reaches another endpoint: %s", script)
 	}
 	keys := 0

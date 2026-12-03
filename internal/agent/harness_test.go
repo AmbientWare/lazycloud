@@ -38,9 +38,12 @@ import (
 )
 
 const (
-	testImage      = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	alpineImage    = "docker.io/library/python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4"
-	ungrantedImage = "docker.io/library/python:3.11-alpine@sha256:d9368b3a5ac59afea7b5d4f2e2aea0941dbf9fdee9c369c5bec00b98244bc929"
+	// The smallest CI machine has one core and under 8 GiB.
+	testHostCPUMillis   = 1000
+	testHostMemoryBytes = 4 << 30
+	testImage           = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
+	alpineImage         = "docker.io/library/python:3.12-alpine@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4"
+	ungrantedImage      = "docker.io/library/python:3.11-alpine@sha256:d9368b3a5ac59afea7b5d4f2e2aea0941dbf9fdee9c369c5bec00b98244bc929"
 )
 
 var (
@@ -227,7 +230,7 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		GeeseFSPath:     e.geesefs,
 		TrustBundle:     HostTrustBundle(),
 		BuildNetwork:    "host",
-		Limits:          Limits{CPUMillis: 2000, MemoryBytes: 8 << 30},
+		Limits:          Limits{CPUMillis: testHostCPUMillis, MemoryBytes: testHostMemoryBytes},
 		Labels:          map[string]string{"lazycloud.agent": e.id},
 		Version:         "test",
 		MetricsInterval: e.metricsInterval,

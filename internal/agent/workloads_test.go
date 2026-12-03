@@ -247,7 +247,7 @@ while True:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(topology.VCPUs(2000)) * 1_000_000; pod.Container.HostConfig.NanoCPUs != want {
+	if want := int64(topology.VCPUs(testHostCPUMillis)) * 1_000_000; pod.Container.HostConfig.NanoCPUs != want {
 		t.Fatalf("pod CPU quota %d, want %d for %d threads on %d cores", pod.Container.HostConfig.NanoCPUs, want, topology.Threads, topology.Cores)
 	}
 
