@@ -283,10 +283,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
 
   return (
     <MarketingCard surface="frame" className={panelState(active)}>
-      <div
-        className="typed-panel-bar flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-1.5 text-2xs"
-        data-marketing-terminal-surface=""
-      >
+      <div className="typed-panel-bar flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3.5 py-1.5 text-2xs">
         <span className="text-brand">$</span>
         <span className="relative min-w-32 flex-1 break-words text-foreground [overflow-wrap:anywhere]">
           <span aria-hidden="true" className="invisible">
@@ -472,11 +469,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
   const settled = clock >= TIMELINE.valueLineDoneAt;
 
   return (
-    <MarketingCard
-      surface="frame"
-      className={panelState(active)}
-      data-marketing-terminal-surface=""
-    >
+    <MarketingCard surface="frame" className={panelState(active)}>
       <div className="typed-editor-tabs flex min-h-9 items-center gap-1 border-b border-border px-2.5 text-3xs">
         <span className="rounded-md border border-border bg-background/60 px-2 py-0.5 text-foreground">
           release.py

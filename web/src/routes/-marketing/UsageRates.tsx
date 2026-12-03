@@ -29,8 +29,7 @@ function perLabel(meter: Meter): string {
   return meter === "second" ? "sec" : "hr";
 }
 
-/** The platform fleet's GPU, CPU and memory rates of one placement. */
-export function computeGroups(
+export function platformFleetGroups(
   placement: Schemas["PlacementRate"],
   gpuRates: readonly Schemas["GpuRate"][],
   meter: Meter,
@@ -44,16 +43,6 @@ export function computeGroups(
     .sort((left, right) => right.nanos_per_gpu_card_hour - left.nanos_per_gpu_card_hour);
   const per = perLabel(meter);
   return [
-    {
-      heading: "GPU",
-      lines: fleetGpuRates.map((rate) => ({
-        label: rate.gpuType,
-        figure: metered(rate.nanos_per_gpu_card_hour, meter),
-        unit: `/ ${per}`,
-        fractionDigits: meter === "hour" ? 2 : 6,
-        note: enabled.has(rate.gpuType) ? undefined : "Coming soon",
-      })),
-    },
     {
       heading: "CPU and memory",
       lines: [
@@ -70,6 +59,16 @@ export function computeGroups(
           fractionDigits: meter === "hour" ? 4 : 8,
         },
       ],
+    },
+    {
+      heading: "GPU",
+      lines: fleetGpuRates.map((rate) => ({
+        label: rate.gpuType,
+        figure: metered(rate.nanos_per_gpu_card_hour, meter),
+        unit: `/ ${per}`,
+        fractionDigits: meter === "hour" ? 2 : 6,
+        note: enabled.has(rate.gpuType) ? undefined : "Coming soon",
+      })),
     },
   ];
 }

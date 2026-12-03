@@ -31,11 +31,6 @@
   text-wrap: balance;
 }
 
-.devbox-copy h2 em {
-  color: var(--brand);
-  font-style: normal;
-}
-
 .devbox-copy p {
   max-width: 460px;
   margin: 0 0 20px;

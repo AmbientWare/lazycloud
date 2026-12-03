@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SigninRouteImport } from './routes/signin'
 import { Route as PricingRouteImport } from './routes/pricing'
+import { Route as PlatformRouteImport } from './routes/platform'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as CallbackRouteImport } from './routes/callback'
 import { Route as ActivateRouteImport } from './routes/activate'
@@ -42,6 +43,11 @@ const PricingRoute = PricingRouteImport.update({
   path: '/pricing',
   getParentRoute: () => rootRouteImport,
 } as any).lazy(() => import('./routes/pricing.lazy').then((d) => d.Route))
+const PlatformRoute = PlatformRouteImport.update({
+  id: '/platform',
+  path: '/platform',
+  getParentRoute: () => rootRouteImport,
+} as any).lazy(() => import('./routes/platform.lazy').then((d) => d.Route))
 const DashboardRoute = DashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
@@ -153,6 +159,7 @@ export interface FileRoutesByFullPath {
   '/activate': typeof ActivateRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
+  '/platform': typeof PlatformRoute
   '/pricing': typeof PricingRoute
   '/signin': typeof SigninRoute
   '/w/$workspace': typeof WWorkspaceRouteRouteWithChildren
@@ -177,6 +184,7 @@ export interface FileRoutesByTo {
   '/activate': typeof ActivateRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
+  '/platform': typeof PlatformRoute
   '/pricing': typeof PricingRoute
   '/signin': typeof SigninRoute
   '/invitations/$token': typeof InvitationsTokenRoute
@@ -201,6 +209,7 @@ export interface FileRoutesById {
   '/activate': typeof ActivateRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
+  '/platform': typeof PlatformRoute
   '/pricing': typeof PricingRoute
   '/signin': typeof SigninRoute
   '/w/$workspace': typeof WWorkspaceRouteRouteWithChildren
@@ -227,6 +236,7 @@ export interface FileRouteTypes {
     | '/activate'
     | '/callback'
     | '/dashboard'
+    | '/platform'
     | '/pricing'
     | '/signin'
     | '/w/$workspace'
@@ -251,6 +261,7 @@ export interface FileRouteTypes {
     | '/activate'
     | '/callback'
     | '/dashboard'
+    | '/platform'
     | '/pricing'
     | '/signin'
     | '/invitations/$token'
@@ -274,6 +285,7 @@ export interface FileRouteTypes {
     | '/activate'
     | '/callback'
     | '/dashboard'
+    | '/platform'
     | '/pricing'
     | '/signin'
     | '/w/$workspace'
@@ -299,6 +311,7 @@ export interface RootRouteChildren {
   ActivateRoute: typeof ActivateRoute
   CallbackRoute: typeof CallbackRoute
   DashboardRoute: typeof DashboardRoute
+  PlatformRoute: typeof PlatformRoute
   PricingRoute: typeof PricingRoute
   SigninRoute: typeof SigninRoute
   WWorkspaceRouteRoute: typeof WWorkspaceRouteRouteWithChildren
@@ -321,6 +334,13 @@ declare module '@tanstack/react-router' {
       path: '/pricing'
       fullPath: '/pricing'
       preLoaderRoute: typeof PricingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/platform': {
+      id: '/platform'
+      path: '/platform'
+      fullPath: '/platform'
+      preLoaderRoute: typeof PlatformRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard': {
@@ -539,6 +559,7 @@ const rootRouteChildren: RootRouteChildren = {
   ActivateRoute: ActivateRoute,
   CallbackRoute: CallbackRoute,
   DashboardRoute: DashboardRoute,
+  PlatformRoute: PlatformRoute,
   PricingRoute: PricingRoute,
   SigninRoute: SigninRoute,
   WWorkspaceRouteRoute: WWorkspaceRouteRouteWithChildren,

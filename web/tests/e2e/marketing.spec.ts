@@ -63,11 +63,6 @@ test("canonical marketing routes are public, responsive, and accessible", async 
 
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
 
-  const sandboxTab = page.getByRole("tab", { name: "Sandboxes" });
-  await sandboxTab.click();
-  await expect(sandboxTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel", { name: "Sandboxes" })).toBeVisible();
-
   const marketingSurface = page.locator(".marketing-site");
   await expect(marketingSurface.locator('a[href="/dashboard"]')).toHaveCount(0);
   const horizontalOverflow = await marketingSurface.evaluate(
@@ -85,6 +80,13 @@ test("canonical marketing routes are public, responsive, and accessible", async 
 
   await expect(marketingSurface.getByRole("button", { name: "Pricing" })).toHaveCount(0);
   expect(await marketingSurface.locator('a[href="/pricing"]').count()).toBeGreaterThan(0);
+
+  await page.goto("/platform");
+  const sandboxTab = page.getByRole("tab", { name: "Sandboxes" });
+  await sandboxTab.click();
+  await expect(sandboxTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "Sandboxes" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
 
   await page.goto("/pricing");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();

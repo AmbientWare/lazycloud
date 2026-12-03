@@ -24,29 +24,25 @@ export function usePreviewActivity<T extends HTMLElement = HTMLDivElement>({
 export function usePreviewClock({
   active,
   tickMs,
-  step = 1,
   loopAfter,
-  initial = 0,
   settled,
 }: {
   active: boolean;
   tickMs: number;
-  step?: number;
   loopAfter?: number;
-  initial?: number;
   settled: number;
 }): number {
   const reducedMotion = useReducedMotion();
-  const [clock, setClock] = useState(initial);
+  const [clock, setClock] = useState(0);
 
   useEffect(() => {
     if (reducedMotion || !active) return;
     const timer = window.setInterval(
-      () => setClock((clock) => (loopAfter !== undefined && clock >= loopAfter ? 0 : clock + step)),
+      () => setClock((clock) => (loopAfter !== undefined && clock >= loopAfter ? 0 : clock + 1)),
       tickMs,
     );
     return () => window.clearInterval(timer);
-  }, [active, reducedMotion, tickMs, step, loopAfter]);
+  }, [active, reducedMotion, tickMs, loopAfter]);
 
   return reducedMotion ? settled : clock;
 }

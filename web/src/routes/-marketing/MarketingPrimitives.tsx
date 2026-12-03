@@ -10,7 +10,10 @@ import { githubSignInHref } from "@/lib/queries/auth";
 import { cn } from "@/lib/utils";
 import { MarketingReveal } from "./MarketingReveal";
 
-export type MarketingRoute = "/" | "/pricing" | "/legal/privacy" | "/legal/terms" | "/dashboard";
+export type MarketingRoute =
+  "/" | "/platform" | "/pricing" | "/legal/privacy" | "/legal/terms" | "/dashboard";
+
+export const section = "border-t border-input bg-background py-18 sm:py-22 lg:py-28";
 
 export const shell =
   "ml-[max(var(--marketing-gutter),env(safe-area-inset-left),calc((100%_-_var(--container-site))/2))] w-auto max-w-site mr-[max(var(--marketing-gutter),env(safe-area-inset-right),calc((100%_-_var(--container-site))/2))]";
@@ -168,10 +171,26 @@ export function GetStartedButton({
   );
 }
 
-export function SectionHeading({ title, body }: { title: ReactNode; body?: string }) {
+const headingPlace = {
+  left: "",
+  center: "mx-auto text-center [&_p]:mx-auto",
+  right: "ml-auto",
+};
+
+export function SectionHeading({
+  title,
+  body,
+  place = "left",
+}: {
+  title: ReactNode;
+  body?: string;
+  place?: keyof typeof headingPlace;
+}) {
   return (
-    <MarketingReveal className="relative mb-10 max-w-3xl sm:mb-12 lg:mb-14">
-      <h2 className="text-title text-balance [&_em]:text-brand [&_em]:not-italic">{title}</h2>
+    <MarketingReveal
+      className={cn("relative mb-10 max-w-3xl sm:mb-12 lg:mb-14", headingPlace[place])}
+    >
+      <h2 className="text-title text-balance">{title}</h2>
       {body ? (
         <p className="mt-4 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-5 sm:text-lg">
           {body}
@@ -190,9 +209,7 @@ export function FinalCta({ title, body }: { title: ReactNode; body: string }) {
           "relative z-2 flex min-h-[clamp(32rem,75svh,43.125rem)] flex-col items-center justify-center py-16 text-center sm:py-20 lg:py-30 [@media(max-height:500px)]:min-h-[27rem] [@media(max-height:500px)]:py-12",
         )}
       >
-        <h2 className="relative max-w-4xl text-display text-balance [&_em]:text-brand [&_em]:not-italic">
-          {title}
-        </h2>
+        <h2 className="relative max-w-4xl text-display text-balance">{title}</h2>
         <p className="relative mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
           {body}
         </p>

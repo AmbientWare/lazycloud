@@ -52,7 +52,7 @@ export function CloudHero() {
           <em>
             for agentic
             <br />
-            engineering.
+            development.
           </em>
         </h1>
         <p className="mt-6 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-8 sm:text-lg">

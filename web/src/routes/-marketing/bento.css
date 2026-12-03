@@ -1,0 +1,71 @@
+.bento-stage {
+  position: relative;
+  overflow: hidden;
+}
+
+.bento-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: linear-gradient(to top, black, transparent);
+  opacity: 0.45;
+}
+
+.bento-scan,
+.bento-sweep {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bento-scan {
+    display: block;
+    animation: bento-scan 2.8s ease-in-out infinite alternate;
+  }
+
+  .bento-sweep {
+    display: block;
+    animation: bento-sweep 9s linear infinite;
+  }
+
+  .bento-wipe {
+    animation: bento-wipe 10s ease-out infinite;
+  }
+}
+
+@keyframes bento-scan {
+  from {
+    top: 8%;
+  }
+  to {
+    top: 92%;
+  }
+}
+
+@keyframes bento-sweep {
+  0% {
+    left: 0;
+    opacity: 0;
+  }
+  10%,
+  90% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes bento-wipe {
+  0% {
+    clip-path: inset(0 100% 0 0);
+  }
+  45%,
+  100% {
+    clip-path: inset(0 0 0 0);
+  }
+}

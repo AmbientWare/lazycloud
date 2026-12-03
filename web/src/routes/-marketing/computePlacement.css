@@ -28,10 +28,6 @@
   margin: 0 0 24px;
   text-wrap: balance;
 }
-.compute-section-copy h2 em {
-  color: var(--brand);
-  font-style: normal;
-}
 .compute-choices {
   display: grid;
   gap: 4px;

@@ -1,136 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EXAMPLES_URL } from "@/lib/env";
-import { cn } from "@/lib/utils";
 
 import { MarketingLayout } from "./MarketingLayout";
+import { AskBento } from "./AskBento";
 import { CloudHero } from "./CloudHero";
-import { DevboxSection } from "./DevboxSection";
+import { EngineeringBento } from "./EngineeringBento";
 import { MarketingReveal } from "./MarketingReveal";
-import { TypedExportSection } from "./TypedExportSection";
-import { FinalCta, MarketingCard, SectionHeading, shell } from "./MarketingPrimitives";
-import { StoryPreview, type StoryVisual } from "./ProductPreviews";
-import { ComputePlacement } from "./ComputePlacement";
-import { computeDestinations } from "./computeDestinations";
-import { useComputeScroll } from "./useComputeScroll";
-import { prefersReducedMotion } from "@/hooks/use-media-query";
+import { FinalCta, MarketingCard, SectionHeading, section, shell } from "./MarketingPrimitives";
 import { marketingUseCases } from "./marketingUseCases";
-import { RunModePreview } from "./RunModePreview";
-import { runModeExamples } from "./runModeExamples";
-import "./platformStories.css";
-
-type PlatformStory = {
-  key: string;
-  label: string;
-  title: string;
-  body: string;
-  visual: StoryVisual;
-};
-
-const platformStories: PlatformStory[] = [
-  {
-    key: "endpoints",
-    label: "APIs",
-    title: "Deploy an endpoint or a full ASGI app.",
-    body: "Deploy a Python function as an API, or bring your ASGI app with its routes and middleware. LazyCloud handles TLS, scaling, and idle shutdown.",
-    visual: "application",
-  },
-  {
-    key: "graphs",
-    label: "Jobs and pipelines",
-    title: "Run the work behind your app.",
-    body: "Send tests, evals, data processing, and GPU jobs to the cloud. Connect tasks with dependencies and follow their logs and saved results.",
-    visual: "jobs",
-  },
-  {
-    key: "background",
-    label: "Background jobs and crons",
-    title: "Keep working after the request ends.",
-    body: "Submit background tasks or add a cron schedule to a function. Each run has retries, cancellation, and live logs.",
-    visual: "background",
-  },
-  {
-    key: "sandboxes",
-    label: "Agent sandboxes",
-    title: "Run your agent's code in a sandbox.",
-    body: "Run code and tests in isolation. Control files, processes, ports, Docker, snapshots, and network access.",
-    visual: "sandbox",
-  },
-];
-
-const parityModes = [
-  {
-    key: "local",
-    title: "Develop locally",
-  },
-  {
-    key: "cloud",
-    title: "Test in the cloud",
-  },
-  {
-    key: "production",
-    title: "Deploy your app",
-  },
-] as const;
-
-function ParitySection() {
-  const [example, setExample] = useState(runModeExamples[0]);
-  return (
-    <section className="marketing-parity bg-background py-18 sm:py-22 lg:py-28">
-      <div className={shell}>
-        <div className="flex flex-col items-center gap-8 sm:gap-10">
-          <div className="text-center">
-            <h2 className="mx-auto max-w-4xl text-title text-balance">
-              Local to cloud, <span className="text-brand">one code definition.</span>
-            </h2>
-          </div>
-          <Tabs
-            className="w-full min-w-0"
-            value={example.key}
-            onValueChange={(key) => {
-              const selected = runModeExamples.find((item) => item.key === key);
-              if (selected) setExample(selected);
-            }}
-          >
-            <TabsList
-              className="mx-auto flex h-9 w-full max-w-2xl gap-0 border-0 max-[400px]:grid max-[400px]:h-auto max-[400px]:grid-cols-3"
-              aria-label="Workload examples"
-            >
-              {runModeExamples.map((example) => (
-                <TabsTrigger
-                  className="definition-tab m-0 h-9 flex-auto px-1 text-2xs sm:text-sm"
-                  key={example.key}
-                  value={example.key}
-                >
-                  <span>{example.label}</span>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            <TabsContent value={example.key} className="definition-content mt-8 sm:mt-10">
-              <div className="grid gap-5 lg:grid-cols-3 lg:gap-6">
-                {parityModes.map((mode) => (
-                  <article className="flex min-w-0 flex-col" key={mode.key}>
-                    <h3 className="mb-4 text-xl font-medium tracking-tight">{mode.title}</h3>
-                    <MarketingCard surface="frame" className="run-mode-card flex-1">
-                      <div className="run-mode-copy">
-                        <p className="max-w-xs text-sm leading-relaxed text-muted-foreground">
-                          {example[mode.key === "production" ? "deployment" : mode.key].description}
-                        </p>
-                      </div>
-                      <RunModePreview mode={mode.key} example={example} />
-                    </MarketingCard>
-                  </article>
-                ))}
-              </div>
-            </TabsContent>
-          </Tabs>
-        </div>
-      </div>
-    </section>
-  );
-}
+import "./projectExamples.css";
 
 export function MarketingHome() {
   return (
@@ -138,20 +17,11 @@ export function MarketingHome() {
       <main className="marketing-hero-page" id="marketing-main">
         <CloudHero />
 
-        <ParitySection />
+        <AskBento />
 
-        <PlatformStoryRail />
+        <EngineeringBento />
 
-        <DevboxSection />
-
-        <ComputeSection />
-
-        <TypedExportSection />
-
-        <section
-          id="examples"
-          className="border-t border-input bg-background py-18 sm:py-22 lg:py-28"
-        >
+        <section id="examples" className={section}>
           <div className={shell}>
             <div className="flex flex-col items-start gap-0 sm:flex-row sm:items-end sm:justify-between sm:gap-10">
               <SectionHeading
@@ -195,10 +65,7 @@ export function MarketingHome() {
                         loading="lazy"
                       />
                     </div>
-                    <div
-                      className="relative z-2 flex flex-1 flex-col px-5 pt-36 pb-5 text-foreground xl:pt-40"
-                      data-marketing-example-copy
-                    >
+                    <div className="relative z-2 flex flex-1 flex-col px-5 pt-36 pb-5 text-foreground xl:pt-40">
                       <h3 className="max-w-sm text-xl font-medium tracking-tight">
                         {useCase.title}
                       </h3>
@@ -220,220 +87,12 @@ export function MarketingHome() {
         <FinalCta
           title={
             <>
-              Deploy your <em>first workload.</em>
+              Build it with your agent. <em>Ship it today.</em>
             </>
           }
-          body="Take the code you built locally and put it to work in the cloud. Deploy an API, launch a background job, or schedule its next run."
+          body="Sign in, install the CLI and tell your agent what you want online."
         />
       </main>
     </MarketingLayout>
-  );
-}
-
-function usePlatformStoryScroll(onScrollSelect: (index: number) => void) {
-  const sectionRef = useRef<HTMLElement>(null);
-  const storyRefs = useRef<Array<HTMLElement | null>>([]);
-
-  const registerStory = useCallback((index: number, node: HTMLElement | null) => {
-    storyRefs.current[index] = node;
-  }, []);
-
-  useEffect(() => {
-    const section = sectionRef.current;
-    const scroller = section?.closest<HTMLElement>(".marketing-site");
-    if (!scroller) return;
-    let frame = 0;
-
-    const measure = () => {
-      frame = 0;
-      const viewportTop = scroller.getBoundingClientRect().top;
-      const headerHeight = headerHeightOf(scroller);
-      const readingLine =
-        viewportTop +
-        headerHeight +
-        Math.min(120, Math.max(48, (scroller.clientHeight - headerHeight) * 0.2));
-
-      let activeIndex = 0;
-      for (const [index, story] of storyRefs.current.entries()) {
-        if (story && story.getBoundingClientRect().top <= readingLine) {
-          activeIndex = index;
-        }
-      }
-      onScrollSelect(activeIndex);
-    };
-
-    const schedule = () => {
-      if (frame === 0) frame = window.requestAnimationFrame(measure);
-    };
-
-    measure();
-    scroller.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-      scroller.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-    };
-  }, [onScrollSelect]);
-
-  const moveToStory = useCallback(
-    (index: number) => {
-      const scroller = sectionRef.current?.closest<HTMLElement>(".marketing-site");
-      const story = storyRefs.current[index];
-      if (!scroller || !story) return;
-
-      const target =
-        scroller.scrollTop +
-        story.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        headerHeightOf(scroller) -
-        32;
-
-      onScrollSelect(index);
-      scroller.scrollTo({ top: target, behavior: prefersReducedMotion() ? "instant" : "smooth" });
-    },
-    [onScrollSelect],
-  );
-
-  return { sectionRef, registerStory, moveToStory };
-}
-
-function headerHeightOf(scroller: HTMLElement) {
-  return scroller.querySelector<HTMLElement>(":scope > header")?.offsetHeight ?? 0;
-}
-
-function PlatformStoryRail() {
-  const [activeKey, setActiveKey] = useState(platformStories[0].key);
-  const selectByIndex = useCallback((index: number) => {
-    setActiveKey(platformStories[index]?.key ?? platformStories[0].key);
-  }, []);
-  const { sectionRef, registerStory, moveToStory } = usePlatformStoryScroll(selectByIndex);
-
-  return (
-    <section
-      id="platform"
-      className="relative border-t border-input bg-background"
-      ref={sectionRef}
-    >
-      <div
-        className={cn(
-          shell,
-          "grid items-start gap-12 py-18 sm:gap-16 sm:py-22 lg:grid-cols-[minmax(270px,0.72fr)_minmax(0,1.28fr)] lg:gap-16 lg:py-0",
-        )}
-      >
-        <aside className="min-w-0 lg:sticky lg:top-28 lg:self-start lg:py-16">
-          <SectionHeading
-            title={
-              <>
-                Ship the <em>whole product.</em>
-              </>
-            }
-            body="APIs, services, jobs, and agent sandboxes. Define your workloads in Python alongside your code."
-          />
-          <nav aria-label="Platform use cases" className="relative border-t border-border">
-            <ol className="m-0 list-none p-0">
-              {platformStories.map((story, index) => {
-                const active = story.key === activeKey;
-                return (
-                  <li key={story.key}>
-                    <button
-                      aria-controls={`platform-story-${story.key}`}
-                      aria-current={active ? "location" : undefined}
-                      className={cn(
-                        "flex min-h-12 w-full items-center gap-3 border-b border-border bg-transparent py-3 pr-1 pl-3 text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:min-h-14 sm:pl-4",
-                        active && "font-medium text-foreground shadow-[inset_3px_0_0_var(--brand)]",
-                      )}
-                      onClick={() => moveToStory(index)}
-                      type="button"
-                    >
-                      {story.label}
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </nav>
-        </aside>
-
-        <MarketingReveal className="min-w-0">
-          {platformStories.map((story, index) => (
-            <article
-              aria-labelledby={`platform-story-${story.key}-title`}
-              className="scroll-mt-28 pb-12 last:pb-0 lg:first:pt-16 lg:last:pb-16"
-              data-platform-story={story.key}
-              id={`platform-story-${story.key}`}
-              key={story.key}
-              ref={(node) => registerStory(index, node)}
-            >
-              <div className="mb-6">
-                <p className="text-sm font-medium text-brand">{story.label}</p>
-                <h3
-                  className="mt-3 text-2xl font-medium tracking-tight"
-                  id={`platform-story-${story.key}-title`}
-                >
-                  {story.title}
-                </h3>
-                <p className="mt-3 max-w-prose text-sm leading-relaxed text-muted-foreground">
-                  {story.body}
-                </p>
-              </div>
-              <MarketingCard surface="frame" className="platform-example-card">
-                <div
-                  aria-label={`${story.label} preview`}
-                  className="platform-example-visual"
-                  role="region"
-                >
-                  <StoryPreview visual={story.visual} />
-                </div>
-              </MarketingCard>
-            </article>
-          ))}
-        </MarketingReveal>
-      </div>
-    </section>
-  );
-}
-
-function ComputeSection() {
-  const { sectionRef, selectedIndex, selectExample, isDesktop } = useComputeScroll();
-  const selected = computeDestinations[selectedIndex];
-  return (
-    <section id="compute" ref={sectionRef} className="compute-section border-t border-input">
-      <div className="compute-sticky">
-        <div className={cn(shell, "compute-section-inner")}>
-          <div className="compute-section-copy">
-            <h2 className="text-title">
-              Choose where <em>your code runs.</em>
-            </h2>
-            <div className="compute-choices" aria-label="Infrastructure choices">
-              {computeDestinations.map((path, index) => (
-                <div key={path.key}>
-                  <button
-                    className="compute-choice"
-                    type="button"
-                    aria-expanded={selected.key === path.key}
-                    aria-controls={`compute-description-${path.key}`}
-                    onClick={() => selectExample(index)}
-                  >
-                    {path.title}
-                  </button>
-                  <div
-                    className="compute-choice-description"
-                    id={`compute-description-${path.key}`}
-                    data-expanded={selected.key === path.key}
-                    aria-hidden={selected.key !== path.key}
-                  >
-                    <div>
-                      <p>{path.body}</p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-        <ComputePlacement selectedIndex={selectedIndex} isDesktop={isDesktop} />
-      </div>
-    </section>
   );
 }

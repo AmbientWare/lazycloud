@@ -9,6 +9,7 @@ import {
   typedClientPhase,
   useTypedClientClock,
 } from "./TypedClientPreview";
+import "./typedExport.css";
 
 const defineExample = `from lazycloud import App
 from pydantic import BaseModel
@@ -47,6 +48,7 @@ function TypedExportStory({ active }: { active: boolean }) {
   return (
     <div className={shell}>
       <SectionHeading
+        place="right"
         title={
           <>
             Export a typed package <em>for your app.</em>
@@ -68,10 +70,7 @@ function TypedExportStory({ active }: { active: boolean }) {
                 className="flex flex-1 flex-col"
                 bodyClassName="flex-1 p-3 text-2xs leading-loose sm:p-4 sm:text-xs"
                 footer={
-                  <div
-                    className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2"
-                    data-marketing-terminal-surface=""
-                  >
+                  <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2">
                     <span className="text-brand">$</span>
                     <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                       uv run lazycloud deploy review_app:app

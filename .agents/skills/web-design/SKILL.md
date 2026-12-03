@@ -71,7 +71,14 @@ something similar and match it.
   show what changed. Unprompted motion is rare: one entrance per page at most,
   never on a live update, 250ms or less in the dashboard, off under
   `prefers-reduced-motion`.
+- **Graphite and white first.** Color is for data, status and the cyan
+  accent.
+- **Show, don't narrate.** A visual of the result beats text that describes
+  the machine working. Number things only when they are a sequence. No
+  pulsing dots.
 - **Line length under 80 characters** for reading text.
+- **Selectors that do not fight.** Keep specificity flat so a section's
+  spacing and a component's spacing never cancel each other.
 
 ## Words
 

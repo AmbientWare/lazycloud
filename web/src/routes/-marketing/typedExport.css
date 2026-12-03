@@ -1,0 +1,24 @@
+#typed-export {
+  --surface-grain-blend: soft-light;
+}
+
+#typed-export .typed-panel-bar,
+#typed-export .typed-editor-tabs {
+  background: transparent;
+  border-bottom-color: color-mix(in oklab, var(--border) 65%, transparent);
+}
+.typed-symbol-row + .typed-symbol-row {
+  border-top: 1px solid color-mix(in oklab, var(--surface-border) 65%, transparent);
+}
+#typed-export .typed-editor-tabs > span:first-child {
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+}
+#typed-export .typed-code-line {
+  font-size: var(--text-xs);
+  line-height: 1.9;
+}
+#typed-export .typed-symbol-name {
+  font-size: var(--text-xs);
+}
