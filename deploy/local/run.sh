@@ -98,6 +98,7 @@ start() {
   LAZYCLOUD_AGENT_ARCHIVE="$LAZYCLOUD_AGENT_DIST_DIR/$release/lazycloud-agent-linux-amd64.tar.gz" deploy/local/host-vm.sh up
   echo "API http://127.0.0.1:8080, workspace dev; workloads answer under http://<host>.lazycloud.localhost:8082; traces at http://127.0.0.1:16686"
   echo "export LAZYCLOUD_ENDPOINT=http://127.0.0.1:8080 LAZYCLOUD_WORKSPACE=dev LAZYCLOUD_TOKEN=$(cat "$state/token")"
+  echo "export LAZYCLOUD_TEST_ENDPOINT=http://127.0.0.1:8080 LAZYCLOUD_TEST_WORKSPACE=dev LAZYCLOUD_TEST_TOKEN=$(cat "$state/token")"
 }
 
 case "${1:-}" in

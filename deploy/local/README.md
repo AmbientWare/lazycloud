@@ -34,9 +34,10 @@ the stack, and `lazycloud machine join --name m1 --workspaces dev` enrolls
 another machine from the agent release run.sh published. A join runs as root
 and switches that machine's Docker to the snapshotter, restarting it
 (docs/platform/compute.mdx says how to revert), so the VM is the easier host.
-The end-to-end Python checks run with `LAZYCLOUD_TEST_ENDPOINT`,
-`LAZYCLOUD_TEST_TOKEN` and `LAZYCLOUD_TEST_WORKSPACE` set to the exported
-values: `uv run --group dev pytest -x -s python/tests/acceptance`.
+The Python tests that need a running platform read `LAZYCLOUD_TEST_ENDPOINT`,
+`LAZYCLOUD_TEST_TOKEN` and `LAZYCLOUD_TEST_WORKSPACE`, which run.sh prints on
+its second export line, and skip without them:
+`uv run --group dev pytest -x -s python/tests/acceptance python/lazycloud/tests/test_*_live.py`.
 
 ## Test VM
 

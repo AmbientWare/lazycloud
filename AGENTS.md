@@ -11,9 +11,10 @@ constraints.
   `cmd/scheduler` runs execution planning, placement, the cloud fleet, cron,
   callbacks, email and sweeps; replicas share passes through advisory locks
   and one elected leader runs the timers. `cmd/agent` runs on each host and
-  supervises its containers. `cmd/supervisor` is PID 1 in every workload
-  container and runs the language runner (`python/runner`) over the local
-  runner protocol. `web/` is the dashboard.
+  supervises its containers. `cmd/snapshotter` runs beside it and serves
+  lazily read image layers, disks and volume mounts. `cmd/supervisor` is
+  PID 1 in every workload container and runs the language runner
+  (`python/runner`) over the local runner protocol. `web/` is the dashboard.
 - Owners are packages under `internal/`: control (apps, releases), execution
   (admission, attempts, container lifecycle, replica counts), scheduling
   (placement), compute (hosts, fleet, agent releases), identity, billing,
