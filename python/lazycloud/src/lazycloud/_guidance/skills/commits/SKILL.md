@@ -47,7 +47,8 @@ what it could affect, how it was verified, what was not checked.
 - The version lives in one place, and a tag marks each commit that shipped.
 - Raise the last number for a fix, the middle for a feature, the first for
   a change that breaks callers.
-- Roll back by deploying the last good tag, then fix forward on a branch.
+- Roll back by deploying the last good commit again, then fix forward on a
+  branch.
 
 ## Undo
 

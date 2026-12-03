@@ -10,6 +10,8 @@
 - `writing` for everything a person reads, comments included.
 - `commits` before committing, opening a pull request or cutting a version.
 - `review` before opening a pull request or calling a change done.
+- `cicd` before adding or changing a pipeline, and when a pipeline run
+  fails.
 
 ## Tools
 

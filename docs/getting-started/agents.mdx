@@ -44,11 +44,13 @@ cd my-project
 uv run lazycloud stack init
 ```
 
-`stack init` writes three things into the project, and needs no sign-in:
+`stack init` writes four things into the project, and needs no sign-in:
 
 - A `lazycloud` skill with the practices for building on LazyCloud.
 - Development skills that keep the code maintainable, such as a review
   before each pull request.
+- A `cicd` skill that sets up checks and automatic deploys in GitHub
+  Actions.
 - A rules section in `AGENTS.md` that sets the tools, the structure rules, and
   when the agent opens each skill.
 
