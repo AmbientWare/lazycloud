@@ -38,7 +38,6 @@ class DevboxGroup(TyperGroup):
     def resolve_command(
         self, ctx: Context, args: list[str]
     ) -> tuple[str | None, Command | None, list[str]]:
-        # A box may itself be named "list".
         if len(args) > 1 and args[0] in self.commands:
             named = get_group(_named_devbox)
             if args[1] in named.commands:
@@ -260,7 +259,6 @@ def start(
     name = _name(ctx)
     client = workloads(workspace=workspace)
     host = _devbox_host(client, name, app)
-    # Ctrl-C waits for the request, so a start it began is stopped.
     box, interrupted = uninterrupted(lambda: client.start_devbox(host.app, host.pod))
     try:
         if interrupted is not None:
@@ -304,11 +302,6 @@ def _devbox_host(client: WorkloadsClient, name: str, app: str | None) -> SshHost
 
 
 def _wait_running(client: WorkloadsClient, host: SshHost, box: Devbox) -> Devbox:
-    """Follow a started devbox until it runs; a start that fails or ends is an error.
-
-    A failure from before the start still shows until the next container exists, so
-    only a failed container other than that one counts.
-    """
     earlier = box.failed_container_id if box.phase is DevboxPhase.failed else None
     with Terminal().step("Starting", host.pod) as step:
         while box.state is not DevboxState.running:

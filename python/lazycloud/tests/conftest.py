@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
+import time
 import weakref
 from collections.abc import Iterator
 
-import lazycloud.config
 import pytest
 import typer
+from lazycloud._terminal.streams import console
 from typer.main import get_command
 
 from tests.api_server import TOKEN, WORKSPACE, FakeApi, running_fake_api
@@ -13,11 +15,6 @@ from tests.api_server import TOKEN, WORKSPACE, FakeApi, running_fake_api
 
 @pytest.fixture(scope="session", autouse=True)
 def cli_converted_once() -> Iterator[None]:
-    """Convert each CLI app to its click command once.
-
-    CliRunner converts the whole command tree on every invoke, which costs
-    more than most commands under test. Reuse an app object to share it.
-    """
     converted: weakref.WeakKeyDictionary[typer.Typer, object] = weakref.WeakKeyDictionary()
 
     def convert(app: typer.Typer) -> object:
@@ -32,11 +29,36 @@ def cli_converted_once() -> Iterator[None]:
 
 @pytest.fixture
 def fake_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeApi]:
-    """A running fake API with the client profile pointed at it."""
     with running_fake_api() as api:
         monkeypatch.setenv("LAZYCLOUD_ENDPOINT", api.url)
         monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
         monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
-        lazycloud.config.reset_settings_cache()
         yield api
-    lazycloud.config.reset_settings_cache()
+
+
+_LIVE_SETTINGS = {
+    name: os.environ.get(name, "")
+    for name in ("LAZYCLOUD_ENDPOINT", "LAZYCLOUD_WORKSPACE", "LAZYCLOUD_TOKEN")
+}
+
+
+@pytest.fixture
+def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    if not _LIVE_SETTINGS["LAZYCLOUD_ENDPOINT"]:
+        pytest.skip("LAZYCLOUD_ENDPOINT is unset; these tests need a running platform")
+    for name, value in _LIVE_SETTINGS.items():
+        monkeypatch.setenv(name, value)
+    yield
+
+
+@pytest.fixture
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    def skip(seconds: float) -> None:
+        del seconds
+
+    monkeypatch.setattr(time, "sleep", skip)
+
+
+@pytest.fixture
+def wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(console, "width", 200)

@@ -9,20 +9,24 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 
 class RunnerClient:
-    """The supervisor side of one `python -m runner` process."""
-
-    def __init__(self, workdir: Path) -> None:
+    def __init__(self, workdir: Path, http_listener: socket.socket | None = None) -> None:
         self.sock, child = socket.socketpair()
         self.sock.settimeout(30)
+        fds = [child.fileno()]
+        env = {**os.environ, "LAZYCLOUD_RUNNER_FD": str(child.fileno())}
+        if http_listener is not None:
+            fds.append(http_listener.fileno())
+            env["LAZYCLOUD_HTTP_FD"] = str(http_listener.fileno())
         self.process = subprocess.Popen(
             [sys.executable, "-m", "runner"],
             cwd=workdir,
-            pass_fds=[child.fileno()],
-            env={**os.environ, "LAZYCLOUD_RUNNER_FD": str(child.fileno())},
+            pass_fds=fds,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -74,8 +78,6 @@ class RunnerClient:
         return self.receive()
 
     def close(self) -> tuple[int, str, str]:
-        """Close the socket and collect the exit code and task output."""
-
         self.sock.close()
         stdout, stderr = self.process.communicate(timeout=30)
         return self.process.returncode, stdout.decode(), stderr.decode()
@@ -89,6 +91,46 @@ class RunnerClient:
             data += chunk
         return bytes(data)
 
+    def kill(self) -> None:
+        self.sock.close()
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.communicate(timeout=30)
+
+
+class HttpRunner(RunnerClient):
+    def __init__(self, workdir: Path, handler: str, kind: str) -> None:
+        self.path = str(workdir / f"{kind}.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(self.path)
+        listener.listen()
+        super().__init__(workdir, http_listener=listener)
+        listener.close()
+        self.send(
+            {
+                "type": "load",
+                "protocol_version": 1,
+                "handler": handler,
+                "http": {"kind": kind, "concurrency": 4},
+            }
+        )
+        self.client = httpx.Client(
+            transport=httpx.HTTPTransport(uds=self.path), base_url="http://endpoint"
+        )
+
+    def reply(self) -> dict[str, Any]:
+        header, payload = self.receive()
+        assert payload == b""
+        return header
+
+    def close(self) -> tuple[int, str, str]:
+        self.client.close()
+        return super().close()
+
+    def kill(self) -> None:
+        self.client.close()
+        super().kill()
+
 
 @pytest.fixture
 def start_runner() -> Iterator[Callable[[Path], RunnerClient]]:
@@ -101,7 +143,18 @@ def start_runner() -> Iterator[Callable[[Path], RunnerClient]]:
 
     yield start
     for client in clients:
-        client.sock.close()
-        if client.process.poll() is None:
-            client.process.kill()
-        client.process.communicate(timeout=30)
+        client.kill()
+
+
+@pytest.fixture
+def start_http_runner() -> Iterator[Callable[[Path, str, str], HttpRunner]]:
+    runners: list[HttpRunner] = []
+
+    def start(workdir: Path, handler: str, kind: str) -> HttpRunner:
+        runner = HttpRunner(workdir, handler, kind)
+        runners.append(runner)
+        return runner
+
+    yield start
+    for runner in runners:
+        runner.kill()

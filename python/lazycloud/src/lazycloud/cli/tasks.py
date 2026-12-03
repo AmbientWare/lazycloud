@@ -3,7 +3,6 @@ from __future__ import annotations
 from itertools import islice
 from pathlib import Path
 from typing import Annotated
-from uuid import UUID
 
 import typer
 from pydantic import JsonValue
@@ -13,6 +12,7 @@ from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
 from lazycloud.cli.apps import app_name
 from lazycloud.cli.components.errors import ClientError
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import (
     emit,
     json_default,
@@ -73,7 +73,9 @@ def task_stop(
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     client, selected_workspace = api_session(workspace=workspace)
-    response = client.stop_tasks(selected_workspace, [_task_uuid(item) for item in task_ids])
+    response = client.stop_tasks(
+        selected_workspace, [parse_id(item, "TASK_ID") for item in task_ids]
+    )
     summary: dict[str, JsonValue] = {"stopped": len(response.stopped)}
     if response.skipped:
         summary["skipped"] = [str(item) for item in response.skipped]
@@ -180,13 +182,6 @@ def task_cancel(
         payload=view.model_dump(mode="json"),
         view=notice_card(f"Cancelled task {task_id}.", tone="success"),
     )
-
-
-def _task_uuid(value: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError:
-        raise typer.BadParameter(f"not a task id: {value}") from None
 
 
 __all__ = ["task_app"]

@@ -23,10 +23,11 @@ from lazycloud.contracts.api import (
     ErrorCode,
     PresignArtifactRequest,
 )
-from lazycloud.control import resolve_control_client_config, storage_client
+from lazycloud.control import ControlClientConfigMixin, storage_client
 
 DEFAULT_ARTIFACT_CHUNK_SIZE_BYTES = 1024 * 1024
 _REMOTE_STAT_MODE = "0644"
+_UNKNOWN_CONTENT_TYPE = "application/octet-stream"
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ class PILImage(Protocol):
     def save(self, fp: str | Path, format: str | None = None, **params: object) -> None: ...
 
 
-class Artifact:
+class Artifact(ControlClientConfigMixin):
     _tmp_dir = Path("/tmp/artifacts")
 
     def __init__(
@@ -299,7 +300,7 @@ class Artifact:
                 CreateArtifactRequest(
                     task_id=task,
                     filename=packaged.name,
-                    content_type=self.content_type or guess_content_type(packaged),
+                    content_type=self.content_type or _content_type_from_filename(packaged),
                     size_bytes=stat.size,
                 )
             )
@@ -356,13 +357,7 @@ class Artifact:
 
     def _artifact_client(self) -> StorageClient:
         if self._client is None:
-            config = resolve_control_client_config(
-                workspace=self.workspace,
-                endpoint=self.endpoint,
-                token=self.token,
-                timeout_seconds=self.timeout_seconds,
-            )
-            self._client = storage_client(config)
+            self._client = storage_client(self._config())
         return self._client
 
     def _remote_id(self) -> UUID:
@@ -396,15 +391,9 @@ class ArtifactTaskIdError(RuntimeError):
     pass
 
 
-def guess_content_type(path: Path) -> str:
-    """Name the type from the filename when the caller did not give one.
-
-    Without this every artifact is stored as application/octet-stream, so a
-    reader has nothing to decide with and an image or PDF cannot be rendered.
-    A zipped directory is always an archive regardless of what it contains.
-    """
+def _content_type_from_filename(path: Path) -> str:
     guessed, _ = mimetypes.guess_type(path.name)
-    return guessed or "application/octet-stream"
+    return guessed or _UNKNOWN_CONTENT_TYPE
 
 
 __all__ = [

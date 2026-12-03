@@ -1,5 +1,3 @@
-"""API calls for previews, HTTP requests and custom domains."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -21,9 +19,7 @@ from lazycloud.contracts.api import (
     PreviewSync,
 )
 
-# The longest wait the API holds a preview read for a ready container.
 PREVIEW_WAIT_SECONDS = 60
-# Added to a long poll's hold so the read does not time out first.
 _WAIT_MARGIN_SECONDS = 15.0
 _SYNC_TIMEOUT_SECONDS = 300.0
 
@@ -55,8 +51,6 @@ def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
 def sync_preview_files(
     client: ApiClient, workspace: str, preview: UUID, archive: bytes
 ) -> PreviewSync:
-    """Send a tar of changed and removed files to the preview's container."""
-
     path = _path("v1", "workspaces", workspace, "previews", str(preview), "files")
     try:
         response = client._client().post(
@@ -75,8 +69,6 @@ def sync_preview_files(
 def stream_preview_output(
     client: ApiClient, workspace: str, preview: UUID, *, after: int = 0, follow: bool = False
 ) -> Iterator[ContainerLogEntry]:
-    """Yield the preview container's output; following keeps the preview alive."""
-
     path = _path("v1", "workspaces", workspace, "previews", str(preview), "output")
     return client._stream_lines(ContainerLogEntry, path, after=after, tail=None, follow=follow)
 
@@ -89,8 +81,6 @@ def list_http_requests(
     name: str | None = None,
     limit: int = 50,
 ) -> list[HttpRequest]:
-    """An app's endpoint and ASGI requests, newest first, up to `limit`."""
-
     requests: list[HttpRequest] = []
     before = ""
     while len(requests) < limit:
@@ -113,8 +103,6 @@ def list_http_requests(
 
 
 def http_request_logs(client: ApiClient, workspace: str, request: UUID) -> list[ContainerLogEntry]:
-    """What the workload wrote while serving the request, in order."""
-
     entries: list[ContainerLogEntry] = []
     after = 0
     while True:

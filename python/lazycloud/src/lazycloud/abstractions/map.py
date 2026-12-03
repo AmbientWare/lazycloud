@@ -2,16 +2,12 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterator, MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from lazycloud.clients.api import ApiError, pages
-from lazycloud.clients.storage import StorageClient
 from lazycloud.contracts.api import ErrorCode, SetMapEntryRequest
-from lazycloud.control import (
-    ResourceControlBinding,
-    storage_client,
-)
+from lazycloud.control import StorageControlBinding
 from lazycloud.values import decode_value, encode_value
 
 MAX_MAP_TTL_SECONDS = 7 * 24 * 60 * 60
@@ -19,21 +15,11 @@ _MISSING = object()
 
 
 @dataclass(slots=True)
-class Map(ResourceControlBinding[StorageClient], MutableMapping[str, Any]):
+class Map(StorageControlBinding, MutableMapping[str, Any]):
     """A dictionary of Python values with per-key expiry, created on the first write."""
 
     name: str
     workspace: str | None = None
-    client: StorageClient | None = field(default=None, init=False, repr=False)
-    endpoint: str | None = field(default=None, init=False, repr=False)
-    token: str | None = field(default=None, init=False, repr=False)
-    timeout_seconds: float = field(default=10.0, init=False, repr=False)
-
-    @property
-    def control_client(self) -> StorageClient:
-        if self.client is None:
-            self.client = storage_client(self._config())
-        return self.client
 
     def set(
         self,

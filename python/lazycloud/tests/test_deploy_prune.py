@@ -1,5 +1,3 @@
-"""`lazycloud deploy --prune` across several apps."""
-
 from __future__ import annotations
 
 import sys
@@ -7,12 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lazycloud.cli.main import build_public_cli
-from typer.testing import CliRunner
 
 from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -88,14 +83,13 @@ def test_every_app_takes_its_workloads_before_any_app_is_pruned(
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     _serve(fake_api)
 
-    result = CliRunner().invoke(cli, ["deploy", "apps.py:live", "apps.py:gone", "--prune"])
+    result = invoke_cli("deploy", "apps.py:live", "apps.py:gone", "--prune")
 
     assert result.exit_code == 0, result.output
     sent = [
         (r.path.split("/")[5], r.json()["prune"], [w["name"] for w in r.json()["workloads"]])
         for r in fake_api.calls("POST", f"{TEAM}/apps/[^/]+/deployments")
     ]
-    # An app with no workloads only prunes, after every app has its workloads.
     assert sent == [
         ("live", False, ["job"]),
         ("live", True, ["job"]),

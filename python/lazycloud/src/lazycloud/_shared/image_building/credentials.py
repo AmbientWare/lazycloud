@@ -36,7 +36,7 @@ ImageCredentialInput: TypeAlias = (
 
 
 class ImageCredentialLookupError(KeyError):
-    """Raised when a requested registry credential environment variable is missing."""
+    pass
 
 
 def credential_key_names(credentials: ImageCredentialInput) -> list[str]:

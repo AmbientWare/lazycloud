@@ -1,5 +1,3 @@
-"""CLI configuration for shared SDK progress and streamed logs."""
-
 from __future__ import annotations
 
 import sys
@@ -9,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from lazycloud.cli.components.errors import debug_errors_enabled
-from lazycloud.cli.components.output import write_stream
 from lazycloud.clients.api import ApiConnectionError, ApiError
 from lazycloud.terminal import Terminal, TerminalStep
 
@@ -37,23 +34,8 @@ def attach_terminal(target: object, terminal: Terminal | None = None) -> Termina
     return selected
 
 
-def print_stream_message(stream: str, message: str) -> None:
-    write_stream(
-        message if message.endswith("\n") else f"{message}\n",
-        error=stream == "stderr",
-    )
-
-
 @dataclass
 class ConnectingIndicator:
-    """A spinner on stderr while a connection waits for the machine behind it.
-
-    Shown only when stderr is a terminal: an editor running the SSH proxy gives
-    it none, and a line written there would reach nobody. `describe` is asked
-    about once a second for what the machine is doing, and returns None when it
-    has nothing to say.
-    """
-
     target: str
     describe: Callable[[], str | None] | None = None
     _step: TerminalStep | None = field(default=None, init=False)
@@ -68,13 +50,11 @@ class ConnectingIndicator:
         return self
 
     def connected(self) -> None:
-        """Erase the spinner, before the connection's first output reaches the terminal."""
         self._stopped.set()
         if self._step is not None:
             self._step.dismiss()
 
     def failed(self, reason: str) -> bool:
-        """Replace the spinner with the reason; False when there was no spinner to replace."""
         self._stopped.set()
         if self._step is None or self._step.finished:
             return False
@@ -87,12 +67,10 @@ class ConnectingIndicator:
             try:
                 detail = describe()
             except (ApiError, ApiConnectionError):
-                # A status read that fails leaves the label as it was; it must
-                # never end the connection it describes.
                 continue
             step = self._step
             if detail and step is not None and not self._stopped.is_set():
                 step.update(f"{self.target} · {detail}")
 
 
-__all__ = ["ConnectingIndicator", "attach_terminal", "print_stream_message"]
+__all__ = ["ConnectingIndicator", "attach_terminal"]

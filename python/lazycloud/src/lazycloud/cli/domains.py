@@ -22,7 +22,6 @@ domain_app = typer.Typer(help="Manage the domains this workspace can serve from.
 
 
 def _client(workspace: str | None) -> ApiClient:
-    """Domains belong to the account; the workspace only selects the profile's sign-in."""
     return api_client(resolve_control_client_config(workspace=workspace, timeout_seconds=30))
 
 
@@ -58,8 +57,6 @@ def _print(ctx: typer.Context, domain: CustomDomainResponse) -> None:
 
 
 def _print_dns_record(domain: CustomDomainResponse) -> None:
-    """Print the record to create, named the way a DNS form asks for it."""
-
     console.print(
         table(
             "DNS record",

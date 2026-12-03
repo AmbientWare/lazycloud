@@ -6,17 +6,15 @@ from uuid import UUID
 
 from typing_extensions import Never
 
-from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer, sync_local_workspace
+from lazycloud.abstractions.workspace_sync import ContainerWorkspaceSyncer
 from lazycloud.clients.api import ApiError
 from lazycloud.clients.workloads import CONNECT_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import CreateInstanceRequest, ErrorCode
-from lazycloud.control import ControlClientConfig, resolve_control_client_config, workloads_client
+from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.terminal_shell import InteractiveShell, ShellConnectionError
 
-# How long a shell waits for its container to start, image pull included.
 SHELL_READY_TIMEOUT_SECONDS = 600.0
-# How long a shell waits between asks while its container is still starting.
 SHELL_READY_RETRY_SECONDS = 0.5
 
 
@@ -25,12 +23,11 @@ class ShellSession:
     container_id: str
     stub_id: str
     sync_dir: str | None = None
-    # Started by create_standalone; Ctrl-C before the shell attaches stops it.
     standalone: bool = False
 
 
 @dataclass(slots=True)
-class Shell:
+class Shell(ControlClientBinding[WorkloadsClient]):
     client: WorkloadsClient | None = None
     workspace: str | None = None
     endpoint: str | None = None
@@ -40,19 +37,11 @@ class Shell:
     ready_timeout_seconds: float = SHELL_READY_TIMEOUT_SECONDS
     ready_retry_seconds: float = SHELL_READY_RETRY_SECONDS
 
-    @property
-    def control_client(self) -> WorkloadsClient:
-        if self.client is None:
-            self.client = workloads_client(self._config())
-        return self.client
+    def _connect(self, config: ControlClientConfig) -> WorkloadsClient:
+        return workloads_client(config)
 
     def create_standalone(self, stub_id: str, *, sync_dir: str | None = None) -> ShellSession:
-        """Start an idle container of the release for shells; it stops after the last closes.
-
-        Ctrl-C before a shell attaches stops the container.
-        """
         client = self.control_client
-        # Ctrl-C waits for the request, so a container it created is stopped.
         instance, interrupted = uninterrupted(
             lambda: client.create_instance(
                 CreateInstanceRequest(release_id=UUID(stub_id), shell=True)
@@ -82,7 +71,6 @@ class Shell:
         return session
 
     def connect(self, session: ShellSession) -> int:
-        """Open an interactive shell in the session's container; returns its exit code."""
         client = self.control_client
         container_id = UUID(session.container_id)
         try:
@@ -131,9 +119,9 @@ class Shell:
                 timeout_seconds=self.ready_timeout_seconds,
                 retry_seconds=self.ready_retry_seconds,
             )
-            sync_local_workspace(
+            ContainerWorkspaceSyncer(
                 container_id=session.container_id, local_dir=session.sync_dir, client=client
-            )
+            ).sync_once()
 
     def _stop_interrupted(self, session: ShellSession, interruption: KeyboardInterrupt) -> Never:
         client = self.control_client
@@ -145,14 +133,6 @@ class Shell:
             raise interruption from cleanup_error
         raise again or interruption
 
-    def _config(self) -> ControlClientConfig:
-        return resolve_control_client_config(
-            workspace=self.workspace,
-            endpoint=self.endpoint,
-            token=self.token,
-            timeout_seconds=self.timeout_seconds,
-        )
-
 
 def wait_until_ready(
     client: WorkloadsClient,
@@ -161,7 +141,6 @@ def wait_until_ready(
     timeout_seconds: float,
     retry_seconds: float,
 ) -> None:
-    """Hold until the container is ready; a stopped container or the deadline raises."""
     deadline = time.monotonic() + timeout_seconds
     while True:
         remaining = deadline - time.monotonic()

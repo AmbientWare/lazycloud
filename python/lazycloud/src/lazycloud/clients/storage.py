@@ -1,9 +1,3 @@
-"""Volumes, disks, artifacts, queues and maps through the public API.
-
-Presigned URLs carry their own authorization, so the transfers here send them
-with plain HTTP requests and never attach the bearer token.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -55,7 +49,6 @@ from lazycloud.contracts.api import (
 
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 _TRANSFER_CHUNK_BYTES = 1024 * 1024
-# Parts in flight at once during a multipart upload.
 _PART_CONCURRENCY = 4
 
 Query = dict[str, int | str]
@@ -63,12 +56,8 @@ Query = dict[str, int | str]
 
 @dataclass
 class StorageClient:
-    """The storage operations of one workspace."""
-
     api: ApiClient
     workspace: str
-
-    # Volumes
 
     def list_volumes(self, *, cursor: str | None = None) -> VolumePage:
         return self.api._send(
@@ -144,15 +133,11 @@ class StorageClient:
             None, "POST", self._path("volumes", volume, "uploads", "abort"), body=request
         )
 
-    # Disks
-
     def list_disks(self, *, cursor: str | None = None) -> DiskPage:
         return self.api._send(DiskPage, "GET", self._path("disks"), params=_query(cursor=cursor))
 
     def delete_disk(self, name: str) -> None:
         self.api._send(None, "DELETE", self._path("disks", name))
-
-    # Artifacts
 
     def list_artifacts(
         self,
@@ -190,7 +175,6 @@ class StorageClient:
         return self.api._send(Artifact, "GET", self._path("artifacts", str(artifact_id)))
 
     def delete_artifacts(self, ids: Sequence[UUID]) -> list[UUID]:
-        """Delete up to 100 artifacts; returns the ids that existed and were deleted."""
         request = DeleteArtifactsRequest(ids=list(ids))
         return self.api._send(
             DeletedArtifacts, "POST", self._path("artifacts", "delete"), body=request
@@ -205,8 +189,6 @@ class StorageClient:
         return self.api._send(
             PresignedUrl, "POST", self._path("artifacts", str(artifact_id), "url"), body=request
         )
-
-    # Queues
 
     def get_queue(self, name: str) -> QueueInfo:
         return self.api._send(QueueInfo, "GET", self._path("queues", name))
@@ -229,8 +211,6 @@ class StorageClient:
 
     def peek_queue_message(self, name: str) -> QueueMessageResult:
         return self.api._send(QueueMessageResult, "GET", self._path("queues", name, "head"))
-
-    # Maps
 
     def get_map(self, name: str) -> MapInfo:
         return self.api._send(MapInfo, "GET", self._path("maps", name))
@@ -269,13 +249,11 @@ class StorageClient:
 
 
 def put_presigned(url: str, content: bytes) -> str:
-    """PUT bytes to a presigned URL and return the stored object's ETag."""
     with httpx.Client(timeout=_TRANSFER_TIMEOUT) as http:
         return _put(http, url, content, len(content))
 
 
 def get_presigned(url: str) -> bytes:
-    """The bytes at a download URL, following its redirect to the store."""
     try:
         response = httpx.get(url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True)
     except httpx.HTTPError as exc:
@@ -285,7 +263,6 @@ def get_presigned(url: str) -> bytes:
 
 
 def download_presigned(url: str, destination: Path) -> None:
-    """Stream a download URL into a file, replacing it."""
     try:
         with httpx.stream("GET", url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True) as response:
             if response.status_code >= 300:
@@ -299,10 +276,6 @@ def download_presigned(url: str, destination: Path) -> None:
 
 
 def upload_file_parts(source: Path, parts: Sequence[UploadPart]) -> list[CompletedPart]:
-    """Send each part's byte range of a file to its URL, a few at a time.
-
-    The returned parts are in part-number order, as completion requires.
-    """
     with (
         httpx.Client(timeout=_TRANSFER_TIMEOUT) as http,
         ThreadPoolExecutor(max_workers=_PART_CONCURRENCY) as pool,

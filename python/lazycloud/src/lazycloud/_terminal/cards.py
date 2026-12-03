@@ -1,5 +1,3 @@
-"""Composable terminal cards for finite command results."""
-
 from __future__ import annotations
 
 from typing import Literal

@@ -1,13 +1,3 @@
-"""Typed client packages for deployed apps, written by `lazycloud app export`.
-
-A package is `<output>/<app>/v_<version>` plus an `<app>` package that
-re-exports its current version. Functions get `remote()`, endpoints
-`request()`, and ASGI apps `request()` plus a typed method per route of their
-OpenAPI schema. The version hashes every exported manifest, which carries the
-contracts and active release ids, and the ASGI schemas, so a redeploy that
-changes any of them needs a new export.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -82,7 +72,6 @@ def write_client_package(
     openapi_files: Mapping[str, Path] | None = None,
     openapi_paths: Mapping[str, str] | None = None,
 ) -> ClientPackageExport:
-    """Read an app's deployed workloads and write their versioned typed client package."""
     slug = validate_app_slug(app)
     if not output.name.isidentifier() or keyword.iskeyword(output.name):
         raise ClientGenerationError("output directory name must be a Python package identifier")
@@ -144,11 +133,6 @@ def write_client_package(
 
 
 def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[ResourceManifest]:
-    """The app's functions, endpoints and ASGI apps with an active release.
-
-    Each carries its release's contract; an ASGI app's is its generic
-    `request()`.
-    """
     resources: list[ResourceManifest] = []
     stale: list[str] = []
     for page in pages(
@@ -208,7 +192,6 @@ def _deployed_resources(client: ApiClient, workspace: str, app: str) -> list[Res
 
 
 def _http_manifest(detail: WorkloadDetail, kind: ResourceKind, label: str) -> dict[str, object]:
-    """Where an HTTP workload answers and how to call it; nothing for a function."""
     if kind is ResourceKind.Function:
         return {}
     if detail.http is None:
@@ -230,11 +213,6 @@ def _openapi_document(
     endpoint: str,
     workspace: str,
 ) -> dict[str, JsonValue] | None:
-    """An ASGI app's OpenAPI 3 document: the given file, or fetched from the app.
-
-    Without an explicit path, an app that answers 404 at /openapi.json has no
-    schema and exports with `request()` only.
-    """
     if file is not None:
         document = parse_json_object(file.read_text(encoding="utf-8"))
     else:
@@ -466,8 +444,6 @@ def _openapi_reference(value: JsonValue, document: dict[str, JsonValue]) -> dict
 
 
 def _openapi_schema(schema: JsonValue, document: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """An OpenAPI schema as JSON Schema: allOf merged, component refs as $defs."""
-
     def merge_all_of(value: dict[str, JsonValue], parts: list[JsonValue]) -> dict[str, JsonValue]:
         merged = {key: item for key, item in value.items() if key != "allOf"}
         for part in parts:
@@ -516,7 +492,6 @@ def _optional(schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
 
 
 def _openapi_routes(document: dict[str, JsonValue]) -> list[_OpenApiRoute]:
-    """A typed operation per path and method; its operationId names the method."""
     routes: list[_OpenApiRoute] = []
     used = {"request", "async_request", "_handle"}
     for path, path_value in _openapi_object(document.get("paths"), "paths").items():
@@ -556,7 +531,6 @@ def _openapi_parameters(
     operation: dict[str, JsonValue],
     document: dict[str, JsonValue],
 ) -> tuple[list[ClientParameter], dict[str, str]]:
-    """An operation's keyword parameters and where each goes: path, query, header or body."""
     parameters: list[ClientParameter] = []
     locations: dict[str, str] = {}
     named: dict[tuple[str, str], dict[str, JsonValue]] = {}
@@ -614,7 +588,6 @@ def _openapi_parameters(
 def _openapi_return(
     operation: dict[str, JsonValue], document: dict[str, JsonValue]
 ) -> tuple[dict[str, JsonValue], bool]:
-    """The JSON schema of an operation's 2xx bodies, and whether one is not JSON."""
     responses = _openapi_object(operation.get("responses", {}), "responses")
     schemas: list[dict[str, JsonValue]] = []
     raw_response = False
@@ -914,8 +887,6 @@ def _contract_operation_lines(
                 ]
             )
         return lines
-    # An endpoint's typed return validates its JSON body; an ASGI app's
-    # generic request returns the response itself.
     annotation = (
         _annotation_from_json_schema(operation.return_schema, context)
         if resource.kind is ResourceKind.Endpoint and operation.return_schema
@@ -941,7 +912,6 @@ def _return_endpoint_call_lines(
     await_call: bool,
     raw_response: bool = False,
 ) -> list[str]:
-    """Return the response, or raise for a non-2xx one and validate its JSON body."""
     if return_annotation == "_EndpointResponse":
         return [f"        return {'await ' if await_call else ''}{call}"]
     lines = [

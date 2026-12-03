@@ -51,7 +51,6 @@ if TYPE_CHECKING:
     from lazycloud.terminal import output
 
 
-# Each export loads its module on first use, so `import lazycloud` stays cheap.
 _EXPORTS = {
     "AgentHarness": "lazycloud.agent_harness",
     "App": "lazycloud.abstractions.app",

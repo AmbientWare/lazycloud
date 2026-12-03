@@ -6,3 +6,5 @@
   in the root contracts directory.
 - Isolate credentials, configuration, mutable globals and temporary resources.
   Tests must not inherit another checkout's environment or contact real accounts.
+- A fixture, factory or fake has one definition here or in the owning
+  `conftest.py`; no test imports helpers from another test file.

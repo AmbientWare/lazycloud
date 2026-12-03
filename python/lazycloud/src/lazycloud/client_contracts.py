@@ -28,7 +28,7 @@ _MISSING = object()
 
 
 class ClientContractError(ValueError):
-    """Raised when a callable annotation cannot be exported as a client contract."""
+    pass
 
 
 def build_client_contract(

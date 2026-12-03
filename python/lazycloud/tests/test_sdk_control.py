@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from lazycloud.config import (
     PACKAGED_DEFAULT_ENDPOINT,
     ClientProfile,
-    reset_settings_cache,
     set_profile,
 )
 from lazycloud.control import control_workspace_scope, resolve_control_client_config
+from pydantic import SecretStr
 
 
 @pytest.mark.parametrize(
@@ -27,16 +25,14 @@ def test_resolve_control_client_config_precedence(
     source: str,
     expected: tuple[str, str | None, str],
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("LAZYCLOUD_HOME", str(tmp_path))
     monkeypatch.delenv("LAZYCLOUD_ENDPOINT", raising=False)
     if source in {"profile", "scope"}:
         set_profile(
             ClientProfile(
                 name="company",
                 endpoint="https://api.example",
-                token="profile-token",
+                token=SecretStr("profile-token"),
                 workspace="profile-workspace",
             )
         )
@@ -44,7 +40,6 @@ def test_resolve_control_client_config_precedence(
         monkeypatch.setenv("LAZYCLOUD_ENDPOINT", "https://env.example")
     elif source == "bare-host":
         monkeypatch.setenv("LAZYCLOUD_ENDPOINT", "127.0.0.1:8080")
-    reset_settings_cache()
 
     if source == "explicit":
         config = resolve_control_client_config(

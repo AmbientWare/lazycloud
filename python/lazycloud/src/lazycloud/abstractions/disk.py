@@ -5,7 +5,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH, DiskMount, parse_disk_size_bytes
+from lazycloud._shared.disks import (
+    DISK_ROOT_MOUNT_PATH,
+    parse_disk_size_bytes,
+    validate_disk_mount_path,
+    validate_disk_name,
+)
 from lazycloud.control import resolve_control_client_config, storage_client
 
 if TYPE_CHECKING:
@@ -55,15 +60,17 @@ class Disk:
         except (ApiError, ApiConnectionError) as exc:
             raise DiskOperationError(f"failed to delete disk {self.name}: {exc}") from exc
 
-    def mount(self) -> DiskMount:
-        return DiskMount(
-            name=self.name,
+    def mount(self) -> api.DiskMountSpec:
+        from lazycloud.contracts.api import DiskMountSpec
+
+        return DiskMountSpec(
+            name=validate_disk_name(self.name),
             size_bytes=parse_disk_size_bytes(self.size),
-            mount_path=self.mount_path,
+            mount_path=validate_disk_mount_path(self.mount_path),
         )
 
 
-def disk_mounts(disks: Iterable[Disk | DiskMount]) -> list[DiskMount]:
+def disk_mounts(disks: Iterable[Disk | api.DiskMountSpec]) -> list[api.DiskMountSpec]:
     return [disk.mount() if isinstance(disk, Disk) else disk for disk in disks]
 
 

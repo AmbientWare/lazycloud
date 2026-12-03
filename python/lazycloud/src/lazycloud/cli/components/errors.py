@@ -205,7 +205,6 @@ def _details_from_error_code(
     exc: BaseException,
     message: str,
 ) -> ClientErrorDetails | None:
-    """Classify from the code the server sent rather than its prose."""
     for item in exception_chain(exc):
         code = (
             item.code.value
@@ -276,12 +275,6 @@ def _message_from_exception(exc: BaseException) -> str:
 
 
 def _response_message(exc: HttpApiError | ApiError) -> str:
-    """Concise message for a non-success HTTP response without a typed error.
-
-    Proxies and misconfigured endpoints answer with HTML pages or other large
-    non-JSON bodies; collapsing those to the status and origin keeps the error
-    readable and self-diagnosing.
-    """
     body = (exc.message if isinstance(exc, ApiError) else str(exc)).strip()
     if body:
         extracted = _extracted_json_message(body)

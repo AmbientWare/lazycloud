@@ -8,7 +8,9 @@ from time import monotonic
 from typing import Annotated
 
 import typer
+from pydantic import SecretStr
 
+from lazycloud._shared.enums import StringEnum
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.errors import ClientError
@@ -47,19 +49,10 @@ class DeviceLoginError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class DeviceLoginResult:
-    # The minted token is excluded from the repr so a traceback or a logged
-    # result never carries the credential the device flow just issued.
     token: str = field(repr=False)
 
 
 def resolve_login_endpoint(endpoint: str | None, existing: ClientProfile) -> str:
-    """Resolve the endpoint a login must use.
-
-    Resolution order: ``--endpoint`` flag, ``LAZYCLOUD_ENDPOINT`` env, the
-    endpoint stored in the profile, then the packaged hosted default. Plain
-    ``lazycloud login`` with nothing configured targets the hosted platform;
-    self-hosters and local dev point at their own stack via flag or env.
-    """
     flag = (endpoint or "").strip()
     if flag:
         return flag
@@ -69,21 +62,25 @@ def resolve_login_endpoint(endpoint: str | None, existing: ClientProfile) -> str
     return existing.resolved_endpoint()
 
 
-def resolve_login_token(token: str | None) -> tuple[str, str]:
-    """Resolve the login credential without requiring a secret command argument.
+class LoginTokenSource(StringEnum):
+    Provided = "provided"
+    Environment = "environment"
+    Device = "device"
 
-    An explicit ``--token`` remains authoritative, including an empty value that
-    requests device authorization. Otherwise ``LAZYCLOUD_TOKEN`` supplies a
-    non-interactive credential without exposing it in process arguments. With
-    neither source, login starts device authorization. The stored token remains
-    untouched until the new credential works.
-    """
+
+def resolve_login_token(token: str | None) -> tuple[str, LoginTokenSource]:
     if token is not None:
-        return token.strip(), "provided"
+        if _requests_device_login(token):
+            return "", LoginTokenSource.Device
+        return token.strip(), LoginTokenSource.Provided
     environment_token = settings().token.strip()
     if environment_token:
-        return environment_token, "environment"
-    return "", "device"
+        return environment_token, LoginTokenSource.Environment
+    return "", LoginTokenSource.Device
+
+
+def _requests_device_login(token: str) -> bool:
+    return not token.strip()
 
 
 def device_login_client_name() -> str:
@@ -99,14 +96,6 @@ def device_login(
     sleep: Callable[[float], None] | None = None,
     timeout_seconds: float = DEVICE_LOGIN_TIMEOUT_SECONDS,
 ) -> DeviceLoginResult:
-    """Run the device-code login flow against a control plane.
-
-    Requests a device code, hands the verification details to ``announce``,
-    then polls until the user approves in the web app, denies, or the code
-    expires. A ``slow_down`` answer lengthens the wait between polls. Returns
-    the minted account token; it reaches every workspace that person is a
-    member of, so the profile keeps choosing which one is active.
-    """
     with ApiClient(endpoint=endpoint, token="") as client:
         try:
             started = client.start_device_login(client_name)
@@ -140,9 +129,6 @@ def announce_device_login(
     profile: str,
     endpoint: str,
 ) -> None:
-    # The link is minted by whichever control plane the profile points at, so
-    # the card says which one that is: a stale local profile is otherwise only
-    # visible in the link's host.
     error_console.print(
         notice_card(
             f"Profile {profile} at {endpoint}\n\nOpen {started.verification_uri_complete}",
@@ -157,12 +143,6 @@ def announce_device_login(
 
 
 def select_workspace(client: ApiClient, me: Me, requested: str) -> str:
-    """The workspace the profile will use.
-
-    A named workspace must be one the token reaches; administrators reach
-    workspaces they are not members of. Otherwise the account's own
-    workspace, the one it owns and made first, or its only one.
-    """
     active = [ws for ws in me.workspaces if ws.state is WorkspaceState.active]
     names = [ws.name for ws in active]
     if requested:
@@ -220,7 +200,7 @@ def login(
     selected_tls = tls if tls is not None else existing.tls
     selected_token, token_source = resolve_login_token(token)
     selected_endpoint_url = endpoint_url(selected_endpoint, tls=selected_tls)
-    if not selected_token:
+    if token_source is LoginTokenSource.Device:
         try:
             result = device_login(
                 selected_endpoint_url,
@@ -238,7 +218,6 @@ def login(
                 title="Login failed",
             ) from exc
         selected_token = result.token
-        token_source = "device"
 
     with ApiClient(endpoint=selected_endpoint_url, token=selected_token) as client:
         me = client.me()
@@ -248,7 +227,7 @@ def login(
             name=profile_name,
             endpoint=selected_endpoint,
             workspace=selected_workspace,
-            token=selected_token,
+            token=SecretStr(selected_token),
             tls=selected_tls,
         ),
         activate=activate,
@@ -256,7 +235,7 @@ def login(
     payload: dict[str, object] = {
         **profile_payload(saved),
         "activated": activate,
-        "token_source": token_source,
+        "token_source": token_source.value,
     }
     emit(
         ctx,
@@ -432,10 +411,13 @@ def token_show(
     selected = get_profile(profile)
     emit(
         ctx,
-        payload={"profile": selected.name, "token": "set" if selected.token else "not set"},
+        payload={
+            "profile": selected.name,
+            "token": "set" if selected.token.get_secret_value() else "not set",
+        },
         view=notice_card(
             f"Profile {selected.name} has "
-            f"{'a saved token.' if selected.token else 'no saved token.'}",
+            f"{'a saved token.' if selected.token.get_secret_value() else 'no saved token.'}",
             tone="neutral",
         ),
     )
@@ -466,13 +448,15 @@ def _stored_profile_or_default(name: str) -> ClientProfile:
 
 def profile_payload(profile: ClientProfile, *, include_token: bool = False) -> dict[str, object]:
     payload = profile.model_dump(mode="json")
-    payload["token"] = profile.token if include_token else ("set" if profile.token else "")
+    token = profile.token.get_secret_value()
+    payload["token"] = token if include_token else ("set" if token else "")
     return payload
 
 
 __all__ = [
     "DeviceLoginError",
     "DeviceLoginResult",
+    "LoginTokenSource",
     "announce_device_login",
     "device_login",
     "device_login_client_name",

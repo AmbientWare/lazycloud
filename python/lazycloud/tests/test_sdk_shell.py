@@ -6,8 +6,8 @@ import pty
 import termios
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from contextlib import AbstractContextManager, contextmanager
+from typing import Any
 
 import pytest
 from lazycloud.abstractions.shell import Shell, ShellSession
@@ -29,6 +29,7 @@ from tests.api_server import (
     json_reply,
     press_ctrl_c,
 )
+from tests.terminal import ScriptedTerminal
 
 CONTAINER = "0192f0a0-0000-7000-8000-0000000000c1"
 RELEASE = "0192f0a0-0000-7000-8000-0000000000a1"
@@ -47,40 +48,8 @@ def instance(state: str = "ready") -> dict[str, object]:
     }
 
 
-@dataclass
-class FakeTerminal:
-    typed: list[bytes] = field(default_factory=lambda: [b"echo hi\r"])
-    written: bytearray = field(default_factory=bytearray)
-    resized: bool = True
-
-    @property
-    def term(self) -> str:
-        return "xterm"
-
-    @property
-    def signal_exit_code(self) -> int | None:
-        return None
-
-    def activate(self) -> AbstractContextManager[None]:
-        return nullcontext()
-
-    def size(self) -> tuple[int, int]:
-        return (100, 30)
-
-    def read(self, timeout_seconds: float) -> bytes | None:
-        return self.typed.pop(0) if self.typed else None
-
-    def write(self, data: bytes) -> None:
-        self.written.extend(data)
-
-    def take_resize(self) -> bool:
-        resized, self.resized = self.resized, False
-        return resized
-
-
 @contextmanager
 def shell_server(handler: Callable[[ServerConnection], None]) -> Iterator[tuple[str, list[str]]]:
-    """A WebSocket server standing in for the API's shell route; yields its URL and paths."""
     paths: list[str] = []
 
     def accept(connection: ServerConnection) -> None:
@@ -102,10 +71,10 @@ def shell_server(handler: Callable[[ServerConnection], None]) -> Iterator[tuple[
 def redirect_to(
     url: str, opened: list[str]
 ) -> Callable[..., AbstractContextManager[ShellWebSocket]]:
-    def connector(target: str, **kwargs: object) -> AbstractContextManager[ShellWebSocket]:
+    def connector(target: str, **kwargs: Any) -> AbstractContextManager[ShellWebSocket]:
         opened.append(target)
         path = target.split("/", 3)[3]
-        return _connect_websocket(f"{url}/{path}", **kwargs)  # type: ignore[arg-type]
+        return _connect_websocket(f"{url}/{path}", **kwargs)
 
     return connector
 
@@ -131,7 +100,7 @@ def test_shell_waits_for_its_container_and_bridges_bytes_resizes_and_exit(
         connection.send(b"hi\r\n")
         connection.send(json.dumps({"type": "exit", "code": 3}))
 
-    terminal = FakeTerminal()
+    terminal = ScriptedTerminal([b"echo hi\r"])
     opened: list[str] = []
     attached: list[bool] = []
     with shell_server(handler) as (url, paths):
@@ -173,7 +142,7 @@ def test_shell_reports_the_servers_error_and_a_stopped_container(fake_api: FakeA
     with shell_server(handler) as (url, _):
         shell = Shell(
             interactive_shell=InteractiveShell(
-                connector=redirect_to(url, []), terminal=FakeTerminal()
+                connector=redirect_to(url, []), terminal=ScriptedTerminal([b"echo hi\r"])
             )
         )
         with pytest.raises(ShellConnectionError, match="no shell in this image"):

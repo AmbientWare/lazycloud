@@ -1,10 +1,9 @@
-"""Requests that run to completion through Ctrl-C."""
-
 from __future__ import annotations
 
 import signal
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from types import FrameType
 from typing import TYPE_CHECKING, TypeVar
 from uuid import UUID
@@ -16,50 +15,57 @@ T = TypeVar("T")
 
 
 def uninterrupted(call: Callable[[], T]) -> tuple[T, KeyboardInterrupt | None]:
-    """Run call to completion even through Ctrl-C, returning the interrupt.
-
-    Only the main thread receives SIGINT. It holds the signal from before call
-    starts until call returns, so a Ctrl-C never abandons a request the
-    server may already have acted on. When call fails after a Ctrl-C, the
-    interrupt is raised from its error.
-    """
-    if threading.current_thread() is not threading.main_thread():
+    held = _hold_sigint()
+    if held is None:
         return call(), None
-    previous = signal.getsignal(signal.SIGINT)
-    if not callable(previous):
-        return call(), None
-    received: list[int] = []
-    signal.signal(signal.SIGINT, lambda signum, _frame: received.append(signum))
     try:
         value = call()
     except Exception as error:
-        signal.signal(signal.SIGINT, previous)
-        interrupt = _replay(previous) if received else None
+        interrupt = held.release_and_replay()
         if interrupt is None:
             raise
         raise interrupt from error
     except BaseException:
-        signal.signal(signal.SIGINT, previous)
+        held.release()
         raise
-    signal.signal(signal.SIGINT, previous)
-    return value, _replay(previous) if received else None
+    return value, held.release_and_replay()
 
 
-def _replay(handler: Callable[[int, FrameType | None], object]) -> KeyboardInterrupt | None:
-    """Deliver a held SIGINT to the handler it was held from."""
-    try:
-        handler(signal.SIGINT, None)
-    except KeyboardInterrupt as exc:
-        return exc
-    return None
+@dataclass(slots=True)
+class _HeldSigint:
+    previous: Callable[[int, FrameType | None], object]
+    received: bool = False
+
+    def hold(self, signum: int, frame: FrameType | None) -> None:
+        del signum, frame
+        self.received = True
+
+    def release(self) -> None:
+        signal.signal(signal.SIGINT, self.previous)
+
+    def release_and_replay(self) -> KeyboardInterrupt | None:
+        self.release()
+        if not self.received:
+            return None
+        try:
+            self.previous(signal.SIGINT, None)
+        except KeyboardInterrupt as exc:
+            return exc
+        return None
+
+
+def _hold_sigint() -> _HeldSigint | None:
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    previous = signal.getsignal(signal.SIGINT)
+    if not callable(previous):
+        return None
+    held = _HeldSigint(previous)
+    signal.signal(signal.SIGINT, held.hold)
+    return held
 
 
 def cancel_tasks(tasks: Sequence[Task]) -> list[Exception]:
-    """Cancel each task, finishing even through repeated Ctrl-C.
-
-    Returns the failures to cancel; an interrupt during cancellation is
-    re-raised once every cancel has been attempted.
-    """
     failures: list[Exception] = []
     interrupted: KeyboardInterrupt | None = None
     for task in tasks:

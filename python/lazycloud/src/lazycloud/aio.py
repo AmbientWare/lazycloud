@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
-# asyncio loads on the first async call, not at container start.
 if TYPE_CHECKING:
     from asyncio import AbstractEventLoop
 

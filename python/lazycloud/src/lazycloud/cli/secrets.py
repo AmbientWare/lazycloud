@@ -97,8 +97,6 @@ def secret_show(
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
-    # The value is fetched only when asked for, so a masked show never
-    # transfers it.
     secret: Secret | SecretValue
     if reveal:
         secret = client.get_secret_value(selected, name)

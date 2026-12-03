@@ -1,5 +1,3 @@
-"""Run native agent login over SSH and carry browser callbacks to the container."""
-
 from __future__ import annotations
 
 import os
@@ -24,8 +22,6 @@ from lazycloud.session.ssh import SshSetupError
 
 @dataclass
 class BrowserRequests:
-    """Separate browser handoffs from terminal output, including split SSH reads."""
-
     nonce: str
     pending: bytes = b""
 
@@ -88,7 +84,6 @@ class OpenCodeLoginUrls:
 
 
 def callback_address(url: str) -> tuple[str, int] | None:
-    """Only authorize loopback forwarding requested by an HTTPS login URL."""
     try:
         parsed = urlsplit(url)
         if (
@@ -144,11 +139,6 @@ _OUTCOME_STATUS = {
 
 
 def login_shell_command(harness: AgentHarness, nonce: str) -> str:
-    """Run the agent's own login on the devbox terminal and report whether it saved one.
-
-    The exit status names a LoginOutcome. The agent's saved login decides it,
-    never the agent's terminal output or exit status.
-    """
     # Detached browser openers lose their controlling terminal. Preserve its
     # device path so the handoff still reaches the same SSH channel.
     opener = (
@@ -189,18 +179,14 @@ def login_shell_command(harness: AgentHarness, nonce: str) -> str:
         else ""
     )
     credentials = f'"{installation.credentials}"'
-    # A login counts only once the agent rewrote its credentials during this run.
     saved = f"$(cksum < {credentials} 2>/dev/null || :)"
     check = f'agent_login_before={saved}; changed() {{ [ "{saved}" != "$agent_login_before" ]; }}; '
     if installation.status_command is not None:
-        # verify returns 0 when signed in, 1 when not, and 2 when the status
-        # command fails or stalls.
         check += (
             f"verify() {{ timeout 15 {shlex.join(installation.status_command)} "
             ">/dev/null 2>&1 && return 0; [ $? -eq 1 ] && return 1; return 2; }; "
             "login_state() { agent_login_state=0; verify || agent_login_state=$?; }; "
         )
-        # Leave the agent a moment to finish writing once its login is saved.
         watch = (
             'while kill -0 "$agent_login_pid" 2>/dev/null; do '
             "if changed; then login_state; "
@@ -290,7 +276,6 @@ class LoginBrowser:
                 raise SshSetupError(f"Cannot forward login callback port {port}: {detail}")
             self.forwarded.add(address)
         if not self.open_browser(url) and not self.told_no_browser:
-            # Over SSH or without a desktop the agent's printed link still works.
             self.told_no_browser = True
             sys.stdout.buffer.write(
                 b"\r\nNo browser opened on this computer; open the link above in a browser.\r\n"
@@ -348,7 +333,6 @@ def login_agent(config: Path, alias: str, harness: AgentHarness) -> LoginOutcome
                 for url in urls:
                     browser.open(url)
             if line_open:
-                # The agent can end at a prompt; the result belongs on its own line.
                 sys.stdout.buffer.write(b"\r\n")
                 sys.stdout.buffer.flush()
             if requests.pending:

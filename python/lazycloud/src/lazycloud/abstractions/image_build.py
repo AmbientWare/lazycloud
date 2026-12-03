@@ -1,22 +1,15 @@
-"""Image resolution and builds through the API, shown as the terminal step Image.
-
-Kept apart from `Image` so declaring an app loads no API client.
-"""
-
 from __future__ import annotations
 
 import re
-import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from typing_extensions import Self
 
 from lazycloud.abstractions.image import Image, ImageBuildResult, ImageVerification
-from lazycloud.clients.api import ApiClient, ApiError, is_transient
+from lazycloud.clients.api import ApiClient, ApiError
 from lazycloud.contracts.api import (
     ErrorCode,
     ImageBuild,
@@ -27,18 +20,14 @@ from lazycloud.contracts.api import (
 )
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
 from lazycloud.exceptions import UnsupportedFeatureError
-from lazycloud.session.task import retry_backoff, retry_budget_spent
+from lazycloud.session.task import follow_log_stream, retry_transient
 from lazycloud.terminal import Terminal, TerminalStep
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-T = TypeVar("T")
-
-# Most a build read holds before answering; the API allows 60.
 _BUILD_WAIT_SECONDS = 30
 _MAX_BUILD_ATTEMPTS = 2
-# Rejections of the definition itself, reported as an invalid image.
 _DEFINITION_ERRORS = frozenset({ErrorCode.invalid_request, ErrorCode.unsupported})
 _PHASE_SUMMARIES = {
     ImageBuildPhase.queued: "queued",
@@ -53,8 +42,6 @@ _WAITING_SUMMARIES = frozenset(
 
 @dataclass(slots=True)
 class ImageBuildOperation:
-    """One image's preparation, shown as the terminal step Image."""
-
     image: Image
     client: ApiClient
     workspace: str
@@ -89,7 +76,6 @@ class ImageBuildOperation:
         return self._step
 
     def verify(self) -> None:
-        """Finish at once when the image is ready, rejected or an unknown id."""
         if self.machine:
             raise UnsupportedFeatureError("image build", ["machine"])
         image = self.image
@@ -113,8 +99,6 @@ class ImageBuildOperation:
             raise RuntimeError("image build requires completed verification")
         try:
             if image_id:
-                # An image by id that is not ready waits for the build that
-                # makes it ready, such as the one converting its layers.
                 resolution = self.client.prepare_image(self.workspace, image_id)
             else:
                 assert self._definition is not None
@@ -160,13 +144,12 @@ class ImageBuildOperation:
         )
 
     def _follow(self, build: ImageBuild) -> ImageBuild:
-        """Show the build's output until it finishes, resuming dropped streams."""
         self._show_build(build)
         build_id = build.id
         cursor = 0
         while True:
             cursor = self._follow_logs(build_id, cursor)
-            build = _retry_transient(
+            build = retry_transient(
                 lambda: self.client.get_image_build(
                     self.workspace, build_id, wait_seconds=_BUILD_WAIT_SECONDS
                 )
@@ -176,27 +159,17 @@ class ImageBuildOperation:
             self._show_build(build)
 
     def _follow_logs(self, build_id: UUID, cursor: int) -> int:
-        failures = 0
-        failing_since = 0.0
-        while True:
-            try:
-                for entry in self.client.stream_image_build_logs(
-                    self.workspace, build_id, after=cursor, follow=True
-                ):
-                    cursor = entry.id
-                    failures = 0
-                    self._show_log(entry)
-                return cursor
-            except Exception as exc:
-                failures += 1
-                if failures == 1:
-                    failing_since = time.monotonic()
-                if not is_transient(exc) or retry_budget_spent(failing_since):
-                    raise
-                retry_backoff(failures)
+        for entry in follow_log_stream(
+            lambda after: self.client.stream_image_build_logs(
+                self.workspace, build_id, after=after, follow=True
+            ),
+            after=cursor,
+        ):
+            cursor = entry.id
+            self._show_log(entry)
+        return cursor
 
     def _show_build(self, build: ImageBuild) -> None:
-        # A running build keeps the step it last showed.
         if (
             not self._stage
             or build.attempt != self._attempt
@@ -208,7 +181,6 @@ class ImageBuildOperation:
 
     def _show_log(self, entry: ImageBuildLogEntry) -> None:
         self.step.log(entry.data)
-        # Output only comes from a running build container.
         if entry.attempt != self._attempt or self._stage in _WAITING_SUMMARIES:
             self._attempt = entry.attempt
             self._stage = _PHASE_SUMMARIES[ImageBuildPhase.building]
@@ -272,34 +244,16 @@ def verification_result(image: Image, verification: ImageVerification) -> ImageB
     )
 
 
-def _retry_transient(call: Callable[[], T]) -> T:
-    failures = 0
-    failing_since = 0.0
-    while True:
-        try:
-            return call()
-        except Exception as exc:
-            failures += 1
-            if failures == 1:
-                failing_since = time.monotonic()
-            if not is_transient(exc) or retry_budget_spent(failing_since):
-                raise
-            retry_backoff(failures)
-
-
 def _attempt_summary(summary: str, attempt: int) -> str:
     if attempt > 1:
         return f"retry {attempt}/{_MAX_BUILD_ATTEMPTS} · {summary}"
     return summary
 
 
-# BuildKit's plain progress names each Dockerfile step, as in
-# `#7 [2/4] RUN pip install numpy` or `#5 [builder 1/3] FROM docker.io/...`.
 _BUILDKIT_STEP = re.compile(r"^#\d+ \[(?:\S+ )?(\d+)/(\d+)\] (.*)$")
 
 
 def _build_summary(line: str, current: str) -> str:
-    """The one-line build summary a log line implies, or the current one."""
     matched = _BUILDKIT_STEP.match(line.strip())
     if matched is None:
         return current

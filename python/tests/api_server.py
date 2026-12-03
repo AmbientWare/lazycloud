@@ -1,9 +1,3 @@
-"""A local HTTP server that answers the public API routes a test registers.
-
-It stands in for the platform only in focused client tests; the SDK's
-end-to-end acceptance runs against the real server.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +29,7 @@ class ApiRequest:
 
 
 class StreamAborted(Exception):
-    """Raised by a streaming route to drop the connection mid-response."""
+    pass
 
 
 Reply = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -131,12 +125,27 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
 
 
-def press_ctrl_c() -> None:
-    """Send SIGINT to the main thread, as Ctrl-C at a terminal does.
+def serve_sources(api: FakeApi, stored: set[str]) -> None:
+    @api.route("POST", f"/v1/workspaces/{WORKSPACE}/sources")
+    def sources(request: ApiRequest) -> Reply:
+        sha: str = request.json()["sha256"]
+        state: dict[str, object] = {"sha256": sha, "present": sha in stored}
+        if sha not in stored:
+            state["upload"] = {
+                "url": f"{api.url}/upload/{sha}",
+                "method": "PUT",
+                "headers": {"x-amz-checksum-sha256": sha},
+                "expires_at": "2026-09-30T12:00:00Z",
+            }
+        return json_reply(state)
 
-    A route calls this before it answers, so the client is still waiting on
-    the request the server is handling.
-    """
+    @api.route("PUT", "/upload/[0-9a-f]{64}")
+    def upload(request: ApiRequest) -> Reply:
+        stored.add(request.path.rsplit("/", 1)[1])
+        return 200, {}, b""
+
+
+def press_ctrl_c() -> None:
     main = threading.main_thread().ident
     assert main is not None
     signal.pthread_kill(main, signal.SIGINT)

@@ -19,6 +19,7 @@ from lazycloud.config import settings
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     Encoding,
+    ImageBuildLogEntry,
     LogEntry,
     Payload,
     TaskInput,
@@ -39,20 +40,11 @@ from lazycloud.terminal import Terminal
 R = TypeVar("R")
 T = TypeVar("T")
 
-# The API holds a status read for at most this long.
 WAIT_SECONDS = 30
-# Tasks one waitTasks request reads; the API rejects more.
 MAX_WAIT_BATCH = 1000
-# Inline results a wait holds for tasks it has not yielded yet; past this it
-# reads only the first unfinished task, so a lagging task bounds memory.
 MAX_BUFFERED_RESULT_BYTES = 64 << 20
-# Calls one input may depend on; the API rejects more.
 MAX_DEPENDENCIES = 100
-# How often a wait reads a queued task while a progress callback listens.
 PENDING_POLL_SECONDS = 1
-# How long transient failures may continue, counted from the first one,
-# before a wait gives up. A task keeps running when the client gives up, so a
-# server restart or network blip must not end a caller's wait.
 _TRANSIENT_BUDGET_SECONDS = 600.0
 TERMINAL_STATUSES = frozenset({TaskStatus.succeeded, TaskStatus.failed, TaskStatus.cancelled})
 
@@ -279,8 +271,6 @@ class FunctionCall(Generic[R]):
         return FunctionCall(Task(str(view.id), task.workspace, task.client))
 
     def __reduce__(self) -> tuple[object, ...]:
-        # Remote calls pickle a FunctionCall by reference; any other pickle
-        # would carry the API client and its token.
         msg = "a FunctionCall can be passed only as an argument of a remote call"
         raise TypeError(msg)
 
@@ -298,7 +288,6 @@ class FunctionCall(Generic[R]):
             try:
                 result = next(finished)
             except Exception as exc:
-                # The wait itself failed, so every call left shares the failure.
                 if not return_exceptions:
                     raise
                 results.extend([exc] * (len(calls) - len(results)))
@@ -317,11 +306,6 @@ class FunctionCall(Generic[R]):
 def task_input(
     args: tuple[Any, ...] | list[Any], kwargs: Mapping[str, Any], *, workspace: str
 ) -> TaskInput:
-    """Cloudpickled arguments, with each FunctionCall written as a reference to its task.
-
-    The runner resolves `("function_call", task_id)` to the call's value, and
-    `depends_on` tells the platform to start the task after those succeed.
-    """
     depends_on: dict[str, UUID] = {}
 
     def persistent_id(value: object) -> tuple[str, str] | None:
@@ -351,25 +335,18 @@ def task_input(
 
 
 def parent_task_id() -> UUID | None:
-    """The task this code runs in, which becomes the parent of the calls it makes."""
     try:
         return UUID(current_task_id())
     except ValueError:
         return None
 
 
-EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry)
+EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry, ImageBuildLogEntry)
 
 
 def follow_log_stream(
     open_stream: Callable[[int], Iterator[EntryT]], *, after: int = 0
 ) -> Iterator[EntryT]:
-    """Yield a followed log stream, reopening after the last entry when it drops.
-
-    `open_stream` receives the id of the last delivered entry, `after` at
-    first. Non-transient failures, and transient ones past the retry budget,
-    raise.
-    """
     cursor = after
     failures = 0
     failing_since = 0.0
@@ -384,45 +361,36 @@ def follow_log_stream(
             failures += 1
             if failures == 1:
                 failing_since = time.monotonic()
-            if not is_transient(exc) or retry_budget_spent(failing_since):
+            if not is_transient(exc) or _retry_budget_spent(failing_since):
                 raise
-            retry_backoff(failures)
+            _retry_backoff(failures)
 
 
-def retry_transient(call: Callable[[], T], *, not_found: Callable[[], Exception]) -> T:
-    """Run `call`, retrying transient failures within the budget; a 404 raises `not_found()`."""
+def retry_transient(
+    call: Callable[[], T], *, not_found: Callable[[], Exception] | None = None
+) -> T:
     failures = 0
     failing_since = 0.0
     while True:
         try:
             return call()
         except Exception as exc:
-            if isinstance(exc, ApiError) and exc.status_code == 404:
+            if not_found is not None and isinstance(exc, ApiError) and exc.status_code == 404:
                 raise not_found() from exc
             failures += 1
             if failures == 1:
                 failing_since = time.monotonic()
-            if not is_transient(exc) or retry_budget_spent(failing_since):
+            if not is_transient(exc) or _retry_budget_spent(failing_since):
                 raise
-        retry_backoff(failures)
+        _retry_backoff(failures)
 
 
 def wait_in_order(
     tasks: Sequence[Task], *, timeout_seconds: float | None = None
 ) -> Iterator[TaskResult[Payload | None] | Exception]:
-    """Yield each task finished with its result payload, in input order.
-
-    A task comes as soon as it and every task before it have finished; one
-    request reads up to MAX_WAIT_BATCH tasks, and a result too large to come
-    inline is read when its task comes. In place of a task comes
-    TaskNotFoundError when its workspace has no such task, and TimeoutError
-    when `timeout_seconds` passed before it finished. The tasks keep running.
-    """
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
     known: dict[int, TaskResult[Payload | None] | Exception] = {}
-    # Finished tasks whose result is read when they come.
     unread: set[int] = set()
-    # The encoded size of each inline result in `known`.
     buffered: dict[int, int] = {}
     waiting: dict[int, UUID] = {}
     for n, task in enumerate(tasks):
@@ -431,9 +399,6 @@ def wait_in_order(
         except ValueError:
             known[n] = TaskNotFoundError(task.task_id)
     for head, task in enumerate(tasks):
-        # With a progress callback, the first unfinished task is read after
-        # each round that leaves it unfinished, and alone each second while
-        # queued, as a single wait does.
         reporter = PendingProgressReporter(terminal=Terminal(default_enabled=False))
         view: TaskView | None = None
         while head not in known:
@@ -474,7 +439,6 @@ def wait_in_order(
 def _watch_head(
     task: Task, hold: int, reporter: PendingProgressReporter
 ) -> TaskView | TaskNotFoundError:
-    """Read one task, holding up to `hold` seconds, and report why it waits."""
     try:
         view = task._read(lambda: task.client.get_task(task.workspace, task._id, wait_seconds=hold))
     except TaskNotFoundError as exc:
@@ -491,13 +455,6 @@ def _wait_round(
     buffered: dict[int, int],
     hold: int,
 ) -> None:
-    """Read every waiting task once, moving each finished or missing one to `known`.
-
-    The batches after the first are read without holding; the first, which
-    holds the earliest waiting task, then holds for up to `hold` seconds.
-    Once the buffered results reach MAX_BUFFERED_RESULT_BYTES, only the
-    earliest waiting task is read.
-    """
     sessions: dict[tuple[int, str], dict[UUID, list[int]]] = {}
     for n, task_id in waiting.items():
         task = tasks[n]
@@ -527,7 +484,6 @@ def _read_batch(
     unread: set[int],
     buffered: dict[int, int],
 ) -> None:
-    """Read one batch of a session's tasks."""
     first = tasks[next(iter(batch.values()))[0]]
     ids = list(batch)
     response = retry_transient(
@@ -549,7 +505,6 @@ def _read_batch(
 
 
 def finished_value(result: TaskResult[Payload | None]) -> Any:
-    """A finished task's decoded value, or its failure raised locally."""
     view = result.task
     if view.status is TaskStatus.succeeded and result.value is not None:
         return decode_payload(result.value)
@@ -593,11 +548,11 @@ def raise_task_failure(view: TaskView) -> None:
     raise remote
 
 
-def retry_budget_spent(failing_since: float) -> bool:
+def _retry_budget_spent(failing_since: float) -> bool:
     return time.monotonic() - failing_since >= _TRANSIENT_BUDGET_SECONDS
 
 
-def retry_backoff(failures: int) -> None:
+def _retry_backoff(failures: int) -> None:
     time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
 
 
@@ -613,8 +568,6 @@ __all__ = [
     "follow_log_stream",
     "parent_task_id",
     "raise_task_failure",
-    "retry_backoff",
-    "retry_budget_spent",
     "retry_transient",
     "task_input",
     "wait_in_order",

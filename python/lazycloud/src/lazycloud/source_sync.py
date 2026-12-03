@@ -18,8 +18,6 @@ SOURCE_IGNORE_FILE = ".lazycloudignore"
 ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 ARCHIVE_CHUNK_SIZE = 1024 * 1024
 
-# Applied on every sync, whether or not a `.lazycloudignore` exists and whatever it
-# says. A trimmed file must not start shipping the virtualenv or a `.env`.
 BASELINE_IGNORE_PATTERNS: tuple[str, ...] = (
     ".git",
     SOURCE_IGNORE_FILE,
@@ -180,9 +178,6 @@ def collect_source_files(
 
 
 def ensure_source_ignore_file(root: Path) -> bool:
-    """Write the default `.lazycloudignore` when the root has none. Returns whether
-    a file was written. Only user-facing sync entry points call this; collection
-    itself never writes into a source tree."""
     ignore_file = root / SOURCE_IGNORE_FILE
     if ignore_file.exists():
         return False

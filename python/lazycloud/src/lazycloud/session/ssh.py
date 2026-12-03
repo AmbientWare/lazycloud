@@ -1,11 +1,3 @@
-"""Local SSH setup for deployed pods: key, certificate, pinned host keys, and config.
-
-Everything lives under the client's state home in ``ssh/``. The key never leaves
-this machine; the control plane only ever sees its public half, which it signs
-into a short-lived certificate for one workspace. Each workspace has its own
-certificate authority, so each workspace gets its own certificate file.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -98,7 +90,6 @@ def list_ssh_hosts(
     pod: str | None = None,
     role: PodRole | None = None,
 ) -> SshHostList:
-    """The workspace's SSH hosts as the control plane lists them, every page."""
     hosts = [
         SshPodHost(
             alias=item.alias,
@@ -117,8 +108,6 @@ def list_ssh_hosts(
 
 @dataclass(slots=True)
 class SshAccess:
-    """SSH setup for one workspace, addressed by the workspace's name."""
-
     client: WorkloadsClient
     workspace: str
     paths: SshPaths
@@ -143,7 +132,6 @@ class SshAccess:
         self.paths.key.chmod(_PRIVATE_FILE_MODE)
 
     def refresh_certificate(self, *, force: bool = False) -> bool:
-        """Sign the key again when its certificate is missing, stale, or for another key."""
         self.ensure_key()
         public_key = self.paths.public_key.read_text(encoding="utf-8").strip()
         certificate = self.paths.certificate(self.workspace)
@@ -167,12 +155,6 @@ class SshAccess:
         _write_atomic(self.paths.config, include, _PRIVATE_FILE_MODE)
 
     def sync_hosts(self, hosts: list[SshPodHost], *, app: str | None = None) -> list[str]:
-        """Write these hosts and remove this workspace's others; returns the removed aliases.
-
-        A host file belongs to this workspace only when its owner header says so,
-        so files for other workspaces and files this CLI did not write stay. With
-        `app`, only that app's hosts are replaced.
-        """
         self.write_hosts(hosts)
         current = {host.alias for host in hosts}
         removed = sorted(
@@ -202,8 +184,6 @@ class SshAccess:
         )
 
     def _refuse_alias_collisions(self, hosts: list[SshPodHost]) -> None:
-        # Labels are lowercased and hyphenated, so distinct app/pod names can
-        # meet at one alias; pinning two host keys under it would break both.
         owners: dict[str, str] = {}
         for host in hosts:
             owner = self._host_owner(host)
@@ -282,10 +262,6 @@ class SshAccess:
 
 
 def install_ssh_include(paths: SshPaths, *, user_config: Path | None = None) -> bool:
-    """Name the LazyCloud config at the top of the user's OpenSSH config once.
-
-    Returns whether the user's config changed. Nothing else in it is touched.
-    """
     target = user_config or Path.home() / ".ssh" / "config"
     include = f"Include {_config_path(paths.config)}"
     existing = target.read_text(encoding="utf-8") if target.exists() else ""
@@ -315,13 +291,6 @@ def bridge_stdio(
     on_first_byte: Callable[[], None] | None = None,
     on_failure: Callable[[str], None] | None = None,
 ) -> int:
-    """Carry SSH bytes between stdin/stdout and the pod tunnel until either side ends.
-
-    Stdout carries the SSH stream and nothing else; every diagnostic goes to stderr,
-    through `on_failure` when given. `on_first_byte` runs once, before the pod's
-    first byte is written: the tunnel is accepted before the pod answers, so the
-    first byte is when the connection is really made.
-    """
     from websockets.exceptions import ConnectionClosed, InvalidHandshake
     from websockets.sync.client import connect
 
@@ -336,7 +305,6 @@ def bridge_stdio(
             close_timeout=5,
             max_size=None,
             compression=None,
-            # SSH keepalives cover the idle stream.
             ping_interval=None,
         )
     except (OSError, InvalidHandshake) as exc:
@@ -382,8 +350,6 @@ def _report_failure(message: str) -> None:
 
 
 def current_cli_command() -> tuple[str, ...]:
-    """How ssh should invoke this CLI: the installation running now, not
-    whichever `lazycloud` its PATH finds first, which may be another version."""
     return (sys.executable, "-m", "lazycloud.cli.main")
 
 

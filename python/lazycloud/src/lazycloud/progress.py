@@ -13,11 +13,8 @@ if TYPE_CHECKING:
     from lazycloud.contracts.api import TaskPendingProgress, TaskPendingReason
     from lazycloud.terminal import Terminal, TerminalStep
 
-# A task queued for less than this shows no pending card; most start sooner.
 PENDING_NOTICE_DELAY_SECONDS = 5
 
-# Every lazycloud import, the runner's included, loads this module, so the API
-# models it names load only when something uses them.
 PendingProgressCallback = Callable[[str, "TaskPendingProgress | None"], None]
 _callback: ContextVar[PendingProgressCallback | None] = ContextVar("pending_progress", default=None)
 
@@ -37,7 +34,6 @@ def progress(callback: PendingProgressCallback) -> Iterator[None]:
 
 
 def progress_observed() -> bool:
-    """Whether a `progress` callback listens in this context."""
     return _callback.get() is not None
 
 

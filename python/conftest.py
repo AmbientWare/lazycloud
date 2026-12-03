@@ -6,15 +6,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
-import lazycloud.config
 import pytest
 
 TEST_ENVIRONMENT_FILE = Path(__file__).parent / "tests" / "env.test"
 
-# Isolate client configuration while retaining explicitly supplied test settings.
 _INHERITED_PREFIXES = ("LAZYCLOUD_", "AWS_")
 _RETAINED_PREFIX = "LAZYCLOUD_TEST_"
-# Rich must render CLI output consistently in local shells and CI.
 _FORCED_COLOR_VARIABLES = ("FORCE_COLOR", "PY_COLORS", "CLICOLOR_FORCE", "GITHUB_ACTIONS")
 
 # Rich constructs the CLI console at import time, before fixtures can clear these.
@@ -23,7 +20,6 @@ for _name in _FORCED_COLOR_VARIABLES:
 
 
 def _test_environment() -> dict[str, str]:
-    """Read test configuration without adding a production settings fallback."""
     values: dict[str, str] = {}
     for line in TEST_ENVIRONMENT_FILE.read_text(encoding="utf-8").splitlines():
         entry = line.strip()
@@ -38,17 +34,14 @@ _TEST_ENVIRONMENT = _test_environment()
 
 
 def _configure_environment(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
-    # Clearing the prefixes also isolates settings absent from env.test.
     for name in tuple(os.environ):
         if name.startswith(_INHERITED_PREFIXES) and not name.startswith(_RETAINED_PREFIX):
             monkeypatch.delenv(name, raising=False)
     for name in _FORCED_COLOR_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LAZYCLOUD_HOME", str(home))
-    # Unconfigured external services must fail instead of reaching developer accounts.
     for name, value in _TEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    lazycloud.config.reset_settings_cache()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -58,22 +51,15 @@ def suite_environment(
     with pytest.MonkeyPatch.context() as monkeypatch:
         _configure_environment(monkeypatch, tmp_path_factory.mktemp("suite"))
         yield
-    lazycloud.config.reset_settings_cache()
 
 
 @pytest.fixture(autouse=True)
-def isolated_environment(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[None]:
+def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _configure_environment(monkeypatch, tmp_path)
-    yield
-    lazycloud.config.reset_settings_cache()
 
 
 @pytest.fixture
 def isolated_imports(tmp_path: Path) -> Iterator[None]:
-    """Unload test-authored modules and restore the caller's import search path."""
     search_path = sys.path.copy()
     previous_modules = sys.modules.copy()
     try:

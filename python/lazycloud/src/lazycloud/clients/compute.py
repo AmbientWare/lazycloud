@@ -1,5 +1,3 @@
-"""The compute operations of the public API: capacity, the AWS connection and machines."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -29,7 +27,6 @@ from lazycloud.contracts.api import (
 
 PageT = TypeVar("PageT", bound=BaseModel)
 
-# The largest page the compute collections serve.
 _PAGE_LIMIT = 100
 
 
@@ -51,7 +48,6 @@ class ComputeApi:
         ]
 
     def machines(self, workspace: str) -> list[Machine]:
-        """Joined machines that serve the workspace."""
         path = _path("v1", "workspaces", workspace, "machines")
         return [
             item
@@ -60,7 +56,6 @@ class ComputeApi:
         ]
 
     def instances(self) -> list[ComputeInstance]:
-        """Instances in the account's connected AWS account, newest first."""
         return [
             item
             for page in pages(
@@ -78,7 +73,6 @@ class ComputeApi:
         )
 
     def disconnect_aws(self) -> AwsConnection | None:
-        """The connection while removal runs, or None once it is gone."""
         return self.api._send(AwsConnectionEnvelope, "DELETE", "/v1/aws-connection").connection
 
     def validate_aws(self) -> AwsConnection:
@@ -96,14 +90,12 @@ class ComputeApi:
         return self.api._send(AwsConnection, "POST", "/v1/aws-connection/retry")
 
     def forget_aws(self) -> AwsForgetResult:
-        """Removes a connection in action_required, returning what stays in AWS."""
         return self.api._send(AwsForgetResult, "POST", "/v1/aws-connection/forget")
 
     def join_command(self, request: MachineJoinRequest) -> MachineJoinCommand:
         return self.api._send(MachineJoinCommand, "POST", "/v1/machines/join-command", body=request)
 
     def update_machine(self, machine: str, update: MachineUpdate) -> Machine:
-        """`machine` is a name or an id."""
         return self.api._send(Machine, "PATCH", _path("v1", "machines", machine), body=update)
 
     def remove_machine(self, machine: str) -> None:

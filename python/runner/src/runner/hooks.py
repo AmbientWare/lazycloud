@@ -1,11 +1,3 @@
-"""Lifecycle hooks: user callables the runner calls around each attempt.
-
-Each hook is a `module:qualname` reference into the source, called with one
-context object. on_start runs once per runner process after the handler
-loads, and its failure is a load failure. The others run in order around an
-attempt; a failing one is reported on stderr and the rest still run.
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -48,8 +40,6 @@ def startup_context(handler: str) -> LifecycleStartupContext:
 
 
 def run_startup_hooks(hooks: LifecycleHooks, handler: str) -> None:
-    """Run on_start; the first failure propagates and fails the load."""
-
     context = startup_context(handler)
     for reference in hooks.on_start or ():
         _call(reference, context)
@@ -58,8 +48,6 @@ def run_startup_hooks(hooks: LifecycleHooks, handler: str) -> None:
 def run_task_hooks(
     hooks: LifecycleHooks, hook: LifecycleHookName, context: LifecycleTaskContext
 ) -> None:
-    """Run one task hook's callables; failures go to the attempt's stderr."""
-
     context = context.model_copy(update={"hook": hook})
     for reference in getattr(hooks, hook.value) or ():
         try:

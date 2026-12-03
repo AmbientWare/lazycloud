@@ -1,5 +1,3 @@
-"""HTTP client for the LazyCloud public API in contracts/openapi.yaml."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
@@ -84,25 +82,18 @@ from lazycloud.exceptions import SdkError
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
-# Added to a long-poll's own hold time so the read does not time out first.
 _WAIT_READ_MARGIN_SECONDS = 15.0
 _SOURCE_UPLOAD_TIMEOUT_SECONDS = 600.0
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
-# Longer than the server's 15-second follow heartbeat.
 _LOG_HEARTBEAT_WINDOW_SECONDS = 45.0
 
-# Inside a container the API is a Unix socket; the host part is unused.
 _CONTAINER_BASE_URL = "http://container"
-# Names the task making a container API call, so a spawned task records it
-# as parent. The server checks that the task runs on the calling container.
 TASK_HEADER = "LazyCloud-Task"
 
 
 class ApiError(SdkError):
-    """The API answered with a typed error."""
-
     def __init__(
         self,
         *,
@@ -115,17 +106,13 @@ class ApiError(SdkError):
         self.status_code = status_code
         self.code = code
         self.message = message
-        # The request's URL when a response carried the error, else empty.
         self.url = url
-        # Every reason a refused deploy failed.
         self.refusals = refusals or []
         label = code.value if code is not None else f"HTTP {status_code}"
         super().__init__(f"{label}: {message}")
 
 
 class ApiConnectionError(SdkError):
-    """A request failed before the API answered."""
-
     def __init__(self, method: str, path: str, reason: str) -> None:
         self.method = method
         self.path = path
@@ -142,10 +129,6 @@ PageT = TypeVar("PageT", bound=CursorPage)
 
 
 def pages(fetch: Callable[[str | None], PageT]) -> Iterator[PageT]:
-    """Every page of a cursor collection; `fetch` reads the page at a cursor.
-
-    Each page is read when the previous one has been consumed.
-    """
     cursor: str | None = None
     while True:
         page = fetch(cursor)
@@ -157,16 +140,6 @@ def pages(fetch: Callable[[str | None], PageT]) -> Iterator[PageT]:
 
 @dataclass
 class ApiClient:
-    """One connection pool to the API, authenticated when `token` is set.
-
-    Workspace, app and function names are validated by the server; they are
-    only escaped here. Device login runs before any token exists, so its two
-    operations are the ones an empty token can call. With `container_api`
-    set the client talks to the container API socket the platform serves
-    inside every workload container; it carries no token, since the platform
-    knows the container.
-    """
-
     endpoint: str
     token: str | None = field(default=None, repr=False)
     timeout_seconds: float = 30.0
@@ -207,7 +180,6 @@ class ApiClient:
         return self._send(Workspace, "GET", _path("v1", "workspaces", name))
 
     def create_workspace(self, name: str, *, cloud: Literal["aws"] | None = None) -> Workspace:
-        """Create a workspace on LazyCloud, or in the connected AWS account with `cloud`."""
         request = WorkspaceRequest(name=name, cloud=cloud) if cloud else WorkspaceRequest(name=name)
         return self._send(Workspace, "POST", "/v1/workspaces", body=request)
 
@@ -220,8 +192,6 @@ class ApiClient:
         )
 
     def delete_workspace(self, name: str) -> Workspace:
-        """Begin deleting a workspace; it reports `deleting` until cleanup ends."""
-
         return self._send(Workspace, "DELETE", _path("v1", "workspaces", name))
 
     def create_source_upload(self, workspace: str, request: SourceUploadRequest) -> SourceUpload:
@@ -239,12 +209,6 @@ class ApiClient:
         *,
         progress: Callable[[int], None] | None = None,
     ) -> None:
-        """Send archive bytes to a presigned upload target.
-
-        The target URL carries its own authorization, so the bearer token is
-        not sent with it. `progress` receives the bytes read so far.
-        """
-
         size = len(archive) if isinstance(archive, bytes) else archive.stat().st_size
         headers = {**target.headers, "Content-Length": str(size)}
 
@@ -277,7 +241,6 @@ class ApiClient:
             )
 
     def store_source(self, workspace: str, sha256: str, archive: Path | bytes) -> bool:
-        """Make an archive present by digest; True when its bytes had to be sent."""
         size = len(archive) if isinstance(archive, bytes) else archive.stat().st_size
         request = SourceUploadRequest(sha256=sha256, size_bytes=size)
         state = self.create_source_upload(workspace, request)
@@ -325,12 +288,6 @@ class ApiClient:
         *,
         wait_seconds: int | None = None,
     ) -> Generator[TaskRunEvent, None, None]:
-        """Admit one task and yield its events as they arrive.
-
-        The first event carries the admitted task, the middle ones its log
-        entries, and the last the task once it finishes or the server's wait
-        passes, with the result if it succeeded.
-        """
         return self._stream_ndjson(
             TaskRunEvent,
             "POST",
@@ -424,7 +381,6 @@ class ApiClient:
         )
 
     def get_app(self, workspace: str, app: str) -> App:
-        """Read an app by name or id."""
         return self._send(App, "GET", _path("v1", "workspaces", workspace, "apps", app))
 
     def update_app(self, workspace: str, app: str, *, paused: bool) -> App:
@@ -482,7 +438,6 @@ class ApiClient:
     def get_workload(
         self, workspace: str, app: str, kind: WorkloadKind, name: str, *, version: int | None = None
     ) -> WorkloadDetail:
-        """The live workload and its active release, or the release of `version`."""
         return self._send(
             WorkloadDetail,
             "GET",
@@ -506,7 +461,6 @@ class ApiClient:
     def scale_workload(
         self, workspace: str, app: str, kind: WorkloadKind, name: str, containers: int
     ) -> Workload:
-        """Hold a pod at `containers` containers until the next scale."""
         return self._send(
             Workload,
             "POST",
@@ -554,14 +508,6 @@ class ApiClient:
         tail: int | None = None,
         follow: bool = False,
     ) -> Iterator[LogEntry]:
-        """Yield the task's log entries with ids above `after`.
-
-        With `tail` the stream starts at the last `tail` stored entries. With
-        `follow` the server holds the stream open until the task finishes and
-        writes a blank line at least every 15 seconds, so a read that waits
-        longer than the heartbeat window means the connection is gone.
-        """
-
         return self._stream_logs(
             _path("v1", "workspaces", workspace, "tasks", str(task_id), "logs"),
             after=after,
@@ -580,8 +526,6 @@ class ApiClient:
         tail: int | None = None,
         follow: bool = False,
     ) -> Iterator[LogEntry]:
-        """Yield log entries of every task of a workload; a followed stream never ends."""
-
         return self._stream_logs(
             workload_path(workspace, app, kind, name, "logs"),
             after=after,
@@ -598,8 +542,6 @@ class ApiClient:
         tail: int | None = None,
         follow: bool = False,
     ) -> Iterator[LogEntry]:
-        """Yield log entries of the tasks a container ran; following ends when it stops."""
-
         return self._stream_logs(
             _path("v1", "workspaces", workspace, "containers", str(container_id), "logs"),
             after=after,
@@ -608,7 +550,6 @@ class ApiClient:
         )
 
     def resolve_image(self, workspace: str, definition: ImageDefinition) -> ImageResolution:
-        """The image a definition names and any active build; never starts one."""
         return self._send(
             ImageResolution,
             "POST",
@@ -619,7 +560,6 @@ class ApiClient:
     def build_image(
         self, workspace: str, definition: ImageDefinition, *, force: bool = False
     ) -> ImageResolution:
-        """Start or join the image's build unless it is ready; `force` builds again."""
         return self._send(
             ImageResolution,
             "POST",
@@ -629,7 +569,6 @@ class ApiClient:
         )
 
     def prepare_image(self, workspace: str, image_id: str) -> ImageResolution:
-        """Start or join the build that makes an image ready, unless it is."""
         return self._send(
             ImageResolution,
             "POST",
@@ -658,7 +597,6 @@ class ApiClient:
         after: int = 0,
         follow: bool = False,
     ) -> Iterator[ImageBuildLogEntry]:
-        """Yield build output with ids above `after`, as `stream_task_logs` does."""
         path = _path("v1", "workspaces", workspace, "image-builds", str(build_id), "logs")
         return self._stream_lines(ImageBuildLogEntry, path, after=after, tail=None, follow=follow)
 
@@ -687,10 +625,6 @@ class ApiClient:
         body: BaseModel | None = None,
         follow: bool,
     ) -> Generator[ModelT, None, None]:
-        """Yield each line of an NDJSON response, skipping heartbeats.
-
-        A followed stream reads longer than the server's heartbeat window.
-        """
         read = self.timeout_seconds
         if follow:
             read = max(read, _LOG_HEARTBEAT_WINDOW_SECONDS)
@@ -741,7 +675,6 @@ class ApiClient:
     def set_secret(
         self, workspace: str, name: str, value: str, *, exists: bool | None = None
     ) -> Secret:
-        """Store a secret's value; `exists` False only creates it, True only replaces it."""
         headers = {} if exists is None else {"If-Match" if exists else "If-None-Match": "*"}
         return self._send(
             Secret,
@@ -809,8 +742,6 @@ class ApiClient:
         description: str | None = None,
         enabled: bool | None = None,
     ) -> Webhook:
-        """Change the given fields; `apps=[]` lets the webhook receive every app's events."""
-
         fields: dict[str, object] = {}
         if url is not None:
             fields["url"] = url
@@ -833,8 +764,6 @@ class ApiClient:
         self._send(None, "DELETE", _path("v1", "workspaces", workspace, "webhooks", str(webhook)))
 
     def test_webhook(self, workspace: str, webhook: UUID) -> WebhookDelivery:
-        """Queue a `webhook.test` delivery to the webhook's URL."""
-
         return self._send(
             WebhookDelivery,
             "POST",
@@ -959,16 +888,12 @@ class ApiClient:
 
 
 def _name_calling_task(request: httpx.Request) -> None:
-    """Name the task this thread or coroutine runs for, if any."""
-
     task_id = current_task_id()
     if task_id:
         request.headers[TASK_HEADER] = task_id
 
 
 def is_transient(error: Exception) -> bool:
-    """Whether retrying the same request can succeed without changing it."""
-
     if isinstance(error, ApiConnectionError):
         return True
     return isinstance(error, ApiError) and error.status_code in {502, 503, 504}
@@ -1002,7 +927,6 @@ def _path(*segments: str) -> str:
 
 
 def workload_path(workspace: str, app: str, kind: WorkloadKind, name: str, *segments: str) -> str:
-    """The API path of one workload, or of `segments` beneath it."""
     return _path(
         "v1", "workspaces", workspace, "apps", app, "workloads", kind.value, name, *segments
     )

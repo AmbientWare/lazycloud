@@ -1,17 +1,11 @@
-"""Describe a Python result for surfaces that never load it.
-
-Rendering is the object's decision: `repr` for text, `_repr_png_` or
-`_repr_html_` when it defines them. No type is named here.
-"""
-
 from __future__ import annotations
 
 import logging
 import pprint
 from dataclasses import dataclass
-from typing import TypeGuard
 
-# The runner protocol's display limits.
+from lazycloud._shared.serialization import is_tuple
+
 TEXT_MAX_CHARS = 64 * 1024
 HTML_MAX_CHARS = 256 * 1024
 IMAGE_MAX_BYTES = 1024 * 1024
@@ -23,8 +17,6 @@ _TRUNCATION_MARK = "..."
 
 @dataclass(frozen=True, slots=True)
 class FunctionResultDisplay:
-    """A result's text, plus a PNG or HTML rendering when it defines one."""
-
     text: str
     png: bytes | None = None
     html: str | None = None
@@ -64,13 +56,9 @@ def _call_repr_method(value: object, name: str) -> object:
         LOGGER.debug("%s.%s failed", type(value).__name__, name, exc_info=True)
         return None
     # `_repr_*_` may return `(data, metadata)`.
-    if _is_tuple(result):
+    if is_tuple(result):
         return result[0] if result else None
     return result
-
-
-def _is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
-    return isinstance(value, tuple)
 
 
 __all__ = ["FunctionResultDisplay", "build_function_result_display"]

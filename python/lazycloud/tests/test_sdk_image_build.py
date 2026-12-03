@@ -12,15 +12,19 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.image_building.credentials import ImageCredentialLookupError
-from lazycloud.config import reset_settings_cache
 from lazycloud.exceptions import UnsupportedFeatureError
 from lazycloud.terminal import Terminal, TerminalStep
 
 from lazycloud import Image, LinuxArchitecture, output
-from tests.api_server import ApiRequest, FakeApi, Reply, StreamAborted, error_reply, json_reply
+from tests.api_server import (
+    FakeApi,
+    StreamAborted,
+    error_reply,
+    json_reply,
+    serve_sources,
+)
+from tests.records import IMAGE_ID, NOW, image_record, ndjson
 
-NOW = "2026-09-30T12:00:00Z"
-IMAGE_ID = "img_0123456789abcdef01234567"
 BUILD_ID = "0192f0a0-0000-7000-8000-0000000000b1"
 IMAGES = "/v1/workspaces/team/images"
 BUILD = f"/v1/workspaces/team/image-builds/{BUILD_ID}"
@@ -28,16 +32,6 @@ BUILD = f"/v1/workspaces/team/image-builds/{BUILD_ID}"
 
 def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, Any]:
     return image.definition(env=env or {}).model_dump(mode="json", exclude_unset=True)
-
-
-def _image(*, ready: bool, python_version: str = "3.12") -> dict[str, object]:
-    return {
-        "id": IMAGE_ID,
-        "python_version": python_version,
-        "architecture": "amd64",
-        "ready": ready,
-        "created_at": NOW,
-    }
 
 
 def _build(
@@ -55,8 +49,7 @@ def _build(
 
 
 def _log(number: int, data: str, attempt: int = 1) -> bytes:
-    record: dict[str, object] = {"id": number, "attempt": attempt, "data": data, "time": NOW}
-    return json.dumps(record).encode() + b"\n"
+    return ndjson({"id": number, "attempt": attempt, "data": data, "time": NOW})
 
 
 def _serve_build(
@@ -66,34 +59,16 @@ def _serve_build(
     final: dict[str, object],
     build: dict[str, object] | None = None,
 ) -> None:
-    api.route("POST", f"{IMAGES}/resolve")(lambda _: json_reply({"image": _image(ready=False)}))
+    api.route("POST", f"{IMAGES}/resolve")(
+        lambda _: json_reply({"image": image_record(ready=False)})
+    )
     api.route("POST", IMAGES)(
-        lambda _: json_reply({"image": _image(ready=False), "build": build or _build()})
+        lambda _: json_reply({"image": image_record(ready=False), "build": build or _build()})
     )
     api.route("GET", f"{BUILD}/logs")(
         lambda _: (200, {"Content-Type": "application/x-ndjson"}, streams.pop(0))
     )
     api.route("GET", BUILD)(lambda _: json_reply(final))
-
-
-def _serve_sources(api: FakeApi, stored: set[str]) -> None:
-    @api.route("POST", "/v1/workspaces/team/sources")
-    def sources(request: ApiRequest) -> Reply:
-        sha: str = request.json()["sha256"]
-        state: dict[str, object] = {"sha256": sha, "present": sha in stored}
-        if sha not in stored:
-            state["upload"] = {
-                "url": f"{api.url}/upload/{sha}",
-                "method": "PUT",
-                "headers": {},
-                "expires_at": NOW,
-            }
-        return json_reply(state)
-
-    @api.route("PUT", "/upload/[0-9a-f]{64}")
-    def upload(request: ApiRequest) -> Reply:
-        stored.add(request.path.rsplit("/", 1)[1])
-        return 200, {}, b""
 
 
 @dataclass
@@ -273,8 +248,10 @@ def test_uv_project_includes_workspace_members_inside_the_root(
     (member / "scratch").mkdir()
     (member / "scratch" / "big.bin").write_bytes(b"\0" * 16)
 
-    _serve_sources(fake_api, set())
-    fake_api.route("POST", f"{IMAGES}/resolve")(lambda _: json_reply({"image": _image(ready=True)}))
+    serve_sources(fake_api, set())
+    fake_api.route("POST", f"{IMAGES}/resolve")(
+        lambda _: json_reply({"image": image_record(ready=True)})
+    )
 
     assert Image.from_uv(root).verify().exists is True
 
@@ -296,7 +273,9 @@ def test_uv_project_includes_workspace_members_inside_the_root(
 def test_a_ready_image_is_cached_without_a_build_or_upload(
     fake_api: FakeApi, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake_api.route("POST", f"{IMAGES}/resolve")(lambda _: json_reply({"image": _image(ready=True)}))
+    fake_api.route("POST", f"{IMAGES}/resolve")(
+        lambda _: json_reply({"image": image_record(ready=True)})
+    )
 
     with output(enabled=True):
         result = Image().build(terminal=Terminal(default_enabled=False))
@@ -314,8 +293,10 @@ def test_project_context_is_uploaded_once_and_sent_by_digest(
 ) -> None:
     _write_uv_project(tmp_path)
     stored: set[str] = set()
-    _serve_sources(fake_api, stored)
-    fake_api.route("POST", f"{IMAGES}/resolve")(lambda _: json_reply({"image": _image(ready=True)}))
+    serve_sources(fake_api, stored)
+    fake_api.route("POST", f"{IMAGES}/resolve")(
+        lambda _: json_reply({"image": image_record(ready=True)})
+    )
     image = Image.from_uv(tmp_path)
 
     assert image.verify().exists is True
@@ -370,7 +351,6 @@ def test_build_summary_follows_buildkit_steps_retries_and_dropped_streams(
     fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LAZYCLOUD_RETRY_DELAY_SECONDS", "0")
-    reset_settings_cache()
 
     def dropped() -> Iterator[bytes]:
         yield _log(1, "#7 [2/4] RUN pip install numpy")
@@ -421,7 +401,7 @@ def test_verify_reports_rejected_definitions_instead_of_raising(fake_api: FakeAp
 
 
 def test_verify_force_rebuild_reports_a_ready_image_missing(fake_api: FakeApi) -> None:
-    building: dict[str, object] = {"image": _image(ready=True), "build": _build()}
+    building: dict[str, object] = {"image": image_record(ready=True), "build": _build()}
     fake_api.route("POST", f"{IMAGES}/resolve")(lambda _: json_reply(building))
 
     verification = Image().verify(force_rebuild=True)
@@ -436,7 +416,7 @@ def test_verify_force_rebuild_reports_a_ready_image_missing(fake_api: FakeApi) -
 
 def test_from_id_reads_the_image_and_fails_for_an_unknown_id(fake_api: FakeApi) -> None:
     fake_api.route("GET", f"{IMAGES}/{IMAGE_ID}")(
-        lambda _: json_reply(_image(ready=True, python_version="3.11"))
+        lambda _: json_reply(image_record(ready=True, python_version="3.11"))
     )
 
     built = Image.from_id(IMAGE_ID).build()
@@ -455,9 +435,9 @@ def test_builds_on_a_joined_machine_are_unsupported(fake_api: FakeApi) -> None:
 
 
 def test_from_id_of_an_image_being_converted_waits_for_its_build(fake_api: FakeApi) -> None:
-    fake_api.route("GET", f"{IMAGES}/{IMAGE_ID}")(lambda _: json_reply(_image(ready=False)))
+    fake_api.route("GET", f"{IMAGES}/{IMAGE_ID}")(lambda _: json_reply(image_record(ready=False)))
     fake_api.route("POST", f"{IMAGES}/{IMAGE_ID}/prepare")(
-        lambda _: json_reply({"image": _image(ready=False), "build": _build()})
+        lambda _: json_reply({"image": image_record(ready=False), "build": _build()})
     )
     fake_api.route("GET", f"{BUILD}/logs")(
         lambda _: (
@@ -479,7 +459,7 @@ def test_from_id_of_an_image_being_converted_waits_for_its_build(fake_api: FakeA
 def test_from_id_reports_a_conversion_that_cannot_run_as_the_build_failure(
     fake_api: FakeApi,
 ) -> None:
-    fake_api.route("GET", f"{IMAGES}/{IMAGE_ID}")(lambda _: json_reply(_image(ready=False)))
+    fake_api.route("GET", f"{IMAGES}/{IMAGE_ID}")(lambda _: json_reply(image_record(ready=False)))
     fake_api.route("POST", f"{IMAGES}/{IMAGE_ID}/prepare")(
         lambda _: error_reply(
             "invalid_request", "the image cannot be converted: layer 0 is foreign", 400

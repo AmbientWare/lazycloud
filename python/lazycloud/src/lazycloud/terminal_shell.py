@@ -14,7 +14,6 @@ from typing import Protocol
 
 from pydantic import BaseModel, StrictInt, ValidationError
 
-# The server's default when a client names no terminal type.
 SHELL_DEFAULT_TERM = "xterm-256color"
 _MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
@@ -154,13 +153,6 @@ class LocalShellTerminal:
 
 @dataclass(slots=True)
 class InteractiveShell:
-    """Bridges the local terminal to a container shell over the API's WebSocket.
-
-    Binary messages carry terminal bytes both ways. The client sends a text
-    `{"type": "resize"}` when the window changes; the server sends a text
-    `{"type": "exit", "code": N}` when the shell ends, or `{"type": "error"}`.
-    """
-
     connector: ShellWebSocketConnector = field(default_factory=lambda: _connect_websocket)
     terminal: ShellTerminal = field(default_factory=LocalShellTerminal)
     poll_interval_seconds: float = 0.025
@@ -175,7 +167,6 @@ class InteractiveShell:
         open_timeout_seconds: float,
         check_health: Callable[[], None] | None = None,
     ) -> int:
-        """Run the shell at `url(cols, rows, term)` until it exits; returns its exit code."""
         from websockets.exceptions import ConnectionClosed, InvalidStatus
 
         if not token:
@@ -235,8 +226,6 @@ class InteractiveShell:
         try:
             websocket.send(message)
         except ConnectionClosed:
-            # The server may close right after its exit or error message; read
-            # what it sent before reporting the closed connection.
             self._receive_available(websocket, state)
             if state.exit_code is None:
                 raise
@@ -264,15 +253,12 @@ class _ServerState:
 
 
 class _ShellControl(BaseModel):
-    """A text message of the shell protocol: an exit or an error."""
-
     type: str
     message: str | None = None
     code: StrictInt | None = None
 
 
 def _control_message(text: str) -> int:
-    """The exit code a server text message carries; an error message raises."""
     try:
         message = _ShellControl.model_validate_json(text)
     except ValidationError as exc:
@@ -290,7 +276,6 @@ def _control_message(text: str) -> int:
 
 
 def _refusal(exc: Exception) -> str:
-    """The API's error message from a refused WebSocket handshake."""
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
     try:

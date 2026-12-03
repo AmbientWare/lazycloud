@@ -21,12 +21,12 @@ from lazycloud._shared.deployment_records import (
     DEFAULT_WORKLOAD_PREEMPTIBLE,
     CpuRequest,
     MemoryRequest,
-    request_and_limit,
+    RequestAndLimit,
 )
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.gpu import GpuInput
 from lazycloud.abstractions.image import Image
-from lazycloud.abstractions.metadata import MachineInput, check_workload_options
+from lazycloud.abstractions.metadata import MachineInput, WorkloadOptions, check_workload_options
 from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_mounts
 from lazycloud.aio import to_thread
 from lazycloud.clients.api import ApiError, pages
@@ -49,7 +49,7 @@ from lazycloud.contracts.api import (
 )
 from lazycloud.contracts.api import Sandbox as SandboxRow
 from lazycloud.contracts.api import SandboxStats as SandboxStatsResponse
-from lazycloud.control import ControlClientConfigMixin, workloads_client
+from lazycloud.control import ControlClientBinding, ControlClientConfig, workloads_client
 from lazycloud.exceptions import (
     SandboxConnectionError,
     SandboxFileSystemError,
@@ -211,7 +211,6 @@ class SandboxProcess:
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     exit_code: int = -1
-    _status: str = ""
     _stdout_stream: SandboxProcessStream | None = field(default=None, init=False, repr=False)
     _stderr_stream: SandboxProcessStream | None = field(default=None, init=False, repr=False)
     _logs_stream: _SandboxCombinedStream | None = field(default=None, init=False, repr=False)
@@ -260,7 +259,6 @@ class SandboxProcess:
         if not response.running:
             self._result = response
             self.exit_code = _exit_code(response)
-            self._status = "exited"
         return response
 
     def kill(self) -> None:
@@ -580,7 +578,6 @@ class SandboxFileSystem:
         )
 
     def _call(self, operation: str, path: str, call: Callable[[UUID, str], T]) -> T:
-        """Run one file operation; a request the API refuses as invalid names the path."""
         try:
             return call(UUID(self.container_id), path)
         except ValidationError as exc:
@@ -1363,32 +1360,20 @@ class AsyncSandboxInstance:
 
 
 @dataclass(init=False, slots=True)
-class Sandbox(ControlClientConfigMixin):
+class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
     kind: ClassVar[DeploymentKind] = DeploymentKind.Sandbox
     name: str = "sandbox"
     _app_slug: str = field(init=False, repr=False)
-    image: Image = field(default_factory=Image)
-    env: dict[str, str] | None = None
     command: list[str] = field(default_factory=lambda: ["tail", "-f", "/dev/null"])
     ports: list[int] = field(default_factory=list)
     cpu: CpuRequest | None = None
     memory: MemoryRequest | None = None
-    disk: str | None = None
-    gpu: GpuInput = None
-    gpu_count: int = 0
     keep_warm_seconds: int = 600
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
     authorized: bool = False
     sync_local_dir: bool = False
     block_network: bool = False
     allow_list: list[str] | None = None
-    docker_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
-    region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
-    metadata: dict[str, Any] = field(default_factory=dict)
     stub_id: str = ""
     checkpoint_id: str | None = None
     client: WorkloadsClient | None = None
@@ -1467,11 +1452,8 @@ class Sandbox(ControlClientConfigMixin):
         self.terminal = None
         check_workload_options(self)
 
-    @property
-    def control_client(self) -> WorkloadsClient:
-        if self.client is None:
-            self.client = workloads_client(self._config())
-        return self.client
+    def _connect(self, config: ControlClientConfig) -> WorkloadsClient:
+        return workloads_client(config)
 
     @property
     def resource_name(self) -> str:
@@ -1601,9 +1583,7 @@ class Sandbox(ControlClientConfigMixin):
     def _create_ready_instance(
         self, request: CreateInstanceRequest, *, timeout_seconds: float | None
     ) -> SandboxInstance:
-        """Create the container and wait until it is ready; Ctrl-C terminates it."""
         try:
-            # Ctrl-C waits for the request, so a container it created is terminated.
             response, interrupted = uninterrupted(
                 lambda: self.control_client.create_instance(request)
             )
@@ -1699,7 +1679,6 @@ class Sandbox(ControlClientConfigMixin):
 
     def _raise_interrupted_create(self, container_id: str, interruption: BaseException) -> Never:
         try:
-            # A further Ctrl-C waits for the termination already under way.
             _, again = uninterrupted(lambda: self._terminate(container_id))
         except Exception as cleanup_error:
             raise interruption from cleanup_error
@@ -1711,7 +1690,6 @@ class Sandbox(ControlClientConfigMixin):
         readiness_error: SandboxConnectionError,
     ) -> Never:
         try:
-            # Ctrl-C waits for the termination, then interrupts.
             _, interrupted = uninterrupted(lambda: self._terminate(container_id))
         except (OSError, RuntimeError) as cleanup_error:
             raise SandboxConnectionError(
@@ -1735,7 +1713,6 @@ def _command_args_list(command: str | Iterable[str]) -> list[str]:
 
 
 def _process_call(call: Callable[[], T], label: str) -> T:
-    """Run a process request with transient retries; API failures raise SandboxProcessError."""
     try:
         return retry_transient(call, not_found=lambda: SandboxProcessError(f"{label} not found"))
     except SandboxProcessError:
@@ -1756,17 +1733,15 @@ def _network_policy(policy: NetworkPolicy) -> SandboxNetworkPolicy:
 
 
 def _cpu_value(value: CpuRequest | str) -> CpuRequest:
-    """CPUs as a number, keeping a `(reserve, throttle at)` pair as a pair."""
-    request, limit = request_and_limit(value)
-    if limit is None:
-        return _cores(request)
-    return (_cores(request), _cores(limit))
+    if isinstance(value, str):
+        return _cores(value)
+    cpu = RequestAndLimit.parse(value)
+    if cpu.limit is None:
+        return _cores(cpu.request)
+    return (_cores(cpu.request), _cores(cpu.limit))
 
 
-def _cores(value: str | int | float | None) -> float:
-    if value is None:
-        msg = "sandbox cpu value is required"
-        raise TypeError(msg)
+def _cores(value: str | int | float) -> float:
     try:
         return float(value)
     except (TypeError, ValueError) as exc:
@@ -1789,11 +1764,10 @@ def _nonnegative_timeout(name: str, value: float) -> float:
 
 
 def _memory_value(value: MemoryRequest) -> MemoryRequest:
-    """Memory as written, keeping a `(reserve, kill at)` pair as a pair."""
-    request, limit = request_and_limit(value)
-    if limit is None:
-        return str(request)
-    return (str(request), str(limit))
+    memory = RequestAndLimit.parse(value)
+    if memory.limit is None:
+        return str(memory.request)
+    return (str(memory.request), str(memory.limit))
 
 
 def _sandbox_ports(ports: Iterable[int]) -> list[int]:

@@ -1,5 +1,3 @@
-"""One execution and error boundary for both CLI applications."""
-
 from __future__ import annotations
 
 import traceback

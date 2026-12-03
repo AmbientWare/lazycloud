@@ -1,9 +1,3 @@
-"""Drive `python3 -m runner` from the managed runtime inside a plain Python image.
-
-Imports only the standard library so it runs before anything from the runtime
-is known to work. Exits non-zero with the reason when any reply differs.
-"""
-
 from __future__ import annotations
 
 import json

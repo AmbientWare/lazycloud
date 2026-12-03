@@ -1,5 +1,3 @@
-"""Show and save function results."""
-
 from __future__ import annotations
 
 import json
@@ -12,14 +10,13 @@ from lazycloud._shared.function_display import (
     FunctionResultDisplay,
     build_function_result_display,
 )
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal import theme
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.values import cloudpickle_bytes
 
 
 def rich_display_hint(display: FunctionResultDisplay) -> Text | None:
-    """Where to save the image or HTML a result also renders as, if it renders as one."""
     if display.png is not None:
         what, extension = "an image", ".png"
     elif display.html is not None:
@@ -33,8 +30,6 @@ def rich_display_hint(display: FunctionResultDisplay) -> Text | None:
 
 
 class ResultExport:
-    """Write one result to a file; the extension picks the form."""
-
     def __init__(self, *, value: object = None) -> None:
         self._value = value
         self._display: FunctionResultDisplay | None = None

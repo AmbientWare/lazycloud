@@ -40,7 +40,6 @@ def ssh(
     app: AppOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    """Open an SSH session to a devbox or pod. Arguments after `--` go to ssh."""
     with ssh_connection(pod, app=app, workspace=workspace) as (access, host):
         status = run_ssh(access.paths.config, host.alias, list(ctx.args))
     raise typer.Exit(status)
@@ -57,7 +56,6 @@ def ssh_connection(
         host = _one_host(client, listed.hosts, pod, app=app)
         access.write_hosts([host])
         access.refresh_certificate()
-        # Connecting to a stopped devbox starts it, so Ctrl-C cancels that start.
         starts = (
             host.role is PodRole.devbox
             and client.devbox(host.app, host.pod).state is DevboxState.stopped
@@ -71,7 +69,6 @@ def ssh_connection(
 
 
 def cancel_devbox_start(client: WorkloadsClient, app: str, name: str) -> None:
-    """Stop a devbox whose start was interrupted, unless it is running by now."""
     if client.devbox(app, name).state is DevboxState.running:
         return
     client.stop_devbox(app, name)
@@ -83,7 +80,6 @@ def ssh_proxy(
     app: Annotated[str, typer.Option("--app", help="App the pod belongs to.")],
     workspace: WorkspaceOption = None,
 ) -> None:
-    """Carry an SSH connection over stdin and stdout; used as ssh's ProxyCommand."""
     config = resolve_control_client_config(workspace=workspace)
     if not config.token:
         raise ClientError("not logged in; run `lazycloud login`", type="not_authenticated")
@@ -119,8 +115,6 @@ _PHASE_LABELS: dict[DevboxPhase, str] = {
 
 @dataclass
 class _DevboxPhase:
-    """What a devbox reports doing, for the spinner; nothing for any other pod."""
-
     client: WorkloadsClient
     pod: str
     app: str
@@ -128,7 +122,6 @@ class _DevboxPhase:
 
     def __call__(self) -> str | None:
         if self._devbox is None:
-            # One name-filtered lookup; a failure leaves it for the next tick.
             listed = self.client.ssh_hosts(app=self.app, pod=self.pod).hosts
             self._devbox = any(host.role is PodRole.devbox for host in listed)
         if not self._devbox:
@@ -145,7 +138,6 @@ def ssh_cert(
     quiet: Annotated[bool, typer.Option("--quiet", help="Print nothing on success.")] = False,
     force: Annotated[bool, typer.Option("--force", help="Sign even if still fresh.")] = False,
 ) -> None:
-    """Refresh the SSH certificate when it is missing or past half its lifetime."""
     with _setup_errors():
         client = workloads(workspace=workspace)
         access = _access(client, client.workspace)
@@ -177,7 +169,6 @@ def ssh_config(
     app: AppOption = None,
     workspace: WorkspaceOption = None,
 ) -> None:
-    """Write ~/.lazycloud/ssh/config so ssh and editors reach devboxes and pods by name."""
     if prune and pods:
         raise typer.BadParameter("--prune needs every host, so it takes no names")
     removed: list[str] = []
@@ -255,7 +246,6 @@ def _one_host(
 
 
 def _unreachable(client: WorkloadsClient, pod: str, *, app: str | None) -> ClientError:
-    """Why no active pod by this name serves SSH, from its deployments."""
     deployments = client.api.list_workloads(
         client.workspace, app=app, kind=WorkloadKind.pod, name=pod
     ).workloads

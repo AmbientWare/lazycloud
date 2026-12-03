@@ -1,32 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from lazycloud.clients.storage import StorageClient
-from lazycloud.control import (
-    ResourceControlBinding,
-    storage_client,
-)
+from lazycloud.control import StorageControlBinding
 from lazycloud.values import decode_value, encode_value
 
 
 @dataclass(slots=True)
-class Queue(ResourceControlBinding[StorageClient]):
+class Queue(StorageControlBinding):
     """A first-in, first-out queue of Python values, created on the first put."""
 
     name: str
     workspace: str | None = None
-    client: StorageClient | None = field(default=None, init=False, repr=False)
-    endpoint: str | None = field(default=None, init=False, repr=False)
-    token: str | None = field(default=None, init=False, repr=False)
-    timeout_seconds: float = field(default=10.0, init=False, repr=False)
-
-    @property
-    def control_client(self) -> StorageClient:
-        if self.client is None:
-            self.client = storage_client(self._config())
-        return self.client
 
     def __len__(self) -> int:
         return self.control_client.get_queue(self.name).size

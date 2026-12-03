@@ -62,7 +62,6 @@ def test_opencode_login_opens_only_complete_login_urls() -> None:
 
 
 def _run_login(tmp_path: Path, harness: AgentHarness) -> int:
-    """Run the devbox login script on a terminal, as SSH -tt does."""
     environment = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path)}
     process_id, terminal = pty.fork()
     if process_id == 0:
@@ -100,7 +99,6 @@ def test_claude_login_ends_once_a_new_login_is_saved(tmp_path: Path) -> None:
         (tmp_path / tool).chmod(0o755)
 
     assert _run_login(tmp_path, AgentHarness.ClaudeCode) == 0
-    # Signed in already, a second login still runs and saves a new one.
     assert _run_login(tmp_path, AgentHarness.ClaudeCode) == 0
 
     claude.write_text(

@@ -1,5 +1,3 @@
-"""Apps, deployments, tasks, logs and containers through the CLI and SDK handles."""
-
 from __future__ import annotations
 
 import json
@@ -9,18 +7,16 @@ from typing import Any
 
 import pytest
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.cli.main import build_public_cli, start
+from lazycloud.cli.main import start
 from lazycloud.session.deployment import DeploymentClient
-from typer.testing import CliRunner, Result
 
 import lazycloud
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
+from tests.records import NOW, app_record, container_record, log_record, ndjson, task_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-NOW = "2026-09-30T12:00:00Z"
 TEAM = "/v1/workspaces/team"
 APP_ID = "0192f0a0-0000-7000-8000-0000000000a1"
 WORKLOAD_ID = "0192f0a0-0000-7000-8000-0000000000b1"
@@ -45,21 +41,6 @@ def forecast(months: int) -> int:
 """
 
 
-def _cli(*args: str) -> Result:
-    return CliRunner().invoke(cli, list(args))
-
-
-def _app(state: str = "active") -> dict[str, object]:
-    return {
-        "id": APP_ID,
-        "name": "reports",
-        "state": state,
-        "workloads": 2,
-        "running_containers": 0,
-        "created_at": NOW,
-    }
-
-
 def _deployment(name: str = "summarize_sales", **extra: object) -> dict[str, object]:
     return {
         "id": WORKLOAD_ID,
@@ -75,63 +56,24 @@ def _deployment(name: str = "summarize_sales", **extra: object) -> dict[str, obj
     }
 
 
-def _task(status: str = "running", **extra: object) -> dict[str, object]:
-    return {
-        "id": TASK_ID,
-        "app": "reports",
-        "function": "summarize_sales",
-        "release_id": RELEASE_ID,
-        "root_task_id": TASK_ID,
-        "status": status,
-        "attempts": 2,
-        "max_attempts": 3,
-        "preemptions": 0,
-        "created_at": NOW,
-        **extra,
-    }
-
-
-def _entry(number: int, data: str, stream: str = "stdout") -> bytes:
-    record: dict[str, object] = {
-        "id": number,
-        "task_id": TASK_ID,
-        "attempt": 1,
-        "stream": stream,
-        "data": data,
-        "time": NOW,
-    }
-    return json.dumps(record).encode() + b"\n"
-
-
-def _container(state: str = "stopped", **extra: object) -> dict[str, object]:
-    return {
-        "id": CONTAINER_ID,
-        "app": "reports",
-        "function": "summarize_sales",
-        "release_id": RELEASE_ID,
-        "version": 3,
-        "state": state,
-        "slots": 1,
-        "running_tasks": 0,
-        "cpu_millis": 250,
-        "memory_mib": 512,
-        "created_at": NOW,
-        **extra,
-    }
-
-
 def test_app_commands_accept_a_name_and_report_each_outcome(fake_api: FakeApi) -> None:
-    fake_api.route("GET", f"{TEAM}/apps")(lambda _: json_reply({"apps": [_app("paused")]}))
-    fake_api.route("PATCH", f"{TEAM}/apps/reports")(
-        lambda request: json_reply(_app("paused" if request.json()["paused"] else "active"))
+    fake_api.route("GET", f"{TEAM}/apps")(
+        lambda _: json_reply({"apps": [app_record(APP_ID, state="paused")]})
     )
-    fake_api.route("DELETE", f"{TEAM}/apps/reports")(lambda _: json_reply(_app("deleted")))
+    fake_api.route("PATCH", f"{TEAM}/apps/reports")(
+        lambda request: json_reply(
+            app_record(APP_ID, state="paused" if request.json()["paused"] else "active")
+        )
+    )
+    fake_api.route("DELETE", f"{TEAM}/apps/reports")(
+        lambda _: json_reply(app_record(APP_ID, state="deleted"))
+    )
 
-    listed = _cli("app", "list", "--inactive")
-    paused = _cli("app", "pause", "reports")
-    resumed = _cli("app", "resume", "reports")
-    deleted = _cli("--json", "app", "delete", "reports")
-    conflicting = _cli("app", "list", "--active", "--all")
+    listed = invoke_cli("app", "list", "--inactive")
+    paused = invoke_cli("app", "pause", "reports")
+    resumed = invoke_cli("app", "resume", "reports")
+    deleted = invoke_cli("--json", "app", "delete", "reports")
+    conflicting = invoke_cli("app", "list", "--active", "--all")
 
     assert listed.exit_code == 0, listed.output
     assert fake_api.calls("GET", f"{TEAM}/apps")[0].query["state"] == ["paused"]
@@ -146,11 +88,11 @@ def test_app_list_follows_every_page(fake_api: FakeApi) -> None:
     @fake_api.route("GET", f"{TEAM}/apps")
     def apps(request: ApiRequest) -> Reply:
         if request.query.get("cursor") == ["next"]:
-            billing: dict[str, object] = {**_app(), "name": "billing"}
+            billing: dict[str, object] = {**app_record(APP_ID), "name": "billing"}
             return json_reply({"apps": [billing]})
-        return json_reply({"apps": [_app()], "next_cursor": "next"})
+        return json_reply({"apps": [app_record(APP_ID)], "next_cursor": "next"})
 
-    listed = _cli("--json", "app", "list")
+    listed = invoke_cli("--json", "app", "list")
 
     assert listed.exit_code == 0, listed.output
     assert [item["name"] for item in json.loads(listed.stdout)["apps"]] == ["reports", "billing"]
@@ -173,12 +115,12 @@ def test_deployment_references_resolve_names_and_versions(fake_api: FakeApi) -> 
     fake_api.route("POST", f"{workload}/stop")(lambda _: json_reply(_deployment(state="stopped")))
     fake_api.route("DELETE", workload)(lambda _: json_reply(_deployment(state="deleted")))
 
-    start = _cli("deployment", "start", "summarize_sales-v2")
-    by_id = _cli("deployment", "stop", WORKLOAD_ID)
-    delete = _cli("--json", "deployment", "delete", "summarize_sales")
-    ambiguous = _cli("deployment", "stop", "shared")
-    missing = _cli("deployment", "stop", "absent")
-    one_version = _cli("deployment", "delete", "summarize_sales-v2")
+    start = invoke_cli("deployment", "start", "summarize_sales-v2")
+    by_id = invoke_cli("deployment", "stop", WORKLOAD_ID)
+    delete = invoke_cli("--json", "deployment", "delete", "summarize_sales")
+    ambiguous = invoke_cli("deployment", "stop", "shared")
+    missing = invoke_cli("deployment", "stop", "absent")
+    one_version = invoke_cli("deployment", "delete", "summarize_sales-v2")
 
     assert start.exit_code == 0, start.output
     assert "Started summarize_sales." in start.stdout
@@ -213,7 +155,7 @@ def test_deploy_diff_previews_the_plan_without_deploying(
         }
         return json_reply({"app": "reports", "prune": True, "items": [*listed, removed]})
 
-    result = _cli("deploy", "reports.py", "--diff", "--prune")
+    result = invoke_cli("deploy", "reports.py", "--diff", "--prune")
 
     assert result.exit_code == 0, result.output
     (request,) = fake_api.calls("POST", f"{TEAM}/apps/reports/deployment-plan")
@@ -271,7 +213,6 @@ def _refusing_plan(api: FakeApi) -> None:
 
 
 def run_cli(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[object, list[str]]:
-    """The exit code and the lines the installed `lazycloud` command prints for args."""
     with pytest.raises(SystemExit) as exited:
         start(list(args))
     captured = capsys.readouterr()
@@ -293,7 +234,6 @@ def test_a_refused_deploy_fails_before_any_build_with_one_line_per_refusal(
     for args in (("deploy", "reports.py"), ("deploy", "reports.py", "--diff")):
         code, lines = run_cli(capsys, *args)
         assert code == 1, lines
-        # The card wraps long lines; each refusal starts its own.
         card = lines[
             lines.index("Deploy refused") : next(
                 n for n, line in enumerate(lines) if line.startswith("Next step")
@@ -305,7 +245,6 @@ def test_a_refused_deploy_fails_before_any_build_with_one_line_per_refusal(
             " ".join(card[a:b]) for a, b in zip(starts, [*starts[1:], len(card)], strict=True)
         ]
         assert refusals == REFUSAL_LINES
-    # Nothing built, uploaded or deployed.
     assert [request.path for request in fake_api.requests] == [
         f"{TEAM}/apps/reports/deployment-plan"
     ] * 2
@@ -313,22 +252,37 @@ def test_a_refused_deploy_fails_before_any_build_with_one_line_per_refusal(
 
 def test_task_commands_list_show_stop_and_report_failures(fake_api: FakeApi) -> None:
     failure = {"kind": "user_error", "type": "ValueError", "message": "no sales"}
-    fake_api.route("GET", f"{TEAM}/tasks")(lambda _: json_reply({"tasks": [_task()]}))
+    fake_api.route("GET", f"{TEAM}/tasks")(
+        lambda _: json_reply({"tasks": [task_record(TASK_ID, "running")]})
+    )
     fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}")(
-        lambda _: json_reply(_task("failed", container_id=CONTAINER_ID, failure=failure))
+        lambda _: json_reply(
+            task_record(
+                TASK_ID,
+                "failed",
+                attempts=2,
+                max_attempts=3,
+                container_id=CONTAINER_ID,
+                failure=failure,
+            )
+        )
     )
     fake_api.route("POST", f"{TEAM}/tasks/stop")(
         lambda _: json_reply({"stopped": [], "skipped": [TASK_ID]})
     )
     fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}/logs")(
-        lambda _: (200, {}, _entry(4, "line four") + _entry(5, "line five"))
+        lambda _: (
+            200,
+            {},
+            ndjson(log_record(TASK_ID, 4, "line four"), log_record(TASK_ID, 5, "line five")),
+        )
     )
 
-    listed = _cli("task", "list", "--app", "reports")
-    shown = _cli("task", "show", TASK_ID)
-    stopped = _cli("task", "stop", TASK_ID)
-    logs = _cli("task", "logs", TASK_ID, "--limit", "2")
-    result = _cli("task", "result", TASK_ID)
+    listed = invoke_cli("task", "list", "--app", "reports")
+    shown = invoke_cli("task", "show", TASK_ID)
+    stopped = invoke_cli("task", "stop", TASK_ID)
+    logs = invoke_cli("task", "logs", TASK_ID, "--limit", "2")
+    result = invoke_cli("task", "result", TASK_ID)
 
     assert listed.exit_code == 0, listed.output
     assert fake_api.calls("GET", f"{TEAM}/tasks")[0].query["app"] == ["reports"]
@@ -345,13 +299,19 @@ def test_task_commands_list_show_stop_and_report_failures(fake_api: FakeApi) -> 
 
 def test_logs_needs_one_source_and_follows_as_ndjson(fake_api: FakeApi) -> None:
     fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}/logs")(
-        lambda _: (200, {}, _entry(1, "[red]first[/red]") + b"\n" + _entry(2, "second", "stderr"))
+        lambda _: (
+            200,
+            {},
+            ndjson(log_record(TASK_ID, 1, "[red]first[/red]"))
+            + b"\n"
+            + ndjson(log_record(TASK_ID, 2, "second", "stderr")),
+        )
     )
 
-    followed = _cli("--json", "logs", "--task-id", TASK_ID, "--follow", "-n", "10")
-    stamped = _cli("logs", "--task-id", TASK_ID, "--show-timestamp")
-    limited = _cli("logs", "--task-id", TASK_ID, "-f", "--max-events", "1")
-    both = _cli("logs", "--task-id", TASK_ID, "--container-id", CONTAINER_ID)
+    followed = invoke_cli("--json", "logs", "--task-id", TASK_ID, "--follow", "-n", "10")
+    stamped = invoke_cli("logs", "--task-id", TASK_ID, "--show-timestamp")
+    limited = invoke_cli("logs", "--task-id", TASK_ID, "-f", "--max-events", "1")
+    both = invoke_cli("logs", "--task-id", TASK_ID, "--container-id", CONTAINER_ID)
 
     assert followed.exit_code == 0, followed.output
     lines = [json.loads(line) for line in followed.stdout.splitlines()]
@@ -359,29 +319,34 @@ def test_logs_needs_one_source_and_follows_as_ndjson(fake_api: FakeApi) -> None:
     first_read = fake_api.calls("GET", f"{TEAM}/tasks/{TASK_ID}/logs")[0]
     assert (first_read.query["tail"], first_read.query["follow"]) == (["10"], ["true"])
     assert stamped.stdout.splitlines()[0] == "[2026-09-30T12:00:00+00:00] [red]first[/red]"
-    # Output that looks like terminal markup prints as written.
     assert limited.stdout == "[red]first[/red]\n"
     assert both.exit_code != 0
 
 
 def test_container_commands_list_stop_and_attach_until_it_stops(fake_api: FakeApi) -> None:
     fake_api.route("GET", f"{TEAM}/containers")(
-        lambda _: json_reply({"containers": [_container(stop_reason="out_of_memory")]})
+        lambda _: json_reply(
+            {
+                "containers": [
+                    container_record(CONTAINER_ID, RELEASE_ID, stop_reason="out_of_memory")
+                ]
+            }
+        )
     )
     fake_api.route("POST", f"{TEAM}/containers/{CONTAINER_ID}/stop")(
-        lambda _: json_reply(_container("draining"))
+        lambda _: json_reply(container_record(CONTAINER_ID, RELEASE_ID, "draining"))
     )
     fake_api.route("GET", f"{TEAM}/containers/{CONTAINER_ID}/logs")(
-        lambda _: (200, {}, _entry(1, "loading model"))
+        lambda _: (200, {}, ndjson(log_record(TASK_ID, 1, "loading model")))
     )
     fake_api.route("GET", f"{TEAM}/containers/{CONTAINER_ID}")(
-        lambda _: json_reply(_container(stop_reason="crashed"))
+        lambda _: json_reply(container_record(CONTAINER_ID, RELEASE_ID, stop_reason="crashed"))
     )
 
-    listed = _cli("container", "list")
-    stopped = _cli("container", "stop", CONTAINER_ID)
-    attached = _cli("container", "attach", CONTAINER_ID)
-    invalid = _cli("container", "stop", "not-an-id")
+    listed = invoke_cli("container", "list")
+    stopped = invoke_cli("container", "stop", CONTAINER_ID)
+    attached = invoke_cli("container", "attach", CONTAINER_ID)
+    invalid = invoke_cli("container", "stop", "not-an-id")
 
     assert listed.exit_code == 0, listed.output
     assert "out_of_memory" in listed.stdout and "summarize_sales" in listed.stdout
@@ -397,7 +362,7 @@ def test_unknown_task_ids_are_not_found(fake_api: FakeApi) -> None:
         lambda _: error_reply("not_found", "no such task", 404)
     )
 
-    result = _cli("task", "show", TASK_ID)
+    result = invoke_cli("task", "show", TASK_ID)
 
     assert result.exit_code != 0
     assert f"task not found: {TASK_ID}" in str(result.exception)
@@ -406,8 +371,12 @@ def test_unknown_task_ids_are_not_found(fake_api: FakeApi) -> None:
 def test_deployment_handles_submit_to_the_active_version(fake_api: FakeApi) -> None:
     fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": [_deployment()]}))
     submitted = f"{TEAM}/apps/reports/workloads/function/summarize_sales/tasks"
-    fake_api.route("POST", submitted)(lambda _: json_reply({"tasks": [_task("queued")]}, 201))
-    fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}")(lambda _: json_reply(_task("succeeded")))
+    fake_api.route("POST", submitted)(
+        lambda _: json_reply({"tasks": [task_record(TASK_ID, "queued")]}, 201)
+    )
+    fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}")(
+        lambda _: json_reply(task_record(TASK_ID, "succeeded"))
+    )
     fake_api.route("GET", f"{TEAM}/tasks/{TASK_ID}/result")(
         lambda _: json_reply({"encoding": "json", "value": 12})
     )

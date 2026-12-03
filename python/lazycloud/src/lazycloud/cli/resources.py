@@ -6,7 +6,6 @@ import time
 import webbrowser
 from itertools import islice
 from typing import Annotated, Any
-from uuid import UUID
 
 import typer
 from pydantic import JsonValue
@@ -17,6 +16,7 @@ from lazycloud._terminal.formatting import duration
 from lazycloud._terminal.streams import console
 from lazycloud._terminal.theme import state_style, styled
 from lazycloud.abstractions.pod import PodOperationError, attach_container
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import (
     emit,
     json_default,
@@ -45,7 +45,6 @@ from lazycloud.contracts.api import (
 )
 from lazycloud.control import (
     api_client,
-    require_workspace,
     resolve_control_client_config,
     workloads_client,
 )
@@ -62,18 +61,13 @@ def _compute(workspace: str | None = None) -> ComputeApi:
     return ComputeApi(api_client(resolve_control_client_config(workspace=workspace)))
 
 
-def _workspace_compute(workspace: str | None) -> tuple[ComputeApi, str]:
-    config = resolve_control_client_config(workspace=workspace)
-    return ComputeApi(api_client(config)), require_workspace(config)
-
-
 @compute_app.command("status", help="Show workspace compute capacity.")
 def compute_status(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    compute, selected = _workspace_compute(workspace)
-    response = compute.summary(selected)
+    client, selected = api_session(workspace=workspace)
+    response = ComputeApi(client).summary(selected)
     if json_output_enabled(ctx):
         print_payload(ctx, response.model_dump(mode="json"))
         return
@@ -128,8 +122,8 @@ def compute_workloads(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    compute, selected = _workspace_compute(workspace)
-    workloads = compute.workloads(selected)
+    client, selected = api_session(workspace=workspace)
+    workloads = ComputeApi(client).workloads(selected)
     rows = [[item.name, item.kind.value, item.machine] for item in workloads]
     emit(
         ctx,
@@ -295,8 +289,6 @@ def cloud_disconnect(
         ),
     ] = False,
     interval_seconds: Annotated[float, typer.Option("--interval", min=0.2)] = 5.0,
-    # A removal may wait an hour for its instances to end, then retry stack
-    # deletion for about 40 minutes before it needs the customer.
     timeout_seconds: Annotated[float, typer.Option("--timeout", min=1.0)] = 7200.0,
 ) -> None:
     """Disconnect the cloud account and remove its managed compute."""
@@ -458,8 +450,6 @@ def _emit_authorization(
 
 
 def _show_console_link(ctx: typer.Context, url: str) -> None:
-    """Prints the link on one unwrapped line so it stays copyable, and opens it in a browser
-    when one is available."""
     if json_output_enabled(ctx):
         return
     console.print(Text(url), soft_wrap=True)
@@ -539,12 +529,12 @@ def container_attach(
     try:
         attached = attach_container(
             client,
-            _container_uuid(container_id),
+            parse_id(container_id, "CONTAINER_ID"),
             write=None if json_output else write_stream,
         )
     except PodOperationError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    finished = client.api.get_container(client.workspace, _container_uuid(container_id))
+    finished = client.api.get_container(client.workspace, parse_id(container_id, "CONTAINER_ID"))
     payload: dict[str, object] = {**finished.model_dump(mode="json"), "output": attached.output}
     if attached.exit_code is not None:
         emit(
@@ -559,7 +549,6 @@ def container_attach(
         if attached.exit_code != 0:
             raise typer.Exit(attached.exit_code)
         return
-    # A function container reports how it stopped rather than an exit code.
     reason = attached.stop_reason
     emit(
         ctx,
@@ -582,8 +571,8 @@ def container_checkpoint(
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     client = workloads_client(resolve_control_client_config(workspace=workspace))
-    snapshot_id = _uuid(checkpoint_id, "checkpoint id") if checkpoint_id else None
-    response = client.snapshot(_container_uuid(container_id), snapshot_id=snapshot_id)
+    snapshot_id = parse_id(checkpoint_id, "--checkpoint-id") if checkpoint_id else None
+    response = client.snapshot(parse_id(container_id, "CONTAINER_ID"), snapshot_id=snapshot_id)
     emit(
         ctx,
         payload=response.model_dump(mode="json"),
@@ -600,7 +589,7 @@ def container_stop(
     client, selected_workspace = api_session(workspace=workspace)
     results: list[dict[str, object]] = []
     for container_id in container_ids:
-        client.stop_container(selected_workspace, _container_uuid(container_id))
+        client.stop_container(selected_workspace, parse_id(container_id, "CONTAINER_ID"))
         results.append({"container_id": container_id})
     emit(
         ctx,
@@ -612,25 +601,13 @@ def container_stop(
     )
 
 
-def _container_uuid(value: str) -> UUID:
-    return _uuid(value, "container id")
-
-
-def _uuid(value: str, label: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError:
-        raise typer.BadParameter(f"not a {label}: {value}") from None
-
-
 @machine_app.command("list", help="List joined machines.")
 def machine_list(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    """List the machines this account has joined."""
-    compute, selected = _workspace_compute(workspace)
-    machines = compute.machines(selected)
+    client, selected = api_session(workspace=workspace)
+    machines = ComputeApi(client).machines(selected)
     rows: list[list[str]] = [
         [item.name, ", ".join(item.workspaces), item.lifecycle.value, item.gpu, str(item.id)]
         for item in machines
@@ -724,11 +701,6 @@ def machine_join(
         typer.Option("--state-dir", help="Agent state directory."),
     ] = "",
 ) -> None:
-    """Join this machine to your account under a name workloads can pin to.
-
-    The host belongs to the account and runs workloads only for the workspaces
-    named here.
-    """
     if gpu_ids and max_gpus:
         raise typer.BadParameter("--gpu-ids and --max-gpus cannot both be set")
     workspace_names = _workspace_names(workspaces)
@@ -774,7 +746,6 @@ def machine_remove(
     machine_id: str,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
-    """Remove a machine this account joined."""
     _compute(workspace).remove_machine(machine_id)
     emit(
         ctx,

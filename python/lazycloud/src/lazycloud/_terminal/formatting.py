@@ -1,5 +1,3 @@
-"""Safe, semantic formatting for terminal-facing values."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -18,8 +16,6 @@ from lazycloud.contracts.api import DeploymentPlanAction
 
 
 def short_id(value: object, length: int = 8) -> str:
-    """The end of an ID. Platform IDs are UUIDv7, whose first digits are a
-    timestamp that IDs made close together share."""
     return str(value)[-length:]
 
 

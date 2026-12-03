@@ -1,21 +1,10 @@
-"""Workload runtime acceptance against a running platform.
-
-Runs only with LAZYCLOUD_TEST_ENDPOINT, LAZYCLOUD_TEST_TOKEN and
-LAZYCLOUD_TEST_WORKSPACE naming a stack from `deploy/local/run.sh start`
-(server, scheduler and an agent on Docker). A second workspace, named by
-LAZYCLOUD_TEST_OTHER_WORKSPACE, must exist and be unreachable from the first.
-The scheduler must allow private callback targets.
-"""
-
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import importlib
 import json
 import os
-import sys
 import threading
 import time
 import uuid
@@ -24,12 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 
-import lazycloud.config
 import pytest
 from lazycloud.clients.api import ApiClient
-from lazycloud.contracts.api import WorkloadKind
+from lazycloud.contracts.api import Schedule, WorkloadKind
 
 from lazycloud import Secret
+from tests.live import eventually
+from tests.project import import_project
 
 ENDPOINT = os.environ.get("LAZYCLOUD_TEST_ENDPOINT", "")
 TOKEN = os.environ.get("LAZYCLOUD_TEST_TOKEN", "")
@@ -143,7 +133,6 @@ def platform(monkeypatch: pytest.MonkeyPatch) -> ApiClient:
     monkeypatch.setenv("LAZYCLOUD_ENDPOINT", ENDPOINT)
     monkeypatch.setenv("LAZYCLOUD_TOKEN", TOKEN)
     monkeypatch.setenv("LAZYCLOUD_WORKSPACE", WORKSPACE)
-    lazycloud.config.reset_settings_cache()
     return ApiClient(endpoint=ENDPOINT, token=TOKEN, timeout_seconds=60)
 
 
@@ -151,19 +140,13 @@ def _deploy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, callback: str
 ) -> tuple[str, ModuleType]:
     app = f"wr{uuid.uuid4().hex[:10]}"
-    module = f"{app}_mod"
-    (tmp_path / f"{module}.py").write_text(
-        APP.format(app=app, callback=callback, other=OTHER_WORKSPACE), encoding="utf-8"
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    loaded = importlib.import_module(module)
+    source = APP.format(app=app, callback=callback, other=OTHER_WORKSPACE)
+    loaded = import_project(tmp_path, monkeypatch, f"{app}_mod", source)
     loaded.app.deploy(source_root=tmp_path)
     return app, loaded
 
 
 def _logs(client: ApiClient, task_id: str) -> list[str]:
-    """The task's output lines; each log entry is one line without its newline."""
     return [e.data for e in client.stream_task_logs(WORKSPACE, uuid.UUID(task_id))]
 
 
@@ -184,7 +167,6 @@ def test_workload_runtime_end_to_end(
     Secret("E2E_TOKEN").set(value)
     app, module = _deploy(tmp_path, monkeypatch, url)
 
-    # The container API: a function reads a secret and spawns another one.
     began = time.monotonic()
     call = module.parent.spawn(3)
     out = call.get(timeout_seconds=180)
@@ -202,7 +184,6 @@ def test_workload_runtime_end_to_end(
         assert str(task.parent_task_id) == parent_id
         assert str(task.root_task_id) == parent_id
 
-    # Secrets never reach task output; hooks write to the attempt's log.
     lines = _logs(platform, parent_id)
     assert "token is ********" in lines, lines
     assert all(value not in line for line in lines)
@@ -212,7 +193,6 @@ def test_workload_runtime_end_to_end(
         "hook on_finish attempt=1 retry=False",
     ]
 
-    # in_process: two attempts share one runner process and run together.
     began = time.monotonic()
     first, second = module.together.spawn("a"), module.together.spawn("b")
     assert (first.get(timeout_seconds=120), second.get(timeout_seconds=120)) == ("a", "b")
@@ -223,7 +203,6 @@ def test_workload_runtime_end_to_end(
     assert a.started_at and b.started_at and a.finished_at and b.finished_at
     assert a.started_at < b.finished_at and b.started_at < a.finished_at, "attempts did not overlap"
 
-    # A retried failure runs on_retry, then on_failure; callbacks report both.
     flaky = module.flaky.spawn()
     with pytest.raises(ValueError, match="flaky by design"):
         flaky.get(timeout_seconds=120)
@@ -235,9 +214,7 @@ def test_workload_runtime_end_to_end(
         "hook on_failure attempt=2 retry=False",
     ]
 
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and len(received) < 3:
-        time.sleep(0.2)
+    eventually(lambda: len(received) >= 3, seconds=30)
     key = Secret("LAZYCLOUD_CALLBACK_SIGNING_KEY").get()
     events = {}
     for headers, body in received:
@@ -256,16 +233,16 @@ def test_workload_runtime_end_to_end(
     assert events[(flaky.task_id, "retry")]["error"]["message"] == "flaky by design"
     assert events[(flaky.task_id, "failed")]["attempt_number"] == 2
 
-    # The schedule fires within a minute and records its run.
-    schedule = platform.get_workload(WORKSPACE, app, WorkloadKind.function, "tick").schedule
-    assert schedule is not None
-    assert (schedule.cron, schedule.timezone) == ("*/1 * * * *", "UTC")
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline and schedule.last_task_id is None:
-        time.sleep(1)
+    def tick() -> Schedule:
         schedule = platform.get_workload(WORKSPACE, app, WorkloadKind.function, "tick").schedule
         assert schedule is not None
-    assert schedule.last_task_id is not None, "the schedule never fired"
+        return schedule
+
+    schedule = tick()
+    assert (schedule.cron, schedule.timezone) == ("*/1 * * * *", "UTC")
+    eventually(lambda: tick().last_task_id is not None, seconds=90)
+    schedule = tick()
+    assert schedule.last_task_id is not None
     task = platform.get_task(WORKSPACE, schedule.last_task_id, wait_seconds=60)
     assert task.status.value == "succeeded"
     assert task.scheduled_for == schedule.last_run_at

@@ -5,12 +5,12 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from itertools import islice
 from typing import Annotated
-from uuid import UUID
 
 import typer
 
 from lazycloud._terminal.cards import empty_state
 from lazycloud._terminal.streams import console
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import (
     json_output_enabled,
     print_json_line,
@@ -61,15 +61,16 @@ def logs(
         )
     elif task_id is not None:
         open_stream = partial(
-            client.stream_task_logs, selected_workspace, _uuid(task_id, "--task-id")
+            client.stream_task_logs, selected_workspace, parse_id(task_id, "--task-id")
         )
     else:
         assert container_id is not None
         open_stream = partial(
-            client.stream_container_logs, selected_workspace, _uuid(container_id, "--container-id")
+            client.stream_container_logs,
+            selected_workspace,
+            parse_id(container_id, "--container-id"),
         )
     if follow:
-        # A reopened stream continues after the last entry rather than the tail.
         entries = follow_log_stream(
             lambda after: open_stream(after=after, tail=None if after else lines, follow=True)
         )
@@ -93,13 +94,6 @@ def logs(
 def _write_entry(entry: LogEntry, *, show_timestamp: bool) -> None:
     line = f"[{entry.time.isoformat()}] {entry.data}" if show_timestamp else entry.data
     write_stream(line if line.endswith("\n") else f"{line}\n")
-
-
-def _uuid(value: str, option: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError:
-        raise typer.BadParameter(f"{option} must be an id, not {value!r}") from None
 
 
 __all__ = ["logs"]

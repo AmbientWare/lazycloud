@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from typing import Annotated
-from uuid import UUID
 
 import typer
 
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import print_payload
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
@@ -23,7 +23,7 @@ def list_artifacts(
     cursor: Annotated[str, typer.Option()] = "",
 ) -> None:
     page = workspace_storage(workspace=workspace).list_artifacts(
-        task_id=_uuid(task_id, "--task-id") if task_id else None,
+        task_id=parse_id(task_id, "--task-id") if task_id else None,
         search=search or None,
         cursor=cursor or None,
     )
@@ -46,7 +46,7 @@ def delete_artifact(
     workspace: Annotated[str | None, typer.Option()] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
-    selected = _uuid(artifact_id, "ARTIFACT_ID")
+    selected = parse_id(artifact_id, "ARTIFACT_ID")
     confirm_destructive(
         ctx,
         subject=f"delete artifact {artifact_id}",
@@ -56,10 +56,3 @@ def delete_artifact(
     if not workspace_storage(workspace=workspace).delete_artifacts([selected]):
         raise ApiError(status_code=404, code=ErrorCode.not_found, message="artifact not found")
     print_payload(ctx, {"deleted": artifact_id})
-
-
-def _uuid(value: str, name: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError as exc:
-        raise typer.BadParameter(f"{value!r} is not an id", param_hint=name) from exc

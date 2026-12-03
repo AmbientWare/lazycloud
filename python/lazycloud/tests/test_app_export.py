@@ -11,21 +11,19 @@ from typing import Any
 
 import pytest
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud.cli.main import build_public_cli
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud.client_codegen import ClientGenerationError, write_client_package
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.exceptions import HttpApiError
-from lazycloud.values import cloudpickle_bytes
 from pydantic import BaseModel, Field
-from typer.testing import CliRunner, Result
+from typer.testing import Result
 
 from tests.api_server import TOKEN, ApiRequest, FakeApi, Reply, json_reply, press_ctrl_c
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
+from tests.records import NOW, ndjson, task_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
-NOW = "2026-09-30T12:00:00Z"
 WORKLOADS = "/v1/workspaces/team/workloads"
 APP = "/v1/workspaces/team/apps/reports/workloads"
 FUNCTIONS = f"{APP}/function"
@@ -97,7 +95,6 @@ def _contract(func: Callable[..., Any]) -> dict[str, Any]:
 
 
 def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) -> dict[str, str]:
-    """Serve the reports app over two deployment pages; returns each function's release id."""
     releases = {name: _uuid(100 + index) for index, name in enumerate(contracts, start=1)}
     workloads = [_workload(index, name) for index, name in enumerate(contracts, start=1)]
     pages: dict[str | None, dict[str, object]] = {
@@ -120,34 +117,17 @@ def _serve_app(api: FakeApi, *, contracts: Mapping[str, dict[str, Any] | None]) 
 
 
 def _export(*args: str) -> Result:
-    return CliRunner().invoke(cli, ["--json", "app", "export", *args])
-
-
-def _task(task_id: str, function: str, status: str, **extra: object) -> dict[str, object]:
-    return {
-        "id": task_id,
-        "app": "reports",
-        "function": function,
-        "release_id": _uuid(101),
-        "root_task_id": task_id,
-        "status": status,
-        "attempts": 1,
-        "max_attempts": 1,
-        "preemptions": 0,
-        "created_at": NOW,
-        **extra,
-    }
+    return invoke_cli("--json", "app", "export", *args)
 
 
 def _serve_task(
     api: FakeApi, function: str, task_id: str, *, result: object = None, **finished: object
 ) -> None:
     status = "failed" if "failure" in finished else "succeeded"
-    final: dict[str, object] = {"task": _task(task_id, function, status, **finished)}
+    final: dict[str, object] = {"task": task_record(task_id, status, function=function, **finished)}
     if status == "succeeded":
         final["result"] = {"encoding": "json", "value": result}
-    events: list[dict[str, object]] = [{"task": _task(task_id, function, "queued")}, final]
-    body = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+    body = ndjson({"task": task_record(task_id, function=function)}, final)
     api.route("POST", f"{FUNCTIONS}/{function}/run")(
         lambda _: (200, {"Content-Type": "application/x-ndjson"}, body)
     )
@@ -243,16 +223,15 @@ def test_ctrl_c_cancels_the_task_a_generated_function_started(
     def run(_: ApiRequest) -> Reply:
         if pressed == "admission":
             press_ctrl_c()
-        queued = {"task": _task(task_id, "summarize_sales", "queued")}
-        return 200, {"Content-Type": "application/x-ndjson"}, json.dumps(queued).encode() + b"\n"
+        return 200, {"Content-Type": "application/x-ndjson"}, ndjson({"task": task_record(task_id)})
 
     @fake_api.route("GET", f"{tasks}/{task_id}")
     def read(_: ApiRequest) -> Reply:
         press_ctrl_c()
-        return json_reply(_task(task_id, "summarize_sales", "running"))
+        return json_reply(task_record(task_id, "running"))
 
     fake_api.route("POST", f"{tasks}/{task_id}/cancel")(
-        lambda _: json_reply(_task(task_id, "summarize_sales", "cancelled"))
+        lambda _: json_reply(task_record(task_id, "cancelled"))
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -422,7 +401,6 @@ def _http_detail(
 
 
 def _serve_http_app(api: FakeApi) -> None:
-    """Serve an endpoint, an ASGI app with a schema and a public one without."""
     endpoint = build_client_contract(score_text, kind=DeploymentKind.Endpoint)
     assert endpoint is not None
     details = {
@@ -490,7 +468,6 @@ def test_export_gives_endpoints_request_and_asgi_routes_typed_methods(
     fake_api.route("GET", "/edge/status_page/health")(lambda _: (200, {}, b"ok"))
     response = clients.status_page.request(method="GET", path="/health")
     assert (response.status_code, response.text) == (200, "ok")
-    # A public app never receives the caller's token.
     assert "authorization" not in fake_api.calls("GET", "/edge/status_page/health")[0].headers
 
 

@@ -21,7 +21,7 @@ from typing import (
 
 from pydantic import JsonValue
 
-from lazycloud._invocation import encode_arguments, prepare_arguments, serialize_result
+from lazycloud._invocation import encode_arguments
 from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.deployment_records import (
     DEFAULT_CPU,
@@ -32,10 +32,9 @@ from lazycloud._shared.deployment_records import (
 )
 from lazycloud._shared.deployments import DEFAULT_ENDPOINT_METHODS, DeploymentKind
 from lazycloud._shared.function_payloads import FunctionPayloadEncoding
-from lazycloud._shared.gpu import GpuInput
 from lazycloud._shared.serialization import to_json_value
 from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
-from lazycloud.abstractions.function import FunctionOperationError
+from lazycloud.abstractions.function import FunctionOperationError, HandlerCallable
 from lazycloud.abstractions.http_calls import (
     EndpointResponse,
     InvocationOptions,
@@ -44,16 +43,13 @@ from lazycloud.abstractions.http_calls import (
     resolve_url,
     send_request,
 )
-from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.metadata import (
     LifecycleHookInput,
-    MachineInput,
     RetryPolicyInput,
     SchemaInput,
-    check_workload_options,
+    WorkloadOptions,
     retry_policy_config,
 )
-from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.env import is_local
 from lazycloud.references import dotted_reference
 
@@ -61,6 +57,7 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.image import ImageBuildResult
     from lazycloud.abstractions.shell import ShellSession
     from lazycloud.contracts.api import Deployment, Preview, WorkloadSpec
+    from lazycloud.session.deployment import WorkloadDefinition
     from lazycloud.terminal import Terminal
 
 P = ParamSpec("P")
@@ -91,21 +88,78 @@ class EndpointOperationError(FunctionOperationError):
     pass
 
 
+class HttpWorkload:
+    http_kind: ClassVar[str]
+    timeout_seconds: int | None
+    task_policy: TaskPolicy | Mapping[str, Any] | None
+    authorized: bool | None
+    _handler_reference_override: str | None
+
+    def local(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    def _handler_reference(self) -> str:
+        raise NotImplementedError
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if not is_local():
+            return self.local(*args, **kwargs)
+        raise EndpointOperationError(ENDPOINT_DIRECT_CALL_ERROR)
+
+    def effective_timeout_seconds(self) -> int | None:
+        return _effective_timeout_seconds(self.task_policy, self.timeout_seconds)
+
+    def handler_reference(self) -> str:
+        return self._handler_reference()
+
+    def set_handler(self, handler: str) -> None:
+        self._handler_reference_override = handler
+
+    def deploy(
+        self: WorkloadDefinition,
+        *,
+        workspace: str | None = None,
+        source_root: str | Path | None = None,
+    ) -> Deployment:
+        """Deploy this workload into its app without touching the app's other workloads."""
+        return _deploy_http(self, workspace=workspace, source_root=source_root)
+
+    def serve(self, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
+        """Run a preview container that follows the working tree until Ctrl+C."""
+        from lazycloud.abstractions.serve import serve_workload
+
+        return serve_workload(
+            self,
+            kind=self.http_kind,
+            authorized=self.authorized is not False,
+            timeout=timeout,
+            sync_dir=sync_dir or ".",
+        )
+
+    def shell(
+        self: WorkloadDefinition,
+        *,
+        workspace: str | None = None,
+        container_id: str | None = None,
+        sync_dir: str | None = None,
+    ) -> ShellSession:
+        """Open a shell container of this workload's working-tree release, or `container_id`."""
+        return _shell_http(self, workspace=workspace, container_id=container_id, sync_dir=sync_dir)
+
+
 @dataclass
-class Endpoint(Generic[P, R]):
+class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
     kind: ClassVar[DeploymentKind] = DeploymentKind.Endpoint
+    local_encoding: ClassVar[FunctionPayloadEncoding] = FunctionPayloadEncoding.Json
+    http_kind: ClassVar[str] = "endpoint"
     func: Callable[P, R]
     _app_slug: str
-    image: Image = field(default_factory=Image)
     name: str | None = None
     route: str = "/"
     domain: str | None = None
     methods: list[str] = field(default_factory=lambda: list(DEFAULT_ENDPOINT_METHODS))
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY
-    disk: str | None = None
-    gpu: GpuInput = None
-    gpu_count: int = 0
     timeout_seconds: int | None = 180
     retries: int | None = None
     retry_policy: RetryPolicyInput = None
@@ -116,79 +170,30 @@ class Endpoint(Generic[P, R]):
     max_pending_tasks: int | None = 100
     callback_url: str | None = None
     authorized: bool | None = True
-    env: dict[str, str] = field(default_factory=dict)
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
     on_start: LifecycleHookInput = None
     autoscaler: Autoscaler | Mapping[str, Any] | None = None
     task_policy: TaskPolicy | Mapping[str, Any] | None = None
     checkpoint_enabled: bool = False
     inputs: SchemaInput = None
     outputs: SchemaInput = None
-    docker_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
-    region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
-    metadata: dict[str, Any] = field(default_factory=dict)
     terminal: Terminal | None = field(default=None, init=False, repr=False)
     _handler_reference_override: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
-        self.image = self.image or Image()
-        self.env = dict(self.env or {})
-        self.secrets = list(self.secrets or [])
-        self.volumes = volume_mounts(self.volumes or ())
-        self.metadata = dict(self.metadata or {})
         self.methods = list(self.methods or DEFAULT_ENDPOINT_METHODS)
-        check_workload_options(self)
-
-    @property
-    def resource_name(self) -> str:
-        return self.name or self.func.__name__
-
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        if not is_local():
-            return self.local(*args, **kwargs)
-        raise EndpointOperationError(ENDPOINT_DIRECT_CALL_ERROR)
-
-    def local(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        if self.inputs is None:
-            return serialize_result(self.func, self.func(*args, **kwargs), self.outputs)
-        return self.invoke_arguments(args, kwargs)
-
-    def invoke_arguments(
-        self,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        *,
-        encoding: FunctionPayloadEncoding = FunctionPayloadEncoding.Json,
-    ) -> R:
-        prepared_args, prepared_kwargs = prepare_arguments(
-            self.func, args, kwargs, self.inputs, encoding=encoding
-        )
-        return serialize_result(
-            self.func, self.func(*prepared_args, **prepared_kwargs), self.outputs
-        )
-
-    def effective_timeout_seconds(self) -> int | None:
-        return _effective_timeout_seconds(self.task_policy, self.timeout_seconds)
-
-    def handler_reference(self) -> str:
-        """The `module:qualname` the runner imports."""
-        return self._handler_reference()
+        WorkloadOptions.__post_init__(self)
 
     def workload_spec(
         self, *, handler: str, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
-        """The API definition of this endpoint for an uploaded source and a ready image."""
         policy = retry_policy_config(
             self.retry_policy, retries=self.retries, retry_delay_seconds=self.retry_delay_seconds
         )
         return http_workload_spec(
             self,
-            kind="endpoint",
+            kind=self.http_kind,
             handler=handler,
             source_sha256=source_sha256,
             image=image,
@@ -198,24 +203,6 @@ class Endpoint(Generic[P, R]):
             retry_policy=policy or RetryPolicy(max_attempts=1),
             route=self.route,
             methods=list(self.methods),
-        )
-
-    def deploy(
-        self, *, workspace: str | None = None, source_root: str | Path | None = None
-    ) -> Deployment:
-        """Deploy this endpoint into its app without touching the app's other workloads."""
-        return _deploy_http(self, workspace=workspace, source_root=source_root)
-
-    def serve(self, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
-        """Run a preview container that follows the working tree until Ctrl+C."""
-        from lazycloud.abstractions.serve import serve_workload
-
-        return serve_workload(
-            self,
-            kind="endpoint",
-            authorized=self.authorized is not False,
-            timeout=timeout,
-            sync_dir=sync_dir or ".",
         )
 
     def request(self, *args: P.args, **kwargs: P.kwargs) -> EndpointResponse:
@@ -238,19 +225,6 @@ class Endpoint(Generic[P, R]):
                 deployment_version=deployment_version,
             ),
         )
-
-    def shell(
-        self,
-        *,
-        workspace: str | None = None,
-        container_id: str | None = None,
-        sync_dir: str | None = None,
-    ) -> ShellSession:
-        """Open a shell container of this endpoint's working-tree release, or `container_id`."""
-        return _shell_http(self, workspace=workspace, container_id=container_id, sync_dir=sync_dir)
-
-    def set_handler(self, handler: str) -> None:
-        self._handler_reference_override = handler
 
     def _handler_reference(self) -> str:
         return self._handler_reference_override or dotted_reference(self.func)
@@ -286,14 +260,14 @@ def _request_method(methods: list[str]) -> str:
 
 
 def _deploy_http(
-    owner: Endpoint[..., Any] | ASGI, *, workspace: str | None, source_root: str | Path | None
+    owner: WorkloadDefinition, *, workspace: str | None, source_root: str | Path | None
 ) -> Deployment:
     from lazycloud.control import api_client, require_workspace, resolve_control_client_config
     from lazycloud.session.deployment import AppFunctions, deploy_functions
 
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
     return deploy_functions(
-        [AppFunctions(app=owner._app_slug, functions=(owner,))],  # type: ignore[arg-type]
+        [AppFunctions(app=owner._app_slug, functions=(owner,))],
         client=api_client(config),
         workspace=require_workspace(config),
         source_root=source_root,
@@ -302,7 +276,7 @@ def _deploy_http(
 
 
 def _shell_http(
-    owner: Endpoint[..., Any] | ASGI,
+    owner: WorkloadDefinition,
     *,
     workspace: str | None,
     container_id: str | None,
@@ -317,7 +291,7 @@ def _shell_http(
     if container_id:
         return shell.create_existing(container_id, sync_dir=sync_dir)
     release = prepare_release(
-        owner,  # type: ignore[arg-type]
+        owner,
         client=api_client(config),
         workspace=require_workspace(config),
         terminal=owner.terminal,
@@ -326,37 +300,28 @@ def _shell_http(
 
 
 @dataclass
-class ASGI:
+class ASGI(HttpWorkload, WorkloadOptions):
     kind: ClassVar[DeploymentKind] = DeploymentKind.Asgi
+    http_kind: ClassVar[str] = "asgi"
     app: Callable[..., Awaitable[Any]] | Callable[..., Any]
     _app_slug: str
     name: str = "asgi"
-    image: Image = field(default_factory=Image)
     route: str = "/"
     domain: str | None = None
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY
-    disk: str | None = None
-    gpu: GpuInput = None
-    gpu_count: int = 0
     timeout_seconds: int | None = 180
     workers: int = 1
     concurrent_requests: int = 1
     keep_warm_seconds: int = 180
     max_pending_tasks: int = 100
-    authorized: bool = True
+    authorized: bool | None = True
     callback_url: str | None = None
-    env: dict[str, str] = field(default_factory=dict)
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
     on_start: LifecycleHookInput = None
     autoscaler: Autoscaler | Mapping[str, Any] | None = None
     task_policy: TaskPolicy | Mapping[str, Any] | None = None
     checkpoint_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
-    region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
     terminal: Terminal | None = field(default=None, init=False, repr=False)
     _handler_reference_target: Callable[..., Any] | None = field(
         default=None,
@@ -368,16 +333,7 @@ class ASGI:
     def __post_init__(self) -> None:
         self._handler_reference_target = self.app
         update_wrapper(self, self.app)
-        self.image = self.image or Image()
-        self.env = dict(self.env or {})
-        self.secrets = list(self.secrets or [])
-        self.volumes = volume_mounts(self.volumes or ())
-        check_workload_options(self)
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        if not is_local():
-            return self.local(*args, **kwargs)
-        raise EndpointOperationError(ENDPOINT_DIRECT_CALL_ERROR)
+        WorkloadOptions.__post_init__(self)
 
     def local(self, *args: Any, **kwargs: Any) -> Any:
         if _is_asgi_call(args, kwargs):
@@ -388,46 +344,18 @@ class ASGI:
     def resource_name(self) -> str:
         return self.name
 
-    _http_kind = "asgi"
-
-    def effective_timeout_seconds(self) -> int | None:
-        return _effective_timeout_seconds(self.task_policy, self.timeout_seconds)
-
-    def handler_reference(self) -> str:
-        """The `module:qualname` the runner imports."""
-        return self._handler_reference()
-
     def workload_spec(
         self, *, handler: str, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
-        """The API definition of this app for an uploaded source and a ready image."""
         return http_workload_spec(
             self,
-            kind=self._http_kind,
+            kind=self.http_kind,
             handler=handler,
             source_sha256=source_sha256,
             image=image,
             concurrency=self.concurrent_requests,
             keep_warm=self.keep_warm_seconds,
             max_pending_tasks=self.max_pending_tasks,
-        )
-
-    def deploy(
-        self, *, workspace: str | None = None, source_root: str | Path | None = None
-    ) -> Deployment:
-        """Deploy this app into its LazyCloud app without touching other workloads."""
-        return _deploy_http(self, workspace=workspace, source_root=source_root)
-
-    def serve(self, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
-        """Run a preview container that follows the working tree until Ctrl+C."""
-        from lazycloud.abstractions.serve import serve_workload
-
-        return serve_workload(
-            self,
-            kind=self._http_kind,
-            authorized=self.authorized is not False,
-            timeout=timeout,
-            sync_dir=sync_dir or ".",
         )
 
     def request(
@@ -446,7 +374,7 @@ class ASGI:
         """Send one request to a route of the running preview or the deployment."""
         url, token, timeout = resolve_url(
             self,
-            kind=self._http_kind,
+            kind=self.http_kind,
             options=InvocationOptions(
                 target=target,
                 deployment_name=deployment_name,
@@ -465,19 +393,6 @@ class ASGI:
             timeout_seconds=timeout,
         )
 
-    def shell(
-        self,
-        *,
-        workspace: str | None = None,
-        container_id: str | None = None,
-        sync_dir: str | None = None,
-    ) -> ShellSession:
-        """Open a shell container of this app's working-tree release, or `container_id`."""
-        return _shell_http(self, workspace=workspace, container_id=container_id, sync_dir=sync_dir)
-
-    def set_handler(self, handler: str) -> None:
-        self._handler_reference_override = handler
-
     def _handler_reference(self) -> str:
         if self._handler_reference_override:
             return self._handler_reference_override
@@ -491,7 +406,7 @@ class RealtimeASGI(ASGI):
         super().__post_init__()
         self.app = _RealtimeWebSocketApp(self.app)
 
-    _http_kind = "realtime"
+    http_kind: ClassVar[str] = "realtime"
 
 
 class _RealtimeWebSocketApp:

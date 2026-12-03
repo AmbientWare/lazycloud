@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
-from uuid import UUID
 
 import typer
 
 from lazycloud._terminal.streams import console
+from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.output import emit, json_output_enabled, print_payload, table
 from lazycloud.cli.control import api_session
 from lazycloud.clients.endpoints import http_request_logs, list_http_requests
@@ -49,11 +49,7 @@ def requests_logs(
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     client, selected = api_session(workspace=workspace)
-    try:
-        request = UUID(request_id)
-    except ValueError as exc:
-        raise typer.BadParameter("a request id is a UUID") from exc
-    entries = http_request_logs(client, selected, request)
+    entries = http_request_logs(client, selected, parse_id(request_id, "REQUEST_ID"))
     if json_output_enabled(ctx):
         print_payload(ctx, [entry.model_dump(mode="json") for entry in entries])
         return

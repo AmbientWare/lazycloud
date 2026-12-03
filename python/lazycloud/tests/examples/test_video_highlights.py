@@ -31,7 +31,6 @@ from video_highlights.transcript import Segment, Transcript
 
 KEY = "whsec_test-signing-key"
 
-# Ten-second segments with a one-second pause between them, then silence to 300 seconds.
 TRANSCRIPT = Transcript(
     language="en",
     duration_seconds=300.0,

@@ -1,5 +1,3 @@
-"""Which app or workload `lazycloud deploy` selects from a file or handler reference."""
-
 from __future__ import annotations
 
 import sys
@@ -7,19 +5,16 @@ from pathlib import Path
 
 import pytest
 from lazycloud.cli.handler_workflows import HandlerLoadError
-from lazycloud.cli.main import build_public_cli
-from typer.testing import CliRunner, Result
+from typer.testing import Result
 
 from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi) -> FakeApi:
-    """A working directory whose deploy previews answer every app's plan."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
 
@@ -35,7 +30,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi) 
 
 
 def _preview(target: str) -> Result:
-    return CliRunner().invoke(cli, ["deploy", target, "--diff"])
+    return invoke_cli("deploy", target, "--diff")
 
 
 def _planned(api: FakeApi) -> list[tuple[str, list[str]]]:

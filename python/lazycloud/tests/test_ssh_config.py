@@ -84,7 +84,6 @@ def test_a_full_sync_removes_only_this_workspaces_stale_hosts(tmp_path: Path) ->
 def test_ssh_runs_the_hidden_commands_of_the_running_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An older `lazycloud` first on PATH must not answer for this one.
     stale = tmp_path / "lazycloud"
     stale.write_text("#!/bin/sh\necho \"No such command '$1'\" >&2\nexit 2\n")
     stale.chmod(0o755)

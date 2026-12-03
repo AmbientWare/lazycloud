@@ -61,8 +61,6 @@ def test_the_diff_shows_changed_lines_within_its_budget() -> None:
 
 
 class Monitor:
-    """Drives check_watch the way the deployed function does, with one page and one model."""
-
     def __init__(self, verdict: Verdict) -> None:
         self.snapshots: dict[str, Any] = {}
         self.page = "Starter $10"

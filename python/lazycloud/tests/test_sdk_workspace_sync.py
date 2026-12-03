@@ -67,7 +67,6 @@ def test_workspace_syncer_writes_the_filtered_tree_then_follows_changes(
         (source / "pkg" / "worker.py").unlink()
         assert rewritten.wait(10) and deleted.wait(10)
     finally:
-        # A stop that does not wake the follow loop never returns.
         stopping = threading.Thread(target=syncer.stop, daemon=True)
         stopping.start()
         stopping.join(10)

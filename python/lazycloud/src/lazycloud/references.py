@@ -34,15 +34,15 @@ def dotted_reference(func: Callable[..., Any]) -> str:
     return f"{_module_name_from_source(func, name)}:{name}"
 
 
-def _bound_instance_reference(target: object) -> str:
-    """Name the module attribute an instance handler is bound to.
+@dataclass(frozen=True, order=True, slots=True)
+class _ModuleBinding:
+    in_installed_package: bool
+    module_name: str
+    attribute: str
 
-    Deploying an ASGI app means deploying the object a module exposes, so the
-    reference has to be discovered from the binding rather than read off the
-    object. Candidates are ordered so the same object always yields the same
-    reference, and framework-internal bindings never win over user modules.
-    """
-    candidates: list[tuple[bool, str, str]] = []
+
+def _bound_instance_reference(target: object) -> str:
+    bindings: list[_ModuleBinding] = []
     for module_name, module in list(sys.modules.items()):
         if module is None or module_name.startswith("_"):
             continue
@@ -52,15 +52,21 @@ def _bound_instance_reference(target: object) -> str:
             continue
         for attribute, value in namespace.items():
             if value is target and not attribute.startswith("_"):
-                candidates.append((_is_installed_module(module), module_name, attribute))
-    if not candidates:
+                bindings.append(
+                    _ModuleBinding(_is_installed_module(module), module_name, attribute)
+                )
+    if not bindings:
         raise HandlerReferenceError(
             "cannot build a deployable handler reference for an application instance: "
             "it is not bound to a module attribute. Assign it at module level, or "
             "deploy the module attribute that holds it."
         )
-    _, module_name, attribute = min(candidates)
-    return f"{module_name}:{attribute}"
+    binding = _user_module_first_then_by_name(bindings)
+    return f"{binding.module_name}:{binding.attribute}"
+
+
+def _user_module_first_then_by_name(bindings: list[_ModuleBinding]) -> _ModuleBinding:
+    return min(bindings)
 
 
 def _is_installed_module(module: Any) -> bool:

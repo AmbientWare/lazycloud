@@ -4,20 +4,14 @@ import json
 from pathlib import Path
 
 import pytest
-from lazycloud.cli.main import build_public_cli
 from lazycloud.cli.main import start as client_start
-from typer.testing import CliRunner
 
 from tests.api_server import ApiRequest, FakeApi, Reply, json_reply
-
-client_cli = build_public_cli()
+from tests.cli import invoke_cli
 
 
 def test_interactive_shell_rejects_json_output_before_creating_a_session() -> None:
-    result = CliRunner().invoke(
-        client_cli,
-        ["--json", "shell", "--container-id", "container-1"],
-    )
+    result = invoke_cli("--json", "shell", "--container-id", "container-1")
 
     assert result.exit_code != 0
     assert "--json cannot be used with an interactive shell" in result.output
@@ -78,7 +72,7 @@ def test_run_displays_python_results_without_json_conversion(
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    result = CliRunner().invoke(client_cli, ["run", "python_results:main"])
+    result = invoke_cli("run", "python_results:main")
     assert result.exit_code == 0, result.output
     assert "array([1, 2, 3])" in result.stdout
     assert "PythonResult()" in result.stdout
@@ -95,7 +89,7 @@ def test_run_json_preserves_values_and_reports_unsupported_results_without_stdou
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    result = CliRunner().invoke(client_cli, ["--json", "run", "json_results:plain"])
+    result = invoke_cli("--json", "run", "json_results:plain")
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"value": [1, None, 3]}
     with pytest.raises(SystemExit) as raised:
@@ -117,8 +111,8 @@ def test_ls_reads_plain_and_scheme_volume_paths_and_follows_pages(fake_api: Fake
             return json_reply({"files": [second]})
         return json_reply({"files": [entry], "next_cursor": "c2"})
 
-    plain = CliRunner().invoke(client_cli, ["--json", "ls", "myvol/subdir"])
-    schemed = CliRunner().invoke(client_cli, ["--json", "ls", "lazycloud://myvol/subdir"])
+    plain = invoke_cli("--json", "ls", "myvol/subdir")
+    schemed = invoke_cli("--json", "ls", "lazycloud://myvol/subdir")
 
     assert plain.exit_code == 0, plain.output
     assert [item["path"] for item in json.loads(plain.stdout)] == ["subdir/a.txt", "subdir/b.txt"]

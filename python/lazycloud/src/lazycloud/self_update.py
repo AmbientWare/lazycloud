@@ -1,10 +1,3 @@
-"""Decide how the installed client upgrades itself.
-
-The distribution is ``lazycloud-client``; the import and command stay
-``lazycloud``. The installer that put it here is the one that can replace it,
-so the upgrade command follows the installation rather than a fixed tool.
-"""
-
 from __future__ import annotations
 
 import os
@@ -79,7 +72,6 @@ def detect_installation(
     home: Path,
     cwd: Path,
 ) -> Installation:
-    """Name the installer that owns ``prefix`` and the command that upgrades it."""
     resolved_prefix = prefix.resolve()
     if _within(resolved_prefix, _uv_tool_dir(environ, home)):
         return Installation(

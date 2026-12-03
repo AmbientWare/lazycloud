@@ -1,5 +1,3 @@
-"""Responsive, safe collection views for terminal output."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence

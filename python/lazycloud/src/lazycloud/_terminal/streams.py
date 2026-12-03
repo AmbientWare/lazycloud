@@ -10,7 +10,6 @@ _json_output_active = ContextVar("lazycloud_cli_json_output_active", default=Fal
 
 
 def set_json_output(enabled: bool) -> None:
-    """Reserve stdout for JSON and route decorative output to stderr."""
     _json_output_active.set(enabled)
 
 

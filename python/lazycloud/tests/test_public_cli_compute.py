@@ -1,5 +1,3 @@
-"""`lazycloud compute` and `lazycloud machine` on the public API's compute operations."""
-
 from __future__ import annotations
 
 import json
@@ -7,22 +5,16 @@ import shlex
 from pathlib import Path
 
 import pytest
-from lazycloud._terminal.streams import console
-from lazycloud.cli.main import build_public_cli, start
-from typer.testing import CliRunner
+from lazycloud.cli.main import start
 
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
+from tests.cli import invoke_cli
+from tests.records import NOW
 
-NOW = "2026-09-30T12:00:00Z"
 MACHINE_ID = "0192f0a0-0000-7000-8000-0000000000aa"
 
-cli = build_public_cli()
 
-
-@pytest.fixture(autouse=True)
-def wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tables keep every column on one line."""
-    monkeypatch.setattr(console, "width", 200)
+pytestmark = pytest.mark.usefixtures("wide_console")
 
 
 def _machine(name: str, *, index: int = 0, **extra: object) -> dict[str, object]:
@@ -78,8 +70,6 @@ def _instance(index: int, **extra: object) -> dict[str, object]:
 
 
 def _paged(key: str, items: list[dict[str, object]]):
-    """A route serving `items` two per page by index cursor."""
-
     def route(request: ApiRequest) -> Reply:
         assert request.query["limit"] == ["100"]
         start = int(request.query.get("cursor", ["0"])[0])
@@ -100,14 +90,14 @@ def test_compute_status_summarizes_the_workspace(fake_api: FakeApi) -> None:
     }
     fake_api.route("GET", "/v1/workspaces/platform/compute")(lambda _: json_reply(summary))
 
-    shown = CliRunner().invoke(cli, ["compute", "status", "--workspace", "platform"])
+    shown = invoke_cli("compute", "status", "--workspace", "platform")
     assert shown.exit_code == 0, shown.output
     assert "123456789012" in shown.stdout
     assert "1 ready, 2 pending" in shown.stdout
     assert "degraded" not in shown.stdout
 
     payload = json.loads(
-        CliRunner().invoke(cli, ["--json", "compute", "status", "--workspace", "platform"]).stdout
+        invoke_cli("--json", "compute", "status", "--workspace", "platform").stdout
     )
     assert payload["connection"] == {"account_id": "123456789012", "phase": "ready"}
     assert payload["instances"] == {"total": 3, "ready": 1, "pending": 2, "degraded": 0}
@@ -115,7 +105,7 @@ def test_compute_status_summarizes_the_workspace(fake_api: FakeApi) -> None:
 
     summary["connection"] = None
     summary["instances"] = {"total": 1, "ready": 0, "pending": 0, "degraded": 1}
-    platform = CliRunner().invoke(cli, ["compute", "status", "--workspace", "platform"])
+    platform = invoke_cli("compute", "status", "--workspace", "platform")
     assert "not connected" in platform.stdout
     assert "0 ready, 1 degraded" in platform.stdout
 
@@ -143,23 +133,23 @@ def test_compute_instances_and_workloads_follow_every_page(fake_api: FakeApi) ->
     ]
     fake_api.route("GET", "/v1/workspaces/team/compute/workloads")(_paged("workloads", workloads))
 
-    listed = CliRunner().invoke(cli, ["compute", "instances"])
+    listed = invoke_cli("compute", "instances")
     assert listed.exit_code == 0, listed.output
     for value in ("g6.xlarge", "bootstrap_timed_out", "Waiting for the agent", "booting"):
         assert value in listed.stdout
-    payload = json.loads(CliRunner().invoke(cli, ["--json", "compute", "instances"]).stdout)
+    payload = json.loads(invoke_cli("--json", "compute", "instances").stdout)
     assert [item["instance_id"] for item in payload["instances"]] == [
         item["instance_id"] for item in instances
     ]
 
-    shown = CliRunner().invoke(cli, ["compute", "workloads"])
+    shown = invoke_cli("compute", "workloads")
     assert shown.exit_code == 0, shown.output
     assert "train" in shown.stdout and "gpu-1" in shown.stdout and "etl" in shown.stdout
-    payload = json.loads(CliRunner().invoke(cli, ["--json", "compute", "workloads"]).stdout)
+    payload = json.loads(invoke_cli("--json", "compute", "workloads").stdout)
     assert [item["name"] for item in payload["workloads"]] == ["train", "serve", "etl"]
 
     fake_api.route("GET", "/v1/compute/instances")(lambda _: json_reply({"instances": []}))
-    empty = CliRunner().invoke(cli, ["compute", "instances"])
+    empty = invoke_cli("compute", "instances")
     assert "No compute instances found." in empty.stdout
 
 
@@ -182,44 +172,39 @@ def test_machine_list_update_and_remove(fake_api: FakeApi) -> None:
             return error_reply("not_found", "machine not found: missing", 404)
         return 204, {}, b""
 
-    listed = CliRunner().invoke(cli, ["machine", "list"])
+    listed = invoke_cli("machine", "list")
     assert listed.exit_code == 0, listed.output
     for value in ("gpu-1", "team, dev", "L4", "joining", "cpu-1", "failed"):
         assert value in listed.stdout
-    rows = json.loads(CliRunner().invoke(cli, ["--json", "machine", "list"]).stdout)
+    rows = json.loads(invoke_cli("--json", "machine", "list").stdout)
     assert [row["name"] for row in rows] == ["gpu-1", "gpu-2", "cpu-1"]
 
-    updated = CliRunner().invoke(
-        cli,
-        [
-            "--json",
-            "machine",
-            "update",
-            "gpu-1",
-            "--workspaces",
-            "dev, team",
-            "--workspaces",
-            "dev",
-        ],
+    updated = invoke_cli(
+        "--json",
+        "machine",
+        "update",
+        "gpu-1",
+        "--workspaces",
+        "dev, team",
+        "--workspaces",
+        "dev",
     )
     assert updated.exit_code == 0, updated.output
     (patch,) = fake_api.calls("PATCH", "/v1/machines/gpu-1")
     assert patch.json() == {"workspaces": ["dev", "team"]}
     assert json.loads(updated.stdout)["workspaces"] == ["dev", "team"]
-    card = CliRunner().invoke(cli, ["machine", "update", "gpu-1", "--workspaces", "dev"])
+    card = invoke_cli("machine", "update", "gpu-1", "--workspaces", "dev")
     assert "gpu-1" in card.stdout and "dev" in card.stdout
-    blank = CliRunner().invoke(cli, ["machine", "update", "gpu-1", "--workspaces", " , "])
+    blank = invoke_cli("machine", "update", "gpu-1", "--workspaces", " , ")
     assert blank.exit_code == 2
     assert len(fake_api.calls("PATCH", "/v1/machines/gpu-1")) == 2
 
-    removed = CliRunner().invoke(cli, ["--json", "machine", "remove", MACHINE_ID])
+    removed = invoke_cli("--json", "machine", "remove", MACHINE_ID)
     assert removed.exit_code == 0, removed.output
     assert json.loads(removed.stdout) == {"machine_id": MACHINE_ID, "removed": True}
     assert fake_api.calls("DELETE", f"/v1/machines/{MACHINE_ID}")
-    assert "Removed gpu-2." in CliRunner().invoke(cli, ["machine", "remove", "gpu-2"]).stdout
-    assert "machine not found" in str(
-        CliRunner().invoke(cli, ["machine", "remove", "missing"]).exception
-    )
+    assert "Removed gpu-2." in invoke_cli("machine", "remove", "gpu-2").stdout
+    assert "machine not found" in str(invoke_cli("machine", "remove", "missing").exception)
 
 
 def _serve_join(api: FakeApi, command: str) -> None:
@@ -234,32 +219,27 @@ def test_machine_join_runs_the_command_with_the_agent_flags(
     fake_api: FakeApi, tmp_path: Path
 ) -> None:
     recorded = tmp_path / "args"
-    # The server's command, standing in for the installer: it records the
-    # flags the CLI appends.
     _serve_join(fake_api, f'sh -c \'printf "%s\\n" "$@" > {shlex.quote(str(recorded))}\' join')
 
-    joined = CliRunner().invoke(
-        cli,
-        [
-            "machine",
-            "join",
-            "--name",
-            "gpu-1",
-            "--workspaces",
-            "team,dev",
-            "--gpu",
-            "L4",
-            "--max-cpu",
-            "4",
-            "--max-memory",
-            "16Gi",
-            "--max-gpus",
-            "1",
-            "--service-name",
-            "lazycloud agent",
-            "--state-dir",
-            str(tmp_path / "state dir"),
-        ],
+    joined = invoke_cli(
+        "machine",
+        "join",
+        "--name",
+        "gpu-1",
+        "--workspaces",
+        "team,dev",
+        "--gpu",
+        "L4",
+        "--max-cpu",
+        "4",
+        "--max-memory",
+        "16Gi",
+        "--max-gpus",
+        "1",
+        "--service-name",
+        "lazycloud agent",
+        "--state-dir",
+        str(tmp_path / "state dir"),
     )
 
     assert joined.exit_code == 0, joined.output
@@ -286,8 +266,6 @@ def test_machine_join_background_json_and_exit_codes(
     fake_api: FakeApi, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     recorded, outcome = tmp_path / "args", tmp_path / "outcome"
-    # The server's command, standing in for the installer: it records its
-    # flags, prints, then exits with the code in `outcome` or dies of SIGINT.
     _serve_join(
         fake_api,
         f'sh -c \'printf "%s\\n" "$@" > {shlex.quote(str(recorded))}; echo installing;'
@@ -319,7 +297,6 @@ def test_machine_join_background_json_and_exit_codes(
 
     code, out, err = join("0", "--json")
     assert code == 0, err
-    # Under --json the installer's output goes to stderr so stdout stays one document.
     assert json.loads(out) == {"status": "running"}
     assert "installing" in err
     assert recorded.read_text().splitlines() == [

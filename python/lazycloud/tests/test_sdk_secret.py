@@ -1,20 +1,15 @@
-"""Secret and `lazycloud secret` on the public API's secret operations."""
-
 from __future__ import annotations
 
 import json
 
 import pytest
 from lazycloud.abstractions.secret import Secret, SecretOperationError
-from lazycloud.cli.main import build_public_cli
-from typer.testing import CliRunner
 
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
+from tests.records import NOW
 
 SECRETS = "/v1/workspaces/team/secrets"
-NOW = "2026-09-30T12:00:00Z"
 
 
 def _secret(name: str) -> dict[str, object]:
@@ -89,26 +84,24 @@ def test_secret_lifecycle_and_errors(secrets_api: FakeApi) -> None:
 
 
 def test_cli_masks_values_unless_revealed_and_lists_every_page(secrets_api: FakeApi) -> None:
-    runner = CliRunner()
     for name in ("A_KEY", "B_KEY", "C_KEY"):
-        assert runner.invoke(cli, ["secret", "create", name, f"value-of-{name}"]).exit_code == 0
+        assert invoke_cli("secret", "create", name, f"value-of-{name}").exit_code == 0
 
-    masked = runner.invoke(cli, ["secret", "show", "A_KEY"])
+    masked = invoke_cli("secret", "show", "A_KEY")
     assert masked.exit_code == 0
     assert "********" in masked.stdout
     assert "value-of-A_KEY" not in masked.stdout
-    # A masked show never fetches the value.
     assert not secrets_api.calls("GET", SECRETS + "/A_KEY/value")
 
-    revealed = runner.invoke(cli, ["--json", "secret", "show", "A_KEY", "--reveal"])
+    revealed = invoke_cli("--json", "secret", "show", "A_KEY", "--reveal")
     assert json.loads(revealed.stdout)["value"] == "value-of-A_KEY"
 
-    listed = runner.invoke(cli, ["--json", "secret", "list"])
+    listed = invoke_cli("--json", "secret", "list")
     rows = json.loads(listed.stdout)
     assert [row["name"] for row in rows] == ["A_KEY", "B_KEY", "C_KEY"]
     assert {row["value"] for row in rows} == {"********"}
 
-    modified = runner.invoke(cli, ["--json", "secret", "modify", "B_KEY", "new"])
+    modified = invoke_cli("--json", "secret", "modify", "B_KEY", "new")
     assert json.loads(modified.stdout) == {"name": "B_KEY", "updated": True}
-    deleted = runner.invoke(cli, ["--json", "secret", "delete", "C_KEY"])
+    deleted = invoke_cli("--json", "secret", "delete", "C_KEY")
     assert json.loads(deleted.stdout) == {"name": "C_KEY", "deleted": True}

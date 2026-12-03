@@ -4,8 +4,6 @@ from enum import Enum
 
 
 class StringEnum(str, Enum):
-    """String-valued enum with stable value-based string formatting."""
-
     __str__ = str.__str__
 
 

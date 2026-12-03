@@ -1,17 +1,13 @@
-"""`lazycloud cloud` on the public API's AWS connection operations."""
-
 from __future__ import annotations
 
 import json
 
 import pytest
-from lazycloud._terminal.streams import console
-from lazycloud.cli.main import build_public_cli
-from typer.testing import CliRunner
 
 from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
+from tests.cli import invoke_cli
+from tests.records import NOW
 
-NOW = "2026-09-30T12:00:00Z"
 ACCOUNT = "123456789012"
 ROLE = "arn:aws:iam::123456789012:role/platform-management"
 EXTERNAL_ID = "customer-test-external-id-0123456789abcdef"
@@ -20,17 +16,12 @@ CREATE_STACK_URL = (
     "#/stacks/quickcreate?stackName=lazycloud-connection"
 )
 
-cli = build_public_cli()
 
-
-@pytest.fixture(autouse=True)
-def wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(console, "width", 200)
+pytestmark = pytest.mark.usefixtures("wide_console")
 
 
 @pytest.fixture(autouse=True)
 def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The links the CLI opened in a browser."""
     links: list[str] = []
 
     def open_link(url: str) -> bool:
@@ -39,10 +30,6 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr("lazycloud.cli.resources.webbrowser.open", open_link)
     return links
-
-
-def _no_sleep(_seconds: float) -> None:
-    return None
 
 
 def _authorization(**extra: object) -> dict[str, object]:
@@ -73,11 +60,8 @@ def _connection(phase: str, **extra: object) -> dict[str, object]:
 
 
 class _Connection:
-    """The AWS connection routes over one mutable connection."""
-
     def __init__(self, api: FakeApi, current: dict[str, object] | None) -> None:
         self.current = current
-        # What the next GETs return, in order; then `current` again.
         self.upcoming: list[dict[str, object] | None] = []
         api.route("GET", "/v1/aws-connection")(self.get)
         api.route("DELETE", "/v1/aws-connection")(self.delete)
@@ -113,36 +97,31 @@ def test_cloud_connect_opens_the_stack_in_the_aws_console(
             201,
         )
 
-    bare = CliRunner().invoke(cli, ["cloud", "connect"])
+    bare = invoke_cli("cloud", "connect")
     assert bare.exit_code != 0
-    assert CliRunner().invoke(cli, ["cloud", "connect", "aws"]).exit_code != 0
+    assert invoke_cli("cloud", "connect", "aws").exit_code != 0
     assert not fake_api.requests
 
-    managed = CliRunner().invoke(cli, ["cloud", "connect", "aws", "--account-id", ACCOUNT])
+    managed = invoke_cli("cloud", "connect", "aws", "--account-id", ACCOUNT)
     assert managed.exit_code == 0, managed.output
     assert "AWS authorization required" in managed.stdout
     assert CREATE_STACK_URL in managed.stdout
     assert opened == [CREATE_STACK_URL]
     assert fake_api.calls("POST", "/v1/aws-connection")[-1].json() == {"account_id": ACCOUNT}
 
-    as_json = CliRunner().invoke(
-        cli, ["--json", "cloud", "connect", "aws", "--account-id", ACCOUNT]
-    )
+    as_json = invoke_cli("--json", "cloud", "connect", "aws", "--account-id", ACCOUNT)
     assert json.loads(as_json.stdout)["authorization"]["console_url"] == CREATE_STACK_URL
     assert opened == [CREATE_STACK_URL]
 
-    existing = CliRunner().invoke(
-        cli,
-        [
-            "--json",
-            "cloud",
-            "connect",
-            "aws",
-            "--account-id",
-            ACCOUNT,
-            "--role-arn",
-            ROLE,
-        ],
+    existing = invoke_cli(
+        "--json",
+        "cloud",
+        "connect",
+        "aws",
+        "--account-id",
+        ACCOUNT,
+        "--role-arn",
+        ROLE,
     )
     assert existing.exit_code == 0, existing.output
     assert json.loads(existing.stdout)["authorization"]["external_id"] == EXTERNAL_ID
@@ -150,9 +129,7 @@ def test_cloud_connect_opens_the_stack_in_the_aws_console(
         "account_id": ACCOUNT,
         "role_arn": ROLE,
     }
-    shown = CliRunner().invoke(
-        cli, ["cloud", "connect", "aws", "--account-id", ACCOUNT, "--role-arn", ROLE]
-    )
+    shown = invoke_cli("cloud", "connect", "aws", "--account-id", ACCOUNT, "--role-arn", ROLE)
     assert EXTERNAL_ID in shown.stdout
     assert opened == [CREATE_STACK_URL]
 
@@ -167,14 +144,14 @@ def test_cloud_authorize_opens_the_pending_stack(fake_api: FakeApi, opened: list
         ),
     )
 
-    shown = CliRunner().invoke(cli, ["cloud", "authorize"])
+    shown = invoke_cli("cloud", "authorize")
 
     assert shown.exit_code == 0, shown.output
     assert CREATE_STACK_URL in shown.stdout
     assert opened == [CREATE_STACK_URL]
 
     connection.current = _connection("ready", available_actions=["reconnect", "remove"])
-    assert CliRunner().invoke(cli, ["cloud", "authorize"]).exit_code != 0
+    assert invoke_cli("cloud", "authorize").exit_code != 0
     assert opened == [CREATE_STACK_URL]
 
 
@@ -201,26 +178,26 @@ def test_cloud_reconnect_cancel_and_retry(fake_api: FakeApi, opened: list[str]) 
         )
     )
 
-    started = CliRunner().invoke(cli, ["cloud", "reconnect", "--role-arn", ROLE])
+    started = invoke_cli("cloud", "reconnect", "--role-arn", ROLE)
     assert started.exit_code == 0, started.output
     assert "Replacement authorization required" in started.stdout
     assert "reconnect pending" in started.stdout
     assert opened == [CREATE_STACK_URL]
     assert fake_api.calls("POST", "/v1/aws-connection/reconnect")[-1].json() == {"role_arn": ROLE}
-    CliRunner().invoke(cli, ["cloud", "reconnect"])
+    invoke_cli("cloud", "reconnect")
     assert fake_api.calls("POST", "/v1/aws-connection/reconnect")[-1].json() == {}
 
-    cancelled = CliRunner().invoke(cli, ["cloud", "cancel-reconnect"])
+    cancelled = invoke_cli("cloud", "cancel-reconnect")
     assert cancelled.exit_code == 0, cancelled.output
     assert "Reconnect cancelled" in cancelled.stdout
     assert "Serving workloads." in cancelled.stdout
 
-    retried = CliRunner().invoke(cli, ["cloud", "retry"])
+    retried = invoke_cli("cloud", "retry")
     assert retried.exit_code == 0, retried.output
     assert "Cloud action retried" in retried.stdout
     assert "Open AWS" in retried.stdout
     assert "https://console.aws.amazon.com/x" in retried.stdout
-    payload = json.loads(CliRunner().invoke(cli, ["--json", "cloud", "retry"]).stdout)
+    payload = json.loads(invoke_cli("--json", "cloud", "retry").stdout)
     assert payload["phase"] == "action_required"
 
 
@@ -238,12 +215,12 @@ def test_cloud_validate_reports_failure_after_printing(fake_api: FakeApi) -> Non
     ]
     fake_api.route("POST", "/v1/aws-connection/validate")(lambda _: json_reply(result[0]))
 
-    failed = CliRunner().invoke(cli, ["cloud", "validate"])
+    failed = invoke_cli("cloud", "validate")
     assert failed.exit_code == 1
     assert "AWS validation failed" in failed.stdout
     assert "assume_role_denied: The role does not trust the platform." in failed.stdout
 
-    as_json = CliRunner().invoke(cli, ["--json", "cloud", "validate"])
+    as_json = invoke_cli("--json", "cloud", "validate")
     assert as_json.exit_code == 1
     payload = json.loads(as_json.stdout)
     assert payload["pending_authorization"]["error_code"] == "assume_role_denied"
@@ -251,24 +228,22 @@ def test_cloud_validate_reports_failure_after_printing(fake_api: FakeApi) -> Non
     result[0] = _connection(
         "ready", detail="Serving workloads.", active_authorization=_authorization()
     )
-    passed = CliRunner().invoke(cli, ["cloud", "validate"])
+    passed = invoke_cli("cloud", "validate")
     assert passed.exit_code == 0, passed.output
     assert "AWS authorization validated" in passed.stdout
     assert "Serving workloads." in passed.stdout
 
 
+@pytest.mark.usefixtures("no_sleep")
 def test_cloud_status_shows_and_waits_for_a_phase(
     fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connection = _Connection(fake_api, None)
-    monkeypatch.setattr("lazycloud.cli.resources.time.sleep", _no_sleep)
 
-    none = CliRunner().invoke(cli, ["cloud", "status"])
+    none = invoke_cli("cloud", "status")
     assert none.exit_code == 0, none.output
     assert "No cloud account is connected." in none.stdout
-    assert json.loads(CliRunner().invoke(cli, ["--json", "cloud", "status"]).stdout) == {
-        "connection": None
-    }
+    assert json.loads(invoke_cli("--json", "cloud", "status").stdout) == {"connection": None}
 
     connection.current = _connection("validating", detail="Checking AWS authorization.")
     connection.upcoming = [
@@ -276,38 +251,37 @@ def test_cloud_status_shows_and_waits_for_a_phase(
         _connection("validating", detail="Checking AWS authorization."),
         _connection("ready", detail="Serving workloads."),
     ]
-    watched = CliRunner().invoke(
-        cli, ["cloud", "status", "--watch", "--until", "ready", "--interval", "0.2"]
-    )
+    watched = invoke_cli("cloud", "status", "--watch", "--until", "ready", "--interval", "0.2")
     assert watched.exit_code == 0, watched.output
     assert watched.stdout.count("Checking AWS authorization.") == 2
     assert "Serving workloads." in watched.stdout
 
-    assert CliRunner().invoke(cli, ["cloud", "status", "--until", "ready"]).exit_code == 2
-    assert CliRunner().invoke(cli, ["cloud", "status", "--watch"]).exit_code == 2
+    assert invoke_cli("cloud", "status", "--until", "ready").exit_code == 2
+    assert invoke_cli("cloud", "status", "--watch").exit_code == 2
 
 
+@pytest.mark.usefixtures("no_sleep")
 def test_cloud_disconnect_waits_for_removal(
     fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch, opened: list[str]
 ) -> None:
     connection = _Connection(fake_api, _connection("ready"))
-    monkeypatch.setattr("lazycloud.cli.resources.time.sleep", _no_sleep)
 
-    started = CliRunner().invoke(cli, ["--json", "cloud", "disconnect"])
+    started = invoke_cli("--json", "cloud", "disconnect")
     assert started.exit_code == 0, started.output
     assert json.loads(started.stdout)["connection"]["phase"] == "disconnect_draining"
 
     connection.upcoming = [_connection("ready"), None]
-    waited = CliRunner().invoke(cli, ["cloud", "disconnect", "--wait", "--open"])
+    waited = invoke_cli("cloud", "disconnect", "--wait", "--open")
     assert waited.exit_code == 0, waited.output
     assert "disconnect draining" in waited.stdout
     assert "AWS account removed" in waited.stdout
     assert opened == []
 
-    missing = CliRunner().invoke(cli, ["cloud", "disconnect"])
+    missing = invoke_cli("cloud", "disconnect")
     assert "does not have an AWS account connection" in str(missing.exception)
 
 
+@pytest.mark.usefixtures("no_sleep")
 def test_cloud_disconnect_that_needs_the_customer_fails_and_opens_the_action(
     fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch, opened: list[str]
 ) -> None:
@@ -322,9 +296,8 @@ def test_cloud_disconnect_that_needs_the_customer_fails_and_opens_the_action(
     )
     connection = _Connection(fake_api, _connection("ready"))
     connection.upcoming = [_connection("ready"), recovery]
-    monkeypatch.setattr("lazycloud.cli.resources.time.sleep", _no_sleep)
 
-    result = CliRunner().invoke(cli, ["cloud", "disconnect", "--wait", "--open"])
+    result = invoke_cli("cloud", "disconnect", "--wait", "--open")
 
     assert result.exit_code == 1, result.output
     assert opened == ["https://console.aws.amazon.com/cloudformation/final"]
@@ -347,11 +320,11 @@ def test_cloud_forget_lists_what_stays_in_aws(fake_api: FakeApi) -> None:
     ]
     fake_api.route("POST", "/v1/aws-connection/forget")(lambda _: json_reply({"left_in_aws": left}))
 
-    unconfirmed = CliRunner().invoke(cli, ["cloud", "forget"])
+    unconfirmed = invoke_cli("cloud", "forget")
     assert unconfirmed.exit_code != 0
     assert not fake_api.requests
 
-    forgotten = CliRunner().invoke(cli, ["cloud", "forget", "--yes"])
+    forgotten = invoke_cli("cloud", "forget", "--yes")
     assert forgotten.exit_code == 0, forgotten.output
     for value in (
         "lazycloud-connection",

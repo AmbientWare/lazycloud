@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,7 @@ from image_studio.gallery import (
 from image_studio.generation import Aspect, GenerateRequest, Style
 from image_studio.progress import JobEvent, JobProgress, JobStage, describe_job
 
-NOW = datetime(2026, 10, 9, 12, tzinfo=UTC)
+NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
 KEY = "a-studio-key-for-tests"
 
 

@@ -3,14 +3,12 @@ from __future__ import annotations
 import io
 import json
 import sys
-from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.cli.main import build_public_cli, start
-from lazycloud.config import ClientProfile, get_profile, reset_settings_cache, set_profile
-from typer.testing import CliRunner
+from lazycloud.cli.main import start
+from lazycloud.config import ClientProfile, get_profile, set_profile
+from pydantic import SecretStr
 
 from tests.api_server import (
     TOKEN,
@@ -19,22 +17,16 @@ from tests.api_server import (
     Reply,
     error_reply,
     json_reply,
-    running_fake_api,
 )
-
-cli = build_public_cli()
+from tests.cli import invoke_cli
 
 
 class _Terminal(io.StringIO):
-    """Standard input typed at an interactive terminal."""
-
     def isatty(self) -> bool:
         return True
 
 
 class _Workspaces:
-    """The workspace routes of the API over an in-memory list."""
-
     def __init__(self, api: FakeApi, *names: str) -> None:
         self.items: dict[str, dict[str, object]] = {}
         for name in names:
@@ -96,44 +88,35 @@ class _Workspaces:
 
 
 @pytest.fixture
-def api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeApi]:
-    monkeypatch.setenv("LAZYCLOUD_HOME", str(tmp_path / "state"))
-    for name in (
-        "LAZYCLOUD_ENDPOINT",
-        "LAZYCLOUD_PROFILE",
-        "LAZYCLOUD_TOKEN",
-        "LAZYCLOUD_WORKSPACE",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    reset_settings_cache()
-    with running_fake_api() as fake:
-        yield fake
-    reset_settings_cache()
+def api(fake_api: FakeApi, monkeypatch: pytest.MonkeyPatch) -> FakeApi:
+    for name in ("LAZYCLOUD_ENDPOINT", "LAZYCLOUD_TOKEN", "LAZYCLOUD_WORKSPACE"):
+        monkeypatch.delenv(name)
+    return fake_api
 
 
 def _profile(api: FakeApi, workspace: str) -> None:
-    set_profile(ClientProfile(endpoint=api.url, workspace=workspace, token=TOKEN))
+    set_profile(ClientProfile(endpoint=api.url, workspace=workspace, token=SecretStr(TOKEN)))
 
 
 def test_workspace_create_and_rename_keep_the_profile_selected(api: FakeApi) -> None:
     _Workspaces(api, "default")
     _profile(api, "default")
 
-    created = CliRunner().invoke(cli, ["--json", "workspace", "create", "review"])
+    created = invoke_cli("--json", "workspace", "create", "review")
     assert created.exit_code == 0, created.output
     assert json.loads(created.stdout)["name"] == "review"
     assert get_profile(apply_env=False).workspace == "review"
     (create,) = api.calls("POST", "/v1/workspaces")
     assert create.json() == {"name": "review"}
 
-    renamed = CliRunner().invoke(cli, ["--json", "workspace", "rename", "renamed"])
+    renamed = invoke_cli("--json", "workspace", "rename", "renamed")
     assert renamed.exit_code == 0, renamed.output
     assert json.loads(renamed.stdout)["name"] == "renamed"
     assert get_profile(apply_env=False).workspace == "renamed"
     (rename,) = api.calls("PATCH", "/v1/workspaces/review")
     assert rename.json() == {"name": "renamed"}
 
-    listed = CliRunner().invoke(cli, ["--json", "workspace", "list"])
+    listed = invoke_cli("--json", "workspace", "list")
     assert [w["name"] for w in json.loads(listed.stdout)["workspaces"]] == ["default", "renamed"]
 
 
@@ -141,12 +124,12 @@ def test_workspace_create_in_a_cloud_names_the_cloud(api: FakeApi) -> None:
     _Workspaces(api, "default")
     _profile(api, "default")
 
-    created = CliRunner().invoke(cli, ["--json", "workspace", "create", "review", "--cloud", "aws"])
+    created = invoke_cli("--json", "workspace", "create", "review", "--cloud", "aws")
     assert created.exit_code == 0, created.output
     (request,) = api.calls("POST", "/v1/workspaces")
     assert request.json() == {"name": "review", "cloud": "aws"}
 
-    refused = CliRunner().invoke(cli, ["workspace", "create", "other", "--cloud", "gcp"])
+    refused = invoke_cli("workspace", "create", "other", "--cloud", "gcp")
     assert isinstance(refused.exception, ClientError)
     assert "unsupported cloud 'gcp'; connected clouds: aws" in str(refused.exception)
     assert len(api.calls("POST", "/v1/workspaces")) == 1
@@ -156,12 +139,12 @@ def test_workspace_use_selects_only_an_accessible_workspace(api: FakeApi) -> Non
     _Workspaces(api, "default", "team")
     _profile(api, "default")
 
-    selected = CliRunner().invoke(cli, ["--json", "workspace", "use", "team"])
+    selected = invoke_cli("--json", "workspace", "use", "team")
     assert selected.exit_code == 0, selected.output
     assert json.loads(selected.stdout)["current"] is True
     assert get_profile(apply_env=False).workspace == "team"
 
-    missing = CliRunner().invoke(cli, ["--json", "workspace", "use", "missing"])
+    missing = invoke_cli("--json", "workspace", "use", "missing")
     assert missing.exit_code == 1
     assert get_profile(apply_env=False).workspace == "team"
 
@@ -179,7 +162,7 @@ def test_workspace_delete_requires_the_exact_name_and_selects_a_fallback(
     assert "confirmation did not match" in capsys.readouterr().err
     assert not api.calls("DELETE", "/v1/workspaces/review")
 
-    deleted = CliRunner().invoke(cli, ["--json", "workspace", "delete", "review", "--yes"])
+    deleted = invoke_cli("--json", "workspace", "delete", "review", "--yes")
     assert deleted.exit_code == 0, deleted.output
     assert json.loads(deleted.stdout) == {
         "current": "default",
@@ -197,9 +180,8 @@ def test_workspace_create_refuses_an_environment_owned_selection(
     _Workspaces(api, "default")
     _profile(api, "default")
     monkeypatch.setenv("LAZYCLOUD_WORKSPACE", "environment")
-    reset_settings_cache()
 
-    result = CliRunner().invoke(cli, ["--json", "workspace", "create", "review"])
+    result = invoke_cli("--json", "workspace", "create", "review")
 
     assert result.exit_code == 1
     assert not api.calls("POST", "/v1/workspaces")

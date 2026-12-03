@@ -12,8 +12,6 @@ TESTS_DIR = Path(__file__).resolve().parent
 
 @pytest.mark.parametrize("version", ["3.10", "3.11", "3.12", "3.13", "3.14"])
 def test_managed_runtime_serves_the_protocol_in_a_slim_image(version: str) -> None:
-    """Opt-in: set LAZYCLOUD_TEST_RUNTIME_DIR to a deploy/local/build-runtime.sh output."""
-
     root = os.environ.get(RUNTIME_DIR_ENV)
     if not root:
         pytest.skip(f"{RUNTIME_DIR_ENV} names no built runtime")

@@ -1,21 +1,20 @@
 from __future__ import annotations
 
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from lazycloud.exceptions import ConfigurationError
 
-# Declaring an app imports this module; the clients load only when used.
 if TYPE_CHECKING:
     from lazycloud.clients.api import ApiClient
     from lazycloud.clients.storage import StorageClient
     from lazycloud.clients.workloads import WorkloadsClient
 
-# Set by the platform in every workload container.
 CONTAINER_API_ENV = "LAZYCLOUD_CONTAINER_API"
 
 _CONTROL_WORKSPACE: ContextVar[str | None] = ContextVar(
@@ -42,10 +41,33 @@ class ControlClientConfigMixin:
         )
 
 
-class ResourceControlBinding(ControlClientConfigMixin, Generic[ClientT]):
+class ControlClientBinding(ControlClientConfigMixin, ABC, Generic[ClientT]):
     __slots__ = ()
 
     client: ClientT | None
+
+    @property
+    def control_client(self) -> ClientT:
+        if self.client is None:
+            self.client = self._connect(self._config())
+        return self.client
+
+    @abstractmethod
+    def _connect(self, config: ControlClientConfig) -> ClientT: ...
+
+
+@dataclass(slots=True)
+class ResourceControlBinding(ControlClientBinding[ClientT]):
+    client: ClientT | None = field(default=None, init=False, repr=False)
+    endpoint: str | None = field(default=None, init=False, repr=False)
+    token: str | None = field(default=None, init=False, repr=False)
+    timeout_seconds: float = field(default=10.0, init=False, repr=False)
+
+
+@dataclass(slots=True)
+class StorageControlBinding(ResourceControlBinding["StorageClient"]):
+    def _connect(self, config: ControlClientConfig) -> StorageClient:
+        return storage_client(config)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +76,6 @@ class ControlClientConfig:
     token: str | None
     workspace: str
     timeout_seconds: float
-    # The container API socket, inside a workload container without a token.
     container_api: str | None = None
 
 
@@ -65,14 +86,11 @@ def resolve_control_client_config(
     workspace: str | None = None,
     timeout_seconds: float = 10.0,
 ) -> ControlClientConfig:
-    """Explicit arguments, then the workspace scope, then the profile and its env overrides."""
     from lazycloud.config import get_profile
 
     profile = get_profile()
     selected_workspace = workspace if workspace is not None else _CONTROL_WORKSPACE.get()
-    selected_token = token if token is not None else profile.token or None
-    # Inside a workload container the platform serves the API on a socket and
-    # knows the caller; a configured token or endpoint still takes precedence.
+    selected_token = token if token is not None else profile.token.get_secret_value() or None
     container_api = os.environ.get(CONTAINER_API_ENV, "").strip() or None
     if selected_token is not None or (endpoint or "").strip():
         container_api = None
@@ -88,7 +106,6 @@ def resolve_control_client_config(
 
 
 def endpoint_url(endpoint: str, *, tls: bool) -> str:
-    """The endpoint as a base URL; a bare host takes its scheme from `tls`."""
     selected = endpoint.strip()
     if not selected:
         raise ConfigurationError("the control plane endpoint cannot be empty")
@@ -140,11 +157,6 @@ def require_workspace(config: ControlClientConfig) -> str:
 
 @contextmanager
 def control_workspace_scope(workspace: str) -> Iterator[None]:
-    """Act in one workspace for the duration, or leave the choice unmade.
-
-    Blank is a caller who named none, which the control plane resolves, so it
-    is yielded through rather than refused.
-    """
     selected_workspace = workspace.strip()
     if not selected_workspace:
         yield
@@ -157,8 +169,11 @@ def control_workspace_scope(workspace: str) -> Iterator[None]:
 
 
 __all__ = [
+    "ControlClientBinding",
     "ControlClientConfig",
     "ControlClientConfigMixin",
+    "ResourceControlBinding",
+    "StorageControlBinding",
     "api_client",
     "control_workspace_scope",
     "endpoint_url",

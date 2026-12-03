@@ -1,5 +1,3 @@
-"""Complete Claude's first-run configuration after a devbox login."""
-
 CLAUDE_ONBOARDING_SCRIPT = r"""
 const fs = require('node:fs');
 const path = require('node:path');

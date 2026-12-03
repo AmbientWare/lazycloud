@@ -13,7 +13,6 @@ from typing import (
     ClassVar,
     Generic,
     ParamSpec,
-    TypeGuard,
     TypeVar,
     cast,
     overload,
@@ -23,7 +22,6 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from lazycloud._invocation import encode_arguments, prepare_arguments, serialize_result
-from lazycloud._shared import tasks as policies
 from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.deployment_records import (
@@ -35,25 +33,26 @@ from lazycloud._shared.deployment_records import (
     DEFAULT_WORKLOAD_PREEMPTIBLE,
     CpuRequest,
     MemoryRequest,
+    RequestAndLimit,
 )
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.function_payloads import FunctionPayloadEncoding
-from lazycloud._shared.gpu import GpuInput, gpu_preference
+from lazycloud._shared.gpu import gpu_preference
 from lazycloud._shared.image_building.python import python_minor_version
 from lazycloud._shared.resources import parse_memory_mib
-from lazycloud._shared.serialization import to_json_value
-from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskPolicy
-from lazycloud.abstractions.image import Image, ImageBuildResult
+from lazycloud._shared.serialization import is_list, is_tuple, to_json_value
+from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
+from lazycloud.abstractions.image import ImageBuildResult
 from lazycloud.abstractions.metadata import (
     LifecycleHookInput,
-    MachineInput,
     RetryPolicyInput,
     SchemaInput,
-    check_workload_options,
+    WorkloadOptions,
     lifecycle_hooks,
     retry_policy_config,
+    retry_policy_spec,
 )
-from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_mounts
+from lazycloud.abstractions.volume import VolumeExport, VolumeMount
 from lazycloud.aio import to_thread
 from lazycloud.client_contracts import build_client_contract
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
@@ -67,8 +66,6 @@ from lazycloud.progress import PendingProgressReporter
 from lazycloud.references import dotted_reference
 from lazycloud.session.interrupts import cancel_tasks, uninterrupted
 
-# Every container start declares functions; the API client, task session and
-# terminal load only when a call needs them.
 if TYPE_CHECKING:
     from collections.abc import Generator
 
@@ -88,9 +85,7 @@ if TYPE_CHECKING:
     from lazycloud.terminal import Terminal, TerminalStep
 
 
-# Inputs per submit request; the API rejects larger batches.
 MAX_SUBMIT_BATCH = 1000
-# How often a followed call reads its task while it waits to start.
 QUEUED_POLL_SECONDS = 1.0
 
 P = ParamSpec("P")
@@ -102,24 +97,52 @@ class FunctionOperationError(SdkError):
 
 
 class _Unset:
-    """Marks a field whose default is built on first read."""
+    pass
 
 
 _UNSET = _Unset()
 
 
+class HandlerCallable(Generic[P, R]):
+    local_encoding: ClassVar[FunctionPayloadEncoding]
+    func: Callable[P, R]
+    name: str | None
+    inputs: SchemaInput
+    outputs: SchemaInput
+
+    @property
+    def resource_name(self) -> str:
+        return self.name or self.func.__name__
+
+    def local(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        if self.inputs is None:
+            return serialize_result(self.func, self.func(*args, **kwargs), self.outputs)
+        return self.invoke_arguments(args, kwargs)
+
+    def invoke_arguments(
+        self,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        encoding: FunctionPayloadEncoding | None = None,
+    ) -> R:
+        prepared_args, prepared_kwargs = prepare_arguments(
+            self.func, args, kwargs, self.inputs, encoding=encoding or self.local_encoding
+        )
+        return serialize_result(
+            self.func, self.func(*prepared_args, **prepared_kwargs), self.outputs
+        )
+
+
 @dataclass
-class Function(Generic[P, R]):
+class Function(HandlerCallable[P, R], WorkloadOptions):
+    local_encoding: ClassVar[FunctionPayloadEncoding] = FunctionPayloadEncoding.Cloudpickle
     kind: ClassVar[DeploymentKind] = DeploymentKind.Function
     func: Callable[P, R]
     _app_slug: str
-    image: Image = field(default_factory=Image)
     name: str | None = None
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_FUNCTION_MEMORY
-    disk: str | None = None
-    gpu: GpuInput = None
-    gpu_count: int = 0
     timeout_seconds: int | None = DEFAULT_FUNCTION_TIMEOUT_SECONDS
     concurrency: int = 1
     in_process: bool = False
@@ -132,9 +155,6 @@ class Function(Generic[P, R]):
     retry_delay_seconds: float | None = None
     callback_url: str | None = None
     authorized: bool | None = DEFAULT_FUNCTION_AUTHORIZED
-    env: dict[str, str] = field(default_factory=dict)
-    secrets: list[str] = field(default_factory=list)
-    volumes: list[VolumeMount] = field(default_factory=list)
     on_start: LifecycleHookInput = None
     on_running: LifecycleHookInput = None
     on_success: LifecycleHookInput = None
@@ -145,12 +165,7 @@ class Function(Generic[P, R]):
     task_policy: TaskPolicy | None = None
     inputs: SchemaInput = None
     outputs: SchemaInput = None
-    docker_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
-    region: str | None = None
-    availability_zone: str = ""
-    machine: MachineInput = None
-    metadata: dict[str, Any] = field(default_factory=dict)
     client: ApiClient | None = field(default=None, init=False, repr=False)
     workspace: str | None = field(default=None, init=False)
     _terminal: Terminal | _Unset | None = field(default=_UNSET, init=False, repr=False)
@@ -158,14 +173,9 @@ class Function(Generic[P, R]):
 
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
-        self.image = self.image or Image()
-        self.env = dict(self.env or {})
-        self.secrets = list(self.secrets or [])
-        self.volumes = volume_mounts(self.volumes or ())
         if self.task_policy is not None:
             self.task_policy = TaskPolicy.model_validate(self.task_policy)
-        self.metadata = dict(self.metadata or {})
-        check_workload_options(self)
+        WorkloadOptions.__post_init__(self)
 
     @property
     def terminal(self) -> Terminal | None:
@@ -180,44 +190,18 @@ class Function(Generic[P, R]):
     def terminal(self, value: Terminal | None) -> None:
         self._terminal = value
 
-    @property
-    def resource_name(self) -> str:
-        return self.name or self.func.__name__
-
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
         return self.local(*args, **kwargs)
 
-    def local(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        if self.inputs is None:
-            return serialize_result(self.func, self.func(*args, **kwargs), self.outputs)
-        return self.invoke_arguments(args, kwargs)
-
-    def invoke_arguments(
-        self,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        *,
-        encoding: FunctionPayloadEncoding = FunctionPayloadEncoding.Cloudpickle,
-    ) -> R:
-        prepared_args, prepared_kwargs = prepare_arguments(
-            self.func, args, kwargs, self.inputs, encoding=encoding
-        )
-        return serialize_result(
-            self.func, self.func(*prepared_args, **prepared_kwargs), self.outputs
-        )
-
     def handler_reference(self) -> str:
-        """The `module:qualname` the runner imports."""
         return dotted_reference(self.func)
 
     def workload_spec(
         self, *, handler: str, source_sha256: str, image: ImageBuildResult
     ) -> WorkloadSpec:
-        """The API definition of this function for an uploaded source and a ready image."""
-
         spec = base_workload_spec(self, kind="function", source_sha256=source_sha256, image=image)
         spec["handler"] = handler
-        spec["retry_policy"] = _retry_policy_spec(self._retry_policy())
+        spec["retry_policy"] = retry_policy_spec(self._retry_policy())
         spec["concurrency"] = self.concurrency
         timeout_seconds = self._effective_timeout_seconds()
         if timeout_seconds is not None:
@@ -425,7 +409,6 @@ class Function(Generic[P, R]):
         with self._task_step() as step:
             events = client.run_task(workspace, self._app_slug, self.resource_name, request)
             try:
-                # Ctrl-C waits for admission so the admitted task can be cancelled.
                 admitted, interrupted = uninterrupted(lambda: next(events, None))
             except SdkError as exc:
                 error = self._admission_error(exc, workspace)
@@ -450,11 +433,6 @@ class Function(Generic[P, R]):
         step: TerminalStep,
         events: Generator[TaskRunEvent, None, None] | None = None,
     ) -> Any:
-        """Print the task's output and wait for it; anything that ends the wait early cancels it.
-
-        `events` is the rest of its run stream; a task the stream leaves
-        unfinished is followed through its logs.
-        """
         from lazycloud._terminal.formatting import short_id
         from lazycloud.contracts.api import TaskStatus
         from lazycloud.session.task import TERMINAL_STATUSES, decode_payload
@@ -497,9 +475,6 @@ class Function(Generic[P, R]):
     def _read_run(
         self, events: Iterator[TaskRunEvent]
     ) -> tuple[TaskView | None, Payload | None, int]:
-        """Print the stream's log entries; return the last task state, its result
-        and the last entry id. A dropped stream returns what arrived before the drop.
-        """
         from lazycloud.clients.api import is_transient
 
         view: TaskView | None = None
@@ -529,15 +504,11 @@ class Function(Generic[P, R]):
             raise FunctionOperationError(msg)
         client, workspace = self._session()
         if is_local():
-            # A preview that stopped since its record was written is
-            # forgotten here, and the working-tree release is prepared before
-            # any Task step so its output reads in order.
             self._preview(workspace, client)
             self._release_id(workspace)
         return client, workspace
 
     def _target(self, workspace: str) -> dict[str, UUID]:
-        """The release a call from here runs on, or the task it runs under."""
         from lazycloud.session.task import parent_task_id
 
         if is_local():
@@ -563,8 +534,6 @@ class Function(Generic[P, R]):
         for start in range(0, len(inputs), MAX_SUBMIT_BATCH):
             request = SubmitTasksRequest(inputs=inputs[start : start + MAX_SUBMIT_BATCH], **target)
             try:
-                # Ctrl-C waits for the request, so the tasks it admitted are
-                # known and cancelled rather than left running.
                 response, interrupted = uninterrupted(
                     lambda request=request: client.submit_tasks(
                         workspace, self._app_slug, self.resource_name, request
@@ -587,11 +556,6 @@ class Function(Generic[P, R]):
         return tasks
 
     def _release_id(self, workspace: str) -> UUID:
-        """The release this process calls.
-
-        That is the preview `lazycloud serve` runs from this machine, or else
-        the working-tree release, prepared on first use.
-        """
         preview = self._preview(workspace)
         if preview is not None:
             return preview
@@ -601,7 +565,6 @@ class Function(Generic[P, R]):
         return self._release[1]
 
     def _preview(self, workspace: str, client: ApiClient | None = None) -> UUID | None:
-        """The running preview of this function started from this machine, if any."""
         from lazycloud.abstractions.serve import read_serve_preview
 
         record = read_serve_preview(
@@ -659,12 +622,6 @@ class Function(Generic[P, R]):
 
 @dataclass
 class _QueuedTaskWatcher:
-    """Reads a followed task about once a second until it starts.
-
-    The log stream says nothing while a task waits, so this keeps the Task
-    step's status and the pending notice current until the task runs.
-    """
-
     task: Task
     step: TerminalStep
     reporter: PendingProgressReporter
@@ -690,7 +647,6 @@ class _QueuedTaskWatcher:
 
         task_id = UUID(self.task.task_id)
         status: TaskStatus | None = None
-        # Sleep first: a call that finishes within one interval needs no read.
         while not self._stopped.wait(QUEUED_POLL_SECONDS):
             try:
                 view = self.task.client.get_task(self.task.workspace, task_id)
@@ -706,42 +662,13 @@ class _QueuedTaskWatcher:
                     return
 
 
-# The failures each retryable status names: a failed task raised or lost
-# its container, a timed-out one ran past its timeout. No other status ends
-# an attempt.
-_RETRY_ON: dict[policies.TaskStatus, tuple[str, ...]] = {
-    policies.TaskStatus.Failed: ("user_error", "lost"),
-    policies.TaskStatus.Timeout: ("timeout",),
-}
-
-
-def _retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:
-    """The API retry policy; `retry_on_statuses` becomes the failures retried."""
-    spec = policy.model_dump(
-        mode="json",
-        include={"max_attempts", "delay_seconds", "backoff", "max_delay_seconds"},
-        exclude_none=True,
-    )
-    if set(policy.retry_on_statuses) == set(DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE):
-        return spec
-    kinds = [kind for status in policy.retry_on_statuses for kind in _RETRY_ON.get(status, ())]
-    if kinds:
-        spec["retry_on"] = list(dict.fromkeys(kinds))
-    else:
-        # Nothing it names can end an attempt, so no attempt follows another.
-        spec["max_attempts"] = 1
-    return spec
-
-
 def _map_args(input_value: Any) -> tuple[Any, ...]:
-    if _is_invocation_tuple(input_value) or _is_invocation_list(input_value):
+    if is_tuple(input_value) or is_list(input_value):
         return tuple(input_value)
     return (input_value,)
 
 
 def _volume_spec(volume: VolumeMount) -> dict[str, Any]:
-    """The API mount of a volume, or of a cloud bucket whose keys are the
-    workspace secrets its config names."""
     spec: dict[str, Any] = {
         "name": volume.name,
         "mount_path": volume.mount_path,
@@ -761,7 +688,6 @@ def _memory_mib(value: str | int) -> int:
 
 
 def placement_fields(owner: Any, *, preemptible: bool | None = None) -> dict[str, Any]:
-    """The machine, region, zone and market a workload sets; empty runs anywhere."""
     placement: dict[str, Any] = {}
     if owner.machine:
         placement["machine"] = owner.machine
@@ -788,7 +714,6 @@ def base_workload_spec(
     image: ImageBuildResult,
     preemptible: bool | None = None,
 ) -> dict[str, Any]:
-    """The API fields every workload kind shares: identity, image, resources and placement."""
     spec: dict[str, Any] = {
         "kind": kind,
         "name": owner.resource_name,
@@ -803,21 +728,19 @@ def base_workload_spec(
     if gpu:
         spec["resources"]["gpu"] = list(gpu)
     if owner.gpu_count:
-        # Without gpu_count the server reserves one card per container.
         spec["resources"]["gpu_count"] = owner.gpu_count
     if owner.env:
         spec["environment"] = dict(owner.env)
-    if getattr(owner, "metadata", None):
+    if owner.metadata:
         spec["metadata"] = dict(owner.metadata)
     if owner.secrets:
         spec["secrets"] = list(dict.fromkeys(owner.secrets))
     if owner.volumes:
         spec["volumes"] = [_volume_spec(volume) for volume in owner.volumes]
-    if getattr(owner, "docker_enabled", False):
+    if owner.docker_enabled:
         spec["docker_enabled"] = True
     callback_url = normalize_callback_url(getattr(owner, "callback_url", None))
     if callback_url is not None:
-        # Each task, or each request of an HTTP workload, is called back once it ends.
         spec["callback_url"] = callback_url
     placement = placement_fields(owner, preemptible=preemptible)
     if placement:
@@ -836,42 +759,28 @@ def validated_workload_spec(
         raise error(f"{label} has invalid options: {exc}") from exc
 
 
-def _resources(cpu: Any, memory: Any, disk: str | None) -> dict[str, int]:
-    """Reservations, plus ceilings when `cpu` or `memory` is a `(reserve, limit)` pair.
-
-    `disk` limits the container's writable layer, such as "10Gi".
-    """
-    cpu = DEFAULT_CPU if cpu is None else cpu
-    memory = DEFAULT_FUNCTION_MEMORY if memory is None else memory
-    resources: dict[str, int] = {}
-    if isinstance(cpu, tuple | list):
-        reserve_cpu, limit_cpu = cast("tuple[float, float]", cpu)
-        resources["cpu_millis"] = round(float(reserve_cpu) * 1000)
-        resources["cpu_limit_millis"] = round(float(limit_cpu) * 1000)
-    else:
-        resources["cpu_millis"] = round(float(cpu) * 1000)
-    if isinstance(memory, tuple | list):
-        reserve, limit = cast("tuple[str | int, str | int]", memory)
-        resources["memory_mib"] = _memory_mib(reserve)
-        resources["memory_limit_mib"] = _memory_mib(limit)
-    else:
-        resources["memory_mib"] = _memory_mib(memory)
+def _resources(
+    cpu: CpuRequest | None, memory: MemoryRequest | None, disk: str | None
+) -> dict[str, int]:
+    cores = RequestAndLimit.parse(DEFAULT_CPU if cpu is None else cpu)
+    mebibytes = RequestAndLimit.parse(DEFAULT_FUNCTION_MEMORY if memory is None else memory)
+    resources = {
+        "cpu_millis": round(float(cores.request) * 1000),
+        "memory_mib": _memory_mib(mebibytes.request),
+    }
+    if cores.limit is not None:
+        resources["cpu_limit_millis"] = round(float(cores.limit) * 1000)
+    if mebibytes.limit is not None:
+        resources["memory_limit_mib"] = _memory_mib(mebibytes.limit)
     disk_mib = parse_memory_mib(disk)
     if disk_mib is not None:
         resources["disk_mib"] = disk_mib
     return resources
 
 
-def _is_invocation_list(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
-
-
-def _is_invocation_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
-    return isinstance(value, tuple)
-
-
 __all__ = [
     "Function",
     "FunctionOperationError",
+    "HandlerCallable",
     "VolumeExport",
 ]

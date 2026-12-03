@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 from lazycloud.references import source_root_handler_reference
 from lazycloud.source_sync import (
     SOURCE_IGNORE_FILE,
@@ -14,7 +15,6 @@ from lazycloud.source_sync import (
     build_source_package_archive,
     collect_source_files,
 )
-from lazycloud.values import cloudpickle_bytes
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 

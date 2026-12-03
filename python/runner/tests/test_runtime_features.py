@@ -1,5 +1,3 @@
-"""Lifecycle hooks, task lineage and in-process concurrency over the protocol."""
-
 from __future__ import annotations
 
 import json
@@ -182,7 +180,6 @@ def test_in_process_attempts_run_together_with_their_own_output(
             assert header["type"] == "succeeded", header
             results[header["attempt_id"]] = payload
 
-    # Both attempts reached the barrier, so they ran at once.
     assert {k: json.loads(v) for k, v in results.items()} == {"a": "a", "b": "b"}
     assert output == {
         "a": "stdout:a waiting\nstderr:a done\n",

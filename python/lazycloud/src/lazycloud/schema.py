@@ -17,7 +17,6 @@ from typing_extensions import Self, TypedDict
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud.json_contracts import JsonValue
 
-# Pillow loads when an image field handles a value, not when a schema names one.
 if TYPE_CHECKING:
     from PIL import Image as PILImage
 

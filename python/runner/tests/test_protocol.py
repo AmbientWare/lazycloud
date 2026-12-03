@@ -11,7 +11,7 @@ from typing import Any
 
 import cloudpickle
 import pytest
-from runner.invocation import cloudpickle_bytes
+from lazycloud._shared.function_payloads import cloudpickle_bytes
 
 HANDLERS = """
 import asyncio
@@ -105,7 +105,6 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "sdk_handlers.py").write_text(SDK_HANDLERS, encoding="utf-8")
     (tmp_path / "broken.py").write_text("def handler(:\n", encoding="utf-8")
     (tmp_path / "exits.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
-    # Lets this process unpickle exceptions defined in the user module.
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     return tmp_path
 
@@ -120,8 +119,6 @@ class _Upstream:
 
 
 def _with_upstream(value: object) -> bytes:
-    """Cloudpickle arguments the way the SDK refers to a pending call."""
-
     stream = io.BytesIO()
     pickler = cloudpickle.CloudPickler(stream)
     pickler.persistent_id = lambda item: (  # type: ignore[method-assign]

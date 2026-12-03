@@ -1,9 +1,3 @@
-"""Instances, container processes, files, ports, network, SSH and shells through the public API.
-
-Container operations reach the container's supervisor through the platform, so
-they answer only while the container runs.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
@@ -53,14 +47,10 @@ from lazycloud.contracts.api import (
     WorkloadKind,
 )
 
-# Added to a long poll's hold so the read does not time out first.
 _WAIT_MARGIN_SECONDS = 15.0
-# Snapshots and filesystem images answer once they are stored.
 _PUBLISH_TIMEOUT_SECONDS = 900.0
 _FILE_TRANSFER_TIMEOUT = 600.0
-# The header a truncated download carries.
 TRUNCATED_HEADER = "Lazycloud-Truncated"
-# The longest connectContainer and getProcess holds the API serves.
 CONNECT_WAIT_SECONDS = 60
 PROCESS_WAIT_SECONDS = 5.0
 
@@ -73,18 +63,13 @@ class FileContent:
 
 @dataclass
 class WorkloadsClient:
-    """The workload operations of one workspace."""
-
     api: ApiClient
     workspace: str
-
-    # Instances
 
     def create_instance(self, request: CreateInstanceRequest) -> Instance:
         return self.api._send(Instance, "POST", self._path("instances"), body=request)
 
     def connect(self, container_id: UUID, *, wait_seconds: int = 0) -> Instance:
-        """The ready container; `unavailable` while it starts, `conflict` once stopped."""
         return self.api._send(
             Instance,
             "POST",
@@ -96,7 +81,6 @@ class WorkloadsClient:
     def stream_output(
         self, container_id: UUID, *, after: int = 0, follow: bool = False
     ) -> Iterator[ContainerLogEntry]:
-        """What the container wrote outside task attempts; following ends once it stops."""
         return self.api._stream_lines(
             ContainerLogEntry,
             self._container(container_id, "output"),
@@ -132,8 +116,6 @@ class WorkloadsClient:
     def list_processes(self, container_id: UUID) -> ProcessList:
         return self.api._send(ProcessList, "GET", self._container(container_id, "processes"))
 
-    # Files
-
     def list_files(self, container_id: UUID, path: str) -> ContainerFileList:
         return self.api._send(
             ContainerFileList,
@@ -167,7 +149,6 @@ class WorkloadsClient:
     def upload_file(
         self, container_id: UUID, path: str, content: bytes, *, mode: int = 0o644
     ) -> None:
-        """Write a file and its parent directories; the server replaces it atomically."""
         self._raw(
             "PUT",
             self._container(container_id, "files", "content"),
@@ -200,8 +181,6 @@ class WorkloadsClient:
         self.api._send(
             None, "DELETE", self._container(container_id, "directories"), params={"path": path}
         )
-
-    # Ports, network and lifetime
 
     def expose_port(self, container_id: UUID, port: int) -> ContainerPort:
         return self.api._send(
@@ -244,8 +223,6 @@ class WorkloadsClient:
             read_timeout=_PUBLISH_TIMEOUT_SECONDS,
         )
 
-    # Sandboxes
-
     def list_sandboxes(
         self, *, app: str | None = None, limit: int = 100, cursor: str | None = None
     ) -> SandboxPage:
@@ -260,8 +237,6 @@ class WorkloadsClient:
         return self.api._send(
             SandboxStats, "GET", self._path("sandboxes", "stats"), params=_query(app=app)
         )
-
-    # Devboxes and SSH
 
     def devbox(self, app: str, name: str) -> Devbox:
         path = workload_path(self.workspace, app, WorkloadKind.pod, name, "devbox")
@@ -305,8 +280,6 @@ class WorkloadsClient:
             ),
         )
 
-    # WebSockets
-
     def shell_url(self, container_id: UUID, *, cols: int, rows: int, term: str) -> str:
         query = httpx.QueryParams({"cols": cols, "rows": rows, "term": term})
         return websocket_url(self.api.endpoint, f"{self._container(container_id, 'shell')}?{query}")
@@ -349,7 +322,6 @@ class WorkloadsClient:
 
 
 def websocket_url(endpoint: str, path: str) -> str:
-    """The ws:// or wss:// URL of an API path."""
     base = httpx.URL(endpoint.rstrip("/"))
     schemes = {"http": "ws", "https": "wss"}
     if base.scheme not in schemes:

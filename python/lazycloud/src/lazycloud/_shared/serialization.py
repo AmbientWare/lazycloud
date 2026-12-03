@@ -18,8 +18,6 @@ class _DataclassInstance(Protocol):
 
 
 def to_json_value(value: object) -> JsonValue:
-    """Convert one declared JSON-compatible value without coercing unsafe shapes."""
-
     return _to_json_value(value, active=set())
 
 
@@ -44,9 +42,9 @@ def _to_json_value(value: object, *, active: set[int]) -> JsonValue:
         return _to_json_value(serialized, active=active)
     if _is_dataclass_instance(value):
         return _convert_dataclass(value, active=active)
-    if _is_list(value):
+    if is_list(value):
         return _convert_sequence(value, active=active)
-    if _is_tuple(value):
+    if is_tuple(value):
         return _convert_sequence(value, active=active)
     if _is_mapping(value):
         return _convert_mapping(value, active=active)
@@ -54,8 +52,6 @@ def _to_json_value(value: object, *, active: set[int]) -> JsonValue:
 
 
 def _validate_source_structure(value: object, *, active: set[int]) -> None:
-    """Reject shapes that Pydantic's JSON mode would otherwise mask or coerce."""
-
     if isinstance(value, _SECRET_TYPES):
         raise ValueError("secret-bearing values are not JSON serializable")
     if isinstance(value, float) and not math.isfinite(value):
@@ -74,7 +70,7 @@ def _validate_source_structure(value: object, *, active: set[int]) -> None:
         finally:
             active.remove(identity)
         return
-    if _is_list(value) or _is_tuple(value):
+    if is_list(value) or is_tuple(value):
         identity = _enter_container(value, active)
         try:
             for item in value:
@@ -164,11 +160,11 @@ def _enter_container(value: object, active: set[int]) -> int:
     return identity
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
+def is_list(value: object) -> TypeGuard[list[object]]:
     return isinstance(value, list)
 
 
-def _is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
+def is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
     return isinstance(value, tuple)
 
 
@@ -180,4 +176,4 @@ def _is_dataclass_instance(value: object) -> TypeGuard[_DataclassInstance]:
     return dataclasses.is_dataclass(value) and not isinstance(value, type)
 
 
-__all__ = ["to_json_value"]
+__all__ = ["is_list", "is_tuple", "to_json_value"]

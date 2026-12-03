@@ -67,8 +67,6 @@ _GPU_ALIASES: tuple[tuple[str, str], ...] = (
 
 
 def normalize_gpu_type(value: str) -> str:
-    """Resolve a GPU label to a canonical model name, or return it unchanged."""
-
     raw = value.strip()
     if raw == "" or raw == "0":
         return NO_GPU
@@ -93,20 +91,6 @@ def normalize_gpu_type(value: str) -> str:
 
 
 def gpu_preference(value: GpuInput) -> tuple[str, ...]:
-    """The models a request accepts, best first, or empty for no GPU at all.
-
-    Strict where `normalize_gpu_type` is forgiving, and they are not the same
-    question. That one reads a label a worker or a provider reports and must
-    take whatever it is handed; this one reads what an author asked for, where
-    a name the platform cannot schedule has no honest reading. Accepted quietly
-    it becomes a workload that places nowhere and says `offer_unavailable` at
-    deploy time, hours from the line that caused it.
-
-    Order is the whole point of the sequence form. Earlier entries are
-    preferred, and `any` is only meaningful last, since nothing after "whatever
-    you have" can ever be reached.
-    """
-
     if value is None:
         return ()
     entries = [value] if isinstance(value, str) else list(value)
