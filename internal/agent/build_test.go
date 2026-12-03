@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,24 +72,21 @@ func buildCommand(registry, dockerfile string) *hostproto.ServerMessage {
 	}}}
 }
 
-func (e *env) buildOutcome() *hostproto.CompleteImageBuildRequest {
+func (e *env) firstBuildOutcome(container string) *hostproto.CompleteImageBuildRequest {
 	e.t.Helper()
-	select {
-	case outcome := <-e.server.builds:
-		return outcome
-	case <-time.After(5 * time.Minute):
-		e.t.Fatal("the build reported no outcome")
-		return nil
-	}
+	view := e.server.view
+	return awaited(e.t, view.awaitBuild, "the outcome of the build in "+container, func() *hostproto.CompleteImageBuildRequest {
+		if len(view.builds[container]) == 0 {
+			return nil
+		}
+		return view.builds[container][0]
+	})
 }
 
-func (e *env) noBuildOutcome(build string) {
-	e.t.Helper()
-	select {
-	case outcome := <-e.server.builds:
-		e.t.Fatalf("%s reported another outcome: %v", build, outcome)
-	default:
-	}
+func (e *env) buildOutcomes(container string) []*hostproto.CompleteImageBuildRequest {
+	e.server.view.mu.Lock()
+	defer e.server.view.mu.Unlock()
+	return slices.Clone(e.server.view.builds[container])
 }
 
 func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
@@ -103,9 +101,9 @@ func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
 	start := buildCommand(registry, "FROM "+base+built)
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
-	outcome := e.buildOutcome()
+	outcome := e.firstBuildOutcome(container)
 	digest := outcome.GetDigest()
-	if outcome.GetContainerId() != container || !strings.HasPrefix(digest, "sha256:") {
+	if !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
 	exit := session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
@@ -139,19 +137,22 @@ func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
 
 	start = buildCommand(registry, "FROM "+base+built)
 	start.GetStart().GetBuild().CacheRef = "127.0.0.1:1/lazycloud/cache:test"
+	container = start.GetStart().GetContainerId()
 	session.send(t, start)
-	if outcome := e.buildOutcome(); !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
+	if outcome := e.firstBuildOutcome(container); !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
 		t.Fatalf("a build whose cache export fails pushed no digest: %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
-	exit = session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
+	exit = session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED || exit.GetExitCode() == 0 {
 		t.Fatalf("the exit tells of the failed cache export: %v", exit)
 	}
-	e.noBuildOutcome("a build whose cache export failed")
+	if outcomes := e.buildOutcomes(container); len(outcomes) != 1 {
+		t.Fatalf("a build whose cache export failed reported another outcome: %v", outcomes)
+	}
 
 	start = buildCommand(registry, "FROM "+base+"\nRUN echo about to fail && exit 3\n")
 	session.send(t, start)
-	if failure := e.buildOutcome().GetFailure(); !strings.Contains(failure, "about to fail") {
+	if failure := e.firstBuildOutcome(start.GetStart().GetContainerId()).GetFailure(); !strings.Contains(failure, "about to fail") {
 		t.Fatalf("the failure carries the end of the output: %q", failure)
 	}
 	session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
@@ -165,7 +166,9 @@ func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
 	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_STOPPED {
 		t.Fatalf("a stopped build exits as stopped: %v", exit)
 	}
-	e.noBuildOutcome("a stopped build")
+	if outcomes := e.buildOutcomes(container); len(outcomes) != 0 {
+		t.Fatalf("a stopped build reported an outcome: %v", outcomes)
+	}
 	testkit.Eventually(t, "the build containers are removed after their exit reports", func() bool { return e.containers() == 0 })
 }
 
@@ -185,7 +188,7 @@ func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	start.GetStart().GetBuild().Secrets = map[string]string{"TOKEN": secret}
 	container := start.GetStart().GetContainerId()
 	session.send(t, start)
-	outcome := e.buildOutcome()
+	outcome := e.firstBuildOutcome(container)
 	if !strings.HasPrefix(outcome.GetDigest(), "sha256:") {
 		t.Fatalf("want a pushed digest, got %v\noutput:\n%s", outcome, e.server.buildOutput())
 	}
@@ -210,7 +213,7 @@ func TestAgentBuildSecretsReachOnlyTheStepThatMountsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := exec.CommandContext(t.Context(), "docker", "create", reference).Output()
+	created, err := exec.CommandContext(t.Context(), "docker", "create", "--label", e.label(), reference).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +252,7 @@ func TestAgentBuildCachesStayWithTheirWorkspace(t *testing.T) {
 		b := start.GetStart().GetBuild()
 		b.CacheWorkspaceId, b.CacheRef = workspace, registry+"/lazycloud/cache:"+cmp.Or(workspace, "shared")
 		session.send(t, start)
-		if outcome := e.buildOutcome(); outcome.GetDigest() == "" {
+		if outcome := e.firstBuildOutcome(start.GetStart().GetContainerId()); outcome.GetDigest() == "" {
 			t.Fatalf("workspace %s: %q failed: %s", workspace, step, outcome.GetFailure())
 		}
 		session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)

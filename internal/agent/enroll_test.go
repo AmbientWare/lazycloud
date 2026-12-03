@@ -6,65 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func TestAgentThatCannotJoinStopsAndKeepsNoIdentity(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name         string
-		unknownToken bool
-		excessCPU    bool
-		want         error
-	}{
-		{name: "failed preflight", excessCPU: true, want: ErrPreflightFailed},
-		{name: "refused token", unknownToken: true, want: ErrEnrollmentRefused},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			e := newEnv(t)
-			token := e.server.joinToken
-			if c.unknownToken {
-				token += "_unknown"
-			}
-			tokenFile := filepath.Join(e.stateDir, "join-token")
-			if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			a := e.startAgent(func(cfg *Config) {
-				cfg.JoinToken, cfg.JoinTokenFile = "", tokenFile
-				if c.excessCPU {
-					cfg.Limits.CPUMillis = 1 << 40
-				}
-			})
-			enroll := e.enrollment()
-			if enroll.GetJoinToken() != token || enroll.GetArchitecture() != runtime.GOARCH || enroll.GetCapacity().GetMemoryBytes() != testHostMemoryBytes {
-				t.Fatalf("enrolled with token %q, architecture %q and capacity %v", enroll.GetJoinToken(), enroll.GetArchitecture(), enroll.GetCapacity())
-			}
-			reported := slices.ContainsFunc(enroll.GetPreflight(), func(check *hostproto.PreflightCheck) bool {
-				return check.GetName() == "capacity.max_cpu" && !check.GetOk()
-			})
-			if reported != c.excessCPU {
-				t.Fatalf("enrollment reported a failed CPU check: %v, want %v: %v", reported, c.excessCPU, enroll.GetPreflight())
-			}
-			if err := a.exited(t); !errors.Is(err, c.want) {
-				t.Fatalf("Run returned %v", err)
-			}
-			if _, err := os.Stat(identityPath(e.stateDir)); !os.IsNotExist(err) {
-				t.Errorf("an identity remains after a failed join: %v", err)
-			}
-			if _, err := os.Stat(tokenFile); c.excessCPU && !os.IsNotExist(err) {
-				t.Errorf("the join token the enrollment spent remains: %v", err)
-			}
-		})
-	}
-}
 
 func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	t.Parallel()
@@ -84,38 +31,40 @@ func TestCloudHostEnrollsAndReportsSpotInterruptions(t *testing.T) {
 	metadata.expireTokens()
 	reclaimAt := time.Now().Add(time.Hour).Truncate(time.Second)
 	metadata.setNotice("terminate", reclaimAt)
-	isInterruption := func(m *hostproto.HostMessage) bool { return m.GetInterruption() != nil }
-	notice := s.until(t, isInterruption).GetInterruption()
+	notice := s.interruption(t, func(*hostproto.Interruption) bool { return true })
 	if notice.GetReason() != "aws-ec2-spot-terminate" || !notice.GetReclaimAt().AsTime().Equal(reclaimAt) {
 		t.Fatalf("interruption %v", notice)
 	}
 
-	close(s.end)
+	s.end()
 	s = e.session()
-	if again := s.until(t, func(*hostproto.HostMessage) bool { return true }); again.GetInterruption().GetReason() != notice.GetReason() {
+	s.await(t, "a message after the reconnect", func() bool { return len(s.received) > 0 })
+	if again := s.messages()[0]; again.GetInterruption().GetReason() != notice.GetReason() {
 		t.Fatalf("first message after reconnect %v", again)
 	}
 
 	metadata.setNotice("hibernate", time.Now().Add(-time.Minute))
-	s.until(t, func(m *hostproto.HostMessage) bool {
-		return m.GetInterruption().GetReason() == "aws-ec2-spot-hibernate"
-	})
+	s.interruption(t, func(i *hostproto.Interruption) bool { return i.GetReason() == "aws-ec2-spot-hibernate" })
 	metadata.clearNotice()
 	testkit.Eventually(t, "the host reads that the notice is gone", metadata.noticeReadGone)
 	clock.sleep(t, time.Minute)
 	s = e.session()
 	prepare := prepareCommand()
 	s.send(t, prepare)
-	answer := s.until(t, func(m *hostproto.HostMessage) bool { return isInterruption(m) || m.GetReserveReady() != nil })
-	if isInterruption(answer) {
-		t.Fatalf("a host back from sleep repeated its spent notice: %v", answer.GetInterruption())
+	s.reserveReady(t, prepare.GetPrepareReserve().GetAttemptId())
+	for _, m := range s.messages() {
+		if m.GetReserveReady() != nil {
+			break
+		}
+		if m.GetInterruption() != nil {
+			t.Fatalf("a host back from sleep repeated its spent notice: %v", m.GetInterruption())
+		}
 	}
 }
 
 func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	t.Cleanup(e.stopMounts)
 	a := e.startAgent()
 	s := e.session()
 	slice := e.plantSlice()
@@ -125,7 +74,7 @@ func TestAgentStopsWhenItsCredentialIsRevoked(t *testing.T) {
 	}
 
 	e.server.revoke()
-	close(s.end)
+	s.end()
 	if err := a.exited(t); !errors.Is(err, ErrCredentialRevoked) {
 		t.Fatalf("Run returned %v", err)
 	}

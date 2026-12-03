@@ -35,11 +35,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/moby/moby/client"
-	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/acceptance/convert"
 	"github.com/AmbientWare/lazycloud/internal/agent"
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/callbacks"
@@ -60,84 +60,70 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
-	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-const (
-	pythonVersion = "3.12"
-	testLabel     = "lazycloud.acceptance"
-)
+const pythonVersion = "3.12"
 
-var supervisorBinary, registry string
+var suite *agenttest.Suite
+
+var registry string
 
 var objectStore storage.Config
 
 var tlsStore storagetest.HTTPS
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "lcaccept")
-	if err != nil {
-		panic(err)
-	}
-	if supervisorBinary, err = supervisortest.Build(context.Background(), dir); err != nil {
-		panic(err)
-	}
-	address, stop, err := imagefstest.StartRegistry(context.Background())
-	if err != nil {
-		panic(err)
-	}
-	registry = address
-	if err := pushPythonBase(); err != nil {
-		stop()
-		panic(err)
-	}
-	store, removeStore, err := storagetest.Open(context.Background())
-	if err != nil {
-		stop()
-		panic(err)
-	}
-	objectStore = store
-	if tlsStore, err = storagetest.OpenTLS(context.Background(), dir); err != nil {
-		stop()
-		_ = removeStore(context.Background())
-		panic(err)
-	}
-	code := m.Run()
-	if err := removeRegistryImages(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		code = max(code, 1)
-	}
-	if err := removeStore(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the test buckets:", err)
-		code = max(code, 1)
-	}
-	stop()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(runTests(m))
 }
 
-func removeRegistryImages() error {
-	out, err := exec.CommandContext(context.Background(), "docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}} {{.ID}}").Output()
+func runTests(m *testing.M) (code int) {
+	ctx := context.Background()
+	var err error
+	if suite, err = agenttest.StartSuite(ctx, ".."); err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests cannot run on this machine:", err)
+		return 1
+	}
+	defer func() {
+		if err := suite.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+			code = max(code, 1)
+		}
+	}()
+	address, stop, err := imagefstest.StartRegistry(ctx)
 	if err != nil {
-		return fmt.Errorf("list images: %w", err)
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
 	}
-	removed := map[string]bool{}
-	for line := range strings.Lines(string(out)) {
-		repository, id, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !strings.HasPrefix(repository, registry+"/") || removed[id] {
-			continue
-		}
-		removed[id] = true
-		if out, err := exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", id).CombinedOutput(); err != nil {
-			return fmt.Errorf("remove %s: %w: %s", repository, err, out)
-		}
-		if exec.CommandContext(context.Background(), "docker", "image", "inspect", id).Run() == nil {
-			return fmt.Errorf("remove %s: it remains", repository)
-		}
+	defer stop()
+	registry = address
+	if err := pushPythonBase(); err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
 	}
-	return nil
+	store, removeStore, err := storagetest.Open(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
+	}
+	defer func() {
+		if err := removeStore(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "remove the test buckets:", err)
+			code = max(code, 1)
+		}
+	}()
+	objectStore = store
+	if tlsStore, err = storagetest.OpenTLS(ctx, suite.Dir); err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests:", err)
+		return 1
+	}
+	code = m.Run()
+	if err := imagefstest.RemovePulled(ctx, registry); err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance tests left images behind:", err)
+		code = max(code, 1)
+	}
+	return code
 }
 
 type platform struct {
@@ -154,7 +140,6 @@ type platform struct {
 	client    *http.Client
 	socketDir string
 	api       string
-	geesefs   string
 	newEdge   func(url, relay string) (*edge.Edge, error)
 	compute   *compute.Compute
 	images    *images.Images
@@ -400,21 +385,13 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 		t.Fatal(err)
 	}
 	p.socketDir = testkit.ShortDir(t)
-	geesefs, err := filepath.Abs("../bin/geesefs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(geesefs); err != nil {
-		geesefs = ""
-	}
-	p.geesefs = geesefs
 	p.dirs = t.TempDir()
 	// Cleanups run last first: this one stops everything before the
 	// database and directories go.
 	t.Cleanup(func() {
 		cancel()
 		wg.Wait()
-		removeContainers(t, p.dirs)
+		p.removeContainers()
 	})
 	return p
 }
@@ -439,9 +416,9 @@ func (p *platform) runAgent() {
 	p.wg.Go(func() {
 		err := agent.Run(p.ctx, agent.Config{
 			Server: p.hosts, StateDir: stateDir, SocketDir: p.socketDir, JoinToken: p.join,
-			RuntimeDir: runtime, SupervisorPath: supervisorBinary, OCIRuntime: imagefstest.OCIRuntime(),
-			GeeseFSPath: p.geesefs, TrustBundle: tlsStore.CA, ServerPlaintext: true, BuildNetwork: "host",
-			Labels: map[string]string{testLabel: p.t.Name()}, Version: "test", Logger: p.logger, Telemetry: tel, CommitAfter: agent.DefaultCommitAfter,
+			RuntimeDir: runtime, SupervisorPath: suite.Supervisor, OCIRuntime: imagefstest.OCIRuntime(),
+			GeeseFSPath: suite.GeeseFS, TrustBundle: tlsStore.CA, ServerPlaintext: true, BuildNetwork: "host",
+			Labels: map[string]string{imagefstest.Label: p.t.Name()}, Version: "test", Logger: p.logger, Telemetry: tel, CommitAfter: agent.DefaultCommitAfter,
 		})
 		if err != nil && p.ctx.Err() == nil {
 			p.t.Errorf("agent: %v", err)
@@ -465,54 +442,15 @@ func (p *platform) awaitHost() {
 	})
 }
 
-// removeContainers removes the workloads and their binds before the mount
-// containers, so GeeseFS exits on SIGTERM and leaves no dead FUSE mount.
-func removeContainers(t *testing.T, dirs string) {
+func (p *platform) removeContainers() {
 	docker, err := client.New(client.FromEnv)
 	if err != nil {
-		t.Logf("docker client: %v", err)
+		p.t.Errorf("docker client: %v", err)
 		return
 	}
 	defer func() { _ = docker.Close() }()
-	ctx := context.Background()
-	list, err := docker.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: client.Filters{}.Add("label", testLabel+"="+t.Name()),
-	})
-	if err != nil {
-		t.Logf("list containers: %v", err)
-		return
-	}
-	var platform []string
-	for _, c := range list.Items {
-		if c.Labels["lazycloud.kind"] == "" {
-			_, _ = docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
-		} else {
-			platform = append(platform, c.ID)
-		}
-	}
-	unmount(t, dirs, "/binds/")
-	var stops sync.WaitGroup
-	timeout := 10
-	for _, id := range platform {
-		stops.Go(func() {
-			_, _ = docker.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &timeout})
-			_, _ = docker.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
-		})
-	}
-	stops.Wait()
-	unmount(t, dirs, "")
-}
-
-func unmount(t *testing.T, dirs, part string) {
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		t.Logf("list mounts: %v", err)
-		return
-	}
-	for line := range strings.Lines(string(mounts)) {
-		if point := strings.Fields(line)[4]; strings.HasPrefix(point, dirs+"/") && strings.Contains(point, part) {
-			_ = unix.Unmount(point, unix.MNT_DETACH)
-		}
+	if err := agenttest.RemoveContainers(context.Background(), docker, imagefstest.Label+"="+p.t.Name(), p.dirs); err != nil {
+		p.t.Error(err)
 	}
 }
 

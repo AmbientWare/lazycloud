@@ -149,19 +149,8 @@ func TestAgentConvertsTheLayersTheServerNames(t *testing.T) {
 	start := buildCommand(registry, "FROM "+base+"\nRUN <<'LAZYCLOUD_STEP'\nhead -c 3000000 /dev/urandom > /proof\nLAZYCLOUD_STEP\n")
 	start.GetStart().GetBuild().CacheRef = ""
 	container := start.GetStart().GetContainerId()
-	exited := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-e.server.builds:
-			case <-exited:
-				return
-			}
-		}
-	}()
 	session.send(t, start)
 	session.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
-	close(exited)
 	mu.Lock()
 	defer mu.Unlock()
 	if server == nil {

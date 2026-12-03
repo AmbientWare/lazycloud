@@ -4,7 +4,9 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -22,6 +24,10 @@ func TestTheSnapshotterIsReplacedOnlyWhenIdle(t *testing.T) {
 	t.Cleanup(func() {
 		if err := hostproto.WriteFile(layersource.Binary, installed, 0o755); err != nil {
 			t.Error(err)
+			return
+		}
+		if out, err := exec.CommandContext(context.Background(), "systemctl", "restart", layersource.Unit).CombinedOutput(); err != nil {
+			t.Errorf("restart the installed snapshotter: %v: %s", err, out)
 		}
 	})
 	release := t.TempDir()
@@ -40,7 +46,7 @@ func TestTheSnapshotterIsReplacedOnlyWhenIdle(t *testing.T) {
 	e.running.stop()
 	e.startAgent(inRelease)
 	s = e.session()
-	s.adoptedReady(t, busy)
+	s.phase(t, busy, ready)
 	if running, _ := os.ReadFile(layersource.Binary); !bytes.Equal(running, installed) {
 		t.Fatal("the snapshotter was replaced while a container ran")
 	}

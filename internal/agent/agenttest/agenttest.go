@@ -1,4 +1,6 @@
-// Package agenttest builds agent release archives for tests.
+// Package agenttest gives tests agent release archives and, for the suites
+// that run on a host, the machine they need: its check, its reset and their
+// image fixtures.
 package agenttest
 
 import (

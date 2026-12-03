@@ -30,7 +30,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	cerrdefs "github.com/containerd/errdefs"
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	containertypes "github.com/moby/moby/api/types/container"
@@ -42,18 +41,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func testGeeseFS(t *testing.T) string {
-	t.Helper()
-	path, err := filepath.Abs("../../bin/geesefs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Skipf("volume mounts need GeeseFS at %s; run deploy/local/fetch-geesefs.sh", path)
-	}
-	return path
-}
 
 type testStore struct {
 	endpoint, region, bucket, accessKey, secretKey string
@@ -118,7 +105,7 @@ func (e *env) read(container, path string) string {
 
 func (e *env) mounters(all bool, container string) []containertypes.Summary {
 	e.t.Helper()
-	filters := client.Filters{}.Add("label", "lazycloud.agent="+e.id).Add("label", labelKind+"="+kindMount).
+	filters := client.Filters{}.Add("label", e.label()).Add("label", hostproto.KindLabel+"="+hostproto.MountKind).
 		Add("label", labelContainer+"="+container)
 	list, err := e.docker.ContainerList(context.Background(), client.ContainerListOptions{All: all, Filters: filters})
 	if err != nil {
@@ -180,16 +167,6 @@ func (e *env) killGeeseFS(id string) {
 	}
 }
 
-func (s *serverSession) adoptedExit(t *testing.T, container string) *hostproto.ContainerExit {
-	t.Helper()
-	for _, r := range s.hello.GetContainers() {
-		if r.GetContainerId() == container && r.GetPhase() == exited {
-			return r.GetExit()
-		}
-	}
-	return s.phase(t, container, exited).GetExit()
-}
-
 func copyFile(t *testing.T, src string, extra string) string {
 	t.Helper()
 	data, err := os.ReadFile(src)
@@ -205,11 +182,9 @@ func copyFile(t *testing.T, src string, extra string) string {
 
 func volumeEnv(t *testing.T, configure ...func(*Config)) (*env, *serverSession, testStore) {
 	t.Helper()
-	geesefs := testGeeseFS(t)
 	store := newTestStore(t)
 	e := newEnv(t)
-	t.Cleanup(e.stopMounts)
-	e.geesefs = geesefs
+	e.geesefs = suite.GeeseFS
 	e.startAgent(configure...)
 	return e, e.session(), store
 }
@@ -343,14 +318,9 @@ func TestLargeVolumeFilesReadWhole(t *testing.T) {
 	for _, name := range names[1:] {
 		reading[e.task(id, `{"args": ["sum", "/volumes/data/`+name+`"]}`)] = name
 	}
-	for range reading {
-		select {
-		case r := <-e.server.completions:
-			if name := reading[r.GetAttemptId()]; result(t, r) != sums[name] {
-				t.Fatalf("%s reads other bytes than were stored", name)
-			}
-		case <-time.After(testkit.WaitLimit):
-			t.Fatal("the files were not read")
+	for attempt, name := range reading {
+		if result(t, e.completion(attempt)) != sums[name] {
+			t.Fatalf("%s reads other bytes than were stored", name)
 		}
 	}
 
@@ -465,8 +435,10 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	reserveMounters(start, 2)
 	starting := start.GetStart().GetContainerId()
 	s.send(t, start)
-	testkit.Eventually(e.t, "the bucket mounts", func() bool {
-		return mounted(filepath.Join(e.stateDir, "mounts", mounterName(starting, 0)))
+	// GeeseFS can mount before Docker reports its container running, and
+	// the kill goes through Docker.
+	testkit.Eventually(e.t, "the bucket mounts and Docker runs its container", func() bool {
+		return mounted(filepath.Join(e.stateDir, "mounts", mounterName(starting, 0))) && len(e.mounters(false, starting)) == 1
 	})
 	e.killGeeseFS(e.mounter(starting).ID)
 	if r := s.settle(t, starting); r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
@@ -477,7 +449,6 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 
 func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	t.Parallel()
-	geesefs := testGeeseFS(t)
 	store := newTestStore(t)
 	target, err := url.Parse(store.endpoint)
 	if err != nil {
@@ -488,8 +459,7 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	store.endpoint = proxy.URL
 	bundle, _, _ := writeCertificate(t)
 	e := newEnv(t)
-	t.Cleanup(e.stopMounts)
-	e.geesefs = geesefs
+	e.geesefs = suite.GeeseFS
 	e.startAgent(func(c *Config) { c.TrustBundle = bundle })
 	s := e.session()
 	prefix := "test-buckets/" + uuid.NewString() + "/"
@@ -541,7 +511,7 @@ func TestVolumeMountsSurviveAnAgentUpgrade(t *testing.T) {
 		c.GeeseFSPath, c.TrustBundle = after, copyFile(t, HostTrustBundle(), "\n")
 	})
 	s = e.session()
-	s.adoptedReady(t, old)
+	s.phase(t, old, ready)
 	e.write(old, "/volumes/data/after.txt", "after")
 	if got := e.read(old, "/volumes/data/before.txt"); got != `"before"` {
 		t.Fatalf("the old workload reads %s", got)
@@ -586,10 +556,15 @@ func cloudBucketStart(e *env, mounts ...*hostproto.VolumeMount) *hostproto.Serve
 
 func (s *serverSession) settle(t *testing.T, container string) *hostproto.ContainerReport {
 	t.Helper()
-	return s.until(t, func(m *hostproto.HostMessage) bool {
-		r := m.GetContainer()
-		return r.GetContainerId() == container && (r.GetPhase() == ready || r.GetPhase() == exited)
-	}).GetContainer()
+	var settled *hostproto.ContainerReport
+	s.await(t, "container "+container+" ready or exited", func() bool {
+		c := s.containers[container]
+		if settled = c.reached(ready); settled == nil {
+			settled = c.reached(exited)
+		}
+		return settled != nil
+	})
+	return settled
 }
 
 func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
@@ -648,12 +623,12 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 	e.geesefs = ""
 	e.startAgent()
 	s = e.session()
-	s.adoptedReady(t, kept)
+	s.phase(t, kept, ready)
 	e.write(kept, "/volumes/data/again.txt", "again")
 	if got := e.read(kept, "/volumes/data/kept.txt"); got != `"kept"` {
 		t.Fatalf("the adopted container reads %s", got)
 	}
-	if exit := s.adoptedExit(t, lost); !strings.Contains(exit.GetMessage(), "volume mount") {
+	if exit := s.phase(t, lost, exited).GetExit(); !strings.Contains(exit.GetMessage(), "volume mount") {
 		t.Fatalf("exit of a container whose mount died while the agent was away: %v", exit)
 	}
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
@@ -668,47 +643,6 @@ func TestAdoptKeepsLiveMountsAndRemovesOrphans(t *testing.T) {
 		return len(e.mounters(true, gone)) == 0
 	})
 	testkit.Eventually(e.t, "the dead mount goes with its container", func() bool { return len(e.mounters(true, lost)) == 0 })
-}
-
-func (e *env) stopMounts() {
-	ctx := context.Background()
-	binds, _ := os.ReadDir(filepath.Join(e.stateDir, "binds"))
-	for _, entry := range binds {
-		if err := unbind(filepath.Join(e.stateDir, "binds", entry.Name())); err != nil {
-			e.t.Errorf("remove binds: %v", err)
-		}
-	}
-	list, err := e.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "lazycloud.agent="+e.id)})
-	if err != nil {
-		e.t.Errorf("list containers: %v", err)
-		return
-	}
-	var mounts []string
-	for _, c := range list.Items {
-		if c.Labels[labelKind] == kindMount {
-			mounts = append(mounts, c.ID)
-			continue
-		}
-		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
-			e.t.Errorf("remove test container: %v", err)
-		}
-	}
-	timeout := 10
-	for _, id := range mounts {
-		if _, err := e.docker.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
-			e.t.Errorf("stop mount container: %v", err)
-		}
-	}
-	v := newVolumes(&Agent{identity: identity{HostID: e.server.hostID}})
-	defer v.close()
-	sliced, err := v.hostSlices(ctx)
-	if err != nil {
-		e.t.Errorf("list slices: %v", err)
-		return
-	}
-	if err := v.stopSlices(ctx, sliced...); err != nil {
-		e.t.Errorf("stop slices: %v", err)
-	}
 }
 
 func testVolumeCacheLib(t *testing.T) string {
@@ -818,7 +752,7 @@ func (e *env) dumpMounts() {
 	}
 	ctx := context.Background()
 	list, err := e.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.
-		Add("label", "lazycloud.agent="+e.id).Add("label", labelKind+"="+kindMount)})
+		Add("label", e.label()).Add("label", hostproto.KindLabel+"="+hostproto.MountKind)})
 	if err != nil {
 		e.t.Log(err)
 		return

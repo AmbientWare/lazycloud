@@ -3,13 +3,7 @@
 package agent
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"os/exec"
 	"testing"
-	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
@@ -17,58 +11,14 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
-	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/platformimages"
-	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
-
-var lazyImages = []string{testImage, alpineImage, testDockerImage, platformimages.Builder, platformimages.Mount}
-
-var imageLayers = map[string][]*imagefsproto.LayerGrant{}
-
-var layerBucket string
-
-func convertLazyImages(ctx context.Context, endpoint, region, bucket, accessKeyID, secretAccessKey string) error {
-	convert := exec.CommandContext(ctx, "go", "run", "../imagefs/imagefstest/convert",
-		"-endpoint", endpoint, "-region", region, "-bucket", bucket, "-prefix", "agent-test/layers/", "-expires", "12h")
-	convert.Args = append(convert.Args, lazyImages...)
-	convert.Env = append(os.Environ(), "AWS_ACCESS_KEY_ID="+accessKeyID, "AWS_SECRET_ACCESS_KEY="+secretAccessKey)
-	convert.Stderr = os.Stderr
-	out, err := convert.Output()
-	if err != nil {
-		return fmt.Errorf("convert the test images: %w", err)
-	}
-	var grants map[string][]json.RawMessage
-	if err := json.Unmarshal(out, &grants); err != nil {
-		return fmt.Errorf("read the test images' grants: %w", err)
-	}
-	for _, ref := range lazyImages {
-		for _, encoded := range grants[ref] {
-			grant := &imagefsproto.LayerGrant{}
-			if err := protojson.Unmarshal(encoded, grant); err != nil {
-				return fmt.Errorf("read a grant of %s: %w", ref, err)
-			}
-			imageLayers[ref] = append(imageLayers[ref], grant)
-		}
-		if len(imageLayers[ref]) == 0 {
-			return fmt.Errorf("%s converted to no layers", ref)
-		}
-	}
-	return nil
-}
-
-func withImage(start *hostproto.ServerMessage, image string) *hostproto.ServerMessage {
-	start.GetStart().Image = copies[image]
-	start.GetStart().Layers = imageLayers[image]
-	return start
-}
 
 func dialContainerd(t *testing.T) *containerd.Client {
 	t.Helper()
-	ctrd, err := containerd.New(ContainerdSocket, containerd.WithDefaultNamespace("moby"))
+	ctrd, err := containerd.New(layersource.ContainerdSocket, containerd.WithDefaultNamespace(layersource.DockerNamespace))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,38 +78,25 @@ func TestARecordedStartupTraceIsReportedAndPrefetched(t *testing.T) {
 	s := e.session()
 	command := &hostproto.PodWorkload{Command: []string{"python3", "-c", "import email, http.client, json, sqlite3"}}
 
-	start := withImage(e.podCommand(command), image)
+	start := withImage(t, e.podCommand(command), image)
 	id := start.GetStart().GetContainerId()
 	start.GetStart().RecordTrace = true
 	s.send(t, start)
 	var reported *hostproto.StartupTrace
-	ended := false
-	for deadline := time.After(testkit.WaitLimit); reported == nil; {
-		select {
-		case m, ok := <-s.msgs:
-			if !ok {
-				t.Fatal("session closed")
-			}
-			reported = m.GetStartupTrace()
-			if r := m.GetContainer(); r.GetContainerId() == id && r.GetPhase() == exited {
-				ended = true
-			}
-		case <-time.After(50 * time.Millisecond):
-			if dropped := e.logged("startup trace dropped", id); dropped != "" {
-				t.Fatal(dropped)
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for the startup trace")
-		}
+	dropped := ""
+	s.await(t, "the startup trace of "+id, func() bool {
+		reported, dropped = s.traces[id], e.logged("startup trace dropped", id)
+		return reported != nil || dropped != ""
+	})
+	if reported == nil {
+		t.Fatal(dropped)
 	}
-	if reported.GetContainerId() != id || len(reported.GetTrace().GetReads()) == 0 {
+	if len(reported.GetTrace().GetReads()) == 0 {
 		t.Fatalf("the host reported %v", reported)
 	}
-	if !ended {
-		s.phase(t, id, exited)
-	}
+	s.phase(t, id, exited)
 
-	next := withImage(e.podCommand(command), image)
+	next := withImage(t, e.podCommand(command), image)
 	next.GetStart().Prefetch = reported.GetTrace()
 	s.send(t, next)
 	if exit := s.phase(t, next.GetStart().GetContainerId(), exited).GetExit(); exit.GetReason() != hostproto.ExitReason_EXIT_REASON_EXITED || exit.GetExitCode() != 0 {

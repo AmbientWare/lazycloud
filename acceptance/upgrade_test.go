@@ -58,9 +58,6 @@ func TestAnOldAgentWithALiveVolumeUpdates(t *testing.T) {
 	dist := t.TempDir()
 	head := offerHead(t, dist)
 	p := startServer(t, serverOptions{dist: dist})
-	if p.geesefs == "" {
-		t.Skip("volume mounts need GeeseFS; run deploy/local/fetch-geesefs.sh")
-	}
 	agent := p.startHostAgent(p.installRelease(old))
 	p.awaitHost()
 	if v := p.agentVersion(); v != old.version {
@@ -114,9 +111,6 @@ func TestAnOldAgentRestartingAfterTheTargetChangedTakesNoWorkUntilItUpdates(t *t
 	dist := t.TempDir()
 	head := offerHead(t, dist)
 	p := startServer(t, serverOptions{dist: dist})
-	if p.geesefs == "" {
-		t.Skip("volume mounts need GeeseFS; run deploy/local/fetch-geesefs.sh")
-	}
 	root, state := p.installRelease(old)
 	agent := p.startHostAgent(root, state)
 	p.awaitHost()
@@ -180,7 +174,7 @@ var headRelease = sync.OnceValues(buildHead)
 func buildHead() (release, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
-	r := release{version: "head-" + hex.EncodeToString(suffix), dir: filepath.Join(filepath.Dir(supervisorBinary), "head")}
+	r := release{version: "head-" + hex.EncodeToString(suffix), dir: filepath.Join(suite.Dir, "head")}
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return r, err
 	}
@@ -189,7 +183,7 @@ func buildHead() (release, error) {
 	if out, err := build.CombinedOutput(); err != nil {
 		return r, fmt.Errorf("build the agent: %w\n%s", err, out)
 	}
-	supervisor, err := os.ReadFile(supervisorBinary)
+	supervisor, err := os.ReadFile(suite.Supervisor)
 	if err != nil {
 		return r, err
 	}
@@ -289,8 +283,8 @@ func (p *platform) startHostAgent(root, state string) *hostAgent {
 		"../cmd/agent/agent-service.sh", "join", "--server", p.hosts, "--server-plaintext", "--state-dir", state,
 		"--socket-dir", p.socketDir, "--join-token", p.join, "--runtime-dir", runtimeDir(p.t),
 		"--supervisor", filepath.Join(root, "current", "supervisor"), "--oci-runtime", imagefstest.OCIRuntime(),
-		"--geesefs", p.geesefs, "--trust-bundle", tlsStore.CA, "--build-network", "host",
-		"--label", testLabel + "=" + p.t.Name(),
+		"--geesefs", suite.GeeseFS, "--trust-bundle", tlsStore.CA, "--build-network", "host",
+		"--label", imagefstest.Label + "=" + p.t.Name(),
 	}
 	p.wg.Go(func() {
 		defer close(a.done)

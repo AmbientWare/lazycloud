@@ -87,7 +87,7 @@ func StartRegistry(ctx context.Context) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", image).Output()
+	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--label", Label, "-p", "127.0.0.1::5000", image).Output()
 	if err != nil {
 		return "", nil, fmt.Errorf("start registry: %w", WithStderr(err))
 	}
@@ -112,6 +112,29 @@ func StartRegistry(ctx context.Context) (string, func(), error) {
 	}
 }
 
+// RemovePulled removes the images Docker holds from registry.
+func RemovePulled(ctx context.Context, registry string) error {
+	out, err := exec.CommandContext(ctx, "docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}} {{.ID}}").Output()
+	if err != nil {
+		return fmt.Errorf("list images: %w", WithStderr(err))
+	}
+	removed := map[string]bool{}
+	for line := range strings.Lines(string(out)) {
+		repository, id, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if !strings.HasPrefix(repository, registry+"/") || removed[id] {
+			continue
+		}
+		removed[id] = true
+		if out, err := exec.CommandContext(ctx, "docker", "image", "rm", "-f", id).CombinedOutput(); err != nil {
+			return fmt.Errorf("remove %s: %w: %s", repository, err, out)
+		}
+		if exec.CommandContext(ctx, "docker", "image", "inspect", id).Run() == nil {
+			return fmt.Errorf("remove %s: it remains", repository)
+		}
+	}
+	return nil
+}
+
 // WithStderr adds a failed command's standard error to err.
 func WithStderr(err error) error {
 	var exit *exec.ExitError
@@ -120,6 +143,10 @@ func WithStderr(err error) error {
 	}
 	return err
 }
+
+// Label is on every container a suite that runs on a host starts, the
+// registries included; a suite's reset removes the containers with it.
+const Label = "lazycloud.test"
 
 // OCIRuntime is the OCI runtime tests run containers with:
 // LAZYCLOUD_TEST_OCI_RUNTIME, or runc.

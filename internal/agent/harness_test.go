@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,7 +16,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -24,16 +24,16 @@ import (
 	"testing"
 	"time"
 
-	cerrdefs "github.com/containerd/errdefs"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"google.golang.org/grpc"
 
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
-	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -47,8 +47,8 @@ const (
 )
 
 var (
-	supervisorBinary string
-	copies           = map[string]string{}
+	suite    *agenttest.Suite
+	fixtures *agenttest.Images
 )
 
 var testPlatform = v1.Platform{OS: "linux", Architecture: runtime.GOARCH}
@@ -64,53 +64,68 @@ func startTestRegistry(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "lcsupbin")
-	if err != nil {
-		panic(err)
-	}
-	if supervisorBinary, err = supervisortest.Build(context.Background(), dir); err != nil {
-		panic(err)
-	}
-	registry, stopRegistry, err := imagefstest.StartRegistry(context.Background())
-	if err != nil {
-		panic(err)
-	}
-	for _, image := range append(slices.Clone(lazyImages), ungrantedImage) {
-		if copies[image], err = imagefstest.Push(context.Background(), registry, image, testPlatform); err != nil {
-			stopRegistry()
-			panic(err)
-		}
-	}
-	store, removeStore, err := storagetest.Open(context.Background())
-	if err != nil {
-		stopRegistry()
-		panic(err)
-	}
-	layerBucket = store.LayerBucket
-	if err := convertLazyImages(context.Background(), store.Endpoint, store.Region, store.LayerBucket, store.AccessKeyID, store.SecretAccessKey); err != nil {
-		_ = removeStore(context.Background())
-		stopRegistry()
-		panic(err)
-	}
-	code := m.Run()
-	for _, image := range copies {
-		out, err := exec.CommandContext(context.Background(), "docker", "image", "rm", "-f", image).CombinedOutput()
-		if exec.CommandContext(context.Background(), "docker", "image", "inspect", image).Run() == nil {
-			fmt.Fprintf(os.Stderr, "remove %s: %v: %s\n", image, err, out)
-			code = max(code, 1)
-		}
-	}
-	if err := removeStore(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the test buckets:", err)
-		code = max(code, 1)
-	}
-	stopRegistry()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(runTests(m))
 }
 
-func platformImage(reference string) *hostproto.PlatformImage {
-	return &hostproto.PlatformImage{Reference: reference, Image: copies[reference], Platform: "linux/" + runtime.GOARCH, Layers: imageLayers[reference]}
+func runTests(m *testing.M) int {
+	ctx := context.Background()
+	if err := fitsTestLimits(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "agent tests cannot run on this machine:", err)
+		return 1
+	}
+	var err error
+	if suite, err = agenttest.StartSuite(ctx, "../.."); err != nil {
+		fmt.Fprintln(os.Stderr, "agent tests cannot run on this machine:", err)
+		return 1
+	}
+	fixtures = agenttest.NewImages(ctx, testPlatform)
+	code := m.Run()
+	if err := errors.Join(fixtures.Close(ctx), suite.Close()); err != nil {
+		fmt.Fprintln(os.Stderr, "agent tests left fixtures behind:", err)
+		code = max(code, 1)
+	}
+	return code
+}
+
+func fitsTestLimits(ctx context.Context) error {
+	machine, err := detect(ctx)
+	if err != nil {
+		return err
+	}
+	if failed := resolveOffer(machine, Limits{CPUMillis: testHostCPUMillis, MemoryBytes: testHostMemoryBytes}).failed(); len(failed) > 0 {
+		return errors.New(describeChecks(failed))
+	}
+	return nil
+}
+
+func copyOf(t testing.TB, reference string) string {
+	t.Helper()
+	copied, err := fixtures.Copy(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return copied
+}
+
+func grantsOf(t testing.TB, reference string) []*imagefsproto.LayerGrant {
+	t.Helper()
+	layers, err := fixtures.Layers(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return layers
+}
+
+func platformImage(t testing.TB, reference string) *hostproto.PlatformImage {
+	t.Helper()
+	return &hostproto.PlatformImage{Reference: reference, Image: copyOf(t, reference), Platform: "linux/" + runtime.GOARCH, Layers: grantsOf(t, reference)}
+}
+
+func withImage(t testing.TB, start *hostproto.ServerMessage, image string) *hostproto.ServerMessage {
+	t.Helper()
+	start.GetStart().Image = copyOf(t, image)
+	start.GetStart().Layers = grantsOf(t, image)
+	return start
 }
 
 type env struct {
@@ -126,17 +141,22 @@ type env struct {
 	geesefs         string
 	running         *runningAgent
 	logs            *lockedLog
+
+	takenEnrollments, takenSessions int
 }
 
 type lockedLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	wakeWaits func()
 }
 
 func (l *lockedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
+	n, err := l.buf.Write(p)
+	l.mu.Unlock()
+	l.wakeWaits()
+	return n, err
 }
 
 func (e *env) logged(words ...string) string {
@@ -156,16 +176,16 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := docker.Ping(t.Context(), client.PingOptions{}); err != nil {
-		t.Fatalf("docker is required for agent tests: %v", err)
+	server := newHostServer()
+	e := &env{t: t, id: "agent-test-" + uuid.NewString()[:8], server: server, docker: docker, logs: &lockedLog{wakeWaits: server.view.wake}}
+	var platform []*hostproto.PlatformImage
+	for _, reference := range platformimages.All() {
+		platform = append(platform, platformImage(t, reference))
 	}
-	e := &env{t: t, id: "agent-test-" + uuid.NewString()[:8], server: newHostServer(), docker: docker, logs: &lockedLog{}}
 	e.server.answerPlatform = func(named []string) []*hostproto.PlatformImage {
-		var platform []*hostproto.PlatformImage
-		for _, ref := range named {
-			platform = append(platform, platformImage(ref))
-		}
-		return platform
+		return slices.DeleteFunc(slices.Clone(platform), func(image *hostproto.PlatformImage) bool {
+			return !slices.Contains(named, image.GetReference())
+		})
 	}
 	e.grpc, e.address = e.server.serve(t, "127.0.0.1:0")
 	e.stateDir = testkit.ShortDir(t)
@@ -183,22 +203,27 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+func (e *env) label() string { return imagefstest.Label + "=" + e.id }
+
 func (e *env) removeContainers() {
 	ctx := context.Background()
-	list, err := e.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "lazycloud.agent="+e.id)})
+	if err := agenttest.RemoveContainers(ctx, e.docker, e.label(), e.stateDir); err != nil {
+		e.t.Error(err)
+	}
+	v := newVolumes(&Agent{identity: identity{HostID: e.server.hostID}})
+	defer v.close()
+	sliced, err := v.hostSlices(ctx)
 	if err != nil {
-		e.t.Errorf("list test containers: %v", err)
+		e.t.Errorf("list slices: %v", err)
 		return
 	}
-	for _, c := range list.Items {
-		if _, err := e.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) && !cerrdefs.IsConflict(err) {
-			e.t.Errorf("remove test container: %v", err)
-		}
+	if err := v.stopSlices(ctx, sliced...); err != nil {
+		e.t.Errorf("stop slices: %v", err)
 	}
 }
 
 func (e *env) containers() int {
-	list, err := e.docker.ContainerList(context.Background(), client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "lazycloud.agent="+e.id)})
+	list, err := e.docker.ContainerList(context.Background(), client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", e.label())})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -208,7 +233,7 @@ func (e *env) containers() int {
 type runningAgent struct {
 	t      *testing.T
 	cancel context.CancelFunc
-	done   chan error
+	run    *agentRun
 }
 
 func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
@@ -218,7 +243,7 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		e.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &runningAgent{t: e.t, cancel: cancel, done: make(chan error, 1)}
+	a := &runningAgent{t: e.t, cancel: cancel, run: &agentRun{done: make(chan struct{})}}
 	cfg := Config{
 		Server:          e.address,
 		ServerPlaintext: true,
@@ -226,13 +251,13 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		SocketDir:       filepath.Join(e.stateDir, "s"),
 		JoinToken:       e.server.joinToken,
 		RuntimeDir:      runtimeDir,
-		SupervisorPath:  supervisorBinary,
+		SupervisorPath:  suite.Supervisor,
 		OCIRuntime:      imagefstest.OCIRuntime(),
 		GeeseFSPath:     e.geesefs,
 		TrustBundle:     HostTrustBundle(),
 		BuildNetwork:    "host",
 		Limits:          Limits{CPUMillis: testHostCPUMillis, MemoryBytes: testHostMemoryBytes},
-		Labels:          map[string]string{"lazycloud.agent": e.id},
+		Labels:          map[string]string{imagefstest.Label: e.id},
 		Version:         "test",
 		MetricsInterval: e.metricsInterval,
 		CommitAfter:     time.Second,
@@ -241,7 +266,11 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 	for _, fn := range configure {
 		fn(&cfg)
 	}
-	go func() { a.done <- Run(ctx, cfg) }()
+	e.server.view.failWaitsWhenExited(a.run)
+	go func() {
+		a.run.err = Run(ctx, cfg)
+		close(a.run.done)
+	}()
 	e.t.Cleanup(a.stop)
 	e.running = a
 	return a
@@ -250,101 +279,59 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 func (a *runningAgent) stop() {
 	a.t.Helper()
 	a.cancel()
+	a.wait(a.t)
+}
+
+func (a *runningAgent) wait(t *testing.T) {
+	t.Helper()
 	select {
-	case <-a.done:
+	case <-a.run.done:
 	case <-time.After(testkit.WaitLimit):
-		a.t.Fatal("agent did not stop")
+		t.Fatal("the agent did not exit")
 	}
-	a.done <- nil
 }
 
 func (a *runningAgent) exited(t *testing.T) error {
 	t.Helper()
-	select {
-	case err := <-a.done:
-		a.done <- nil
-		return err
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("agent did not exit")
-		return nil
-	}
-}
-
-func (e *env) agentExit() <-chan error {
-	if e.running == nil {
-		return nil
-	}
-	return e.running.done
-}
-
-func (e *env) failExited(err error, waiting string) {
-	e.running.done <- err
-	e.t.Fatalf("agent exited before %s: %v", waiting, err)
+	a.wait(t)
+	return a.run.err
 }
 
 func (e *env) enrollment() *hostproto.EnrollRequest {
 	e.t.Helper()
-	select {
-	case r := <-e.server.enrolls:
-		return r
-	case err := <-e.agentExit():
-		e.failExited(err, "enrolling")
-		return nil
-	case <-time.After(testkit.WaitLimit):
-		e.t.Fatal("agent did not enroll")
-		return nil
-	}
+	view := e.server.view
+	var enroll *hostproto.EnrollRequest
+	view.await(e.t, "the agent's enrollment", func() bool {
+		if len(view.enrollments) <= e.takenEnrollments {
+			return false
+		}
+		enroll = view.enrollments[e.takenEnrollments]
+		return true
+	})
+	e.takenEnrollments++
+	return enroll
 }
 
 func (e *env) session() *serverSession {
 	e.t.Helper()
-	select {
-	case s := <-e.server.sessions:
-		return s
-	case err := <-e.agentExit():
-		e.failExited(err, "opening a session")
-		return nil
-	case <-time.After(testkit.WaitLimit):
-		e.t.Fatal("agent did not open a session")
-		return nil
-	}
-}
-
-// phase waits for container's report in phase. An exit an earlier wait took
-// off the session counts: phase answers from it, as a report holding only
-// the exit.
-func (s *serverSession) phase(t *testing.T, container string, phase hostproto.ContainerPhase) *hostproto.ContainerReport {
-	t.Helper()
-	var report *hostproto.ContainerReport
-	if exit, ok := s.exits[container]; ok {
-		report = &hostproto.ContainerReport{ContainerId: container, Phase: exited, Exit: exit}
-	} else {
-		report = s.until(t, func(m *hostproto.HostMessage) bool {
-			r := m.GetContainer()
-			return r.GetContainerId() == container && (r.GetPhase() == phase || r.GetPhase() == exited)
-		}).GetContainer()
-	}
-	if report.GetPhase() != phase {
-		t.Fatalf("container %s exited before %v: %v", container, phase, report.GetExit())
-	}
-	return report
-}
-
-func (s *serverSession) adoptedReady(t *testing.T, container string) {
-	t.Helper()
-	for _, r := range s.hello.GetContainers() {
-		if r.GetContainerId() == container && r.GetPhase() == hostproto.ContainerPhase_CONTAINER_PHASE_READY {
-			return
+	view := e.server.view
+	var session *serverSession
+	view.await(e.t, "the agent's next session", func() bool {
+		if len(view.sessions) <= e.takenSessions {
+			return false
 		}
-	}
-	s.phase(t, container, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+		session = view.sessions[e.takenSessions]
+		return true
+	})
+	e.takenSessions++
+	return session
 }
 
 func (e *env) startCommand(handler string, slots int32) *hostproto.ServerMessage {
 	return &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Start{Start: &hostproto.StartContainer{
 		ContainerId:   uuid.NewString(),
-		Image:         copies[testImage],
-		Layers:        imageLayers[testImage],
+		Image:         copyOf(e.t, testImage),
+		Layers:        grantsOf(e.t, testImage),
 		PythonVersion: "3.12",
 		Source:        e.source,
 		Resources:     &hostproto.Resources{CpuMillis: 1000, MemoryBytes: 256 << 20},
@@ -358,12 +345,6 @@ func stopCommand(container string, grace int32) *hostproto.ServerMessage {
 	}}}
 }
 
-func cancelCommand(container, attempt string) *hostproto.ServerMessage {
-	return &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Cancel{Cancel: &hostproto.CancelAttempt{
-		ContainerId: container, AttemptId: attempt,
-	}}}
-}
-
 func (e *env) task(container, input string) string {
 	attempt := uuid.NewString()
 	e.server.enqueue(container, &hostproto.ClaimedTask{
@@ -373,21 +354,16 @@ func (e *env) task(container, input string) string {
 	return attempt
 }
 
+func cancelCommand(container, attempt string) *hostproto.ServerMessage {
+	return &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Cancel{Cancel: &hostproto.CancelAttempt{
+		ContainerId: container, AttemptId: attempt,
+	}}}
+}
+
 func (e *env) completion(attempt string) *hostproto.CompleteTaskRequest {
 	e.t.Helper()
-	deadline := time.After(testkit.WaitLimit)
-	for {
-		select {
-		case r := <-e.server.completions:
-			if r.GetAttemptId() == attempt {
-				return r
-			}
-			e.t.Fatalf("unexpected completion for %s while waiting for %s: %v", r.GetAttemptId(), attempt, r)
-		case <-deadline:
-			e.t.Fatalf("no completion for %s", attempt)
-			return nil
-		}
-	}
+	view := e.server.view
+	return awaited(e.t, view.await, "the outcome of attempt "+attempt, func() *hostproto.CompleteTaskRequest { return view.completions[attempt] })
 }
 
 func serveSource(t *testing.T, dir string) *hostproto.Source {

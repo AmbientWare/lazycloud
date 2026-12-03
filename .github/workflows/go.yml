@@ -176,19 +176,14 @@ jobs:
         run: docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
       - name: GeeseFS for volume mount tests
         run: deploy/local/fetch-geesefs.sh
+      - name: Mark the runner a machine the host suites may reset
+        run: sudo touch /etc/lazycloud-host-test
       # The image round trip converts every layer of a real image; validate
       # covers the rest of imagefs under the race detector.
       - run: go test -tags hostruntime -run TestPythonLayersRoundTrip ./internal/imagefs
       # The agent binds volumes and the snapshotter mounts FUSE and overlay
-      # filesystems as root, as on hosts, and a join installs as root. A
-      # skipped volume mount test fails the job.
-      - run: |
-          set -o pipefail
-          sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -v ./internal/agent/... ./internal/imagefs/snapshotter 2>&1 | tee "$RUNNER_TEMP/agent.log"
-          if grep -- 'volume mounts need GeeseFS' "$RUNNER_TEMP/agent.log"; then
-            echo "volume mount tests skipped" >&2
-            exit 1
-          fi
+      # filesystems as root, as on hosts, and a join installs as root.
+      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -v ./internal/agent/... ./internal/imagefs/snapshotter
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run TestInstallScriptInstallsAReleaseAndRunsTheAgent -v ./cmd/agent
       # The supervisor's egress rules and Docker runs, as root on a host;
       # validate covers the rest of the supervisor.
@@ -282,6 +277,8 @@ jobs:
       # GeeseFS, the managed runtime and the agent release this change
       # replaces.
       - run: deploy/local/acceptance.sh prepare
+      - name: Mark the runner a machine the host suites may reset
+        run: sudo touch /etc/lazycloud-host-test
       - name: The disk engine's tools and the nbd module, as on hosts
         run: |
           sudo apt-get update -q

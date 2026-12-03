@@ -56,9 +56,22 @@ func prepareCommand() *hostproto.ServerMessage {
 
 func (s *serverSession) reserveReady(t *testing.T, attempt string) *hostproto.ReserveReady {
 	t.Helper()
-	return s.until(t, func(m *hostproto.HostMessage) bool {
-		return m.GetReserveReady().GetAttemptId() == attempt
-	}).GetReserveReady()
+	return awaited(t, s.await, "the answer to the reserve stop of attempt "+attempt, func() *hostproto.ReserveReady { return s.reserve[attempt] })
+}
+
+func (s *serverSession) interruption(t *testing.T, match func(*hostproto.Interruption) bool) *hostproto.Interruption {
+	t.Helper()
+	var notice *hostproto.Interruption
+	s.await(t, "an interruption notice", func() bool {
+		for _, m := range s.received {
+			if m.GetInterruption() != nil && match(m.GetInterruption()) {
+				notice = m.GetInterruption()
+				return true
+			}
+		}
+		return false
+	})
+	return notice
 }
 
 func (e *env) lastSessionRetry() string {
@@ -91,7 +104,7 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 	}
 
 	for range 4 {
-		close(s.end)
+		s.end()
 		s = e.session()
 	}
 	clock.sleep(t, 42*time.Second)
@@ -103,7 +116,7 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 		t.Fatalf("hello reports %v slept seconds", got)
 	}
 	// Only a reconnect that skipped its wait starts the backoff over.
-	close(s.end)
+	s.end()
 	e.session()
 	if got := e.lastSessionRetry(); got != minSessionBackoff.String() {
 		t.Fatalf("the session after a resume ended with a retry in %s, want %s: the resume waited out its backoff", got, minSessionBackoff)

@@ -24,6 +24,7 @@ import (
 	"github.com/moby/moby/client"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/agent/agenttest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
@@ -43,10 +44,12 @@ func removeImage(t *testing.T, ctrd *containerd.Client, image string) {
 	}
 }
 
+// Not parallel: containerd holds one copy of the platform mount image for the
+// host, and this removes it to prove the tenant's pull commits the layer.
 func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
-	ctrd, err := containerd.New(ContainerdSocket, containerd.WithDefaultNamespace("moby"))
+	ctrd, err := containerd.New(layersource.ContainerdSocket, containerd.WithDefaultNamespace(layersource.DockerNamespace))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,22 +84,22 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	// A single layer's chain ID is its diff_id.
 	shared := config.RootFS.DiffIDs[0].String()
 
-	removeImage(t, ctrd, copies[platformimages.Mount])
+	removeImage(t, ctrd, copyOf(t, platformimages.Mount))
 	snapshots := ctrd.SnapshotService(layersource.Snapshotter)
 	if _, err := snapshots.Stat(ctx, shared); !cerrdefs.IsNotFound(err) {
 		t.Fatalf("a snapshot of the shared base stayed: %v", err)
 	}
 
-	store, bucket := storagetest.Client(), layerBucket
-	prefix := "agent-test/tenant-" + uuid.NewString()[:8] + "/"
-	expires := time.Now().Add(time.Hour)
-	tenantConfig, err := tenant.ConfigFile()
+	store := storagetest.Client()
+	bucket, err := fixtures.LayerBucket()
 	if err != nil {
 		t.Fatal(err)
 	}
+	prefix := "agent-test/tenant-" + uuid.NewString()[:8] + "/"
+	expires := time.Now().Add(time.Hour)
 	var grants []*imagefsproto.LayerGrant
-	for _, diffID := range tenantConfig.RootFS.DiffIDs {
-		grants = append(grants, copyGrant(t, store, bucket, prefix, diffID.String(), expires))
+	for _, converted := range []*imagefsproto.LayerGrant{grantsOf(t, platformimages.Mount)[0], grantsOf(t, alpineImage)[0]} {
+		grants = append(grants, copyGrant(t, store, bucket, prefix, converted.GetDiffId(), expires))
 	}
 	sources, err := layersource.Dial(layersource.Socket)
 	if err != nil {
@@ -131,11 +134,11 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	holder, err := e.docker.ContainerInspect(ctx, "lazycloud-"+id+"-net", client.ContainerInspectOptions{})
-	if err != nil || !holder.Container.State.Running || holder.Container.Config.Image != copies[platformimages.Mount] {
+	if err != nil || !holder.Container.State.Running || holder.Container.Config.Image != copyOf(t, platformimages.Mount) {
 		t.Fatalf("network holder %+v: %v", holder.Container, err)
 	}
 
-	close(session.end)
+	session.end()
 	session = e.session()
 	if running := session.hello.GetRunningPlatformImages(); len(running) != 1 || !strings.Contains(running[0], "busybox") {
 		t.Fatalf("the Hello names the running copies %v", running)
@@ -147,7 +150,7 @@ func TestPlatformAndTenantImagesReadThroughTheirOwnGrants(t *testing.T) {
 func copyGrant(t *testing.T, store *s3.Client, bucket, prefix, diffID string, expires time.Time) *imagefsproto.LayerGrant {
 	t.Helper()
 	key := prefix + strings.TrimPrefix(diffID, "sha256:")
-	source := "agent-test/layers/" + strings.TrimPrefix(diffID, "sha256:")
+	source := agenttest.LayerPrefix + strings.TrimPrefix(diffID, "sha256:")
 	presign := s3.NewPresignClient(store)
 	urls := map[string]string{}
 	for _, object := range []string{"index", "data"} {
@@ -175,8 +178,9 @@ func (e *env) withPlatformAnswer(answer func(named []string) []*hostproto.Platfo
 func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	builder := platformImage(t, platformimages.Builder)
 	e.withPlatformAnswer(func([]string) []*hostproto.PlatformImage {
-		return []*hostproto.PlatformImage{platformImage(platformimages.Builder), {Reference: platformimages.Mount, Failure: "a layer cannot be converted"}}
+		return []*hostproto.PlatformImage{builder, {Reference: platformimages.Mount, Failure: "a layer cannot be converted"}}
 	})
 	e.startAgent()
 	session := e.session()
@@ -189,7 +193,7 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	}
 
 	e.withPlatformAnswer(func([]string) []*hostproto.PlatformImage { return nil })
-	close(session.end)
+	session.end()
 	session = e.session()
 	hopeless := e.startCommand("app:handle", 1)
 	hopeless.GetStart().Checkpointable = true
@@ -206,7 +210,7 @@ func TestAPlatformFailureLastsOnlyItsSession(t *testing.T) {
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING)
 	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_PlatformImages{
-		PlatformImages: &hostproto.PlatformImages{Images: []*hostproto.PlatformImage{platformImage(platformimages.Mount)}},
+		PlatformImages: &hostproto.PlatformImages{Images: []*hostproto.PlatformImage{platformImage(t, platformimages.Mount)}},
 	}})
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	session.send(t, stopCommand(id, 0))

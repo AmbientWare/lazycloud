@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ import (
 func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.server.releases = &releases{failures: 1}
+	e.server.takeReleasesAfterRefusing(1)
 	container, disk := uuid.NewString(), uuid.NewString()
 	leases := filepath.Join(e.stateDir, "disks", "leases")
 	if err := os.MkdirAll(leases, 0o700); err != nil {
@@ -34,28 +35,31 @@ func TestDiskLeasesReleaseUntilAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	view := e.server.view
 	first := e.startAgent()
-	testkit.Eventually(e.t, "the refused release is reported", func() bool {
-		return e.server.releases.failuresLeft() == 0 && len(e.server.releases.failuresReported()) > 0
-	})
+	view.await(t, "the refused release reported", func() bool { return view.refusedReleases == 1 && len(view.diskFailures) > 0 })
 	first.stop()
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("a refused release dropped its lease record: %v", err)
 	}
-	reported := e.server.releases.failuresReported()
+	view.mu.Lock()
+	reported := slices.Clone(view.diskFailures)
+	view.mu.Unlock()
 	if len(reported) != 1 || reported[0].GetOperation() != hostproto.DiskOperation_DISK_OPERATION_RELEASE ||
 		!strings.Contains(reported[0].GetMessage(), "release refused for the test") {
 		t.Fatalf("reported failures %v, want the refused release", reported)
 	}
 
 	e.startAgent()
-	testkit.Eventually(e.t, "the next agent releases the disk", func() bool { return e.server.releases.count() > 0 })
-	if e.server.releases.count() != 1 {
-		t.Fatalf("released %d times, want once", e.server.releases.count())
+	var released []*hostproto.ReleaseDiskRequest
+	view.await(t, "the next agent's release of the disk", func() bool {
+		released = slices.Clone(view.released)
+		return len(released) > 0
+	})
+	if len(released) != 1 {
+		t.Fatalf("released %d times, want once", len(released))
 	}
-	e.server.releases.mu.Lock()
-	got := e.server.releases.released[0]
-	e.server.releases.mu.Unlock()
+	got := released[0]
 	if got.GetContainerId() != container || got.GetDiskId() != disk || string(got.GetLeaseToken()) != "token" {
 		t.Fatalf("release %v", got)
 	}

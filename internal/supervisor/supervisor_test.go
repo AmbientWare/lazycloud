@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -61,7 +62,7 @@ type harness struct {
 	cancel context.CancelFunc
 }
 
-func startSupervisor(t *testing.T) *harness {
+func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 	t.Helper()
 	runtime, err := filepath.Abs("testdata/runtime/3.12")
 	if err != nil {
@@ -75,9 +76,11 @@ func startSupervisor(t *testing.T) *harness {
 		result: make(chan error, 1), cancel: cancel,
 	}
 	h.listen()
-	go func() {
-		h.result <- Run(ctx, Config{Socket: h.socket, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))})
-	}()
+	cfg := Config{Socket: h.socket, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}
+	for _, fn := range configure {
+		fn(&cfg)
+	}
+	go func() { h.result <- Run(ctx, cfg) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -369,4 +372,42 @@ func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	}
 	release(t, backGate)
 	c.until(t, each(succeeded(t, "away"), succeeded(t, "back")))
+}
+
+func childProcesses(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var children []string
+	for _, entry := range entries {
+		if parentPID(entry.Name()) == os.Getpid() {
+			children = append(children, entry.Name())
+		}
+	}
+	return children
+}
+
+func TestSupervisorReapsOrphanedProcesses(t *testing.T) {
+	// Linux re-parents an orphan to its nearest subreaper, so this process
+	// gets the orphans PID 1 gets in a container.
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	h := startSupervisor(t, func(cfg *Config) { cfg.Reap = true })
+	c := h.accept()
+	c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 1})
+	c.until(t, isReady)
+	before := childProcesses(t)
+	c.run(t, "orphan", `{"args": ["orphan"]}`)
+	c.until(t, succeeded(t, "orphan"))
+	testkit.Eventually(t, "the orphaned process is reaped", func() bool {
+		return !slices.ContainsFunc(childProcesses(t), func(pid string) bool { return !slices.Contains(before, pid) })
+	})
 }
