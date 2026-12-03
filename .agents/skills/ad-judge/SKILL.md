@@ -38,23 +38,18 @@ Any one of these fails the ad whatever its score. Check them first and report ea
 fail with the frame time or line that shows it.
 
 1. A claim, command, API call or number on screen that `docs/` does not support.
-2. The hook or the name "LazyCloud" not on screen within 3 seconds, or the product (an editor, a
-   terminal, a real page) not on screen by 4.
+2. The hook, the name "LazyCloud" or the product on screen later than `video-ads` (The ad)
+   allows.
 3. Text that is blurred, clipped by the frame, overlapping other text, or too small to read at
    phone size while it is meant to be read; or a grain, noise or blur layer over the whole frame
    (in the source, a full-frame overlay above the content: texture belongs behind text).
-4. Length outside 14 to 16 seconds (a bumper: exactly 6; longer only where the owner asked for a
-   slower ad or approved a longer one, as with `devbox` and `workloads`), or no audio stream.
-5. No end card with the logo and `lazycloud.dev`, or one held under 2 seconds (a bumper's, 1.2).
-6. Sound, against the `ad-sound` skill, from `ears.txt`, `levels.txt` and the sound plan in
-   `notes.md`: a silent half-second row; no single loud moment; `Music` at one steady level in every
-   segment (a track under the whole ad; a murmur that rises into a lift and settles, about 8 dB
-   or more between its quietest and loudest, is the recipe, not this) or `Speech` or `Singing` at 0.15 or more (the audio tool reads
-   faint `Speech` into dense mixes: approved `gpu` reads 0.11); more than ten sound events besides typing; more than two kinds of
-   real-world sound (repeats of one kind, such as two paper drops, count once), or one that needs explaining to connect to what is on screen; or music
-   dropped in cold: in `levels.txt` and the sound plan, music that starts at full level where
-   nothing was playing, instead of opening up from a murmur already under the ad: a step over
-   about 8 dB at the lift, or a jump over about 6 dB between two rows in the 2 seconds before it.
+4. Length outside the range in `video-ads` (The ad), unless the owner asked for or approved a
+   longer one (`devbox`, `workloads`), or no audio stream.
+5. No end card as `video-ads` (The ad) describes it, or one held shorter than it says.
+6. Sound that fails the `ad-sound` skill's budget, recipe or Check, read from `ears.txt`,
+   `levels.txt` and the sound plan in `notes.md`: a silent row, no single loud moment, a track
+   at one level under the whole ad, speech or singing, too many sound events or real-world
+   kinds, or music dropped in cold instead of grown from the murmur by its lift numbers.
 
 ## Rubric
 
@@ -81,12 +76,8 @@ at every seat and `workloads` passed all six. So: an ad that fails a gate goes b
 passes goes to the owner once the findings two or more seats share are fixed. Use the score to
 compare cuts of the same ad, where a move of half a point or more means something.
 
-What the owner has said, to calibrate against. The best, in the owner's words: `gpu`, `bumper` and
-`agent-hyperframes`, about 14 to 15 seconds (the bumper 6); `devbox` they wanted slower. On
-sound, the `ad-sound` skill records what they accepted and what they sent back. Sent back on
-picture: flat type on a dark grid with a mascot; blur over text and grain over the whole frame;
-cuts on a bar grid at about 2 seconds a beat ("a bit fast"); 19 to 20 second cuts with long
-holds ("too slow"). Wanted: "mostly fun, energetic".
+Calibrate against what the owner has said: `video-ads` records the ads they call the best and
+what they sent back on picture and pace, `ad-sound` what they accepted and sent back on sound.
 
 ## Seats
 

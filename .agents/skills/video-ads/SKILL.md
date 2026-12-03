@@ -93,8 +93,8 @@ a beat with lines under a second: too fast. Round two held every line for 0.4 se
 1 second and came out at 19 to 20 seconds with a 5 to 9 second opening: "a bit too slow", "lots
 of quiet at start". The target is between them: brisk, never idle, every line readable once.
 
-- 14 to 16 seconds. Hook to 2.5 seconds, at most three beats of 2.5 to 4 seconds each, end card
-  2 to 3 seconds including its arrival. An idea with four beats runs them at about 2.3 seconds
+- Hook to 2.5 seconds, at most three beats of 2.5 to 4 seconds each, then the end card. An
+  idea with four beats runs them at about 2.3 seconds
   each and still ends by 16.
 - One beat is the hero action: 3 to 4 seconds without a cut (the clock in `gpu`, the terminal
   session in `agent-hyperframes`). The others set it up or pay it off.
@@ -156,7 +156,7 @@ marketing/ads/<name>/
   where its source came from, with the licence. Don't keep sources the render doesn't read,
   except the music's `brief.json` and master take (see `ad-sound`).
 - `scripts/render.sh marketing/ads/<name>` is the one command for every ad: it renders with the
-  folder's toolchain, sets the mix to -15 LUFS through a peak limiter, and writes `out.mp4` and
+  folder's toolchain, sets the mix level through a peak limiter, and writes `out.mp4` and
   `sheet.png` (12 evenly spaced frames). Ads carry no scripts of their own.
 - `NOTES.md` is under 40 lines.
 

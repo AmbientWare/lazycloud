@@ -13,8 +13,8 @@ from the owner turns one dial below, it does not replace the recipe.
 
 1. **Designed effects carry it.** Most of what is heard is clean, synthetic sound design: typing
    under typing, a soft whoosh across a move between scenes, a small pop or click when something
-   lands, and one build into one hit. These are the sounds of the three ads the owner approved
-   first (`gpu`, `bumper`, `agent-hyperframes`); they come from HyperFrames' bundled set
+   lands, and one build into one hit. These are the sounds of the three ads `video-ads` names
+   as the best; they come from HyperFrames' bundled set
    (`typing`, `key-press`, `whoosh`, `whoosh-short`, `pop`, `click`, `click-soft`, `riser`,
    `impact-bass-1`) and it is right for ads to share them.
 2. **A hint of the real world, where it makes sense.** At most one kind of real-world sound in
@@ -37,7 +37,7 @@ from the owner turns one dial below, it does not replace the recipe.
 
 ## The budget
 
-For a 14 to 16 second ad:
+For a full-length ad (a bumper has fewer):
 
 - Typing aside, 6 to 10 sound events in the whole ad. Count them in the sound plan.
 - Not every cut, card and label gets a sound. Sound the moves and results that matter; let the
@@ -169,8 +169,8 @@ tables in `NOTES.md`.
   dropped in.
 - No silent segment; no `Speech` or `Singing` at 0.15 or more (faint readings come from dense
   mixes: approved `gpu` reads 0.11).
-- About -15 LUFS overall, peaks under -1 dBTP after the AAC encode. `render.sh` sets the
-  level; a mix that still peaks over after it needs its loudest sound brought down.
+- `render.sh` sets the level and peaks; a mix whose loudest sound it has to pull far down
+  needs that sound brought down in the mix.
 - Still heard on a phone speaker: `kit.loudness(file, phone=True)` high-passes at 400 Hz first;
   the big moment stays the loudest and the music does not vanish.
 
