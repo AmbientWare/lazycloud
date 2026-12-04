@@ -42,6 +42,13 @@ function readSession(): Promise<Schemas["Me"]> {
   return ok(api.GET("/v1/me"));
 }
 
+export function signInProvidersQueryOptions() {
+  return queryOptions({
+    queryKey: ["auth", "sign-in-providers"],
+    queryFn: (): Promise<Schemas["SignInProviders"]> => ok(api.GET("/v1/me/sign-in-providers")),
+  });
+}
+
 export function signOut(): Promise<Schemas["SignedOut"]> {
   return ok(api.DELETE("/v1/sessions/current"));
 }

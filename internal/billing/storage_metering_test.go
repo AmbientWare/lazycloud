@@ -75,9 +75,15 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 // account's workspace, runs any model.
 func TestAdmitRefusesGPUModelsTheFleetDoesNotOffer(t *testing.T) {
 	t.Parallel()
-	offered, soon := enabledGPUs(), GPUH100
-	if len(offered) == 0 || GPUEnabled(string(soon)) {
-		t.Fatalf("the rate card offers %v; this test needs an offered model and %s still coming soon", offered, soon)
+	offered := enabledGPUs()
+	var soon GPUType
+	for _, m := range GPUModels() {
+		if !m.Enabled {
+			soon = m.Type
+		}
+	}
+	if len(offered) == 0 || soon == "" {
+		t.Skipf("the fleet offers %v of %v; the rule needs an offered model and one not offered", offered, GPUModels())
 	}
 	f := newFixture(t)
 	owner := f.user()

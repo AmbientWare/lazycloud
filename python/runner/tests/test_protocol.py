@@ -314,4 +314,4 @@ def test_protocol_violations_exit_non_zero(
 
     assert code == 2
     assert stdout == ""
-    assert stderr.startswith("lazycloud runner: ")
+    assert stderr

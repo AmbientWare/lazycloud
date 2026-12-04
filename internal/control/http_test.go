@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 )
 
 func TestSubdomainLabelsAreStable(t *testing.T) {
@@ -113,8 +114,8 @@ select user_id, $2, 'awaiting_verification' from workspace_members where workspa
 		t.Fatalf("deploy a custom domain on the Free plan: %v; want a PaymentRequired refusal", err)
 	}
 	if _, err := pool.Exec(t.Context(), `
-update billing_accounts set terms_version = 'team-v3'
-where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(ws)); err != nil {
+update billing_accounts set terms_version = $2
+where user_id = (select user_id from workspace_members where workspace_id = $1 and role = 'owner')`, uuid.UUID(ws), string(billing.TermsTeam)); err != nil {
 		t.Fatal(err)
 	}
 	deploy(t, c, ws, false, spec)

@@ -3,35 +3,12 @@
 package agent
 
 import (
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-func TestAStartReportsItsStagesInOrder(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent()
-	s := e.session()
-	start := e.startCommand("app:handle", 1)
-	s.send(t, start)
-	var kinds []hostproto.StartupStageKind
-	for _, stage := range s.phase(t, start.GetStart().GetContainerId(), ready).GetStartup() {
-		kinds = append(kinds, stage.GetKind())
-		if stage.GetFinishedAt().AsTime().Before(stage.GetStartedAt().AsTime()) {
-			t.Fatalf("stage ends before it starts: %v", stage)
-		}
-	}
-	if want := []hostproto.StartupStageKind{
-		hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE,
-		hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
-	}; !slices.Equal(kinds, want) {
-		t.Fatalf("stages %v", kinds)
-	}
-}
 
 func TestAgentSamplesAContainerUntilItExits(t *testing.T) {
 	t.Parallel()

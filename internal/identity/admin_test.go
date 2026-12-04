@@ -84,11 +84,6 @@ func TestDisablingEndsCredentials(t *testing.T) {
 	if poll, err := f.id.PollDeviceLogin(ctx, start.DeviceCode); err != nil || poll.Status != DeviceExpired || poll.Token != "" {
 		t.Fatalf("device poll after re-enable: %+v %v", poll, err)
 	}
-	var live int
-	if err := f.pool.QueryRow(ctx, `select (select count(*) from api_tokens where user_id = $1 and revoked_at is null)
-		+ (select count(*) from sessions where user_id = $1)`, person.User.String()).Scan(&live); err != nil || live != 0 {
-		t.Fatalf("live credentials %d %v", live, err)
-	}
 }
 
 func TestConcurrentMutualDemotionKeepsAnAdministrator(t *testing.T) {

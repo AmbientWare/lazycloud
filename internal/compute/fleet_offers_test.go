@@ -41,6 +41,17 @@ func comingSoonGPU(t *testing.T) string {
 	return ""
 }
 
+func enabledGPU(t *testing.T) string {
+	t.Helper()
+	for _, m := range billing.GPUModels() {
+		if m.Enabled && slices.ContainsFunc(FleetCatalog(), func(c CatalogType) bool { return c.GPU == string(m.Type) }) {
+			return string(m.Type)
+		}
+	}
+	t.Skip("the rate card enables no model the catalog sells")
+	return ""
+}
+
 func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 	t.Parallel()
 	in := offerInputs(t)
@@ -65,19 +76,27 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 		}
 		return offers[0].Region
 	}
-	in.Spot = quote(40_000, 40_000)
+	const price = 40_000
+	in.Spot = quote(price, price)
 	if got := first(); got != "us-east-1" {
 		t.Fatalf("equal compute prices bought %s, want us-east-1", got)
 	}
-	in.Spot = quote(36_000, 31_000)
+	allIn := map[string]int64{}
+	for _, o := range RankOffers(DefaultPolicy(), need, false, in) {
+		if o.Market == MarketSpot {
+			allIn[o.Region] = o.running()
+		}
+	}
+	east2, west2 := price-(allIn["us-east-2"]-allIn["us-east-1"]), price-(allIn["us-west-2"]-allIn["us-east-1"])
+	in.Spot = quote(east2+1, west2+1)
 	if got := first(); got != "us-east-1" {
 		t.Fatalf("compute cheaper by less than its transfer bought %s, want us-east-1", got)
 	}
-	in.Spot = quote(34_000, 31_000)
+	in.Spot = quote(east2-1, west2+1)
 	if got := first(); got != "us-east-2" {
 		t.Fatalf("us-east-2 cheaper all-in lost to %s", got)
 	}
-	in.Spot = quote(34_000, 28_000)
+	in.Spot = quote(east2-1, west2-2)
 	if got := first(); got != "us-west-2" {
 		t.Fatalf("us-west-2 cheaper all-in lost to %s", got)
 	}
@@ -105,15 +124,20 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 		"us-east-1": {Subnets: []Subnet{{ID: "a", Zone: "us-east-1a", ZoneID: "use1-az6"}, {ID: "b", Zone: "us-east-1b", ZoneID: "use1-az1"}}},
 		"us-west-2": oneZone("us-west-2a", "usw2-az2"),
 	}
-	for _, q := range []SpotQuote{
-		{Region: "us-east-1", ZoneID: "use1-az6", HourlyMicros: 420_000},
-		{Region: "us-east-1", ZoneID: "use1-az1", HourlyMicros: 440_000},
-		{Region: "us-west-2", ZoneID: "usw2-az2", HourlyMicros: 340_000},
-	} {
-		q.InstanceType, q.ObservedAt = "g6.2xlarge", offerNow
-		in.Spot = append(in.Spot, q)
+	l4 := mustType(t, "g6.2xlarge")
+	in.Catalog, in.OwnerPays = []CatalogType{l4}, true
+	zonePrices := func(east6, east1, west int64) []SpotQuote {
+		quotes := []SpotQuote{
+			{Region: "us-east-1", ZoneID: "use1-az6", HourlyMicros: east6},
+			{Region: "us-east-1", ZoneID: "use1-az1", HourlyMicros: east1},
+			{Region: "us-west-2", ZoneID: "usw2-az2", HourlyMicros: west},
+		}
+		for i := range quotes {
+			quotes[i].InstanceType, quotes[i].ObservedAt = "g6.2xlarge", offerNow
+		}
+		return quotes
 	}
-	need = Requirement{Preemptible: true, GPUs: []string{"L4"}, CPUMillis: 2000, MemoryBytes: 12 * gib}
+	need = Requirement{Preemptible: true, GPUs: []string{l4.GPU}, CPUMillis: 2000, MemoryBytes: 12 * gib}
 	firstZone := func() string {
 		offers := RankOffers(DefaultPolicy(), need, false, in)
 		if len(offers) == 0 {
@@ -121,6 +145,15 @@ func TestOffersPreferTheStorageRegionUntilAnotherIsCheaperAllIn(t *testing.T) {
 		}
 		return offers[0].ZoneID
 	}
+	const gpuPrice = 400_000
+	in.Spot = zonePrices(gpuPrice, gpuPrice, gpuPrice)
+	allIn = map[string]int64{}
+	for _, o := range RankOffers(DefaultPolicy(), need, false, in) {
+		if o.Market == MarketSpot {
+			allIn[o.ZoneID] = o.running()
+		}
+	}
+	in.Spot = zonePrices(gpuPrice, gpuPrice+1, gpuPrice-(allIn["usw2-az2"]-allIn["use1-az6"])-1)
 	if got := firstZone(); got != "usw2-az2" {
 		t.Fatalf("work that reads no volume bought in %s, want the cheapest compute in usw2-az2", got)
 	}

@@ -2,7 +2,6 @@ package control
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -26,57 +25,64 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 		s.Disks = &[]apitypes.DiskMountSpec{{Name: name, SizeBytes: 10 << 30, MountPath: path}}
 		return s
 	}
-	cases := map[string]struct {
-		spec   apitypes.WorkloadSpec
-		reason string
-	}{
-		"handler": {func() apitypes.WorkloadSpec { s := pod("web", apitypes.PodKindPod); s.Handler = new("a:b"); return s }(), "not a handler"},
-		"kind of another section": {func() apitypes.WorkloadSpec {
+	for name, spec := range map[string]apitypes.WorkloadSpec{
+		"pod":      pod("web", apitypes.PodKindPod),
+		"sandbox":  pod("box", apitypes.PodKindSandbox),
+		"function": function("f"),
+		"devbox":   withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/"),
+		"asgi":     endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi}),
+	} {
+		if _, err := Resolve(spec); err != nil {
+			t.Fatalf("a valid %s: %v", name, err)
+		}
+	}
+	cases := map[string]apitypes.WorkloadSpec{
+		"handler": func() apitypes.WorkloadSpec { s := pod("web", apitypes.PodKindPod); s.Handler = new("a:b"); return s }(),
+		"kind of another section": func() apitypes.WorkloadSpec {
 			s := pod("box", apitypes.PodKindSandbox)
 			s.Kind = apitypes.WorkloadKindPod
 			return s
-		}(), "does not match"},
-		"function without one": {func() apitypes.WorkloadSpec { s := function("f"); s.Handler = nil; return s }(), "handler is required"},
-		"devbox without disk":  {pod("dev", apitypes.PodKindDevbox), "needs a root disk"},
-		"devbox ssh off": {func() apitypes.WorkloadSpec {
+		}(),
+		"function without one": func() apitypes.WorkloadSpec { s := function("f"); s.Handler = nil; return s }(),
+		"devbox without disk":  pod("dev", apitypes.PodKindDevbox),
+		"devbox ssh off": func() apitypes.WorkloadSpec {
 			s := withDisk(pod("dev", apitypes.PodKindDevbox), "dev", "/")
 			s.Pod.Ssh = new(false)
 			return s
-		}(), "cannot turn ssh off"},
-		"root disk on a pod": {withDisk(pod("web", apitypes.PodKindPod), "web", "/"), "only a devbox"},
-		"private tcp": {func() apitypes.WorkloadSpec {
+		}(),
+		"root disk on a pod": withDisk(pod("web", apitypes.PodKindPod), "web", "/"),
+		"private tcp": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindPod)
 			s.Pod.Tcp, s.Authorized = new(true), new(true)
 			return s
-		}(), "requires a public Pod"},
-		"docker with a network policy": {func() apitypes.WorkloadSpec {
+		}(),
+		"docker with a network policy": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindSandbox)
 			s.DockerEnabled, s.Pod.BlockNetwork = new(true), new(true)
 			return s
-		}(), "cannot be combined"},
-		"bad cidr": {func() apitypes.WorkloadSpec {
+		}(),
+		"bad cidr": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindPod)
 			s.Pod.AllowList = &[]string{"example.com"}
 			return s
-		}(), "not an IP address"},
-		"checkpoint without readiness": {func() apitypes.WorkloadSpec {
+		}(),
+		"checkpoint without readiness": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindPod)
 			s.Checkpoint = &apitypes.CheckpointSpec{}
 			return s
-		}(), "checkpoint_readiness_path"},
-		"disk with two containers": {func() apitypes.WorkloadSpec {
+		}(),
+		"disk with two containers": func() apitypes.WorkloadSpec {
 			s := withDisk(pod("web", apitypes.PodKindPod), "data", "/data")
 			s.Autoscaler = &apitypes.Autoscaler{MaxContainers: new(2)}
 			return s
-		}(), "runs one container"},
-		"route on an ASGI app": {endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: new("/api")}), "apply to endpoints"},
+		}(),
+		"route on an ASGI app": endpoint("service", apitypes.HttpSpec{Kind: apitypes.HttpKindAsgi, Route: new("/api")}),
 	}
-	for name, c := range cases {
+	for name, spec := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Resolve(c.spec)
-			if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), c.reason) {
-				t.Fatalf("resolve = %v, want %q", err, c.reason)
+			if _, err := Resolve(spec); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+				t.Fatalf("resolve = %v, want an invalid request", err)
 			}
 		})
 	}

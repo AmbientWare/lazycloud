@@ -30,6 +30,7 @@ jobs:
   version:
     name: Cut the version
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     permissions:
       contents: write
     outputs:
@@ -99,6 +100,7 @@ jobs:
     name: Publish the images
     needs: version
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     # The image release role trusts only this workflow, from main, in this
     # environment.
     environment: images
@@ -129,6 +131,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=docker.io/moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          cleanup: false
       - name: Build and push
         env:
           REGISTRY: ${{ vars.IMAGE_REGISTRY }}
@@ -158,6 +161,7 @@ jobs:
     name: Publish the Python package
     needs: version
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     environment: release
     permissions:
       contents: read

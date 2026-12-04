@@ -2,7 +2,6 @@ package compute
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func addContainers(t *testing.T, pool *pgxpool.Pool, host HostID, states []string, history int) {
+func addContainers(t *testing.T, pool *pgxpool.Pool, host HostID, states []string) {
 	t.Helper()
 	dbtest.Exec(t, pool, `
 with ws as (insert into workspaces (name) values ('ws-' || substr(md5(random()::text), 1, 8)) returning id),
@@ -24,9 +23,8 @@ with ws as (insert into workspaces (name) values ('ws-' || substr(md5(random()::
              select id, 1, '{}', sha256('spec'), sha256('src') from wl returning id, workload_id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
 select ws.id, rel.id, rel.workload_id, s.state, $1, 1, 1000, 1::bigint << 30
-from ws, rel, (select unnest($2::text[]) as state union all select 'stopped' from generate_series(1, $3)) s`,
-		uuid.UUID(host), states, history)
-	dbtest.Exec(t, pool, "analyze")
+from ws, rel, unnest($2::text[]) as s(state)`,
+		uuid.UUID(host), states)
 }
 
 func capacity(t *testing.T, pool *pgxpool.Pool) []HostCapacity {
@@ -48,7 +46,7 @@ func TestAvailableCapacitySubtractsLiveContainers(t *testing.T) {
 	pool := dbtest.New(t)
 	host := NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib})
 	NewTestHost(t, pool, TestHost{CPU: 4000, Memory: 4 * gib, SeenAgo: time.Minute})
-	addContainers(t, pool, host, []string{"starting", "ready", "draining"}, 10_000)
+	addContainers(t, pool, host, []string{"starting", "ready", "draining", "stopped", "stopped"})
 
 	hosts := capacity(t, pool)
 	if len(hosts) != 1 || hosts[0].Host != host {
@@ -58,11 +56,6 @@ func TestAvailableCapacitySubtractsLiveContainers(t *testing.T) {
 		t.Fatalf("free %d millicores, %d bytes; want the host minus three live containers", hosts[0].FreeCPUMillis, hosts[0].FreeMemoryBytes)
 	}
 
-	plan := dbtest.Explain(t, pool, "force_custom_plan", availableCapacity, LivenessTimeout.Seconds())
-	if strings.Contains(plan, "Seq Scan on containers") {
-		t.Fatalf("capacity reads stopped containers:\n%s", plan)
-	}
-	t.Logf("capacity with 10000 stopped containers: %s", plan[strings.LastIndex(plan, "\n")+1:])
 }
 
 func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -174,7 +175,7 @@ func TestPlanDeploymentActions(t *testing.T) {
 		t.Fatalf("plan for a new app %+v %v", plan, err)
 	}
 
-	account(t, pool, ws, "free-v2", true)
+	account(t, pool, ws, billing.TermsFree, true)
 	plan, err = c.PlanDeployment(t.Context(), ws, "reports", apitypes.DeploymentPlanRequest{Workloads: []apitypes.DeploymentPlanWorkload{
 		{Kind: apitypes.WorkloadKindFunction, Name: "keep"},
 		{

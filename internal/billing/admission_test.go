@@ -141,7 +141,7 @@ func TestConcurrentStartsCountEachOther(t *testing.T) {
 	ws := f.workspace(owner)
 	rel := f.release(ws)
 	var wg sync.WaitGroup
-	for range 8 {
+	for range noCardMaxCPUContainers/3 + 2 {
 		wg.Go(func() {
 			err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 				grant, err := Admit(t.Context(), tx, Request{Workspace: ws, Start: 3})
@@ -193,20 +193,38 @@ func (f *fixture) email(user uuid.UUID) string {
 func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	owner := f.user()
-	if err := f.admitWorkspace(owner); err != nil {
-		t.Fatalf("an account's first workspace: %v", err)
+	plan := func(id PlanID) Plan {
+		t.Helper()
+		p, err := PlanFor(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	ws := f.workspace(owner)
+	free, team, business := plan(PlanFree), plan(PlanTeam), plan(PlanBusiness)
+	owner := f.user()
+	var ws uuid.UUID
+	for n := range free.Entitlements.MaxWorkspaces.Max {
+		if err := f.admitWorkspace(owner); err != nil {
+			t.Fatalf("Free's workspace %d: %v", n+1, err)
+		}
+		if w := f.workspace(owner); n == 0 {
+			ws = w
+		}
+	}
 	if err := f.admitWorkspace(owner); !limitReached(err) {
-		t.Fatalf("Free's second workspace: %v", err)
+		t.Fatalf("a workspace past Free's limit: %v", err)
+	}
+	for range free.Entitlements.MaxMembers - 1 {
+		f.member(ws, f.user())
 	}
 	if err := f.admitMember(ws, Candidate{Email: "guest@example.test"}); !limitReached(err) {
-		t.Fatalf("Free admits only its owner: %v", err)
+		t.Fatalf("a member past Free's limit: %v", err)
 	}
 
 	// A scheduled downgrade holds additions to the plan it moves to.
-	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now(), scheduled_terms_version = 'free-v2', scheduled_change_at = now() + interval '10 days'")
+	f.setAccount(owner, "terms_version = $2, payment_method_attached_at = now(), scheduled_terms_version = $3, scheduled_change_at = now() + interval '10 days'",
+		string(TermsTeam), string(TermsFree))
 	if err := f.admitWorkspace(owner); !limitReached(err) {
 		t.Fatalf("a second workspace while Free is scheduled: %v", err)
 	}
@@ -219,11 +237,7 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("Team's second workspace: %v", err)
 	}
 	second := f.workspace(owner)
-	team, err := PlanFor(PlanTeam)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range team.Entitlements.MaxMembers - 2 {
+	for range team.Entitlements.MaxMembers - 1 - free.Entitlements.MaxMembers {
 		f.member(ws, f.user())
 	}
 	bob, carol := f.user(), f.user()
@@ -247,10 +261,6 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 	if err := f.admitMember(ws, Candidate{User: &carol}); !limitReached(err) {
 		t.Fatalf("a person past the included seats: %v", err)
 	}
-	business, err := PlanFor(PlanBusiness)
-	if err != nil {
-		t.Fatal(err)
-	}
 	f.setAccount(owner, "terms_version = $2", string(business.Terms))
 	for range business.Entitlements.MaxMembers - team.Entitlements.MaxMembers {
 		f.member(ws, f.user())
@@ -265,7 +275,7 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 	f.setAccount(owner, "terms_version = $2", string(team.Terms))
 
 	// A pending plan change holds every plan-limited addition.
-	dbtest.Exec(t, f.pool, "insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
+	dbtest.Exec(t, f.pool, "insert into plan_changes (user_id, from_terms, to_terms) values ($1, $2, $3)", owner, string(TermsTeam), string(TermsBusiness))
 	if err := f.admitWorkspace(owner); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("workspace during a plan change: %v", err)
 	}
@@ -319,15 +329,19 @@ func TestCapabilitiesFollowThePlan(t *testing.T) {
 		t.Fatalf("pinned region on Free: %v", err)
 	}
 	// Without a card only the trial GPU models.
-	if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUL40S}}); !paymentRequired(err) {
-		t.Fatalf("L40S without a card: %v", err)
+	carded := slices.DeleteFunc(enabledGPUs(), func(m GPUType) bool { return slices.Contains(noCardGPUs(), m) })
+	if len(carded) == 0 {
+		t.Fatal("the fleet offers no GPU model beyond the trial ones")
+	}
+	if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: carded[:1]}); !paymentRequired(err) {
+		t.Fatalf("%s without a card: %v", carded[0], err)
 	}
 	grant, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUAny}})
 	if err != nil || !slices.Equal(grant.GPUModels, noCardGPUs()) {
 		t.Fatalf("any model without a card: %+v %v", grant, err)
 	}
 
-	f.setAccount(owner, "terms_version = 'team-v3'")
+	f.setAccount(owner, "terms_version = $2", string(TermsTeam))
 	if err := gate(domain); err != nil {
 		t.Fatalf("domain on Team: %v", err)
 	}
@@ -343,12 +357,12 @@ func TestCapabilitiesFollowThePlan(t *testing.T) {
 	if err := gate(cloud); !paymentRequired(err) {
 		t.Fatalf("connected cloud on Team: %v", err)
 	}
-	f.setAccount(owner, "terms_version = 'business-v2'")
+	f.setAccount(owner, "terms_version = $2", string(TermsBusiness))
 	if err := gate(cloud); err != nil {
 		t.Fatalf("connected cloud on Business: %v", err)
 	}
 	// A waived account gets the top plan's whatever terms it holds.
-	f.setAccount(owner, "terms_version = 'free-v2', complimentary_since = now()")
+	f.setAccount(owner, "terms_version = $2, complimentary_since = now()", string(TermsFree))
 	if got := retention(ws); got != business.RetentionDays {
 		t.Fatalf("retention of a waived account: %d days, want Business's %d", got, business.RetentionDays)
 	}
@@ -365,18 +379,23 @@ func TestPlanChangesCannotGoBelowHeldLimits(t *testing.T) {
 		}
 		return p
 	}
+	free := plan(PlanFree).Entitlements
 	owner := f.user()
-	f.setAccount(owner, "terms_version = 'team-v3', payment_method_attached_at = now()")
-	f.workspace(owner)
-	f.workspace(owner)
+	f.setAccount(owner, "terms_version = $2, payment_method_attached_at = now()", string(TermsTeam))
+	for range free.MaxWorkspaces.Max + 1 {
+		f.workspace(owner)
+	}
 	if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("moving to Free with two workspaces: %v", err)
+		t.Fatalf("moving to Free with more workspaces than it allows: %v", err)
 	}
 	crowded := f.user()
-	f.setAccount(crowded, "terms_version = 'team-v3', payment_method_attached_at = now()")
-	f.member(f.workspace(crowded), f.user())
+	f.setAccount(crowded, "terms_version = $2, payment_method_attached_at = now()", string(TermsTeam))
+	crowdedWS := f.workspace(crowded)
+	for range free.MaxMembers {
+		f.member(crowdedWS, f.user())
+	}
 	if err := planFits(t.Context(), f.billing.queries, crowded, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("moving to Free with a member: %v", err)
+		t.Fatalf("moving to Free with more members than it allows: %v", err)
 	}
 	for range plan(PlanBusiness).Entitlements.MaxMembers {
 		f.member(f.workspace(crowded), f.user())

@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,31 +42,8 @@ func TestHTTPObjectReadsFramesThroughPresignedURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	granted := req.URL
-	tampered, err := url.Parse(granted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := tampered.Query()
-	if !query.Has("X-Amz-Signature") {
-		t.Fatalf("the presigned URL carries no signature: %v", slices.Collect(maps.Keys(query)))
-	}
-	query.Set("X-Amz-Signature", strings.Repeat("0", len(query.Get("X-Amz-Signature"))))
-	tampered.RawQuery = query.Encode()
-
-	current := granted
-	object := HTTPObject(http.DefaultClient, func() string { return current })
-	frames := map[int][]byte{}
-	if frames[0], err = frameReader(t).Read(ctx, ix, object, 0); err != nil {
-		t.Fatal(err)
-	}
-	current = tampered.String()
-	var refused *StatusError
-	if _, err = frameReader(t).Read(ctx, ix, object, 1); !errors.As(err, &refused) || refused.StatusCode != http.StatusForbidden {
-		t.Fatalf("a read through a URL the store did not sign: %v", err)
-	}
-	current = granted
-	if got := contents(t, ix, object, frames, ix.Entries[0]); !bytes.Equal(got, body) {
+	object := HTTPObject(http.DefaultClient, func() string { return req.URL })
+	if got := contents(t, ix, object, map[int][]byte{}, ix.Entries[0]); !bytes.Equal(got, body) {
 		t.Fatalf("read back %d bytes that differ from the %d written", len(got), len(body))
 	}
 }

@@ -59,6 +59,22 @@ func (s *server) GetMe(ctx context.Context, _ GetMeRequestObject) (GetMeResponse
 	return GetMe200JSONResponse{User: userOut(user), Workspaces: workspacesOut(workspaces)}, nil
 }
 
+func (s *server) ListSignInProviders(ctx context.Context, _ ListSignInProvidersRequestObject) (ListSignInProvidersResponseObject, error) {
+	p, err := s.account(ctx, "list the account's sign-in providers")
+	if err != nil {
+		return nil, err
+	}
+	providers, err := s.owners.Identity.SignInProviders(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := ListSignInProviders200JSONResponse{Providers: make([]apitypes.SignInProvider, len(providers))}
+	for n, provider := range providers {
+		out.Providers[n] = apitypes.SignInProvider(provider)
+	}
+	return out, nil
+}
+
 func (s *server) SignOut(ctx context.Context, _ SignOutRequestObject) (SignOutResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {

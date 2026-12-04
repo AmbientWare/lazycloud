@@ -15,6 +15,7 @@ jobs:
   # check; "Web passed" always reports, so it can be required.
   changes:
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
       run: ${{ steps.changed.outputs.changed }}
     steps:
@@ -35,6 +36,7 @@ jobs:
     if: needs.changes.outputs.run == 'true'
     name: Web checkpoint
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -53,14 +55,6 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      # Packages come from the run that last downloaded this lockfile's, so
-      # an install reaches the registry only when the lockfile changes.
-      - name: Packages from the run that last downloaded them
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ hashFiles('web/bun.lock') }}
-
       - name: Install dependencies
         working-directory: web
         run: bun install --frozen-lockfile
@@ -73,40 +67,28 @@ jobs:
           bun run format:check
           bun run lint
           bun run typecheck
-          bun run test --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
+          bun run test
           bun run build
+
+      # The runner image already has the libraries Chromium needs.
+      - name: Install Chromium
+        working-directory: web
+        run: bunx playwright install --only-shell chromium
 
       # The specs mock the API, except stack.spec.ts, which skips without a
       # running platform.
-      - name: Chromium from the run that last downloaded it
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ hashFiles('web/bun.lock') }}
-
-      - name: Install Chromium
-        working-directory: web
-        run: bunx playwright install --with-deps chromium
-
       - name: Browser specs
         working-directory: web
         env:
           WEB_E2E_PRODUCTION: "1"
         run: bun run test:e2e
 
-      - name: Upload test timings
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: web-test-results
-          path: web/test-results/vitest.xml
-          retention-days: 14
-
   passed:
     name: Web passed
     needs: [changes, validate]
     if: always()
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

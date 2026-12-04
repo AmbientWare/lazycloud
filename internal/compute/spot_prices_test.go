@@ -58,8 +58,8 @@ func TestPlacementScoresRankAScarcePoolBelowASlightlyDearerOne(t *testing.T) {
 		scores          map[string]int
 		want            string
 	}{
-		{"scored 5, 10% dearer", "0.110000", map[string]int{"use2-az1": 5, "use2-az2": 9}, "use2-az2"},
-		{"scored 5, 30% dearer", "0.130000", map[string]int{"use2-az1": 5, "use2-az2": 9}, "use2-az1"},
+		{"scored 5, 1% dearer", "0.101000", map[string]int{"use2-az1": 5, "use2-az2": 9}, "use2-az2"},
+		{"scored 5, three times dearer", "0.300000", map[string]int{"use2-az1": 5, "use2-az2": 9}, "use2-az1"},
 		{"scored 1", "0.150000", map[string]int{"use2-az1": 1, "use2-az2": 2}, "use2-az2"},
 		{"left out", "0.150000", full, "use2-az2"},
 	} {

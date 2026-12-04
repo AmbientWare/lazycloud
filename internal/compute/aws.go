@@ -15,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 )
 
 type awsScope struct {
@@ -47,6 +49,7 @@ func (a awsClients) ec2(scope awsScope, region string) *ec2.Client {
 		if a.endpoints.EC2 != "" {
 			o.BaseEndpoint = aws.String(a.endpoints.EC2)
 		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})
 }
 
@@ -55,6 +58,7 @@ func (a awsClients) sts(scope awsScope, region string) *sts.Client {
 		if a.endpoints.STS != "" {
 			o.BaseEndpoint = aws.String(a.endpoints.STS)
 		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})
 }
 
@@ -63,6 +67,7 @@ func (a awsClients) serviceQuotas(scope awsScope, region string) *servicequotas.
 		if a.endpoints.ServiceQuotas != "" {
 			o.BaseEndpoint = aws.String(a.endpoints.ServiceQuotas)
 		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})
 }
 
@@ -71,6 +76,7 @@ func (a awsClients) cloudFormation(scope awsScope, region string) *cloudformatio
 		if a.endpoints.CloudFormation != "" {
 			o.BaseEndpoint = aws.String(a.endpoints.CloudFormation)
 		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})
 }
 
@@ -79,6 +85,7 @@ func (a awsClients) s3(scope awsScope, region string) *s3.Client {
 		if a.endpoints.S3 != "" {
 			o.BaseEndpoint, o.UsePathStyle = aws.String(a.endpoints.S3), true
 		}
+		o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient)
 	})
 }
 

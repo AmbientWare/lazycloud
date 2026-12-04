@@ -2020,6 +2020,33 @@ func (e ScheduleTimezone) Valid() bool {
 	}
 }
 
+// Defines values for SignInProvider.
+const (
+	SignInProviderApple     SignInProvider = "apple"
+	SignInProviderGithub    SignInProvider = "github"
+	SignInProviderGoogle    SignInProvider = "google"
+	SignInProviderMicrosoft SignInProvider = "microsoft"
+	SignInProviderOther     SignInProvider = "other"
+)
+
+// Valid indicates whether the value is a known member of the SignInProvider enum.
+func (e SignInProvider) Valid() bool {
+	switch e {
+	case SignInProviderApple:
+		return true
+	case SignInProviderGithub:
+		return true
+	case SignInProviderGoogle:
+		return true
+	case SignInProviderMicrosoft:
+		return true
+	case SignInProviderOther:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StopReason.
 const (
 	StopReasonCrashed     StopReason = "crashed"
@@ -5168,6 +5195,14 @@ type ShapeRate struct {
 	NanosPerContainerHour int64        `json:"nanos_per_container_hour"`
 	NanosPerCpuHour       int64        `json:"nanos_per_cpu_hour"`
 	NanosPerMemoryGibHour int64        `json:"nanos_per_memory_gib_hour"`
+}
+
+// SignInProvider other is a provider this API has no name for.
+type SignInProvider string
+
+// SignInProviders defines model for SignInProviders.
+type SignInProviders struct {
+	Providers []SignInProvider `json:"providers"`
 }
 
 // SignedOut defines model for SignedOut.

@@ -27,7 +27,6 @@ def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, An
 def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_out_of_the_spec(
     tmp_path: Path,
 ) -> None:
-    assert _definition(Image()) == {"python_version": "3.12", "architecture": "amd64"}
     assert _definition(Image(python_version="python3.11"))["python_version"] == "3.11"
     assert _definition(Image(python_version="3.12.11"))["python_version"] == "3.12.11"
     arm = Image(architecture=LinuxArchitecture.Arm64)

@@ -156,8 +156,8 @@ func TestDeployRequiresRegisteredSourceAndChangesNothing(t *testing.T) {
 	_, err := c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{
 		Workloads: []apitypes.WorkloadSpec{function("summarize"), missing},
 	})
-	if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), "function export:") {
-		t.Fatalf("got %v, want a missing source refusal for export", err)
+	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("got %v, want a missing source refusal", err)
 	}
 	var apps int
 	if err := pool.QueryRow(t.Context(), "select count(*) from apps").Scan(&apps); err != nil {

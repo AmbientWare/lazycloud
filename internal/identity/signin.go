@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -393,6 +394,89 @@ func (i *Identity) Me(ctx context.Context, p Principal) (User, error) {
 	return userFrom(row), nil
 }
 
+type SignInProvider string
+
+const (
+	SignInApple     SignInProvider = "apple"
+	SignInGitHub    SignInProvider = "github"
+	SignInGoogle    SignInProvider = "google"
+	SignInMicrosoft SignInProvider = "microsoft"
+	// SignInOther is a provider WorkOS names and this package does not.
+	SignInOther SignInProvider = "other"
+)
+
+// SignInProviders asks WorkOS which outside accounts are linked to the
+// caller's account, each listed once. An account that has not signed in
+// through WorkOS has none.
+func (i *Identity) SignInProviders(ctx context.Context, p Principal) ([]SignInProvider, error) {
+	workosUser, err := i.queries.WorkOSUserID(ctx, uuid.UUID(p.User))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUnauthenticated
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read workos user: %w", err)
+	}
+	if workosUser == nil {
+		return nil, nil
+	}
+	if !i.workos.configured() {
+		return nil, ErrSignInUnavailable
+	}
+	return i.workos.linkedProviders(ctx, *workosUser)
+}
+
+func (w *workOS) linkedProviders(ctx context.Context, user string) ([]SignInProvider, error) {
+	path := "/user_management/users/" + url.PathEscape(user) + "/identities"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.cfg.APIURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build workos identities request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+w.cfg.APIKey)
+	status, data, err := w.send(req)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 300 {
+		return nil, &WorkOSError{Message: path + " answered " + strconv.Itoa(status)}
+	}
+	var identities []struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal(data, &identities); err != nil {
+		return nil, &WorkOSError{Message: path + " answered unreadable JSON"}
+	}
+	providers := make([]SignInProvider, len(identities))
+	for n, linked := range identities {
+		switch linked.Provider {
+		case "AppleOAuth":
+			providers[n] = SignInApple
+		case "GitHubOAuth":
+			providers[n] = SignInGitHub
+		case "GoogleOAuth":
+			providers[n] = SignInGoogle
+		case "MicrosoftOAuth":
+			providers[n] = SignInMicrosoft
+		default:
+			providers[n] = SignInOther
+		}
+	}
+	slices.Sort(providers)
+	return slices.Compact(providers), nil
+}
+
+func (w *workOS) send(req *http.Request) (status int, body []byte, err error) {
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return 0, nil, &WorkOSError{Message: "request failed: " + err.Error()}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, nil, &WorkOSError{Message: "read answer: " + err.Error()}
+	}
+	return resp.StatusCode, body, nil
+}
+
 type signInProfile struct {
 	WorkOSUserID    string
 	WorkOSSessionID string
@@ -421,16 +505,11 @@ func (w *workOS) identify(ctx context.Context, code, verifier string) (signInPro
 		return signInProfile{}, fmt.Errorf("build workos authentication: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.client.Do(req)
+	status, data, err := w.send(req)
 	if err != nil {
-		return signInProfile{}, &WorkOSError{Message: "request failed: " + err.Error()}
+		return signInProfile{}, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return signInProfile{}, &WorkOSError{Message: "read answer: " + err.Error()}
-	}
-	if resp.StatusCode >= 300 {
+	if status >= 300 {
 		// WorkOS names an OAuth failure in error and others in code.
 		var failure struct {
 			Error string `json:"error"`
@@ -440,11 +519,11 @@ func (w *workOS) identify(ctx context.Context, code, verifier string) (signInPro
 		if json.Unmarshal(data, &failure) == nil {
 			reason = cmp.Or(failure.Error, failure.Code)
 		}
-		ourCredentialsRejected := reason == "invalid_client" || resp.StatusCode == http.StatusUnauthorized
-		retryLater := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout
+		ourCredentialsRejected := reason == "invalid_client" || status == http.StatusUnauthorized
+		retryLater := status == http.StatusTooManyRequests || status == http.StatusRequestTimeout
 		return signInProfile{}, &WorkOSError{
-			Refused: resp.StatusCode >= 400 && resp.StatusCode < 500 && !ourCredentialsRejected && !retryLater,
-			Message: strings.TrimSpace(path + " answered " + strconv.Itoa(resp.StatusCode) + " " + reason),
+			Refused: status >= 400 && status < 500 && !ourCredentialsRejected && !retryLater,
+			Message: strings.TrimSpace(path + " answered " + strconv.Itoa(status) + " " + reason),
 		}
 	}
 	var answer struct {

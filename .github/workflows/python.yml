@@ -15,6 +15,7 @@ jobs:
   # check; "Python passed" always reports, so it can be required.
   changes:
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
       run: ${{ steps.changed.outputs.changed }}
     steps:
@@ -30,12 +31,16 @@ jobs:
             python
             contracts
             pyproject.toml
+            pyrightconfig.json
+            pyrightconfig.oldest.json
             uv.lock
+            docs/examples
 
   validate:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,10 +49,13 @@ jobs:
         with:
           version: "0.11.29"
           python-version: "3.12"
-      - run: uv sync --frozen --group dev
+      # --locked fails when uv.lock no longer matches pyproject.toml.
+      - run: uv sync --locked --group dev
       - run: uv run --frozen --group dev ruff check python
       - run: uv run --frozen --group dev ruff format --check python
       - run: uv run --frozen --group dev basedpyright python
+      # The SDK and runner against the oldest Python they support.
+      - run: uv run --frozen --group dev basedpyright -p pyrightconfig.oldest.json
       - run: uv run --frozen --group dev pytest -x
 
   passed:
@@ -55,6 +63,7 @@ jobs:
     needs: [changes, validate]
     if: always()
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

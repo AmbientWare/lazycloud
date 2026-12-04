@@ -241,10 +241,7 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 		h := startSupervisor(t)
 		c := h.accept()
 		c.configure(t, "app:handle", 1)
-		ready, output := c.until(t, isReady)
-		if !strings.Contains(output[""], "app imported") {
-			t.Fatalf("ready %v, import output %q", ready, output[""])
-		}
+		c.until(t, each(isReady, said("", "app imported")))
 
 		c.run(t, "a1", `{"args": ["total", [1200, 3500, 800]]}`)
 		m, output := c.until(t, finished("a1"))

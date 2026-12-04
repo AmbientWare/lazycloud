@@ -1,5 +1,7 @@
 import { accountName, useSession } from "@/components/shared/AuthGate/session";
 
+import { SignInProviders } from "./SignInProviders";
+
 export function AccountSettings() {
   const { user } = useSession();
 
@@ -16,6 +18,7 @@ export function AccountSettings() {
           ) : null}
         </div>
       </div>
+      <SignInProviders />
     </section>
   );
 }

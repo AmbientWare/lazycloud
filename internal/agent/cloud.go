@@ -18,6 +18,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
@@ -45,7 +46,7 @@ func cloudIdentity(ctx context.Context, metadata *imds.Client, hostID string) (*
 		return nil, err
 	}
 	credentials := aws.NewCredentialsCache(ec2rolecreds.New(func(o *ec2rolecreds.Options) { o.Client = metadata }))
-	client := sts.New(sts.Options{Region: region, Credentials: credentials})
+	client := sts.New(sts.Options{Region: region, Credentials: credentials}, func(o *sts.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) })
 	presigned, err := sts.NewPresignClient(client).PresignGetCallerIdentity(ctx, &sts.GetCallerIdentityInput{},
 		sts.WithPresignClientFromClientOptions(func(o *sts.Options) {
 			o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {

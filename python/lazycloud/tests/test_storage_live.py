@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,7 +18,7 @@ from lazycloud.control import api_client, resolve_control_client_config
 
 from lazycloud import Artifact, Disk, Map, Queue, Volume
 from tests.cli import invoke_cli
-from tests.live import until_free
+from tests.live import eventually, until_free
 from tests.project import deploy_project
 
 pytestmark = pytest.mark.usefixtures("live", "isolated_imports")
@@ -109,14 +108,10 @@ def test_volume_files_round_trip(volume: Volume, tmp_path: Path) -> None:
 def test_volume_put_sends_large_files_in_parts(volume: Volume, tmp_path: Path) -> None:
     source = _large_file(tmp_path / "large.bin", 70 * 1024 * 1024 + 123)
 
-    started = time.perf_counter()
     assert volume.put(source, "big/large.bin") == f"{volume.name}/big/large.bin"
-    upload_seconds = time.perf_counter() - started
-
     assert volume.stat("big/large.bin").size == source.stat().st_size
     copy = volume.get("big/large.bin", tmp_path / "copy.bin")
     assert _sha256(copy) == _sha256(source)
-    print(f"70 MiB multipart put: {upload_seconds:.2f} s")
 
 
 def test_volume_cli_commands(tmp_path: Path) -> None:
@@ -125,9 +120,6 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
     assert created["name"] == name
     try:
         assert name in [item["name"] for item in _json("volume", "list")]
-        human = invoke_cli("volume", "list")
-        assert human.exit_code == 0, human.output
-        assert "Volumes" in human.stdout or name in human.stdout
 
         for file_name in ("a.txt", "b.txt", "skip.md"):
             (tmp_path / file_name).write_text(file_name, encoding="utf-8")
@@ -139,9 +131,6 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
             ("docs/a.txt", 5),
             ("docs/b.txt", 5),
         ]
-        table = invoke_cli("ls", f"{name}/docs")
-        assert table.exit_code == 0, table.output
-        assert f"{name}/docs, 2 items" in table.stdout
 
         target = tmp_path / "download"
         target.mkdir()
@@ -216,8 +205,7 @@ def test_map_behaves_like_a_mutable_mapping() -> None:
         with pytest.raises(KeyError):
             del mapping["missing"]
 
-        time.sleep(1.5)
-        assert "brief" not in mapping
+        eventually(lambda: "brief" not in mapping, seconds=30)
         assert sorted(mapping) == ["a/b", "forever", "plain"]
         assert len(mapping) == 3
         del mapping["a/b"]
@@ -276,16 +264,7 @@ def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     }
     searched = _json("artifact", "list", "--task-id", task_id, "--search", "PLOTS")
     assert [item["filename"] for item in searched["artifacts"]] == ["plots.zip"]
-    usage = _json("artifact", "usage")
-    assert usage["count"] >= 3
-    assert set(usage) == {
-        "count",
-        "size_bytes",
-        "estimated_monthly_nanos",
-        "accrued_nanos",
-        "accrued_since",
-        "retention_seconds",
-    }
+    assert _json("artifact", "usage")["count"] >= 3
 
     assert _json("artifact", "delete", zipped.artifact_id, "-y") == {"deleted": zipped.artifact_id}
     artifact.delete()

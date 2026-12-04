@@ -1,0 +1,13 @@
+{
+  "extends": "./pyrightconfig.json",
+  "pythonVersion": "3.11",
+  "include": [
+    "python/lazycloud/src",
+    "python/runner/src"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "python/lazycloud/src/lazycloud/_examples"
+  ],
+  "executionEnvironments": []
+}

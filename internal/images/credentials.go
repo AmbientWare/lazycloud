@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 )
 
 //nolint:gosec // Names of credentials, not credentials.
@@ -187,7 +188,7 @@ func exchangeECR(ctx context.Context, region, accessKey, secretKey, sessionToken
 	client := ecr.New(ecr.Options{
 		Region:      region,
 		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
-	})
+	}, func(o *ecr.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) })
 	auth, _, err := ecrLogin(ctx, client)
 	return auth, err
 }

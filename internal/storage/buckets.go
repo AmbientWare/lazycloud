@@ -21,6 +21,8 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 )
 
 type BucketProvider string
@@ -82,7 +84,8 @@ func newBucketProvider(cfg Config) bucketProvider {
 	case ProviderGarage:
 		return &garageBuckets{admin: NewGarageAdmin(cfg.Workspaces.GarageAdminURL, cfg.Workspaces.GarageAdminToken), platformKey: cfg.AccessKeyID}
 	case ProviderAWS:
-		client := sts.New(sts.Options{Region: cfg.Region, Credentials: credentialProvider(cfg)})
+		client := sts.New(sts.Options{Region: cfg.Region, Credentials: credentialProvider(cfg)},
+			func(o *sts.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) })
 		role := cfg.Workspaces.RoleARN
 		return &awsBuckets{account: cfg.Workspaces.AccountID, assume: func(ctx context.Context, session, policy string, lifetime time.Duration) (aws.Credentials, error) {
 			creds, err := stscreds.NewAssumeRoleProvider(client, role, func(o *stscreds.AssumeRoleOptions) {
