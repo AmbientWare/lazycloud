@@ -62,7 +62,7 @@ export function useWorkspaceDeletionController({
         rememberWorkspaceName(nextWorkspace.name);
       }
       if (requested.selected && nextWorkspace) {
-        replacePath(`/w/${encodeURIComponent(nextWorkspace.name)}/apps`);
+        replacePath(`/w/${encodeURIComponent(nextWorkspace.name)}/map`);
       }
 
       setTarget(null);

@@ -20,6 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { Schemas } from "@/lib/api/client";
+import { workloadRouteParams } from "@/lib/workload-route";
 import { formatBytes } from "@/lib/format";
 import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import { deleteDisk, disksQueryOptions } from "@/lib/queries/storage";
@@ -133,7 +134,7 @@ function DiskWorkload({
   return (
     <Link
       to="/w/$workspace/apps/$app/workloads/$kind/$name"
-      params={{ workspace, app: holder.app, kind: holder.kind, name: holder.name }}
+      params={workloadRouteParams(workspace, holder)}
       className="block min-w-0 truncate hover:text-foreground hover:underline"
     >
       <span className="font-mono text-foreground">{holder.name}</span>{" "}

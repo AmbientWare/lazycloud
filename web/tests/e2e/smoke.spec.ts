@@ -87,12 +87,13 @@ async function mockControlPlane(page: Page) {
   });
 }
 
-test("dashboard entry lands on Apps and the responsive shell switches workspaces", async ({
+test("dashboard entry lands on Map and the responsive shell switches workspaces", async ({
   page,
 }) => {
   await mockControlPlane(page);
   await page.goto("/dashboard");
-  await expect(page).toHaveURL(/\/w\/acme\/apps\/?$/);
+  await expect(page).toHaveURL(/\/w\/acme\/map\/?$/);
+  await page.goto("/w/acme/apps");
 
   const mobile = (page.viewportSize()?.width ?? 1280) < 1024;
   const nav = page.getByRole("navigation", {
@@ -126,5 +127,5 @@ test("dashboard entry lands on Apps and the responsive shell switches workspaces
   await expect(page).toHaveURL(/\/w\/beta\/apps\/?$/);
 
   await page.goto("/dashboard");
-  await expect(page).toHaveURL(/\/w\/beta\/apps\/?$/);
+  await expect(page).toHaveURL(/\/w\/beta\/map\/?$/);
 });

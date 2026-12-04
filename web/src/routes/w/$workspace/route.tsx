@@ -118,7 +118,7 @@ function WorkspaceNotFound({
         {workspaceNames.map((name) => (
           <Link
             key={name}
-            to="/w/$workspace/apps"
+            to="/w/$workspace/map"
             params={{ workspace: name }}
             className="interactive-panel block rounded-md border border-border px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
