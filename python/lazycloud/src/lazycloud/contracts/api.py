@@ -39,6 +39,14 @@ class WorkloadName(RootModel[str]):
     root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
 
 
+class SignInProvider(StrEnum):
+    apple = "apple"
+    github = "github"
+    google = "google"
+    microsoft = "microsoft"
+    other = "other"
+
+
 class SignedOut(APIModel):
     continue_url: Annotated[
         AnyUrl | None,
@@ -2843,6 +2851,10 @@ class SshHost(APIModel):
 class SshHostPage(APIModel):
     hosts: list[SshHost]
     next_cursor: str | None = None
+
+
+class SignInProviders(APIModel):
+    providers: list[SignInProvider]
 
 
 class User(APIModel):

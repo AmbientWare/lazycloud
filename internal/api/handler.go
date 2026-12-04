@@ -294,12 +294,13 @@ var errInvalidRequest = errors.New("invalid request")
 
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
-		refused       *control.RefusedError
-		owner         *apitypes.Error
-		tooLarge      *http.MaxBytesError
-		unconvertible *images.ConversionError
-		secretMissing *secrets.NotFoundError
-		unsupported   *execution.UnsupportedError
+		refused        *control.RefusedError
+		owner          *apitypes.Error
+		tooLarge       *http.MaxBytesError
+		unconvertible  *images.ConversionError
+		secretMissing  *secrets.NotFoundError
+		unsupported    *execution.UnsupportedError
+		signInProvider *identity.WorkOSError
 	)
 	switch {
 	case errors.As(err, &refused):
@@ -318,6 +319,9 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, err.Error())
 	case errors.Is(err, images.ErrRegistryUnavailable):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
+	case errors.As(err, &signInProvider), errors.Is(err, identity.ErrSignInUnavailable):
+		s.logger.WarnContext(r.Context(), "sign-in provider did not answer", "path", r.URL.Path, "error", err)
+		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the sign-in service did not answer")
 	case errors.As(err, &tooLarge), errors.Is(err, execution.ErrPayloadTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, "the request or a payload in it is too large")
 	case errors.Is(err, storage.ErrBucketsUnconfigured):

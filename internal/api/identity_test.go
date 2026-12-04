@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,7 +117,10 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 			t.Errorf("%s: %d %s, want %s", path, resp.StatusCode, resp.Header.Get("Location"), want)
 		}
 	}
-	dana := identitytest.Account{ID: "user_42", FirstName: "Dana", Email: "dana@example.com", Verified: true}
+	dana := identitytest.Account{
+		ID: "user_42", FirstName: "Dana", Email: "dana@example.com", Verified: true,
+		WorkOSProviders: []string{"GoogleOAuth", "GitHubOAuth", "GitLabOAuth"},
+	}
 	landed := b.signIn("/activate?code=BCDF-GHJK", dana)
 	if landed != "/activate?code=BCDF-GHJK" || b.cookies[api.SessionCookie] == "" {
 		t.Fatalf("landed %q cookies %v", landed, b.cookies)
@@ -125,6 +129,11 @@ func TestBrowserSessionAndDeviceLogin(t *testing.T) {
 	if resp := b.do("GET", "/v1/me", nil, &me); resp.StatusCode != 200 || me.User.DisplayName != "Dana" ||
 		len(me.Workspaces) != 1 || me.Workspaces[0].Name != "dana" || resp.Header.Get("X-Lazycloud-Recommended-Client-Version") != "9.9.9" {
 		t.Fatalf("me: %d %+v", resp.StatusCode, me)
+	}
+	var linked apitypes.SignInProviders
+	if resp := b.do("GET", "/v1/me/sign-in-providers", nil, &linked); resp.StatusCode != 200 ||
+		!slices.Equal(linked.Providers, []apitypes.SignInProvider{apitypes.SignInProviderGithub, apitypes.SignInProviderGoogle, apitypes.SignInProviderOther}) {
+		t.Fatalf("sign-in providers: %d %+v", resp.StatusCode, linked)
 	}
 
 	if resp := b.do("GET", "/auth/start?return_to=/w/dana/apps", nil, nil); resp.StatusCode != http.StatusSeeOther ||

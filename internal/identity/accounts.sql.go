@@ -375,3 +375,14 @@ func (q *Queries) UserProfile(ctx context.Context, id uuid.UUID) (UserProfileRow
 	)
 	return i, err
 }
+
+const workOSUserID = `-- name: WorkOSUserID :one
+select workos_user_id from users where id = $1
+`
+
+func (q *Queries) WorkOSUserID(ctx context.Context, id uuid.UUID) (*string, error) {
+	row := q.db.QueryRow(ctx, workOSUserID, id)
+	var workos_user_id *string
+	err := row.Scan(&workos_user_id)
+	return workos_user_id, err
+}

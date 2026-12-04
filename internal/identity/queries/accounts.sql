@@ -44,6 +44,9 @@ select name from workspaces where name = any(@names::text[]);
 select id, email, display_name, avatar_url, is_admin, status, created_at
 from users where id = @id;
 
+-- name: WorkOSUserID :one
+select workos_user_id from users where id = @id;
+
 -- name: InsertSession :one
 -- A session and the record of its sign-in, which outlasts it.
 with signed_in as (insert into sign_ins (user_id) values (@user_id))

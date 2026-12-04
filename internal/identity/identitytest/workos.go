@@ -30,7 +30,8 @@ type Account struct {
 	Email     string
 	Verified  bool
 	// Refuse makes the code exchange answer that the code is invalid.
-	Refuse bool
+	Refuse          bool
+	WorkOSProviders []string
 }
 
 // WorkOS redeems a code only with the PKCE verifier whose challenge the
@@ -41,7 +42,11 @@ type Account struct {
 // code redeemed a second time; wrong client credentials are HTTP 400 with
 // error invalid_client. The access token is a JWT whose sid claim names the
 // session, and the hosted sign-out is a GET to
-// /user_management/sessions/logout with session_id and return_to.
+// /user_management/sessions/logout with session_id and return_to. Asking for a
+// user's identities was recorded for the failures only: a wrong API key is
+// HTTP 401 with message Unauthorized and an unknown user is HTTP 404 with
+// code entity_not_found. The list itself, a bare array of idp_id, type and
+// provider, is the API reference's example.
 type WorkOS struct {
 	t               *testing.T
 	URL             string
@@ -50,12 +55,14 @@ type WorkOS struct {
 	mu              sync.Mutex
 	accountByCode   map[string]Account
 	challengeByCode map[string]string
+	accountByID     map[string]Account
 }
 
 func NewWorkOS(t *testing.T, publicURL string) *WorkOS {
-	w := &WorkOS{t: t, redirectURI: publicURL + "/auth/callback", signedOutURL: publicURL + "/", accountByCode: map[string]Account{}, challengeByCode: map[string]string{}}
+	w := &WorkOS{t: t, redirectURI: publicURL + "/auth/callback", signedOutURL: publicURL + "/", accountByCode: map[string]Account{}, challengeByCode: map[string]string{}, accountByID: map[string]Account{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /user_management/authenticate", w.authenticate)
+	mux.HandleFunc("GET /user_management/users/{id}/identities", w.identities)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	w.URL = server.URL
@@ -112,6 +119,28 @@ func (w *WorkOS) authenticate(rw http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (w *WorkOS) identities(rw http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	w.mu.Lock()
+	account, ok := w.accountByID[id]
+	w.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+APIKey {
+		apitypes.WriteJSON(rw, http.StatusUnauthorized, map[string]string{"message": "Unauthorized"})
+		return
+	}
+	if !ok {
+		apitypes.WriteJSON(rw, http.StatusNotFound, map[string]string{
+			"message": "User not found: '" + id + "'.", "code": "entity_not_found", "entity_id": id,
+		})
+		return
+	}
+	identities := make([]map[string]string, len(account.WorkOSProviders))
+	for n, provider := range account.WorkOSProviders {
+		identities[n] = map[string]string{"idp_id": provider + "-" + account.ID, "type": "OAuth", "provider": provider}
+	}
+	apitypes.WriteJSON(rw, http.StatusOK, identities)
+}
+
 func SessionBegunBy(code string) string { return "session_" + code }
 
 func accessToken(session string) string {
@@ -159,6 +188,7 @@ func (w *WorkOS) Authorize(authorizeURL, code string, account Account) (state st
 	}
 	w.mu.Lock()
 	w.accountByCode[code] = account
+	w.accountByID[account.ID] = account
 	w.challengeByCode[code] = q.Get("code_challenge")
 	w.mu.Unlock()
 	return q.Get("state")
