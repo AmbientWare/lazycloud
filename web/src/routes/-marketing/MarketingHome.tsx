@@ -43,7 +43,7 @@ export function MarketingHome() {
             </div>
             <MarketingReveal
               delay={80}
-              className="relative grid grid-cols-1 gap-4 max-sm:mx-auto max-sm:max-w-sm sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
               role="region"
               tabIndex={0}
               aria-label="Runnable examples"
@@ -51,32 +51,30 @@ export function MarketingHome() {
               {marketingUseCases.map((useCase) => (
                 <MarketingCard surface="frame" asChild key={useCase.id}>
                   <a
-                    className="project-example-card relative isolate flex min-h-72 w-full flex-col text-left text-foreground xl:min-h-84"
+                    className="project-example-card grid grid-cols-[auto_1fr_auto] items-center gap-4 p-3 pr-4 text-left text-foreground"
                     href={`${EXAMPLES_URL}/${useCase.id}`}
                   >
-                    <div className="project-example-art">
+                    <div className="size-20 overflow-hidden">
                       <img
                         src={useCase.imageSrc}
                         alt=""
-                        className="h-full w-full object-contain"
+                        className="size-full scale-150 object-cover"
                         width={1254}
                         height={1254}
                         decoding="async"
                         loading="lazy"
                       />
                     </div>
-                    <div className="relative z-2 flex flex-1 flex-col px-5 pt-36 pb-5 text-foreground xl:pt-40">
-                      <h3 className="max-w-sm text-xl font-medium tracking-tight">
-                        {useCase.title}
-                      </h3>
-                      <p className="mt-3 max-w-sm text-xs leading-normal text-foreground/80">
+                    <div className="min-w-0">
+                      <h3 className="text-base font-medium tracking-tight">{useCase.title}</h3>
+                      <p className="mt-1 text-xs leading-normal text-muted-foreground">
                         {useCase.cardSummary}
                       </p>
-                      <span className="mt-auto inline-flex items-center justify-between gap-3 pt-5 text-xs text-brand">
-                        View project
-                        <ArrowUpRight className="size-4.5 shrink-0" aria-hidden="true" />
-                      </span>
                     </div>
+                    <ArrowUpRight
+                      className="project-example-arrow size-4.5 shrink-0 self-start text-muted-foreground"
+                      aria-hidden="true"
+                    />
                   </a>
                 </MarketingCard>
               ))}

@@ -1,0 +1,289 @@
+---
+title: "Weekly report by email and Slack"
+description: "A Monday schedule that queries Postgres, has an LLM write the commentary and sends the report by email and Slack."
+---
+
+import ExampleSetup from '/snippets/example-setup.mdx';
+
+Every Monday at 09:00 UTC a function runs two SQL queries against your
+Postgres database and builds a table of last week's orders, revenue,
+customers and refunds beside the week before. An OpenAI model reads that
+table and writes a few sentences about what stands out. The report then goes
+out by email through [Resend](https://resend.com) and to a Slack channel.
+
+## The ask
+
+> Every Monday morning, send me and the team a short report on last week's
+> sales by email and in Slack. Take the numbers from our orders database and
+> add a few sentences on what changed. Let me see the report before it sends
+> anything.
+
+The rest of this page is what the agent wrote.
+
+## How it fits together
+
+| Workload | Kind | What it does | Why it runs there |
+| --- | --- | --- | --- |
+| `send-report` | schedule | Runs the queries, asks for the commentary, then sends the email and the Slack message | The work happens once a week, so nothing runs between Mondays; each run is a task with its own logs, result and retries |
+| `preview-report` | CPU function | Builds the same report and returns it as text | It receives only the database and OpenAI secrets, so it has no way to send anything |
+
+A secret is a value, such as a password, that LazyCloud stores for you and
+hands to a function as an environment variable. This app has six:
+`DATABASE_URL`, `OPENAI_API_KEY`, `RESEND_API_KEY`, `SLACK_WEBHOOK_URL`,
+`REPORT_EMAIL_FROM` and `REPORT_EMAIL_TO`. One map, a small key and value
+store named `weekly-reports-runs`, remembers what each run has sent.
+
+## Run it
+
+<Steps>
+  <Step title="Download">
+    <ExampleSetup />
+
+    ```bash
+    lazycloud example download weekly-reports
+    cd weekly-reports
+    uv sync
+    uv run lazycloud stack init
+    uv run lazycloud login
+    ```
+
+    The Postgres driver, the OpenAI client and httpx sit in the `report`
+    dependency group, which only the remote image installs.
+  </Step>
+  <Step title="Prepare the database">
+    The queries read one table named `orders`. To try the app on an empty
+    database, create the table from the project's `schema.sql` and add a
+    few rows:
+
+    ```sql schema.sql
+    CREATE TABLE orders (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        customer_id text NOT NULL,
+        product text NOT NULL,
+        amount_cents integer NOT NULL CHECK (amount_cents >= 0),
+        status text NOT NULL CHECK (status IN ('paid', 'refunded')),
+        created_at timestamptz NOT NULL DEFAULT now()
+    );
+    ```
+
+    To report on tables you already have, edit the two files in
+    `weekly_reports/queries` and keep the column names they return. The
+    report only reads, so a database user that can only read is the safe
+    choice for the connection URL.
+  </Step>
+  <Step title="Configure">
+    The script asks for the Postgres connection URL, an OpenAI API key, a
+    [Resend API key](https://resend.com/docs/dashboard/api-keys/introduction),
+    a Slack [incoming webhook](https://api.slack.com/messaging/webhooks)
+    URL, the address the email comes from and the addresses it goes to. It
+    stores all six as secrets. Resend sends only from a domain you have
+    verified with it.
+
+    ```bash
+    uv run python -m weekly_reports.configure
+    ```
+  </Step>
+  <Step title="Preview">
+    ```bash
+    uv run lazycloud run weekly_reports.app:preview
+    ```
+
+    This runs the queries and the model in the cloud and prints the report
+    for the last full week, Monday to Sunday. Nothing is sent. A Monday's
+    date after the command previews the week that starts on that day, for
+    example `uv run lazycloud run weekly_reports.app:preview 2026-11-23`.
+  </Step>
+  <Step title="Deploy">
+    ```bash
+    uv run lazycloud deploy weekly_reports.app:app
+    ```
+
+    The deploy builds the image and registers the schedule. To send the
+    report now instead of waiting for Monday:
+
+    ```bash
+    uv run lazycloud run weekly_reports.app:send_report
+    ```
+
+    The result names the week and the channels that received the report.
+    `uv run lazycloud task list --app weekly_reports` shows each run's logs
+    and retries.
+  </Step>
+</Steps>
+
+## A schedule for Monday morning
+
+A [schedule](/concepts/schedules) is a function with `cron`, a short code for
+when to run. `"0 9 * * 1"` means minute 0 of hour 9 on day 1 of the week,
+which is Monday. Schedules use UTC. The scheduled run passes no `week_start`,
+so the function reports on the last full week.
+
+```python weekly_reports/app.py
+@app.function(
+    name="send-report",
+    image=image,
+    cron="0 9 * * 1",
+    cpu=0.5,
+    memory="512Mi",
+    timeout_seconds=300,
+    retries=2,
+    retry_delay_seconds=60,
+    secrets=[
+        DATABASE_URL.name,
+        OPENAI_API_KEY.name,
+        RESEND_API_KEY.name,
+        SLACK_WEBHOOK_URL.name,
+        REPORT_EMAIL_FROM.name,
+        REPORT_EMAIL_TO.name,
+    ],
+)
+def send_report(week_start: str | None = None) -> SendResult:
+```
+
+## Queries kept as SQL files
+
+Each query is a plain `.sql` file, so you can paste it into any database
+tool and see what the report will show. `%(start)s` and `%(end)s` are the
+first moment of the week and the first moment of the next one.
+
+```sql weekly_reports/queries/totals.sql
+SELECT
+    count(*) FILTER (WHERE status = 'paid') AS orders,
+    coalesce(sum(amount_cents) FILTER (WHERE status = 'paid'), 0) AS revenue_cents,
+    count(DISTINCT customer_id) FILTER (WHERE status = 'paid') AS customers,
+    count(*) FILTER (WHERE status = 'refunded') AS refunds
+FROM orders
+WHERE created_at >= %(start)s
+  AND created_at < %(end)s
+```
+
+The function opens a read-only transaction, so the database refuses any
+statement that writes, and it gives up on a query after 30 seconds. Each row
+is checked against a typed model, so a query that returns the wrong columns
+fails with a clear error and no report goes out.
+
+```python weekly_reports/database.py
+def load_figures(database_url: str, week: Week) -> Figures:
+    with psycopg.connect(database_url, connect_timeout=10, row_factory=dict_row) as connection:
+        connection.read_only = True
+        connection.execute("SET LOCAL statement_timeout = '30s'")
+        return Figures(
+            week=week,
+            totals=_totals(connection, week),
+            previous=_totals(connection, week.previous()),
+            top_products=[
+                ProductSales.model_validate(row)
+                for row in _rows(connection, "top_products.sql", week)
+            ],
+        )
+```
+
+## Numbers from the queries, words from the model
+
+Code builds the table and works out each change from the week before. The
+model receives that table as text and writes only the commentary above it.
+
+```python weekly_reports/render.py
+def change(current: int, previous: int) -> str:
+    if previous == 0:
+        return "n/a"
+    return f"{(current - previous) / previous:+.1%}"
+```
+
+A model can still write a number of its own into a sentence. The function
+compares every number in the commentary with the table. When one is missing
+from the table the commentary is left out and the report goes with its tables
+alone, so a made-up figure never reaches the email and the figures still
+arrive.
+
+```python weekly_reports/commentary.py
+def unsupported_numbers(commentary: str, figures: str) -> list[str]:
+    """Numbers the commentary states that appear nowhere in the figures."""
+    known = set(NUMBER.findall(figures))
+    return [number for number in NUMBER.findall(commentary) if number not in known]
+```
+
+## One report per run across retries
+
+A [retried](/concepts/timeouts-and-retries) run starts again from the top
+and keeps its task ID, the name LazyCloud gives one run. The function saves
+the finished report in the map under that ID before it sends anything, and
+records each channel once it accepts the report. A retry finds the saved
+report, sends it to the channel that failed and skips the one that already
+has it.
+
+```python weekly_reports/delivery.py
+    stored = runs.get(run_id)
+    if stored is None:
+        record = RunRecord(report=build())
+        runs[run_id] = record.model_dump(mode="json")
+    else:
+        record = RunRecord.model_validate(stored)
+    failures: list[str] = []
+    for channel, send in senders.items():
+        if channel in record.delivered:
+            continue
+        try:
+            send(record.report)
+        except DeliveryError as exc:
+            failures.append(f"{channel.value}: {exc}")
+            continue
+        record.delivered.append(channel)
+        runs[run_id] = record.model_dump(mode="json")
+    if failures:
+        raise DeliveryError("; ".join(failures))
+    return record
+```
+
+One gap remains: a run can stop after a channel accepts the report and before
+the map records it. The email carries the task ID as an idempotency key, a
+label Resend uses to drop a repeat of the same request, so the retry sends no
+second email. A Slack webhook has no such key, so in that case Slack gets the
+message twice.
+
+A run you start by hand has a new task ID, so it always sends.
+
+## A preview that cannot send
+
+The preview function builds the report with the same code and returns the
+text. Its `secrets` list leaves out the Resend key and the Slack webhook.
+
+```python weekly_reports/app.py
+@app.function(
+    name="preview-report",
+    image=image,
+    cpu=0.5,
+    memory="512Mi",
+    timeout_seconds=300,
+    retries=0,
+    secrets=[DATABASE_URL.name, OPENAI_API_KEY.name],
+)
+def preview(week_start: str | None = None) -> str:
+    return report_text(build_report(week_start))
+```
+
+## Adapt it
+
+- `cron` sets the time in UTC; `"0 14 * * 1"` sends at 14:00 UTC on Mondays.
+- A new figure needs a column in `totals.sql`, a field in `Totals` in
+  `models.py` and a row in `metric_rows` in `render.py`.
+- `MODEL` and `INSTRUCTIONS` in `commentary.py` pick the OpenAI model and
+  set the tone of the commentary.
+- `money` in `render.py` formats amounts in dollars; change it for another
+  currency.
+
+## Clean up
+
+```bash
+uv run lazycloud app delete weekly_reports
+uv run lazycloud secret delete DATABASE_URL
+uv run lazycloud secret delete OPENAI_API_KEY
+uv run lazycloud secret delete RESEND_API_KEY
+uv run lazycloud secret delete SLACK_WEBHOOK_URL
+uv run lazycloud secret delete REPORT_EMAIL_FROM
+uv run lazycloud secret delete REPORT_EMAIL_TO
+uv run python -c "from weekly_reports.app import RUNS; RUNS.delete()"
+```
+
+`deployment stop send-report` pauses only the schedule and keeps the secrets
+and the map.

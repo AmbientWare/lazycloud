@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
 import hmac
+import io
 import json
 import sys
 import threading
@@ -10,6 +12,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,25 +22,51 @@ from fastapi.testclient import TestClient
 import lazycloud
 
 sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "coding_agents" / "project"))
+sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "company_site" / "project"))
 sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "image_studio" / "project"))
+sys.path.insert(
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "invoice_reader" / "project")
+)
 sys.path.insert(
     0, str(Path(lazycloud.__file__).parent / "_examples" / "lora_fine_tune" / "project")
 )
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "site_monitor" / "project"))
+sys.path.insert(
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "purchase_approvals" / "project")
+)
+sys.path.insert(
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "revenue_dashboard" / "project")
+)
 sys.path.insert(
     0, str(Path(lazycloud.__file__).parent / "_examples" / "video_highlights" / "project")
 )
+sys.path.insert(
+    0, str(Path(lazycloud.__file__).parent / "_examples" / "weekly_reports" / "project")
+)
 
 from coding_agents.github_events import signature_matches
+from company_site.waitlist import JoinRequest, signup_id
 from image_studio.auth import sign_path, signature_valid
 from image_studio.gallery import image_path
+from invoice_reader.export import rows_csv
+from invoice_reader.models import Invoice, InvoiceRow, review_reason
 from lora_sql.queries import QueryError, SchemaError, run_query
 from lora_sql.resources import run_dir
-from site_monitor.models import Watch, WatchRequest
-from site_monitor.slack import SlackError, alert_message, post_alert
+from purchase_approvals.models import (
+    AlreadyDecided,
+    InvalidSubmission,
+    PurchaseRequest,
+    Verdict,
+    parse_dollars,
+)
+from purchase_approvals.slack import SlackError, decision_message, post_decision
+from revenue_dashboard.models import Transaction
+from revenue_dashboard.totals import daily_totals
 from video_highlights.manifest import HighlightManifest, HighlightRun
 from video_highlights.media import VideoRejected, video_path
 from video_highlights.receiver import SIGNING_KEY, api
+from weekly_reports.commentary import unsupported_numbers
+from weekly_reports.delivery import DeliveryError, send_once
+from weekly_reports.models import Channel, Report
 
 
 def test_coding_agents_verifies_only_the_exact_body_under_the_shared_secret() -> None:
@@ -120,19 +149,151 @@ def refusing_slack() -> Iterator[str]:
         server.server_close()
 
 
-def test_site_monitor_alerts_escape_page_text_and_errors_never_quote_the_webhook_url(
+def test_purchase_approvals_a_request_is_decided_once_and_amounts_are_exact_cents(
     refusing_slack: str,
 ) -> None:
-    pricing = Watch.from_request(
-        WatchRequest.model_validate({"url": "https://example.com/pricing", "label": "Pricing"})
+    now = datetime(2026, 3, 2, 9, tzinfo=UTC)
+    request = PurchaseRequest(
+        id="r1",
+        item="<!channel> laptops",
+        amount_cents=parse_dollars("$7,200.5"),
+        reason="Design team & <https://evil.example|here>",
+        requested_by="Ana",
+        submitted_at=now,
     )
-    message = alert_message(pricing, "Price is <!channel> & <https://evil.example|here>")
-    assert "<!channel>" not in message["text"]
-    assert "&lt;!channel&gt;" in message["text"]
+    assert request.amount_cents == 720_050
+    for malformed in ("12.345", "1,00", "-5", "ten"):
+        with pytest.raises(InvalidSubmission):
+            parse_dollars(malformed)
 
+    approved = request.decide(Verdict.APPROVE, "Sam", now)
+    with pytest.raises(AlreadyDecided):
+        approved.decide(Verdict.REJECT, "Lee", now)
+
+    text = decision_message(approved)["text"]
+    assert "<!channel>" not in text
+    assert "<https://evil.example" not in text
     with pytest.raises(SlackError) as rejected:
-        post_alert(refusing_slack, pricing, "Starter went from $10 to $12.")
+        post_decision(refusing_slack, approved)
     assert "hook-secret" not in "".join(traceback.format_exception(rejected.value))
+
+
+def test_revenue_dashboard_refunds_lower_revenue_in_their_own_currency_and_fees_do_not() -> None:
+    day = datetime(2026, 3, 2, 12, tzinfo=UTC)
+
+    def moved(kind: str, amount: int, currency: str) -> Transaction:
+        return Transaction(
+            id=f"{kind}{amount}{currency}",
+            type=kind,
+            amount=amount,
+            currency=currency,
+            created=day,
+        )
+
+    (totals,) = daily_totals(
+        [
+            moved("charge", 5_000, "usd"),
+            moved("refund", -1_200, "usd"),
+            moved("charge", 900, "eur"),
+            moved("stripe_fee", -175, "usd"),
+            moved("payout", -3_000, "usd"),
+        ],
+        day.date(),
+        day.date(),
+    )
+    assert totals.by_currency["usd"].net_cents == 3_800
+    assert totals.by_currency["eur"].net_cents == 900
+
+
+def test_weekly_reports_a_retry_sends_only_what_failed_and_made_up_figures_are_caught() -> None:
+    report = Report.model_validate(
+        {
+            "figures": {
+                "week": {"start": "2026-02-23", "end": "2026-03-01"},
+                "totals": {"orders": 40, "revenue_cents": 481_000, "customers": 31, "refunds": 2},
+                "previous": {
+                    "orders": 35,
+                    "revenue_cents": 429_000,
+                    "customers": 30,
+                    "refunds": 1,
+                },
+                "top_products": [],
+            },
+            "commentary": "Orders rose to 40.",
+        }
+    )
+    runs: dict[str, object] = {}
+    builds: list[int] = []
+    sent: list[Channel] = []
+    slack_is_down = True
+
+    def build() -> Report:
+        builds.append(1)
+        return report
+
+    def email(_: Report) -> None:
+        sent.append(Channel.EMAIL)
+
+    def slack(_: Report) -> None:
+        if slack_is_down:
+            raise DeliveryError("Slack answered 503")
+        sent.append(Channel.SLACK)
+
+    senders = {Channel.EMAIL: email, Channel.SLACK: slack}
+    with pytest.raises(DeliveryError):
+        send_once("task-1", runs, build=build, senders=senders)
+    slack_is_down = False
+    record = send_once("task-1", runs, build=build, senders=senders)
+    send_once("task-1", runs, build=build, senders=senders)
+
+    assert sent == [Channel.EMAIL, Channel.SLACK]
+    assert len(builds) == 1
+    assert record.delivered == [Channel.EMAIL, Channel.SLACK]
+
+    figures = "Orders 40 35\nRevenue $4,810.00 $4,290.00"
+    assert unsupported_numbers("Revenue reached $4,810.00 on 40 orders.", figures) == []
+    assert unsupported_numbers("Revenue grew 12% to about $4,800.", figures) == ["12", "4,800"]
+
+
+def test_invoice_reader_flags_totals_that_do_not_add_up_and_csv_cells_never_run_as_formulas() -> (
+    None
+):
+    invoice = Invoice.model_validate(
+        {
+            "vendor": '=HYPERLINK("https://evil.example","Acme")',
+            "invoice_number": "+1-555",
+            "invoice_date": "2026-03-01",
+            "due_date": None,
+            "currency": "USD",
+            "total_minor": 128_400,
+            "line_items": [
+                {"description": "Paper", "amount_minor": 100_000},
+                {"description": "Toner", "amount_minor": 28_400},
+            ],
+        }
+    )
+    assert review_reason(invoice) is None
+    short = invoice.model_copy(update={"total_minor": 128_500})
+    assert review_reason(short) is not None
+    assert review_reason(invoice.model_copy(update={"line_items": []})) is not None
+
+    row = InvoiceRow(
+        **invoice.model_dump(),
+        id="0" * 64,
+        filename="@SUM(A1).pdf",
+        read_at=datetime(2026, 3, 2, tzinfo=UTC),
+    )
+    cells = next(iter(list(csv.reader(io.StringIO(rows_csv([row]))))[1:]))
+    assert not [cell for cell in cells if cell.startswith(("=", "+", "-", "@"))]
+
+
+def test_company_site_keeps_one_signup_per_address_and_refuses_what_is_not_an_address() -> None:
+    first = JoinRequest.model_validate({"email": " Ana@Example.com "})
+    again = JoinRequest.model_validate({"email": "ana@example.com"})
+    assert signup_id(first.email) == signup_id(again.email)
+    for not_an_address in ("ana", "ana@example", "ana@example.com, sam@example.com", "<a@b.co>"):
+        with pytest.raises(ValueError, match="email"):
+            JoinRequest.model_validate({"email": not_an_address})
 
 
 def test_video_highlights_rejects_forged_altered_and_replayed_callbacks_and_keys_outside_the_bucket(

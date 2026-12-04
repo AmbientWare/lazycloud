@@ -1,19 +1,34 @@
 ---
 title: "Examples"
-description: "Five systems built on LazyCloud: an image generation app, LLM fine-tuning, a video pipeline, coding agents and a scheduled monitor."
+description: "Nine working projects built on LazyCloud: websites, business tools and reports, and GPU and agent systems."
 ---
 
-Each guide shows one working system, which workloads it is made of, why each
+Each guide shows one working project, which workloads it is made of, why each
 one runs where it does, and how to run it. What you read is what you
-download.
+download. The newer guides open with the request a person gave their coding
+agent, then walk through what the agent wrote.
 
 <CardGroup cols={2}>
+  <Card
+    title="Company website"
+    icon="globe"
+    href="/examples/company-site"
+  >
+    A few pages and a waitlist form that stores each signup and sends a confirmation email.
+  </Card>
   <Card
     title="Image studio"
     icon="image"
     href="/examples/image-studio"
   >
     A Next.js and FastAPI app that generates images on a GPU, streams progress over a WebSocket and keeps a gallery.
+  </Card>
+  <Card
+    title="Purchase approvals"
+    icon="clipboard-check"
+    href="/examples/purchase-approvals"
+  >
+    An internal tool where people submit purchase requests and an approver decides, with a Slack message on each decision.
   </Card>
   <Card
     title="Fine-tune an LLM with LoRA"
@@ -23,11 +38,11 @@ download.
     Train an adapter on a GPU, score it in parallel against the base model, and serve it with vLLM.
   </Card>
   <Card
-    title="Video to highlight clips"
-    icon="film"
-    href="/examples/video-highlights"
+    title="Revenue dashboard"
+    icon="chart-line"
+    href="/examples/revenue-dashboard"
   >
-    Transcribe talks from your S3 bucket, let an LLM pick the highlights and cut the clips in parallel.
+    A sales page that refreshes itself from Stripe every 15 minutes.
   </Card>
   <Card
     title="Coding agents"
@@ -37,11 +52,25 @@ download.
     Work with an agent on a devbox, turn GitHub issues into pull requests in sandboxes, and score the agent nightly.
   </Card>
   <Card
-    title="Website change monitor"
-    icon="bell"
-    href="/examples/site-monitor"
+    title="Weekly reports"
+    icon="calendar"
+    href="/examples/weekly-reports"
   >
-    A scheduled job that checks pages in a real browser, has an LLM judge each change and alerts Slack.
+    A Monday schedule that queries your database and sends a summary by email and Slack.
+  </Card>
+  <Card
+    title="Video to highlight clips"
+    icon="film"
+    href="/examples/video-highlights"
+  >
+    Transcribe talks from your S3 bucket, let an LLM pick the highlights and cut the clips in parallel.
+  </Card>
+  <Card
+    title="Invoice reader"
+    icon="file-invoice"
+    href="/examples/invoice-reader"
+  >
+    An API that turns invoice PDFs into checked rows you can download as CSV.
   </Card>
 </CardGroup>
 
@@ -65,5 +94,5 @@ images, so your machine needs no GPU. With several workspaces,
 and GPU access, both under Settings, then Billing. Volumes and artifacts
 outlast a run, and each guide ends with the commands that remove them.
 
-The catalog also has `quickstart`, `artifacts` and `all-workloads`, each with
-its own README. `lazycloud example download all` writes every project.
+The catalog also has `quickstart`, with its own README.
+`lazycloud example download all` writes every project.

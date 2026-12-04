@@ -54,7 +54,7 @@ user's own copies.
 From the repository root, download the real project into a temporary directory:
 
 ```bash
-uv run --group workspace lazycloud example download my-example --output /tmp/my-example
+uv run lazycloud example download my-example --output /tmp/my-example
 ```
 
 Run its imports and guide commands from that directory. A source checkout can

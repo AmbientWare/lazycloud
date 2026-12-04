@@ -115,11 +115,15 @@
         "group": "Examples",
         "pages": [
           "examples/index",
+          "examples/company-site",
           "examples/image-studio",
+          "examples/purchase-approvals",
           "examples/lora-fine-tune",
-          "examples/video-highlights",
+          "examples/revenue-dashboard",
           "examples/coding-agents",
-          "examples/site-monitor"
+          "examples/weekly-reports",
+          "examples/video-highlights",
+          "examples/invoice-reader"
         ]
       },
       {

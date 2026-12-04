@@ -1,0 +1,257 @@
+---
+title: "Purchase approvals"
+description: "An internal page where a team submits purchase requests, an approver decides each one and each decision is posted to Slack."
+---
+
+import ExampleSetup from '/snippets/example-setup.mdx';
+
+Your team opens one page to ask for a purchase: the item, the amount and the
+reason. Every pending request has Approve and Reject buttons, and whoever
+clicks one decides it under the name they typed. Each decision posts a
+message to a Slack channel, so the person who asked finds out without
+checking back.
+
+## The ask
+
+> Build us a small internal page for purchase requests. Anyone on the team
+> can ask to buy something by giving the item, the price and the reason, and
+> anyone on the team can approve or reject it under their name. Post each
+> decision to our Slack channel, and make sure nobody can decide the same
+> request twice.
+
+The rest of this page is what the agent wrote.
+
+## How it fits together
+
+| Workload | Kind | What it does | Why it runs there |
+| --- | --- | --- | --- |
+| `approvals` | ASGI app | Serves the page and the JSON routes, stores each request and records each decision | A page and its routes are one small web app, a program that answers browser requests. It runs in one container on a quarter CPU and stops two minutes after the last request |
+| `notify-decision` | CPU function | Posts one decision to Slack | A function call runs in the background with its own retries, so the click on Approve returns at once and a Slack outage does not lose the message |
+
+A [map](/concepts/queues-maps#map), a small shared key and value store,
+holds one entry per request. One [secret](/concepts/secrets),
+`SLACK_WEBHOOK_URL`, keeps the Slack address out of the code and reaches
+only `notify-decision`. Nothing runs while nobody uses the page.
+
+## Run it
+
+<Steps>
+  <Step title="Download">
+    <ExampleSetup />
+
+    ```bash
+    lazycloud example download purchase-approvals
+    cd purchase-approvals
+    uv sync
+    uv run lazycloud stack init
+    uv run lazycloud login
+    ```
+
+    The HTTP client that talks to Slack sits in the `notify` dependency
+    group, which only the function's image installs.
+  </Step>
+  <Step title="Configure">
+    The script asks for a Slack
+    [incoming webhook](https://api.slack.com/messaging/webhooks) URL, an
+    address Slack gives you that posts to one channel, and stores it as a
+    secret.
+
+    ```bash
+    uv run python -m purchase_approvals.configure
+    ```
+  </Step>
+  <Step title="Deploy">
+    ```bash
+    uv run lazycloud deploy purchase_approvals.app:app
+    ```
+
+    The deploy builds both images and prints the `approvals` URL.
+  </Step>
+  <Step title="Use">
+    Every request to the URL needs an
+    [access token](/platform/auth#ci-and-scripts) for the workspace in an
+    `Authorization: Bearer` header, the same one the `curl` calls below
+    send.
+
+    Type your name in the field at the top right. The page remembers it in
+    that browser. Submit a request with the form. Amounts are typed in
+    dollars, such as `1,249.50`. Approve or Reject on a pending row records
+    the decision under your name and posts it to Slack.
+
+    The JSON routes do the same work. With `LAZYCLOUD_TOKEN` set and the
+    printed URL in place of `<approvals-url>`:
+
+    ```bash
+    curl --fail-with-body "<approvals-url>/api/requests" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" \
+      -H "Content-Type: application/json" \
+      -d '{"item": "Standing desk", "amount_cents": 44900, "reason": "Replaces a broken one", "requested_by": "Dana"}'
+    ```
+
+    A decision is a `POST` to `/api/requests/<id>/approve` or
+    `/api/requests/<id>/reject` with `{"decided_by": "Sam"}`.
+
+    `uv run lazycloud task list --app purchase_approvals` lists the Slack
+    posts with their retries.
+  </Step>
+</Steps>
+
+## Money as whole cents
+
+Computers round decimal numbers such as `0.1` in ways that lose cents. The
+app never stores a decimal. It reads what a person typed as text, splits
+dollars from cents, and keeps one whole number of cents. `$1,249.50` becomes
+`124950`, and an amount with three decimal places is refused.
+
+```python purchase_approvals/models.py
+def parse_dollars(text: str) -> int:
+    """Whole cents from an amount a person typed, such as `1,249.50` or `$40`."""
+    match = DOLLARS.fullmatch(text.strip())
+    if match is None:
+        raise InvalidSubmission("write the amount in dollars and cents, such as 1,249.50")
+    dollars, cents = match.groups()
+    return int(dollars.replace(",", "")) * 100 + int((cents or "").ljust(2, "0"))
+
+
+def format_cents(cents: int) -> str:
+    return f"${cents // 100:,}.{cents % 100:02d}"
+```
+
+The JSON routes take `amount_cents` directly and accept only a whole number
+above zero.
+
+## A request is decided once
+
+The rule sits in one method, so the page and the JSON routes cannot
+disagree. A second decision on the same request is refused and names who
+decided it first.
+
+```python purchase_approvals/models.py
+    def decide(self, verdict: Verdict, by: str, at: datetime) -> PurchaseRequest:
+        """The decided copy of a pending request."""
+        if self.status is not Status.PENDING:
+            raise AlreadyDecided(f"{self.decided_by} already {self.status} this request")
+        return self.model_copy(
+            update={"status": OUTCOMES[verdict], "decided_by": by, "decided_at": at}
+        )
+```
+
+## A lock so two people cannot both win
+
+Deciding takes two steps, reading the request and writing it back. If two
+people click at the same moment, both could read "pending" before either
+writes. A map cannot check and write in one step, so the app holds a lock,
+which lets one decision through at a time.
+
+```python purchase_approvals/ledger.py
+        with self._deciding:
+            stored = self._requests.get(request_id)
+            if stored is None:
+                raise UnknownRequest("no such request; a decided one leaves after seven days")
+            decided = PurchaseRequest.model_validate(stored).decide(verdict, by, at)
+            # Without ttl=0 the key takes the map's seven-day expiry.
+            self._requests.set(request_id, decided.model_dump(mode="json"))
+        return decided
+```
+
+A pending request is stored with `ttl=0` and never expires. A decided one
+takes the map's default and leaves after seven days, which keeps the list
+short. The Slack message is the lasting record.
+
+## Who can reach it
+
+The app has no sign-in of its own. LazyCloud checks every request to the
+URL for a workspace [access token](/concepts/endpoints#require-a-token)
+before the app sees it. Anyone who gets through can submit and decide, and
+the app records the name they typed without checking it.
+
+The lock above lives in one container's memory, so the app is limited to
+one container.
+
+```python purchase_approvals/app.py
+api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
+service = app.asgi(
+    name="approvals",
+    image=image,
+    cpu=0.25,
+    memory="256Mi",
+    concurrent_requests=8,
+    keep_warm_seconds=120,
+    # A second container would have its own decision lock, and two people
+    # could then both decide one request.
+    autoscaler=Autoscaler(max_containers=1),
+)(api)
+```
+
+The page has one "Your name" field. A few lines of script keep it in the
+browser and copy it into whichever form is sent.
+
+```python purchase_approvals/pages.py
+REMEMBER_NAME = """
+const who = document.getElementById("name");
+who.value = localStorage.getItem("name") || "";
+who.addEventListener("input", () => localStorage.setItem("name", who.value));
+document.addEventListener("submit", (event) => {
+  if (who.reportValidity()) event.target.elements.namedItem("name").value = who.value;
+  else event.preventDefault();
+});
+"""
+```
+
+## A Slack message that retries
+
+The page does not wait for Slack. After a decision is saved, the app
+[submits a background call](/concepts/functions#submit-work-in-the-background)
+and returns. If Slack is down, the call
+[retries](/concepts/timeouts-and-retries) three more times, 20 seconds apart.
+A retry after a slow answer from Slack can post the same message twice.
+
+```python purchase_approvals/app.py
+@app.function(
+    name="notify-decision",
+    image=notify_image,
+    cpu=0.25,
+    memory="256Mi",
+    timeout_seconds=30,
+    retries=3,
+    retry_delay_seconds=20,
+    secrets=[SLACK_WEBHOOK_URL.name],
+)
+def notify_decision(request: PurchaseRequest) -> None:
+    from purchase_approvals.slack import post_decision
+
+    post_decision(os.environ[SLACK_WEBHOOK_URL.name], request)
+```
+
+If the call cannot be queued at all, the decision still stands, and the
+person who decided sees an error that says the Slack message was not sent.
+
+```python purchase_approvals/web.py
+    def decide(request_id: str, verdict: Verdict, decision: Decision) -> PurchaseRequest:
+        decided = ledger.decide(request_id, verdict, decision.decided_by, datetime.now(UTC))
+        try:
+            notify(decided)
+        except SdkError as error:
+            raise NoticeNotQueued(
+                f"the request is {decided.status}, but its Slack message was not queued: {error}"
+            ) from error
+        return decided
+```
+
+## Adapt it
+
+- `MAX_AMOUNT_CENTS` in `models.py` caps one request at $100,000.00, and
+  `MAX_REQUESTS` in `ledger.py` caps the list at 100.
+- For a permanent record of every request, store them in a Postgres database
+  instead of the map. Its transactions also replace the lock, so the app can
+  then run on more than one container.
+- `notify` can be any function that takes a decided request, such as an
+  email to the requester.
+
+## Clean up
+
+```bash
+uv run lazycloud app delete purchase_approvals
+uv run lazycloud secret delete SLACK_WEBHOOK_URL
+uv run python -c "from purchase_approvals.app import REQUESTS; REQUESTS.delete()"
+```

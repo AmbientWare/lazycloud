@@ -1,0 +1,4 @@
+{
+  "name": "revenue-dashboard",
+  "description": "A private sales dashboard that pulls Stripe payments every 15 minutes and charts this week against last week."
+}

@@ -1,0 +1,4 @@
+{
+  "name": "company-site",
+  "description": "A public company website with a waitlist form that stores signups and emails each one a confirmation."
+}

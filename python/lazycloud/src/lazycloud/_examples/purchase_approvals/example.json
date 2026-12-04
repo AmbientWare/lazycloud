@@ -1,0 +1,4 @@
+{
+  "name": "purchase-approvals",
+  "description": "An internal page where a team submits purchase requests, an approver decides each one and each decision is posted to Slack."
+}

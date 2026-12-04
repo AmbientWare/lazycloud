@@ -1,0 +1,52 @@
+"""Purchase requests that a teammate decides, with a Slack message for each decision.
+
+Store the Slack webhook URL with `uv run python -m purchase_approvals.configure`, then
+deploy with `uv run lazycloud deploy purchase_approvals.app:app`.
+"""
+
+import os
+
+from lazycloud import App, Autoscaler, Image, Map, Secret
+
+from purchase_approvals.ledger import Ledger
+from purchase_approvals.models import PurchaseRequest
+from purchase_approvals.web import create_api
+
+app = App("purchase_approvals")
+
+SLACK_WEBHOOK_URL = Secret("SLACK_WEBHOOK_URL")
+
+REQUESTS = Map("purchase-approvals-requests")
+
+image = Image.from_uv(".")
+notify_image = Image.from_uv(".", groups=["notify"])
+
+
+@app.function(
+    name="notify-decision",
+    image=notify_image,
+    cpu=0.25,
+    memory="256Mi",
+    timeout_seconds=30,
+    retries=3,
+    retry_delay_seconds=20,
+    secrets=[SLACK_WEBHOOK_URL.name],
+)
+def notify_decision(request: PurchaseRequest) -> None:
+    from purchase_approvals.slack import post_decision
+
+    post_decision(os.environ[SLACK_WEBHOOK_URL.name], request)
+
+
+api = create_api(Ledger(REQUESTS), notify=notify_decision.spawn)
+service = app.asgi(
+    name="approvals",
+    image=image,
+    cpu=0.25,
+    memory="256Mi",
+    concurrent_requests=8,
+    keep_warm_seconds=120,
+    # A second container would have its own decision lock, and two people
+    # could then both decide one request.
+    autoscaler=Autoscaler(max_containers=1),
+)(api)

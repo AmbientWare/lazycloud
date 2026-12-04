@@ -29,9 +29,31 @@
       "reportUnknownVariableType": "none"
     },
     {
+      "root": "python/lazycloud/src/lazycloud/_examples/company_site/project",
+      "extraPaths": [
+        "python/lazycloud/src/lazycloud/_examples/company_site/project"
+      ],
+      "reportMissingImports": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
       "root": "python/lazycloud/src/lazycloud/_examples/image_studio/project",
       "extraPaths": [
         "python/lazycloud/src/lazycloud/_examples/image_studio/project"
+      ],
+      "reportMissingImports": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
+      "root": "python/lazycloud/src/lazycloud/_examples/invoice_reader/project",
+      "extraPaths": [
+        "python/lazycloud/src/lazycloud/_examples/invoice_reader/project"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -51,9 +73,20 @@
       "reportUnknownVariableType": "none"
     },
     {
-      "root": "python/lazycloud/src/lazycloud/_examples/site_monitor/project",
+      "root": "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project",
       "extraPaths": [
-        "python/lazycloud/src/lazycloud/_examples/site_monitor/project"
+        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project"
+      ],
+      "reportMissingImports": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
+      "root": "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project",
+      "extraPaths": [
+        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project"
       ],
       "reportMissingImports": "none",
       "reportUnknownArgumentType": "none",
@@ -73,13 +106,28 @@
       "reportUnknownVariableType": "none"
     },
     {
+      "root": "python/lazycloud/src/lazycloud/_examples/weekly_reports/project",
+      "extraPaths": [
+        "python/lazycloud/src/lazycloud/_examples/weekly_reports/project"
+      ],
+      "reportMissingImports": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
       "root": "python/lazycloud/tests/examples",
       "extraPaths": [
         "python/lazycloud/src/lazycloud/_examples/coding_agents/project",
+        "python/lazycloud/src/lazycloud/_examples/company_site/project",
         "python/lazycloud/src/lazycloud/_examples/image_studio/project",
+        "python/lazycloud/src/lazycloud/_examples/invoice_reader/project",
         "python/lazycloud/src/lazycloud/_examples/lora_fine_tune/project",
-        "python/lazycloud/src/lazycloud/_examples/site_monitor/project",
-        "python/lazycloud/src/lazycloud/_examples/video_highlights/project"
+        "python/lazycloud/src/lazycloud/_examples/purchase_approvals/project",
+        "python/lazycloud/src/lazycloud/_examples/revenue_dashboard/project",
+        "python/lazycloud/src/lazycloud/_examples/video_highlights/project",
+        "python/lazycloud/src/lazycloud/_examples/weekly_reports/project"
       ]
     }
   ]
