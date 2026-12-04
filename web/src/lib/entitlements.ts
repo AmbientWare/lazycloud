@@ -34,6 +34,13 @@ function diskAllowanceFigure(gib: number): string {
   return gib % 1024 === 0 ? `${(gib / 1024).toLocaleString()} TiB` : `${gib.toLocaleString()} GiB`;
 }
 
+const COUNTED_LABELS = {
+  cpu: "CPU containers at once",
+  gpu: "GPU cards at once",
+  workspaces: "Workspaces",
+  members: "Members",
+} as const;
+
 type PlanPoint = { key: string; label: string; figure: string; phrase: string };
 
 function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
@@ -41,25 +48,25 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
   const points: PlanPoint[] = [
     {
       key: "cpu",
-      label: "CPU containers at once",
+      label: COUNTED_LABELS.cpu,
       figure: e.max_concurrent_cpu_containers.toLocaleString(),
       phrase: `${countLabel(e.max_concurrent_cpu_containers, "CPU container")} running at once`,
     },
     {
       key: "gpu",
-      label: "GPU cards at once",
+      label: COUNTED_LABELS.gpu,
       figure: e.max_concurrent_gpus.toLocaleString(),
       phrase: `${countLabel(e.max_concurrent_gpus, "GPU card")} allocated at once`,
     },
     {
       key: "workspaces",
-      label: "Workspaces",
+      label: COUNTED_LABELS.workspaces,
       figure: limitFigure(e.max_workspaces),
       phrase: limitPhrase(e.max_workspaces, "workspace"),
     },
     {
       key: "members",
-      label: "Members",
+      label: COUNTED_LABELS.members,
       figure: members.figure,
       phrase: members.phrase,
     },
@@ -123,4 +130,34 @@ export function memberUsagePhrase(used: number, e: Entitlements, seatNanos: numb
   if (!seat) return `${used.toLocaleString()} of ${countLabel(e.max_members, "account member")}`;
   const held = `${used.toLocaleString()} of ${countLabel(e.max_members, "included account member")}`;
   return `${held}. Each member past that costs ${seat} a month, billed for the time they are a member.`;
+}
+
+type CountedLimit = { key: string; label: string; used: string; limit: string };
+
+export function countedLimits(e: Entitlements, usage: Schemas["EntitlementUsage"]): CountedLimit[] {
+  const members = e.max_members.toLocaleString();
+  const rows = [
+    {
+      key: "cpu",
+      used: usage.concurrent_cpu_containers,
+      limit: limitFigure(e.max_concurrent_cpu_containers),
+    },
+    { key: "gpu", used: usage.concurrent_gpus, limit: limitFigure(e.max_concurrent_gpus) },
+    {
+      key: "workspaces",
+      used: usage.workspaces,
+      limit: limitFigure(e.max_workspaces).toLowerCase(),
+    },
+    {
+      key: "members",
+      used: usage.members,
+      limit: e.extra_members ? `${members} included` : members,
+    },
+  ] as const;
+  return rows.map(({ key, used, limit }) => ({
+    key,
+    label: COUNTED_LABELS[key],
+    used: used.toLocaleString(),
+    limit,
+  }));
 }
