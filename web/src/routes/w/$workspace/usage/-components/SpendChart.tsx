@@ -51,6 +51,7 @@ export function SpendChart({
       volume_storage: 0,
       disk: 0,
       network_egress: 0,
+      seats: 0,
     };
     for (const total of interval.dimensions) row[total.dimension] = total.cost_nanos;
     return row;

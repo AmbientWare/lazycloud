@@ -119,6 +119,18 @@ func (q *Queries) DeleteEgress(ctx context.Context, arg DeleteEgressParams) erro
 	return err
 }
 
+const dropSeatCursors = `-- name: DropSeatCursors :exec
+delete from usage_cursors where source_kind = 'seats' and source_id <> all($1::uuid[])
+`
+
+// An account keeps its seat cursor only while it holds seats, so seats it
+// takes later start at their own quarter and the time between is never
+// billed.
+func (q *Queries) DropSeatCursors(ctx context.Context, held []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropSeatCursors, held)
+	return err
+}
+
 const ensureAccounts = `-- name: EnsureAccounts :exec
 with created as (
     insert into billing_accounts (user_id)
@@ -155,14 +167,16 @@ with entry as (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
         billing_owner, rate_class, gpu_type, gpu_count, cpu_millis, memory_bytes, pricing_version,
         container_nanos, cpu_nanos, memory_nanos, gpu_nanos, stored_bytes, attached_bytes, storage_nanos, attached_nanos,
-        egress_bytes, egress_nanos)
-    select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id,
+        egress_bytes, egress_nanos, seats, seat_nanos)
+    select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id,
+           nullif(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.category, ''), e.billing_owner, e.rate_class, nullif(e.gpu_type, ''), e.gpu_count,
            e.cpu_millis, e.memory_bytes, e.pricing_version,
            e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos,
-           e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos
+           e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos,
+           e.seats, e.seat_nanos
     from (
         select unnest($1::text[]) as source_kind, unnest($2::uuid[]) as source_id, unnest($3::timestamptz[]) as started_at,
                unnest($4::timestamptz[]) as ended_at, unnest($5::uuid[]) as user_id,
@@ -176,16 +190,19 @@ with entry as (
                unnest($19::bigint[]) as memory_nanos, unnest($20::bigint[]) as gpu_nanos,
                unnest($21::bigint[]) as stored_bytes, unnest($22::bigint[]) as attached_bytes,
                unnest($23::bigint[]) as storage_nanos, unnest($24::bigint[]) as attached_nanos,
-               unnest($25::bigint[]) as egress_bytes, unnest($26::bigint[]) as egress_nanos
+               unnest($25::bigint[]) as egress_bytes, unnest($26::bigint[]) as egress_nanos,
+               unnest($27::int[]) as seats, unnest($28::bigint[]) as seat_nanos
     ) e
     on conflict (source_kind, source_id, started_at) do nothing
-    returning user_id, started_at, cost_nanos
+    returning user_id, started_at, cost_nanos, seat_nanos
 ), hour as (
-    insert into billing_hours (user_id, hour, cost_nanos)
-    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint
+    insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
+    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
     from entry
     group by 1, 2
-    on conflict (user_id, hour) do update set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos
+    on conflict (user_id, hour) do update
+    set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
+        seat_nanos = billing_hours.seat_nanos + excluded.seat_nanos
     returning user_id
 )
 update billing_balances set due = true
@@ -219,6 +236,8 @@ type InsertLedgerEntriesParams struct {
 	AttachedNanos   []int64
 	EgressBytes     []int64
 	EgressNanos     []int64
+	Seats           []int32
+	SeatNanos       []int64
 }
 
 // Entries already written are skipped, so a repeated batch adds nothing to
@@ -251,6 +270,8 @@ func (q *Queries) InsertLedgerEntries(ctx context.Context, arg InsertLedgerEntri
 		arg.AttachedNanos,
 		arg.EgressBytes,
 		arg.EgressNanos,
+		arg.Seats,
+		arg.SeatNanos,
 	)
 	return err
 }
@@ -554,6 +575,53 @@ func (q *Queries) MeteredDisks(ctx context.Context) ([]MeteredDisksRow, error) {
 			&i.OwnerID,
 			&i.BilledThrough,
 			&i.Waived,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const meteredSeats = `-- name: MeteredSeats :many
+select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
+       count(distinct m.user_id)::int as members, u.billed_through
+from billing_accounts a
+join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
+join workspace_members m on m.workspace_id = o.workspace_id
+left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
+group by a.user_id, u.billed_through
+having count(distinct m.user_id) > $1::int
+`
+
+type MeteredSeatsRow struct {
+	UserID        uuid.UUID
+	TermsVersion  string
+	Complimentary bool
+	Members       int32
+	BilledThrough *time.Time
+}
+
+// Every account with more members than the smallest plan includes, counted
+// in distinct people across the workspaces it owns, with its seat cursor.
+func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]MeteredSeatsRow, error) {
+	rows, err := q.db.Query(ctx, meteredSeats, leastIncluded)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MeteredSeatsRow
+	for rows.Next() {
+		var i MeteredSeatsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.TermsVersion,
+			&i.Complimentary,
+			&i.Members,
+			&i.BilledThrough,
 		); err != nil {
 			return nil, err
 		}

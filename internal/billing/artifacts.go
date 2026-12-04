@@ -34,6 +34,6 @@ func ArtifactCost(ctx context.Context, db DBTX, workspace uuid.UUID, storedBytes
 	}
 	return ArtifactCharges{
 		AccruedNanos: accrued, Since: since,
-		MonthlyNanos: storageCost(card.Platform.VolumeGiBMonth, storedBytes, storageMonthSeconds*time.Second),
+		MonthlyNanos: storageCost(card.Platform.VolumeGiBMonth, storedBytes, billingMonthSeconds*time.Second),
 	}, nil
 }

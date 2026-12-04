@@ -287,3 +287,50 @@ func TestHeldDisksPayForTheirSizeAndRetainedDataIsFree(t *testing.T) {
 		t.Fatalf("held disk attached cost %d, want about %d", attached, want)
 	}
 }
+
+func TestSeatsBillOnlyTheQuartersTheyWereHeld(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rate := f.seatRate(time.Now().Add(-24 * time.Hour))
+	owner, ws, members := f.seatAccount(2)
+	quarter := func(seats int) int64 { return seatCost(rate, seats, MeteringPeriod) }
+
+	f.meter()
+	if got := f.seatCost(owner); got != 0 {
+		t.Fatalf("seats cost %d before a quarter they were seen in closed", got)
+	}
+	billed := f.backdateSeatsAndMeter(owner, 2*MeteringPeriod) * quarter(2)
+	if got := f.seatCost(owner); got != billed || billed == 0 {
+		t.Fatalf("two seats cost %d, want %d", got, billed)
+	}
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: time.Now().Add(-24 * time.Hour), End: time.Now().Add(time.Hour), GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].WorkspaceId != nil || page.Rows[0].CostNanos != billed ||
+		page.Rows[0].Category == nil || *page.Rows[0].Category != apitypes.UsageCostCategorySeats {
+		t.Fatalf("the account's seat row %+v: %v", page.Rows, err)
+	}
+	scoped, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: page.Start, End: page.End, GroupBy: apitypes.UsageCostGroupApp, Workspace: &ws, Limit: 50})
+	if err != nil || len(scoped.Rows) != 0 || scoped.CostNanos != 0 {
+		t.Fatalf("seats in one workspace's costs %+v: %v", scoped, err)
+	}
+
+	f.setAccount(owner, "terms_version = $2", string(TermsFree))
+	dbtest.Exec(t, f.pool, "update usage_cursors set billed_through = billed_through - interval '2 hours' where source_kind = 'seats'")
+	f.meter()
+	f.setAccount(owner, "terms_version = $2", string(TermsBusiness))
+	f.meter()
+	if got := f.seatCost(owner); got != billed {
+		t.Fatalf("seats cost %d across time on a plan that sells none, want %d", got, billed)
+	}
+
+	dbtest.Exec(t, f.pool, "delete from workspace_members where user_id = $1", members[0])
+	billed += f.backdateSeatsAndMeter(owner, MeteringPeriod) * quarter(1)
+	if got := f.seatCost(owner); got != billed {
+		t.Fatalf("one seat cost %d in all, want %d", got, billed)
+	}
+	dbtest.Exec(t, f.pool, "delete from workspace_members where user_id = $1", members[1])
+	dbtest.Exec(t, f.pool, "update usage_cursors set billed_through = billed_through - interval '2 hours' where source_kind = 'seats'")
+	f.meter()
+	if got := f.seatCost(owner); got != billed {
+		t.Fatalf("no seats cost %d in all, want %d", got, billed)
+	}
+}

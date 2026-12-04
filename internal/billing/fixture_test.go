@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,6 +157,55 @@ func (f *fixture) rollup() {
 	if _, err := f.billing.Rollup(f.t.Context()); err != nil {
 		f.t.Fatalf("rollup: %v", err)
 	}
+}
+
+func (f *fixture) seatRate(at time.Time) int64 {
+	f.t.Helper()
+	history := rateHistory()
+	latest, err := rates{history: history}.cardAt(history[len(history)-1].effectiveAt)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if latest.Platform.SeatMonth == 0 {
+		f.t.Fatal("the rate card publishes no seat rate")
+	}
+	earlier := slices.DeleteFunc(history, func(c rateChange) bool { return !c.effectiveAt.Before(at) })
+	f.billing.rates = rates{history: append(earlier, rateChange{version: latest.Version, effectiveAt: at, platform: &latest.Platform})}
+	return latest.Platform.SeatMonth
+}
+
+func (f *fixture) seatAccount(extra int) (owner, workspace uuid.UUID, members []uuid.UUID) {
+	f.t.Helper()
+	plan, err := PlanFor(PlanBusiness)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	owner = f.user()
+	workspace = f.workspace(owner)
+	f.setAccount(owner, "terms_version = $2, payment_method_attached_at = now()", string(plan.Terms))
+	for range plan.Entitlements.MaxMembers - 1 + extra {
+		member := f.user()
+		f.member(workspace, member)
+		members = append(members, member)
+	}
+	return owner, workspace, members
+}
+
+func (f *fixture) backdateSeatsAndMeter(owner uuid.UUID, elapsed time.Duration) int64 {
+	f.t.Helper()
+	const cursor = "select billed_through from usage_cursors where source_kind = 'seats' and source_id = $1"
+	dbtest.Exec(f.t, f.pool, "update usage_cursors set billed_through = billed_through - make_interval(secs => $2) where source_kind = 'seats' and source_id = $1",
+		owner, elapsed.Seconds())
+	dbtest.Exec(f.t, f.pool, "update ledger_entries set started_at = started_at - make_interval(secs => $2), ended_at = ended_at - make_interval(secs => $2) where source_kind = 'seats' and source_id = $1",
+		owner, elapsed.Seconds())
+	from := dbtest.One[time.Time](f.t, f.pool, cursor, owner)
+	f.meter()
+	return int64(dbtest.One[time.Time](f.t, f.pool, cursor, owner).Sub(from) / MeteringPeriod)
+}
+
+func (f *fixture) seatCost(owner uuid.UUID) int64 {
+	f.t.Helper()
+	return dbtest.One[int64](f.t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where source_kind = 'seats' and user_id = $1", owner)
 }
 
 type ledgerRow struct {

@@ -98,7 +98,8 @@ func readStanding(ctx context.Context, q *Queries, user uuid.UUID) (standing, er
 			return standing{}, err
 		}
 		s.stricterLimits.MaxWorkspaces = stricter(s.stricterLimits.MaxWorkspaces, next.Entitlements.MaxWorkspaces)
-		s.stricterLimits.MaxMembers = stricter(s.stricterLimits.MaxMembers, next.Entitlements.MaxMembers)
+		s.stricterLimits.MaxMembers = min(s.stricterLimits.MaxMembers, next.Entitlements.MaxMembers)
+		s.stricterLimits.ExtraMembers = s.stricterLimits.ExtraMembers && next.Entitlements.ExtraMembers
 	}
 	return s, nil
 }
@@ -292,8 +293,10 @@ type Candidate struct {
 // distinct people across every workspace the owner holds, the owner
 // included. An invitation holds a seat while it is open, so sending one
 // counts open offers; accepting one counts members. Someone already in
-// another of the owner's workspaces takes no new seat. Concurrent
-// invitations and acceptances count each other.
+// another of the owner's workspaces takes no new seat. Past the number the
+// plan includes, a plan that sells seats admits anyone the account can pay
+// for and any other plan refuses. Concurrent invitations and acceptances
+// count each other.
 func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candidate) error {
 	q := New(tx)
 	owner, err := q.WorkspaceOwner(ctx, workspace)
@@ -309,10 +312,6 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 	}
 	if s.changePending {
 		return planChangePending()
-	}
-	limit := s.stricterLimits.MaxMembers
-	if limit.Unlimited {
-		return nil
 	}
 	var seated bool
 	if who.User != nil {
@@ -336,15 +335,19 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 			return fmt.Errorf("count open invitations: %w", err)
 		}
 	}
-	if int(members+offers) >= limit.Max {
-		held := ""
-		if offers > 0 {
-			held = fmt.Sprintf(" and %d open invitations", offers)
-		}
-		return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
-			"this account already has %d members%s, which is the most its plan allows (%d)", members, held, limit.Max)}
+	included := s.stricterLimits.MaxMembers
+	if int(members+offers) < included {
+		return nil
 	}
-	return nil
+	if s.stricterLimits.ExtraMembers {
+		return s.fundsRefusal()
+	}
+	held := ""
+	if offers > 0 {
+		held = fmt.Sprintf(" and %d open invitations", offers)
+	}
+	return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf(
+		"this account already has %d members%s, which is the most its plan allows (%d)", members, held, included)}
 }
 
 // AdmitDisk applies the plan's disk allowance inside the transaction that

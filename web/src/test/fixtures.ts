@@ -78,6 +78,7 @@ function planEntitlements(): Schemas["PlanEntitlements"] {
     gpu_types: ["T4", "L4", "A10G"],
     max_workspaces: 1,
     max_members: 1,
+    extra_members: false,
     connected_cloud: false,
     custom_domains: false,
     self_hosted: true,
@@ -126,6 +127,7 @@ export function pricingCatalog(
           max_concurrent_gpus: 50,
           max_workspaces: undefined,
           max_members: 3,
+          extra_members: true,
           region_selection: true,
           retention_days: 30,
           custom_domains: true,
@@ -139,6 +141,7 @@ export function pricingCatalog(
     platform_rate: {
       nanos_per_egress_gib: 0,
       nanos_per_volume_gib_month: 50_000_000,
+      nanos_per_seat_month: 10_000_000_000,
       storage_month_seconds: 2_592_000,
     },
     ...overrides,

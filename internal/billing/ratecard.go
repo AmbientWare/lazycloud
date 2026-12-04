@@ -27,8 +27,7 @@ const (
 	// managementFeePercent is the connected-cloud compute fee as a share of
 	// the platform fleet's rate.
 	managementFeePercent = 8
-	// storageMonthSeconds is the 30-day month storage is priced per.
-	storageMonthSeconds = 2_592_000
+	billingMonthSeconds  = 2_592_000
 )
 
 // Account limits without a saved card: lower concurrency and only the
@@ -179,9 +178,13 @@ type Entitlements struct {
 	MaxCPUContainers int
 	MaxGPUs          int
 	// GPUTypes are the models the account may ask for.
-	GPUTypes            []GPUType
-	MaxWorkspaces       Limit
-	MaxMembers          Limit
+	GPUTypes      []GPUType
+	MaxWorkspaces Limit
+	// MaxMembers is how many people the plan includes across the account's
+	// workspaces, the owner among them. ExtraMembers lets the account go
+	// past it, each further member a seat billed at the seat rate.
+	MaxMembers          int
+	ExtraMembers        bool
 	ConnectedCloud      bool
 	CustomDomains       bool
 	SelfHosted          bool
@@ -212,7 +215,7 @@ func Plans() []Plan {
 			Terms: TermsFree, MonthlyNanos: 0, IncludedNanos: 0,
 			Entitlements: Entitlements{
 				MaxCPUContainers: 30, MaxGPUs: 5, GPUTypes: gpuModels(),
-				MaxWorkspaces: limitOf(1), MaxMembers: limitOf(1),
+				MaxWorkspaces: limitOf(1), MaxMembers: 1,
 				SelfHosted: true, RetentionDays: 1,
 			},
 			Notes: []string{
@@ -225,28 +228,29 @@ func Plans() []Plan {
 			Terms: TermsTeam, MonthlyNanos: 49 * NanosPerUSD, IncludedNanos: 25 * NanosPerUSD,
 			Entitlements: Entitlements{
 				MaxCPUContainers: 1_000, MaxGPUs: 50, GPUTypes: gpuModels(),
-				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: limitOf(3),
+				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: 3,
 				CustomDomains: true, SelfHosted: true, RegionSelection: true,
 				RetentionDays: 30, MaxWorkspaceDiskGiB: paidDiskGiB,
 			},
 			Notes: []string{
 				"The same workloads at the same metered rates, with higher account limits.",
 				"Every GPU model the platform rents, with unlimited workspaces.",
-				"The member limit includes you and is shared across your workspaces.",
+				"Three members across your workspaces, you included.",
 				"One account and invoice for every workspace it owns.",
 			},
 		},
 		{
-			ID: PlanBusiness, Name: "Business", Summary: "BYO cloud, unlimited members, and higher concurrency.",
+			ID: PlanBusiness, Name: "Business", Summary: "BYO cloud, ten members, and higher concurrency.",
 			Terms: TermsBusiness, MonthlyNanos: 199 * NanosPerUSD, IncludedNanos: 100 * NanosPerUSD,
 			Entitlements: Entitlements{
-				MaxCPUContainers: 2_000, MaxGPUs: 100, GPUTypes: gpuModels(),
-				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: Limit{Unlimited: true},
+				MaxCPUContainers: 4_000, MaxGPUs: 200, GPUTypes: gpuModels(),
+				MaxWorkspaces: Limit{Unlimited: true}, MaxMembers: 10, ExtraMembers: true,
 				ConnectedCloud: true, CustomDomains: true, SelfHosted: true, RegionSelection: true,
 				RetentionDays: 90, MaxWorkspaceDiskGiB: paidDiskGiB,
 			},
 			Notes: []string{
-				"Connect your own AWS account, with unlimited members.",
+				"Connect your own AWS account.",
+				"Ten members across your workspaces, you included. More can join at the seat rate.",
 				"Higher concurrency and longer log and artifact retention.",
 			},
 		},
@@ -311,10 +315,12 @@ type rateKey struct {
 
 func (r ComputeRate) key() rateKey { return rateKey{r.Owner, r.Class, r.GPU} }
 
-// PlatformRate prices egress and volume storage.
+// PlatformRate prices egress, volume storage and seats. A seat is one member
+// past the number the plan includes.
 type PlatformRate struct {
 	EgressGiB      int64
 	VolumeGiBMonth int64
+	SeatMonth      int64
 }
 
 // DiskRate prices a disk's stored bytes and its attached capacity.
@@ -522,6 +528,10 @@ func rateHistory() []rateChange {
 		{
 			version: "2026-10-30.a", effectiveAt: time.Date(2026, 10, 30, 10, 0, 0, 0, time.UTC),
 			compute: gpuOnly(placementRates(computeRates(september, october30GPUs), all)),
+		},
+		{
+			version: "2026-12-04.a", effectiveAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+			platform: &PlatformRate{EgressGiB: 130_000_000, VolumeGiBMonth: 50_000_000, SeatMonth: 10 * NanosPerUSD},
 		},
 	}
 }

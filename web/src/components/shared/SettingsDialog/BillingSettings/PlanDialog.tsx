@@ -6,12 +6,7 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Schemas } from "@/lib/api/client";
-import {
-  diskAllowanceFigure,
-  gpuModelsPhrase,
-  limitPhrase,
-  memberLimitPhrase,
-} from "@/lib/entitlements";
+import { planAdditions } from "@/lib/entitlements";
 import { countLabel } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -70,8 +65,13 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
             </div>
           ) : null}
           <div className="grid items-stretch gap-4 sm:grid-cols-3">
-            {controller.offers.map((offer) => (
-              <PlanCard key={offer.terms_version} offer={offer} controller={controller} />
+            {controller.offers.map((offer, n) => (
+              <PlanCard
+                key={offer.terms_version}
+                offer={offer}
+                previous={controller.offers[n - 1]}
+                controller={controller}
+              />
             ))}
           </div>
           {controller.changeError ? (
@@ -97,9 +97,11 @@ function PlanDialogBody({ controller }: { controller: BillingSettingsController 
 
 function PlanCard({
   offer,
+  previous,
   controller,
 }: {
   offer: PlanOffer;
+  previous: PlanOffer | undefined;
   controller: BillingSettingsController;
 }) {
   const current = offer.action === "current";
@@ -126,29 +128,14 @@ function PlanCard({
             ? `${formatCostNanos(offer.included_nanos)} usage credit each month`
             : "Pay for usage with prepaid credit"}
         </PlanPoint>
-        <PlanPoint>
-          {countLabel(offer.entitlements.max_concurrent_cpu_containers, "CPU container")} running at
-          once
-        </PlanPoint>
-        <PlanPoint>
-          {countLabel(offer.entitlements.max_concurrent_gpus, "GPU card")} allocated at once
-        </PlanPoint>
-        <PlanPoint>
-          {gpuModelsPhrase(offer.entitlements.gpu_types, controller.offeredGpuTypes)}
-        </PlanPoint>
-        <PlanPoint>{limitPhrase(offer.entitlements.max_workspaces, "workspace")}</PlanPoint>
-        <PlanPoint>{memberLimitPhrase(offer.entitlements.max_members)}</PlanPoint>
-        {offer.entitlements.connected_cloud ? (
-          <PlanPoint>Connected cloud accounts</PlanPoint>
+        {previous ? (
+          <li className="text-muted-foreground">Everything in {previous.name}, plus</li>
         ) : null}
-        {offer.entitlements.max_workspace_disk_gib > 0 ? (
-          <PlanPoint>
-            {diskAllowanceFigure(offer.entitlements.max_workspace_disk_gib)} of disks per workspace
-          </PlanPoint>
-        ) : null}
-        {offer.entitlements.custom_domains ? <PlanPoint>Custom domains</PlanPoint> : null}
-        {offer.entitlements.self_hosted ? <PlanPoint>Self-hosted compute</PlanPoint> : null}
-        <PlanPoint>{offer.entitlements.retention_days}-day log and artifact retention</PlanPoint>
+        {planAdditions(offer.entitlements, previous?.entitlements, controller.seatNanos).map(
+          (point) => (
+            <PlanPoint key={point.key}>{point.phrase}</PlanPoint>
+          ),
+        )}
         {offer.terms.map((term) => (
           <PlanPoint key={term}>{term}</PlanPoint>
         ))}

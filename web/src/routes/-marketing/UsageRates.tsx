@@ -29,13 +29,23 @@ function perLabel(meter: Meter): string {
   return meter === "second" ? "sec" : "hr";
 }
 
+export function automaticPlacement(catalog: Schemas["PricingCatalog"]) {
+  return catalog.placement_rates.find((rate) => rate.rate_class === "auto");
+}
+
+export function fleetShapeRate(placement: Schemas["PlacementRate"]) {
+  return placement.compute_rates.find(
+    (rate) => rate.billing_owner === "platform_fleet" && rate.gpu_type === undefined,
+  );
+}
+
 export function platformFleetGroups(
   placement: Schemas["PlacementRate"],
   gpuRates: readonly Schemas["GpuRate"][],
   meter: Meter,
 ): readonly RateGroup[] {
   const rates = placement.compute_rates.filter((rate) => rate.billing_owner === "platform_fleet");
-  const shape = rates.find((rate) => rate.gpu_type === undefined);
+  const shape = fleetShapeRate(placement);
   if (!shape) throw new Error("the pricing catalog has no platform fleet rate");
   const enabled = new Set(gpuRates.filter((rate) => rate.enabled).map((rate) => rate.gpu_type));
   const fleetGpuRates = rates

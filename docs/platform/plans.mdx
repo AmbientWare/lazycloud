@@ -14,11 +14,13 @@ including warm idle time; pulling its image and importing its code are free. Vol
 internet egress are metered. A [disk](/concepts/disks#pricing) bills per
 GiB-month for what it stores, plus its declared size while a container holds
 it, and shows as one line. Direct downloads through signed object-storage
-URLs are free.
+URLs are free. Members past the number your plan includes bill per seat, for
+the time each one is a member.
 
 Every charge comes out of one prepaid credit balance, funded by trial credit,
 subscription credit, and credit you buy. Purchased credit doesn't expire. Trial
-and subscription credit expire on their stated dates. Subscription fees bill
+and subscription credit expire on their stated dates. Seats are the one
+exception: only credit you buy pays for them. Subscription fees bill
 separately. The Usage page breaks spend down by app and workload.
 
 Idle charges come mostly from warm containers and running pods, so short
@@ -63,8 +65,10 @@ rate and its effective date.
 
 Free has no fee and a one-time trial credit. Team adds monthly usage credit,
 higher concurrency, custom domains, disks, and three members across the
-account's workspaces. Business adds unlimited members, more credit and
+account's workspaces. Business includes ten members and adds more credit and
 concurrency, longer log and artifact retention, and a connected AWS account.
+Members count once across your workspaces, you included. Business can add
+more at the seat rate on the pricing page, prorated over a 30-day month. An invitation costs nothing until it's accepted.
 Every plan can join its own machines and use every GPU model, given a saved
 card, credit, and availability.
 
@@ -76,7 +80,8 @@ the dashboard names what has to go first.
 
 A container past the concurrency limit fails to start with a message naming
 the limit, and existing work keeps running. Workspace and member limits apply
-when those are created.
+when those are created. On Business, a member past the included number needs a
+positive balance instead.
 
 A deploy checks what the plan allows before anything builds: the disk size
 limit, region selection, GPU models, GPUs per container, and a warm minimum
