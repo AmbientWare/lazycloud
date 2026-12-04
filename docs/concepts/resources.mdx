@@ -23,7 +23,8 @@ physical core, two vCPUs on LazyCloud hosts. Volumes and cloud buckets add to
 the memory reservation, as [memory for mounts](/concepts/volumes#memory-for-mounts)
 explains.
 
-`disk` is scratch space, 100 GiB by default, gone when the container stops.
+`disk` caps a container's scratch space, which is gone when the container
+stops. Unset, the container has no cap of its own.
 Files that must last go in a [volume](/concepts/volumes).
 
 ## Request a GPU
@@ -43,7 +44,7 @@ GpuType.Any]` takes the first model with free capacity, and `GpuType.Any` at
 the end takes whatever is left. Each model bills at its own rate, so a
 fallback can cost more than the first choice.
 `gpu_count` sets GPUs per container, and your [plan](/platform/plans) sets
-which models you can use.
+how many GPUs run at once.
 
 The platform fleet runs T4, A10G, L4 and L40S; the
 [pricing page](https://lazycloud.dev/pricing) lists the others as coming soon.
@@ -86,11 +87,11 @@ Two options narrow that:
 | Queue limit | `max_pending_tasks=100` | `max_pending_tasks=100` | `max_pending_tasks=100` | | |
 | `authorized` | `True` | `True` | `True` | `False` | `False` |
 
-Scheduled functions default to `keep_warm=0`. Every workload defaults to
-`disk="100Gi"`.
+Scheduled functions default to `keep_warm=0`. `disk` has no default.
 
 A devbox takes the pod defaults except where
-[its page](/concepts/dev-machines#what-a-devbox-defaults-to) says otherwise.
+[its page](/concepts/dev-machines#what-a-devbox-defaults-to) says otherwise. A
+devbox requires `memory` and `disk`, its root disk size.
 
 ## Options
 
@@ -113,7 +114,7 @@ options, and their pages list the rest.
 | `concurrency` | `int` | Calls or requests one process serves at once. `concurrent_requests` on ASGI and realtime. |
 | `workers` | `int` | Server processes per container. Not on functions. |
 | `autoscaler` | `Autoscaler` | Container floor, ceiling, and load per container. See [Scaling](/concepts/scaling). |
-| `max_pending_tasks` | `int` | Calls in flight before new ones are refused. |
+| `max_pending_tasks` | `int` | Queued calls before new ones are refused. |
 | `env` | `dict[str, str]` | Plain environment variables. |
 | `secrets` | `list[str]` | [Secret](/concepts/secrets) names, injected as environment variables. |
 | `volumes` | `list` | [`Volume` and `CloudBucket`](/concepts/volumes) mounts. |

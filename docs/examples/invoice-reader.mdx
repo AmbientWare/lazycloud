@@ -8,8 +8,8 @@ import ExampleSetup from '/snippets/example-setup.mdx';
 You upload an invoice PDF and get back one row with the vendor, invoice
 number, dates, currency, total and line items. An OpenAI model reads the
 fields from the PDF's text, and the app checks that the line items add up to
-the total. A row that does not add up is kept and flagged for a person to
-review. The rows download as a CSV file for a spreadsheet, and one command
+the total. A row with no line items, or one that does not add up, is kept and
+flagged for a person to review. The rows download as a CSV file for a spreadsheet, and one command
 reads a whole folder of PDFs at once.
 
 ## The ask
@@ -88,7 +88,7 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
     ```
 
     The response is the row. `needs_review` is `true` when the line items
-    and the total disagree, and `review_reason` gives both numbers. A file
+    are missing or do not add up to the total, and `review_reason` says which. A file
     the reader refuses returns `422` with the reason, and nothing is stored
     for it.
   </Step>

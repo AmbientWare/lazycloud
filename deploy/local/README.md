@@ -88,6 +88,7 @@ platform presigns URLs for the gateway address, which workload containers can
 reach.
 `docker compose run --rm object-store-bootstrap` creates the `lazycloud` and
 `lazycloud-layers` buckets and the development key. Both steps are idempotent.
+run.sh also starts the image registry on 127.0.0.1:25000 and Jaeger.
 
 Tests use `docker compose -f compose.test.yaml up -d --wait`, a disposable
 PostgreSQL on 127.0.0.1:15442 and Garage on 127.0.0.1:15900 (admin API on

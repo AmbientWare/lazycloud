@@ -52,13 +52,13 @@ lazycloud devbox box ssh --app dev
 shows a box's live state and resources. Neither starts a sleeping box. `--app`
 picks the app when several share a name, `--workspace` picks another
 workspace, and both take `--json`. A page holds up to 100 boxes; `--limit`
-shrinks it and `--cursor` with the returned `next` value continues.
+shrinks it and `--cursor` with the returned `next_cursor` value continues.
 
 ## Coding agents
 
 When the image builds, a devbox installs Codex, Claude Code, OpenCode, Pi,
 Node.js 22, Git, and the process utilities the selected agents need, such as
-`ps` for Codex. The SDK pins the agent and Node.js versions.
+`ps` for Codex. The SDK pins the Node.js version and installs each agent's latest release.
 `agent_harnesses=[AgentHarness.Codex]`, with `AgentHarness` imported from
 `lazycloud`, installs only Codex; `agent_harnesses=[]` installs none, which
 `Image.from_id()` and images that supply their own tools need. Installation

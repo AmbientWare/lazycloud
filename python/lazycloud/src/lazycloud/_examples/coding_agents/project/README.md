@@ -3,7 +3,7 @@
 A devbox where you work with Claude Code or Codex over SSH. A GitHub webhook
 that hands each issue labeled `agent` to Claude Code in its own sandbox, runs
 your tests and opens a pull request. A nightly eval that scores the agent on
-five small tasks in parallel sandboxes and posts the pass rate and cost.
+five small tasks in parallel sandboxes and logs the pass rate and cost.
 
 Set `REPOSITORY` in `coding_agents/settings.py`, then run these commands from
 this downloaded project directory:

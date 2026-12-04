@@ -42,13 +42,13 @@ Each delivery is a JSON `POST`:
     "status": "failed",
     "attempt_number": 3,
     "max_attempts": 3,
-    "error": { "kind": "exception", "type": "ValueError", "message": "empty report" },
+    "error": { "kind": "user_error", "type": "ValueError", "message": "empty report" },
     "finished_at": "2026-11-02T14:03:11.198Z"
   }
 }
 ```
 
-`workload.deployed` data has `app`, `workload` and `previous_version`, absent on
+`workload.deployed` data has `app`, `workload` and `previous_version`, `null` on
 a first deploy. `workload.failed` data has `app`, `workload`, `reason`
 (`load_error` or `start_failed`) and `message`.
 

@@ -83,8 +83,8 @@ with `lazycloud deployment scale`. See [Pods](/concepts/pods).
 
 ## When the queue is full
 
-`max_pending_tasks`, 100 by default, caps queued and running calls per
-workload. Past it, a function call fails with a capacity error and an endpoint
+`max_pending_tasks`, 100 by default, caps queued calls per workload. Past it,
+a function call fails with a capacity error and an endpoint
 returns `429`. `.map()` submits every input up front, so a batch of 500 needs a
 cap of at least 500.
 
@@ -130,7 +130,6 @@ def load_model(context: object) -> None:
     memory="16Gi",
     workers=1,
     concurrency=8,
-    keep_warm=900,
     on_start=load_model,
     autoscaler=Autoscaler(min_containers=1, max_containers=6, tasks_per_container=8),
 )

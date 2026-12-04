@@ -29,19 +29,17 @@ workloads without one. Name the object: `reports:summarize_sales`. See
 ## function reports.summarize_sales is not deployed in workspace main; run `lazycloud deploy` first
 
 A call that targets the deployment found none. Calls from inside a LazyCloud
-container target it, since a container has no working tree to upload, and so
-does `target("deployed")`.
+container target it, since a container has no working tree to upload.
 `uv run lazycloud deploy reports` creates it.
 
-## function is not accepting tasks
+## the function is stopped or its app is paused
 
-The function's deployment is stopped or its app is paused.
 `uv run lazycloud deployment start <name>` or `uv run lazycloud app resume <app>`
 reopens it.
 
 ## 100 queued and 500 submitted tasks exceed max_pending_tasks 100
 
-`max_pending_tasks`, 100 by default, caps queued and running calls per
+`max_pending_tasks`, 100 by default, caps queued calls per
 workload, and `.map()` submits every input at once. Raise it to at least the
 batch size. See [When the queue is full](/concepts/scaling#when-the-queue-is-full).
 
@@ -49,8 +47,8 @@ batch size. See [When the queue is full](/concepts/scaling#when-the-queue-is-ful
 
 An endpoint answered `503`: every slot was taken and the request could not
 wait. `429 endpoint request buffer is full` is the same condition with a full
-waiting line, and `504 no container became ready in time` means a container
-was starting but not ready within `timeout_seconds`.
+waiting line, and `504 no container became ready in time` means no slot
+came free within `timeout_seconds`.
 `workers`, `concurrency`, and the autoscaler's `max_containers` add slots;
 `min_containers` and `keep_warm` avoid the start. See
 [Cold starts](/concepts/cold-starts).

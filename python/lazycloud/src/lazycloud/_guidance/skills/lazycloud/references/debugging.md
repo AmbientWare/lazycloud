@@ -29,7 +29,7 @@ uv run lazycloud deploy <module> --diff
 | Sign-in or workspace error | `lazycloud login`, or `LAZYCLOUD_TOKEN` in CI. Pick the workspace with `lazycloud workspace use` or `LAZYCLOUD_WORKSPACE`. |
 | No app or handler found | Name the object, as in `reports:summarize_sales`, and run from the project root. |
 | Function is not deployed | A call from inside a container targets the deployment. Deploy the whole app so both sides exist. |
-| Function is not accepting tasks | The deployment is stopped or the app is paused. `deployment start` or `app resume`. |
+| The function is stopped or its app is paused | `deployment start` or `app resume`. |
 | Queue limit exceeded | Raise `max_pending_tasks` to at least the batch size. |
 | Every container is busy, or `429`, `503`, `504` | Out of slots. Raise `workers`, `concurrency` or `max_containers`, or keep one warm. |
 | Payload too large | Pass a volume path or an artifact ID instead of the data. |

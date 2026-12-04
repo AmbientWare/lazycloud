@@ -9,7 +9,7 @@ Three ways to use a coding agent on one repository. A devbox you SSH into to
 work alongside Claude Code or Codex. A GitHub webhook that hands each issue
 labeled `agent` to Claude Code in its own sandbox and opens a pull request
 with the result. And a nightly eval that runs the agent on five small tasks in
-parallel sandboxes and posts the pass rate and spend.
+parallel sandboxes and logs the pass rate and spend.
 
 ## How it fits together
 
@@ -20,7 +20,7 @@ parallel sandboxes and posts the pass rate and spend.
 | `solve-issue` | CPU function | Starts a sandbox on the repository snapshot, runs the agent and your tests, pushes a branch and opens the pull request | One call per issue gives each run its own logs, result and time limit; at most three run at once and 20 wait |
 | `repo-builder` | sandbox | Clones the repository, runs setup and publishes its filesystem as an image | The only agent sandbox with open network |
 | `issue`, `eval` | sandbox | Run the agent's commands | Each reaches only the model API's address range and is terminated when its run ends |
-| `nightly-eval` | schedule | Fans five tasks out with `spawn_map` and posts the report | The tasks are independent, so each gets its own `eval-task` call and sandbox |
+| `nightly-eval` | schedule | Fans five tasks out with `spawn_map` and logs the report, posting it to an issue when `EVAL_ISSUE` is set | The tasks are independent, so each gets its own `eval-task` call and sandbox |
 
 The `coding-agents` map holds the snapshot record and a claim per issue in
 progress. Each secret reaches only the workloads that use it;

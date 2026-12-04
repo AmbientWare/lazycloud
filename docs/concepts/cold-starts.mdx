@@ -20,16 +20,14 @@ def load_model(context: object) -> None:
     memory="16Gi",
     volumes=[weights],
     on_start=load_model,
-    keep_warm=600,
     autoscaler=Autoscaler(min_containers=1, max_containers=4, tasks_per_container=8),
 )
 def embed(texts: list[str]) -> list[list[float]]:
     return MODEL["embedder"](texts)
 ```
 
-The model loads once per container, the container stays up ten minutes after
-its last request, one container is always up, and the weights come from a
-volume rather than the image.
+The model loads once per container, one container is always up, and the
+weights come from a volume rather than the image.
 
 ## Read the stages of a start
 
@@ -76,8 +74,10 @@ containers while they run.
 
 `min_containers` on the [autoscaler](/concepts/scaling#more-containers) keeps
 containers running even with no work, so the first call after a quiet hour
-doesn't wait. One warm container is the usual choice for an API whose first
-request of the day can't wait for a start.
+doesn't wait. With `min_containers` above zero, `keep_warm` is ignored: the
+floor stays up and containers above it stop once idle. One warm container is
+the usual choice for an API whose first request of the day can't wait for a
+start.
 
 ## Keep weights out of the image
 
