@@ -7,16 +7,19 @@ done. User documentation lives in [docs/](docs/index.mdx).
 
 ## Layout
 
-- `cmd/` and `internal/`: the Go server, scheduler, host agent and
-  in-container supervisor, one package per owner.
-- `contracts/`: the public OpenAPI document, the host protocol and the local
-  runner protocol. Go, Python and TypeScript bindings are generated from them.
+- `cmd/` and `internal/`: the Go server, scheduler, host agent, snapshotter
+  and in-container supervisor, one package per owner.
+- `contracts/`: the public OpenAPI document, the host protocol, the local
+  runner protocol and the image layer format. Go, Python and TypeScript
+  bindings are generated from them.
 - `migrations/`: the PostgreSQL schema.
 - `python/lazycloud`: the SDK and `lazycloud` CLI. `python/runner`: the runner
   that executes user code inside containers.
-- `web/`: the dashboard.
+- `web/`: the website and dashboard.
 - `deploy/`: images, the Helm chart, Terraform and the local stack.
 - `acceptance/`: cross-owner Go tests against real services.
+- `docs/`: the public documentation.
+- `marketing/`: video ads.
 
 [AGENTS.md](AGENTS.md) describes the architecture and development rules.
 

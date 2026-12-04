@@ -126,6 +126,9 @@ each machine's phase:
 | `joining` | Enrolled, waiting for the first heartbeat. |
 | `ready` | Taking workloads. |
 | `draining` | No new work, running work finishes. |
+| `stopping` | Stopping into the reserve. |
+| `stopped` | Stopped in the reserve. |
+| `resuming` | Starting from the reserve. |
 | `terminating` | Shutdown requested. |
 | `deleted` | Gone. Leaves the list. |
 | `failed` | Never became ready, or stopped serving. The chip names the reason. |

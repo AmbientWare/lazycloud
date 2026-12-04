@@ -2,8 +2,8 @@
 
 An HTTP API takes an invoice PDF, a function reads its text and asks an OpenAI
 model for the vendor, number, dates, currency, total and line items, and the
-result is stored as one row. A row whose line items do not add up to its
-total is flagged for review. The API lists the rows and downloads them as CSV,
+result is stored as one row. A row with no line items, or whose line items
+do not add up to its total, is flagged for review. The API lists the rows and downloads them as CSV,
 and a second command reads a whole folder of PDFs in parallel.
 
 Run these commands from this downloaded project directory:

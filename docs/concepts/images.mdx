@@ -33,7 +33,7 @@ cloud container, and your machine never needs ffmpeg.
 
 `Image()` alone is the managed Python 3.12 image, and Python 3.11 through 3.14,
 or a patch release such as `3.12.11`, are available. Default images start from
-the official `python:<version>-slim` image, which is Debian slim with CPython.
+Debian slim with a CPython build that uv manages.
 Images are cached by content across workspaces, so an unchanged image never
 rebuilds.
 
