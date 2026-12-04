@@ -25,17 +25,21 @@ import (
 // it: a send answers its id, a repeated Idempotency-Key answers the first
 // send's id without sending again, and a refusal carries a name and a
 // message. Each recipient gets a scripted list of status codes; the last
-// one repeats.
+// one repeats. A held recipient's first request waits for release after it
+// takes its scripted status.
 type resendStub struct {
 	mu       sync.Mutex
 	script   map[string][]int
+	holds    map[string]*held
 	sent     map[string]int
 	keys     map[string]string
 	requests []string
 }
 
+type held struct{ arrived, release chan struct{} }
+
 func newResendStub(t *testing.T) (*resendStub, *Resend) {
-	s := &resendStub{script: map[string][]int{}, sent: map[string]int{}, keys: map[string]string{}}
+	s := &resendStub{script: map[string][]int{}, holds: map[string]*held{}, sent: map[string]int{}, keys: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/emails" || r.Header.Get("Authorization") != "Bearer re_key" {
 			http.Error(w, `{"message":"bad key"}`, http.StatusUnauthorized)
@@ -53,10 +57,9 @@ func newResendStub(t *testing.T) (*resendStub, *Resend) {
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.requests = append(s.requests, key)
 		to := body.To[0]
+		s.mu.Lock()
+		s.requests = append(s.requests, key)
 		status := http.StatusOK
 		if script := s.script[to]; len(script) > 0 {
 			status = script[0]
@@ -64,11 +67,20 @@ func newResendStub(t *testing.T) (*resendStub, *Resend) {
 				s.script[to] = script[1:]
 			}
 		}
+		hold := s.holds[to]
+		delete(s.holds, to)
+		s.mu.Unlock()
+		if hold != nil {
+			close(hold.arrived)
+			<-hold.release
+		}
 		if status != http.StatusOK {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"name":"refused","message":"scripted refusal"}`))
 			return
 		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		id, ok := s.keys[key]
 		if !ok {
 			id = "re_" + key
@@ -183,27 +195,33 @@ func TestLeaseFencesStaleSettle(t *testing.T) {
 	n := NewNotifications(pool, sender, slog.New(slog.DiscardHandler))
 	ctx := t.Context()
 	id := enqueue(t, pool, "slow@example.com")
+	stub.script["slow@example.com"] = []int{http.StatusUnprocessableEntity, http.StatusOK}
+	hold := &held{arrived: make(chan struct{}), release: make(chan struct{})}
+	stub.holds["slow@example.com"] = hold
+	release := sync.OnceFunc(func() { close(hold.release) })
+	t.Cleanup(release)
 
-	stale, err := n.queries.ClaimDue(ctx, ClaimDueParams{LeaseSeconds: 60, BatchSize: 10})
-	if err != nil || len(stale) != 1 {
-		t.Fatalf("claim %v %v", stale, err)
-	}
-	if _, err := sender.Send(ctx, id, Email{To: "slow@example.com", Subject: "s", HTML: "h", Text: "t"}); err != nil {
-		t.Fatal(err)
-	}
+	stale := make(chan error, 1)
+	go func() {
+		_, err := n.Deliver(ctx)
+		stale <- err
+	}()
+	<-hold.arrived
 	if _, err := pool.Exec(ctx, "update email_outbox set lease_until = now() - interval '1 second'"); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := n.Deliver(ctx); err != nil || result.Sent != 1 {
 		t.Fatalf("second pass %+v %v", result, err)
 	}
-	settled, err := n.queries.MarkFailed(ctx, MarkFailedParams{LastError: "late", ID: stale[0].ID, Attempts: stale[0].Attempts})
-	if err != nil || settled != 0 {
-		t.Fatalf("stale settle changed %d rows %v", settled, err)
+	release()
+	if err := <-stale; err != nil {
+		t.Fatal(err)
 	}
 	if r := read(t, pool, id); r.State != "sent" || r.Attempts != 2 {
-		t.Fatalf("message %+v", r)
+		t.Fatalf("a pass whose lease expired settled the message another pass sent: %+v", r)
 	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
 	if stub.sent["slow@example.com"] != 1 {
 		t.Fatalf("provider sent %d times", stub.sent["slow@example.com"])
 	}
@@ -224,7 +242,8 @@ func TestDiscardWithdrawsAndPurgeBlanksSettledBodies(t *testing.T) {
 	if err != nil || states[queued] != StateQueued || states[withdrawn] != StateDiscarded {
 		t.Fatalf("states %v %v", states, err)
 	}
-	if _, err := pool.Exec(ctx, "update email_outbox set settled_at = now() - interval '49 hours' where id = $1", uuid.UUID(withdrawn)); err != nil {
+	if _, err := pool.Exec(ctx, "update email_outbox set settled_at = now() - make_interval(secs => $2) where id = $1",
+		uuid.UUID(withdrawn), (BodyRetention + time.Hour).Seconds()); err != nil {
 		t.Fatal(err)
 	}
 	if purged, err := n.Purge(ctx); err != nil || purged != 1 {

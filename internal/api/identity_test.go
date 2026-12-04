@@ -235,7 +235,7 @@ func TestResendWebhook(t *testing.T) {
 		t.Fatalf("signed: %d", status)
 	}
 	var state, detail string
-	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || detail != "Suppressed on the suppression list" {
+	if err := e.pool.QueryRow(t.Context(), "select state, last_error from email_outbox").Scan(&state, &detail); err != nil || state != "bounced" || !strings.Contains(detail, "on the suppression list") {
 		t.Fatalf("recorded %s %q %v", state, detail, err)
 	}
 	older := bytes.Replace(body, []byte(`"email.bounced","created_at":"2026-09-30T12:00:00Z"`), []byte(`"email.delivered","created_at":"2026-09-30T11:00:00Z"`), 1)

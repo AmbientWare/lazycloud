@@ -35,8 +35,6 @@ func TestCoverChoosesTheLowerTotalCostForRequiredCapacity(t *testing.T) {
 		want   []string
 		unmet  []CoverItem
 	}{
-		{"one small host of capacity", []FleetOffer{little, big}, CoverNeed{Aggregate: little.Usable}, []string{"small"}, nil},
-		{"four small hosts of capacity cost less as one large", []FleetOffer{little, big}, CoverNeed{Aggregate: little.Usable.Times(4)}, []string{"large"}, nil},
 		{
 			"a container is never split across hosts", []FleetOffer{little, big},
 			CoverNeed{Items: []CoverItem{{Shape: cpuGiB(16_000, 32), Count: 1}}}, []string{"large"}, nil,

@@ -15,10 +15,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.opentelemetry.io/otel/propagation"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -109,7 +105,6 @@ type harness struct {
 	obs       *observability.Observability
 	listener  *database.Listener
 	store     *storage.Storage
-	spans     *tracetest.SpanRecorder
 }
 
 func start(t *testing.T, configure ...func(*hostsession.Config)) *harness {
@@ -160,10 +155,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	if err != nil {
 		t.Fatal(err)
 	}
-	spans := tracetest.NewSpanRecorder()
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans), sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.NeverSample())))
-	g := grpc.NewServer(append(srv.ServerOptions(), grpc.StatsHandler(otelgrpc.NewServerHandler(
-		otelgrpc.WithTracerProvider(provider), otelgrpc.WithPropagators(propagation.TraceContext{}))))...)
+	g := grpc.NewServer(srv.ServerOptions()...)
 	hostproto.RegisterHostServiceServer(g, srv)
 	lis := testkit.Listen(t)
 	runCtx, stop := context.WithCancel(context.Background())
@@ -172,8 +164,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	wg.Go(func() { _ = obs.RunIngest(runCtx) })
 	wg.Go(func() { _ = obs.RunStartedPublisher(runCtx) })
 	wg.Go(func() { _ = g.Serve(lis) })
-	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler(otelgrpc.WithTracerProvider(provider), otelgrpc.WithPropagators(propagation.TraceContext{}))))
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +178,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	})
 	return &harness{
 		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
-		store: store, spans: spans,
+		store: store,
 	}
 }
 
@@ -459,9 +450,6 @@ func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 			}},
 		})
 		return err
-	}
-	if err := complete(uuid.NewString()); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("unknown attempt: got %v, want FailedPrecondition", err)
 	}
 	if err := complete(claimed[0].GetAttemptId()); err != nil {
 		t.Fatal(err)

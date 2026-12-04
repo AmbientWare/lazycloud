@@ -43,10 +43,21 @@ func (e *env) startReady(s *serverSession, slots int32) string {
 	id := start.GetStart().GetContainerId()
 	began := time.Now()
 	s.send(e.t, start)
-	readyAt := s.phase(e.t, id, ready).GetObservedAt().AsTime()
+	report := s.phase(e.t, id, ready)
+	readyAt := report.GetObservedAt().AsTime()
 	s.acked(e.t, start.GetCommandId())
 	if phases := s.phases(id); !slices.Equal(phases, []hostproto.ContainerPhase{preparing, starting, ready}) {
 		e.t.Fatalf("container %s was reported in %v on its way to READY", id, phases)
+	}
+	for _, kind := range []hostproto.StartupStageKind{
+		hostproto.StartupStageKind_STARTUP_STAGE_KIND_IMAGE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_SOURCE,
+		hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, hostproto.StartupStageKind_STARTUP_STAGE_KIND_RUNTIME,
+	} {
+		if !slices.ContainsFunc(report.GetStartup(), func(stage *hostproto.StartupStage) bool {
+			return stage.GetKind() == kind && !stage.GetFinishedAt().AsTime().Before(stage.GetStartedAt().AsTime())
+		}) {
+			e.t.Fatalf("container %s reached READY without a %v stage that ends after it starts: %v", id, kind, report.GetStartup())
+		}
 	}
 	startedAt := s.phase(e.t, id, starting).GetObservedAt().AsTime()
 	e.t.Logf("start command to STARTING (image, source download and extract, docker create and start): %s; STARTING to READY (supervisor and %d runners loaded): %s",

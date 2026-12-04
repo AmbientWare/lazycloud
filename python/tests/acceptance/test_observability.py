@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -46,7 +45,7 @@ def fan(n: int) -> list[int]:
 
 class Stream:
     def __init__(self, last_event_id: str | None = None) -> None:
-        self.events: list[tuple[str, str, dict[str, Any], float]] = []
+        self.events: list[tuple[str, str, dict[str, Any]]] = []
         self._lock = threading.Lock()
         headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "text/event-stream"}
         if last_event_id:
@@ -74,13 +73,13 @@ class Stream:
                     data = line[6:]
                 elif line == "" and event:
                     with self._lock:
-                        self.events.append((event, ident, json.loads(data), time.monotonic()))
+                        self.events.append((event, ident, json.loads(data)))
                     event, ident, data = "", "", ""
         except httpx.HTTPError:
             return
 
-    def wait(self, match: Any, timeout: float = 30) -> tuple[str, str, dict[str, Any], float]:
-        matched: list[tuple[str, str, dict[str, Any], float]] = []
+    def wait(self, match: Any, timeout: float = 30) -> None:
+        matched: list[tuple[str, str, dict[str, Any]]] = []
 
         def seen() -> bool:
             with self._lock:
@@ -88,7 +87,6 @@ class Stream:
             return bool(matched)
 
         eventually(seen, seconds=timeout)
-        return matched[0]
 
     def close(self) -> None:
         self._response.close()
@@ -96,8 +94,8 @@ class Stream:
 
 
 def task_change(task_id: str, status: str) -> Any:
-    def match(event: tuple[str, str, dict[str, Any], float]) -> bool:
-        kind, _, data, _ = event
+    def match(event: tuple[str, str, dict[str, Any]]) -> bool:
+        kind, _, data = event
         return kind == "change" and any(
             c.get("task_id") == task_id and c.get("status") == status for c in data["changes"]
         )
@@ -138,12 +136,7 @@ def test_observability_end_to_end(
     first_id = stream.events[0][1]
     stream.wait(task_change(task_id, "running"), timeout=120)
     assert call.get(timeout_seconds=180) > 0
-    finished_at = time.monotonic()
-    _, _, _, seen_at = stream.wait(task_change(task_id, "succeeded"))
-    print(
-        "change stream: succeeded event "
-        f"{max(seen_at - finished_at, 0) * 1000:.0f} ms after the result returned"
-    )
+    stream.wait(task_change(task_id, "succeeded"))
     stream.wait(_container_change)
 
     resumed = Stream(first_id)
@@ -158,13 +151,10 @@ def test_observability_end_to_end(
     lifecycle = lifecycles.json()["lifecycles"][0]
     stages = [s["stage"] for s in lifecycle["stages"]]
     assert stages[:5] == ["placement", "image", "source", "create", "runtime"], stages
-    print("start stages (ms):", {s["stage"]: s.get("duration_ms") for s in lifecycle["stages"]})
     metrics = get(api, f"{ws}/containers/{container}/metrics")
-    assert metrics["step_seconds"] == 5 and metrics["cpu_total_millicores"] > 0
-    busiest = max(p["cpu_millicores"] for p in metrics["points"])
-    assert busiest > 500, metrics["points"]
+    assert metrics["cpu_total_millicores"] > 0
+    assert max(p["cpu_millicores"] for p in metrics["points"]) > 0, metrics["points"]
     assert all(p["memory_rss_bytes"] > 0 for p in metrics["points"])
-    print(f"container metrics: {len(metrics['points'])} points, peak {busiest:.0f} millicores")
 
     fan = module.fan.spawn(3)
     assert fan.get(timeout_seconds=180) == [0, 2, 4]

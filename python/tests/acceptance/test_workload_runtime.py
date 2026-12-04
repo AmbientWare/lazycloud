@@ -6,7 +6,6 @@ import hmac
 import json
 import os
 import threading
-import time
 import uuid
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,16 +55,14 @@ def child(x: int) -> dict:
 def parent(x: int) -> dict:
     token = os.environ["E2E_TOKEN"]
     print(f"token is {{token}}")
-    started = time.monotonic()
     via_api = Secret("E2E_TOKEN").get()
-    secret_seconds = time.monotonic() - started
     result = child.remote(x)
     spawned = child.spawn(x + 1)
     try:
         Secret("E2E_TOKEN", workspace="{other}").get()
         trespass = "allowed"
     except Exception as exc:
-        trespass = str(exc)
+        trespass = getattr(getattr(exc.__cause__, "code", None), "value", repr(exc))
     return {{
         "same": token == via_api,
         "child": result,
@@ -73,7 +70,6 @@ def parent(x: int) -> dict:
         "spawned_value": spawned.get(),
         "me": lazycloud.current_task_id(),
         "trespass": trespass,
-        "secret_seconds": secret_seconds,
     }}
 
 
@@ -150,18 +146,15 @@ def test_workload_runtime_end_to_end(
         tmp_path, monkeypatch, APP.format(app=app, callback=url, other=OTHER_WORKSPACE)
     )
 
-    began = time.monotonic()
     call = module.parent.spawn(3)
     out = call.get(timeout_seconds=180)
-    took = time.monotonic() - began
-    print(f"parent round trip {took:.2f}s, Secret.get {out['secret_seconds']:.3f}s")
     parent_id = call.task_id
     assert out["same"] is True
     assert out["me"] == parent_id
     assert out["child"]["x"] == 6
     assert out["child"]["root"] == parent_id
     assert out["spawned_value"]["x"] == 8
-    assert "cannot reach this workspace" in out["trespass"]
+    assert out["trespass"] == "forbidden"
     for child in (out["child"]["task"], out["spawned"]):
         task = platform.get_task(WORKSPACE, uuid.UUID(child))
         assert str(task.parent_task_id) == parent_id
@@ -176,10 +169,8 @@ def test_workload_runtime_end_to_end(
         "hook on_finish attempt=1 retry=False",
     ]
 
-    began = time.monotonic()
     first, second = module.together.spawn("a"), module.together.spawn("b")
     assert (first.get(timeout_seconds=120), second.get(timeout_seconds=120)) == ("a", "b")
-    print(f"two in-process 2 s attempts finished in {time.monotonic() - began:.2f}s")
     for call, name in ((first, "a"), (second, "b")):
         assert _logs(platform, call.task_id) == [f"{name} start", f"{name} end"]
     a, b = (platform.get_task(WORKSPACE, uuid.UUID(c.task_id)) for c in (first, second))

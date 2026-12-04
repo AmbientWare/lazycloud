@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -37,7 +38,6 @@ func TestMeteringBillsReadyToStoppedOnTheGrid(t *testing.T) {
 		}
 		total += e.cost
 	}
-	// 2 CPUs at $0.044/h and 4 GiB at $0.0075/h for 29m40s.
 	if wantTotal := f.expected(ready, shape, stopped.Sub(ready)); abs(total-wantTotal) > 3 {
 		t.Errorf("total %d, want about %d", total, wantTotal)
 	}
@@ -123,18 +123,31 @@ func TestMeteringSplitsAtPublishedRateChanges(t *testing.T) {
 	owner := f.user()
 	ws := f.workspace(owner)
 	rel := f.release(ws)
-	change := time.Date(2026, 9, 10, 4, 9, 5, 835918000, time.UTC)
+	change := time.Now().UTC().Truncate(time.Hour).Add(-3*time.Hour + 4*time.Minute + 5*time.Second + 835918*time.Microsecond)
+	history := slices.DeleteFunc(rateHistory(), func(c rateChange) bool { return !c.effectiveAt.Before(change) })
+	before, err := rates{history: history}.cardAt(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doubled []ComputeRate
+	for _, r := range before.compute {
+		r.CPUHour *= 2
+		doubled = append(doubled, r)
+	}
+	f.billing.rates = rates{history: append(history, rateChange{version: "doubled", effectiveAt: change, compute: doubled})}
+
 	ready, stopped := change.Add(-2*time.Minute), change.Add(3*time.Minute)
+	shape := Shape{Owner: OwnerPlatformFleet, Class: ClassAuto, CPUMillis: 1000, MemoryBytes: 1 << 30}
 	c := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: ready, stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
 	f.meter()
 	entries := f.ledger(c)
-	if len(entries) != 2 || !entries[0].end.Equal(change) || entries[0].version != "2026-09-09.a" || entries[1].version != "2026-09-10.a" {
-		t.Fatalf("entries across the September change: %+v", entries)
+	if len(entries) != 2 || !entries[0].end.Equal(change) || entries[0].version != before.Version || entries[1].version != "doubled" {
+		t.Fatalf("entries across the change at %s: %+v", change, entries)
 	}
-	// The earlier card's CPU rate is higher: $0.0551268 against $0.044.
-	perSecond := func(e ledgerRow) float64 { return float64(e.cost) / e.end.Sub(e.start).Seconds() }
-	if perSecond(entries[0]) <= perSecond(entries[1]) {
-		t.Fatalf("rates did not change at the publication: %+v", entries)
+	for n, e := range entries {
+		if want := f.expected(e.start, shape, e.end.Sub(e.start)); e.cost != want {
+			t.Errorf("entry %d costs %d, want %d under the card in force", n, e.cost, want)
+		}
 	}
 }
 

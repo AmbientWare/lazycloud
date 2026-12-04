@@ -114,9 +114,14 @@ func TestMeteringMarksDueBehindAConcurrentRollup(t *testing.T) {
 func TestConcurrentWorkspaceCreationsCountEachOther(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	free, err := PlanFor(PlanFree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := free.Entitlements.MaxWorkspaces.Max
 	owner := f.user()
 	var wg sync.WaitGroup
-	for n := range 4 {
+	for n := range limit + 3 {
 		wg.Go(func() {
 			_ = pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 				if err := AdmitWorkspace(t.Context(), tx, owner); err != nil {
@@ -134,8 +139,8 @@ insert into workspace_members (workspace_id, user_id, role) select id, $1, 'owne
 	if err := f.pool.QueryRow(t.Context(), "select count(*) from workspace_members where user_id = $1 and role = 'owner'", owner).Scan(&owned); err != nil {
 		t.Fatal(err)
 	}
-	if owned != 1 {
-		t.Fatalf("Free account owns %d workspaces after concurrent creations", owned)
+	if owned != limit {
+		t.Fatalf("Free account owns %d workspaces after concurrent creations, want its limit %d", owned, limit)
 	}
 }
 

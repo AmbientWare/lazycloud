@@ -125,29 +125,32 @@ func TestRefusedDeploysAnswerWithTheirGatesCode(t *testing.T) {
 			needsCard = apitypes.GpuType(rate.GpuType)
 		}
 	}
-	if soon == "" || needsCard == "" {
-		t.Fatal("the catalog needs a coming-soon model and an offered one that needs a payment method")
-	}
-	unoffered := e.deploy().Releases[0].Spec
-	unoffered.Resources.Gpu = &[]apitypes.GpuType{soon}
+	base := e.deploy().Releases[0].Spec
 	var apiErr apitypes.Error
-	status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
-		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{unoffered}}, &apiErr)
-	if status != http.StatusBadRequest || apiErr.Code != apitypes.Unsupported || apiErr.Refusals == nil ||
-		len(*apiErr.Refusals) != 1 || (*apiErr.Refusals)[0].Gate != apitypes.GpuUnavailable {
-		t.Fatalf("an unoffered GPU model: %d %+v", status, apiErr)
+	if soon != "" {
+		unoffered := base
+		unoffered.Resources.Gpu = &[]apitypes.GpuType{soon}
+		status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
+			apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{unoffered}}, &apiErr)
+		if status != http.StatusBadRequest || apiErr.Code != apitypes.Unsupported || apiErr.Refusals == nil ||
+			len(*apiErr.Refusals) != 1 || (*apiErr.Refusals)[0].Gate != apitypes.GpuUnavailable {
+			t.Fatalf("an unoffered GPU model: %d %+v", status, apiErr)
+		}
+	}
+	if needsCard == "" {
+		return
 	}
 
 	if _, err := e.pool.Exec(t.Context(), `update billing_accounts set complimentary_since = null
 		where user_id = (select id from users where email = 'owner@example.com')`); err != nil {
 		t.Fatal(err)
 	}
-	refused := unoffered
+	refused := base
 	refused.Resources.Gpu = &[]apitypes.GpuType{needsCard}
 	refused.Secrets = &[]apitypes.SecretName{"MISSING_TOKEN"}
 	want := map[apitypes.DeploymentGate]bool{apitypes.GpuModel: true, apitypes.MissingSecrets: true}
 	apiErr = apitypes.Error{}
-	status = e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
+	status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
 		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{refused}}, &apiErr)
 	got := map[apitypes.DeploymentGate]bool{}
 	for _, r := range pick.Value(apiErr.Refusals) {

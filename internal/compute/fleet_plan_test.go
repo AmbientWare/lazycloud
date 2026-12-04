@@ -28,7 +28,7 @@ func planPolicy(warm, stopped FleetCapacity) Policy {
 
 func planSnapshot(t *testing.T, hosts ...FleetHost) FleetSnapshot {
 	in := offerInputs(t)
-	in.Catalog = []CatalogType{planSmall, planLarge}
+	in.Catalog, in.OwnerPays = []CatalogType{planSmall, planLarge}, true
 	return FleetSnapshot{Now: offerNow, Hosts: hosts, Offers: in, HostRoom: 100, ReserveRoom: 100}
 }
 
@@ -433,27 +433,22 @@ var (
 
 func TestPlanWarmFloorConvergesOnTheCheapestHost(t *testing.T) {
 	t.Parallel()
-	p := DefaultPolicy()
-	p.Spot, p.GPU, p.OnDemand = MarketReserve{}, nil, MarketReserve{Warm: p.OnDemand.Warm}
-	snapshot := func(hosts ...FleetHost) FleetSnapshot {
-		s := planSnapshot(t, hosts...)
-		s.Offers.Catalog = FleetCatalog()
-		return s
-	}
-	big := idle(planHost(1, mustType(t, "c6a.2xlarge"), FleetServing))
+	p := planPolicy(small, FleetCapacity{})
+	snapshot := func(hosts ...FleetHost) FleetSnapshot { return planSnapshot(t, hosts...) }
+	big := idle(planHost(1, planLarge, FleetServing))
 	plan := PlanFleet(p, snapshot(big))
 	if moves := actionsOf(plan, ActionRightsize); len(plan.Actions) != 1 || len(moves) != 1 || *moves[0].Host != big.ID ||
-		moves[0].Offer.Type.Name != "m7i.large" {
-		t.Fatalf("idle c6a.2xlarge: %+v", plan.Actions)
+		moves[0].Offer.Type.Name != planSmall.Name {
+		t.Fatalf("idle %s: %+v", planLarge.Name, plan.Actions)
 	}
-	if plan := PlanFleet(p, snapshot(big, planHost(2, mustType(t, "m7i.large"), FleetStarting))); len(plan.Actions) > 0 {
+	if plan := PlanFleet(p, snapshot(big, planHost(2, planSmall, FleetStarting))); len(plan.Actions) > 0 {
 		t.Fatalf("while the replacement starts: %+v", plan.Actions)
 	}
-	plan = PlanFleet(p, snapshot(big, idle(planHost(2, mustType(t, "m7i.large"), FleetServing))))
+	plan = PlanFleet(p, snapshot(big, idle(planHost(2, planSmall, FleetServing))))
 	if got := hostsOf(plan.Actions); !slices.Equal(got, []HostID{{1}}) || plan.Actions[0].Kind != ActionDrain {
 		t.Fatalf("once it serves: %+v", plan.Actions)
 	}
-	busy := planHost(1, mustType(t, "c6a.2xlarge"), FleetServing)
+	busy := planHost(1, planLarge, FleetServing)
 	busy.Load, busy.Containers = cpuGiB(1000, 1), 1
 	if plan := PlanFleet(p, snapshot(busy)); len(plan.Actions) > 0 {
 		t.Fatalf("a serving host was replaced: %+v", plan.Actions)
@@ -463,12 +458,12 @@ func TestPlanWarmFloorConvergesOnTheCheapestHost(t *testing.T) {
 	if plan := PlanFleet(p, snapshot(refused)); len(plan.Actions) > 0 {
 		t.Fatalf("a host whose replacement EC2 refused within the cost horizon: %+v", plan.Actions)
 	}
-	replacement := idle(planHost(2, mustType(t, "m7i.large"), FleetServing))
+	replacement := idle(planHost(2, planSmall, FleetServing))
 	replacement.Replaces = new(busy.ID)
 	if plan := PlanFleet(p, snapshot(busy, replacement)); len(plan.Actions) > 0 {
 		t.Fatalf("while the replaced host works: %+v", plan.Actions)
 	}
-	done := idle(planHost(1, mustType(t, "c6a.2xlarge"), FleetServing))
+	done := idle(planHost(1, planLarge, FleetServing))
 	plan = PlanFleet(p, snapshot(done, replacement))
 	if got := hostsOf(plan.Actions); !slices.Equal(got, []HostID{{1}}) || plan.Actions[0].Kind != ActionDrain {
 		t.Fatalf("once its work ends: %+v", plan.Actions)
@@ -586,7 +581,7 @@ func TestUncoveredHeadroomNamesTheExclusion(t *testing.T) {
 		{WaitQuota, func(_ *Policy, in *OfferInputs) {
 			in.Quotas = []VCPUQuota{{Key: QuotaKey{Region: "us-east-2", Class: QuotaStandard, Market: MarketOnDemand}}}
 		}},
-		{WaitMargin, func(p *Policy, _ *OfferInputs) { p.MarginPercent = 100 }},
+		{WaitMargin, func(p *Policy, in *OfferInputs) { p.MarginPercent, in.OwnerPays = 100, false }},
 		{WaitNoOffer, func(_ *Policy, in *OfferInputs) { in.Networks = nil }},
 	} {
 		p := planPolicy(small, FleetCapacity{})
@@ -643,9 +638,8 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 	for _, c := range []struct {
 		cooled []string
 		want   string
-	}{{[]string{"L4"}, "g5.2xlarge/spot"}, {[]string{"L4", "A10G"}, "g6.xlarge/on_demand"}} {
+	}{{[]string{"L4"}, "A10G/spot"}, {[]string{"L4", "A10G"}, "L4/on_demand"}} {
 		s := gpuPlanSnapshot(t)
-		s.Offers.OwnerPays = true
 		for _, model := range c.cooled {
 			s.Offers.Cooldowns = append(s.Offers.Cooldowns, spotCooled(model)...)
 		}
@@ -654,7 +648,7 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 		var got []string
 		for _, a := range actionsOf(PlanFleet(gpuPolicy(), s), ActionBuy) {
 			if len(a.Containers) > 0 {
-				got = append(got, a.Offer.Type.Name+"/"+string(a.Offer.Market))
+				got = append(got, a.Offer.Type.GPU+"/"+string(a.Offer.Market))
 			}
 		}
 		if !slices.Equal(got, []string{c.want}) {
@@ -663,30 +657,33 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 	}
 	t.Run("any-GPU work takes a reserved card the fleet holds, then the cheapest", func(t *testing.T) {
 		need := Requirement{GPUs: []string{GPUAny}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 8 * gib}
+		card := func(name, model string, micros int64) CatalogType {
+			return CatalogType{Name: name, Topology: twoPerCore(8), MemoryBytes: 32 * gib, GPU: model, GPUCount: 1, prices: [4]int64{micros, micros, micros, micros}}
+		}
+		cheap, dear, unreserved := card("g.cheap", "cheap", 300_000), card("g.dear", "dear", 600_000), card("g.free", "free", 200_000)
 		p := planPolicy(FleetCapacity{}, FleetCapacity{})
-		p.GPU = DefaultPolicy().GPU
-		loaded := func(typ string, model string) FleetHost {
-			h := planHost(1, mustType(t, typ), FleetServing)
-			h.GPU, h.Load = model, h.Usable
+		p.GPU = map[string]GPUReserve{cheap.GPU: {}, dear.GPU: {}}
+		loaded := func(typ CatalogType) FleetHost {
+			h := planHost(1, typ, FleetServing)
+			h.GPU, h.Load = typ.GPU, h.Usable
 			return h
 		}
 		for _, c := range []struct {
 			name  string
 			hosts []FleetHost
-			want  string
+			want  CatalogType
 		}{
-			{"no stock", nil, "T4"},
-			{"L4 in stock", []FleetHost{loaded("g6.2xlarge", "L4")}, "L4"},
-			{"L40S is not a reserved card", []FleetHost{loaded("g6e.4xlarge", "L40S")}, "T4"},
+			{"no stock", nil, cheap},
+			{"a dearer reserved card in stock", []FleetHost{loaded(dear)}, dear},
+			{"a card left out of the reserves in stock", []FleetHost{loaded(unreserved)}, cheap},
 		} {
 			s := planSnapshot(t, c.hosts...)
-			s.Offers.Catalog = FleetCatalog()
+			s.Offers.Catalog = []CatalogType{cheap, dear, unreserved}
 			g, _ := pendingOne(need, nil)
 			s.Pending = []DemandGroup{g}
 			plan := PlanFleet(p, s)
-			got := boughtForWork(plan)
-			if len(got) != 1 || mustType(t, got[0]).GPU != c.want {
-				t.Errorf("%s: bought %v, want a %s host", c.name, got, c.want)
+			if got := boughtForWork(plan); !slices.Equal(got, []string{c.want.Name}) {
+				t.Errorf("%s: bought %v, want %s", c.name, got, c.want.Name)
 			}
 		}
 	})
@@ -699,7 +696,6 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 			{Requirement{CPUMillis: 1000, MemoryBytes: gib}, ""},
 		} {
 			s := gpuPlanSnapshot(t)
-			s.Offers.OwnerPays = true
 			g, _ := pendingOne(c.need, nil)
 			s.Pending = []DemandGroup{g}
 			got := boughtForWork(PlanFleet(gpuPolicy(), s))
@@ -709,12 +705,15 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 		}
 	})
 	t.Run("work falls through to the model it lists next", func(t *testing.T) {
+		sold := enabledGPU(t)
 		s := planSnapshot(t)
-		s.Offers.Catalog = FleetCatalog()
-		g, _ := pendingOne(Requirement{GPUs: []string{comingSoonGPU(t), "L4"}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 8 * gib}, nil)
+		s.Offers.Catalog, s.Offers.OwnerPays = FleetCatalog(), false
+		g, _ := pendingOne(Requirement{GPUs: []string{comingSoonGPU(t), sold}, GPUCount: 1, CPUMillis: 2000, MemoryBytes: 8 * gib}, nil)
 		s.Pending = []DemandGroup{g}
-		plan := PlanFleet(planPolicy(FleetCapacity{}, FleetCapacity{}), s)
-		if buys := actionsOf(plan, ActionBuy); len(buys) != 1 || buys[0].Offer.Type.GPU != "L4" || buys[0].Market != (ReserveMarket{GPU: "L4"}) {
+		p := planPolicy(FleetCapacity{}, FleetCapacity{})
+		p.MarginPercent = 0
+		plan := PlanFleet(p, s)
+		if buys := actionsOf(plan, ActionBuy); len(buys) != 1 || buys[0].Offer.Type.GPU != sold || buys[0].Market != (ReserveMarket{GPU: sold}) {
 			t.Fatalf("actions %+v", plan.Actions)
 		}
 	})
@@ -733,7 +732,7 @@ func TestSpotGPUWorkBuysOnDemandOnlyWhenNoModelsSpotCanHostIt(t *testing.T) {
 	})
 	t.Run("a cooling size steps up on Spot first", func(t *testing.T) {
 		s := planSnapshot(t)
-		s.Offers.Catalog, s.Offers.OwnerPays = FleetCatalog(), true
+		s.Offers.Catalog = FleetCatalog()
 		s = spotQuoted(spotQuoted(s, 300_000, "g6.xlarge", "g6.2xlarge", "g6.8xlarge", "g6.12xlarge", "g6.16xlarge", "g6.48xlarge"), 250_000, "g6.4xlarge")
 		s.Offers.Cooldowns = cooling("g6.xlarge")
 		g, _ := pendingOne(l4Job, nil)
@@ -781,6 +780,7 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 		p := gpuPolicy()
 		p.MarginPercent, p.LossCapPercent, p.LossBudget = 90, c.capPct, 1_000_000
 		s := marginOnlyOnSpot(gpuPlanSnapshot(t))
+		s.Offers.OwnerPays = false
 		s.Offers.Cooldowns = slices.Concat(spotCooled("L4"), spotCooled("A10G"))
 		s.AtLossSpent = c.spent
 		id, since := uuid.New(), offerNow
@@ -805,7 +805,7 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 	}
 	t.Run("a loss is taken on Spot before on-demand", func(t *testing.T) {
 		s := gpuPlanSnapshot(t)
-		s.Offers.Spot = nil
+		s.Offers.Spot, s.Offers.OwnerPays = nil, false
 		for _, typ := range FleetCatalog() {
 			if typ.GPU == "L4" || typ.GPU == "A10G" {
 				price, _ := typ.OnDemandMicros("us-east-2")
@@ -815,7 +815,7 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 		s.Pending = []DemandGroup{{Need: Requirement{Preemptible: true, GPUs: []string{"L4", "A10G"}, GPUCount: 1, CPUMillis: 1000, MemoryBytes: 4 * gib},
 			Containers: []PendingContainer{{ID: uuid.New(), Since: offerNow.Add(-gpuPolicy().SpotWait)}}}}
 		p := gpuPolicy()
-		p.LossCapPercent = 100
+		p.MarginPercent, p.LossCapPercent = 90, 100
 		var markets []Market
 		for _, a := range actionsOf(PlanFleet(p, s), ActionBuy) {
 			if len(a.Containers) > 0 {

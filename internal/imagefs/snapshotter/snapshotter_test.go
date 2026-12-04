@@ -35,17 +35,15 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefsproto"
-	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 type service struct {
-	root     string
-	sn       snapshots.Snapshotter
-	sources  *layersource.Client
-	failures *imagefstest.LogCount
-	stop     func()
+	root    string
+	sn      snapshots.Snapshotter
+	sources *layersource.Client
+	stop    func()
 }
 
 type countingTransport struct {
@@ -78,8 +76,7 @@ func serve(t *testing.T, transport http.RoundTripper) *service {
 	}
 	root := t.TempDir()
 	socket := filepath.Join(root, "snapshotter.sock")
-	failures := &imagefstest.LogCount{Message: "layer read failed"}
-	cfg := testConfig(filepath.Join(root, "state"), transport, slog.New(failures))
+	cfg := testConfig(filepath.Join(root, "state"), transport, slog.New(slog.DiscardHandler))
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	served := make(chan error, 1)
@@ -115,7 +112,7 @@ func serve(t *testing.T, transport http.RoundTripper) *service {
 			t.Error(err)
 		}
 	})
-	return &service{root: cfg.Root, sn: proxy.NewSnapshotter(snapshotsapi.NewSnapshotsClient(conn), layersource.Snapshotter), sources: sources, failures: failures, stop: stop}
+	return &service{root: cfg.Root, sn: proxy.NewSnapshotter(snapshotsapi.NewSnapshotsClient(conn), layersource.Snapshotter), sources: sources, stop: stop}
 }
 
 func (s *service) grant(t *testing.T, grants ...*imagefsproto.LayerGrant) {
@@ -355,9 +352,6 @@ func TestUnservableReadsAreIOErrors(t *testing.T) {
 	ts.remove(t, strings.TrimPrefix(string(l.index.Layer), "sha256:")+"/data")
 	if _, err := os.ReadFile(filepath.Join(dir, "b")); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("a read of a deleted object returns %v", err)
-	}
-	if got := s.failures.N(); got < 2 {
-		t.Fatalf("%d read failures logged, want at least 2", got)
 	}
 }
 

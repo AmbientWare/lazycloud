@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -121,16 +122,28 @@ func capacityWait(t *testing.T, o owners, container uuid.UUID) string {
 	return dbtest.One[string](t, o.pool, "select coalesce(capacity_wait, '') from containers where id = $1", container)
 }
 
-func TestCapacityBuysTheCheapestOfferEachContainerAccepts(t *testing.T) {
+func soldGPU(t *testing.T) string {
+	t.Helper()
+	for _, m := range billing.GPUModels() {
+		if m.Enabled && slices.ContainsFunc(compute.FleetCatalog(), func(c compute.CatalogType) bool { return c.GPU == string(m.Type) }) {
+			return string(m.Type)
+		}
+	}
+	t.Skip("the rate card enables no model the catalog sells")
+	return ""
+}
+
+func TestCapacityBuysAnOfferEachContainerAccepts(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
+	gpu := soldGPU(t)
 	var containers []uuid.UUID
 	for _, spec := range []string{
 		`{}`,
 		`{"placement": {"preemptible": false}}`,
-		`{"resources": {"gpu": ["T4"]}}`,
+		`{"resources": {"gpu": ["` + gpu + `"]}}`,
 		`{"placement": {"region": "us-west"}}`,
 		`{"placement": {"availability_zone": "use2-az2"}}`,
 		`{"placement": {"region": "eu-central"}}`,
@@ -142,13 +155,17 @@ func TestCapacityBuysTheCheapestOfferEachContainerAccepts(t *testing.T) {
 		t.Fatalf("result %+v, want 5 hosts requested", result)
 	}
 	want := []string{
-		"g4dn.xlarge spot us-east-2 us-east-2a T4",
-		"m7i.large on_demand us-east-2 us-east-2a ",
-		"m7i.large spot us-east-2 us-east-2a ",
-		"m7i.large spot us-east-2 us-east-2b ",
-		"m7i.large spot us-west-1 us-west-1b ",
+		"on_demand us-east-2 ",
+		"spot us-east-2 " + gpu,
+		"spot us-east-2 ",
+		"spot us-east-2b ",
+		"spot us-west-1 ",
 	}
-	if got := requested(t, o); len(got) != len(want) || !equal(got, want) {
+	got := dbtest.One[[]string](t, o.pool, `
+select array_agg(h.market || ' ' || case when r.spec->'placement'->>'availability_zone' is null then h.region else h.availability_zone end ||
+       ' ' || coalesce(h.gpu_type, ''))
+from containers c join hosts h on h.id = c.capacity_host_id join releases r on r.id = c.release_id`)
+	if !equal(got, want) {
 		t.Fatalf("requested hosts\n%q\nwant\n%q", got, want)
 	}
 	for _, c := range containers[:5] {
@@ -262,7 +279,7 @@ func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	preparing := fleetHost(t, o, compute.PhasePreparing, "m7i.2xlarge", "i-0000000000000fd02")
 	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(preparing))
-	deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024, "gpu": ["T4"]}}`)
+	deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024, "gpu": ["`+soldGPU(t)+`"]}}`)
 	deploy(t, o.pool, dev, "report", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`)
 	train, report := submitOne(t, o, dev, "train"), submitOne(t, o, dev, "report")
 	if result, err := o.execution.Plan(ctx, discard()); err != nil || result.Created != 2 {

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -53,7 +54,7 @@ func idleHost(t *testing.T, o owners, typ, instance string) compute.HostID {
 
 func staleMarkets(t *testing.T, o owners) {
 	t.Helper()
-	dbtest.Exec(t, o.pool, "update fleet_markets set generated_at = now() - interval '61 seconds'")
+	dbtest.Exec(t, o.pool, "update fleet_markets set generated_at = now() - interval '1 hour'")
 }
 
 type hostRow struct {
@@ -80,7 +81,7 @@ func TestAReserveWhoseAgentNeverAnswersFails(t *testing.T) {
 		stuck := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f601")
 		updating := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f602")
 		recent := fleetHost(t, o, compute.PhasePreparing, "m7i.large", "i-0000000000000f603")
-		dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '16 minutes', reserve_mode = 'stop' where id = any($1)",
+		dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - interval '1 day', reserve_mode = 'stop' where id = any($1)",
 			[]uuid.UUID{uuid.UUID(stuck), uuid.UUID(updating)})
 		dbtest.Exec(t, o.pool, "update hosts set updating_until = now() + interval '1 minute' where id = $1", uuid.UUID(updating))
 		dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(recent))
@@ -146,11 +147,13 @@ select $1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1,
 		pendingContainer(t, o.pool, dev, release, 4000, 4*gib)
 	}
 	plan(t, o)
-	if spot := publishedMarket(t, o, true); spot.Load.CPUMillis != 48_000 || spot.WarmTarget.CPUMillis != 16_000 ||
-		spot.StoppedTarget.CPUMillis != 3000+8000 {
-		t.Fatalf("Spot market %+v, want warm room for the 16 CPU batch that ran, above 25%% of 48 CPU, and the stopped floors", spot)
+	p := compute.DefaultPolicy()
+	warm := max(16_000, cpu.Millis(48_000*p.Spot.Warm.LoadPercent/100), p.Spot.Warm.Floor.CPUMillis)
+	if spot := publishedMarket(t, o, true); spot.Load.CPUMillis != 48_000 || spot.WarmTarget.CPUMillis != warm ||
+		!spot.StoppedTarget.Covers(p.Spot.Stopped.Floor) {
+		t.Fatalf("Spot market %+v, want warm room of %d millicpus for the 16 CPU batch that ran or its share of 48 CPU, and the stopped floor", spot, warm)
 	}
-	if od := publishedMarket(t, o, false); od.WarmTarget.CPUMillis != 1000 || od.StoppedTarget.CPUMillis != 3000+8000 {
+	if od := publishedMarket(t, o, false); od.WarmTarget != p.OnDemand.Warm.Floor || !od.StoppedTarget.Covers(p.OnDemand.Stopped.Floor) {
 		t.Fatalf("on-demand market %+v, want its floors", od)
 	}
 	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now()")

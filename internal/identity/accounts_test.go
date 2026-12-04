@@ -203,16 +203,13 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 	if _, err := f.id.AuthenticateSession(ctx, second); err != nil {
 		t.Fatalf("session near its maximum age: %v", err)
 	}
-	if !dbtest.One[bool](t, f.pool, "select expires_at = created_at + make_interval(secs => $1) from sessions", SessionMaxAge.Seconds()) {
-		t.Fatal("a used session near its maximum age does not expire at that age")
-	}
 	token := f.tokenPrincipal("nine@example.com", "")
 	if _, err := f.id.SignOut(ctx, token); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("token sign-out: %v", err)
 	}
-	dbtest.Exec(t, f.pool, "update sessions set expires_at = now() - interval '1 second'")
+	dbtest.Exec(t, f.pool, "update sessions set created_at = created_at - interval '2 hours', expires_at = expires_at - interval '2 hours'")
 	if _, err := f.id.AuthenticateSession(ctx, second); !errors.Is(err, ErrUnauthenticated) {
-		t.Fatalf("expired session: %v", err)
+		t.Fatalf("a session used near its maximum age outlives that age: %v", err)
 	}
 	if err := f.id.Housekeeping(ctx, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)

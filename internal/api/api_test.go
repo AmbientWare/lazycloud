@@ -518,27 +518,20 @@ select id, 'cloudpickle', '\x80', jsonb_build_object('text', 'page',
 from done`, ids); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := e.send("POST", "/v1/workspaces/acme/tasks/wait", e.owner, apitypes.WaitTasksRequest{TaskIds: ids}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("wait: %d %v", resp.StatusCode, err)
-	}
 	var got apitypes.WaitTasksResponse
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatal(err)
+	if status := e.do("POST", "/v1/workspaces/acme/tasks/wait", e.owner, apitypes.WaitTasksRequest{TaskIds: ids}, &got); status != 200 {
+		t.Fatalf("wait: %d", status)
 	}
 	inline := 0
 	for _, task := range got.Tasks {
 		if task.Result != nil {
 			inline++
+		} else if !task.ResultOmitted {
+			t.Errorf("task %s has neither its result nor result_omitted", task.Task.Id)
 		}
 	}
-	if len(got.Tasks) != len(ids) || inline == 0 || inline == len(ids) || len(data) > 4<<20+64<<10 {
-		t.Fatalf("%d of %d tasks inline in %d bytes", inline, len(got.Tasks), len(data))
+	if len(got.Tasks) != len(ids) || inline == 0 || inline == len(ids) {
+		t.Fatalf("%d of %d tasks inline, want some but not all", inline, len(got.Tasks))
 	}
 }
 

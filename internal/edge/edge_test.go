@@ -192,22 +192,16 @@ func TestARequestNeverTakesADeadHostStream(t *testing.T) {
 	}
 }
 
-func TestAWaitingRequestPublishesDemandAndAnIdleReleaseNone(t *testing.T) {
+func TestAWaitingRequestPublishesItsDemand(t *testing.T) {
 	t.Parallel()
-	e := newTestEdge(t, nil)
-	r := &release{id: uuid.New(), maxPending: 10}
-	e.mu.Lock()
-	e.countLocked(r, func(*releaseLoad) {})
-	e.mu.Unlock()
-	if loads, _ := e.collectLoads(time.Now()); len(loads) != 0 {
-		t.Fatalf("published %v for an idle release", loads)
-	}
-	e.mu.Lock()
-	e.countLocked(r, func(l *releaseLoad) { l.waiting++ })
-	e.mu.Unlock()
-	loads, _ := e.collectLoads(time.Now())
-	if len(loads) != 1 || loads[0].Waiting != 1 {
-		t.Fatalf("published %v; want one waiting request", loads)
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	ws, wl, rel, _, _ := releaseFixture(t, pool)
+	dbtest.OwnWorkspaces(t, pool)
+	acquiring(t, e, ws, wl, rel)
+	loads, wake := e.collectLoads(time.Now())
+	if len(loads) != 1 || loads[0].Release != rel || loads[0].Waiting != 1 || len(wake) != 1 || wake[0] != rel {
+		t.Fatalf("published %v waking %v; want release %s with one waiting request, woken", loads, wake, rel)
 	}
 }
 

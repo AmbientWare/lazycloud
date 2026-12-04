@@ -28,42 +28,36 @@ class _UnsupportedValue:
         raise AssertionError("unsupported values must not reach repr")
 
 
+def _recursive() -> list[object]:
+    value: list[object] = []
+    value.append(value)
+    return value
+
+
 @pytest.mark.parametrize(
-    "case",
-    ["numeric", "set", "keys", "pydantic-set", "secret", "serializer", "unsupported", "recursive"],
+    ("value", "error"),
+    [
+        pytest.param({"value": float("nan")}, ValueError, id="nan"),
+        pytest.param([float("inf"), float("-inf")], ValueError, id="infinite"),
+        pytest.param({"item"}, ValueError, id="set"),
+        pytest.param(frozenset({"item"}), ValueError, id="frozenset"),
+        pytest.param({1: "value"}, ValueError, id="integer-key"),
+        pytest.param(_IntegerKeyPayload(attributes={1: "value"}), ValueError, id="model-key"),
+        pytest.param(_SetPayload(values={"value"}), ValueError, id="model-set"),
+        pytest.param(SecretStr(uuid4().hex), ValueError, id="secret-str"),
+        pytest.param(SecretBytes(uuid4().bytes), ValueError, id="secret-bytes"),
+        pytest.param({"nested": [SecretStr(uuid4().hex)]}, ValueError, id="nested-secret"),
+        pytest.param(
+            _SecretSerializerPayload(credential=SecretStr(uuid4().hex)),
+            ValueError,
+            id="serialized-secret",
+        ),
+        pytest.param(_UnsupportedValue(), TypeError, id="unsupported"),
+        pytest.param(_recursive(), ValueError, id="recursive"),
+    ],
 )
-def test_to_json_value_rejects_unsafe_or_unsupported_values(case: str) -> None:
-    if case == "numeric":
-        for value in (float("nan"), float("inf"), float("-inf")):
-            with pytest.raises(ValueError, match="non-finite"):
-                to_json_value({"value": value})
-    elif case == "set":
-        for value in ({"item"}, frozenset({"item"})):
-            with pytest.raises(ValueError, match="set values"):
-                to_json_value(value)
-    elif case == "keys":
-        with pytest.raises(ValueError, match="keys must be strings"):
-            to_json_value({1: "value"})
-        with pytest.raises(ValueError, match="keys must be strings"):
-            to_json_value(_IntegerKeyPayload(attributes={1: "value"}))
-    elif case == "pydantic-set":
-        with pytest.raises(ValueError, match="set values"):
-            to_json_value(_SetPayload(values={"value"}))
-    elif case == "secret":
-        secret_text = SecretStr(uuid4().hex)
-        secret_bytes = SecretBytes(uuid4().bytes)
-        for value in (secret_text, secret_bytes, {"nested": [secret_text]}):
-            with pytest.raises(ValueError, match="secret-bearing"):
-                to_json_value(value)
-    elif case == "serializer":
-        payload = _SecretSerializerPayload(credential=SecretStr(uuid4().hex))
-        with pytest.raises(ValueError, match="secret-bearing"):
-            to_json_value(payload)
-    elif case == "unsupported":
-        with pytest.raises(TypeError, match="unsupported JSON value type"):
-            to_json_value(_UnsupportedValue())
-    else:
-        recursive: list[object] = []
-        recursive.append(recursive)
-        with pytest.raises(ValueError, match="recursive values"):
-            to_json_value(recursive)
+def test_to_json_value_rejects_unsafe_or_unsupported_values(
+    value: object, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        to_json_value(value)

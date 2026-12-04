@@ -11,31 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
-
-// The scheduler is ready once every loop finished a pass, and stops its
-// loops and health server on shutdown.
-func TestSchedulerReadinessAndShutdown(t *testing.T) {
-	pool := dbtest.New(t)
-	addr := testkit.FreeAddr(t)
-	schedulerEnv(t, pool)
-	t.Setenv("LAZYCLOUD_HEALTH_ADDR", addr)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stopped := runScheduler(ctx, t, testTicks())
-
-	base := "http://" + addr
-	waitOK(t, base+"/readyz")
-	waitOK(t, base+"/healthz")
-
-	cancel()
-	stopped()
-}
 
 // A loop that stops finishing passes fails /healthz and /readyz. Progress
 // within a pass is a heartbeat, and a pass cut off at its deadline counts

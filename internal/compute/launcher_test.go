@@ -737,7 +737,7 @@ func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	emulator.on("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
-	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{"resources": {"gpu": ["L4"]}}`)
+	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{"resources": {"gpu": ["`+soldGPU(t)+`"]}}`)
 	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now(), capacity_host_id = null where capacity_host_id = $1", uuid.UUID(host))
 	plan(t, o)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
