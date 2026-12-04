@@ -7,7 +7,7 @@ export type MapDepth = 1 | 2 | 3;
 export type WorkspaceContents = {
   workspace: Schemas["Workspace"];
   workloads: Schemas["Workload"][];
-  containers: Schemas["Container"][] | undefined;
+  containers: Schemas["Container"][];
 };
 
 export type WorkspaceNode = Node<{ name: string; apps: number; running: number }, "workspace">;
@@ -124,7 +124,7 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
   const { workspace, workloads } = contents;
   const id = workspaceNodeId(workspace);
   const byApp = groupBy(workloads, (workload) => workload.app);
-  const containers = groupBy(contents.containers ?? [], (container) =>
+  const containers = groupBy(contents.containers, (container) =>
     workloadKey(container.app, container.function),
   );
 
@@ -296,12 +296,14 @@ function placeWorkspace(
 ): void {
   const block = Math.max(tree.size.width, layout.width);
   const at = (x: number) => x * scale;
-  const center = block / 2;
+  const gridLeft = (block - layout.width) / 2;
+  const lastColumnLeft =
+    gridLeft + Math.max(0, layout.apps.length - 1) * (layout.columnWidth + SIBLING_GAP);
+  const center = (gridLeft + lastColumnLeft + SIZES.app.width) / 2;
   nodes.push(node(tree, at(center - tree.size.width / 2), 0, scale));
 
   const appsHangOffColumnSpine = layout.apps.some((column) => column.length > 1);
   const bus = tree.size.height + LEVEL_GAP / 2;
-  const gridLeft = (block - layout.width) / 2;
   layout.apps.forEach((column, index) => {
     const columnLeft = gridLeft + index * (layout.columnWidth + SIBLING_GAP);
     const spine = columnLeft - SIBLING_GAP / 2;

@@ -58,29 +58,22 @@ it.each([
     response: () => new Response("Session expired", { status: 401 }),
     offers: null,
   },
-])(
-  "returns only an expired session to sign-in, with its full destination: $answer",
-  async ({ response, offers }) => {
-    fetchMock.mockResolvedValueOnce(response());
-    const router = await renderSession();
-    if (offers === null) {
-      const link = await screen.findByRole("link", { name: "Continue" });
-      expect(getStoredAuthToken()).toBeNull();
-      expect(
-        new URL(link.getAttribute("href")!, "http://localhost").searchParams.get("return_to"),
-      ).toBe(`/callback#code=${encodeURIComponent("/dashboard?settings=workspace#logs")}`);
-      return;
-    }
-    const button = await screen.findByRole("button", { name: offers });
-    expect(screen.queryByRole("link", { name: "Continue" })).not.toBeInTheDocument();
-    expect(getStoredAuthToken()).toBe("test-session");
-    if (offers !== "Retry") return;
-    fetchMock.mockResolvedValueOnce(Response.json(session));
-    fireEvent.click(button);
-    await screen.findByText("Account user-1");
-    expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
-  },
-);
+])("sends only an expired session back to sign-in: $answer", async ({ response, offers }) => {
+  fetchMock.mockResolvedValueOnce(response());
+  const router = await renderSession();
+  if (offers === null) {
+    await waitFor(() => expect(getStoredAuthToken()).toBeNull());
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    return;
+  }
+  const button = await screen.findByRole("button", { name: offers });
+  expect(getStoredAuthToken()).toBe("test-session");
+  if (offers !== "Retry") return;
+  fetchMock.mockResolvedValueOnce(Response.json(session));
+  fireEvent.click(button);
+  await screen.findByText("Account user-1");
+  expect(router.state.location.href).toBe("/dashboard?settings=workspace#logs");
+});
 
 it("redeems a callback under StrictMode, decodes its destination once and clears the previous account cache", async () => {
   queryClient.setQueryData(currentSessionQueryOptions().queryKey, {

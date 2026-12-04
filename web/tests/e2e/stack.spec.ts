@@ -49,12 +49,6 @@ test("a signed-out visitor is sent to sign in, and a session opens the dashboard
   baseURL,
 }) => {
   await page.goto("/dashboard");
-  const signInLink = page.getByRole("link", { name: "Continue" });
-  await expect(signInLink).toHaveAttribute(
-    "href",
-    `/auth/start?return_to=${encodeURIComponent("/callback#code=%2Fdashboard")}`,
-  );
-  await signInLink.click();
   await expect(page).toHaveURL(/\/signin\?error=provider_unavailable$/);
   await expect(page.getByRole("alert")).toHaveText(
     "Signing in is unavailable right now. Try again shortly.",

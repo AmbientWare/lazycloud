@@ -1,7 +1,7 @@
-import { useContext, type MouseEvent, type ReactNode } from "react";
-import { Link, linkOptions } from "@tanstack/react-router";
+import { useContext, type ReactNode } from "react";
+import { Link, linkOptions, type LinkProps } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type NodeTypes } from "@xyflow/react";
-import { Box, Boxes, LayoutGrid } from "lucide-react";
+import { ArrowUpRight, Box, Boxes, LayoutGrid } from "lucide-react";
 
 import { statusTextClass } from "@/components/shared/StatusChip/tone";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
@@ -22,18 +22,21 @@ import {
   type WorkspaceNode,
 } from "./graph";
 
-const card =
-  "map-node view-enter interactive-panel panel flex items-stretch text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const shell = "map-node view-enter interactive-panel panel flex items-stretch";
+
+const press = "text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+const card = `${shell} ${press}`;
 
 const SQUARES_IN_WORKLOAD = 8;
 
 function WorkspaceMapNode({ id, data }: NodeProps<WorkspaceNode>) {
-  const frameUnlessFramed = useContext(MapFocusContext);
+  const frame = useContext(MapFocusContext);
   return (
     <>
       <button
         type="button"
-        onClick={() => frameUnlessFramed(id)}
+        onClick={() => frame(id)}
         aria-current="true"
         className={cn(card, "border-brand")}
       >
@@ -49,16 +52,16 @@ function WorkspaceMapNode({ id, data }: NodeProps<WorkspaceNode>) {
 }
 
 function AppMapNode({ id, data }: NodeProps<AppNode>) {
-  const frameThenOpen = useFrameThenOpen(id);
   return (
     <>
       <In />
-      <Link
-        to="/w/$workspace/apps/$app"
-        params={{ workspace: data.workspace, app: data.name }}
-        draggable={false}
-        onClick={frameThenOpen}
-        className={card}
+      <FramedCard
+        nodeId={id}
+        name={data.name}
+        open={linkOptions({
+          to: "/w/$workspace/apps/$app",
+          params: { workspace: data.workspace, app: data.name },
+        })}
       >
         <Kind label="App">
           <LayoutGrid className="size-4" aria-hidden="true" />
@@ -68,25 +71,25 @@ function AppMapNode({ id, data }: NodeProps<AppNode>) {
           detail={data.paused ? "Paused" : countLabel(data.workloads, "workload")}
         />
         <Running count={data.running} />
-      </Link>
+      </FramedCard>
       <Stack />
     </>
   );
 }
 
 function WorkloadMapNode({ id, data }: NodeProps<WorkloadNode>) {
-  const frameThenOpen = useFrameThenOpen(id);
   const { workload, containers } = data;
   const shown = containers.slice(0, SQUARES_IN_WORKLOAD);
   return (
     <>
       <In position={Position.Left} />
-      <Link
-        to="/w/$workspace/apps/$app/workloads/$kind/$name"
-        params={workloadRouteParams(data.workspace, workload)}
-        draggable={false}
-        onClick={frameThenOpen}
-        className={card}
+      <FramedCard
+        nodeId={id}
+        name={workload.name}
+        open={linkOptions({
+          to: "/w/$workspace/apps/$app/workloads/$kind/$name",
+          params: workloadRouteParams(data.workspace, workload),
+        })}
       >
         <Kind label={workloadKindLabel(workload.kind, workload.role)}>
           <StubKindIcon kind={workload.kind} className="size-4" />
@@ -110,7 +113,7 @@ function WorkloadMapNode({ id, data }: NodeProps<WorkloadNode>) {
           }
         />
         <Running count={workload.running_containers} />
-      </Link>
+      </FramedCard>
       <Stack />
     </>
   );
@@ -203,12 +206,37 @@ function IdleMapNode({ data }: NodeProps<IdleNode>) {
   );
 }
 
-function useFrameThenOpen(nodeId: string) {
-  const frameUnlessFramed = useContext(MapFocusContext);
-  return (event: MouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (frameUnlessFramed(nodeId) === "framed") event.preventDefault();
-  };
+function FramedCard({
+  nodeId,
+  name,
+  open,
+  children,
+}: {
+  nodeId: string;
+  name: string;
+  open: LinkProps;
+  children: ReactNode;
+}) {
+  const frame = useContext(MapFocusContext);
+  return (
+    <div className={cn(shell, "relative")}>
+      <button
+        type="button"
+        onClick={() => frame(nodeId)}
+        className={cn("flex min-w-0 flex-1 items-stretch pr-8", press)}
+      >
+        {children}
+      </button>
+      <Link
+        {...open}
+        draggable={false}
+        aria-label={`Open ${name}`}
+        className="absolute top-1 right-1 flex size-7 items-center justify-center text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ArrowUpRight className="size-3.5" aria-hidden="true" />
+      </Link>
+    </div>
+  );
 }
 
 function Kind({ label, children }: { label: string; children: ReactNode }) {

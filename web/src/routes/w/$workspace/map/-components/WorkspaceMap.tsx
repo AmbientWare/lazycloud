@@ -16,7 +16,7 @@ import "../map.css";
 
 import { isEditableTarget } from "@/lib/utils";
 
-import { MapFocusContext, type MapNodeClick } from "./focus";
+import { MapFocusContext } from "./focus";
 import {
   buildMapGraph,
   depthForZoom,
@@ -47,25 +47,21 @@ function glide(): { duration: number } {
   return { duration: reduced ? 0 : GLIDE_MS };
 }
 
-export function WorkspaceMap({
-  contents,
-  depth,
-  onDepthChange,
-}: {
+export function WorkspaceMap(props: {
   contents: WorkspaceContents;
   depth: MapDepth;
   onDepthChange: (depth: MapDepth) => void;
 }) {
-  const [flow, setFlow] = useState<ReactFlowInstance<MapNode, Edge> | null>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState<Size>({ width: 1200, height: 720 });
+  const panel = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<Size | null>(null);
   useLayoutEffect(() => {
-    const element = canvas.current;
+    const element = panel.current;
     if (!element) return;
     const measure = () => {
       const { width, height } = element.getBoundingClientRect();
+      if (width === 0 || height === 0) return;
       setSize((current) =>
-        current.width === width && current.height === height ? current : { width, height },
+        current?.width === width && current.height === height ? current : { width, height },
       );
     };
     measure();
@@ -73,6 +69,31 @@ export function WorkspaceMap({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  return (
+    <div ref={panel} className="size-full">
+      {size ? <MeasuredMap {...props} size={size} /> : null}
+    </div>
+  );
+}
+
+function MeasuredMap({
+  contents,
+  depth,
+  onDepthChange,
+  size,
+}: {
+  contents: WorkspaceContents;
+  depth: MapDepth;
+  onDepthChange: (depth: MapDepth) => void;
+  size: Size;
+}) {
+  const [flow, setFlow] = useState<ReactFlowInstance<MapNode, Edge> | null>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const workspaceId = workspaceNodeId(contents.workspace);
+  const [opening] = useState(() => framed(contents, workspaceId, size));
+  useLayoutEffect(() => {
+    if (opening) onDepthChange(opening.depth);
+  }, [opening, onDepthChange]);
   const graph = useMemo(() => buildMapGraph(contents, depth, size), [contents, depth, size]);
   const pointer = useRef<XYPosition | null>(null);
   const placed = useRef<Map<string, XYPosition> | null>(null);
@@ -88,7 +109,6 @@ export function WorkspaceMap({
   const moveStart = useRef<Viewport | null>(null);
   const hovered = useRef<string | null>(null);
   const holding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const workspaceId = workspaceNodeId(contents.workspace);
 
   const frame = useCallback(
     (rootId: string) => {
@@ -122,15 +142,6 @@ export function WorkspaceMap({
     frame(box ? root : "");
   }, [contents, depth, flow, frame, graph]);
 
-  const frameUnlessFramed = useCallback(
-    (nodeId: string): MapNodeClick => {
-      if (framedRoot.current === nodeId) return "alreadyFramed";
-      frame(nodeId);
-      return "framed";
-    },
-    [frame],
-  );
-
   const shown = useMemo(() => {
     if (!dimOutside || dimOutside === workspaceId) return graph;
     return {
@@ -156,9 +167,9 @@ export function WorkspaceMap({
     },
     [],
   );
-  const latest = useRef({ frame, depth });
+  const latestDepth = useRef(depth);
   useLayoutEffect(() => {
-    latest.current = { frame, depth };
+    latestDepth.current = depth;
   });
   const glideViewportWithNodes = useCallback(() => {
     const element = canvas.current;
@@ -192,7 +203,7 @@ export function WorkspaceMap({
   useLayoutEffect(() => {
     const bounds = canvas.current?.getBoundingClientRect();
     if (!flow || !bounds) return;
-    const { frame, depth } = latest.current;
+    const depth = latestDepth.current;
     const previous = placed.current;
     const next = new Map(graph.nodes.map((node) => [node.id, node.position]));
     placed.current = next;
@@ -229,7 +240,7 @@ export function WorkspaceMap({
       return;
     }
     if (!previous) {
-      frame(workspaceId);
+      setFramedRoot(workspaceId);
       return;
     }
     if (sameLevel) {
@@ -258,10 +269,10 @@ export function WorkspaceMap({
       }
     }
     if (nearestId) keepOnScreen(nearestId);
-  }, [flow, graph, workspaceId, glideViewportWithNodes, refitWhenQuiet]);
+  }, [flow, graph, workspaceId, glideViewportWithNodes, refitWhenQuiet, setFramedRoot]);
 
   return (
-    <MapFocusContext.Provider value={frameUnlessFramed}>
+    <MapFocusContext.Provider value={frame}>
       <div
         ref={canvas}
         className="size-full"
@@ -279,6 +290,7 @@ export function WorkspaceMap({
           edges={shown.edges}
           nodeTypes={mapNodeTypes}
           edgeTypes={mapEdgeTypes}
+          defaultViewport={opening?.viewport}
           onInit={setFlow}
           onNodeMouseEnter={(_, node) => {
             hovered.current = node.id;
