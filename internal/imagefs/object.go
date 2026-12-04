@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 	"github.com/AmbientWare/lazycloud/internal/limitio"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -107,7 +109,7 @@ func NewBucket(endpoint, region, name string, pathStyle bool, creds aws.Credenti
 		Region: region, BaseEndpoint: aws.String(endpoint), UsePathStyle: pathStyle, Credentials: creds,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
-	}, opts...)}
+	}, slices.Concat(opts, []func(*s3.Options){func(o *s3.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) }})...)}
 }
 
 // Get reads the object at key, at most limit bytes. A missing object is

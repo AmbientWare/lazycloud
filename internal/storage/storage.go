@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -105,7 +106,7 @@ func NewStorage(pool *pgxpool.Pool, cfg Config, connections *compute.Compute) *S
 	if cfg.Endpoint != "" {
 		endpoint = aws.String(cfg.Endpoint)
 	}
-	var options []func(*s3.Options)
+	options := []func(*s3.Options){func(o *s3.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) }}
 	if cfg.Workspaces.Provider == ProviderAWS {
 		options = append(options, expectOwner(cfg.Workspaces.AccountID))
 	}

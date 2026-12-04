@@ -12,6 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 )
 
 // ECR authorization tokens last 12 hours.
@@ -38,9 +40,9 @@ func newPlatformLogin(config Config) *platformLogin {
 		if match := ecrHost.FindStringSubmatch(config.Registry); match != nil {
 			cfg.Region = match[1]
 		}
-		login.ecr = ecr.NewFromConfig(cfg)
+		login.ecr = ecr.NewFromConfig(cfg, func(o *ecr.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) })
 		login.ecrConfig = cfg
-		login.sts = sts.NewFromConfig(cfg)
+		login.sts = sts.NewFromConfig(cfg, func(o *sts.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) })
 		login.repositoryARN = ecrRepositoryARN(config.Registry)
 	}
 	return login

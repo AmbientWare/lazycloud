@@ -12,6 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/AmbientWare/lazycloud/internal/awsclient"
 )
 
 // hostSession is how long a host login's role session lasts. The server's
@@ -64,7 +66,7 @@ func (l *platformLogin) host(ctx context.Context, access hostAccess, until time.
 	cfg := l.ecrConfig.Copy()
 	cfg.Credentials = credentials.NewStaticCredentialsProvider(
 		aws.ToString(creds.AccessKeyId), aws.ToString(creds.SecretAccessKey), aws.ToString(creds.SessionToken))
-	auth, expires, err := ecrLogin(ctx, ecr.NewFromConfig(cfg))
+	auth, expires, err := ecrLogin(ctx, ecr.NewFromConfig(cfg, func(o *ecr.Options) { o.HTTPClient = awsclient.ReadOnlyBodies(o.HTTPClient) }))
 	if err != nil {
 		return nil, fmt.Errorf("get host registry login: %w", err)
 	}
