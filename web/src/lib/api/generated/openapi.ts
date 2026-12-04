@@ -2444,7 +2444,7 @@ export interface paths {
         };
         /**
          * What the account's usage cost, grouped by app, workload or task
-         * @description Covers every workspace the account pays for. Rows are ordered by cost, most first; cost_nanos totals the whole window.
+         * @description Covers every workspace the account pays for, and its seats unless workspace_id narrows the rows. Rows are ordered by cost, most first; cost_nanos totals the whole window.
          */
         get: operations["listCosts"];
         put?: never;
@@ -5819,8 +5819,10 @@ export interface components {
             gpu_types: string[];
             /** @description Absent when unlimited. */
             max_workspaces?: number;
-            /** @description People in the account's workspaces, owner included; absent if unlimited. */
-            max_members?: number;
+            /** @description People the plan includes across the account's workspaces, owner included. */
+            max_members: number;
+            /** @description Whether more people can join, each a seat billed at nanos_per_seat_month. */
+            extra_members: boolean;
             connected_cloud: boolean;
             custom_domains: boolean;
             self_hosted: boolean;
@@ -5910,6 +5912,12 @@ export interface components {
             nanos_per_egress_gib: number;
             /** Format: int64 */
             nanos_per_volume_gib_month: number;
+            /**
+             * Format: int64
+             * @description One member past the plan's max_members, for the time they are a member.
+             */
+            nanos_per_seat_month: number;
+            /** @description The month storage and seats are priced per. */
             storage_month_seconds: number;
         };
         DiskRate: {
@@ -6108,10 +6116,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: image builds, and usage of resources outside any app.
+         * @description Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
          * @enum {string}
          */
-        UsageCostCategory: "image-build" | "disk" | "unattributed";
+        UsageCostCategory: "image-build" | "disk" | "seats" | "unattributed";
         /**
          * @default day
          * @enum {string}
@@ -6121,12 +6129,12 @@ export interface components {
          * @description The invoice line a component rolls up into.
          * @enum {string}
          */
-        BilledDimension: "compute_runtime" | "network_egress" | "volume_storage" | "disk";
+        BilledDimension: "compute_runtime" | "network_egress" | "volume_storage" | "disk" | "seats";
         /**
-         * @description What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB. A disk's cost includes its declared size while held.
+         * @description What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
          * @enum {string}
          */
-        UsageCostComponentKind: "container_time" | "cpu" | "memory" | "gpu" | "volume_storage" | "disk" | "egress";
+        UsageCostComponentKind: "container_time" | "cpu" | "memory" | "gpu" | "volume_storage" | "disk" | "egress" | "seats";
         UsageCostComponent: {
             dimension: components["schemas"]["BilledDimension"];
             component: components["schemas"]["UsageCostComponentKind"];
@@ -6136,8 +6144,11 @@ export interface components {
         };
         /** @description One app, workload or task over the window. Every level carries the ids above it. A name is absent when its app or workload was deleted. */
         UsageCostRow: {
-            /** Format: uuid */
-            workspace_id: string;
+            /**
+             * Format: uuid
+             * @description Absent for seats, which belong to the account.
+             */
+            workspace_id?: string;
             workspace_name?: string;
             /** Format: uuid */
             app_id?: string;

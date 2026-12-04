@@ -44,7 +44,7 @@ export type BillingSettingsController = {
   isLoading: boolean;
   loadError: Error | null;
   offers: readonly PlanOffer[];
-  offeredGpuTypes: readonly string[];
+  seatNanos: number;
   settling: boolean;
   cancelScheduledChange: () => void;
   complimentary: boolean;
@@ -115,8 +115,7 @@ export function useBillingSettingsController({
     isLoading: query.isPending || catalog.isPending,
     loadError: query.error ?? catalog.error,
     offers: planOffers(query.data, catalog.data),
-    offeredGpuTypes:
-      catalog.data?.gpu_rates.filter((rate) => rate.enabled).map((rate) => rate.gpu_type) ?? [],
+    seatNanos: catalog.data?.platform_rate.nanos_per_seat_month ?? 0,
     settling,
     cancelScheduledChange: () => {
       const held = query.data?.plan;

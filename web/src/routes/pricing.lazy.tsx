@@ -4,15 +4,10 @@ import { createLazyFileRoute } from "@tanstack/react-router";
 import { ArrowDown, CornerDownRight } from "lucide-react";
 
 import type { Schemas } from "@/lib/api/client";
-import {
-  diskAllowanceFigure,
-  gpuModelsLabel,
-  limitFigure,
-  memberLimitFigure,
-} from "@/lib/entitlements";
+import { planAdditions } from "@/lib/entitlements";
 import { DOCS_URL } from "@/lib/env";
 import { countLabel } from "@/lib/format";
-import { formatCostNanos } from "@/lib/money";
+import { formatCostNanos, formatWholeDollars } from "@/lib/money";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
 
 import { MarketingLayout } from "./-marketing/MarketingLayout";
@@ -25,7 +20,13 @@ import {
   MarketingHero,
   shell,
 } from "./-marketing/MarketingPrimitives";
-import { platformFleetGroups, RateList, type Meter, type RateGroup } from "./-marketing/UsageRates";
+import {
+  automaticPlacement,
+  platformFleetGroups,
+  RateList,
+  type Meter,
+  type RateGroup,
+} from "./-marketing/UsageRates";
 import "./pricing.css";
 
 export const Route = createLazyFileRoute("/pricing")({
@@ -89,9 +90,7 @@ function MarketingPricing() {
   const pricing = useQuery(pricingCatalogQueryOptions());
   const catalog = pricing.data;
 
-  const placement = catalog?.placement_rates.find((rate) => rate.rate_class === "auto");
-  const offeredGpuTypes =
-    catalog?.gpu_rates.filter((rate) => rate.enabled).map((rate) => rate.gpu_type) ?? [];
+  const placement = catalog && automaticPlacement(catalog);
   if (catalog && !placement) throw new Error("the pricing catalog has no base compute rates");
 
   return (
@@ -168,14 +167,14 @@ function MarketingPricing() {
             {catalog ? (
               <>
                 <MarketingReveal className="grid grid-cols-1 gap-4 lg:grid-cols-3" delay={100}>
-                  {catalog.plans.map((plan) => (
+                  {catalog.plans.map((plan, n) => (
                     <MarketingCard surface="frame" asChild key={plan.terms_version}>
                       <article className="flex min-w-0 flex-col p-4 sm:p-5">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <h3 className="text-xl font-medium tracking-tight">{plan.name}</h3>
                           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                             <span className="text-4xl font-medium tracking-tight tabular-nums">
-                              {formatCostNanos(plan.monthly_nanos)}
+                              {formatWholeDollars(plan.monthly_nanos)}
                             </span>
                             <span className="text-xs text-muted-foreground">per month</span>
                           </p>
@@ -184,61 +183,30 @@ function MarketingPricing() {
                           <dl className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
                             <dt className="text-muted-foreground">Monthly usage credit</dt>
                             <dd className="font-mono font-medium text-brand">
-                              {formatCostNanos(plan.included_nanos)}
+                              {formatWholeDollars(plan.included_nanos)}
                             </dd>
                           </dl>
                         </MarketingCard>
                         <MarketingCard
                           surface="inset"
                           className="px-3 py-1 text-sm [--surface-grain-blend:soft-light]"
-                          asChild
                         >
+                          {n > 0 ? (
+                            <p className="border-b border-border/50 py-1.5 text-muted-foreground">
+                              Everything in {catalog.plans[n - 1]?.name}, plus
+                            </p>
+                          ) : null}
                           <dl>
-                            <PlanLimit
-                              label="CPU containers at once"
-                              value={plan.entitlements.max_concurrent_cpu_containers.toLocaleString()}
-                            />
-                            <PlanLimit
-                              label="GPU cards at once"
-                              value={plan.entitlements.max_concurrent_gpus.toLocaleString()}
-                            />
-                            <PlanLimit
-                              label="GPU models"
-                              value={gpuModelsLabel(plan.entitlements.gpu_types, offeredGpuTypes)}
-                            />
-                            <PlanLimit
-                              label="Workspaces"
-                              value={limitFigure(plan.entitlements.max_workspaces)}
-                            />
-                            <PlanLimit
-                              label="Members"
-                              value={memberLimitFigure(plan.entitlements.max_members)}
-                            />
-                            <PlanLimit
-                              label="Disks per workspace"
-                              value={diskAllowanceFigure(plan.entitlements.max_workspace_disk_gib)}
-                            />
-                            <PlanLimit
-                              label="Connected cloud"
-                              value={
-                                plan.entitlements.connected_cloud ? "Included" : "Not included"
-                              }
-                            />
-                            <PlanLimit
-                              label="Custom domains"
-                              value={plan.entitlements.custom_domains ? "Included" : "Not included"}
-                            />
-                            <PlanLimit
-                              label="Self-hosted"
-                              value={plan.entitlements.self_hosted ? "Included" : "Not included"}
-                            />
-                            <PlanLimit
-                              label="Log and artifact retention"
-                              value={countLabel(plan.entitlements.retention_days, "day")}
-                            />
+                            {planAdditions(
+                              plan.entitlements,
+                              catalog.plans[n - 1]?.entitlements,
+                              catalog.platform_rate.nanos_per_seat_month,
+                            ).map((point) => (
+                              <PlanLimit key={point.key} label={point.label} value={point.figure} />
+                            ))}
                           </dl>
                         </MarketingCard>
-                        <details className="my-3 text-xs text-muted-foreground">
+                        <details className="mt-auto pt-3 text-xs text-muted-foreground">
                           <summary className="cursor-pointer py-1.5 underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
                             {plan.name} plan terms
                           </summary>
@@ -248,7 +216,7 @@ function MarketingPricing() {
                             ))}
                           </ul>
                         </details>
-                        <GetStartedButton variant="secondary" className="mt-auto w-full" />
+                        <GetStartedButton variant="secondary" className="mt-3 w-full" />
                       </article>
                     </MarketingCard>
                   ))}

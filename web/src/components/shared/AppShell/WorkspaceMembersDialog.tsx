@@ -19,9 +19,10 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { usagePhrase } from "@/lib/entitlements";
+import { memberUsagePhrase } from "@/lib/entitlements";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
+import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
 import {
   inviteWorkspaceMember,
   removeWorkspaceMember,
@@ -66,6 +67,7 @@ export function WorkspaceMembersDialog({
     enabled: manages,
   });
   const billing = useQuery({ ...billingAccountQueryOptions(), enabled: owner });
+  const catalog = useQuery({ ...pricingCatalogQueryOptions(), enabled: owner });
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
@@ -75,10 +77,10 @@ export function WorkspaceMembersDialog({
         </DialogHeader>
         {owner && billing.data?.entitlements ? (
           <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-            {usagePhrase(
+            {memberUsagePhrase(
               billing.data.usage.members,
-              billing.data.entitlements.max_members,
-              "account member",
+              billing.data.entitlements,
+              catalog.data?.platform_rate.nanos_per_seat_month ?? 0,
             )}
           </p>
         ) : null}

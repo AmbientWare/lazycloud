@@ -94,14 +94,16 @@ with entry as (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
         billing_owner, rate_class, gpu_type, gpu_count, cpu_millis, memory_bytes, pricing_version,
         container_nanos, cpu_nanos, memory_nanos, gpu_nanos, stored_bytes, attached_bytes, storage_nanos, attached_nanos,
-        egress_bytes, egress_nanos)
-    select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id,
+        egress_bytes, egress_nanos, seats, seat_nanos)
+    select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id,
+           nullif(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.category, ''), e.billing_owner, e.rate_class, nullif(e.gpu_type, ''), e.gpu_count,
            e.cpu_millis, e.memory_bytes, e.pricing_version,
            e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos,
-           e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos
+           e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos,
+           e.seats, e.seat_nanos
     from (
         select unnest(@source_kinds::text[]) as source_kind, unnest(@source_ids::uuid[]) as source_id, unnest(@started_ats::timestamptz[]) as started_at,
                unnest(@ended_ats::timestamptz[]) as ended_at, unnest(@user_ids::uuid[]) as user_id,
@@ -115,16 +117,19 @@ with entry as (
                unnest(@memory_nanos::bigint[]) as memory_nanos, unnest(@gpu_nanos::bigint[]) as gpu_nanos,
                unnest(@stored_bytes::bigint[]) as stored_bytes, unnest(@attached_bytes::bigint[]) as attached_bytes,
                unnest(@storage_nanos::bigint[]) as storage_nanos, unnest(@attached_nanos::bigint[]) as attached_nanos,
-               unnest(@egress_bytes::bigint[]) as egress_bytes, unnest(@egress_nanos::bigint[]) as egress_nanos
+               unnest(@egress_bytes::bigint[]) as egress_bytes, unnest(@egress_nanos::bigint[]) as egress_nanos,
+               unnest(@seats::int[]) as seats, unnest(@seat_nanos::bigint[]) as seat_nanos
     ) e
     on conflict (source_kind, source_id, started_at) do nothing
-    returning user_id, started_at, cost_nanos
+    returning user_id, started_at, cost_nanos, seat_nanos
 ), hour as (
-    insert into billing_hours (user_id, hour, cost_nanos)
-    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint
+    insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
+    select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
     from entry
     group by 1, 2
-    on conflict (user_id, hour) do update set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos
+    on conflict (user_id, hour) do update
+    set cost_nanos = billing_hours.cost_nanos + excluded.cost_nanos,
+        seat_nanos = billing_hours.seat_nanos + excluded.seat_nanos
     returning user_id
 )
 update billing_balances set due = true
@@ -203,6 +208,24 @@ join workspace_members o on o.workspace_id = a.workspace_id and o.role = 'owner'
 left join usage_cursors u on u.source_kind = 'artifacts' and u.source_id = coalesce(a.app_id, a.workspace_id)
 where a.state = 'stored'
 group by a.workspace_id, a.app_id, o.user_id, u.billed_through;
+
+-- name: MeteredSeats :many
+-- Every account with more members than the smallest plan includes, counted
+-- in distinct people across the workspaces it owns, with its seat cursor.
+select a.user_id, a.terms_version, (a.complimentary_since is not null)::bool as complimentary,
+       count(distinct m.user_id)::int as members, u.billed_through
+from billing_accounts a
+join workspace_members o on o.user_id = a.user_id and o.role = 'owner'
+join workspace_members m on m.workspace_id = o.workspace_id
+left join usage_cursors u on u.source_kind = 'seats' and u.source_id = a.user_id
+group by a.user_id, u.billed_through
+having count(distinct m.user_id) > @least_included::int;
+
+-- name: DropSeatCursors :exec
+-- An account keeps its seat cursor only while it holds seats, so seats it
+-- takes later start at their own quarter and the time between is never
+-- billed.
+delete from usage_cursors where source_kind = 'seats' and source_id <> all(@held::uuid[]);
 
 -- name: RecordEgress :exec
 insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)

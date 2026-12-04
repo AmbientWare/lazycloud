@@ -2160,11 +2160,17 @@ class PlanEntitlements(APIModel):
     gpu_types: Annotated[list[str], Field(description="The GPU models the account may ask for.")]
     max_workspaces: Annotated[int | None, Field(description="Absent when unlimited.")] = None
     max_members: Annotated[
-        int | None,
+        int,
         Field(
-            description="People in the account's workspaces, owner included; absent if unlimited."
+            description="People the plan includes across the account's workspaces, owner included."
         ),
-    ] = None
+    ]
+    extra_members: Annotated[
+        bool,
+        Field(
+            description="Whether more people can join, each a seat billed at nanos_per_seat_month."
+        ),
+    ]
     connected_cloud: bool
     custom_domains: bool
     self_hosted: bool
@@ -2236,7 +2242,15 @@ class NoPaymentMethodTerms(APIModel):
 class PlatformRate(APIModel):
     nanos_per_egress_gib: int
     nanos_per_volume_gib_month: int
-    storage_month_seconds: int
+    nanos_per_seat_month: Annotated[
+        int,
+        Field(
+            description="One member past the plan's max_members, for the time they are a member."
+        ),
+    ]
+    storage_month_seconds: Annotated[
+        int, Field(description="The month storage and seats are priced per.")
+    ]
 
 
 class DiskRate(APIModel):
@@ -2416,6 +2430,7 @@ class UsageCostGroup(StrEnum):
 class UsageCostCategory(StrEnum):
     image_build = "image-build"
     disk = "disk"
+    seats = "seats"
     unattributed = "unattributed"
 
 
@@ -2429,6 +2444,7 @@ class BilledDimension(StrEnum):
     network_egress = "network_egress"
     volume_storage = "volume_storage"
     disk = "disk"
+    seats = "seats"
 
 
 class UsageCostComponentKind(StrEnum):
@@ -2439,6 +2455,7 @@ class UsageCostComponentKind(StrEnum):
     volume_storage = "volume_storage"
     disk = "disk"
     egress = "egress"
+    seats = "seats"
 
 
 class UsageCostComponent(APIModel):
@@ -2449,7 +2466,9 @@ class UsageCostComponent(APIModel):
 
 
 class UsageCostRow(APIModel):
-    workspace_id: UUID
+    workspace_id: Annotated[
+        UUID | None, Field(description="Absent for seats, which belong to the account.")
+    ] = None
     workspace_name: str | None = None
     app_id: UUID | None = None
     app_name: str | None = None

@@ -17,7 +17,11 @@ export function formatCostNanos(
     style: "currency",
     currency,
     currencyDisplay: "narrowSymbol",
-    minimumFractionDigits: 2,
+    minimumFractionDigits: Math.min(2, maximumFractionDigits),
     maximumFractionDigits,
   }).format(dollars);
+}
+
+export function formatWholeDollars(nanos: number): string {
+  return formatCostNanos(nanos, undefined, 0);
 }

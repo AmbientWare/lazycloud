@@ -113,8 +113,8 @@ func planFits(ctx context.Context, q *Queries, user uuid.UUID, target Plan, hasC
 	if err != nil {
 		return fmt.Errorf("count members: %w", err)
 	}
-	if !e.MaxMembers.Unlimited && int(members) > e.MaxMembers.Max {
-		violations = append(violations, fmt.Sprintf("%d members (limit %d)", members, e.MaxMembers.Max))
+	if !e.ExtraMembers && int(members) > e.MaxMembers {
+		violations = append(violations, fmt.Sprintf("%d members (limit %d)", members, e.MaxMembers))
 	}
 	if !e.ConnectedCloud {
 		connections, err := q.ConnectedCloudCount(ctx, user)

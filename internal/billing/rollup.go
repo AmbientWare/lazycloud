@@ -105,10 +105,40 @@ func (l *lot) live(now time.Time) bool {
 }
 
 type hour struct {
-	at                                       time.Time
-	uncovered                                int64
-	coveredCredit, coveredSub, coveredWaived int64
+	at        time.Time
+	uncovered int64
+	// unpaidSeats is the seat cost within uncovered.
+	unpaidSeats                                           int64
+	coveredCredit, coveredSub, coveredWaived, coveredSeat int64
 }
+
+// spend covers up to nanos of the hour from the lots pays admits, in the
+// order they are spent, and returns what it covered.
+func (h *hour) spend(lots []*lot, nanos int64, now time.Time, pays func(*lot) bool) int64 {
+	var covered int64
+	for _, l := range lots {
+		if covered == nanos {
+			break
+		}
+		if !l.usable(h.at, now) || !pays(l) {
+			continue
+		}
+		take := min(nanos-covered, l.remaining)
+		l.remaining, l.spent = l.remaining-take, l.spent+take
+		covered += take
+		if l.kind == kindSubscription {
+			h.coveredSub += take
+		}
+	}
+	h.uncovered -= covered
+	h.coveredCredit += covered
+	return covered
+}
+
+func anyCredit(*lot) bool { return true }
+
+// purchasedCredit is the only credit that pays for seats.
+func purchasedCredit(l *lot) bool { return l.kind == kindPurchased }
 
 // settle runs under the account's balance lock. It reads uncovered hours and
 // open lots, covers the hours, settles lots a reversal overdrew from other
@@ -128,7 +158,8 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	}
 	hours := make([]*hour, len(hourRows))
 	for n, r := range hourRows {
-		hours[n] = &hour{at: r.Hour, uncovered: r.CostNanos - r.CreditedNanos - r.WaivedNanos}
+		uncovered := r.CostNanos - r.CreditedNanos - r.WaivedNanos
+		hours[n] = &hour{at: r.Hour, uncovered: uncovered, unpaidSeats: min(uncovered, r.SeatNanos-r.SeatPaidNanos)}
 	}
 
 	for _, debtor := range lots {
@@ -146,24 +177,11 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 	}
 	for _, h := range hours {
 		if complimentarySince != nil && !h.at.Add(time.Hour).Before(*complimentarySince) {
-			h.coveredWaived, h.uncovered = h.uncovered, 0
+			h.coveredWaived, h.coveredSeat, h.uncovered = h.uncovered, h.unpaidSeats, 0
 			continue
 		}
-		for _, l := range lots {
-			if h.uncovered == 0 {
-				break
-			}
-			if !l.usable(h.at, now) {
-				continue
-			}
-			take := min(h.uncovered, l.remaining)
-			l.remaining, l.spent = l.remaining-take, l.spent+take
-			h.uncovered -= take
-			h.coveredCredit += take
-			if l.kind == kindSubscription {
-				h.coveredSub += take
-			}
-		}
+		h.spend(lots, h.uncovered-h.unpaidSeats, now, anyCredit)
+		h.coveredSeat = h.spend(lots, h.unpaidSeats, now, purchasedCredit)
 	}
 
 	var spend SpendLotsParams
@@ -188,6 +206,7 @@ func settle(ctx context.Context, q *Queries, user uuid.UUID, complimentarySince 
 		cover.Credited = append(cover.Credited, h.coveredCredit)
 		cover.Subscription = append(cover.Subscription, h.coveredSub)
 		cover.Waived = append(cover.Waived, h.coveredWaived)
+		cover.SeatPaid = append(cover.SeatPaid, h.coveredSeat)
 	}
 	if len(cover.Hours) > 0 {
 		if err := q.CoverHours(ctx, cover); err != nil {
