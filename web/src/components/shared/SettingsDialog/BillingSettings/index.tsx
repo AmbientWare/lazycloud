@@ -1,9 +1,12 @@
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
+import { Fact } from "@/components/shared/Fact";
+import { FactGrid } from "@/components/shared/Fact/FactGrid";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Panel } from "@/components/shared/Panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
+import { countedLimits } from "@/lib/entitlements";
 import { formatCostNanos } from "@/lib/money";
 
 import { useBillingSettingsController } from "./controller";
@@ -32,9 +35,8 @@ export function BillingSettings({
         >
           {controller.isLoading ? (
             <div className="space-y-2" aria-hidden="true">
-              <Skeleton className="h-4 w-56" />
-              <Skeleton className="h-2 w-full" />
-              <Skeleton className="h-4 w-72" />
+              <Skeleton className="h-7 w-56" />
+              <Skeleton className="h-9 w-full" />
             </div>
           ) : controller.loadError || !summary ? (
             <ApiErrorNotice
@@ -91,6 +93,25 @@ export function BillingSettings({
                   ) : null}
                 </div>
               </div>
+              <FactGrid columns={4} className="border-t border-border pt-3">
+                {countedLimits(summary.entitlements, summary.usage).map((row) => (
+                  <Fact
+                    key={row.key}
+                    label={row.label}
+                    title={`${row.used} of ${row.limit}`}
+                    value={
+                      <>
+                        {row.used} <span className="text-muted-foreground">of {row.limit}</span>
+                      </>
+                    }
+                  />
+                ))}
+              </FactGrid>
+              {complimentary || summary.payment_method_on_file ? null : (
+                <p className="text-xs text-muted-foreground">
+                  Add a payment method to raise the container and GPU limits.
+                </p>
+              )}
               {controller.settling ? (
                 <p className="text-sm text-warning">
                   Your plan change is processing. The current plan stays active until it finishes.
