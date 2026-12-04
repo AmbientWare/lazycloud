@@ -352,6 +352,10 @@ func (a *Agent) uploadDir(ctx context.Context, dir, url string) (int64, string, 
 	size, sum := counted.n, hex.EncodeToString(first.Sum(nil))
 
 	reader, writer := io.Pipe()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, url, reader)
+	if err != nil {
+		return 0, "", fmt.Errorf("upload URL: %w", err)
+	}
 	second := sha256.New()
 	written := make(chan error, 1)
 	go func() {
@@ -359,12 +363,6 @@ func (a *Agent) uploadDir(ctx context.Context, dir, url string) (int64, string, 
 		writer.CloseWithError(err)
 		written <- err
 	}()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, url, reader)
-	if err != nil {
-		_ = reader.CloseWithError(err)
-		<-written
-		return 0, "", fmt.Errorf("upload URL: %w", err)
-	}
 	request.ContentLength = size
 	request.Header.Set("Content-Type", "application/x-tar")
 	response, err := a.http.Do(request)

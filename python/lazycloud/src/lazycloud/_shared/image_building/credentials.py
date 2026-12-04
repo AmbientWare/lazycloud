@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping, Sequence
+from enum import StrEnum
 from typing import TypeAlias
 
-from lazycloud._shared.enums import StringEnum
 
-
-class ImageCredentialEnvVar(StringEnum):
+class ImageCredentialEnvVar(StrEnum):
     AwsAccessKeyId = "AWS_ACCESS_KEY_ID"
     AwsSecretAccessKey = "AWS_SECRET_ACCESS_KEY"
     AwsSessionToken = "AWS_SESSION_TOKEN"

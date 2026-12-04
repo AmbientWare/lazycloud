@@ -2,12 +2,12 @@
 #   filename:  runner.yaml
 
 from __future__ import annotations
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class Encoding(str, Enum):
+class Encoding(StrEnum):
     json = "json"
     cloudpickle = "cloudpickle"
 
@@ -31,7 +31,7 @@ class RunnerError(BaseModel):
     traceback: str | None = None
 
 
-class HttpKind(str, Enum):
+class HttpKind(StrEnum):
     endpoint = "endpoint"
     asgi = "asgi"
     realtime = "realtime"
@@ -77,7 +77,7 @@ class Invoke(BaseModel):
     ] = 1
 
 
-class Kind(str, Enum):
+class Kind(StrEnum):
     image = "image"
     html = "html"
 
@@ -94,7 +94,7 @@ class Failed(BaseModel):
     error: RunnerError
 
 
-class Stream(str, Enum):
+class Stream(StrEnum):
     stdout = "stdout"
     stderr = "stderr"
 

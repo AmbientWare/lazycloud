@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from enum import StrEnum
+
 from pydantic import Field, model_validator
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud.contracts import ContractModel
 
 
-class TaskStatus(StringEnum):
+class TaskStatus(StrEnum):
     Pending = "pending"
     Running = "running"
     Retry = "retry"
@@ -27,7 +28,7 @@ DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE: tuple[TaskStatus, ...] = (
 )
 
 
-class RetryBackoff(StringEnum):
+class RetryBackoff(StrEnum):
     Fixed = "fixed"
     Exponential = "exponential"
 

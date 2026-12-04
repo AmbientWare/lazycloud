@@ -295,8 +295,11 @@ func TestShutdownEndsListen(t *testing.T) {
 		close(listening)
 		return compute.HostID(host), true
 	}}
-	ended := make(chan error, 1)
-	go func() { ended <- s.Listen(&hostproto.ListenRequest{}, &fakeListen{ctx: t.Context()}) }()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = s.Listen(&hostproto.ListenRequest{}, &fakeListen{ctx: t.Context()})
+	}()
 	<-listening
 	e.Shutdown()
 	select {

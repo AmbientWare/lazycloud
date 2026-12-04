@@ -98,6 +98,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@v6
+        id: go
         with:
           go-version-file: go.mod
           cache: false
@@ -105,17 +106,19 @@ jobs:
       # saved by its first run, and one per run on main. Only this job
       # saves; the host jobs restore the same paths under the same key, since
       # a different path list is a different cache.
+      # The key names the Go release: a new one rebuilds everything, and an
+      # older cache restored beside that fills the runner's disk.
       - uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
-            go-${{ hashFiles('go.sum') }}-main-
-            go-${{ hashFiles('go.sum') }}-
-            go-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            go-${{ steps.go.outputs.go-version }}-
       - name: PostgreSQL, stripe-mock and the object store
         run: docker compose -f compose.test.yaml up -d --wait
       - name: Generated code is current
@@ -151,6 +154,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@v6
+        id: go
         with:
           go-version-file: go.mod
           cache: false
@@ -160,11 +164,11 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
-            go-${{ hashFiles('go.sum') }}-main-
-            go-${{ hashFiles('go.sum') }}-
-            go-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            go-${{ steps.go.outputs.go-version }}-
       # Test images, pinned by digest, from the run that last pulled them.
       - uses: actions/cache@v6
         with:
@@ -230,6 +234,7 @@ jobs:
           # The release this change replaces builds from its base.
           fetch-depth: 0
       - uses: actions/setup-go@v6
+        id: go
         with:
           go-version-file: go.mod
           cache: false
@@ -239,11 +244,11 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
           restore-keys: |
-            go-${{ hashFiles('go.sum') }}-main-
-            go-${{ hashFiles('go.sum') }}-
-            go-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
+            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            go-${{ steps.go.outputs.go-version }}-
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: "0.11.29"

@@ -3,10 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 from uuid import UUID
-
-from typing_extensions import Self
 
 from lazycloud.abstractions.image import Image, ImageBuildResult, ImageVerification
 from lazycloud.clients.api import ApiClient, ApiError

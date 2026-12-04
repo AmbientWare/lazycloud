@@ -9,49 +9,39 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as SigninRouteImport } from './routes/signin'
-import { Route as PricingRouteImport } from './routes/pricing'
-import { Route as PlatformRouteImport } from './routes/platform'
-import { Route as DashboardRouteImport } from './routes/dashboard'
-import { Route as CallbackRouteImport } from './routes/callback'
-import { Route as ActivateRouteImport } from './routes/activate'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as LegalTermsRouteImport } from './routes/legal/terms'
-import { Route as LegalPrivacyRouteImport } from './routes/legal/privacy'
+import { Route as ActivateRouteImport } from './routes/activate'
+import { Route as CallbackRouteImport } from './routes/callback'
+import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as PlatformRouteImport } from './routes/platform'
+import { Route as PricingRouteImport } from './routes/pricing'
+import { Route as SigninRouteImport } from './routes/signin'
 import { Route as InvitationsTokenRouteImport } from './routes/invitations.$token'
+import { Route as LegalPrivacyRouteImport } from './routes/legal/privacy'
+import { Route as LegalTermsRouteImport } from './routes/legal/terms'
 import { Route as WWorkspaceRouteRouteImport } from './routes/w/$workspace/route'
 import { Route as WWorkspaceIndexRouteImport } from './routes/w/$workspace/index'
 import { Route as WWorkspaceTasksRouteImport } from './routes/w/$workspace/tasks'
-import { Route as WWorkspaceUsageIndexRouteImport } from './routes/w/$workspace/usage/index'
-import { Route as WWorkspaceStorageIndexRouteImport } from './routes/w/$workspace/storage/index'
-import { Route as WWorkspaceMapIndexRouteImport } from './routes/w/$workspace/map/index'
 import { Route as WWorkspaceAppsIndexRouteImport } from './routes/w/$workspace/apps/index'
-import { Route as WWorkspaceTasksTaskIdRouteImport } from './routes/w/$workspace/tasks.$taskId'
-import { Route as WWorkspaceSandboxesContainerIdRouteImport } from './routes/w/$workspace/sandboxes/$containerId'
 import { Route as WWorkspaceAppsAppRouteImport } from './routes/w/$workspace/apps/$app'
+import { Route as WWorkspaceMapIndexRouteImport } from './routes/w/$workspace/map/index'
+import { Route as WWorkspaceSandboxesContainerIdRouteImport } from './routes/w/$workspace/sandboxes/$containerId'
+import { Route as WWorkspaceStorageIndexRouteImport } from './routes/w/$workspace/storage/index'
+import { Route as WWorkspaceTasksTaskIdRouteImport } from './routes/w/$workspace/tasks.$taskId'
+import { Route as WWorkspaceUsageIndexRouteImport } from './routes/w/$workspace/usage/index'
 import { Route as WWorkspaceAppsAppTasksTaskIdRouteImport } from './routes/w/$workspace/apps/$app.tasks.$taskId'
 import { Route as WWorkspaceAppsAppWorkloadsKindNameRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name'
-import { Route as WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.tasks.$taskId'
 import { Route as WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.instances.$containerId'
+import { Route as WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.tasks.$taskId'
 
-const SigninRoute = SigninRouteImport.update({
-  id: '/signin',
-  path: '/signin',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
-} as any)
-const PricingRoute = PricingRouteImport.update({
-  id: '/pricing',
-  path: '/pricing',
-  getParentRoute: () => rootRouteImport,
-} as any).lazy(() => import('./routes/pricing.lazy').then((d) => d.Route))
-const PlatformRoute = PlatformRouteImport.update({
-  id: '/platform',
-  path: '/platform',
-  getParentRoute: () => rootRouteImport,
-} as any).lazy(() => import('./routes/platform.lazy').then((d) => d.Route))
-const DashboardRoute = DashboardRouteImport.update({
-  id: '/dashboard',
-  path: '/dashboard',
+} as any).lazy(() => import('./routes/index.lazy').then((d) => d.Route))
+const ActivateRoute = ActivateRouteImport.update({
+  id: '/activate',
+  path: '/activate',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CallbackRoute = CallbackRouteImport.update({
@@ -59,31 +49,41 @@ const CallbackRoute = CallbackRouteImport.update({
   path: '/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ActivateRoute = ActivateRouteImport.update({
-  id: '/activate',
-  path: '/activate',
+const DashboardRoute = DashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const PlatformRoute = PlatformRouteImport.update({
+  id: '/platform',
+  path: '/platform',
   getParentRoute: () => rootRouteImport,
-} as any).lazy(() => import('./routes/index.lazy').then((d) => d.Route))
-const LegalTermsRoute = LegalTermsRouteImport.update({
-  id: '/legal/terms',
-  path: '/legal/terms',
+} as any).lazy(() => import('./routes/platform.lazy').then((d) => d.Route))
+const PricingRoute = PricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
   getParentRoute: () => rootRouteImport,
-} as any).lazy(() => import('./routes/legal/terms.lazy').then((d) => d.Route))
-const LegalPrivacyRoute = LegalPrivacyRouteImport.update({
-  id: '/legal/privacy',
-  path: '/legal/privacy',
+} as any).lazy(() => import('./routes/pricing.lazy').then((d) => d.Route))
+const SigninRoute = SigninRouteImport.update({
+  id: '/signin',
+  path: '/signin',
   getParentRoute: () => rootRouteImport,
-} as any).lazy(() => import('./routes/legal/privacy.lazy').then((d) => d.Route))
+} as any)
 const InvitationsTokenRoute = InvitationsTokenRouteImport.update({
   id: '/invitations/$token',
   path: '/invitations/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LegalPrivacyRoute = LegalPrivacyRouteImport.update({
+  id: '/legal/privacy',
+  path: '/legal/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any).lazy(() => import('./routes/legal/privacy.lazy').then((d) => d.Route))
+const LegalTermsRoute = LegalTermsRouteImport.update({
+  id: '/legal/terms',
+  path: '/legal/terms',
+  getParentRoute: () => rootRouteImport,
+} as any).lazy(() => import('./routes/legal/terms.lazy').then((d) => d.Route))
 const WWorkspaceRouteRoute = WWorkspaceRouteRouteImport.update({
   id: '/w/$workspace',
   path: '/w/$workspace',
@@ -99,14 +99,14 @@ const WWorkspaceTasksRoute = WWorkspaceTasksRouteImport.update({
   path: '/tasks',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
-const WWorkspaceUsageIndexRoute = WWorkspaceUsageIndexRouteImport.update({
-  id: '/usage/',
-  path: '/usage/',
+const WWorkspaceAppsIndexRoute = WWorkspaceAppsIndexRouteImport.update({
+  id: '/apps/',
+  path: '/apps/',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
-const WWorkspaceStorageIndexRoute = WWorkspaceStorageIndexRouteImport.update({
-  id: '/storage/',
-  path: '/storage/',
+const WWorkspaceAppsAppRoute = WWorkspaceAppsAppRouteImport.update({
+  id: '/apps/$app',
+  path: '/apps/$app',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
 const WWorkspaceMapIndexRoute = WWorkspaceMapIndexRouteImport.update({
@@ -114,9 +114,15 @@ const WWorkspaceMapIndexRoute = WWorkspaceMapIndexRouteImport.update({
   path: '/map/',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
-const WWorkspaceAppsIndexRoute = WWorkspaceAppsIndexRouteImport.update({
-  id: '/apps/',
-  path: '/apps/',
+const WWorkspaceSandboxesContainerIdRoute =
+  WWorkspaceSandboxesContainerIdRouteImport.update({
+    id: '/sandboxes/$containerId',
+    path: '/sandboxes/$containerId',
+    getParentRoute: () => WWorkspaceRouteRoute,
+  } as any)
+const WWorkspaceStorageIndexRoute = WWorkspaceStorageIndexRouteImport.update({
+  id: '/storage/',
+  path: '/storage/',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
 const WWorkspaceTasksTaskIdRoute = WWorkspaceTasksTaskIdRouteImport.update({
@@ -124,15 +130,9 @@ const WWorkspaceTasksTaskIdRoute = WWorkspaceTasksTaskIdRouteImport.update({
   path: '/$taskId',
   getParentRoute: () => WWorkspaceTasksRoute,
 } as any)
-const WWorkspaceSandboxesContainerIdRoute =
-  WWorkspaceSandboxesContainerIdRouteImport.update({
-    id: '/sandboxes/$containerId',
-    path: '/sandboxes/$containerId',
-    getParentRoute: () => WWorkspaceRouteRoute,
-  } as any)
-const WWorkspaceAppsAppRoute = WWorkspaceAppsAppRouteImport.update({
-  id: '/apps/$app',
-  path: '/apps/$app',
+const WWorkspaceUsageIndexRoute = WWorkspaceUsageIndexRouteImport.update({
+  id: '/usage/',
+  path: '/usage/',
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
 const WWorkspaceAppsAppTasksTaskIdRoute =
@@ -147,16 +147,16 @@ const WWorkspaceAppsAppWorkloadsKindNameRoute =
     path: '/apps/$app/workloads/$kind/$name',
     getParentRoute: () => WWorkspaceRouteRoute,
   } as any)
-const WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute =
-  WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport.update({
-    id: '/tasks/$taskId',
-    path: '/tasks/$taskId',
-    getParentRoute: () => WWorkspaceAppsAppWorkloadsKindNameRoute,
-  } as any)
 const WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute =
   WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRouteImport.update({
     id: '/instances/$containerId',
     path: '/instances/$containerId',
+    getParentRoute: () => WWorkspaceAppsAppWorkloadsKindNameRoute,
+  } as any)
+const WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute =
+  WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport.update({
+    id: '/tasks/$taskId',
+    path: '/tasks/$taskId',
     getParentRoute: () => WWorkspaceAppsAppWorkloadsKindNameRoute,
   } as any)
 
@@ -334,39 +334,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/signin': {
-      id: '/signin'
-      path: '/signin'
-      fullPath: '/signin'
-      preLoaderRoute: typeof SigninRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/pricing': {
-      id: '/pricing'
-      path: '/pricing'
-      fullPath: '/pricing'
-      preLoaderRoute: typeof PricingRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/platform': {
-      id: '/platform'
-      path: '/platform'
-      fullPath: '/platform'
-      preLoaderRoute: typeof PlatformRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dashboard': {
-      id: '/dashboard'
-      path: '/dashboard'
-      fullPath: '/dashboard'
-      preLoaderRoute: typeof DashboardRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/callback': {
-      id: '/callback'
-      path: '/callback'
-      fullPath: '/callback'
-      preLoaderRoute: typeof CallbackRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/activate': {
@@ -376,18 +348,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ActivateRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/callback': {
+      id: '/callback'
+      path: '/callback'
+      fullPath: '/callback'
+      preLoaderRoute: typeof CallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/legal/terms': {
-      id: '/legal/terms'
-      path: '/legal/terms'
-      fullPath: '/legal/terms'
-      preLoaderRoute: typeof LegalTermsRouteImport
+    '/dashboard': {
+      id: '/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof DashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/platform': {
+      id: '/platform'
+      path: '/platform'
+      fullPath: '/platform'
+      preLoaderRoute: typeof PlatformRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pricing': {
+      id: '/pricing'
+      path: '/pricing'
+      fullPath: '/pricing'
+      preLoaderRoute: typeof PricingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signin': {
+      id: '/signin'
+      path: '/signin'
+      fullPath: '/signin'
+      preLoaderRoute: typeof SigninRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invitations/$token': {
+      id: '/invitations/$token'
+      path: '/invitations/$token'
+      fullPath: '/invitations/$token'
+      preLoaderRoute: typeof InvitationsTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/legal/privacy': {
@@ -397,11 +397,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LegalPrivacyRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/invitations/$token': {
-      id: '/invitations/$token'
-      path: '/invitations/$token'
-      fullPath: '/invitations/$token'
-      preLoaderRoute: typeof InvitationsTokenRouteImport
+    '/legal/terms': {
+      id: '/legal/terms'
+      path: '/legal/terms'
+      fullPath: '/legal/terms'
+      preLoaderRoute: typeof LegalTermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/w/$workspace': {
@@ -425,18 +425,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceTasksRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/usage/': {
-      id: '/w/$workspace/usage/'
-      path: '/usage'
-      fullPath: '/w/$workspace/usage/'
-      preLoaderRoute: typeof WWorkspaceUsageIndexRouteImport
+    '/w/$workspace/apps/': {
+      id: '/w/$workspace/apps/'
+      path: '/apps'
+      fullPath: '/w/$workspace/apps/'
+      preLoaderRoute: typeof WWorkspaceAppsIndexRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/storage/': {
-      id: '/w/$workspace/storage/'
-      path: '/storage'
-      fullPath: '/w/$workspace/storage/'
-      preLoaderRoute: typeof WWorkspaceStorageIndexRouteImport
+    '/w/$workspace/apps/$app': {
+      id: '/w/$workspace/apps/$app'
+      path: '/apps/$app'
+      fullPath: '/w/$workspace/apps/$app'
+      preLoaderRoute: typeof WWorkspaceAppsAppRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
     '/w/$workspace/map/': {
@@ -446,11 +446,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceMapIndexRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/apps/': {
-      id: '/w/$workspace/apps/'
-      path: '/apps'
-      fullPath: '/w/$workspace/apps/'
-      preLoaderRoute: typeof WWorkspaceAppsIndexRouteImport
+    '/w/$workspace/sandboxes/$containerId': {
+      id: '/w/$workspace/sandboxes/$containerId'
+      path: '/sandboxes/$containerId'
+      fullPath: '/w/$workspace/sandboxes/$containerId'
+      preLoaderRoute: typeof WWorkspaceSandboxesContainerIdRouteImport
+      parentRoute: typeof WWorkspaceRouteRoute
+    }
+    '/w/$workspace/storage/': {
+      id: '/w/$workspace/storage/'
+      path: '/storage'
+      fullPath: '/w/$workspace/storage/'
+      preLoaderRoute: typeof WWorkspaceStorageIndexRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
     '/w/$workspace/tasks/$taskId': {
@@ -460,18 +467,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceTasksTaskIdRouteImport
       parentRoute: typeof WWorkspaceTasksRoute
     }
-    '/w/$workspace/sandboxes/$containerId': {
-      id: '/w/$workspace/sandboxes/$containerId'
-      path: '/sandboxes/$containerId'
-      fullPath: '/w/$workspace/sandboxes/$containerId'
-      preLoaderRoute: typeof WWorkspaceSandboxesContainerIdRouteImport
-      parentRoute: typeof WWorkspaceRouteRoute
-    }
-    '/w/$workspace/apps/$app': {
-      id: '/w/$workspace/apps/$app'
-      path: '/apps/$app'
-      fullPath: '/w/$workspace/apps/$app'
-      preLoaderRoute: typeof WWorkspaceAppsAppRouteImport
+    '/w/$workspace/usage/': {
+      id: '/w/$workspace/usage/'
+      path: '/usage'
+      fullPath: '/w/$workspace/usage/'
+      preLoaderRoute: typeof WWorkspaceUsageIndexRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
     '/w/$workspace/apps/$app/tasks/$taskId': {
@@ -488,18 +488,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId': {
-      id: '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId'
-      path: '/tasks/$taskId'
-      fullPath: '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId'
-      preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport
-      parentRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRoute
-    }
     '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId': {
       id: '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId'
       path: '/instances/$containerId'
       fullPath: '/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId'
       preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRouteImport
+      parentRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRoute
+    }
+    '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId': {
+      id: '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId'
+      path: '/tasks/$taskId'
+      fullPath: '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId'
+      preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport
       parentRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRoute
     }
   }

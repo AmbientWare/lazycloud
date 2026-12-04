@@ -285,7 +285,7 @@ func (h *pendingHolder) settle(prepareErr error) {
 		h.cancel()
 	}
 	if !h.awaited {
-		<-h.result
+		_ = h.await()
 	}
 	h.cancel()
 }

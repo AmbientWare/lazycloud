@@ -3,14 +3,14 @@ from __future__ import annotations
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import cache
 from urllib.parse import quote
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud._shared.image_building.authoring import LinuxArchitecture
 
 
-class AgentHarness(StringEnum):
+class AgentHarness(StrEnum):
     Codex = "codex"
     ClaudeCode = "claude"
     OpenCode = "opencode"

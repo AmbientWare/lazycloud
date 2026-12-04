@@ -88,8 +88,8 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 			from: "FROM docker.io/library/ubuntu:24.04", python: "/usr/local/bin/python3.13", install: "3.13",
 		},
 		"Dockerfile without Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: "3.10", Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
-			from: "FROM docker.io/library/debian:trixie-slim", python: "/usr/local/bin/python3.10", install: "3.10",
+			def:  apitypes.ImageDefinition{PythonVersion: "3.11", Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
+			from: "FROM docker.io/library/debian:trixie-slim", python: "/usr/local/bin/python3.11", install: "3.11",
 		},
 		"Dockerfile with Python": {
 			def:  apitypes.ImageDefinition{PythonVersion: "3.14", Dockerfile: new("FROM docker.io/library/python:3.14-slim\n"), PythonPackages: &[]string{"numpy"}},
@@ -111,7 +111,7 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 			if pythons := installs(t, lines); len(pythons) != 1 || pythons[0] != tc.python {
 				t.Errorf("installs into %q, want %q:\n%s", pythons, tc.python, strings.Join(lines, "\n"))
 			}
-			for _, version := range []string{"3.10", "3.11", "3.12", "3.12.4", "3.13", "3.14"} {
+			for _, version := range []string{"3.11", "3.12", "3.12.4", "3.13", "3.14"} {
 				if got := installsPython(lines, version); got != (version == tc.install) {
 					t.Errorf("installs Python %s: %v, want it only for %q", version, got, tc.install)
 				}

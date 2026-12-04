@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import RLock
 from types import TracebackType
+from typing import Self
 
 from rich.console import Group, RenderableType
 from rich.live import Live
@@ -15,7 +16,6 @@ from rich.spinner import Spinner
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
-from typing_extensions import Self
 
 from lazycloud._shared.timestamps import utc_now
 from lazycloud._terminal import theme

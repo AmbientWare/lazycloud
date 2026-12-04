@@ -4,12 +4,12 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud.control import StorageControlBinding
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ _PUT_PART_SIZE_BYTES = 16 * 1024 * 1024
 _MAX_UPLOAD_PARTS = 10_000
 
 
-class PresignedUrlMethod(StringEnum):
+class PresignedUrlMethod(StrEnum):
     GetObject = "get-object"
     HeadObject = "head-object"
     PutObject = "put-object"

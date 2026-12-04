@@ -5,10 +5,8 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import FrameType
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Never, TypeVar
 from uuid import UUID
-
-from typing_extensions import Never
 
 if TYPE_CHECKING:
     from lazycloud.clients.workloads import WorkloadsClient

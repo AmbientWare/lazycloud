@@ -5,7 +5,7 @@
 # bun run test in web/.
 set -eu
 cd "$(dirname "$0")"
-export GOTOOLCHAIN=go1.27.1
+export GOTOOLCHAIN=go1.27.4
 uv="${UV:-$(command -v uv || echo "$HOME/.local/bin/uv")}"
 bun="${BUN:-$(command -v bun || echo "$HOME/.bun/bin/bun")}"
 

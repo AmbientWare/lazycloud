@@ -12,7 +12,7 @@ dependencies = [
 dev = ["lazycloud-client"]
 read = [
     "openai>=3.28,<4",
-    "pypdf[crypto]>=6,<7",
+    "pypdf[crypto]>=6,<8",
 ]
 
 [tool.uv]

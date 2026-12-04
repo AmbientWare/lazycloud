@@ -3815,7 +3815,7 @@ export interface components {
              * @description The Python minor version the runtime is mounted for.
              * @enum {string}
              */
-            python_version: "3.10" | "3.11" | "3.12" | "3.13" | "3.14";
+            python_version: "3.11" | "3.12" | "3.13" | "3.14";
             image_id?: components["schemas"]["ImageId"];
             /** @description The image by digest the release runs, set by the server. */
             readonly reference?: string;

@@ -75,8 +75,11 @@ returning id`).Scan(&container); err != nil {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.DiscardHandler), testTicks()) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = run(ctx, slog.New(slog.DiscardHandler), testTicks())
+	}()
 	defer func() {
 		cancel()
 		<-done

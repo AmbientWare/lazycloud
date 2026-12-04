@@ -9,11 +9,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Never, Self, TypeVar
 from uuid import UUID
 
 from pydantic import JsonValue, ValidationError
-from typing_extensions import Never, Self
 
 from lazycloud._shared.app_identity import SANDBOX_COMPOSE_OVERRIDE_PATH
 from lazycloud._shared.deployment_records import (

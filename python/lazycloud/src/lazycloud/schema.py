@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, Self, runtime_checkable
 from urllib.parse import urlparse
 
 from pydantic import ConfigDict, TypeAdapter, with_config
 from pydantic import ValidationError as PydanticValidationError
-from typing_extensions import Self, TypedDict
+from typing_extensions import TypedDict
 
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud.json_contracts import JsonValue

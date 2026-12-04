@@ -7,18 +7,17 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from lazycloud._shared.enums import StringEnum
-
 DISTRIBUTION = "lazycloud-client"
 PYPI_RELEASE_URL = f"https://pypi.org/pypi/{DISTRIBUTION}/json"
 
 
-class InstallerKind(StringEnum):
+class InstallerKind(StrEnum):
     UV_PROJECT = "uv project"
     UV_TOOL = "uv tool"
     PIPX = "pipx"

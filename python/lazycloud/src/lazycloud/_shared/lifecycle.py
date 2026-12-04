@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from enum import StrEnum
+
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.enums import StringEnum
 from lazycloud._shared.tasks import TaskStatus
 from lazycloud.contracts import ContractModel
 
 
-class LifecycleHookName(StringEnum):
+class LifecycleHookName(StrEnum):
     Start = "on_start"
     Running = "on_running"
     Success = "on_success"

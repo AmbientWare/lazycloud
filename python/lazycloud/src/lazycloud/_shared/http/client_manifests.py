@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from enum import StrEnum
+
 from pydantic import Field, JsonValue, model_validator
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud._shared.http.base import HttpModel
 
 
-class ClientOperationName(StringEnum):
+class ClientOperationName(StrEnum):
     Remote = "remote"
     Request = "request"
 

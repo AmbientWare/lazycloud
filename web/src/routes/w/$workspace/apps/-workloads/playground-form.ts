@@ -9,7 +9,7 @@ export const PLAYGROUND_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "e
 const clientParameterSchema = z
   .object({
     name: z.string(),
-    json_schema: z.record(jsonValueSchema).nullable().default({}),
+    json_schema: z.record(z.string(), jsonValueSchema).nullable().default({}),
     python_type: z.string().default(""),
     required: z.boolean().default(true),
     default: jsonValueSchema.nullish(),
@@ -30,7 +30,7 @@ const clientContractSchema = z.object({
     .object({
       name: z.string(),
       parameters: z.array(clientParameterSchema).default([]),
-      return_schema: z.record(jsonValueSchema).nullable().default({}),
+      return_schema: z.record(z.string(), jsonValueSchema).nullable().default({}),
       return_python_type: z.string().default(""),
     })
     .refine(

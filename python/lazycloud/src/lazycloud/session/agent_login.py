@@ -10,11 +10,11 @@ import tempfile
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from secrets import token_hex
 from urllib.parse import parse_qs, urlsplit
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud.agent_harness import AGENT_INSTALLATIONS, AgentHarness
 from lazycloud.session.claude_login import CLAUDE_ONBOARDING_SCRIPT
 from lazycloud.session.ssh import SshSetupError
@@ -118,7 +118,7 @@ def callback_address(url: str) -> tuple[str, int] | None:
         ) from exc
 
 
-class LoginOutcome(StringEnum):
+class LoginOutcome(StrEnum):
     signed_in = "signed_in"
     not_signed_in = "not_signed_in"
     unverified = "unverified"
