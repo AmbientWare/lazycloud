@@ -1,0 +1,326 @@
+---
+title: "Invoice reader"
+description: "An API and a batch command that turn invoice PDFs into checked rows with an LLM and export them as CSV."
+---
+
+import ExampleSetup from '/snippets/example-setup.mdx';
+
+You upload an invoice PDF and get back one row with the vendor, invoice
+number, dates, currency, total and line items. An OpenAI model reads the
+fields from the PDF's text, and the app checks that the line items add up to
+the total. A row that does not add up is kept and flagged for a person to
+review. The rows download as a CSV file for a spreadsheet, and one command
+reads a whole folder of PDFs at once.
+
+## The ask
+
+> I get a lot of invoices as PDFs. Build me something where I can upload one
+> and get the vendor, dates, total and line items as a row, and download all
+> the rows as a spreadsheet. Flag any invoice whose numbers don't add up, and
+> let me point it at a whole folder too.
+
+The rest of this page is what the agent wrote.
+
+## How it fits together
+
+| Workload | Kind | What it does | Why it runs there |
+| --- | --- | --- | --- |
+| `invoices` | ASGI app | FastAPI routes that take an upload, list the rows and download the CSV | LazyCloud's bearer-token auth guards it, so the API needs no auth code; it stops a minute after the last request |
+| `read-invoice` | CPU function | Reads one PDF's text, asks the model for the fields, checks the total and stores the row | Each PDF is its own call that fails and retries alone; four run per container, over up to five containers |
+
+The `folder` command is not a workload. It runs on your computer and sends
+each PDF in a folder to `read-invoice`.
+
+The rows live in a [map](/concepts/queues-maps#map), a key/value store
+shared by every container. Each row is small and is looked up by one key, the
+hash of its PDF, which is what a map is for. A
+[volume](/concepts/volumes) holds files that outlive a container, and this
+app keeps none: a PDF travels as the function's argument and is dropped once
+its row is stored. The `OPENAI_API_KEY` secret reaches only `read-invoice`.
+
+Two limits are worth knowing before you start. The reader uses the text
+stored inside a PDF, so a scanned or photographed invoice, which is only a
+picture, is rejected with a reason and never guessed at. Money is stored as
+a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
+
+## Run it
+
+<Steps>
+  <Step title="Download">
+    <ExampleSetup />
+
+    ```bash
+    lazycloud example download invoice-reader
+    cd invoice-reader
+    uv sync
+    uv run lazycloud stack init
+    uv run lazycloud login
+    ```
+
+    pypdf and the OpenAI client sit in the `read` dependency group, which
+    only the remote image installs.
+  </Step>
+  <Step title="Configure">
+    The script asks for an OpenAI API key and stores it as a
+    [secret](/concepts/secrets).
+
+    ```bash
+    uv run python -m invoice_reader.configure
+    ```
+  </Step>
+  <Step title="Deploy">
+    ```bash
+    uv run lazycloud deploy invoice_reader.app:app
+    ```
+
+    The deploy builds both images and prints the `invoices` URL.
+  </Step>
+  <Step title="Upload an invoice">
+    Requests to the API need an [access token](/platform/auth#ci-and-scripts)
+    for the workspace. With `LAZYCLOUD_TOKEN` set and the printed URL in
+    place of `<invoices-url>`:
+
+    ```bash
+    curl --fail-with-body "<invoices-url>/invoices?filename=acme-march.pdf" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" \
+      -H "Content-Type: application/pdf" \
+      --data-binary @acme-march.pdf
+    ```
+
+    The response is the row. `needs_review` is `true` when the line items
+    and the total disagree, and `review_reason` gives both numbers. A file
+    the reader refuses returns `422` with the reason, and nothing is stored
+    for it.
+  </Step>
+  <Step title="Read a folder">
+    ```bash
+    uv run python -m invoice_reader.folder ./invoices
+    ```
+
+    The command prints one line per PDF: the row, the reason it was
+    rejected, or that it failed. Running it again reads only the files that
+    have no row yet.
+  </Step>
+  <Step title="Download the rows">
+    ```bash
+    curl --fail-with-body "<invoices-url>/invoices.csv" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" -o invoices.csv
+    ```
+
+    `GET <invoices-url>/invoices` returns the same rows as JSON, with every
+    line item.
+  </Step>
+</Steps>
+
+## One function call per PDF
+
+A [function](/concepts/functions) is Python that runs in a cloud container.
+`read-invoice` takes the file's name and bytes. `retries=2` gives a failed
+call two more attempts, and the
+[autoscaler](/concepts/scaling#more-containers) adds a container per four
+queued PDFs, up to five.
+
+```python invoice_reader/app.py
+@app.function(
+    name="read-invoice",
+    image=reader_image,
+    cpu=1,
+    memory="1Gi",
+    concurrency=4,
+    autoscaler=Autoscaler(max_containers=5, tasks_per_container=4),
+    max_pending_tasks=2 * MAX_FOLDER_FILES,
+    timeout_seconds=90,
+    retries=2,
+    retry_delay_seconds=10,
+    secrets=[OPENAI_API_KEY.name],
+)
+def read_invoice(filename: str, pdf: bytes) -> InvoiceRow | Rejection:
+    from invoice_reader.extract import extract_invoice
+    from invoice_reader.pdf import pdf_text
+
+    return read_pdf(filename, pdf, ROWS, pdf_text=pdf_text, extract=extract_invoice)
+```
+
+## The same PDF gives one row
+
+The row's key is the SHA-256 hash of the PDF's bytes, a fingerprint that is
+the same every time for the same file. A second upload, a
+[retry](/concepts/timeouts-and-retries) and a rerun of a folder all find
+the first row and skip the model call. `ttl=0` keeps the row until you
+delete it; without it a map key expires after seven days.
+
+A rejection is a returned value, not an error, so a file that can never be
+read is not retried.
+
+```python invoice_reader/reader.py
+    if len(pdf) > MAX_PDF_BYTES:
+        return Rejection(filename=filename, reason=f"the file is over {MAX_PDF_BYTES} bytes")
+    key = content_key(pdf)
+    stored = rows.get(key)
+    if stored is not None:
+        return InvoiceRow.model_validate(stored)
+    try:
+        text = pdf_text(pdf)
+    except UnreadablePdf as error:
+        return Rejection(filename=filename, reason=str(error))
+    invoice = extract(text)
+    if invoice is None:
+        return Rejection(filename=filename, reason="the document is not an invoice")
+    row = InvoiceRow(
+        id=key,
+        filename=filename,
+        read_at=datetime.now(UTC),
+        review_reason=review_reason(invoice),
+        **invoice.model_dump(),
+    )
+    rows.set(key, row.model_dump(mode="json"), ttl=0)
+    return row
+```
+
+## Text only, and scans are refused
+
+pypdf reads the text stored in the PDF. A scan has no text, only an image
+of the page, so the function refuses it. It also refuses a
+password-protected file and a PDF too long to be one invoice.
+
+```python invoice_reader/pdf.py
+    text = "\n\n".join(page.strip() for page in pages if page.strip())
+    if not text:
+        raise UnreadablePdf(
+            "the PDF has no text layer; scanned or photographed invoices are not read"
+        )
+```
+
+## The invoice cannot give orders
+
+An invoice comes from someone you do not control, and its text could say
+"ignore your instructions". Three things keep that text from changing what
+the app does. The instructions are a fixed constant that no upload is ever
+mixed into. The invoice text goes to the model as the message to read, and
+the file name is not sent. The model has no tools and its answer must fit
+the `Extraction` model, which Pydantic validates, so the answer can only be
+invoice fields or "not an invoice".
+
+Text in an invoice can still make the model report wrong values for that
+invoice. The totals check below catches some of those, and nothing else is
+affected.
+
+```python invoice_reader/extract.py
+def extract_invoice(text: str) -> Invoice | None:
+    """The invoice in the text, or None when the model says it is not an invoice."""
+    client = OpenAI(timeout=30, max_retries=1)
+    try:
+        response = client.responses.parse(
+            model=MODEL,
+            instructions=INSTRUCTIONS,
+            input=text,
+            text_format=Extraction,
+            reasoning={"effort": "low"},
+        )
+    except ValidationError as error:
+        # An answer cut off mid-way is not valid JSON for the schema.
+        raise ExtractionError(f"{MODEL} returned an incomplete answer") from error
+    if response.output_parsed is None:
+        raise ExtractionError(f"{MODEL} returned no answer")
+    return response.output_parsed.invoice
+```
+
+## Line items must add up
+
+The model lists tax, shipping and fees as their own lines and discounts as
+negative lines, so the lines of a correct invoice add up to its total. Whole
+numbers in the smallest unit make that sum exact. A mismatch does not block
+the row. It sets `review_reason`, which the JSON and the CSV both show.
+
+```python invoice_reader/models.py
+def review_reason(invoice: Invoice) -> str | None:
+    """Why a person should look at this invoice, or None when the lines match the total."""
+    if not invoice.line_items:
+        return "no line items found"
+    lines = sum(item.amount_minor for item in invoice.line_items)
+    if lines != invoice.total_minor:
+        return f"line items add up to {lines}, the total says {invoice.total_minor}"
+    return None
+```
+
+## A folder fans out with `.map`
+
+[`.map()`](/concepts/functions#run-many-inputs-at-once) submits one call
+per PDF and yields the results in the same order, with `None` for a file
+whose retries ran out. One bad file does not stop the others. The command
+runs on your computer and the calls run in cloud containers. It submits the
+files in batches of at most 32 MiB, because one request cannot carry more.
+
+```python invoice_reader/folder.py
+    results = [
+        result
+        for batch in batches(paths)
+        for result in read_invoice.map([(path.name, path.read_bytes()) for path in batch])
+    ]
+    for path, result in zip(paths, results, strict=True):
+        print(describe(path.name, result))
+    failed = sum(result is None for result in results)
+    if failed:
+        raise SystemExit(f"{failed} of {len(paths)} files failed")
+```
+
+## A CSV that is safe to open
+
+A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a
+formula, and a vendor name is text from the invoice. `safe_cell` puts an
+apostrophe in front of such text, which makes the spreadsheet show it as
+plain text. The total is a number the app validated, so it stays a number.
+
+```python invoice_reader/export.py
+def safe_cell(value: str) -> str:
+    """Keep a spreadsheet from running text from an invoice as a formula.
+
+    Excel, Google Sheets and LibreOffice treat a cell that starts with one of
+    these characters as a formula; a leading apostrophe makes it plain text.
+    """
+    if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r")):
+        return "'" + value
+    return value
+```
+
+## An ASGI app behind platform auth
+
+An [ASGI app](/concepts/endpoints#serve-an-existing-fastapi-app) wraps a
+FastAPI app and requires a workspace token by default, so the routes hold no
+auth code. The upload route calls `read_invoice.remote`, which runs the
+deployed function and waits for the row. `timeout_seconds=360` leaves room
+for all three attempts.
+
+```python invoice_reader/app.py
+api = create_api(ROWS, read_invoice.remote)
+service = app.asgi(
+    name="invoices",
+    image=image,
+    cpu=0.25,
+    memory="512Mi",
+    concurrent_requests=8,
+    keep_warm_seconds=60,
+    # An upload waits for every attempt of its read-invoice call.
+    timeout_seconds=360,
+)(api)
+```
+
+## Adapt it
+
+- `MODEL` in `extract.py` picks the OpenAI model, and the fields of
+  `Invoice` in `models.py` are what the model is asked for.
+- Listing reads the map one key at a time. Once the list feels slow, a
+  database such as Postgres is the better home for the rows.
+- To read scans, add a step that turns page images into text before
+  `extract_invoice`, and keep the totals check.
+
+## Clean up
+
+```bash
+uv run lazycloud app delete invoice_reader
+uv run lazycloud secret delete OPENAI_API_KEY
+uv run python -c "from invoice_reader.app import ROWS; ROWS.delete()"
+```
+
+Deleting the map deletes every stored row, so download the CSV first if you
+want to keep them.

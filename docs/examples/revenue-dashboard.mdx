@@ -1,0 +1,240 @@
+---
+title: "Revenue dashboard"
+description: "A private page that pulls Stripe payments every 15 minutes and charts this week's revenue against last week's."
+---
+
+import ExampleSetup from '/snippets/example-setup.mdx';
+
+Every 15 minutes a sync reads recent payments and refunds from Stripe and
+stores a total for each day. One web page shows net revenue for the last
+seven days, the change against the seven days before, and a chart of each
+day. The page always says when its numbers were last refreshed.
+
+## The ask
+
+> Build me a web page that shows how much money we made this week compared
+> with last week, with a chart of each day. Pull the payments from our
+> Stripe account every 15 minutes. If the numbers are out of date, the page
+> should say so.
+
+The rest of this page is what the agent wrote.
+
+## How it fits together
+
+| Workload | Kind | What it does | Why it runs there |
+| --- | --- | --- | --- |
+| `sync_revenue` | schedule | Reads Stripe every 15 minutes and saves the daily totals | It makes a few web requests and some sums, so a quarter CPU is enough; each run is a task with its own logs and result |
+| `dashboard` | ASGI app | Serves the page and the JSON route | A web app that answers requests; it starts on the first visit and stops a minute after the last one |
+
+A [map](/concepts/queues-maps#map), a small shared store of named values,
+holds the daily totals as one record. The `STRIPE_API_KEY` secret reaches
+only the sync. Between syncs and visits nothing runs.
+
+## Run it
+
+<Steps>
+  <Step title="Download">
+    <ExampleSetup />
+
+    ```bash
+    lazycloud example download revenue-dashboard
+    cd revenue-dashboard
+    uv sync
+    uv run lazycloud stack init
+    uv run lazycloud login
+    ```
+
+    The HTTP client that calls Stripe sits in the `sync` dependency group,
+    which only the sync's remote image installs.
+  </Step>
+  <Step title="Configure">
+    The script asks for a Stripe API key and stores it as a secret. A
+    Stripe test-mode key works, so you can try the example without real
+    money. A [restricted key](https://docs.stripe.com/keys) that can only
+    read balance transactions is the safest choice for a live account.
+
+    ```bash
+    uv run python -m revenue_dashboard.configure
+    ```
+  </Step>
+  <Step title="Deploy">
+    ```bash
+    uv run lazycloud deploy revenue_dashboard.app:app
+    ```
+
+    The deploy builds both images, registers the schedule and prints the
+    `dashboard` URL.
+  </Step>
+  <Step title="Use">
+    The first scheduled sync runs within 15 minutes. To fill the page now:
+
+    ```bash
+    uv run lazycloud run revenue_dashboard.app:sync_revenue
+    ```
+
+    The `dashboard` URL takes an
+    [access token](/platform/auth#ci-and-scripts) for the workspace. With
+    `LAZYCLOUD_TOKEN` set and the printed URL in place of `<dashboard-url>`,
+    this saves the page:
+
+    ```bash
+    curl --fail-with-body "<dashboard-url>/" \
+      -H "Authorization: Bearer $LAZYCLOUD_TOKEN" -o revenue.html
+    ```
+
+    `<dashboard-url>/api/revenue` returns the same numbers as JSON.
+
+    `uv run lazycloud task list --app revenue_dashboard` lists the syncs
+    with their logs and results.
+  </Step>
+</Steps>
+
+## A schedule that reads Stripe
+
+A [schedule](/concepts/schedules) is a function with `cron`, a short
+pattern that says when to run. The Stripe key arrives as an environment
+variable because the function lists the [secret](/concepts/secrets). A sync
+that fails is tried twice more, 30 seconds apart.
+
+```python revenue_dashboard/app.py
+@app.function(
+    image=sync_image,
+    cron=f"*/{SYNC_MINUTES} * * * *",
+    cpu=0.25,
+    memory="256Mi",
+    timeout_seconds=300,
+    retries=2,
+    retry_delay_seconds=30,
+    secrets=[STRIPE_API_KEY.name],
+)
+def sync_revenue() -> Ledger:
+    from revenue_dashboard.payments import list_transactions
+
+    fetch = partial(list_transactions, os.environ[STRIPE_API_KEY.name])
+    return refresh_ledger(LEDGER, fetch=fetch, now=datetime.now(UTC))
+```
+
+## Money in whole cents, one currency per total
+
+Stripe reports every amount as a whole number of the currency's smallest
+unit, such as cents, and the example keeps it that way. Fractions never
+appear, so no total is off by a rounding error. Each currency gets its own
+totals and they are never added together.
+
+Sales are the Stripe entries of type `charge` and `payment`. A refund lowers
+the day Stripe booked it, which can be later than the day of the sale, so a
+day with more refunds than sales goes below zero. Fees, payouts and disputes
+are left out.
+
+```python revenue_dashboard/totals.py
+def daily_totals(transactions: Iterable[Transaction], first: date, last: date) -> list[DayTotals]:
+    """Totals for every day from `first` to `last`, days without sales included.
+
+    A refund counts on the day Stripe booked it, not on the day of the sale.
+    Fees, payouts and disputes are not revenue and are skipped.
+    """
+    days = {
+        first + timedelta(days=offset): DayTotals(day=first + timedelta(days=offset))
+        for offset in range((last - first).days + 1)
+    }
+    for transaction in transactions:
+        day = days.get(transaction.created.astimezone(UTC).date())
+        if day is None or transaction.type not in SALE_TYPES | REFUND_TYPES:
+            continue
+        totals = day.by_currency.setdefault(transaction.currency, Totals())
+        if transaction.type in SALE_TYPES:
+            totals.sales_cents += transaction.amount
+        else:
+            totals.refunds_cents -= transaction.amount
+    return list(days.values())
+```
+
+The page turns cents into text without leaving whole numbers.
+
+```python revenue_dashboard/page.py
+def format_money(cents: int, currency: str, *, fraction: bool = True) -> str:
+    """`123450` is `$1,234.50` in `usd` and `1,234.50 SEK` in `sek`, by whole-number arithmetic."""
+    places = decimal_places(currency)
+    units, rest = divmod(abs(cents), 10**places)
+    text = f"{units:,}" + (f".{rest:0{places}}" if places and fraction else "")
+    sign = "-" if cents < 0 else ""
+    symbol = SYMBOLS.get(currency)
+    return f"{sign}{symbol}{text}" if symbol else f"{sign}{text} {currency.upper()}"
+```
+
+## A failed sync never looks current
+
+Each sync reads again every day since the last good sync and rebuilds those
+days whole, so running it twice counts nothing twice. When Stripe cannot be
+read, the sync keeps the old totals with their old refresh time, saves the
+reason and fails. The page then replaces its refresh time with a warning
+that gives the time the numbers stop at and the reason. It shows the same warning when no sync has finished
+for 45 minutes, which covers a stopped schedule.
+
+```python revenue_dashboard/sync.py
+    ledger = load_ledger(store)
+    today = now.astimezone(UTC).date()
+    first = refetch_from(ledger.refreshed_at, today)
+    try:
+        transactions = fetch(datetime.combine(first, time.min, UTC))
+    except PaymentsError as error:
+        failure = SyncFailure(failed_at=now, reason=str(error))
+        store[LEDGER_KEY] = ledger.model_copy(update={"failure": failure}).model_dump(mode="json")
+        raise
+    fresh = daily_totals(transactions, first, today)
+    ledger = Ledger(refreshed_at=now, days=merge_days(ledger.days, fresh))
+    store[LEDGER_KEY] = ledger.model_dump(mode="json")
+    return ledger
+```
+
+The two weeks on the page end on the day of the last good sync, not today.
+Days that nobody synced are missing from the page instead of showing as
+days without sales. The record expires from the map seven days after the
+last write, and after that the page shows no numbers at all.
+
+## Access stays with LazyCloud
+
+An [ASGI app](/concepts/endpoints#require-a-token) asks for a LazyCloud
+access token on every request, so the example has no sign-in code. Only a
+token for the workspace reaches the page or the JSON route.
+
+```python revenue_dashboard/app.py
+api = create_api(LEDGER)
+dashboard = app.asgi(
+    name="dashboard",
+    image=image,
+    cpu=0.25,
+    memory="256Mi",
+    concurrent_requests=8,
+    keep_warm_seconds=60,
+)(api)
+```
+
+## A chart without a chart library
+
+The server draws the chart as SVG, a picture format made of text that
+browsers show directly. `page.py` draws net revenue as one line across the
+14 days, the last seven in cyan and the seven before dimmed, over grid
+lines with their amounts. It labels the best day and puts a table of the
+same figures under the chart. The page ships no JavaScript and has no build
+step. Its two fonts load from Google Fonts and fall back to system fonts.
+
+## Adapt it
+
+- `cron` sets the interval through `SYNC_MINUTES` in `totals.py`, which
+  also moves the 45-minute warning.
+- `SALE_TYPES` and `REFUND_TYPES` in `totals.py` decide which Stripe
+  entries count as revenue.
+- Days are UTC days. A local-time dashboard needs the time zone applied
+  where `daily_totals` turns a timestamp into a date.
+
+## Clean up
+
+```bash
+uv run lazycloud app delete revenue_dashboard
+uv run lazycloud secret delete STRIPE_API_KEY
+uv run python -c "from revenue_dashboard.app import LEDGER; LEDGER.delete()"
+```
+
+`deployment stop sync_revenue` pauses only the schedule and keeps the page,
+which then warns that its numbers are old.

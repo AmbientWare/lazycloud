@@ -1,0 +1,16 @@
+[project]
+name = "purchase-approvals"
+version = "0.1.0"
+description = "An internal page where a team submits purchase requests, an approver decides each one and each decision is posted to Slack."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "pydantic>=2.11,<3",
+]
+
+[dependency-groups]
+notify = ["httpx>=0.28,<1"]
+dev = ["lazycloud-client"]
+
+[tool.uv]
+package = false

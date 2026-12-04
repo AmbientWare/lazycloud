@@ -1,0 +1,19 @@
+[project]
+name = "invoice-reader"
+version = "0.1.0"
+description = "Turn invoice PDFs into checked rows with an LLM, one upload or a whole folder at a time, and download them as CSV."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "pydantic>=2.11,<3",
+]
+
+[dependency-groups]
+dev = ["lazycloud-client"]
+read = [
+    "openai>=3.28,<4",
+    "pypdf[crypto]>=6,<7",
+]
+
+[tool.uv]
+package = false
