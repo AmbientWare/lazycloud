@@ -82,7 +82,12 @@ function SignInRedirect() {
   const location = useRouterState({ select: (state) => state.location });
   const returnTo = `${location.pathname}${location.searchStr}${location.hash ? `#${location.hash}` : ""}`;
   useEffect(() => {
-    window.location.replace(signInHref(returnTo));
+    const startWhenVisible = () => {
+      if (document.visibilityState === "visible") window.location.replace(signInHref(returnTo));
+    };
+    startWhenVisible();
+    document.addEventListener("visibilitychange", startWhenVisible);
+    return () => document.removeEventListener("visibilitychange", startWhenVisible);
   }, [returnTo]);
   return <LoadingScreen />;
 }

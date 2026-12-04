@@ -167,9 +167,9 @@ function MeasuredMap({
     },
     [],
   );
-  const latest = useRef({ frame, depth });
+  const latestDepth = useRef(depth);
   useLayoutEffect(() => {
-    latest.current = { frame, depth };
+    latestDepth.current = depth;
   });
   const glideViewportWithNodes = useCallback(() => {
     const element = canvas.current;
@@ -203,7 +203,7 @@ function MeasuredMap({
   useLayoutEffect(() => {
     const bounds = canvas.current?.getBoundingClientRect();
     if (!flow || !bounds) return;
-    const { frame, depth } = latest.current;
+    const depth = latestDepth.current;
     const previous = placed.current;
     const next = new Map(graph.nodes.map((node) => [node.id, node.position]));
     placed.current = next;
@@ -240,7 +240,7 @@ function MeasuredMap({
       return;
     }
     if (!previous) {
-      frame(workspaceId);
+      setFramedRoot(workspaceId);
       return;
     }
     if (sameLevel) {
@@ -269,7 +269,7 @@ function MeasuredMap({
       }
     }
     if (nearestId) keepOnScreen(nearestId);
-  }, [flow, graph, workspaceId, glideViewportWithNodes, refitWhenQuiet]);
+  }, [flow, graph, workspaceId, glideViewportWithNodes, refitWhenQuiet, setFramedRoot]);
 
   return (
     <MapFocusContext.Provider value={frame}>

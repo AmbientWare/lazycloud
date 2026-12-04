@@ -1,5 +1,5 @@
 import { useContext, type ReactNode } from "react";
-import { Link, linkOptions } from "@tanstack/react-router";
+import { Link, linkOptions, type LinkProps } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type NodeTypes } from "@xyflow/react";
 import { ArrowUpRight, Box, Boxes, LayoutGrid } from "lucide-react";
 
@@ -22,16 +22,11 @@ import {
   type WorkspaceNode,
 } from "./graph";
 
-const card =
-  "map-node view-enter interactive-panel panel flex items-stretch text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const shell = "map-node view-enter interactive-panel panel flex items-stretch";
 
-const framedCard = "map-node view-enter interactive-panel panel relative flex items-stretch";
+const press = "text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-const cardFace =
-  "flex min-w-0 flex-1 items-stretch pr-6 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
-const openLink =
-  "absolute top-1 right-1 flex size-6 items-center justify-center text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+const card = `${shell} ${press}`;
 
 const SQUARES_IN_WORKLOAD = 8;
 
@@ -60,28 +55,23 @@ function AppMapNode({ id, data }: NodeProps<AppNode>) {
   return (
     <>
       <In />
-      <div className={framedCard}>
-        <Face nodeId={id}>
-          <Kind label="App">
-            <LayoutGrid className="size-4" aria-hidden="true" />
-          </Kind>
-          <Body
-            title={data.name}
-            detail={data.paused ? "Paused" : countLabel(data.workloads, "workload")}
-          />
-          <Running count={data.running} />
-        </Face>
-        <Link
-          to="/w/$workspace/apps/$app"
-          params={{ workspace: data.workspace, app: data.name }}
-          draggable={false}
-          aria-label={`Open ${data.name}`}
-          title="Open app"
-          className={openLink}
-        >
-          <ArrowUpRight className="size-3.5" aria-hidden="true" />
-        </Link>
-      </div>
+      <FramedCard
+        nodeId={id}
+        name={data.name}
+        open={linkOptions({
+          to: "/w/$workspace/apps/$app",
+          params: { workspace: data.workspace, app: data.name },
+        })}
+      >
+        <Kind label="App">
+          <LayoutGrid className="size-4" aria-hidden="true" />
+        </Kind>
+        <Body
+          title={data.name}
+          detail={data.paused ? "Paused" : countLabel(data.workloads, "workload")}
+        />
+        <Running count={data.running} />
+      </FramedCard>
       <Stack />
     </>
   );
@@ -93,42 +83,37 @@ function WorkloadMapNode({ id, data }: NodeProps<WorkloadNode>) {
   return (
     <>
       <In position={Position.Left} />
-      <div className={framedCard}>
-        <Face nodeId={id}>
-          <Kind label={workloadKindLabel(workload.kind, workload.role)}>
-            <StubKindIcon kind={workload.kind} className="size-4" />
-          </Kind>
-          <Body
-            title={workload.name}
-            mono
-            detail={
-              containers.length === 0 ? (
-                countLabel(workload.running_containers, "container")
-              ) : (
-                <span className="flex items-center gap-1">
-                  {shown.map((container) => (
-                    <Square key={container.id} container={container} />
-                  ))}
-                  {containers.length > shown.length ? (
-                    <span className="ml-0.5">+{containers.length - shown.length}</span>
-                  ) : null}
-                </span>
-              )
-            }
-          />
-          <Running count={workload.running_containers} />
-        </Face>
-        <Link
-          to="/w/$workspace/apps/$app/workloads/$kind/$name"
-          params={workloadRouteParams(data.workspace, workload)}
-          draggable={false}
-          aria-label={`Open ${workload.name}`}
-          title="Open workload"
-          className={openLink}
-        >
-          <ArrowUpRight className="size-3.5" aria-hidden="true" />
-        </Link>
-      </div>
+      <FramedCard
+        nodeId={id}
+        name={workload.name}
+        open={linkOptions({
+          to: "/w/$workspace/apps/$app/workloads/$kind/$name",
+          params: workloadRouteParams(data.workspace, workload),
+        })}
+      >
+        <Kind label={workloadKindLabel(workload.kind, workload.role)}>
+          <StubKindIcon kind={workload.kind} className="size-4" />
+        </Kind>
+        <Body
+          title={workload.name}
+          mono
+          detail={
+            containers.length === 0 ? (
+              countLabel(workload.running_containers, "container")
+            ) : (
+              <span className="flex items-center gap-1">
+                {shown.map((container) => (
+                  <Square key={container.id} container={container} />
+                ))}
+                {containers.length > shown.length ? (
+                  <span className="ml-0.5">+{containers.length - shown.length}</span>
+                ) : null}
+              </span>
+            )
+          }
+        />
+        <Running count={workload.running_containers} />
+      </FramedCard>
       <Stack />
     </>
   );
@@ -221,12 +206,36 @@ function IdleMapNode({ data }: NodeProps<IdleNode>) {
   );
 }
 
-function Face({ nodeId, children }: { nodeId: string; children: ReactNode }) {
+function FramedCard({
+  nodeId,
+  name,
+  open,
+  children,
+}: {
+  nodeId: string;
+  name: string;
+  open: LinkProps;
+  children: ReactNode;
+}) {
   const frame = useContext(MapFocusContext);
   return (
-    <button type="button" onClick={() => frame(nodeId)} className={cardFace}>
-      {children}
-    </button>
+    <div className={cn(shell, "relative")}>
+      <button
+        type="button"
+        onClick={() => frame(nodeId)}
+        className={cn("flex min-w-0 flex-1 items-stretch pr-8", press)}
+      >
+        {children}
+      </button>
+      <Link
+        {...open}
+        draggable={false}
+        aria-label={`Open ${name}`}
+        className="absolute top-1 right-1 flex size-7 items-center justify-center text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ArrowUpRight className="size-3.5" aria-hidden="true" />
+      </Link>
+    </div>
   );
 }
 
