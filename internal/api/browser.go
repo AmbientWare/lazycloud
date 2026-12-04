@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -25,18 +26,16 @@ const (
 
 func (s *server) startSignIn(w http.ResponseWriter, r *http.Request) {
 	returnTo := r.URL.Query().Get("return_to")
-	if cookie, err := r.Cookie(SessionCookie); err == nil && cookie.Value != "" {
-		if _, err := s.owners.Identity.AuthenticateSession(r.Context(), cookie.Value); err == nil {
-			if identity.CheckReturnPath(returnTo) != nil {
-				signInFailed(w, r, "invalid_return_to")
-				return
-			}
-			if returnTo == "" {
-				returnTo = signInDefaultPath
-			}
-			http.Redirect(w, r, returnTo, http.StatusSeeOther) //nolint:gosec // CheckReturnPath allows only a path on this origin.
+	if _, err := s.sessionPrincipal(r); err == nil {
+		if identity.CheckReturnPath(returnTo) != nil {
+			signInFailed(w, r, "invalid_return_to")
 			return
 		}
+		if returnTo == "" {
+			returnTo = signInDefaultPath
+		}
+		http.Redirect(w, r, returnTo, http.StatusSeeOther) //nolint:gosec // CheckReturnPath allows only a path on this origin.
+		return
 	}
 	start, err := s.owners.Identity.BeginSignIn(returnTo)
 	switch {
@@ -100,6 +99,38 @@ func (s *server) completeSignIn(w http.ResponseWriter, r *http.Request) {
 		target = signInDefaultPath
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (s *server) signInToApp(w http.ResponseWriter, r *http.Request) {
+	principal, err := s.sessionPrincipal(r)
+	if errors.Is(err, identity.ErrUnauthenticated) {
+		http.Redirect(w, r, signInStartPath+"?return_to="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+		return
+	}
+	var target string
+	if err == nil {
+		query := r.URL.Query()
+		target, err = s.owners.Edge.AppSignIn(r.Context(), principal, query.Get("host"), query.Get("state"))
+	}
+	switch {
+	case errors.Is(err, edge.ErrNoApp):
+		signInFailed(w, r, "app_not_found")
+	case errors.Is(err, identity.ErrForbidden), errors.Is(err, identity.ErrNotFound):
+		signInFailed(w, r, "app_forbidden")
+	case err != nil:
+		s.logger.ErrorContext(r.Context(), "sign in to app", "error", err)
+		signInFailed(w, r, "provider_unavailable")
+	default:
+		http.Redirect(w, r, target, http.StatusSeeOther) //nolint:gosec // AppSignIn builds the address from a route the edge serves.
+	}
+}
+
+func (s *server) sessionPrincipal(r *http.Request) (identity.Principal, error) {
+	cookie, err := r.Cookie(SessionCookie)
+	if err != nil || cookie.Value == "" {
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+	return s.owners.Identity.AuthenticateSession(r.Context(), cookie.Value)
 }
 
 func signInFailed(w http.ResponseWriter, r *http.Request, reason string) {

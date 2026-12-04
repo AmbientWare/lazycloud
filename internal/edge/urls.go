@@ -3,6 +3,7 @@ package edge
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -71,11 +72,15 @@ func (u URLs) Domain(hostname, route string) string {
 	return u.build(hostname, route)
 }
 
-func (u URLs) hostLabel(host string) (string, bool) {
+func hostName(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+func (u URLs) hostLabel(host string) (string, bool) {
+	host = hostName(host)
 	label, ok := strings.CutSuffix(host, "."+u.base)
 	if !ok || label == "" || strings.Contains(label, ".") {
 		return host, false
@@ -105,4 +110,31 @@ func cutLast(s, sep string) (string, string, bool) {
 		return s, "", false
 	}
 	return s[:i], s[i+len(sep):], true
+}
+
+// DropCookies removes the cookies drop names from a request's headers. The
+// rest pass as they were sent: a workload's cookie may hold a value Go's
+// cookie parser would reject or rewrite.
+func DropCookies(header http.Header, drop func(name string) bool) {
+	var kept []string
+	dropped := false
+	for _, line := range header.Values("Cookie") {
+		for pair := range strings.SplitSeq(line, ";") {
+			pair = strings.TrimSpace(pair)
+			name, _, _ := strings.Cut(pair, "=")
+			switch {
+			case drop(name):
+				dropped = true
+			case pair != "":
+				kept = append(kept, pair)
+			}
+		}
+	}
+	if !dropped {
+		return
+	}
+	header.Del("Cookie")
+	if len(kept) > 0 {
+		header.Set("Cookie", strings.Join(kept, "; "))
+	}
 }

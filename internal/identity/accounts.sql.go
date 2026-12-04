@@ -12,6 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const authenticateAppSession = `-- name: AuthenticateAppSession :one
+select s.user_id, u.email, u.is_admin
+from app_sessions a
+join sessions s on s.id = a.session_id
+join users u on u.id = s.user_id
+where a.token_hash = $1 and a.host = $2 and a.expires_at > now()
+  and s.expires_at > now() and u.status = 'active'
+`
+
+type AuthenticateAppSessionParams struct {
+	TokenHash []byte
+	Host      string
+}
+
+type AuthenticateAppSessionRow struct {
+	UserID  uuid.UUID
+	Email   *string
+	IsAdmin bool
+}
+
+func (q *Queries) AuthenticateAppSession(ctx context.Context, arg AuthenticateAppSessionParams) (AuthenticateAppSessionRow, error) {
+	row := q.db.QueryRow(ctx, authenticateAppSession, arg.TokenHash, arg.Host)
+	var i AuthenticateAppSessionRow
+	err := row.Scan(&i.UserID, &i.Email, &i.IsAdmin)
+	return i, err
+}
+
 const authenticateSession = `-- name: AuthenticateSession :one
 with renewed as (
     update sessions s
@@ -68,6 +95,28 @@ func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) (*string, err
 	var workos_session_id *string
 	err := row.Scan(&workos_session_id)
 	return workos_session_id, err
+}
+
+const insertAppSession = `-- name: InsertAppSession :exec
+insert into app_sessions (session_id, host, code_hash, expires_at)
+values ($1, $2, $3, $4)
+`
+
+type InsertAppSessionParams struct {
+	SessionID uuid.UUID
+	Host      string
+	CodeHash  []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) InsertAppSession(ctx context.Context, arg InsertAppSessionParams) error {
+	_, err := q.db.Exec(ctx, insertAppSession,
+		arg.SessionID,
+		arg.Host,
+		arg.CodeHash,
+		arg.ExpiresAt,
+	)
+	return err
 }
 
 const insertSession = `-- name: InsertSession :one
@@ -156,6 +205,19 @@ func (q *Queries) OwnedWorkspace(ctx context.Context, userID uuid.UUID) (OwnedWo
 	return i, err
 }
 
+const pruneAppSessions = `-- name: PruneAppSessions :execrows
+delete from app_sessions
+where id in (select p.id from app_sessions p where p.expires_at < now() order by p.expires_at limit $1)
+`
+
+func (q *Queries) PruneAppSessions(ctx context.Context, rowLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAppSessions, rowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pruneSessions = `-- name: PruneSessions :execrows
 delete from sessions
 where id in (select p.id from sessions p where p.expires_at < now() order by p.expires_at limit $1)
@@ -163,6 +225,32 @@ where id in (select p.id from sessions p where p.expires_at < now() order by p.e
 
 func (q *Queries) PruneSessions(ctx context.Context, rowLimit int32) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneSessions, rowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const redeemAppSession = `-- name: RedeemAppSession :execrows
+update app_sessions
+set token_hash = $1, code_hash = null, expires_at = $2
+where code_hash = $3 and host = $4 and expires_at > now()
+`
+
+type RedeemAppSessionParams struct {
+	TokenHash []byte
+	ExpiresAt time.Time
+	CodeHash  []byte
+	Host      string
+}
+
+func (q *Queries) RedeemAppSession(ctx context.Context, arg RedeemAppSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redeemAppSession,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.CodeHash,
+		arg.Host,
+	)
 	if err != nil {
 		return 0, err
 	}

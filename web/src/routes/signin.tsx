@@ -15,6 +15,8 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   invalid_return_to: "That sign-in link was malformed. Try again.",
   account_disabled: "This account is disabled. Ask an administrator to re-enable it.",
   provider_unavailable: "Signing in is unavailable right now. Try again shortly.",
+  app_not_found: "That app is not here any more, or it does not ask for sign-in.",
+  app_forbidden: "This account is not a member of the workspace that owns that app.",
   provider_refused: "Signing in was refused. Try again, and contact support if it keeps happening.",
 };
 
