@@ -4,7 +4,7 @@
 from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Any, Literal
-from pydantic import AwareDatetime, Base64Bytes, ConfigDict, Field, RootModel
+from pydantic import AnyUrl, AwareDatetime, Base64Bytes, ConfigDict, Field, RootModel
 from lazycloud.contracts import APIModel
 from uuid import UUID
 from typing_extensions import TypeAliasType
@@ -37,6 +37,13 @@ class AppName(RootModel[str]):
 
 class WorkloadName(RootModel[str]):
     root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
+
+
+class SignedOut(APIModel):
+    continue_url: Annotated[
+        AnyUrl | None,
+        Field(description="Where the browser goes to end the sign-in provider's session."),
+    ] = None
 
 
 class UserStatus(str, Enum):

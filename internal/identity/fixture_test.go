@@ -27,7 +27,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool := dbtest.New(t)
-	wos := identitytest.NewWorkOS(t, publicURL+SignInCallbackPath)
+	wos := identitytest.NewWorkOS(t, publicURL)
 	return &fixture{t: t, pool: pool, wos: wos, id: NewIdentity(pool, Config{PublicURL: publicURL, WorkOS: WorkOSConfig{
 		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
 	}})}

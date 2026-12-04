@@ -42,9 +42,8 @@ function readSession(): Promise<Schemas["Me"]> {
   return ok(api.GET("/v1/me"));
 }
 
-export async function signOut(): Promise<null> {
-  await ok(api.DELETE("/v1/sessions/current"));
-  return null;
+export function signOut(): Promise<Schemas["SignedOut"]> {
+  return ok(api.DELETE("/v1/sessions/current"));
 }
 
 const devicePath = (userCode: string) => ({ params: { path: { user_code: userCode } } });

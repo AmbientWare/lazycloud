@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
 import type { Schemas } from "@/lib/api/client";
+import { workloadRouteParams } from "@/lib/workload-route";
 
 export function ResourceWorkloadLinks({
   workspace,
@@ -25,7 +26,7 @@ export function ResourceWorkloadLinks({
         <Link
           key={`${workload.app}:${workload.kind}:${workload.name}`}
           to="/w/$workspace/apps/$app/workloads/$kind/$name"
-          params={{ workspace, app: workload.app, kind: workload.kind, name: workload.name }}
+          params={workloadRouteParams(workspace, workload)}
           className="interactive-link inline-flex min-w-0 items-center gap-1 text-foreground"
           title={`${workload.app} / ${workload.name}`}
         >

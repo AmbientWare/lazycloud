@@ -117,6 +117,8 @@ export const workspaceQueryKeys = {
     lists: (workspace: string) => [...workspaceRoot(workspace), "containers", "list"] as const,
     list: (workspace: string, { app, kind, name }: WorkloadRef, live: boolean) =>
       [...workspaceRoot(workspace), "containers", "list", { app, kind, name, live }] as const,
+    live: (workspace: string) =>
+      [...workspaceRoot(workspace), "containers", "list", "live"] as const,
     details: (workspace: string) => [...workspaceRoot(workspace), "containers", "detail"] as const,
     detail: (workspace: string, containerId: string) =>
       [...workspaceRoot(workspace), "containers", "detail", containerId] as const,

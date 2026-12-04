@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
+
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
@@ -183,8 +185,12 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.id.SignOut(ctx, p); err != nil {
+	leave, err := f.id.SignOut(ctx, p)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if leave == nil || f.wos.CheckedSignOutSession(*leave) != identitytest.SessionBegunBy("browser-1") {
+		t.Fatalf("sign-out leaves the WorkOS session of that sign-in open: %v", leave)
 	}
 	if _, err := f.id.AuthenticateSession(ctx, first); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("signed-out session: %v", err)
@@ -201,7 +207,7 @@ func TestSignOutEndsOnlyThatSession(t *testing.T) {
 		t.Fatal("a used session near its maximum age does not expire at that age")
 	}
 	token := f.tokenPrincipal("nine@example.com", "")
-	if err := f.id.SignOut(ctx, token); apitypes.CodeOf(err) != apitypes.Conflict {
+	if _, err := f.id.SignOut(ctx, token); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("token sign-out: %v", err)
 	}
 	dbtest.Exec(t, f.pool, "update sessions set expires_at = now() - interval '1 second'")

@@ -97,7 +97,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal("the change hub did not start listening")
 	}
 
-	wos := identitytest.NewWorkOS(t, dashboardURL+identity.SignInCallbackPath)
+	wos := identitytest.NewWorkOS(t, dashboardURL)
 	id := identity.NewIdentity(pool, identity.Config{PublicURL: dashboardURL, WorkOS: identity.WorkOSConfig{
 		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
 	}})

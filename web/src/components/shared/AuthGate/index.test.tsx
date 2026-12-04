@@ -105,9 +105,7 @@ it("redeems a callback under StrictMode, decodes its destination once and clears
 
 it("signs out by ending the session and clearing every cached answer", async () => {
   fetchMock.mockImplementation(async (input) =>
-    (input as Request).method === "DELETE"
-      ? new Response(null, { status: 204 })
-      : Response.json(session),
+    (input as Request).method === "DELETE" ? Response.json({}) : Response.json(session),
   );
   const router = await renderSession("/dashboard");
   await screen.findByText("Account user-1");

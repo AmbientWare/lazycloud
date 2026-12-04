@@ -33,7 +33,7 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: currentSessionQueryOptions().queryKey });
       onClose();
-      router.history.push(`/w/${encodeURIComponent(created.name)}/apps`);
+      router.history.push(`/w/${encodeURIComponent(created.name)}/map`);
     },
   });
 

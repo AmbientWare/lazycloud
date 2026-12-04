@@ -1,0 +1,76 @@
+.workspace-map {
+  --xy-background-color: var(--background);
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-edge-stroke: var(--border);
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-color: var(--muted-foreground);
+  --xy-controls-button-color-hover: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: none;
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-node-background-color: var(--border);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--background) 70%, transparent);
+  --xy-attribution-background-color: transparent;
+}
+
+.workspace-map .react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.workspace-map .react-flow__node {
+  cursor: pointer;
+}
+
+.workspace-map .react-flow__node,
+.workspace-map .react-flow__edge {
+  transition: opacity 200ms ease;
+}
+
+.workspace-map .map-dim {
+  opacity: 0.3;
+}
+
+.workspace-map .react-flow__controls,
+.workspace-map .react-flow__minimap {
+  border: 1px solid var(--border);
+}
+
+[data-glide] .workspace-map .react-flow__node {
+  transition:
+    transform 600ms cubic-bezier(0.65, 0, 0.35, 1),
+    opacity 200ms ease;
+}
+
+[data-hold] .workspace-map .react-flow__viewport {
+  transition: transform 600ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+[data-glide] .workspace-map .react-flow__edge-path {
+  transition: d 600ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.workspace-map .map-node {
+  pointer-events: all;
+  width: calc(100% / var(--map-scale));
+  height: calc(100% / var(--map-scale));
+  transform: scale(var(--map-scale));
+  transform-origin: 0 0;
+}
+
+.workspace-map .map-node[data-state="stopped"] {
+  opacity: 0.45;
+  transition: opacity 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-map .react-flow__viewport,
+  .workspace-map .react-flow__node,
+  .workspace-map .react-flow__edge,
+  .workspace-map .react-flow__edge-path,
+  .workspace-map .map-node {
+    animation: none;
+    transition: none;
+  }
+}
