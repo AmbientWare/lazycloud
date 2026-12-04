@@ -331,6 +331,15 @@
   color: color-mix(in oklab, var(--foreground) 82%, transparent);
 }
 
+:is(.text-display, .text-title) em {
+  font-style: normal;
+  font-size: 0.88em;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--brand);
+}
+
 .micro-label {
   font-size: var(--text-2xs);
   font-weight: 500;
