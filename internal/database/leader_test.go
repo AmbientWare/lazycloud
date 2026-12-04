@@ -18,6 +18,7 @@ import (
 
 type candidate struct {
 	leading atomic.Bool
+	lost    atomic.Int32
 	stop    context.CancelFunc
 }
 
@@ -33,29 +34,34 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		c := &candidate{stop: cancel}
 		candidates[n] = c
+		leading := func(leads bool) {
+			c.leading.Store(leads)
+			if !leads {
+				c.lost.Add(1)
+			}
+		}
 		wg.Go(func() {
-			if err := database.Lead(ctx, pool, "test_leader", check, retry, c.leading.Store, logger); err != nil {
+			if err := database.Lead(ctx, pool, "test_leader", check, retry, leading, logger); err != nil {
 				t.Error(err)
 			}
 		})
 		defer cancel()
 	}
-	leaders := func() []int {
-		var out []int
-		for n, c := range candidates {
-			if c.leading.Load() {
-				out = append(out, n)
-			}
-		}
-		return out
-	}
-	waitFor := func(step string, done func() bool) {
+	leader := func(step string, done func(int) bool) int {
 		t.Helper()
-		testkit.Await(t, step, func() ([]int, bool) { return leaders(), done() })
+		leaders := testkit.Await(t, step, func() ([]int, bool) {
+			var out []int
+			for n, c := range candidates {
+				if c.leading.Load() {
+					out = append(out, n)
+				}
+			}
+			return out, len(out) == 1 && done(out[0])
+		})
+		return leaders[0]
 	}
 
-	waitFor("start", func() bool { return len(leaders()) == 1 })
-	first := leaders()[0]
+	first := leader("one candidate leads", func(int) bool { return true })
 
 	if _, err := pool.Exec(t.Context(), `select pg_terminate_backend(l.pid) from pg_locks l
 		join pg_database d on d.oid = l.database
@@ -63,11 +69,13 @@ func TestLeadElectsOneAndHandsOver(t *testing.T) {
 		  and d.datname = current_database()`); err != nil {
 		t.Fatal(err)
 	}
-	second := 1 - first
-	waitFor("after the session ended", func() bool { l := leaders(); return len(l) == 1 && l[0] == second })
+	// Either candidate may win the lock the ended session released.
+	next := leader("the leader whose session ended steps down and one candidate leads", func(int) bool {
+		return candidates[first].lost.Load() > 0
+	})
 
-	candidates[second].stop()
-	waitFor("after the leader stopped", func() bool { l := leaders(); return len(l) == 1 && l[0] == first })
+	candidates[next].stop()
+	leader("the other candidate leads after the leader stopped", func(n int) bool { return n != next })
 }
 
 // Names and markers cover both signs of the 64-bit key, whose high half
