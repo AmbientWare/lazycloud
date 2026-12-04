@@ -83,8 +83,6 @@ function accountTerm(catalog: PricingCatalog): string {
   return `New accounts get ${formatCostNanos(catalog.trial.amount_nanos)} in one-time trial credit, valid for ${catalog.trial.duration_days} days. Without a saved card, the limit is ${countLabel(terms.max_concurrent_cpu_containers, "CPU container")} and ${countLabel(terms.max_concurrent_gpus, "GPU card")} at once, using ${terms.gpu_types.join(", ")}. Add a card and credit to use all offered GPU models on any plan, subject to availability. Monthly plan credit expires at the end of the billing period. Purchased credit never expires.`;
 }
 
-const sectionTitle = "text-heading text-balance [&_em]:text-brand [&_em]:not-italic";
-
 function MarketingPricing() {
   const [meter, setMeter] = useState<Meter>("hour");
   const fleetRatesId = useId();
@@ -165,7 +163,7 @@ function MarketingPricing() {
         >
           <div className={shell}>
             <MarketingReveal className="mb-5 max-w-2xl">
-              <h2 className={sectionTitle}>Pricing plans</h2>
+              <h2 className="text-heading text-balance">Pricing plans</h2>
             </MarketingReveal>
             {catalog ? (
               <>

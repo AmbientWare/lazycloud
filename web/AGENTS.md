@@ -63,9 +63,10 @@ scenes read theme variables with `getComputedStyle` or take colors from
 - Website type: the same fonts and dashboard sizes for copy, plus
   `text-display` (hero), `text-title` (section and page headings) and
   `text-heading` (sub-sections), which carry their own leading, tracking
-  and weight. Lead copy is `text-base sm:text-lg leading-relaxed` within
-  `max-w-prose`. Card headings are `text-xl font-medium tracking-tight`.
-  Product previews are miniatures and may use `text-3xs`.
+  and weight. An `<em>` in a `text-display` or `text-title` heading is its
+  cyan uppercase accent. Lead copy is `text-base sm:text-lg leading-relaxed`
+  within `max-w-prose`. Card headings are `text-xl font-medium
+  tracking-tight`. Product previews are miniatures and may use `text-3xs`.
 - Surfaces: `bg-background` for the page, `.panel` (card fill and one
   border) for every framed region, `bg-popover` with `shadow-lg` for
   overlays only, `bg-muted` for inputs and inline fills. Corners are square
