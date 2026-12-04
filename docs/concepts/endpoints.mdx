@@ -113,8 +113,9 @@ can stream a response; see [Streaming](/concepts/streaming).
 
 All three require `Authorization: Bearer <token>` with an
 [access token](/platform/auth#ci-and-scripts) for the workspace, and the Python
-clients send your sign-in. `authorized=False` makes the URL public, leaving
-access control to your code.
+clients send your sign-in. A browser that opens the URL signs in to LazyCloud
+instead and is let through when the person is a member of the workspace.
+`authorized=False` makes the URL public, leaving access control to your code.
 
 ## Handle more requests at once
 

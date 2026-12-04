@@ -72,3 +72,24 @@ delete from sessions where id = @id returning workos_session_id;
 -- name: PruneSessions :execrows
 delete from sessions
 where id in (select p.id from sessions p where p.expires_at < now() order by p.expires_at limit @row_limit);
+
+-- name: InsertAppSession :exec
+insert into app_sessions (session_id, host, code_hash, expires_at)
+values (@session_id, @host, @code_hash, @expires_at);
+
+-- name: RedeemAppSession :execrows
+update app_sessions
+set token_hash = @token_hash, code_hash = null, expires_at = @expires_at
+where code_hash = @code_hash and host = @host and expires_at > now();
+
+-- name: AuthenticateAppSession :one
+select s.user_id, u.email, u.is_admin
+from app_sessions a
+join sessions s on s.id = a.session_id
+join users u on u.id = s.user_id
+where a.token_hash = @token_hash and a.host = @host and a.expires_at > now()
+  and s.expires_at > now() and u.status = 'active';
+
+-- name: PruneAppSessions :execrows
+delete from app_sessions
+where id in (select p.id from app_sessions p where p.expires_at < now() order by p.expires_at limit @row_limit);

@@ -91,6 +91,7 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+signInStartPath, s.startSignIn)
 	mux.HandleFunc("GET "+identity.SignInCallbackPath, s.completeSignIn)
+	mux.HandleFunc("GET "+edge.AppSignInPath, s.signInToApp)
 	mux.HandleFunc("POST /webhooks/resend", s.receiveResendWebhook)
 	mux.HandleFunc("POST /webhooks/stripe", s.receiveStripeWebhook)
 	s.installRoutes(mux)
@@ -261,12 +262,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 			return
 		}
-		cookie, err := r.Cookie(SessionCookie)
-		if err != nil || cookie.Value == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		p, err := s.owners.Identity.AuthenticateSession(r.Context(), cookie.Value)
+		p, err := s.sessionPrincipal(r)
 		if errors.Is(err, identity.ErrUnauthenticated) {
 			next.ServeHTTP(w, r)
 			return

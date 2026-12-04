@@ -21,6 +21,7 @@ const (
 type authKey struct {
 	token     [sha256.Size]byte
 	workspace uuid.UUID
+	host      string
 }
 
 type authCache struct {
@@ -37,11 +38,21 @@ func bearerToken(r *http.Request) string {
 }
 
 func (e *Edge) authorize(ctx context.Context, r *http.Request, w *workload) error {
-	token := bearerToken(r)
+	token, host, authenticate := bearerToken(r), "", e.identity.Authenticate
 	if token == "" {
-		return identity.ErrUnauthenticated
+		cookie, err := r.Cookie(appCookie)
+		if err != nil || cookie.Value == "" {
+			return identity.ErrUnauthenticated
+		}
+		if !e.fromOwnPage(r) {
+			return errCrossOrigin
+		}
+		token, host = cookie.Value, hostName(r.Host)
+		authenticate = func(ctx context.Context, token string) (identity.Principal, error) {
+			return e.identity.AuthenticateAppSession(ctx, token, host)
+		}
 	}
-	key := authKey{token: sha256.Sum256([]byte(token)), workspace: uuid.UUID(w.workspace)}
+	key := authKey{token: sha256.Sum256([]byte(token)), workspace: uuid.UUID(w.workspace), host: host}
 	now := time.Now()
 	e.auth.mu.Lock()
 	expires, cached := e.auth.entries[key]
@@ -49,7 +60,7 @@ func (e *Edge) authorize(ctx context.Context, r *http.Request, w *workload) erro
 	if cached && now.Before(expires) {
 		return nil
 	}
-	principal, err := e.identity.Authenticate(ctx, token)
+	principal, err := authenticate(ctx, token)
 	if err != nil {
 		return err
 	}

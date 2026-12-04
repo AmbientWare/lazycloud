@@ -234,11 +234,8 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		return
 	}
 	platformTokenConsumed := t.authorized()
-	if platformTokenConsumed {
-		if err := e.authorize(ctx, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName}); err != nil {
-			e.failPod(w, r, err)
-			return
-		}
+	if platformTokenConsumed && e.turnedAway(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName}) {
+		return
 	}
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/edge"
@@ -33,15 +32,5 @@ func (s *server) serveWorkload(kind apitypes.WorkloadKind) http.HandlerFunc {
 
 func stripCredentials(r *http.Request) {
 	r.Header.Del("Authorization")
-	cookies := r.Cookies()
-	r.Header.Del("Cookie")
-	var kept []string
-	for _, c := range cookies {
-		if c.Name != SessionCookie {
-			kept = append(kept, c.String())
-		}
-	}
-	if len(kept) > 0 {
-		r.Header.Set("Cookie", strings.Join(kept, "; "))
-	}
+	edge.DropCookies(r.Header, func(name string) bool { return name == SessionCookie })
 }

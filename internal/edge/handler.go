@@ -48,11 +48,8 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.fail(w, r, err)
 		return
 	}
-	if t.authorized {
-		if err := e.authorize(ctx, r, t.workload); err != nil {
-			e.fail(w, r, err)
-			return
-		}
+	if t.authorized && e.turnedAway(w, r, t.workload) {
+		return
 	}
 	e.serveTarget(w, r, t, t.authorized)
 }
@@ -104,6 +101,8 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 	case errors.Is(err, identity.ErrForbidden), errors.Is(err, identity.ErrNotFound):
 		writeError(w, http.StatusForbidden, "the token cannot reach this workspace")
+	case errors.Is(err, errCrossOrigin):
+		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, errTooManyWait):
 		writeError(w, http.StatusTooManyRequests, "endpoint request buffer is full")
 	case errors.Is(err, errNoCapacity):
@@ -306,6 +305,7 @@ func (e *Edge) requestHead(r *http.Request, platformTokenConsumed, upgrade bool,
 	header := r.Header.Clone()
 	header.Set(RequestIDHeader, request.String())
 	hostproto.DropHopHeaders(header)
+	DropCookies(header, isGateCookie)
 	if upgrade {
 		header.Set("Connection", "Upgrade")
 		header.Set("Upgrade", r.Header.Get("Upgrade"))

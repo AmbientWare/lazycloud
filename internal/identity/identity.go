@@ -144,6 +144,9 @@ type Identity struct {
 	usage   map[TokenID]time.Time
 }
 
+// PublicURL is the dashboard origin.
+func (i *Identity) PublicURL() string { return i.cfg.PublicURL }
+
 func NewIdentity(pool *pgxpool.Pool, cfg Config) *Identity {
 	return &Identity{
 		pool: pool, queries: New(pool), cfg: cfg,
@@ -401,14 +404,18 @@ func userIDByEmail(ctx context.Context, q *Queries, email string) (UserID, error
 	return UserID(user.ID), nil
 }
 
-// Housekeeping removes expired sessions and device codes, and feedback
-// deleted more than a day ago. It is bounded per call; the scheduler runs it
-// periodically.
+// Housekeeping removes expired sessions, app sessions and device codes, and
+// feedback deleted more than a day ago. It is bounded per call; the
+// scheduler runs it periodically.
 func (i *Identity) Housekeeping(ctx context.Context, logger *slog.Logger) error {
 	const limit = 1000
 	sessions, err := i.queries.PruneSessions(ctx, limit)
 	if err != nil {
 		return fmt.Errorf("prune sessions: %w", err)
+	}
+	appSessions, err := i.queries.PruneAppSessions(ctx, limit)
+	if err != nil {
+		return fmt.Errorf("prune app sessions: %w", err)
 	}
 	codes, err := i.queries.PruneDeviceCodes(ctx, limit)
 	if err != nil {
@@ -418,8 +425,8 @@ func (i *Identity) Housekeeping(ctx context.Context, logger *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("prune feedback: %w", err)
 	}
-	if sessions > 0 || codes > 0 || feedback > 0 {
-		logger.InfoContext(ctx, "identity housekeeping", "sessions", sessions, "device_codes", codes, "feedback", feedback)
+	if sessions > 0 || appSessions > 0 || codes > 0 || feedback > 0 {
+		logger.InfoContext(ctx, "identity housekeeping", "sessions", sessions, "app_sessions", appSessions, "device_codes", codes, "feedback", feedback)
 	}
 	return nil
 }
