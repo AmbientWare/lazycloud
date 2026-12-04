@@ -7,10 +7,9 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import TypedDict, assert_never
 
 from pydantic import ValidationError
-from typing_extensions import assert_never
 
 from lazycloud._shared.app_slug import validate_app_slug
 from lazycloud._shared.http.client_manifests import (

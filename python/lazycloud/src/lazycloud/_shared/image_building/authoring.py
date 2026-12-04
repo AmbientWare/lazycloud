@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from enum import StrEnum
+
 from pydantic import Field
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud.contracts import ContractModel
 
 
-class ImageBuildStepKind(StringEnum):
+class ImageBuildStepKind(StrEnum):
     Shell = "shell"
     Pip = "pip"
     UvProject = "uv_project"
@@ -16,8 +17,7 @@ class ImageBuildStepKind(StringEnum):
     Micromamba = "micromamba"
 
 
-class PythonVersion(StringEnum):
-    Py310 = "3.10"
+class PythonVersion(StrEnum):
     Py311 = "3.11"
     Py312 = "3.12"
     Py313 = "3.13"
@@ -37,7 +37,7 @@ PROJECT_BUILD_STEP_KINDS = frozenset(
 )
 
 
-class LinuxArchitecture(StringEnum):
+class LinuxArchitecture(StrEnum):
     Amd64 = "amd64"
     Arm64 = "arm64"
 

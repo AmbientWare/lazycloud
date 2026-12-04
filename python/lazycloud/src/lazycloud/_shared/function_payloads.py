@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import io
 import pickle
+from enum import StrEnum
 from typing import Any
 
 import cloudpickle
 
-from lazycloud._shared.enums import StringEnum
 
-
-class FunctionPayloadEncoding(StringEnum):
+class FunctionPayloadEncoding(StrEnum):
     Json = "json"
     Cloudpickle = "cloudpickle"
 

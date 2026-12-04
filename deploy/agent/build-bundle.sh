@@ -34,7 +34,7 @@ mkdir -p "$out/$version"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.1}"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
 
 IFS=, read -r -a arch_list <<<"$arches"
 for arch in "${arch_list[@]}"; do

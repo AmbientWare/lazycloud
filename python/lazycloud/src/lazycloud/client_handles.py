@@ -3,13 +3,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from enum import StrEnum
+from typing import Any, assert_never, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
-from typing_extensions import assert_never
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud._shared.http.client_manifests import ClientContract
 from lazycloud._shared.serialization import to_json_value
 from lazycloud.abstractions.http_calls import EndpointResponse, request_timeout, send_request
@@ -35,7 +34,7 @@ class ClientHandleError(SdkError):
     pass
 
 
-class ResourceKind(StringEnum):
+class ResourceKind(StrEnum):
     Function = "function"
     Endpoint = "endpoint"
     Asgi = "asgi"

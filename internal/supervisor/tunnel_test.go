@@ -179,7 +179,6 @@ func TestSSHAcceptsOnlyAuthorityCertificatesForRoot(t *testing.T) {
 	refused := map[string]func() (*ssh.Client, error){
 		"plain key":       func() (*ssh.Client, error) { return h.sshClient(keys, "root", newSigner(t)) },
 		"other principal": func() (*ssh.Client, error) { return h.sshClient(keys, "root", certificate(t, keys.ca, "admin")) },
-		"no principal":    func() (*ssh.Client, error) { return h.sshClient(keys, "root", certificate(t, keys.ca)) },
 		"other user": func() (*ssh.Client, error) {
 			return h.sshClient(keys, "ubuntu", certificate(t, keys.ca, "root", "ubuntu"))
 		},

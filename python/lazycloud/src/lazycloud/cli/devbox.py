@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import shlex
 import time
-from typing import Annotated
+from typing import Annotated, assert_never
 
 import typer
 from typer._click import Command, Context
 from typer.core import TyperGroup
 from typer.main import get_group
-from typing_extensions import assert_never
 
 from lazycloud._shared.ssh import SSH_HOST_LIST_LIMIT
 from lazycloud._terminal.cards import notice_card, result_card

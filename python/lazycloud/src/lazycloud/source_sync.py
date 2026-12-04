@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from pathspec import PathSpec
+from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
 from lazycloud.terminal import humanize_bytes
 
@@ -278,15 +279,15 @@ def _archive_path(prefix: tuple[str, ...], relative_path: str) -> str:
     return path.as_posix()
 
 
-def _compile_patterns(patterns: Sequence[str]) -> PathSpec:
-    return PathSpec.from_lines("gitwildmatch", patterns)
+def _compile_patterns(patterns: Sequence[str]) -> PathSpec[GitIgnoreSpecPattern]:
+    return PathSpec.from_lines(GitIgnoreSpecPattern, patterns)
 
 
-def _matches(spec: PathSpec, relative_path: str, *, directory: bool) -> bool:
+def _matches(spec: PathSpec[GitIgnoreSpecPattern], relative_path: str, *, directory: bool) -> bool:
     normalized = _normalize_relative_path(relative_path)
     if not normalized:
         return False
-    # A trailing slash is how gitwildmatch tells `build/` (directory only) from a
+    # A trailing slash is how gitignore syntax tells `build/` (directory only) from a
     # file of the same name, and lets a pruned directory take its contents with it.
     return spec.match_file(f"{normalized}/" if directory else normalized)
 

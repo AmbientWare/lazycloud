@@ -279,7 +279,8 @@ func (s *stripeProvider) disputed(ctx context.Context, charge string) (int64, er
 			return 0, fmt.Errorf("list disputes of %s: %w", charge, err)
 		}
 		switch d.Status {
-		case stripe.DisputeStatusNeedsResponse, stripe.DisputeStatusUnderReview, stripe.DisputeStatusLost:
+		case stripe.DisputeStatusNeedsResponse, stripe.DisputeStatusUnderReview, stripe.DisputeStatusLost,
+			stripe.DisputeStatusAppealNeedsResponse, stripe.DisputeStatusAppealUnderReview:
 			total += d.Amount
 		case stripe.DisputeStatusWon, stripe.DisputeStatusWarningClosed, stripe.DisputeStatusWarningNeedsResponse,
 			stripe.DisputeStatusWarningUnderReview, stripe.DisputeStatusPrevented:

@@ -24,7 +24,7 @@ variable "SOURCE_DATE_EPOCH" {
 # deploy/images/python-versions.sh prints them for the workflows and
 # build-runtime.sh.
 variable "PYTHON_RELEASES" {
-  default = ["3.10.20", "3.11.15", "3.12.13", "3.13.14", "3.14.6"]
+  default = ["3.11.15", "3.12.13", "3.13.14", "3.14.6"]
 }
 
 function "minor" {

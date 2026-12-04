@@ -4,13 +4,13 @@ import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from time import monotonic
 from typing import Annotated
 
 import typer
 from pydantic import SecretStr
 
-from lazycloud._shared.enums import StringEnum
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.errors import ClientError
@@ -62,7 +62,7 @@ def resolve_login_endpoint(endpoint: str | None, existing: ClientProfile) -> str
     return existing.resolved_endpoint()
 
 
-class LoginTokenSource(StringEnum):
+class LoginTokenSource(StrEnum):
     Provided = "provided"
     Environment = "environment"
     Device = "device"

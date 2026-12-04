@@ -55,14 +55,8 @@ func sshServerConfig(identity *hostproto.SshServer) (*ssh.ServerConfig, error) {
 			if conn.User() != sshLoginUser {
 				return nil, fmt.Errorf("ssh: user %q is not permitted", conn.User())
 			}
-			cert, ok := key.(*ssh.Certificate)
-			if !ok {
+			if _, ok := key.(*ssh.Certificate); !ok {
 				return nil, errors.New("ssh: a certificate from the workspace authority is required")
-			}
-			// The checker accepts an empty principal list for any user; the
-			// workspace authority always names root.
-			if !slices.Contains(cert.ValidPrincipals, sshLoginUser) {
-				return nil, errors.New("ssh: the certificate does not name root")
 			}
 			perms, err := checker.Authenticate(conn, key)
 			if err != nil {

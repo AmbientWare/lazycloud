@@ -43,7 +43,7 @@ func pipBoundaryFlags() []string {
 // image support.
 func PythonVersions() []string {
 	return []string{
-		string(apitypes.N310), string(apitypes.N311), string(apitypes.N312), string(apitypes.N313), string(apitypes.N314),
+		string(apitypes.N311), string(apitypes.N312), string(apitypes.N313), string(apitypes.N314),
 	}
 }
 

@@ -85,7 +85,7 @@ func (d *dockerDaemon) supervise(ctx context.Context, started chan<- error) {
 			case <-ctx.Done():
 				leader.signalGroup(unix.SIGTERM)
 				kill := time.AfterFunc(dockerStopGrace, func() { leader.signalGroup(unix.SIGKILL) })
-				<-exited
+				d.s.log.Info("docker daemon stopped", "code", exitCode(<-exited))
 				kill.Stop()
 				return
 			}

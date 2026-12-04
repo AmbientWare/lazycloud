@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import tomli
 import yaml
 from poetry.core.constraints.version import (
     Version,
@@ -188,7 +188,7 @@ def load_python_project(
             raise ValueError(f"project must contain {lockfile}: {root}")
         files.append(lockfile)
     with manifest.open("rb") as handle:
-        metadata = _Pyproject.model_validate(tomli.load(handle))
+        metadata = _Pyproject.model_validate(tomllib.load(handle))
     if kind is not ImageBuildStepKind.PoetryProject and metadata.project is None:
         raise ValueError(f"pyproject.toml must contain standard [project] metadata: {root}")
     requirements = [metadata.project.requires_python] if metadata.project else []
@@ -220,14 +220,14 @@ def _local_dependencies(
 ) -> tuple[str, ...]:
     if kind is ImageBuildStepKind.UvProject:
         with (root / "uv.lock").open("rb") as handle:
-            lock = _UvLock.model_validate(tomli.load(handle))
+            lock = _UvLock.model_validate(tomllib.load(handle))
         candidates = [
             path for package in lock.package if (path := package.source.local_path()) is not None
         ]
         return _resolve_local_dependencies(root, candidates)
     if kind is ImageBuildStepKind.PoetryProject:
         with (root / "poetry.lock").open("rb") as handle:
-            lock = _PoetryLock.model_validate(tomli.load(handle))
+            lock = _PoetryLock.model_validate(tomllib.load(handle))
         candidates = [
             package.source.url
             for package in lock.package

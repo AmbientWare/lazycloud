@@ -7,7 +7,7 @@
 # fixes file and image timestamps, so one commit builds the same bytes and
 # host binaries stay the same across releases that do not change them.
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.1-trixie@sha256:3b77fc618ec235a1ab412de7737f120dd507c57e8d87de4cbb7994fb94275ed5 AS go
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
 COPY go.mod go.sum ./
@@ -33,7 +33,7 @@ COPY deploy/agent/volume-cache/volume_cache.c /src/volume_cache.c
 RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out-volume-cache.so /src/volume_cache.c -ldl
 
 # GeeseFS mounts volumes on hosts; the script pins its release and digest.
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.1-trixie@sha256:3b77fc618ec235a1ab412de7737f120dd507c57e8d87de4cbb7994fb94275ed5 AS geesefs
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS geesefs
 WORKDIR /src
 COPY deploy/local/fetch-geesefs.sh deploy/local/fetch-geesefs.sh
 RUN deploy/local/fetch-geesefs.sh
@@ -57,7 +57,7 @@ RUN --mount=type=cache,target=/root/.cache/uv deploy/local/build-runtime.sh /out
 # The agent release archive hosts install, laid out as
 # deploy/agent/build-bundle.sh lays it out, with fixed owners, order and
 # times so one commit archives the same bytes.
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.1-trixie@sha256:3b77fc618ec235a1ab412de7737f120dd507c57e8d87de4cbb7994fb94275ed5 AS agent-archive
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS agent-archive
 ARG VERSION=dev
 ARG SOURCE_DATE_EPOCH=0
 COPY --from=go /out/agent /stage/lazycloud-agent
@@ -95,7 +95,7 @@ ENTRYPOINT ["/usr/local/bin/scheduler"]
 
 # The dashboard: the web build's static files, served by unprivileged nginx
 # on port 8080. Bun runs the build as in CI.
-FROM --platform=$BUILDPLATFORM docker.io/oven/bun:1.3.12-debian@sha256:1b709c9dd883fc1af38c210f7ea5222c552a8d470ea73efbd4b8fcfee798a64b AS web-build
+FROM --platform=$BUILDPLATFORM docker.io/oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS web-build
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile

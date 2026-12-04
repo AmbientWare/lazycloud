@@ -84,7 +84,8 @@ func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-h.result:
+		case err := <-h.result:
+			t.Logf("supervisor stopped: %v", err)
 		case <-time.After(testkit.WaitLimit):
 			t.Error("supervisor did not stop")
 		}

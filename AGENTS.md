@@ -88,7 +88,7 @@ constraints.
 - `./check.sh` runs every formatter and linter as CI does; `--fix` applies the
   formatters first.
 - Use uv from the root for Python, Ruff for formatting and Bun for web. SDK
-  and runner support Python 3.10+. Use Pydantic at Python wire boundaries.
+  and runner support Python 3.11+. Use Pydantic at Python wire boundaries.
 - Read consumers before changing contracts, statuses, defaults or ownership.
 - Update the owning AGENTS.md when the user sets a recurring rule.
 

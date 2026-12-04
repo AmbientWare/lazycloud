@@ -2,7 +2,7 @@
 #   filename:  openapi.yaml
 
 from __future__ import annotations
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from pydantic import AnyUrl, AwareDatetime, Base64Bytes, ConfigDict, Field, RootModel
 from lazycloud.contracts import APIModel
@@ -10,7 +10,7 @@ from uuid import UUID
 from typing_extensions import TypeAliasType
 
 
-class ErrorCode(str, Enum):
+class ErrorCode(StrEnum):
     invalid_request = "invalid_request"
     unauthenticated = "unauthenticated"
     forbidden = "forbidden"
@@ -46,12 +46,12 @@ class SignedOut(APIModel):
     ] = None
 
 
-class UserStatus(str, Enum):
+class UserStatus(StrEnum):
     active = "active"
     disabled = "disabled"
 
 
-class FeedbackKind(str, Enum):
+class FeedbackKind(StrEnum):
     feature = "feature"
     bug = "bug"
     support = "support"
@@ -69,7 +69,7 @@ class FeedbackRequest(APIModel):
     ]
 
 
-class PlatformRole(str, Enum):
+class PlatformRole(StrEnum):
     administrator = "administrator"
     member = "member"
 
@@ -82,12 +82,12 @@ class UserUpdate(APIModel):
     status: UserStatus | None = None
 
 
-class WorkspaceState(str, Enum):
+class WorkspaceState(StrEnum):
     active = "active"
     deleting = "deleting"
 
 
-class WorkspaceRole(str, Enum):
+class WorkspaceRole(StrEnum):
     owner = "owner"
     administrator = "administrator"
     member = "member"
@@ -103,7 +103,7 @@ class WorkspaceRequest(APIModel):
     ] = None
 
 
-class TokenStatus(str, Enum):
+class TokenStatus(StrEnum):
     active = "active"
     expired = "expired"
 
@@ -172,7 +172,7 @@ class DeviceTokenRequest(APIModel):
     device_code: Annotated[str, Field(max_length=200, min_length=1)]
 
 
-class DeviceTokenStatus(str, Enum):
+class DeviceTokenStatus(StrEnum):
     pending = "pending"
     slow_down = "slow_down"
     approved = "approved"
@@ -191,7 +191,7 @@ class DeviceTokenResponse(APIModel):
     ]
 
 
-class DeviceCodeStatus(str, Enum):
+class DeviceCodeStatus(StrEnum):
     pending = "pending"
     approved = "approved"
     denied = "denied"
@@ -218,12 +218,12 @@ class MemberList(APIModel):
     members: list[Member]
 
 
-class InvitationRole(str, Enum):
+class InvitationRole(StrEnum):
     administrator = "administrator"
     member = "member"
 
 
-class DeliveryState(str, Enum):
+class DeliveryState(StrEnum):
     queued = "queued"
     sent = "sent"
     delivered = "delivered"
@@ -290,20 +290,19 @@ class SourceRef(APIModel):
     ]
 
 
-class PythonVersion(str, Enum):
-    field_3_10 = "3.10"
+class PythonVersion(StrEnum):
     field_3_11 = "3.11"
     field_3_12 = "3.12"
     field_3_13 = "3.13"
     field_3_14 = "3.14"
 
 
-class Backoff(str, Enum):
+class Backoff(StrEnum):
     fixed = "fixed"
     exponential = "exponential"
 
 
-class RetryOnEnum(str, Enum):
+class RetryOnEnum(StrEnum):
     user_error = "user_error"
     timeout = "timeout"
     lost = "lost"
@@ -329,12 +328,12 @@ class Autoscaler(APIModel):
     tasks_per_container: Annotated[int, Field(ge=1, le=10000)] = 1
 
 
-class Encoding(str, Enum):
+class Encoding(StrEnum):
     json = "json"
     cloudpickle = "cloudpickle"
 
 
-class Kind(str, Enum):
+class Kind(StrEnum):
     image = "image"
     html = "html"
 
@@ -357,7 +356,7 @@ class WaitTasksRequest(APIModel):
     ] = 0
 
 
-class TaskStatus(str, Enum):
+class TaskStatus(StrEnum):
     queued = "queued"
     running = "running"
     succeeded = "succeeded"
@@ -365,7 +364,7 @@ class TaskStatus(str, Enum):
     cancelled = "cancelled"
 
 
-class TaskPendingReason(str, Enum):
+class TaskPendingReason(StrEnum):
     Queued = "queued"
     Dependencies = "dependencies"
     Retry = "retry"
@@ -376,7 +375,7 @@ class TaskPendingReason(str, Enum):
     StartingContainer = "starting_container"
 
 
-class FailureKind(str, Enum):
+class FailureKind(StrEnum):
     user_error = "user_error"
     load_error = "load_error"
     timeout = "timeout"
@@ -398,7 +397,7 @@ class TaskFailure(APIModel):
     ] = None
 
 
-class Stream(str, Enum):
+class Stream(StrEnum):
     stdout = "stdout"
     stderr = "stderr"
     system = "system"
@@ -444,7 +443,7 @@ class SecretValue(APIModel):
     updated_at: AwareDatetime
 
 
-class WebhookEvent(str, Enum):
+class WebhookEvent(StrEnum):
     WebhookTaskSucceeded = "task.succeeded"
     WebhookTaskFailed = "task.failed"
     WebhookTaskCancelled = "task.cancelled"
@@ -529,7 +528,7 @@ class WebhookPage(APIModel):
     )
 
 
-class WebhookDeliveryState(str, Enum):
+class WebhookDeliveryState(StrEnum):
     WebhookDeliveryPending = "pending"
     WebhookDeliveryDelivered = "delivered"
     WebhookDeliveryFailed = "failed"
@@ -661,7 +660,7 @@ class MoveVolumeFileRequest(APIModel):
     ]
 
 
-class Method(str, Enum):
+class Method(StrEnum):
     get = "get"
     head = "head"
     put = "put"
@@ -755,13 +754,13 @@ class AbortVolumeUploadRequest(APIModel):
     upload_id: Annotated[str, Field(max_length=1024)]
 
 
-class DiskStatus(str, Enum):
+class DiskStatus(StrEnum):
     detached = "detached"
     attached = "attached"
     saving = "saving"
 
 
-class DiskOperation(str, Enum):
+class DiskOperation(StrEnum):
     publish = "publish"
     release = "release"
 
@@ -772,7 +771,7 @@ class DiskFailure(APIModel):
     failed_at: AwareDatetime
 
 
-class State(str, Enum):
+class State(StrEnum):
     uploading = "uploading"
     stored = "stored"
 
@@ -947,31 +946,31 @@ class AppRef(RootModel[str]):
     ]
 
 
-class AppState(str, Enum):
+class AppState(StrEnum):
     active = "active"
     paused = "paused"
     deleted = "deleted"
 
 
-class LiveAppState(str, Enum):
+class LiveAppState(StrEnum):
     active = "active"
     paused = "paused"
 
 
-class WorkloadState(str, Enum):
+class WorkloadState(StrEnum):
     active = "active"
     stopped = "stopped"
     deleted = "deleted"
 
 
-class DeploymentPlanAction(str, Enum):
+class DeploymentPlanAction(StrEnum):
     add = "add"
     redeploy = "redeploy"
     retain = "retain"
     remove = "remove"
 
 
-class WorkloadKind(str, Enum):
+class WorkloadKind(StrEnum):
     function = "function"
     endpoint = "endpoint"
     asgi = "asgi"
@@ -979,7 +978,7 @@ class WorkloadKind(str, Enum):
     sandbox = "sandbox"
 
 
-class DeploymentGate(str, Enum):
+class DeploymentGate(StrEnum):
     disk_allowance = "disk_allowance"
     disk_minimum = "disk_minimum"
     disk_image = "disk_image"
@@ -1021,7 +1020,7 @@ class StopTasksResponse(APIModel):
     ]
 
 
-class ContainerState(str, Enum):
+class ContainerState(StrEnum):
     pending = "pending"
     starting = "starting"
     ready = "ready"
@@ -1029,7 +1028,7 @@ class ContainerState(str, Enum):
     stopped = "stopped"
 
 
-class StopReason(str, Enum):
+class StopReason(StrEnum):
     stopped = "stopped"
     load_error = "load_error"
     start_failed = "start_failed"
@@ -1039,13 +1038,13 @@ class StopReason(str, Enum):
     exited = "exited"
 
 
-class ContainerPurpose(str, Enum):
+class ContainerPurpose(StrEnum):
     ContainerPurposeServe = "serve"
     ContainerPurposeInstance = "instance"
     ContainerPurposeShell = "shell"
 
 
-class ImageArchitecture(str, Enum):
+class ImageArchitecture(StrEnum):
     amd64 = "amd64"
     arm64 = "arm64"
 
@@ -1055,7 +1054,7 @@ BaseImageCredentialsAdditionalProperty = TypeAliasType(
 )
 
 
-class Architecture(str, Enum):
+class Architecture(StrEnum):
     amd64 = "amd64"
     arm64 = "arm64"
 
@@ -1077,7 +1076,7 @@ class Secret1(RootModel[str]):
     root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 
 
-class ImageStepKind(str, Enum):
+class ImageStepKind(StrEnum):
     shell = "shell"
     pip = "pip"
     micromamba = "micromamba"
@@ -1111,13 +1110,13 @@ class Image(APIModel):
     ready_at: AwareDatetime | None = None
 
 
-class ImageBuildStatus(str, Enum):
+class ImageBuildStatus(StrEnum):
     building = "building"
     succeeded = "succeeded"
     failed = "failed"
 
 
-class ImageBuildPhase(str, Enum):
+class ImageBuildPhase(StrEnum):
     queued = "queued"
     starting = "starting"
     building = "building"
@@ -1144,13 +1143,13 @@ class ImageBuildLogEntry(APIModel):
     time: AwareDatetime
 
 
-class HttpKind(str, Enum):
+class HttpKind(StrEnum):
     endpoint = "endpoint"
     asgi = "asgi"
     realtime = "realtime"
 
 
-class HttpMethod(str, Enum):
+class HttpMethod(StrEnum):
     DELETE = "DELETE"
     GET = "GET"
     HEAD = "HEAD"
@@ -1183,14 +1182,14 @@ class DomainRequest(APIModel):
     hostname: Annotated[str, Field(max_length=253)]
 
 
-class DomainPhase(str, Enum):
+class DomainPhase(StrEnum):
     awaiting_verification = "awaiting_verification"
     validating = "validating"
     ready = "ready"
     action_required = "action_required"
 
 
-class DomainErrorCode(str, Enum):
+class DomainErrorCode(StrEnum):
     verification_timed_out = "verification_timed_out"
     certificate_failed = "certificate_failed"
     hostname_rejected = "hostname_rejected"
@@ -1232,13 +1231,13 @@ class DomainList(APIModel):
     ] = None
 
 
-class PreviewState(str, Enum):
+class PreviewState(StrEnum):
     starting = "starting"
     ready = "ready"
     stopped = "stopped"
 
 
-class PreviewKind(str, Enum):
+class PreviewKind(StrEnum):
     function = "function"
     endpoint = "endpoint"
     asgi = "asgi"
@@ -1305,7 +1304,7 @@ class ContainerLogEntry(APIModel):
     time: AwareDatetime
 
 
-class ChangeTopic(str, Enum):
+class ChangeTopic(StrEnum):
     apps = "apps"
     deployments = "deployments"
     tasks = "tasks"
@@ -1317,7 +1316,7 @@ class ChangeTopic(str, Enum):
     usage = "usage"
 
 
-class ChangeKind(str, Enum):
+class ChangeKind(StrEnum):
     created = "created"
     updated = "updated"
     deleted = "deleted"
@@ -1342,7 +1341,7 @@ class ResourceChange(APIModel):
     ] = None
 
 
-class ChangeResetReason(str, Enum):
+class ChangeResetReason(StrEnum):
     behind = "behind"
     missed = "missed"
     unknown_cursor = "unknown_cursor"
@@ -1370,7 +1369,7 @@ class ContainerMetricPoint(APIModel):
     gpu_type: str | None = None
 
 
-class LifecycleStageKind(str, Enum):
+class LifecycleStageKind(StrEnum):
     placement = "placement"
     conversion = "conversion"
     image = "image"
@@ -1531,7 +1530,7 @@ class AccountMetrics(APIModel):
     ]
 
 
-class ActivityMeasure(str, Enum):
+class ActivityMeasure(StrEnum):
     containers = "containers"
     tasks = "tasks"
     cpu = "cpu"
@@ -1539,14 +1538,14 @@ class ActivityMeasure(str, Enum):
     gpu = "gpu"
 
 
-class ActivityUnit(str, Enum):
+class ActivityUnit(StrEnum):
     starts = "starts"
     cores = "cores"
     gibibytes = "gibibytes"
     gpus = "gpus"
 
 
-class ActivitySeriesKind(str, Enum):
+class ActivitySeriesKind(StrEnum):
     app = "app"
     unassigned = "unassigned"
     other = "other"
@@ -1578,7 +1577,7 @@ class AccountActivity(APIModel):
     series: list[AccountActivitySeries]
 
 
-class GpuType(str, Enum):
+class GpuType(StrEnum):
     T4 = "T4"
     A10G = "A10G"
     L4 = "L4"
@@ -1589,7 +1588,7 @@ class GpuType(str, Enum):
     any = "any"
 
 
-class Region(str, Enum):
+class Region(StrEnum):
     us_east = "us-east"
     us_west = "us-west"
     eu_central = "eu-central"
@@ -1618,7 +1617,7 @@ class Placement(APIModel):
     )
 
 
-class MachineLifecycle(str, Enum):
+class MachineLifecycle(StrEnum):
     requested = "requested"
     provisioning = "provisioning"
     booting = "booting"
@@ -1633,7 +1632,7 @@ class MachineLifecycle(str, Enum):
     failed = "failed"
 
 
-class MachineFailure(str, Enum):
+class MachineFailure(StrEnum):
     agent_download_failed = "agent_download_failed"
     runtime_install_failed = "runtime_install_failed"
     network_join_failed = "network_join_failed"
@@ -1652,14 +1651,14 @@ class MachineFailure(str, Enum):
     unknown = "unknown"
 
 
-class CapacityState(str, Enum):
+class CapacityState(StrEnum):
     available = "available"
     draining = "draining"
     preempting = "preempting"
     cordoned = "cordoned"
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     info = "info"
     warning = "warning"
     error = "error"
@@ -1746,7 +1745,7 @@ class MachineUpdate(APIModel):
     workspaces: Annotated[list[Name], Field(max_length=100, min_length=1)]
 
 
-class Market(str, Enum):
+class Market(StrEnum):
     spot = "spot"
     on_demand = "on_demand"
 
@@ -1817,7 +1816,7 @@ class ComputeWorkloadPage(APIModel):
     next_cursor: str | None = None
 
 
-class AwsConnectionPhase(str, Enum):
+class AwsConnectionPhase(StrEnum):
     awaiting_authorization = "awaiting_authorization"
     validating = "validating"
     ready = "ready"
@@ -1830,7 +1829,7 @@ class AwsConnectionPhase(str, Enum):
     action_required = "action_required"
 
 
-class AwsConnectionAction(str, Enum):
+class AwsConnectionAction(StrEnum):
     AwsAuthorize = "authorize"
     AwsValidate = "validate"
     AwsReconnect = "reconnect"
@@ -1840,7 +1839,7 @@ class AwsConnectionAction(str, Enum):
     AwsForget = "forget"
 
 
-class AwsAuthorizationPhase(str, Enum):
+class AwsAuthorizationPhase(StrEnum):
     awaiting_authorization = "awaiting_authorization"
     validating = "validating"
     ready = "ready"
@@ -1849,7 +1848,7 @@ class AwsAuthorizationPhase(str, Enum):
     retired = "retired"
 
 
-class AwsAuthorizationError(str, Enum):
+class AwsAuthorizationError(StrEnum):
     assume_role_denied = "assume_role_denied"
     external_id_not_enforced = "external_id_not_enforced"
     account_mismatch = "account_mismatch"
@@ -1867,12 +1866,12 @@ class AwsManagedAuthorization(APIModel):
     template_sha256: str
 
 
-class AuthorizationMode(str, Enum):
+class AuthorizationMode(StrEnum):
     managed_stack = "managed_stack"
     existing_role = "existing_role"
 
 
-class AwsSetupStep(str, Enum):
+class AwsSetupStep(StrEnum):
     waiting_for_stack = "waiting_for_stack"
     stack_creating = "stack_creating"
     stack_failed = "stack_failed"
@@ -1883,12 +1882,12 @@ class AwsCustomerAction(APIModel):
     url: str
 
 
-class QuotaClass(str, Enum):
+class QuotaClass(StrEnum):
     standard = "standard"
     g = "g"
 
 
-class Market1(str, Enum):
+class Market1(StrEnum):
     on_demand = "on_demand"
     spot = "spot"
 
@@ -1952,7 +1951,7 @@ class Authorization(APIModel):
     ] = None
 
 
-class Kind1(str, Enum):
+class Kind1(StrEnum):
     stack = "stack"
     instance = "instance"
 
@@ -1974,7 +1973,7 @@ class FleetCapacity(APIModel):
     gpu_count: int
 
 
-class FleetState(str, Enum):
+class FleetState(StrEnum):
     FleetServing = "serving"
     FleetStarting = "starting"
     FleetDraining = "draining"
@@ -2027,7 +2026,7 @@ class FleetRelease(APIModel):
     phases: dict[str, int]
 
 
-class Provider(str, Enum):
+class Provider(StrEnum):
     FleetNodeAgent = "agent"
     FleetNodeAws = "aws"
 
@@ -2066,7 +2065,7 @@ class FleetSpend(APIModel):
     last_day_micros: Annotated[int, Field(description="The fleet's cost over the last 24 hours")]
 
 
-class AdminMetricsRange(str, Enum):
+class AdminMetricsRange(StrEnum):
     field_24h = "24h"
     field_7d = "7d"
     field_30d = "30d"
@@ -2130,25 +2129,25 @@ class FleetNodePage(APIModel):
     observed_at: AwareDatetime
 
 
-class PlanId(str, Enum):
+class PlanId(StrEnum):
     free = "free"
     team = "team"
     business = "business"
 
 
-class TermsVersion(str, Enum):
+class TermsVersion(StrEnum):
     free_v2 = "free-v2"
     team_v3 = "team-v3"
     business_v2 = "business-v2"
 
 
-class BillingOwner(str, Enum):
+class BillingOwner(StrEnum):
     platform_fleet = "platform_fleet"
     connected_cloud = "connected_cloud"
     self_hosted = "self_hosted"
 
 
-class RateClass(str, Enum):
+class RateClass(StrEnum):
     auto = "auto"
     pinned = "pinned"
     non_preemptible = "non_preemptible"
@@ -2250,7 +2249,7 @@ class CreditPurchaseTerms(APIModel):
     maximum_cents: int
 
 
-class BillingStatus(str, Enum):
+class BillingStatus(StrEnum):
     active = "active"
     past_due = "past_due"
 
@@ -2303,7 +2302,7 @@ class BillingPreferences(APIModel):
     reload_amount_cents: Annotated[int, Field(ge=500, le=100000)]
 
 
-class ReloadPauseReason(str, Enum):
+class ReloadPauseReason(StrEnum):
     declined = "declined"
     action_required = "action_required"
 
@@ -2378,7 +2377,7 @@ class CreditPurchaseRequest(APIModel):
     cancel_url: Annotated[str | None, Field(max_length=2048)] = None
 
 
-class CreditPaymentStatus(str, Enum):
+class CreditPaymentStatus(StrEnum):
     pending = "pending"
     action_required = "action_required"
     succeeded = "succeeded"
@@ -2386,7 +2385,7 @@ class CreditPaymentStatus(str, Enum):
     cancelled = "cancelled"
 
 
-class Kind2(str, Enum):
+class Kind2(StrEnum):
     manual = "manual"
     automatic = "automatic"
 
@@ -2408,31 +2407,31 @@ class ComplimentaryRequest(APIModel):
     complimentary: bool
 
 
-class UsageCostGroup(str, Enum):
+class UsageCostGroup(StrEnum):
     app = "app"
     workload = "workload"
     task = "task"
 
 
-class UsageCostCategory(str, Enum):
+class UsageCostCategory(StrEnum):
     image_build = "image-build"
     disk = "disk"
     unattributed = "unattributed"
 
 
-class UsageCostBucket(str, Enum):
+class UsageCostBucket(StrEnum):
     hour = "hour"
     day = "day"
 
 
-class BilledDimension(str, Enum):
+class BilledDimension(StrEnum):
     compute_runtime = "compute_runtime"
     network_egress = "network_egress"
     volume_storage = "volume_storage"
     disk = "disk"
 
 
-class UsageCostComponentKind(str, Enum):
+class UsageCostComponentKind(StrEnum):
     container_time = "container_time"
     cpu = "cpu"
     memory = "memory"
@@ -2480,13 +2479,13 @@ class UsageCostDimension(APIModel):
     cost_nanos: int
 
 
-class PodKind(str, Enum):
+class PodKind(StrEnum):
     pod = "pod"
     devbox = "devbox"
     sandbox = "sandbox"
 
 
-class PodRole(str, Enum):
+class PodRole(StrEnum):
     pod = "pod"
     devbox = "devbox"
 
@@ -2547,13 +2546,13 @@ class ScaleRequest(APIModel):
     containers: Annotated[int, Field(ge=0, le=1000)]
 
 
-class DevboxState(str, Enum):
+class DevboxState(StrEnum):
     running = "running"
     starting = "starting"
     stopped = "stopped"
 
 
-class DevboxPhase(str, Enum):
+class DevboxPhase(StrEnum):
     stopped = "stopped"
     queued = "queued"
     pulling_image = "pulling_image"
@@ -2661,7 +2660,7 @@ class ProcessList(APIModel):
     processes: list[ProcessSummary]
 
 
-class Signal(str, Enum):
+class Signal(StrEnum):
     SignalTERM = "TERM"
     SignalKILL = "KILL"
     SignalINT = "INT"
@@ -2756,7 +2755,7 @@ class SnapshotRequest(APIModel):
     ] = None
 
 
-class MemorySnapshotState(str, Enum):
+class MemorySnapshotState(StrEnum):
     pending = "pending"
     available = "available"
     failed = "failed"
@@ -2776,7 +2775,7 @@ class FilesystemImage(APIModel):
     image_id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
 
 
-class SandboxStatus(str, Enum):
+class SandboxStatus(StrEnum):
     pending = "pending"
     running = "running"
     stopping = "stopping"

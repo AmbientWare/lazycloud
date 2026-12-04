@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-
-from lazycloud._shared.enums import StringEnum
+from enum import StrEnum
 
 NO_GPU = ""
 GPU_ANY = "any"
@@ -12,7 +11,7 @@ GpuInput = str | Sequence[str] | None
 """What a caller may write for `gpu=`: one model, an ordered list, or nothing."""
 
 
-class GpuType(StringEnum):
+class GpuType(StrEnum):
     """GPU models with scheduling and billing contracts, on the platform fleet or
     customer hardware, and `Any` for whichever has capacity."""
 

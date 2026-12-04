@@ -1,9 +1,9 @@
-from lazycloud._shared.enums import StringEnum
+from enum import StrEnum
 
 DEFAULT_ENDPOINT_METHODS = ("GET", "POST")
 
 
-class DeploymentKind(StringEnum):
+class DeploymentKind(StrEnum):
     Function = "function"
     Endpoint = "endpoint"
     Asgi = "asgi"

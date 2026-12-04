@@ -2,7 +2,7 @@
 name = "workspace"
 version = "0.1.0"
 description = "LazyCloud Python clients and user-code runtime."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 [dependency-groups]
 dev = [
@@ -14,7 +14,7 @@ dev = [
     "numpy>=2,<3",
     "fastapi>=0.115,<1",
     "httpx2>=2.4.0",
-    "datamodel-code-generator==0.83.0",
+    "datamodel-code-generator==0.108.0",
 ]
 
 [tool.uv]
@@ -43,10 +43,9 @@ src = ["python"]
 target-version = "py312"
 
 [tool.ruff.per-file-target-version]
-"python/runner/**/*.py" = "py310"
-"python/lazycloud/**/*.py" = "py310"
+"python/runner/**/*.py" = "py311"
+"python/lazycloud/**/*.py" = "py311"
 "python/lazycloud/src/lazycloud/_examples/**/*.py" = "py312"
-"**/test_*_python_compatibility.py" = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
@@ -63,7 +62,7 @@ ignore = ["B008"]
 [tool.datamodel-codegen]
 input-file-type = "openapi"
 output-model-type = "pydantic_v2.BaseModel"
-target-python-version = "3.10"
+target-python-version = "3.11"
 use-annotated = true
 field-constraints = true
 use-standard-collections = true
