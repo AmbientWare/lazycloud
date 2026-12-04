@@ -17,7 +17,7 @@ where b.user_id = @user_id
 for update of b;
 
 -- name: UncoveredHours :many
-select hour, cost_nanos, credited_nanos, subscription_nanos, waived_nanos
+select hour, cost_nanos, seat_nanos, seat_paid_nanos, credited_nanos, waived_nanos
 from billing_hours
 where user_id = @user_id and credited_nanos + waived_nanos < cost_nanos
 order by hour;
@@ -39,9 +39,11 @@ where l.id = d.id;
 update billing_hours h
 set credited_nanos = h.credited_nanos + d.credited,
     subscription_nanos = h.subscription_nanos + d.subscription,
-    waived_nanos = h.waived_nanos + d.waived
+    waived_nanos = h.waived_nanos + d.waived,
+    seat_paid_nanos = h.seat_paid_nanos + d.seat_paid
 from (select unnest(@hours::timestamptz[]) as hour, unnest(@credited::bigint[]) as credited,
-             unnest(@subscription::bigint[]) as subscription, unnest(@waived::bigint[]) as waived) d
+             unnest(@subscription::bigint[]) as subscription, unnest(@waived::bigint[]) as waived,
+             unnest(@seat_paid::bigint[]) as seat_paid) d
 where h.user_id = @user_id and h.hour = d.hour;
 
 -- name: MonthSpent :one

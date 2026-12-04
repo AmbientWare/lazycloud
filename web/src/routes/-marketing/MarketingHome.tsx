@@ -5,6 +5,7 @@ import { EXAMPLES_URL } from "@/lib/env";
 import { MarketingLayout } from "./MarketingLayout";
 import { AskBento } from "./AskBento";
 import { CloudHero } from "./CloudHero";
+import { DemandCost } from "./DemandCost";
 import { EngineeringBento } from "./EngineeringBento";
 import { MarketingReveal } from "./MarketingReveal";
 import { FinalCta, MarketingCard, SectionHeading, section, shell } from "./MarketingPrimitives";
@@ -20,6 +21,8 @@ export function MarketingHome() {
         <AskBento />
 
         <EngineeringBento />
+
+        <DemandCost />
 
         <section id="examples" className={section}>
           <div className={shell}>

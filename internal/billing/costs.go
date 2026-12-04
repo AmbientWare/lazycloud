@@ -56,7 +56,8 @@ func checkWindow(start, end time.Time) error {
 // workload, most expensive first, with the whole window's total. The
 // account pays for every workspace it owns, so rows carry their workspace.
 // Each disk is its own row; volumes are usage without an app, and an app's
-// artifacts are its own row by workload. Grouping by task splits each
+// artifacts are its own row by workload. The account's seats are one row in
+// no workspace, left out when the query names one. Grouping by task splits each
 // workload's container cost among its runs by the time they ran, leaving
 // idle container time on the workload's row.
 func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apitypes.UsageCostPage, error) {
@@ -99,7 +100,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 	if more {
 		last := rows[len(rows)-1]
 		page.NextCursor = new(apitypes.EncodeCursor(costCursor{
-			Cost: last.CostNanos, Workspace: last.WorkspaceID, App: last.AppKey, Workload: last.WorkloadKey,
+			Cost: last.CostNanos, Workspace: last.WorkspaceKey, App: last.AppKey, Workload: last.WorkloadKey,
 			Task: last.TaskKey, Category: last.Category, Disk: last.DiskKey,
 		}))
 	}
@@ -110,7 +111,11 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 }
 
 func costRow(r CostRowsRow) apitypes.UsageCostRow {
-	out := apitypes.UsageCostRow{WorkspaceId: r.WorkspaceID, CostNanos: r.CostNanos, WorkspaceName: r.WorkspaceName}
+	out := apitypes.UsageCostRow{CostNanos: r.CostNanos, WorkspaceName: r.WorkspaceName}
+	if r.WorkspaceKey != uuid.Nil {
+		id := r.WorkspaceKey
+		out.WorkspaceId = &id
+	}
 	if r.AppKey != uuid.Nil {
 		id := r.AppKey
 		out.AppId, out.AppName = &id, r.AppName
@@ -135,6 +140,9 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 		out.Category = &c
 		id := r.DiskKey
 		out.DiskId, out.DiskName = &id, r.DiskName
+	case kindSeats:
+		c := apitypes.UsageCostCategorySeats
+		out.Category = &c
 	case kindArtifacts:
 		name, kind := "Artifacts", kindArtifacts
 		out.WorkloadName, out.WorkloadKind = &name, &kind
@@ -173,6 +181,12 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 		out.Components = append(out.Components, apitypes.UsageCostComponent{
 			Dimension: apitypes.BilledDimensionNetworkEgress, Component: apitypes.UsageCostComponentKindEgress,
 			Quantity: float32(r.EgressGib), CostNanos: r.EgressNanos,
+		})
+	}
+	if r.SeatSeconds > 0 {
+		out.Components = append(out.Components, apitypes.UsageCostComponent{
+			Dimension: apitypes.BilledDimensionSeats, Component: apitypes.UsageCostComponentKindSeats,
+			Quantity: float32(r.SeatSeconds), CostNanos: r.SeatNanos,
 		})
 	}
 	if out.Components == nil {

@@ -39,6 +39,7 @@ const (
 	kindVolume    = "volume"
 	kindArtifacts = "artifacts"
 	kindDisk      = "disk"
+	kindSeats     = "seats"
 )
 
 // MeterResult counts one metering pass.
@@ -55,13 +56,11 @@ type MeterResult struct {
 	Failed int
 }
 
-// source is one thing usage is metered for: a container, a volume, one
-// app's artifacts or a disk.
 type source struct {
 	kind      string
 	id        uuid.UUID
 	owner     uuid.UUID
-	workspace uuid.UUID
+	workspace *uuid.UUID
 	app       *uuid.UUID
 	workload  *uuid.UUID
 	category  string
@@ -117,7 +116,7 @@ type span struct{ start, end time.Time }
 
 // Meter advances every metered source's cursor: stopped containers get
 // their last entries, live ones the entries up to their host's last report
-// on the metering grid, and stored volumes, artifacts and disks the
+// on the metering grid, and stored volumes, artifacts, disks and seats the
 // quarter-hours that closed. The open remainder of live containers is
 // written as accrued cost per account. Batches commit separately, so a
 // failure keeps the batches before it.
@@ -226,6 +225,24 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 			return result, err
 		}
 	}
+	seats, err := b.seatSources(ctx)
+	if err != nil {
+		return result, err
+	}
+	if err := b.dropUnheldSeatCursors(ctx, seats); err != nil {
+		return result, err
+	}
+	for _, s := range seats {
+		p, err := b.planSeats(s, now)
+		if err != nil {
+			result.Failed++
+			b.logger.ErrorContext(ctx, "price seats", "user_id", s.src.owner, "error", err)
+			continue
+		}
+		if err := add(p); err != nil {
+			return result, err
+		}
+	}
 	if err := flush(); err != nil {
 		return result, err
 	}
@@ -304,7 +321,7 @@ func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (so
 		shape.MemoryBytes, category = min(shape.MemoryBytes, buildBilledMemoryBytes), categoryImageBuild
 	}
 	src := source{
-		kind: kindContainer, id: c.id, owner: c.owner, workspace: c.workspace, app: c.app, workload: c.workload, shape: shape,
+		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape,
 		category: category, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
 	}
 	start := c.readyAt
@@ -432,7 +449,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 	for _, v := range volumes {
 		bytes, waived := v.SizeBytes, v.Waived
 		out = append(out, storageSource{
-			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: v.WorkspaceID, category: kindVolume,
+			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: &v.WorkspaceID, category: kindVolume,
 				price: volumePrice(bytes, waived)},
 			from: v.CreatedAt, cursor: v.BilledThrough, deleted: v.DeletedAt,
 		})
@@ -443,7 +460,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 	}
 	for _, a := range artifacts {
 		out = append(out, storageSource{
-			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: a.WorkspaceID, app: a.AppID,
+			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID,
 				category: kindArtifacts, price: volumePrice(a.StoredBytes, a.Waived)},
 			from: a.FirstStoredAt, cursor: a.BilledThrough,
 		})
@@ -458,7 +475,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 			attached = d.SizeBytes
 		}
 		out = append(out, storageSource{
-			src: source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: d.WorkspaceID, category: kindDisk,
+			src: source{kind: kindDisk, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, category: kindDisk,
 				price: func(card RateCard, dur time.Duration) (Charge, error) {
 					if card.Disk == nil {
 						return Charge{}, errors.New("no disk rate was published then")
@@ -508,6 +525,71 @@ func (b *Billing) planStorage(s storageSource, now time.Time) (sourcePlan, error
 	}
 	plan.entries, plan.through, plan.complete, plan.advance = entries, end, complete, true
 	return plan, nil
+}
+
+type seatSource struct {
+	src    source
+	cursor *time.Time
+}
+
+func (b *Billing) seatSources(ctx context.Context) ([]seatSource, error) {
+	least := slices.MinFunc(Plans(), func(a, b Plan) int { return a.Entitlements.MaxMembers - b.Entitlements.MaxMembers })
+	rows, err := b.queries.MeteredSeats(ctx, arith.ClampInt32(least.Entitlements.MaxMembers))
+	if err != nil {
+		return nil, fmt.Errorf("read members: %w", err)
+	}
+	var out []seatSource
+	for _, r := range rows {
+		plan, err := planOfTerms(TermsVersion(r.TermsVersion))
+		if err != nil {
+			return nil, err
+		}
+		e, err := accountEntitlements(plan, true, r.Complimentary)
+		if err != nil {
+			return nil, err
+		}
+		seats := int(r.Members) - e.MaxMembers
+		if !e.ExtraMembers || seats <= 0 {
+			continue
+		}
+		out = append(out, seatSource{
+			src: source{kind: kindSeats, id: r.UserID, owner: r.UserID, category: kindSeats,
+				price: func(card RateCard, d time.Duration) (Charge, error) {
+					return Charge{Version: card.Version, Seats: seats, SeatNanos: seatCost(card.Platform.SeatMonth, seats, d)}, nil
+				}},
+			cursor: r.BilledThrough,
+		})
+	}
+	return out, nil
+}
+
+// dropUnheldSeatCursors removes the seat cursor of every account that holds
+// no seats now, so seats it takes later start at their own quarter.
+func (b *Billing) dropUnheldSeatCursors(ctx context.Context, held []seatSource) error {
+	// Empty rather than nil: a null array would keep every cursor.
+	owners := make([]uuid.UUID, 0, len(held))
+	for _, s := range held {
+		owners = append(owners, s.src.owner)
+	}
+	if err := b.queries.DropSeatCursors(ctx, owners); err != nil {
+		return fmt.Errorf("drop seat cursors: %w", err)
+	}
+	return nil
+}
+
+func (b *Billing) planSeats(s seatSource, now time.Time) (sourcePlan, error) {
+	closed := now.Truncate(MeteringPeriod)
+	if s.cursor == nil {
+		return sourcePlan{src: s.src, through: closed, advance: true}, nil
+	}
+	if !closed.After(*s.cursor) {
+		return sourcePlan{src: s.src, through: *s.cursor}, nil
+	}
+	entries, err := b.entries(s.src, *s.cursor, closed)
+	if err != nil {
+		return sourcePlan{}, err
+	}
+	return sourcePlan{src: s.src, entries: entries, through: closed, advance: true}, nil
 }
 
 // entries prices [start, end) of src in pieces that end on the metering
@@ -564,7 +646,7 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			p.StartedAts = append(p.StartedAts, e.start)
 			p.EndedAts = append(p.EndedAts, e.end)
 			p.UserIds = append(p.UserIds, src.owner)
-			p.WorkspaceIds = append(p.WorkspaceIds, src.workspace)
+			p.WorkspaceIds = append(p.WorkspaceIds, orNil(src.workspace))
 			p.AppIds = append(p.AppIds, orNil(src.app))
 			p.WorkloadIds = append(p.WorkloadIds, orNil(src.workload))
 			p.Categories = append(p.Categories, src.category)
@@ -593,6 +675,8 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			p.AttachedNanos = append(p.AttachedNanos, e.charge.AttachedNanos)
 			p.EgressBytes = append(p.EgressBytes, e.charge.EgressBytes)
 			p.EgressNanos = append(p.EgressNanos, e.charge.EgressNanos)
+			p.Seats = append(p.Seats, arith.ClampInt32(e.charge.Seats))
+			p.SeatNanos = append(p.SeatNanos, e.charge.SeatNanos)
 		}
 		if plan.advance {
 			cursors.Kinds = append(cursors.Kinds, src.kind)
@@ -688,7 +772,7 @@ func (b *Billing) meterEgressBatch(ctx context.Context, now time.Time) (int, err
 			if err != nil {
 				return err
 			}
-			src := source{kind: "egress", id: r.WorkspaceID, owner: r.OwnerID, workspace: r.WorkspaceID}
+			src := source{kind: "egress", id: r.WorkspaceID, owner: r.OwnerID, workspace: &r.WorkspaceID}
 			if r.AppID != uuid.Nil {
 				app := r.AppID
 				src.app, src.id = &app, app

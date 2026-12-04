@@ -375,6 +375,7 @@ const (
 	BilledDimensionComputeRuntime BilledDimension = "compute_runtime"
 	BilledDimensionDisk           BilledDimension = "disk"
 	BilledDimensionNetworkEgress  BilledDimension = "network_egress"
+	BilledDimensionSeats          BilledDimension = "seats"
 	BilledDimensionVolumeStorage  BilledDimension = "volume_storage"
 )
 
@@ -386,6 +387,8 @@ func (e BilledDimension) Valid() bool {
 	case BilledDimensionDisk:
 		return true
 	case BilledDimensionNetworkEgress:
+		return true
+	case BilledDimensionSeats:
 		return true
 	case BilledDimensionVolumeStorage:
 		return true
@@ -2234,6 +2237,7 @@ func (e UsageCostBucket) Valid() bool {
 const (
 	UsageCostCategoryDisk         UsageCostCategory = "disk"
 	UsageCostCategoryImageBuild   UsageCostCategory = "image-build"
+	UsageCostCategorySeats        UsageCostCategory = "seats"
 	UsageCostCategoryUnattributed UsageCostCategory = "unattributed"
 )
 
@@ -2243,6 +2247,8 @@ func (e UsageCostCategory) Valid() bool {
 	case UsageCostCategoryDisk:
 		return true
 	case UsageCostCategoryImageBuild:
+		return true
+	case UsageCostCategorySeats:
 		return true
 	case UsageCostCategoryUnattributed:
 		return true
@@ -2259,6 +2265,7 @@ const (
 	UsageCostComponentKindEgress        UsageCostComponentKind = "egress"
 	UsageCostComponentKindGpu           UsageCostComponentKind = "gpu"
 	UsageCostComponentKindMemory        UsageCostComponentKind = "memory"
+	UsageCostComponentKindSeats         UsageCostComponentKind = "seats"
 	UsageCostComponentKindVolumeStorage UsageCostComponentKind = "volume_storage"
 )
 
@@ -2276,6 +2283,8 @@ func (e UsageCostComponentKind) Valid() bool {
 	case UsageCostComponentKindGpu:
 		return true
 	case UsageCostComponentKindMemory:
+		return true
+	case UsageCostComponentKindSeats:
 		return true
 	case UsageCostComponentKindVolumeStorage:
 		return true
@@ -4647,13 +4656,16 @@ type PlanEntitlements struct {
 	ConnectedCloud bool `json:"connected_cloud"`
 	CustomDomains  bool `json:"custom_domains"`
 
+	// ExtraMembers Whether more people can join, each a seat billed at nanos_per_seat_month.
+	ExtraMembers bool `json:"extra_members"`
+
 	// GpuTypes The GPU models the account may ask for.
 	GpuTypes                   []string `json:"gpu_types"`
 	MaxConcurrentCpuContainers int      `json:"max_concurrent_cpu_containers"`
 	MaxConcurrentGpus          int      `json:"max_concurrent_gpus"`
 
-	// MaxMembers People in the account's workspaces, owner included; absent if unlimited.
-	MaxMembers *int `json:"max_members,omitempty"`
+	// MaxMembers People the plan includes across the account's workspaces, owner included.
+	MaxMembers int `json:"max_members"`
 
 	// MaxWorkspaceDiskGib Declared disk size one workspace may hold; 0 is no disks.
 	MaxWorkspaceDiskGib int `json:"max_workspace_disk_gib"`
@@ -4672,9 +4684,14 @@ type PlanId string
 
 // PlatformRate defines model for PlatformRate.
 type PlatformRate struct {
-	NanosPerEgressGib      int64 `json:"nanos_per_egress_gib"`
+	NanosPerEgressGib int64 `json:"nanos_per_egress_gib"`
+
+	// NanosPerSeatMonth One member past the plan's max_members, for the time they are a member.
+	NanosPerSeatMonth      int64 `json:"nanos_per_seat_month"`
 	NanosPerVolumeGibMonth int64 `json:"nanos_per_volume_gib_month"`
-	StorageMonthSeconds    int   `json:"storage_month_seconds"`
+
+	// StorageMonthSeconds The month storage and seats are priced per.
+	StorageMonthSeconds int `json:"storage_month_seconds"`
 }
 
 // PlatformRole An account's standing on the platform; administrators reach every workspace.
@@ -5554,12 +5571,12 @@ type UsageBudget struct {
 // UsageCostBucket defines model for UsageCostBucket.
 type UsageCostBucket string
 
-// UsageCostCategory Usage no app explains: image builds, and usage of resources outside any app.
+// UsageCostCategory Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
 type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
 type UsageCostComponent struct {
-	// Component What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB. A disk's cost includes its declared size while held.
+	// Component What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
 	Component UsageCostComponentKind `json:"component"`
 	CostNanos int64                  `json:"cost_nanos"`
 
@@ -5568,7 +5585,7 @@ type UsageCostComponent struct {
 	Quantity  float32         `json:"quantity"`
 }
 
-// UsageCostComponentKind What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB. A disk's cost includes its declared size while held.
+// UsageCostComponentKind What a quantity counts: container_time in seconds, cpu in core-seconds, memory, volume_storage and disk in GiB-seconds, gpu in card-seconds, egress in GiB, seats in seat-seconds. A disk's cost includes its declared size while held.
 type UsageCostComponentKind string
 
 // UsageCostDimension defines model for UsageCostDimension.
@@ -5611,19 +5628,21 @@ type UsageCostRow struct {
 	AppId   *openapi_types.UUID `json:"app_id,omitempty"`
 	AppName *string             `json:"app_name,omitempty"`
 
-	// Category Usage no app explains: image builds, and usage of resources outside any app.
+	// Category Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
 	Category   *UsageCostCategory   `json:"category,omitempty"`
 	Components []UsageCostComponent `json:"components"`
 	CostNanos  int64                `json:"cost_nanos"`
 	DiskId     *openapi_types.UUID  `json:"disk_id,omitempty"`
 
 	// DiskName Absent when the disk was deleted.
-	DiskName      *string             `json:"disk_name,omitempty"`
-	TaskId        *openapi_types.UUID `json:"task_id,omitempty"`
-	WorkloadId    *openapi_types.UUID `json:"workload_id,omitempty"`
-	WorkloadKind  *string             `json:"workload_kind,omitempty"`
-	WorkloadName  *string             `json:"workload_name,omitempty"`
-	WorkspaceId   openapi_types.UUID  `json:"workspace_id"`
+	DiskName     *string             `json:"disk_name,omitempty"`
+	TaskId       *openapi_types.UUID `json:"task_id,omitempty"`
+	WorkloadId   *openapi_types.UUID `json:"workload_id,omitempty"`
+	WorkloadKind *string             `json:"workload_kind,omitempty"`
+	WorkloadName *string             `json:"workload_name,omitempty"`
+
+	// WorkspaceId Absent for seats, which belong to the account.
+	WorkspaceId   *openapi_types.UUID `json:"workspace_id,omitempty"`
 	WorkspaceName *string             `json:"workspace_name,omitempty"`
 }
 

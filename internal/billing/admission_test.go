@@ -214,21 +214,26 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("a member while Free is scheduled: %v", err)
 	}
 
-	// Team: unlimited workspaces and three members, the owner included.
 	f.setAccount(owner, "scheduled_terms_version = null, scheduled_change_at = null")
 	if err := f.admitWorkspace(owner); err != nil {
 		t.Fatalf("Team's second workspace: %v", err)
 	}
 	second := f.workspace(owner)
-	alice, bob, carol := f.user(), f.user(), f.user()
-	f.member(ws, alice)
-	if err := f.admitMember(ws, Candidate{Email: f.email(bob)}); err != nil {
-		t.Fatalf("Team's third seat: %v", err)
+	team, err := PlanFor(PlanTeam)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// An open invitation holds the last seat.
+	for range team.Entitlements.MaxMembers - 2 {
+		f.member(ws, f.user())
+	}
+	bob, carol := f.user(), f.user()
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+	if err := f.admitMember(ws, Candidate{Email: f.email(bob)}); err != nil {
+		t.Fatalf("Team's last included seat: %v", err)
+	}
 	dbtest.Exec(t, f.pool, "insert into invitations (workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'member', sha256('i'), now() + interval '1 day')", second, f.email(bob))
 	if err := f.admitMember(ws, Candidate{Email: f.email(carol)}); !limitReached(err) {
-		t.Fatalf("invitation past the seats: %v", err)
+		t.Fatalf("invitation past the included seats: %v", err)
 	}
 	// Accepting counts members only, and someone already in another of the
 	// owner's workspaces takes no seat.
@@ -236,12 +241,28 @@ func TestWorkspaceAndMemberLimitsFollowThePlan(t *testing.T) {
 		t.Fatalf("accepting the held seat: %v", err)
 	}
 	f.member(second, bob)
-	if err := f.admitMember(second, Candidate{User: &alice}); err != nil {
+	if err := f.admitMember(ws, Candidate{User: &bob}); err != nil {
 		t.Fatalf("a member of another workspace: %v", err)
 	}
 	if err := f.admitMember(ws, Candidate{User: &carol}); !limitReached(err) {
-		t.Fatalf("a fourth person: %v", err)
+		t.Fatalf("a person past the included seats: %v", err)
 	}
+	business, err := PlanFor(PlanBusiness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setAccount(owner, "terms_version = $2", string(business.Terms))
+	for range business.Entitlements.MaxMembers - team.Entitlements.MaxMembers {
+		f.member(ws, f.user())
+	}
+	if err := f.admitMember(ws, Candidate{User: &carol}); !paymentRequired(err) {
+		t.Fatalf("a seat without credit: %v", err)
+	}
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = $2 where user_id = $1", owner, NanosPerUSD)
+	if err := f.admitMember(ws, Candidate{User: &carol}); err != nil {
+		t.Fatalf("a paid seat: %v", err)
+	}
+	f.setAccount(owner, "terms_version = $2", string(team.Terms))
 
 	// A pending plan change holds every plan-limited addition.
 	dbtest.Exec(t, f.pool, "insert into plan_changes (user_id, from_terms, to_terms) values ($1, 'team-v3', 'business-v2')", owner)
@@ -356,6 +377,12 @@ func TestPlanChangesCannotGoBelowHeldLimits(t *testing.T) {
 	f.member(f.workspace(crowded), f.user())
 	if err := planFits(t.Context(), f.billing.queries, crowded, plan(PlanFree), true); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("moving to Free with a member: %v", err)
+	}
+	for range plan(PlanBusiness).Entitlements.MaxMembers {
+		f.member(f.workspace(crowded), f.user())
+	}
+	if err := planFits(t.Context(), f.billing.queries, crowded, plan(PlanBusiness), true); err != nil {
+		t.Fatalf("moving to Business with more members than it includes: %v", err)
 	}
 	if err := planFits(t.Context(), f.billing.queries, owner, plan(PlanBusiness), true); err != nil {
 		t.Fatalf("moving up: %v", err)

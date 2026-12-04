@@ -27,6 +27,7 @@ export function UsageCostBreakdown({
   const apps = rows.filter((row) => row.app_id && !row.category);
   const disks = rows.filter((row) => row.category === "disk");
   const builds = rows.filter((row) => row.category === "image-build");
+  const seats = rows.filter((row) => row.category === "seats");
   const unattributed = rows.filter((row) => !row.app_id && !row.category);
   return (
     <div className="content-transition min-h-0 lg:flex-1 lg:overflow-y-auto">
@@ -40,7 +41,7 @@ export function UsageCostBreakdown({
           scope={{ groupBy: "workload", appId: row.app_id, workspaceId: row.workspace_id }}
         />
       ))}
-      {(disks.length > 0 || builds.length > 0 || unattributed.length > 0) && (
+      {(disks.length > 0 || builds.length > 0 || seats.length > 0 || unattributed.length > 0) && (
         <h3 className="border-y border-border/70 bg-muted/15 px-4 py-2 text-xs text-muted-foreground">
           Other usage
         </h3>
@@ -69,6 +70,15 @@ export function UsageCostBreakdown({
           key={rowKey(row)}
           row={row}
           title="Image builds"
+          window={window}
+          currency={currency}
+        />
+      ))}
+      {seats.map((row) => (
+        <UsageGroup
+          key={rowKey(row)}
+          row={row}
+          title="Extra members"
           window={window}
           currency={currency}
         />
@@ -102,7 +112,7 @@ function UsageGroup({
         <span className="min-w-0 flex-1">
           <span className="font-medium">{title}</span>
           <span className="ml-3 inline-block text-xs text-muted-foreground">
-            {row.workspace_name || "Workspace removed"}
+            {row.category === "seats" ? "Account" : row.workspace_name || "Workspace removed"}
           </span>
         </span>
         <span className="font-mono shrink-0 text-xs tabular-nums">

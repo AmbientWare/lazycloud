@@ -41,9 +41,11 @@ const coverHours = `-- name: CoverHours :exec
 update billing_hours h
 set credited_nanos = h.credited_nanos + d.credited,
     subscription_nanos = h.subscription_nanos + d.subscription,
-    waived_nanos = h.waived_nanos + d.waived
+    waived_nanos = h.waived_nanos + d.waived,
+    seat_paid_nanos = h.seat_paid_nanos + d.seat_paid
 from (select unnest($2::timestamptz[]) as hour, unnest($3::bigint[]) as credited,
-             unnest($4::bigint[]) as subscription, unnest($5::bigint[]) as waived) d
+             unnest($4::bigint[]) as subscription, unnest($5::bigint[]) as waived,
+             unnest($6::bigint[]) as seat_paid) d
 where h.user_id = $1 and h.hour = d.hour
 `
 
@@ -53,6 +55,7 @@ type CoverHoursParams struct {
 	Credited     []int64
 	Subscription []int64
 	Waived       []int64
+	SeatPaid     []int64
 }
 
 func (q *Queries) CoverHours(ctx context.Context, arg CoverHoursParams) error {
@@ -62,6 +65,7 @@ func (q *Queries) CoverHours(ctx context.Context, arg CoverHoursParams) error {
 		arg.Credited,
 		arg.Subscription,
 		arg.Waived,
+		arg.SeatPaid,
 	)
 	return err
 }
@@ -192,18 +196,19 @@ func (q *Queries) SpendLots(ctx context.Context, arg SpendLotsParams) error {
 }
 
 const uncoveredHours = `-- name: UncoveredHours :many
-select hour, cost_nanos, credited_nanos, subscription_nanos, waived_nanos
+select hour, cost_nanos, seat_nanos, seat_paid_nanos, credited_nanos, waived_nanos
 from billing_hours
 where user_id = $1 and credited_nanos + waived_nanos < cost_nanos
 order by hour
 `
 
 type UncoveredHoursRow struct {
-	Hour              time.Time
-	CostNanos         int64
-	CreditedNanos     int64
-	SubscriptionNanos int64
-	WaivedNanos       int64
+	Hour          time.Time
+	CostNanos     int64
+	SeatNanos     int64
+	SeatPaidNanos int64
+	CreditedNanos int64
+	WaivedNanos   int64
 }
 
 func (q *Queries) UncoveredHours(ctx context.Context, userID uuid.UUID) ([]UncoveredHoursRow, error) {
@@ -218,8 +223,9 @@ func (q *Queries) UncoveredHours(ctx context.Context, userID uuid.UUID) ([]Uncov
 		if err := rows.Scan(
 			&i.Hour,
 			&i.CostNanos,
+			&i.SeatNanos,
+			&i.SeatPaidNanos,
 			&i.CreditedNanos,
-			&i.SubscriptionNanos,
 			&i.WaivedNanos,
 		); err != nil {
 			return nil, err

@@ -26,7 +26,7 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 		},
 		PlatformRate: apitypes.PlatformRate{
 			NanosPerEgressGib: card.Platform.EgressGiB, NanosPerVolumeGibMonth: card.Platform.VolumeGiBMonth,
-			StorageMonthSeconds: storageMonthSeconds,
+			NanosPerSeatMonth: card.Platform.SeatMonth, StorageMonthSeconds: billingMonthSeconds,
 		},
 		CreditPurchase: apitypes.CreditPurchaseTerms{MinimumCents: MinPurchaseCents, MaximumCents: MaxPurchaseCents},
 	}
@@ -114,14 +114,11 @@ func entitlementsOut(e Entitlements) apitypes.PlanEntitlements {
 		MaxConcurrentCpuContainers: e.MaxCPUContainers, MaxConcurrentGpus: e.MaxGPUs, GpuTypes: gpuNames(e.GPUTypes),
 		ConnectedCloud: e.ConnectedCloud, CustomDomains: e.CustomDomains, SelfHosted: e.SelfHosted,
 		RetentionDays: e.RetentionDays, RegionSelection: e.RegionSelection, MaxWorkspaceDiskGib: e.MaxWorkspaceDiskGiB,
+		MaxMembers: e.MaxMembers, ExtraMembers: e.ExtraMembers,
 	}
 	if !e.MaxWorkspaces.Unlimited {
 		n := e.MaxWorkspaces.Max
 		out.MaxWorkspaces = &n
-	}
-	if !e.MaxMembers.Unlimited {
-		n := e.MaxMembers.Max
-		out.MaxMembers = &n
 	}
 	return out
 }

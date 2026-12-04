@@ -44,10 +44,14 @@ type Charge struct {
 	// EgressBytes left for the internet; EgressNanos is their price.
 	EgressBytes int64
 	EgressNanos int64
+	// Seats are the members an account held past the number its plan
+	// includes; SeatNanos is their price.
+	Seats     int
+	SeatNanos int64
 }
 
 func (c Charge) Total() int64 {
-	return c.ContainerNanos + c.CPUNanos + c.MemoryNanos + c.GPUNanos + c.StorageNanos + c.AttachedNanos + c.EgressNanos
+	return c.ContainerNanos + c.CPUNanos + c.MemoryNanos + c.GPUNanos + c.StorageNanos + c.AttachedNanos + c.EgressNanos + c.SeatNanos
 }
 
 // price is the cost of holding shape for d under card. The arithmetic is
@@ -77,7 +81,11 @@ func (c RateCard) price(shape Shape, d time.Duration) (Charge, error) {
 // storageCost is bytes held for d at a GiB-month rate, a month being the
 // published 30 days.
 func storageCost(gibMonth, bytes int64, d time.Duration) int64 {
-	return costOver(gibMonth, bytes, bytesPerGiB, d.Microseconds(), storageMonthSeconds*microsecondsPerSec)
+	return costOver(gibMonth, bytes, bytesPerGiB, d.Microseconds(), billingMonthSeconds*microsecondsPerSec)
+}
+
+func seatCost(seatMonth int64, seats int, d time.Duration) int64 {
+	return costOver(seatMonth, int64(seats), 1, d.Microseconds(), billingMonthSeconds*microsecondsPerSec)
 }
 
 // cost is hourly × units/perUnit × micros/microsPerHour, rounded half to

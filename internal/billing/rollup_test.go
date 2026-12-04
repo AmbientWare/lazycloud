@@ -164,3 +164,50 @@ func TestReversalPastSpentCreditIsPaidFromOtherCredit(t *testing.T) {
 		t.Fatalf("balance after a new purchase %d, want %d", b.balance, 20*NanosPerUSD-cost)
 	}
 }
+
+func TestSeatsArePaidFromPurchasedCreditOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	now := time.Now().UTC()
+	f.seatRate(now.Add(-24 * time.Hour))
+	owner, _, _ := f.seatAccount(1)
+	periodEnd := now.Add(20 * 24 * time.Hour)
+	f.grant(creditGrant{user: owner, kind: kindSubscription, source: "invoice:1", amount: 25 * NanosPerUSD, effective: now.Add(-48 * time.Hour), expires: &periodEnd})
+	other := f.usage(owner, now.Truncate(time.Hour).Add(-time.Hour), 30*time.Minute, 1000)
+	f.backdateSeatsAndMeter(owner, 2*time.Hour)
+	seats := f.seatCost(owner)
+	if seats == 0 || other == 0 {
+		t.Fatalf("seats cost %d and a container %d", seats, other)
+	}
+	spent := func() (expiring, purchased int64) {
+		t.Helper()
+		if err := f.pool.QueryRow(t.Context(), `
+select coalesce(sum(spent_nanos) filter (where kind <> 'purchased'), 0), coalesce(sum(spent_nanos) filter (where kind = 'purchased'), 0)
+from credit_lots where user_id = $1`, owner).Scan(&expiring, &purchased); err != nil {
+			t.Fatal(err)
+		}
+		return expiring, purchased
+	}
+	f.rollup()
+	credit := dbtest.One[int64](t, f.pool, "select sum(amount_nanos)::bigint from credit_lots where user_id = $1", owner)
+	if expiring, _ := spent(); expiring != other || f.balance(owner).balance != credit-other-seats {
+		t.Fatalf("trial and subscription credit paid %d of %d container and %d seat cost; balance %d of %d credit",
+			expiring, other, seats, f.balance(owner).balance, credit)
+	}
+	f.grant(creditGrant{user: owner, kind: kindPurchased, source: "purchase:1", amount: seats + NanosPerUSD, effective: f.now()})
+	f.rollup()
+	if expiring, purchased := spent(); expiring != other || purchased != seats {
+		t.Fatalf("paid %d from trial and subscription credit and %d from purchased, want %d and %d", expiring, purchased, other, seats)
+	}
+	// Cost that reaches an hour after its seats were paid is not seat cost.
+	closed := f.now().Truncate(MeteringPeriod)
+	late := f.usage(owner, closed.Add(-time.Minute), f.now().Sub(closed)+time.Minute, 1000)
+	if late == 0 {
+		t.Fatal("the late container cost nothing")
+	}
+	other += late
+	f.rollup()
+	if expiring, purchased := spent(); expiring != other || purchased != seats {
+		t.Fatalf("after later usage in a paid seat hour: %d from trial and subscription credit and %d from purchased, want %d and %d", expiring, purchased, other, seats)
+	}
+}
