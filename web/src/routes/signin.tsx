@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { SignInScreen } from "@/components/shared/AuthGate/SignInScreen";
+import { Notice } from "@/components/shared/Notice";
+import { PreShellScreen } from "@/components/shared/PreShellScreen";
+import { Button } from "@/components/ui/button";
+import { signInHref } from "@/lib/queries/auth";
 
 export const Route = createFileRoute("/signin")({
   validateSearch: (search: Record<string, unknown>): { error: string } => ({
@@ -22,5 +25,17 @@ const SIGN_IN_ERRORS: Record<string, string> = {
 
 function SignInPage() {
   const { error } = Route.useSearch();
-  return <SignInScreen error={error ? (SIGN_IN_ERRORS[error] ?? "Sign-in failed.") : undefined} />;
+  return (
+    <PreShellScreen>
+      <h1 className="mb-5 text-xl font-semibold">Sign in</h1>
+      {error ? (
+        <Notice tone="danger" className="mb-3">
+          {SIGN_IN_ERRORS[error] ?? "Sign-in failed."}
+        </Notice>
+      ) : null}
+      <Button asChild className="w-full">
+        <a href={signInHref("/dashboard")}>Continue</a>
+      </Button>
+    </PreShellScreen>
+  );
 }

@@ -1,7 +1,7 @@
-import { useContext, type MouseEvent, type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Link, linkOptions } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type NodeTypes } from "@xyflow/react";
-import { Box, Boxes, LayoutGrid } from "lucide-react";
+import { ArrowUpRight, Box, Boxes, LayoutGrid } from "lucide-react";
 
 import { statusTextClass } from "@/components/shared/StatusChip/tone";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
@@ -25,15 +25,23 @@ import {
 const card =
   "map-node view-enter interactive-panel panel flex items-stretch text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
+const framedCard = "map-node view-enter interactive-panel panel relative flex items-stretch";
+
+const cardFace =
+  "flex min-w-0 flex-1 items-stretch pr-6 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+const openLink =
+  "absolute top-1 right-1 flex size-6 items-center justify-center text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+
 const SQUARES_IN_WORKLOAD = 8;
 
 function WorkspaceMapNode({ id, data }: NodeProps<WorkspaceNode>) {
-  const frameUnlessFramed = useContext(MapFocusContext);
+  const frame = useContext(MapFocusContext);
   return (
     <>
       <button
         type="button"
-        onClick={() => frameUnlessFramed(id)}
+        onClick={() => frame(id)}
         aria-current="true"
         className={cn(card, "border-brand")}
       >
@@ -49,68 +57,78 @@ function WorkspaceMapNode({ id, data }: NodeProps<WorkspaceNode>) {
 }
 
 function AppMapNode({ id, data }: NodeProps<AppNode>) {
-  const frameThenOpen = useFrameThenOpen(id);
   return (
     <>
       <In />
-      <Link
-        to="/w/$workspace/apps/$app"
-        params={{ workspace: data.workspace, app: data.name }}
-        draggable={false}
-        onClick={frameThenOpen}
-        className={card}
-      >
-        <Kind label="App">
-          <LayoutGrid className="size-4" aria-hidden="true" />
-        </Kind>
-        <Body
-          title={data.name}
-          detail={data.paused ? "Paused" : countLabel(data.workloads, "workload")}
-        />
-        <Running count={data.running} />
-      </Link>
+      <div className={framedCard}>
+        <Face nodeId={id}>
+          <Kind label="App">
+            <LayoutGrid className="size-4" aria-hidden="true" />
+          </Kind>
+          <Body
+            title={data.name}
+            detail={data.paused ? "Paused" : countLabel(data.workloads, "workload")}
+          />
+          <Running count={data.running} />
+        </Face>
+        <Link
+          to="/w/$workspace/apps/$app"
+          params={{ workspace: data.workspace, app: data.name }}
+          draggable={false}
+          aria-label={`Open ${data.name}`}
+          title="Open app"
+          className={openLink}
+        >
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+        </Link>
+      </div>
       <Stack />
     </>
   );
 }
 
 function WorkloadMapNode({ id, data }: NodeProps<WorkloadNode>) {
-  const frameThenOpen = useFrameThenOpen(id);
   const { workload, containers } = data;
   const shown = containers.slice(0, SQUARES_IN_WORKLOAD);
   return (
     <>
       <In position={Position.Left} />
-      <Link
-        to="/w/$workspace/apps/$app/workloads/$kind/$name"
-        params={workloadRouteParams(data.workspace, workload)}
-        draggable={false}
-        onClick={frameThenOpen}
-        className={card}
-      >
-        <Kind label={workloadKindLabel(workload.kind, workload.role)}>
-          <StubKindIcon kind={workload.kind} className="size-4" />
-        </Kind>
-        <Body
-          title={workload.name}
-          mono
-          detail={
-            containers.length === 0 ? (
-              countLabel(workload.running_containers, "container")
-            ) : (
-              <span className="flex items-center gap-1">
-                {shown.map((container) => (
-                  <Square key={container.id} container={container} />
-                ))}
-                {containers.length > shown.length ? (
-                  <span className="ml-0.5">+{containers.length - shown.length}</span>
-                ) : null}
-              </span>
-            )
-          }
-        />
-        <Running count={workload.running_containers} />
-      </Link>
+      <div className={framedCard}>
+        <Face nodeId={id}>
+          <Kind label={workloadKindLabel(workload.kind, workload.role)}>
+            <StubKindIcon kind={workload.kind} className="size-4" />
+          </Kind>
+          <Body
+            title={workload.name}
+            mono
+            detail={
+              containers.length === 0 ? (
+                countLabel(workload.running_containers, "container")
+              ) : (
+                <span className="flex items-center gap-1">
+                  {shown.map((container) => (
+                    <Square key={container.id} container={container} />
+                  ))}
+                  {containers.length > shown.length ? (
+                    <span className="ml-0.5">+{containers.length - shown.length}</span>
+                  ) : null}
+                </span>
+              )
+            }
+          />
+          <Running count={workload.running_containers} />
+        </Face>
+        <Link
+          to="/w/$workspace/apps/$app/workloads/$kind/$name"
+          params={workloadRouteParams(data.workspace, workload)}
+          draggable={false}
+          aria-label={`Open ${workload.name}`}
+          title="Open workload"
+          className={openLink}
+        >
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+        </Link>
+      </div>
       <Stack />
     </>
   );
@@ -203,12 +221,13 @@ function IdleMapNode({ data }: NodeProps<IdleNode>) {
   );
 }
 
-function useFrameThenOpen(nodeId: string) {
-  const frameUnlessFramed = useContext(MapFocusContext);
-  return (event: MouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (frameUnlessFramed(nodeId) === "framed") event.preventDefault();
-  };
+function Face({ nodeId, children }: { nodeId: string; children: ReactNode }) {
+  const frame = useContext(MapFocusContext);
+  return (
+    <button type="button" onClick={() => frame(nodeId)} className={cardFace}>
+      {children}
+    </button>
+  );
 }
 
 function Kind({ label, children }: { label: string; children: ReactNode }) {

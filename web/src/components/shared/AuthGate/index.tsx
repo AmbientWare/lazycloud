@@ -1,6 +1,6 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Loader2 } from "lucide-react";
 
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
@@ -10,9 +10,8 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/client";
 import { clearStoredAuthToken } from "@/lib/auth";
 import { useAuthToken } from "@/hooks/use-auth-token";
-import { currentSessionQueryOptions, signOut } from "@/lib/queries/auth";
+import { currentSessionQueryOptions, signInHref, signOut } from "@/lib/queries/auth";
 import { SessionContext, type SessionContextValue } from "@/components/shared/AuthGate/session";
-import { SignInScreen } from "@/components/shared/AuthGate/SignInScreen";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -23,13 +22,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
     enabled: !!token,
   });
 
+  const [signingOut, setSigningOut] = useState(false);
   const logout = useCallback(() => {
-    const signedOut = signOut().catch(() => undefined);
-    clearStoredAuthToken();
-    queryClient.clear();
-    void signedOut.then((answer) =>
-      answer?.continue_url ? window.location.assign(answer.continue_url) : navigate({ to: "/" }),
-    );
+    setSigningOut(true);
+    void signOut()
+      .catch(() => undefined)
+      .then((answer) => {
+        clearStoredAuthToken();
+        queryClient.clear();
+        return answer?.continue_url
+          ? window.location.assign(answer.continue_url)
+          : navigate({ to: "/" });
+      });
   }, [navigate, queryClient]);
 
   const contextValue = useMemo<SessionContextValue | null>(
@@ -37,20 +41,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     [logout, session.data],
   );
 
-  if (token === undefined) {
+  if (token === undefined || signingOut) {
     return <LoadingScreen />;
   }
 
   if (!token) {
-    return (
-      <SignInScreen
-        error={
-          session.error instanceof ApiError && session.error.status === 401
-            ? "Your session expired. Sign in again."
-            : undefined
-        }
-      />
-    );
+    return <SignInRedirect />;
   }
 
   if (session.isPending) {
@@ -80,6 +76,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   return <SessionContext.Provider value={contextValue}>{children}</SessionContext.Provider>;
+}
+
+function SignInRedirect() {
+  const location = useRouterState({ select: (state) => state.location });
+  const returnTo = `${location.pathname}${location.searchStr}${location.hash ? `#${location.hash}` : ""}`;
+  useEffect(() => {
+    window.location.replace(signInHref(returnTo));
+  }, [returnTo]);
+  return <LoadingScreen />;
 }
 
 export function LoadingScreen() {

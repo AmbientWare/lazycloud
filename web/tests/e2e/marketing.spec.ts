@@ -113,8 +113,11 @@ test("dashboard entry remains protected while marketing routes stay public", asy
     if (pathname.startsWith("/v1/")) workspaceRequests.push(pathname);
   });
 
+  const signIn = page.waitForRequest((request) => request.url().includes("/auth/start"));
   await page.goto("/dashboard");
 
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(new URL((await signIn).url()).searchParams.get("return_to")).toBe(
+    `/callback#code=${encodeURIComponent("/dashboard")}`,
+  );
   expect(workspaceRequests).toEqual([]);
 });
