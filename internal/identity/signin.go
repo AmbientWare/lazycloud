@@ -73,14 +73,18 @@ type WorkOSError struct {
 func (e *WorkOSError) Error() string { return "workos: " + e.Message }
 
 type workOS struct {
-	cfg         WorkOSConfig
-	redirectURI string
-	client      *http.Client
+	cfg          WorkOSConfig
+	redirectURI  string
+	signedOutURL string
+	client       *http.Client
 }
 
-func newWorkOS(cfg WorkOSConfig, redirectURI string) *workOS {
+func newWorkOS(cfg WorkOSConfig, publicURL string) *workOS {
 	cfg.APIURL = strings.TrimRight(cmp.Or(cfg.APIURL, "https://api.workos.com"), "/")
-	return &workOS{cfg: cfg, redirectURI: redirectURI, client: &http.Client{Timeout: 10 * time.Second}}
+	return &workOS{
+		cfg: cfg, redirectURI: publicURL + SignInCallbackPath, signedOutURL: publicURL + "/",
+		client: &http.Client{Timeout: 10 * time.Second},
+	}
 }
 
 func (w *workOS) configured() bool { return w.cfg.ClientID != "" && w.cfg.APIKey != "" }
@@ -121,10 +125,6 @@ func (i *Identity) BeginSignIn(returnTo string) (SignInStart, error) {
 		"state":                 {state},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
-		// The LazyCloud session is the only one that keeps a person signed
-		// in. Without this a WorkOS session left from an earlier sign-in
-		// would sign the same person back in after they signed out.
-		"max_age": {"0"},
 	}
 	return SignInStart{
 		AuthorizeURL: i.workos.cfg.APIURL + "/user_management/authorize?" + query.Encode(),
@@ -211,7 +211,7 @@ func (i *Identity) CompleteSignIn(ctx context.Context, cookie, state, code strin
 		} else if err != nil {
 			return fmt.Errorf("read owned workspace: %w", err)
 		}
-		session, err = openSession(ctx, q, user)
+		session, err = openSession(ctx, q, user, &profile.WorkOSSessionID)
 		return err
 	})
 	if err != nil {
@@ -320,13 +320,15 @@ func workspaceNameFrom(mailbox string) string {
 	return strings.TrimRight(name[:min(len(name), 63)], "-")
 }
 
-func openSession(ctx context.Context, q *Queries, user UserID) (Session, error) {
+func openSession(ctx context.Context, q *Queries, user UserID, workOSSessionToEnd *string) (Session, error) {
 	token, digest, err := newSecret(sessionPrefix)
 	if err != nil {
 		return Session{}, err
 	}
 	now := time.Now()
-	if _, err := q.InsertSession(ctx, InsertSessionParams{UserID: uuid.UUID(user), TokenHash: digest, ExpiresAt: now.Add(SessionIdle)}); err != nil {
+	if _, err := q.InsertSession(ctx, InsertSessionParams{
+		UserID: uuid.UUID(user), TokenHash: digest, ExpiresAt: now.Add(SessionIdle), WorkosSessionID: workOSSessionToEnd,
+	}); err != nil {
 		return Session{}, fmt.Errorf("insert session: %w", err)
 	}
 	return Session{Token: token, CookieExpiresAt: now.Add(SessionMaxAge)}, nil
@@ -349,15 +351,23 @@ func (i *Identity) AuthenticateSession(ctx context.Context, token string) (Princ
 	return Principal{User: UserID(row.UserID), Email: pick.Value(row.Email), IsAdmin: row.IsAdmin, Session: &id}, nil
 }
 
-// SignOut ends the browser session that made the request and no other.
-func (i *Identity) SignOut(ctx context.Context, p Principal) error {
+// SignOut ends the browser session that made the request and no other. It
+// returns where the browser goes next to end the WorkOS session the sign-in
+// began, or nil when the session has none. WorkOS keeps that session in the
+// browser, so until it ends there the hosted page signs the same person
+// back in without asking who they are.
+func (i *Identity) SignOut(ctx context.Context, p Principal) (*string, error) {
 	if p.Session == nil {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: "only a browser session signs out; revoke a token instead"}
+		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: "only a browser session signs out; revoke a token instead"}
 	}
-	if err := i.queries.DeleteSession(ctx, uuid.UUID(*p.Session)); err != nil {
-		return fmt.Errorf("delete session: %w", err)
+	workOSSession, err := i.queries.DeleteSession(ctx, uuid.UUID(*p.Session))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && workOSSession == nil) {
+		return nil, nil
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("delete session: %w", err)
+	}
+	return new(i.workos.signOutURL(*workOSSession)), nil
 }
 
 // User is an account's profile.
@@ -384,11 +394,12 @@ func (i *Identity) Me(ctx context.Context, p Principal) (User, error) {
 }
 
 type signInProfile struct {
-	WorkOSUserID   string
-	VerifiedEmail  *string
-	ClaimedAddress string
-	DisplayName    *string
-	AvatarURL      *string
+	WorkOSUserID    string
+	WorkOSSessionID string
+	VerifiedEmail   *string
+	ClaimedAddress  string
+	DisplayName     *string
+	AvatarURL       *string
 }
 
 func (p signInProfile) claimedMailbox() string {
@@ -445,6 +456,7 @@ func (w *workOS) identify(ctx context.Context, code, verifier string) (signInPro
 			LastName          *string `json:"last_name"`
 			ProfilePictureURL *string `json:"profile_picture_url"`
 		} `json:"user"`
+		AccessToken string `json:"access_token"`
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
 		return signInProfile{}, &WorkOSError{Message: path + " answered unreadable JSON"}
@@ -452,13 +464,40 @@ func (w *workOS) identify(ctx context.Context, code, verifier string) (signInPro
 	if answer.User.ID == "" {
 		return signInProfile{}, &WorkOSError{Message: "user has no id"}
 	}
+	session, err := unverifiedSessionClaim(answer.AccessToken)
+	if err != nil {
+		return signInProfile{}, err
+	}
 	name := strings.TrimSpace(pick.Value(answer.User.FirstName) + " " + pick.Value(answer.User.LastName))
 	profile := signInProfile{
-		WorkOSUserID: answer.User.ID, ClaimedAddress: answer.User.Email,
+		WorkOSUserID: answer.User.ID, WorkOSSessionID: session, ClaimedAddress: answer.User.Email,
 		DisplayName: pick.NilIfZero(name), AvatarURL: pick.NilIfZero(pick.Value(answer.User.ProfilePictureURL)),
 	}
 	if answer.User.EmailVerified && answer.User.Email != "" {
 		profile.VerifiedEmail = &answer.User.Email
 	}
 	return profile, nil
+}
+
+func unverifiedSessionClaim(accessToken string) (string, error) {
+	parts := strings.Split(accessToken, ".")
+	if len(parts) != 3 {
+		return "", &WorkOSError{Message: "access token is not a JWT"}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", &WorkOSError{Message: "access token payload is not base64url"}
+	}
+	var claims struct {
+		SessionID string `json:"sid"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.SessionID == "" {
+		return "", &WorkOSError{Message: "access token names no session"}
+	}
+	return claims.SessionID, nil
+}
+
+func (w *workOS) signOutURL(session string) string {
+	query := url.Values{"session_id": {session}, "return_to": {w.signedOutURL}}
+	return w.cfg.APIURL + "/user_management/sessions/logout?" + query.Encode()
 }

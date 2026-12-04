@@ -64,18 +64,18 @@ func (s *server) SignOut(ctx context.Context, _ SignOutRequestObject) (SignOutRe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.owners.Identity.SignOut(ctx, p); err != nil {
+	continueURL, err := s.owners.Identity.SignOut(ctx, p)
+	if err != nil {
 		return nil, err
 	}
-	return signedOut{}, nil
+	return signedOut{ContinueUrl: continueURL}, nil
 }
 
-type signedOut struct{}
+type signedOut apitypes.SignedOut
 
-func (signedOut) VisitSignOutResponse(w http.ResponseWriter) error {
+func (r signedOut) VisitSignOutResponse(w http.ResponseWriter) error {
 	http.SetCookie(w, expiredCookie(SessionCookie))
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	return SignOut200JSONResponse(r).VisitSignOutResponse(w)
 }
 
 func (s *server) ListTokens(ctx context.Context, req ListTokensRequestObject) (ListTokensResponseObject, error) {

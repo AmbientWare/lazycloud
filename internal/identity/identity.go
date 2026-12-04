@@ -147,7 +147,7 @@ type Identity struct {
 func NewIdentity(pool *pgxpool.Pool, cfg Config) *Identity {
 	return &Identity{
 		pool: pool, queries: New(pool), cfg: cfg,
-		workos: newWorkOS(cfg.WorkOS, cfg.PublicURL+SignInCallbackPath),
+		workos: newWorkOS(cfg.WorkOS, cfg.PublicURL),
 		usage:  map[TokenID]time.Time{},
 	}
 }
@@ -382,7 +382,7 @@ func (i *Identity) CreateSession(ctx context.Context, email string) (Session, er
 	if err != nil {
 		return Session{}, err
 	}
-	return openSession(ctx, i.queries, user)
+	return openSession(ctx, i.queries, user, nil)
 }
 
 // UserIDByEmail is the user with email, or ErrNotFound.

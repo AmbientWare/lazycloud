@@ -39,19 +39,21 @@ type Account struct {
 // with the user object, where absent names and pictures are null; a
 // rejected code or verifier is HTTP 400 with error invalid_grant, as is a
 // code redeemed a second time; wrong client credentials are HTTP 400 with
-// error invalid_client.
+// error invalid_client. The access token is a JWT whose sid claim names the
+// session, and the hosted sign-out is a GET to
+// /user_management/sessions/logout with session_id and return_to.
 type WorkOS struct {
 	t               *testing.T
 	URL             string
 	redirectURI     string
+	signedOutURL    string
 	mu              sync.Mutex
 	accountByCode   map[string]Account
 	challengeByCode map[string]string
 }
 
-// NewWorkOS starts a stub that expects redirectURI.
-func NewWorkOS(t *testing.T, redirectURI string) *WorkOS {
-	w := &WorkOS{t: t, redirectURI: redirectURI, accountByCode: map[string]Account{}, challengeByCode: map[string]string{}}
+func NewWorkOS(t *testing.T, publicURL string) *WorkOS {
+	w := &WorkOS{t: t, redirectURI: publicURL + "/auth/callback", signedOutURL: publicURL + "/", accountByCode: map[string]Account{}, challengeByCode: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /user_management/authenticate", w.authenticate)
 	server := httptest.NewServer(mux)
@@ -105,9 +107,32 @@ func (w *WorkOS) authenticate(rw http.ResponseWriter, r *http.Request) {
 			"first_name": nullable(account.FirstName), "last_name": nullable(account.LastName),
 			"name": nil, "profile_picture_url": nil, "last_sign_in_at": nil, "locale": nil, "external_id": nil,
 		},
-		"access_token": "access-" + body.Code, "refresh_token": "refresh-" + body.Code,
+		"access_token": accessToken(SessionBegunBy(body.Code)), "refresh_token": "refresh-" + body.Code,
 		"authentication_method": "Password",
 	})
+}
+
+func SessionBegunBy(code string) string { return "session_" + code }
+
+func accessToken(session string) string {
+	part := func(v any) string {
+		data, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(data)
+	}
+	return part(map[string]string{"alg": "RS256", "typ": "JWT"}) + "." + part(map[string]string{"sid": session}) + ".signature"
+}
+
+func (w *WorkOS) CheckedSignOutSession(signOutURL string) string {
+	w.t.Helper()
+	parsed, err := url.Parse(signOutURL)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	q := parsed.Query()
+	if !strings.HasPrefix(signOutURL, w.URL+"/user_management/sessions/logout?") || q.Get("return_to") != w.signedOutURL {
+		w.t.Fatalf("sign-out URL %s", signOutURL)
+	}
+	return q.Get("session_id")
 }
 
 func nullable(s string) any {
@@ -129,7 +154,7 @@ func (w *WorkOS) Authorize(authorizeURL, code string, account Account) (state st
 	q := parsed.Query()
 	if !strings.HasPrefix(authorizeURL, w.URL+"/user_management/authorize?") || q.Get("client_id") != ClientID ||
 		q.Get("response_type") != "code" || q.Get("provider") != "authkit" ||
-		q.Get("code_challenge_method") != "S256" || q.Get("redirect_uri") != w.redirectURI || q.Get("max_age") != "0" {
+		q.Get("code_challenge_method") != "S256" || q.Get("redirect_uri") != w.redirectURI {
 		w.t.Fatalf("authorize URL %s", authorizeURL)
 	}
 	w.mu.Lock()

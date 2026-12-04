@@ -36,8 +36,11 @@ paths:
       security:
         - session: []
       responses:
-        "204":
+        "200":
           description: Signed out; the session cookie is cleared
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignedOut" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/tokens:
@@ -4097,6 +4100,14 @@ components:
         workspaces:
           type: array
           items: { $ref: "#/components/schemas/Workspace" }
+
+    SignedOut:
+      type: object
+      properties:
+        continue_url:
+          type: string
+          format: uri
+          description: Where the browser goes to end the sign-in provider's session.
 
     User:
       type: object

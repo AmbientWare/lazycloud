@@ -24,10 +24,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   });
 
   const logout = useCallback(() => {
-    void signOut().catch(() => undefined);
+    const signedOut = signOut().catch(() => undefined);
     clearStoredAuthToken();
     queryClient.clear();
-    void navigate({ to: "/" });
+    void signedOut.then((answer) =>
+      answer?.continue_url ? window.location.assign(answer.continue_url) : navigate({ to: "/" }),
+    );
   }, [navigate, queryClient]);
 
   const contextValue = useMemo<SessionContextValue | null>(

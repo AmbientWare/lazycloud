@@ -80,6 +80,9 @@ document in us-east-1 and the account's GitHub OIDC provider.
 - Only the prod environment's deploy key pushes `prod`; Deploy refuses a tag
   that is not on main.
 - A region missing from `LAZYCLOUD_FLEET_IMAGES` launches no hosts.
+- The WorkOS environment lists `<PUBLIC_URL>/auth/callback` as a redirect
+  URI and `<PUBLIC_URL>/` as a sign-out redirect; sign-in and sign-out fail
+  at WorkOS without them.
 - The server reads the TCP certificate at start, so a renewal waits for the
   next release or restart.
 - Agent archives and images are linux/amd64 only.

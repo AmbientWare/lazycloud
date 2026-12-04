@@ -59,31 +59,39 @@ func (q *Queries) AuthenticateSession(ctx context.Context, arg AuthenticateSessi
 	return i, err
 }
 
-const deleteSession = `-- name: DeleteSession :exec
-delete from sessions where id = $1
+const deleteSession = `-- name: DeleteSession :one
+delete from sessions where id = $1 returning workos_session_id
 `
 
-func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteSession, id)
-	return err
+func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) (*string, error) {
+	row := q.db.QueryRow(ctx, deleteSession, id)
+	var workos_session_id *string
+	err := row.Scan(&workos_session_id)
+	return workos_session_id, err
 }
 
 const insertSession = `-- name: InsertSession :one
 with signed_in as (insert into sign_ins (user_id) values ($1))
-insert into sessions (user_id, token_hash, expires_at)
-values ($1, $2, $3)
+insert into sessions (user_id, token_hash, expires_at, workos_session_id)
+values ($1, $2, $3, $4)
 returning id
 `
 
 type InsertSessionParams struct {
-	UserID    uuid.UUID
-	TokenHash []byte
-	ExpiresAt time.Time
+	UserID          uuid.UUID
+	TokenHash       []byte
+	ExpiresAt       time.Time
+	WorkosSessionID *string
 }
 
 // A session and the record of its sign-in, which outlasts it.
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, insertSession, arg.UserID, arg.TokenHash, arg.ExpiresAt)
+	row := q.db.QueryRow(ctx, insertSession,
+		arg.UserID,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.WorkosSessionID,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err

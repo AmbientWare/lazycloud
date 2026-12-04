@@ -47,8 +47,8 @@ from users where id = @id;
 -- name: InsertSession :one
 -- A session and the record of its sign-in, which outlasts it.
 with signed_in as (insert into sign_ins (user_id) values (@user_id))
-insert into sessions (user_id, token_hash, expires_at)
-values (@user_id, @token_hash, @expires_at)
+insert into sessions (user_id, token_hash, expires_at, workos_session_id)
+values (@user_id, @token_hash, @expires_at, @workos_session_id)
 returning id;
 
 -- name: AuthenticateSession :one
@@ -66,8 +66,8 @@ from sessions s
 join users u on u.id = s.user_id
 where s.token_hash = @token_hash and s.expires_at > now() and u.status = 'active';
 
--- name: DeleteSession :exec
-delete from sessions where id = @id;
+-- name: DeleteSession :one
+delete from sessions where id = @id returning workos_session_id;
 
 -- name: PruneSessions :execrows
 delete from sessions

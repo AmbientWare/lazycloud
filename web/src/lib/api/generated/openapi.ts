@@ -3452,6 +3452,13 @@ export interface components {
             user: components["schemas"]["User"];
             workspaces: components["schemas"]["Workspace"][];
         };
+        SignedOut: {
+            /**
+             * Format: uri
+             * @description Where the browser goes to end the sign-in provider's session.
+             */
+            continue_url?: string;
+        };
         User: {
             /** Format: uuid */
             id: string;
@@ -6662,11 +6669,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Signed out; the session cookie is cleared */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["SignedOut"];
+                };
             };
             default: components["responses"]["Error"];
         };
