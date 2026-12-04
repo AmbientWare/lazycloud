@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   bake:
+    timeout-minutes: 60
     name: Bake the ${{ matrix.variant }} image
     runs-on: ubuntu-26.04
     # The bake role trusts only this workflow, from main, in this environment.
@@ -61,6 +62,7 @@ jobs:
           if-no-files-found: error
 
   record:
+    timeout-minutes: 10
     name: Record the images
     needs: bake
     runs-on: ubuntu-26.04

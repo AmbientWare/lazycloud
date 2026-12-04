@@ -30,6 +30,7 @@ jobs:
   record:
     name: Record the version
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     # The deploy role trusts only this workflow on main in this environment.
     environment: prod
     permissions:
@@ -122,3 +123,24 @@ jobs:
           git commit -m "Select release $VERSION"
           git push --force-with-lease="refs/heads/$BRANCH:$previous" origin "HEAD:refs/heads/$BRANCH"
           echo "$DEPLOYMENT selected $VERSION (previous branch head ${previous:-none}). Argo CD owns the rollout." >>"$GITHUB_STEP_SUMMARY"
+      # Every API response names the release that served it, so the first
+      # one naming this version means the migration ran and a new server
+      # is ready. A rollout that never gets there fails the run.
+      - name: Wait for the API to serve the version
+        run: |
+          set -euo pipefail
+          domain="$(jq -er .domain "$RUNNER_TEMP/values-deployment.yaml")"
+          deadline=$((SECONDS + 900))
+          while :; do
+            serving="$(curl -sS --max-time 10 -o /dev/null -D - "https://$domain/v1/me" |
+              tr -d '\r' | awk 'tolower($1) == "x-lazycloud-recommended-client-version:" { print $2 }' || true)"
+            if [ "$serving" = "$VERSION" ]; then
+              echo "https://$domain serves $VERSION." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::https://$domain still serves ${serving:-nothing} 15 minutes after $VERSION was recorded; check the Argo CD sync."
+              exit 1
+            fi
+            sleep 10
+          done

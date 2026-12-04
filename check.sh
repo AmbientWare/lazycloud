@@ -36,6 +36,7 @@ echo "== python"
 "$uv" run --group dev ruff format --check python
 "$uv" run --group dev ruff check python
 "$uv" run --group dev basedpyright python
+"$uv" run --group dev basedpyright -p pyrightconfig.oldest.json
 echo "== web"
 (cd web && "$bun" run format:check && "$bun" run lint && "$bun" run typecheck)
 echo "== deploy"

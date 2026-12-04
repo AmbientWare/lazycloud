@@ -11,7 +11,6 @@ FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:026
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd cmd
 COPY internal internal
 COPY migrations migrations

@@ -2,10 +2,10 @@ name: Go backend and host runtime
 
 on:
   pull_request:
-  # A pull request restores main's build cache, so its first run compiles
-  # only what changed since. Each Go change that lands on main runs
-  # validate once, which checks main and saves that cache; the host jobs
-  # run for pull requests and by hand only.
+  # A pull request restores main's build cache, so it compiles only what
+  # changed since. Each Go change that lands on main runs validate once,
+  # which checks main and saves that cache from a clean build; the host
+  # jobs run for pull requests and by hand only.
   push:
     branches: [main]
     paths:
@@ -27,9 +27,9 @@ jobs:
   # check; "Go passed" always reports, so it can be required.
   changes:
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
       run: ${{ steps.changed.outputs.changed }}
-      host: ${{ steps.host.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,49 +50,20 @@ jobs:
             .golangci.yml
             *sqlc.yaml
             compose.test.yaml
-            deploy/local/garage.toml
-            deploy/local/garage-bootstrap.sh
-            deploy/local/install-snapshotter.sh
-            deploy/local/acceptance.sh
+            deploy/local
+            deploy/host-pins.sh
             python/runner
+            python/lazycloud
             pyproject.toml
             uv.lock
             deploy/agent/volume-cache
-            deploy/images/python
-      # The host side: what runs on hosts and in containers, the protocols
-      # they speak, the server's end of the host session, and the images
-      # and scripts the host jobs install. The host jobs run only for these;
-      # owner tests cover the rest of the platform.
-      - id: host
-        uses: ./.github/actions/changed
-        with:
-          paths: |
-            .github/workflows/go.yml
-            .github/actions/changed
-            go.mod
-            go.sum
-            cmd/agent
-            cmd/supervisor
-            internal/agent
-            internal/imagefs
-            internal/supervisor
-            internal/diskengine
-            internal/hostsession
-            internal/hostproto
-            internal/platformimages
-            internal/rootdisk
-            contracts/host
-            contracts/runner.yaml
-            python/runner
-            migrations
-            acceptance
-            deploy/local
             deploy/images
 
   validate:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -102,22 +73,21 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # The Go module, build and lint caches: one entry per pull request,
-      # saved by its first run, and one per run on main. Only this job
-      # saves; the host jobs restore the same paths under the same key, since
-      # a different path list is a different cache.
-      # The key names the Go release: a new one rebuilds everything, and an
+      # The Go module, build and lint caches. Only a run on main saves one,
+      # from a build that restored nothing, so an entry holds one build and
+      # never grows; pull requests and the host jobs restore the newest. The
+      # key names the Go release: a new one rebuilds everything, and an
       # older cache restored beside that fills the runner's disk.
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        if: github.event_name != 'push'
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
           restore-keys: |
             go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
-            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
             go-${{ steps.go.outputs.go-version }}-
       - name: PostgreSQL, stripe-mock and the object store
         run: docker compose -f compose.test.yaml up -d --wait
@@ -138,7 +108,18 @@ jobs:
       - run: uv sync --frozen --group dev
       # Tests that need root, a host's runtime or Docker images carry the
       # hostruntime tag and run in the host-runtime and acceptance jobs.
-      - run: go test -race ./...
+      - id: test
+        run: go test -race ./...
+      # Saved whether or not the tests passed, so a failing test on main
+      # does not leave every pull request compiling from nothing.
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.test.conclusion != 'skipped' }}
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
       - name: The volume cache preload
         run: bash deploy/agent/volume-cache/volume_cache_test.sh
 
@@ -147,8 +128,9 @@ jobs:
   # as a host before anything else runs in Docker.
   host-runtime:
     needs: changes
-    if: needs.changes.outputs.host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -164,16 +146,10 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
           restore-keys: |
             go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
-            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
             go-${{ steps.go.outputs.go-version }}-
-      # Test images, pinned by digest, from the run that last pulled them.
-      - uses: actions/cache@v6
-        with:
-          path: .lazycloud/test-images
-          key: test-images-${{ hashFiles('internal/agent/*_test.go', 'internal/imagefs/*_test.go', 'internal/platformimages/*.go') }}
       - name: Install the snapshotter as hosts do
         run: deploy/local/install-snapshotter.sh
       - name: Object store for layers and volumes
@@ -220,13 +196,9 @@ jobs:
   # this change replaces updates to it. A skipped test fails the job.
   acceptance:
     needs: changes
-    if: needs.changes.outputs.host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
-    # The tests and the snapshotter trace into Jaeger; the job keeps the
-    # trace of the slowest container start.
-    env:
-      LAZYCLOUD_OTLP_ENDPOINT: 127.0.0.1:24317
-      LAZYCLOUD_OTLP_INSECURE: "true"
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -244,10 +216,9 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.run_id) }}
+          key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
           restore-keys: |
             go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
-            go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
             go-${{ steps.go.outputs.go-version }}-
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
@@ -270,10 +241,8 @@ jobs:
           docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
       # Started after the snapshotter and gVisor installs, which restart
       # Docker.
-      - name: PostgreSQL, the object store and Jaeger
-        run: |
-          docker compose -f compose.test.yaml up -d --wait postgres object-store-bootstrap object-store-tls
-          docker compose up -d --wait jaeger
+      - name: PostgreSQL and the object store
+        run: docker compose -f compose.test.yaml up -d --wait postgres object-store-bootstrap object-store-tls
       # The agent release this change replaces, built once per base commit.
       - uses: actions/cache@v6
         with:
@@ -296,21 +265,13 @@ jobs:
             sudo modprobe nbd nbds_max=16
           }
       - run: deploy/local/acceptance.sh run
-      - name: Export the slowest container start's trace
-        if: always()
-        run: deploy/local/export-trace.sh http://127.0.0.1:16686 lazycloud-acceptance "$RUNNER_TEMP/cold-start-trace.json"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: cold-start-trace
-          path: ${{ runner.temp }}/cold-start-trace.json
-          if-no-files-found: ignore
 
   passed:
     name: Go passed
     needs: [changes, validate, host-runtime, acceptance]
     if: always()
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
