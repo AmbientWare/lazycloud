@@ -1,5 +1,4 @@
 -- name: MemberWorkspaces :many
--- The user's workspaces by name with its role, only those in restrict_to when set.
 select w.id, w.name, w.state, w.created_at, m.role
 from workspaces w
 join workspace_members m on m.workspace_id = w.id and m.user_id = @user_id

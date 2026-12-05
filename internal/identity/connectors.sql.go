@@ -29,15 +29,6 @@ func (q *Queries) DeleteConnector(ctx context.Context, arg DeleteConnectorParams
 	return result.RowsAffected(), nil
 }
 
-const deleteConnectorTokens = `-- name: DeleteConnectorTokens :exec
-delete from api_tokens where connector_id = $1
-`
-
-func (q *Queries) DeleteConnectorTokens(ctx context.Context, connectorID *uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteConnectorTokens, connectorID)
-	return err
-}
-
 const deleteReplayedConnector = `-- name: DeleteReplayedConnector :execrows
 delete from connectors c
 using connector_retired_tokens r
@@ -239,24 +230,18 @@ func (q *Queries) PruneRetiredConnectorTokens(ctx context.Context, arg PruneReti
 	return result.RowsAffected(), nil
 }
 
-const retireConnectorToken = `-- name: RetireConnectorToken :exec
-insert into connector_retired_tokens (refresh_hash, connector_id) values ($1, $2)
-`
-
-type RetireConnectorTokenParams struct {
-	RefreshHash []byte
-	ConnectorID uuid.UUID
-}
-
-func (q *Queries) RetireConnectorToken(ctx context.Context, arg RetireConnectorTokenParams) error {
-	_, err := q.db.Exec(ctx, retireConnectorToken, arg.RefreshHash, arg.ConnectorID)
-	return err
-}
-
 const rotateConnector = `-- name: RotateConnector :one
-update connectors set refresh_hash = $1, refreshed_at = now()
-where refresh_hash = $2 and client_hash = $3
-returning id, user_id, client_name
+with rotated as (
+    update connectors set refresh_hash = $1::bytea, refreshed_at = now()
+    where connectors.refresh_hash = $2::bytea and connectors.client_hash = $3::bytea
+    returning id, user_id, client_name
+), retired as (
+    insert into connector_retired_tokens (refresh_hash, connector_id)
+    select $2::bytea, r.id from rotated r
+), ended as (
+    delete from api_tokens t using rotated r where t.connector_id = r.id
+)
+select id, user_id, client_name from rotated
 `
 
 type RotateConnectorParams struct {

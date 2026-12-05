@@ -63,9 +63,8 @@ type Principal struct {
 	User    UserID
 	Email   string
 	IsAdmin bool
-	// TokenWorkspaces is set when the token reaches only those workspaces;
-	// an empty list reaches none.
-	TokenWorkspaces []WorkspaceID
+	// TokenWorkspaces is set when the token reaches only those workspaces.
+	TokenWorkspaces *[]WorkspaceID
 	// Token is the API token that authenticated the request; Session is
 	// the browser session. At most one is set.
 	Token   *TokenID
@@ -214,12 +213,13 @@ func (i *Identity) Authenticate(ctx context.Context, token string) (Principal, e
 	p := Principal{User: UserID(row.UserID), Email: pick.Value(row.Email), IsAdmin: row.IsAdmin, Token: &id}
 	switch {
 	case row.ConnectorID != nil:
-		p.TokenWorkspaces = make([]WorkspaceID, len(row.ConnectorWorkspaces))
+		reach := make([]WorkspaceID, len(row.ConnectorWorkspaces))
 		for n, ws := range row.ConnectorWorkspaces {
-			p.TokenWorkspaces[n] = WorkspaceID(ws)
+			reach[n] = WorkspaceID(ws)
 		}
+		p.TokenWorkspaces = &reach
 	case row.WorkspaceID != nil:
-		p.TokenWorkspaces = []WorkspaceID{WorkspaceID(*row.WorkspaceID)}
+		p.TokenWorkspaces = &[]WorkspaceID{WorkspaceID(*row.WorkspaceID)}
 	}
 	return p, nil
 }
@@ -277,7 +277,7 @@ func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string)
 	if err != nil {
 		return Workspace{}, fmt.Errorf("read workspace access: %w", err)
 	}
-	if p.TokenWorkspaces != nil && !slices.Contains(p.TokenWorkspaces, WorkspaceID(row.ID)) {
+	if p.TokenWorkspaces != nil && !slices.Contains(*p.TokenWorkspaces, WorkspaceID(row.ID)) {
 		return Workspace{}, ErrForbidden
 	}
 	if row.Role == "" && !p.IsAdmin {
@@ -296,8 +296,8 @@ const maxMemberships = 1000
 func (i *Identity) Workspaces(ctx context.Context, p Principal) ([]Workspace, error) {
 	var restrict []uuid.UUID
 	if p.TokenWorkspaces != nil {
-		restrict = make([]uuid.UUID, len(p.TokenWorkspaces))
-		for n, ws := range p.TokenWorkspaces {
+		restrict = make([]uuid.UUID, len(*p.TokenWorkspaces))
+		for n, ws := range *p.TokenWorkspaces {
 			restrict[n] = uuid.UUID(ws)
 		}
 	}
@@ -421,7 +421,7 @@ func userIDByEmail(ctx context.Context, q *Queries, email string) (UserID, error
 }
 
 // Housekeeping removes expired sessions, app sessions, device codes and
-// connector codes, connectors idle past ConnectorIdleLimit, and feedback
+// connector codes, connectors idle past connectorIdleLimit, and feedback
 // deleted more than a day ago. It is bounded per call; the
 // scheduler runs it periodically.
 func (i *Identity) Housekeeping(ctx context.Context, logger *slog.Logger) error {
@@ -446,11 +446,11 @@ func (i *Identity) Housekeeping(ctx context.Context, logger *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("prune connector codes: %w", err)
 	}
-	connectors, err := i.queries.PruneConnectors(ctx, PruneConnectorsParams{IdleSeconds: ConnectorIdleLimit.Seconds(), RowLimit: limit})
+	connectors, err := i.queries.PruneConnectors(ctx, PruneConnectorsParams{IdleSeconds: connectorIdleLimit.Seconds(), RowLimit: limit})
 	if err != nil {
 		return fmt.Errorf("prune connectors: %w", err)
 	}
-	retired, err := i.queries.PruneRetiredConnectorTokens(ctx, PruneRetiredConnectorTokensParams{AgeSeconds: ConnectorIdleLimit.Seconds(), RowLimit: limit})
+	retired, err := i.queries.PruneRetiredConnectorTokens(ctx, PruneRetiredConnectorTokensParams{AgeSeconds: connectorIdleLimit.Seconds(), RowLimit: limit})
 	if err != nil {
 		return fmt.Errorf("prune retired connector tokens: %w", err)
 	}

@@ -110,7 +110,7 @@ func (s *server) connectorToken(w http.ResponseWriter, r *http.Request) {
 	apitypes.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  tokens.AccessToken,
 		"token_type":    "Bearer",
-		"expires_in":    int(tokens.ExpiresIn.Seconds()),
+		"expires_in":    int(identity.ConnectorTokenLifetime.Seconds()),
 		"refresh_token": tokens.RefreshToken,
 	})
 }

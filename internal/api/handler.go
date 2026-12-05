@@ -100,9 +100,12 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 	mux.HandleFunc("GET "+LinksPath+"{token}", s.openLink)
 	mux.Handle("/", s.authenticate(ops))
 	outer := http.NewServeMux()
-	s.workloadRoutes(outer)
+	s.workloadRoutes(outer, s.authenticate)
 	outer.Handle("/", s.limitBody(mux))
-	s.public = outer
+	authenticated := http.NewServeMux()
+	s.workloadRoutes(authenticated, func(next http.Handler) http.Handler { return next })
+	authenticated.Handle("/", ops)
+	s.authenticated = s.limitBody(authenticated)
 	return s.recommendClient(outer), nil
 }
 
@@ -262,10 +265,6 @@ func (s *server) bearer(r *http.Request) (identity.Principal, error) {
 // dashboard's origin.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := principalFrom(r.Context()); ok {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if r.Header.Get("Authorization") != "" {
 			p, err := s.bearer(r)
 			if err != nil {
@@ -325,8 +324,6 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
 	case errors.As(err, &connect):
 		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, connect.Description)
-	case errors.Is(err, identity.ErrConnectorsUnavailable):
-		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "this server does not accept connectors")
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),

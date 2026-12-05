@@ -192,7 +192,6 @@ type MemberWorkspacesRow struct {
 	Role      string
 }
 
-// The user's workspaces by name with its role, only those in restrict_to when set.
 func (q *Queries) MemberWorkspaces(ctx context.Context, arg MemberWorkspacesParams) ([]MemberWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, memberWorkspaces, arg.UserID, arg.RestrictTo, arg.RowLimit)
 	if err != nil {

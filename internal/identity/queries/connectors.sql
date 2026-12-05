@@ -18,12 +18,17 @@ select @connector_id, w.id from workspaces w where w.id = any(@workspace_ids::uu
 -- name: RotateConnector :one
 -- The row lock makes two refreshes with one token serial; the second finds
 -- no row.
-update connectors set refresh_hash = @next_hash, refreshed_at = now()
-where refresh_hash = @refresh_hash and client_hash = @client_hash
-returning id, user_id, client_name;
-
--- name: RetireConnectorToken :exec
-insert into connector_retired_tokens (refresh_hash, connector_id) values (@refresh_hash, @connector_id);
+with rotated as (
+    update connectors set refresh_hash = @next_hash::bytea, refreshed_at = now()
+    where connectors.refresh_hash = @refresh_hash::bytea and connectors.client_hash = @client_hash::bytea
+    returning id, user_id, client_name
+), retired as (
+    insert into connector_retired_tokens (refresh_hash, connector_id)
+    select @refresh_hash::bytea, r.id from rotated r
+), ended as (
+    delete from api_tokens t using rotated r where t.connector_id = r.id
+)
+select id, user_id, client_name from rotated;
 
 -- name: DeleteReplayedConnector :execrows
 delete from connectors c
@@ -37,9 +42,6 @@ where refresh_hash in (
     where p.retired_at < now() - make_interval(secs => @age_seconds::float8)
     order by p.retired_at limit @row_limit
 );
-
--- name: DeleteConnectorTokens :exec
-delete from api_tokens where connector_id = @connector_id;
 
 -- name: ListConnectors :many
 select c.id, c.client_name, c.created_at, c.refreshed_at,

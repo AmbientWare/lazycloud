@@ -26,9 +26,9 @@ import (
 const (
 	ConnectorTokenLifetime = time.Hour
 	connectorCodeTTL       = time.Minute
-	// ConnectorIdleLimit is how long a host may go without refreshing
+	// connectorIdleLimit is how long a host may go without refreshing
 	// before housekeeping ends its connector.
-	ConnectorIdleLimit = 90 * 24 * time.Hour
+	connectorIdleLimit = 90 * 24 * time.Hour
 
 	clientPrefix           = "lcc_"
 	connectorCodePrefix    = "lco_"
@@ -65,9 +65,6 @@ func refuseConnect(code ConnectErrorCode, format string, args ...any) error {
 	return &ConnectError{Code: code, Description: fmt.Sprintf(format, args...)}
 }
 
-// ErrConnectorsUnavailable means the server has no key to sign client ids.
-var ErrConnectorsUnavailable = errors.New("connectors are not configured")
-
 var errRefreshRefused = errors.New("the refresh token is not current")
 
 // ConnectorClient is a registered host. Its client id carries this record
@@ -82,9 +79,6 @@ type ConnectorClient struct {
 // RegisterConnectorClient returns a client id for a host that will send
 // people back to one of redirectURIs.
 func (i *Identity) RegisterConnectorClient(name string, redirectURIs []string) (string, ConnectorClient, error) {
-	if len(i.cfg.ConnectorKey) == 0 {
-		return "", ConnectorClient{}, ErrConnectorsUnavailable
-	}
 	name = clientName(name, defaultClientName)
 	if len(redirectURIs) == 0 || len(redirectURIs) > maxClientRedirectURIs {
 		return "", ConnectorClient{}, refuseConnect(ConnectInvalidRedirectURI, "register 1 to %d redirect URIs", maxClientRedirectURIs)
@@ -119,9 +113,6 @@ func (i *Identity) signClient(record []byte) []byte {
 
 func (i *Identity) connectorClient(clientID string) (ConnectorClient, error) {
 	unknown := refuseConnect(ConnectInvalidClient, "unknown client; register again")
-	if len(i.cfg.ConnectorKey) == 0 {
-		return ConnectorClient{}, ErrConnectorsUnavailable
-	}
 	body, ok := strings.CutPrefix(clientID, clientPrefix)
 	if !ok {
 		return ConnectorClient{}, unknown
@@ -180,8 +171,6 @@ func (c ConnectorClient) allowsRedirect(redirect string) bool {
 	return false
 }
 
-// ConnectorRequest is what a host sends a person to the approval page
-// with.
 type ConnectorRequest struct {
 	ClientID            string
 	RedirectURI         string
@@ -281,11 +270,9 @@ func (i *Identity) ApproveConnector(ctx context.Context, p Principal, req Connec
 	return redirect.String(), nil
 }
 
-// ConnectorTokens is what a host receives for a code or a refresh token.
 type ConnectorTokens struct {
 	AccessToken  string
 	RefreshToken string
-	ExpiresIn    time.Duration
 }
 
 // ExchangeConnectorCode opens the connector a person approved. The code
@@ -328,7 +315,7 @@ func (i *Identity) ExchangeConnectorCode(ctx context.Context, clientID, code, re
 			return fmt.Errorf("insert connector workspaces: %w", err)
 		}
 		access, err := mintConnectorToken(ctx, q, id, row.UserID, row.ClientName)
-		tokens = ConnectorTokens{AccessToken: access, RefreshToken: refresh, ExpiresIn: ConnectorTokenLifetime}
+		tokens = ConnectorTokens{AccessToken: access, RefreshToken: refresh}
 		return err
 	})
 	if err != nil {
@@ -359,14 +346,8 @@ func (i *Identity) RefreshConnector(ctx context.Context, clientID, refreshToken 
 		if err != nil {
 			return fmt.Errorf("rotate connector: %w", err)
 		}
-		if err := q.RetireConnectorToken(ctx, RetireConnectorTokenParams{RefreshHash: HashToken(refreshToken), ConnectorID: row.ID}); err != nil {
-			return fmt.Errorf("retire refresh token: %w", err)
-		}
-		if err := q.DeleteConnectorTokens(ctx, &row.ID); err != nil {
-			return fmt.Errorf("delete connector tokens: %w", err)
-		}
 		access, err := mintConnectorToken(ctx, q, row.ID, row.UserID, row.ClientName)
-		tokens = ConnectorTokens{AccessToken: access, RefreshToken: refresh, ExpiresIn: ConnectorTokenLifetime}
+		tokens = ConnectorTokens{AccessToken: access, RefreshToken: refresh}
 		return err
 	})
 	if errors.Is(err, errRefreshRefused) {
@@ -401,12 +382,10 @@ type ConnectorID uuid.UUID
 
 // Connector is a host a person connected, as that person sees it.
 type Connector struct {
-	ID         ConnectorID
-	ClientName string
-	Workspaces []string
-	CreatedAt  time.Time
-	// RefreshedAt is when the host last renewed its access, which it does
-	// about hourly while in use.
+	ID          ConnectorID
+	ClientName  string
+	Workspaces  []string
+	CreatedAt   time.Time
 	RefreshedAt time.Time
 }
 

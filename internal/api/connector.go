@@ -26,6 +26,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
+const defaultPythonVersion = apitypes.N312
+
 const connectorInstructions = `LazyCloud runs Python on cloud CPUs and GPUs: functions, HTTP endpoints, web apps, long-running commands and sandboxes.
 
 Write the code as plain files, then call deploy with every file and one entry per workload.
@@ -42,11 +44,10 @@ const (
 	maxConnectorFiles       = 200
 	maxConnectorSourceBytes = 4 << 20
 	// Chat hosts end a tool call after about a minute.
-	connectorWait         = 45 * time.Second
+	connectorWaitSeconds  = 45
 	maxRecordedBodyBytes  = 256 << 10
 	maxOperationBytes     = 4 << 20
 	maxToolTextBytes      = 32 << 10
-	defaultPythonVersion  = "3.12"
 	defaultConnectorLines = 100
 	connectorTaskPage     = 25
 	processWaitSeconds    = 5
@@ -102,7 +103,8 @@ func (r *recorded) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Log streams need an http.Flusher; a recorded body has nothing to flush.
+var _ http.Flusher = (*recorded)(nil)
+
 func (r *recorded) Flush() {}
 
 func (r *recorded) refusal() error {
@@ -116,8 +118,7 @@ func (r *recorded) refusal() error {
 	return refusal
 }
 
-// serveInProcess runs one API request as the caller already in ctx. The MCP
-// library runs tools outside net/http's recovery, so a panic in an
+// The MCP library runs tools outside net/http's recovery, so a panic in an
 // operation is recovered here as it would be for a request.
 func (s *server) serveInProcess(ctx context.Context, method, target string, header http.Header, body io.Reader, limit int) (out *recorded, err error) {
 	defer func() {
@@ -137,8 +138,16 @@ func (s *server) serveInProcess(ctx context.Context, method, target string, head
 		req.Header[name] = values
 	}
 	out = &recorded{header: http.Header{}, limit: limit}
-	s.public.ServeHTTP(out, req)
+	s.authenticated.ServeHTTP(out, req)
 	return out, nil
+}
+
+func (s *server) answered(ctx context.Context, method, target string, header http.Header, body io.Reader, limit int) (*recorded, error) {
+	answer, err := s.serveInProcess(ctx, method, target, header, body, limit)
+	if err != nil {
+		return nil, err
+	}
+	return answer, answer.refusal()
 }
 
 func (s *server) operation(ctx context.Context, method, target string, body, out any) error {
@@ -152,11 +161,8 @@ func (s *server) operation(ctx context.Context, method, target string, body, out
 		reader = bytes.NewReader(encoded)
 		header.Set("Content-Type", "application/json")
 	}
-	answer, err := s.serveInProcess(ctx, method, target, header, reader, maxOperationBytes)
+	answer, err := s.answered(ctx, method, target, header, reader, maxOperationBytes)
 	if err != nil {
-		return err
-	}
-	if err := answer.refusal(); err != nil {
 		return err
 	}
 	if out == nil {
@@ -219,60 +225,67 @@ func (s *server) connectorTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "list_workloads", Title: "List deployed workloads", Annotations: readOnly,
 		Description: "List the workspace's deployed workloads with their app, state, version and URL.",
-	}, tool(s.connectorListWorkloads))
+	}, tool(s, s.connectorListWorkloads))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "call_function", Title: "Call a function", Annotations: changes,
 		Description: "Run a deployed function with arguments and wait up to a minute for its result. A longer run answers with a task id for get_task.",
-	}, tool(s.connectorCallFunction))
+	}, tool(s, s.connectorCallFunction))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_task", Title: "Get a task", Annotations: readOnly,
 		Description: "Read a task's status, and its result once it succeeded.",
-	}, tool(s.connectorGetTask))
+	}, tool(s, s.connectorGetTask))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "send_request", Title: "Send an HTTP request", Annotations: changes,
 		Description: "Send an HTTP request to a deployed endpoint or ASGI app and return its status and body.",
-	}, tool(s.connectorSendRequest))
+	}, tool(s, s.connectorSendRequest))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_logs", Title: "Read logs", Annotations: readOnly,
 		Description: "Read the latest log lines of a workload, or of one task when task_id is given.",
-	}, tool(s.connectorLogs))
+	}, tool(s, s.connectorLogs))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "list_tasks", Title: "List tasks", Annotations: readOnly,
 		Description: "List function runs, newest first, with their status. Filter by app, function or status to find failures.",
-	}, tool(s.connectorListTasks))
+	}, tool(s, s.connectorListTasks))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "list_secrets", Title: "List secret names", Annotations: readOnly,
 		Description: "List the names of the workspace's secrets. Values are never returned; the person sets them in the dashboard.",
-	}, tool(s.connectorListSecrets))
+	}, tool(s, s.connectorListSecrets))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "start_sandbox", Title: "Start a sandbox", Annotations: changes,
 		Description: "Start a container of a deployed sandbox and wait until it is ready. It stops after its idle time; each command or file call keeps it up.",
-	}, tool(s.connectorStartSandbox))
+	}, tool(s, s.connectorStartSandbox))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "stop_sandbox", Title: "Stop a sandbox", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true},
 		Description: "Stop a sandbox container now. Files in it are lost.",
-	}, tool(s.connectorStopSandbox))
+	}, tool(s, s.connectorStopSandbox))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "run_command", Title: "Run a command", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
 		Description: "Run a shell command in a sandbox container and wait up to 45 seconds for it. A longer command answers running with a process_id; call again with that process_id to keep waiting.",
-	}, tool(s.connectorRunCommand))
+	}, tool(s, s.connectorRunCommand))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "read_file", Title: "Read a file", Annotations: readOnly,
 		Description: "Read a text file in a sandbox container.",
-	}, tool(s.connectorReadFile))
+	}, tool(s, s.connectorReadFile))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "write_file", Title: "Write a file", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true},
 		Description: "Write a text file in a sandbox container, creating its directories and replacing any file there.",
-	}, tool(s.connectorWriteFile))
+	}, tool(s, s.connectorWriteFile))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "delete_app", Title: "Delete an app", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true},
 		Description: "Delete an app and every workload it deployed. This stops its containers and cannot be undone.",
-	}, tool(s.connectorDeleteApp))
+	}, tool(s, s.connectorDeleteApp))
 }
 
-func tool[In, Out any](run func(context.Context, In) (Out, error)) mcp.ToolHandlerFor[In, Out] {
+func tool[In interface{ workspaceName() string }, Out any](
+	s *server, run func(context.Context, identity.Workspace, In) (Out, error),
+) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		out, err := run(ctx, in)
+		ws, err := s.connectorWorkspace(ctx, in.workspaceName())
+		if err != nil {
+			var none Out
+			return nil, none, toolError(err)
+		}
+		out, err := run(ctx, ws, in)
 		return nil, out, toolError(err)
 	}
 }
@@ -343,7 +356,7 @@ func deploySchema(document *openapi3.T) (json.RawMessage, error) {
 			}
 		}
 		omitRequired(schema, deployOmits(name))
-		pending = append(pending, localizeRefs(schema)...)
+		pending = append(pending, localizeSchema(schema)...)
 		defs[name] = schema
 	}
 	text := func(description string) map[string]any {
@@ -368,7 +381,7 @@ func deploySchema(document *openapi3.T) (json.RawMessage, error) {
 			},
 			"image": map[string]any{
 				"$ref":        "#/$defs/ImageDefinition",
-				"description": "What the containers have installed. Omit it for Python " + defaultPythonVersion + " with no packages.",
+				"description": "What the containers have installed. Omit it for Python " + string(defaultPythonVersion) + " with no packages.",
 			},
 			"workloads": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"$ref": "#/$defs/WorkloadSpec"}},
 			"prune":     map[string]any{"type": "boolean", "description": "Delete the app's workloads that are not listed."},
@@ -392,7 +405,7 @@ func omitRequired(schema map[string]any, omitted []string) {
 	})
 }
 
-func localizeRefs(node any) []string {
+func localizeSchema(node any) []string {
 	var referenced []string
 	switch value := node.(type) {
 	case map[string]any:
@@ -406,12 +419,12 @@ func localizeRefs(node any) []string {
 				value[key] = "#/$defs/" + name
 				referenced = append(referenced, name)
 			default:
-				referenced = append(referenced, localizeRefs(child)...)
+				referenced = append(referenced, localizeSchema(child)...)
 			}
 		}
 	case []any:
 		for _, child := range value {
-			referenced = append(referenced, localizeRefs(child)...)
+			referenced = append(referenced, localizeSchema(child)...)
 		}
 	}
 	return referenced
@@ -525,7 +538,7 @@ func minorVersion(version string) apitypes.ImageSpecPythonVersion {
 
 func (s *server) awaitBuild(ctx context.Context, ws identity.Workspace, id uuid.UUID) (phase apitypes.ImageBuildPhase, built bool, err error) {
 	var build apitypes.ImageBuild
-	target := workspacePath(ws, "/image-builds/%s", id) + "?wait_seconds=" + strconv.Itoa(int(connectorWait/time.Second))
+	target := workspacePath(ws, "/image-builds/%s", id) + "?wait_seconds=" + strconv.Itoa(connectorWaitSeconds)
 	if err := s.operation(ctx, http.MethodGet, target, nil, &build); err != nil {
 		return "", false, err
 	}
@@ -547,8 +560,7 @@ func sourceArchive(files []sourceFile) ([]byte, error) {
 	if len(files) == 0 || len(files) > maxConnectorFiles {
 		return nil, apitypes.Invalid("a deploy takes 1 to %d files", maxConnectorFiles)
 	}
-	// The earliest time a zip entry can carry.
-	epoch := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+	zipEpoch := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 	files = slices.Clone(files)
 	slices.SortFunc(files, func(a, b sourceFile) int { return strings.Compare(a.Path, b.Path) })
 	var buffer bytes.Buffer
@@ -565,7 +577,7 @@ func sourceArchive(files []sourceFile) ([]byte, error) {
 		if total += len(file.Content); total > maxConnectorSourceBytes {
 			return nil, apitypes.Invalid("the files exceed %d MiB; deploy larger projects with the lazycloud CLI", maxConnectorSourceBytes>>20)
 		}
-		entry, err := archive.CreateHeader(&zip.FileHeader{Name: file.Path, Method: zip.Deflate, Modified: epoch})
+		entry, err := archive.CreateHeader(&zip.FileHeader{Name: file.Path, Method: zip.Deflate, Modified: zipEpoch})
 		if err != nil {
 			return nil, fmt.Errorf("archive %s: %w", file.Path, err)
 		}
@@ -582,6 +594,8 @@ func sourceArchive(files []sourceFile) ([]byte, error) {
 type workspaceInput struct {
 	Workspace string `json:"workspace,omitempty" jsonschema:"The workspace. Omit it when the connector reaches one workspace."`
 }
+
+func (w workspaceInput) workspaceName() string { return w.Workspace }
 
 type listWorkloadsInput struct {
 	workspaceInput
@@ -604,11 +618,7 @@ type listWorkloadsOutput struct {
 	NextCursor *string          `json:"next_cursor,omitempty"`
 }
 
-func (s *server) connectorListWorkloads(ctx context.Context, in listWorkloadsInput) (listWorkloadsOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return listWorkloadsOutput{}, err
-	}
+func (s *server) connectorListWorkloads(ctx context.Context, ws identity.Workspace, in listWorkloadsInput) (listWorkloadsOutput, error) {
 	query := url.Values{}
 	if in.App != "" {
 		query.Set("app", in.App)
@@ -639,8 +649,7 @@ type callFunctionInput struct {
 type taskOutput struct {
 	TaskID string              `json:"task_id"`
 	Status apitypes.TaskStatus `json:"status"`
-	// Result holds the value's raw JSON; typed any so its schema allows
-	// every JSON value.
+	// The schema library describes json.RawMessage as a byte array.
 	Result  any          `json:"result,omitempty"`
 	Failure *taskFailure `json:"failure,omitempty"`
 }
@@ -660,11 +669,7 @@ func taskOut(task apitypes.Task) taskOutput {
 	return out
 }
 
-func (s *server) connectorCallFunction(ctx context.Context, in callFunctionInput) (taskOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return taskOutput{}, err
-	}
+func (s *server) connectorCallFunction(ctx context.Context, ws identity.Workspace, in callFunctionInput) (taskOutput, error) {
 	arguments := in.Arguments
 	if arguments == nil {
 		arguments = map[string]any{}
@@ -687,11 +692,7 @@ type getTaskInput struct {
 	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"Wait up to this many seconds, at most 60, for the task to finish."`
 }
 
-func (s *server) connectorGetTask(ctx context.Context, in getTaskInput) (taskOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return taskOutput{}, err
-	}
+func (s *server) connectorGetTask(ctx context.Context, ws identity.Workspace, in getTaskInput) (taskOutput, error) {
 	var task apitypes.Task
 	target := workspacePath(ws, "/tasks/%s", in.TaskID) + "?wait_seconds=" + strconv.Itoa(in.WaitSeconds)
 	if err := s.operation(ctx, http.MethodGet, target, nil, &task); err != nil {
@@ -733,11 +734,7 @@ type sendRequestOutput struct {
 	Truncated   bool   `json:"truncated,omitempty"`
 }
 
-func (s *server) connectorSendRequest(ctx context.Context, in sendRequestInput) (sendRequestOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return sendRequestOutput{}, err
-	}
+func (s *server) connectorSendRequest(ctx context.Context, ws identity.Workspace, in sendRequestInput) (sendRequestOutput, error) {
 	kind := apitypes.WorkloadKind(in.Kind)
 	if kind != apitypes.WorkloadKindEndpoint && kind != apitypes.WorkloadKindAsgi {
 		return sendRequestOutput{}, apitypes.Invalid("kind must be endpoint or asgi; call a function with call_function and open a pod at its URL")
@@ -785,11 +782,7 @@ type logsOutput struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func (s *server) connectorLogs(ctx context.Context, in logsInput) (logsOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return logsOutput{}, err
-	}
+func (s *server) connectorLogs(ctx context.Context, ws identity.Workspace, in logsInput) (logsOutput, error) {
 	target := workspacePath(ws, "/apps/%s/workloads/%s/%s/logs", in.App, in.Kind, in.Name)
 	switch {
 	case in.TaskID != "":
@@ -801,11 +794,8 @@ func (s *server) connectorLogs(ctx context.Context, in logsInput) (logsOutput, e
 	if lines <= 0 {
 		lines = defaultConnectorLines
 	}
-	answer, err := s.serveInProcess(ctx, http.MethodGet, target+"?tail="+strconv.Itoa(lines), nil, nil, maxRecordedBodyBytes)
+	answer, err := s.answered(ctx, http.MethodGet, target+"?tail="+strconv.Itoa(lines), nil, nil, maxRecordedBodyBytes)
 	if err != nil {
-		return logsOutput{}, err
-	}
-	if err := answer.refusal(); err != nil {
 		return logsOutput{}, err
 	}
 	var text strings.Builder
@@ -837,11 +827,7 @@ type deleteAppOutput struct {
 	State apitypes.AppState `json:"state"`
 }
 
-func (s *server) connectorDeleteApp(ctx context.Context, in deleteAppInput) (deleteAppOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return deleteAppOutput{}, err
-	}
+func (s *server) connectorDeleteApp(ctx context.Context, ws identity.Workspace, in deleteAppInput) (deleteAppOutput, error) {
 	var app apitypes.App
 	if err := s.operation(ctx, http.MethodDelete, workspacePath(ws, "/apps/%s", in.App), nil, &app); err != nil {
 		return deleteAppOutput{}, err
@@ -870,11 +856,7 @@ type listTasksOutput struct {
 	NextCursor *string      `json:"next_cursor,omitempty"`
 }
 
-func (s *server) connectorListTasks(ctx context.Context, in listTasksInput) (listTasksOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return listTasksOutput{}, err
-	}
+func (s *server) connectorListTasks(ctx context.Context, ws identity.Workspace, in listTasksInput) (listTasksOutput, error) {
 	query := url.Values{"limit": {strconv.Itoa(connectorTaskPage)}}
 	for name, value := range map[string]string{"app": in.App, "function": in.Function, "status": in.Status, "cursor": in.Cursor} {
 		if value != "" {
@@ -902,11 +884,7 @@ type listSecretsOutput struct {
 	NextCursor *string  `json:"next_cursor,omitempty"`
 }
 
-func (s *server) connectorListSecrets(ctx context.Context, in listSecretsInput) (listSecretsOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return listSecretsOutput{}, err
-	}
+func (s *server) connectorListSecrets(ctx context.Context, ws identity.Workspace, in listSecretsInput) (listSecretsOutput, error) {
 	query := url.Values{}
 	if in.Cursor != "" {
 		query.Set("cursor", in.Cursor)
@@ -936,11 +914,7 @@ type sandboxOutput struct {
 	Message     string                  `json:"message,omitempty"`
 }
 
-func (s *server) connectorStartSandbox(ctx context.Context, in startSandboxInput) (sandboxOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return sandboxOutput{}, err
-	}
+func (s *server) connectorStartSandbox(ctx context.Context, ws identity.Workspace, in startSandboxInput) (sandboxOutput, error) {
 	container := in.ContainerID
 	if container == "" {
 		if in.App == "" || in.Name == "" {
@@ -958,8 +932,8 @@ func (s *server) connectorStartSandbox(ctx context.Context, in startSandboxInput
 		container = created.Id.String()
 	}
 	var ready apitypes.Instance
-	target := workspacePath(ws, "/containers/%s/connect", container) + "?wait_seconds=" + strconv.Itoa(int(connectorWait/time.Second))
-	err = s.operation(ctx, http.MethodPost, target, nil, &ready)
+	target := workspacePath(ws, "/containers/%s/connect", container) + "?wait_seconds=" + strconv.Itoa(connectorWaitSeconds)
+	err := s.operation(ctx, http.MethodPost, target, nil, &ready)
 	var refusal *apitypes.Error
 	if errors.As(err, &refusal) && refusal.Code == apitypes.Unavailable {
 		return sandboxOutput{
@@ -978,11 +952,7 @@ type containerInput struct {
 	ContainerID string `json:"container_id" jsonschema:"The container start_sandbox returned."`
 }
 
-func (s *server) connectorStopSandbox(ctx context.Context, in containerInput) (sandboxOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return sandboxOutput{}, err
-	}
+func (s *server) connectorStopSandbox(ctx context.Context, ws identity.Workspace, in containerInput) (sandboxOutput, error) {
 	var stopped apitypes.Container
 	if err := s.operation(ctx, http.MethodPost, workspacePath(ws, "/containers/%s/stop", in.ContainerID), nil, &stopped); err != nil {
 		return sandboxOutput{}, err
@@ -1006,11 +976,7 @@ type runCommandOutput struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func (s *server) connectorRunCommand(ctx context.Context, in runCommandInput) (runCommandOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return runCommandOutput{}, err
-	}
+func (s *server) connectorRunCommand(ctx context.Context, ws identity.Workspace, in runCommandInput) (runCommandOutput, error) {
 	processes := workspacePath(ws, "/containers/%s/processes", in.ContainerID)
 	var process apitypes.Process
 	switch {
@@ -1028,7 +994,7 @@ func (s *server) connectorRunCommand(ctx context.Context, in runCommandInput) (r
 		}
 	}
 	target := processes + "/" + url.PathEscape(process.ProcessId) + "?wait_seconds=" + strconv.Itoa(processWaitSeconds)
-	for waited := 0; process.Running && waited < int(connectorWait/time.Second); waited += processWaitSeconds {
+	for waited := 0; process.Running && waited < connectorWaitSeconds; waited += processWaitSeconds {
 		if err := s.operation(ctx, http.MethodGet, target, nil, &process); err != nil {
 			return runCommandOutput{}, err
 		}
@@ -1059,18 +1025,11 @@ type readFileOutput struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func (s *server) connectorReadFile(ctx context.Context, in readFileInput) (readFileOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return readFileOutput{}, err
-	}
+func (s *server) connectorReadFile(ctx context.Context, ws identity.Workspace, in readFileInput) (readFileOutput, error) {
 	query := url.Values{"path": {in.Path}, "max_bytes": {strconv.Itoa(maxRecordedBodyBytes)}, "truncate": {"true"}}
 	target := workspacePath(ws, "/containers/%s/files/content", in.ContainerID) + "?" + query.Encode()
-	answer, err := s.serveInProcess(ctx, http.MethodGet, target, nil, nil, maxRecordedBodyBytes)
+	answer, err := s.answered(ctx, http.MethodGet, target, nil, nil, maxRecordedBodyBytes)
 	if err != nil {
-		return readFileOutput{}, err
-	}
-	if err := answer.refusal(); err != nil {
 		return readFileOutput{}, err
 	}
 	return readFileOutput{
@@ -1089,18 +1048,10 @@ type writeFileOutput struct {
 	Path string `json:"path"`
 }
 
-func (s *server) connectorWriteFile(ctx context.Context, in writeFileInput) (writeFileOutput, error) {
-	ws, err := s.connectorWorkspace(ctx, in.Workspace)
-	if err != nil {
-		return writeFileOutput{}, err
-	}
+func (s *server) connectorWriteFile(ctx context.Context, ws identity.Workspace, in writeFileInput) (writeFileOutput, error) {
 	target := workspacePath(ws, "/containers/%s/files/content", in.ContainerID) + "?" + url.Values{"path": {in.Path}}.Encode()
 	header := http.Header{"Content-Type": {"application/octet-stream"}}
-	answer, err := s.serveInProcess(ctx, http.MethodPut, target, header, strings.NewReader(in.Content), maxRecordedBodyBytes)
-	if err != nil {
-		return writeFileOutput{}, err
-	}
-	if err := answer.refusal(); err != nil {
+	if _, err := s.answered(ctx, http.MethodPut, target, header, strings.NewReader(in.Content), maxRecordedBodyBytes); err != nil {
 		return writeFileOutput{}, err
 	}
 	return writeFileOutput{Path: in.Path}, nil
