@@ -238,6 +238,7 @@ export const accountQueryKeys = {
   },
   domains: () => [...accountRoot, "custom-domains"] as const,
   tokens: () => [...accountRoot, "tokens"] as const,
+  connectors: () => [...accountRoot, "connectors"] as const,
   invitation: (token: string) => [...accountRoot, "invitation", token] as const,
   admin: {
     root: () => [...accountRoot, "admin"] as const,

@@ -21,9 +21,11 @@ import (
 )
 
 type server struct {
-	owners Owners
-	cfg    Config
-	logger *slog.Logger
+	owners       Owners
+	cfg          Config
+	logger       *slog.Logger
+	public       http.Handler
+	deploySchema json.RawMessage
 }
 
 var _ StrictServerInterface = (*server)(nil)

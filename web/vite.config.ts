@@ -213,6 +213,18 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      "/mcp": {
+        target: viteEnv.VITE_API_TARGET,
+        changeOrigin: true,
+      },
+      "/oauth": {
+        target: viteEnv.VITE_API_TARGET,
+        changeOrigin: true,
+      },
+      "/.well-known": {
+        target: viteEnv.VITE_API_TARGET,
+        changeOrigin: true,
+      },
       "/auth": {
         target: viteEnv.VITE_API_TARGET,
         changeOrigin: true,

@@ -17,6 +17,7 @@ select id, name, workspace_id, prefix, device, created_at, expires_at, last_used
 from api_tokens
 where user_id = $1
   and revoked_at is null
+  and connector_id is null
   and ($2::bool or not device)
   and ($3::uuid is null or id < $3::uuid)
 order by id desc

@@ -30,7 +30,7 @@ func newFixture(t *testing.T) *fixture {
 	wos := identitytest.NewWorkOS(t, publicURL)
 	return &fixture{t: t, pool: pool, wos: wos, id: NewIdentity(pool, Config{PublicURL: publicURL, WorkOS: WorkOSConfig{
 		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
-	}})}
+	}, ConnectorKey: []byte("connector test key")})}
 }
 
 func (f *fixture) signIn(account signInAccount) Principal {

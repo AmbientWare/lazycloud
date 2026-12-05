@@ -7,7 +7,9 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -205,6 +207,27 @@ func (s *Storage) RegisterSource(ctx context.Context, workspace identity.Workspa
 	return SourceUpload{Upload: &UploadTarget{
 		URL: req.URL, Method: req.Method, Headers: headers, ExpiresAt: time.Now().Add(lifetime),
 	}}, nil
+}
+
+// StoreSource stores an archive the server assembled as a source of
+// workspace and returns its digest. Clients upload theirs through
+// RegisterSource.
+func (s *Storage) StoreSource(ctx context.Context, workspace identity.WorkspaceID, archive []byte) (Digest, error) {
+	digest := Digest(sha256.Sum256(archive))
+	size := int64(len(archive))
+	if _, err := s.platform.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.platform.name), Key: aws.String(sourceKey(workspace, digest)),
+		Body: bytes.NewReader(archive), ContentLength: aws.Int64(size), ContentType: aws.String("application/zip"),
+		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(digest[:])),
+	}); err != nil {
+		return Digest{}, fmt.Errorf("store source: %w", err)
+	}
+	if err := s.queries.InsertSourceObject(ctx, InsertSourceObjectParams{
+		WorkspaceID: uuid.UUID(workspace), Sha256: digest[:], SizeBytes: size,
+	}); err != nil {
+		return Digest{}, fmt.Errorf("record source object: %w", err)
+	}
+	return digest, nil
 }
 
 // SourceURL is a presigned GET for a workspace's source archive.

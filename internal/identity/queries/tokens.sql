@@ -4,6 +4,7 @@ select id, name, workspace_id, prefix, device, created_at, expires_at, last_used
 from api_tokens
 where user_id = @user_id
   and revoked_at is null
+  and connector_id is null
   and (@include_device::bool or not device)
   and (sqlc.narg(before)::uuid is null or id < sqlc.narg(before)::uuid)
 order by id desc

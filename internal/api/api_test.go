@@ -100,7 +100,7 @@ func newEnv(t *testing.T) *env {
 	wos := identitytest.NewWorkOS(t, dashboardURL)
 	id := identity.NewIdentity(pool, identity.Config{PublicURL: dashboardURL, WorkOS: identity.WorkOSConfig{
 		ClientID: identitytest.ClientID, APIKey: identitytest.APIKey, APIURL: wos.URL,
-	}})
+	}, ConnectorKey: []byte("connector test key")})
 	e := execution.NewExecution(pool)
 	comp := compute.NewCompute(pool, e, compute.Config{InstallURL: "https://install.test", ServerAddress: "hosts.test:443"})
 	dist := t.TempDir()

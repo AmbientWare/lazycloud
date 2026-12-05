@@ -1,0 +1,64 @@
+---
+title: "Use LazyCloud from a chat app"
+description: "Add the LazyCloud connector to Claude, ChatGPT or a coding agent, then deploy and run code by asking for it."
+---
+
+The connector is an MCP server at `https://lazycloud.dev/mcp`. A chat app
+that has it writes the code, deploys it to your workspace, calls it and reads
+its logs, all from the conversation. It suits small apps: a function on a
+GPU, an HTTP endpoint, a scheduled job, a server in a pod. It can also work
+in a sandbox, running commands and editing files on a cloud machine. A project with its own repository is
+better served by the [CLI](/getting-started/agents), which the same agents
+drive from a terminal.
+
+## Add the connector
+
+| Where | How |
+| --- | --- |
+| Claude | Add a custom connector with the URL `https://lazycloud.dev/mcp`. |
+| ChatGPT | Add an MCP app with the same URL, where your plan offers developer mode. |
+| Claude Code | `claude mcp add --transport http lazycloud https://lazycloud.dev/mcp` |
+| Codex | `codex mcp add lazycloud --url https://lazycloud.dev/mcp`, then `codex mcp login lazycloud` |
+
+The first use opens LazyCloud in your browser. Signing in there creates an
+account if you have none. The page names the app that is asking and where it
+will send you back, and you choose the workspaces it may act in. The app
+never sees your sign-in and cannot reach your other workspaces.
+
+A coding agent can also use an [access token](/platform/auth#ci-and-scripts)
+as a bearer token instead of the browser step. An account token reaches
+every workspace, so each tool call then names the workspace.
+
+## What it can do
+
+| Tool | What it does |
+| --- | --- |
+| `deploy` | Deploys the files of an app as functions, endpoints, ASGI apps, pods or sandboxes, and returns their URLs. |
+| `list_workloads` | Lists what is deployed, with state, version and URL. |
+| `call_function` | Runs a function with arguments and waits up to a minute for the result. |
+| `get_task` | Reads a longer run's status and result. |
+| `send_request` | Sends an HTTP request to an endpoint or ASGI app. |
+| `get_logs` | Reads the latest log lines of a workload or a task. |
+| `list_tasks` | Lists function runs with their status, newest first. |
+| `list_secrets` | Lists secret names, never values. |
+| `start_sandbox`, `stop_sandbox` | Starts and stops a container of a deployed sandbox. |
+| `run_command` | Runs a shell command in a sandbox container. |
+| `read_file`, `write_file` | Reads and writes text files in a sandbox container. |
+| `delete_app` | Deletes an app and its workloads. |
+
+A deploy carries every file of the app, up to 4 MiB in all. Python packages
+go in the deploy's image; the first deploy of a new image builds it, and the
+app repeats the call until the build finishes.
+
+Secrets stay out of the conversation. Add them in the dashboard under
+[Secrets](/concepts/secrets), and ask for a workload that uses them by name.
+
+The connector keeps each deploy as a version of the workload. For history of
+the code itself, connect a source control tool to the same chat and have the
+files saved there too.
+
+## Review and remove access
+
+Settings, then Tokens, lists each connected app, the workspaces it can act in
+and when it was last active. Removing one stops it at once. An app that goes
+90 days without use is removed on its own.
