@@ -17,10 +17,11 @@ const sections = [
     content: (
       <>
         <p>
-          These Terms of Service are a binding agreement between you and LazyCloud. They govern your
-          access to lazycloud.dev and the related websites, APIs, software, command-line tools,
-          connectors, plugins, agent skills, hosted compute, storage, networking, and support we
-          provide. We call these the "Services."
+          These Terms of Service are a binding agreement between you and AmbientWare, Inc., a
+          Delaware corporation that operates LazyCloud. In these Terms, "LazyCloud," "we," and "us"
+          mean AmbientWare, Inc. They govern your access to lazycloud.dev and the related websites,
+          APIs, software, command-line tools, connectors, plugins, agent skills, hosted compute,
+          storage, networking, and support we provide. We call these the "Services."
         </p>
         <p>
           By creating an account, clicking to accept these Terms, or using the Services, you agree

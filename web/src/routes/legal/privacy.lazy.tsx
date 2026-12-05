@@ -16,10 +16,12 @@ const sections = [
     content: (
       <>
         <p>
-          This Privacy Policy explains how LazyCloud collects, uses, discloses, and protects
-          personal information when you visit lazycloud.dev, create an account, or use our websites,
-          APIs, command-line tools, connector for chat apps and coding agents, hosted compute, and
-          related services. We call these the "Services."
+          LazyCloud is operated by AmbientWare, Inc., a Delaware corporation. In this policy,
+          "LazyCloud," "we," and "us" mean AmbientWare, Inc. This Privacy Policy explains how
+          LazyCloud collects, uses, discloses, and protects personal information when you visit
+          lazycloud.dev, create an account, or use our websites, APIs, command-line tools, connector
+          for chat apps and coding agents, hosted compute, and related services. We call these the
+          "Services."
         </p>
         <p>
           LazyCloud controls the personal information used to operate accounts, billing, security,
