@@ -100,6 +100,9 @@ func TestAccountComputeRefusesWorkspaceTokensAndForeignWorkspaces(t *testing.T) 
 		{"DELETE", "/v1/machines/gpu-1", nil},
 		{"GET", "/v1/compute/instances", nil},
 		{"GET", "/v1/billing", nil},
+		{"GET", "/v1/domains", nil},
+		{"POST", "/v1/domains", map[string]string{"hostname": "api.example.com"}},
+		{"DELETE", "/v1/domains/api.example.com", nil},
 		{"PUT", "/v1/billing/preferences", apitypes.BillingPreferences{ReloadThresholdCents: 1000, ReloadAmountCents: 2000}},
 	} {
 		var apiErr apitypes.Error
