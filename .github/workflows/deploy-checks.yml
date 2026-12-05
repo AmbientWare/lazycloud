@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           persist-credentials: false
       - id: changed
         uses: ./.github/actions/changed
@@ -47,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           persist-credentials: false
       - name: Chart, manifests, Terraform, workflows and scripts
         run: deploy/check.sh

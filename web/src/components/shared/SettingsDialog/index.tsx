@@ -10,6 +10,7 @@ import { AccountSettings } from "./AccountSettings";
 import { AdminSettings } from "./AdminSettings";
 import { BillingSettings } from "./BillingSettings";
 import { ComputeSettings } from "./ComputeSettings";
+import { ConnectedApps } from "./ConnectedApps";
 import { DomainSettings } from "./DomainSettings";
 import { settingsView, type SettingsView } from "./view";
 import { WebhookSettings } from "./WebhookSettings";
@@ -73,9 +74,10 @@ export function SettingsDialog({
 
           <TabsContent
             value="tokens"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3"
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden px-4 py-3"
           >
             <AccessTokens />
+            <ConnectedApps />
           </TabsContent>
 
           <TabsContent

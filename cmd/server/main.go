@@ -338,6 +338,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return err
 	}
+	cfg.identity.ConnectorKey = masterKey.Derive("lazycloud connector clients")
 	ident := identity.NewIdentity(pool, cfg.identity)
 	if cfg.identity.WorkOS.ClientID == "" || cfg.identity.WorkOS.APIKey == "" {
 		logger.WarnContext(ctx, "dashboard sign-in is unavailable: set LAZYCLOUD_WORKOS_CLIENT_ID and LAZYCLOUD_WORKOS_API_KEY")

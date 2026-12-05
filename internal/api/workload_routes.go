@@ -7,10 +7,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/edge"
 )
 
-func (s *server) workloadRoutes(mux *http.ServeMux) {
+func (s *server) workloadRoutes(mux *http.ServeMux, authenticate func(http.Handler) http.Handler) {
 	for _, kind := range []apitypes.WorkloadKind{apitypes.WorkloadKindEndpoint, apitypes.WorkloadKindAsgi} {
 		base := "/v1/workspaces/{workspace}/apps/{app}/workloads/" + string(kind) + "/{name}/invoke"
-		handler := s.authenticate(s.serveWorkload(kind))
+		handler := authenticate(s.serveWorkload(kind))
 		mux.Handle(base, handler)
 		mux.Handle(base+"/{path...}", handler)
 	}

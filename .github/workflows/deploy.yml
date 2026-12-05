@@ -59,6 +59,7 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with:
+          submodules: true
           ref: v${{ inputs.version }}
           fetch-depth: 0
           ssh-key: ${{ secrets.PROD_DEPLOY_KEY }}

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActivateRouteImport } from './routes/activate'
+import { Route as AuthorizeRouteImport } from './routes/authorize'
 import { Route as CallbackRouteImport } from './routes/callback'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as PlatformRouteImport } from './routes/platform'
@@ -42,6 +43,11 @@ const IndexRoute = IndexRouteImport.update({
 const ActivateRoute = ActivateRouteImport.update({
   id: '/activate',
   path: '/activate',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthorizeRoute = AuthorizeRouteImport.update({
+  id: '/authorize',
+  path: '/authorize',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CallbackRoute = CallbackRouteImport.update({
@@ -163,6 +169,7 @@ const WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/authorize': typeof AuthorizeRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
   '/platform': typeof PlatformRoute
@@ -189,6 +196,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/authorize': typeof AuthorizeRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
   '/platform': typeof PlatformRoute
@@ -215,6 +223,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/activate': typeof ActivateRoute
+  '/authorize': typeof AuthorizeRoute
   '/callback': typeof CallbackRoute
   '/dashboard': typeof DashboardRoute
   '/platform': typeof PlatformRoute
@@ -243,6 +252,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/activate'
+    | '/authorize'
     | '/callback'
     | '/dashboard'
     | '/platform'
@@ -269,6 +279,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/activate'
+    | '/authorize'
     | '/callback'
     | '/dashboard'
     | '/platform'
@@ -294,6 +305,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/activate'
+    | '/authorize'
     | '/callback'
     | '/dashboard'
     | '/platform'
@@ -321,6 +333,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ActivateRoute: typeof ActivateRoute
+  AuthorizeRoute: typeof AuthorizeRoute
   CallbackRoute: typeof CallbackRoute
   DashboardRoute: typeof DashboardRoute
   PlatformRoute: typeof PlatformRoute
@@ -346,6 +359,13 @@ declare module '@tanstack/react-router' {
       path: '/activate'
       fullPath: '/activate'
       preLoaderRoute: typeof ActivateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/authorize': {
+      id: '/authorize'
+      path: '/authorize'
+      fullPath: '/authorize'
+      preLoaderRoute: typeof AuthorizeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/callback': {
@@ -578,6 +598,7 @@ const WWorkspaceRouteRouteWithChildren = WWorkspaceRouteRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActivateRoute: ActivateRoute,
+  AuthorizeRoute: AuthorizeRoute,
   CallbackRoute: CallbackRoute,
   DashboardRoute: DashboardRoute,
   PlatformRoute: PlatformRoute,

@@ -42,7 +42,8 @@
           "index",
           "getting-started/quickstart",
           "getting-started/installation",
-          "getting-started/agents"
+          "getting-started/agents",
+          "getting-started/connector"
         ]
       },
       {

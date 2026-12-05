@@ -13,7 +13,8 @@ import (
 )
 
 const authenticateToken = `-- name: AuthenticateToken :one
-select t.id, t.user_id, t.workspace_id, u.email, u.is_admin
+select t.id, t.user_id, t.workspace_id, t.connector_id, u.email, u.is_admin,
+    array(select cw.workspace_id from connector_workspaces cw where cw.connector_id = t.connector_id)::uuid[] as connector_workspaces
 from api_tokens t
 join users u on u.id = t.user_id
 where t.token_hash = $1
@@ -23,11 +24,13 @@ where t.token_hash = $1
 `
 
 type AuthenticateTokenRow struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	WorkspaceID *uuid.UUID
-	Email       *string
-	IsAdmin     bool
+	ID                  uuid.UUID
+	UserID              uuid.UUID
+	WorkspaceID         *uuid.UUID
+	ConnectorID         *uuid.UUID
+	Email               *string
+	IsAdmin             bool
+	ConnectorWorkspaces []uuid.UUID
 }
 
 func (q *Queries) AuthenticateToken(ctx context.Context, tokenHash []byte) (AuthenticateTokenRow, error) {
@@ -37,8 +40,10 @@ func (q *Queries) AuthenticateToken(ctx context.Context, tokenHash []byte) (Auth
 		&i.ID,
 		&i.UserID,
 		&i.WorkspaceID,
+		&i.ConnectorID,
 		&i.Email,
 		&i.IsAdmin,
+		&i.ConnectorWorkspaces,
 	)
 	return i, err
 }
@@ -59,14 +64,15 @@ func (q *Queries) InsertMember(ctx context.Context, arg InsertMemberParams) erro
 }
 
 const insertToken = `-- name: InsertToken :one
-insert into api_tokens (user_id, workspace_id, name, token_hash, prefix, expires_at, device)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into api_tokens (user_id, workspace_id, connector_id, name, token_hash, prefix, expires_at, device)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
 returning id, name, workspace_id, prefix, device, created_at, expires_at, last_used_at
 `
 
 type InsertTokenParams struct {
 	UserID      uuid.UUID
 	WorkspaceID *uuid.UUID
+	ConnectorID *uuid.UUID
 	Name        string
 	TokenHash   []byte
 	Prefix      string
@@ -89,6 +95,7 @@ func (q *Queries) InsertToken(ctx context.Context, arg InsertTokenParams) (Inser
 	row := q.db.QueryRow(ctx, insertToken,
 		arg.UserID,
 		arg.WorkspaceID,
+		arg.ConnectorID,
 		arg.Name,
 		arg.TokenHash,
 		arg.Prefix,

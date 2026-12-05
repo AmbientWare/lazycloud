@@ -58,6 +58,7 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with:
+          submodules: true
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Record the main commit
@@ -110,6 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - name: Release settings
@@ -169,6 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -196,6 +199,8 @@ jobs:
             uv run --isolated --no-project --python "$python" \
               --with dist/pypi/lazycloud_client-*.whl \
               -- python -c "import lazycloud, lazycloud.cli.main"
+            uv run --isolated --no-project --python "$python" \
+              --with dist/pypi/lazycloud_client-*.whl -- lazycloud stack init "$(mktemp -d)" >/dev/null
           done
       - uses: actions/upload-artifact@v7
         with:

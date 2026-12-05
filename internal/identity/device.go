@@ -55,16 +55,21 @@ type DeviceStart struct {
 	Interval   time.Duration
 }
 
-// StartDeviceLogin opens a device-code login for a client such as
-// "cli@laptop".
-func (i *Identity) StartDeviceLogin(ctx context.Context, clientName string) (DeviceStart, error) {
-	name := strings.TrimSpace(clientName)
+func clientName(raw, fallback string) string {
+	name := strings.TrimSpace(raw)
 	if runes := []rune(name); len(runes) > clientNameMaxRunes {
 		name = string(runes[:clientNameMaxRunes])
 	}
 	if name == "" {
-		name = defaultDeviceClient
+		return fallback
 	}
+	return name
+}
+
+// StartDeviceLogin opens a device-code login for a client such as
+// "cli@laptop".
+func (i *Identity) StartDeviceLogin(ctx context.Context, client string) (DeviceStart, error) {
+	name := clientName(client, defaultDeviceClient)
 	code, digest, err := newSecret(devicePrefix)
 	if err != nil {
 		return DeviceStart{}, err

@@ -6,8 +6,10 @@ constraints.
 
 ## Architecture
 
-- Processes: `cmd/server` serves the public API, the host connection (gRPC)
-  and the edge that forwards workload HTTP, WebSocket and TCP traffic.
+- Processes: `cmd/server` serves the public API, the host connection (gRPC),
+  the edge that forwards workload HTTP, WebSocket and TCP traffic, and the
+  connector: an MCP server at `/mcp` whose tools run public API operations
+  in process for chat apps and coding agents signed in over OAuth.
   `cmd/scheduler` runs execution planning, placement, the cloud fleet, cron,
   callbacks, email and sweeps; replicas share passes through advisory locks
   and one elected leader runs the timers. `cmd/agent` runs on each host and
@@ -87,6 +89,10 @@ constraints.
   without a documented need.
 - `./check.sh` runs every formatter and linter as CI does; `--fix` applies the
   formatters first.
+- The skills and rules `lazycloud stack` installs live in the public
+  `lazycloud-connector` repository, pinned here as the submodule
+  `python/lazycloud/src/lazycloud/_guidance`. A new checkout runs
+  `git submodule update --init`; edit them there, then move the pin.
 - Use uv from the root for Python, Ruff for formatting and Bun for web. SDK
   and runner support Python 3.11+. Use Pydantic at Python wire boundaries.
 - Read consumers before changing contracts, statuses, defaults or ownership.

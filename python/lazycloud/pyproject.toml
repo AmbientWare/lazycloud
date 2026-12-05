@@ -35,7 +35,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*", "_guidance/**/*"]
+lazycloud = ["py.typed", "_examples/**/*", "_examples/**/.*", "_guidance/skills/**/*", "_guidance/stack/*", "_guidance/PSTACK_LICENSE"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]

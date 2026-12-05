@@ -195,6 +195,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The apps the caller connected, newest first */
+        get: operations["listConnectors"];
+        put?: never;
+        /**
+         * Let an app act in chosen workspaces for the caller
+         * @description The approval page calls this with the request the app sent the person there with. The app then exchanges the code in `redirect_url` for tokens at `/oauth/token`.
+         */
+        post: operations["approveConnector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/connectors/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check a connector request and name the app that sent it */
+        post: operations["previewConnector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/connectors/{connector}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End one of the caller's connectors and its tokens */
+        delete: operations["removeConnector"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces": {
         parameters: {
             query?: never;
@@ -3649,6 +3706,50 @@ export interface components {
             /** Format: date-time */
             expires_at: string;
         };
+        /** @description The OAuth authorization request an app sent the person with. */
+        ConnectorRequest: {
+            client_id: string;
+            redirect_uri: string;
+            code_challenge: string;
+            code_challenge_method: string;
+            state?: string;
+        };
+        ConnectorApproval: components["schemas"]["ConnectorRequest"] & {
+            /** @description The workspaces the app may act in, by name. */
+            workspaces: string[];
+        };
+        ConnectorPreview: {
+            /** @description The name the app gave itself; nothing verifies it. */
+            client_name: string;
+            /** @description The host the person returns to after deciding. */
+            redirect_host: string;
+        };
+        ConnectorRedirect: {
+            /** @description The app's redirect URI carrying the code. */
+            redirect_url: string;
+        };
+        Connector: {
+            /** Format: uuid */
+            id: string;
+            client_name: string;
+            /** @description The names of the workspaces the app may act in. */
+            workspaces: string[];
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the app last renewed its access, about hourly while in use.
+             */
+            refreshed_at: string;
+        };
+        ConnectorList: {
+            connectors: components["schemas"]["Connector"][];
+            /**
+             * Format: uuid
+             * @description Pass as `cursor` for the next page; absent after the last.
+             */
+            next_cursor?: string;
+        };
         Member: {
             /** Format: uuid */
             user_id: string;
@@ -6931,6 +7032,102 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DeviceCode"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listConnectors: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of connectors */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorApproval"];
+            };
+        };
+        responses: {
+            /** @description Where to send the browser */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorRedirect"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    previewConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorRequest"];
+            };
+        };
+        responses: {
+            /** @description The app as the approval page shows it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorPreview"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeConnector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connector: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

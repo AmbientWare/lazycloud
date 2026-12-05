@@ -173,14 +173,14 @@ const memberWorkspaces = `-- name: MemberWorkspaces :many
 select w.id, w.name, w.state, w.created_at, m.role
 from workspaces w
 join workspace_members m on m.workspace_id = w.id and m.user_id = $1
-where $2::uuid is null or w.id = $2::uuid
+where $2::uuid[] is null or w.id = any($2::uuid[])
 order by w.name
 limit $3
 `
 
 type MemberWorkspacesParams struct {
 	UserID     uuid.UUID
-	RestrictTo *uuid.UUID
+	RestrictTo []uuid.UUID
 	RowLimit   int32
 }
 
@@ -192,7 +192,6 @@ type MemberWorkspacesRow struct {
 	Role      string
 }
 
-// The user's workspaces by name with its role, only restrict_to when set.
 func (q *Queries) MemberWorkspaces(ctx context.Context, arg MemberWorkspacesParams) ([]MemberWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, memberWorkspaces, arg.UserID, arg.RestrictTo, arg.RowLimit)
 	if err != nil {
