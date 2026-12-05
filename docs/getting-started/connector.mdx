@@ -29,6 +29,17 @@ A coding agent can also use an [access token](/platform/auth#ci-and-scripts)
 as a bearer token instead of the browser step. An account token reaches
 every workspace, so each tool call then names the workspace.
 
+## Add the skills too
+
+The [LazyCloud plugin](https://github.com/AmbientWare/lazycloud-connector)
+holds the connector and the skills for building, testing and shipping
+LazyCloud projects.
+
+| Where | How |
+| --- | --- |
+| Claude Code | `claude plugin marketplace add AmbientWare/lazycloud-connector`, then `claude plugin install lazycloud@lazycloud` |
+| Codex | `codex plugin marketplace add AmbientWare/lazycloud-connector` |
+
 ## What it can do
 
 | Tool | What it does |
