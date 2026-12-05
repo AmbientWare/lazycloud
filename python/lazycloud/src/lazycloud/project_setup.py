@@ -72,7 +72,7 @@ def _plan(root: Path, force: bool) -> _Plan:
             raise ValueError(f"refusing to write through symlink: {path}")
         if path.exists() and not path.is_dir():
             raise ValueError(f"not a directory: {path}")
-    rules = _merged_rules(rules_path, bundle["stack/AGENTS.md"].decode("utf-8"))
+    rules = _merged_rules(rules_path, bundle["stack/rules.md"].decode("utf-8"))
     foreign = [str(path) for path in skills if not force and not _replaceable(path)]
     if foreign:
         raise ValueError(
