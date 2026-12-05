@@ -89,6 +89,10 @@ constraints.
   without a documented need.
 - `./check.sh` runs every formatter and linter as CI does; `--fix` applies the
   formatters first.
+- The skills and rules `lazycloud stack` installs live in the public
+  `lazycloud-connector` repository, pinned here as the submodule
+  `python/lazycloud/src/lazycloud/_guidance`. A new checkout runs
+  `git submodule update --init`; edit them there, then move the pin.
 - Use uv from the root for Python, Ruff for formatting and Bun for web. SDK
   and runner support Python 3.11+. Use Pydantic at Python wire boundaries.
 - Read consumers before changing contracts, statuses, defaults or ownership.

@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          submodules: true
           persist-credentials: false
       - id: changed
         uses: ./.github/actions/changed
@@ -41,6 +42,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          submodules: true
           persist-credentials: false
 
       # Vitest runs under Node. A pinned Node keeps the jsdom Web Storage
