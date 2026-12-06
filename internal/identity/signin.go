@@ -139,7 +139,7 @@ func CheckReturnPath(path string) error {
 	if path == "" {
 		return nil
 	}
-	if len(path) > 2800 || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") ||
+	if len(path) > 512 || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") ||
 		strings.ContainsAny(path, "\\ \t\r\n\x00") {
 		return ErrReturnPath
 	}

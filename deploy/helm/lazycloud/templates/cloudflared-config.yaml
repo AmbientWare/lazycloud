@@ -27,10 +27,9 @@ data:
       - hostname: argocd.{{ $domain }}
         service: http://argocd-server.argocd:80
       {{- end }}
-      # The API, browser sign-in, provider webhooks, agent installs and the
-      # connector with its OAuth endpoints. /authorize stays with the dashboard.
+      # The API, browser sign-in, provider webhooks and agent installs.
       - hostname: {{ $domain }}
-        path: ^/(v1|auth|webhooks|install|mcp|oauth|\.well-known)(/|$)
+        path: ^/(v1|auth|webhooks|install)(/|$)
         service: http://server:80
       # Everything else on the apex is the dashboard.
       - hostname: {{ $domain }}

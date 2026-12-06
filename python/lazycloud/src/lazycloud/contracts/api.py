@@ -214,60 +214,6 @@ class DeviceCode(APIModel):
     expires_at: AwareDatetime
 
 
-class ConnectorRequest(APIModel):
-    client_id: Annotated[str, Field(max_length=768, min_length=1)]
-    redirect_uri: Annotated[str, Field(max_length=512, min_length=1)]
-    code_challenge: Annotated[str, Field(max_length=128, min_length=1)]
-    code_challenge_method: Annotated[str, Field(max_length=16, min_length=1)]
-    state: Annotated[str | None, Field(max_length=1024)] = None
-
-
-class Workspace1(RootModel[str]):
-    root: Annotated[str, Field(max_length=64, min_length=1)]
-
-
-class ConnectorApproval(ConnectorRequest):
-    workspaces: Annotated[
-        list[Workspace1],
-        Field(
-            description="The workspaces the app may act in, by name.", max_length=50, min_length=1
-        ),
-    ]
-
-
-class ConnectorPreview(APIModel):
-    client_name: Annotated[
-        str, Field(description="The name the app gave itself; nothing verifies it.")
-    ]
-    redirect_host: Annotated[
-        str, Field(description="The host the person returns to after deciding.")
-    ]
-
-
-class ConnectorRedirect(APIModel):
-    redirect_url: Annotated[str, Field(description="The app's redirect URI carrying the code.")]
-
-
-class Connector(APIModel):
-    id: UUID
-    client_name: str
-    workspaces: Annotated[
-        list[str], Field(description="The names of the workspaces the app may act in.")
-    ]
-    created_at: AwareDatetime
-    refreshed_at: Annotated[
-        AwareDatetime,
-        Field(description="When the app last renewed its access, about hourly while in use."),
-    ]
-
-
-class ConnectorList(APIModel):
-    connectors: list[Connector]
-    next_cursor: Annotated[
-        UUID | None, Field(description="Pass as `cursor` for the next page; absent after the last.")
-    ] = None
-
-
 class Member(APIModel):
     user_id: UUID
     display_name: str

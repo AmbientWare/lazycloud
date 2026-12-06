@@ -3225,63 +3225,6 @@ type ComputeWorkloadPage struct {
 	Workloads  []ComputeWorkload `json:"workloads"`
 }
 
-// Connector defines model for Connector.
-type Connector struct {
-	ClientName string             `json:"client_name"`
-	CreatedAt  time.Time          `json:"created_at"`
-	Id         openapi_types.UUID `json:"id"`
-
-	// RefreshedAt When the app last renewed its access, about hourly while in use.
-	RefreshedAt time.Time `json:"refreshed_at"`
-
-	// Workspaces The names of the workspaces the app may act in.
-	Workspaces []string `json:"workspaces"`
-}
-
-// ConnectorApproval defines model for ConnectorApproval.
-type ConnectorApproval struct {
-	ClientId            string  `json:"client_id"`
-	CodeChallenge       string  `json:"code_challenge"`
-	CodeChallengeMethod string  `json:"code_challenge_method"`
-	RedirectUri         string  `json:"redirect_uri"`
-	State               *string `json:"state,omitempty"`
-
-	// Workspaces The workspaces the app may act in, by name.
-	Workspaces []string `json:"workspaces"`
-}
-
-// ConnectorList defines model for ConnectorList.
-type ConnectorList struct {
-	Connectors []Connector `json:"connectors"`
-
-	// NextCursor Pass as `cursor` for the next page; absent after the last.
-	NextCursor *openapi_types.UUID `json:"next_cursor,omitempty"`
-}
-
-// ConnectorPreview defines model for ConnectorPreview.
-type ConnectorPreview struct {
-	// ClientName The name the app gave itself; nothing verifies it.
-	ClientName string `json:"client_name"`
-
-	// RedirectHost The host the person returns to after deciding.
-	RedirectHost string `json:"redirect_host"`
-}
-
-// ConnectorRedirect defines model for ConnectorRedirect.
-type ConnectorRedirect struct {
-	// RedirectUrl The app's redirect URI carrying the code.
-	RedirectUrl string `json:"redirect_url"`
-}
-
-// ConnectorRequest The OAuth authorization request an app sent the person with.
-type ConnectorRequest struct {
-	ClientId            string  `json:"client_id"`
-	CodeChallenge       string  `json:"code_challenge"`
-	CodeChallengeMethod string  `json:"code_challenge_method"`
-	RedirectUri         string  `json:"redirect_uri"`
-	State               *string `json:"state,omitempty"`
-}
-
 // Container defines model for Container.
 type Container struct {
 	App       AppName   `json:"app"`
@@ -6260,14 +6203,6 @@ type ListComputeInstancesParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// ListConnectorsParams defines parameters for ListConnectors.
-type ListConnectorsParams struct {
-	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
-
-	// Cursor The `next_cursor` of the previous page.
-	Cursor *openapi_types.UUID `form:"cursor,omitempty" json:"cursor,omitempty"`
-}
-
 // ListDomainsParams defines parameters for ListDomains.
 type ListDomainsParams struct {
 	// After Return domains whose hostname sorts after this.
@@ -6837,12 +6772,6 @@ type StartBillingPortalJSONRequestBody = HostedSessionRequest
 
 // SetBillingPreferencesJSONRequestBody defines body for SetBillingPreferences for application/json ContentType.
 type SetBillingPreferencesJSONRequestBody = BillingPreferences
-
-// ApproveConnectorJSONRequestBody defines body for ApproveConnector for application/json ContentType.
-type ApproveConnectorJSONRequestBody = ConnectorApproval
-
-// PreviewConnectorJSONRequestBody defines body for PreviewConnector for application/json ContentType.
-type PreviewConnectorJSONRequestBody = ConnectorRequest
 
 // StartDeviceLoginJSONRequestBody defines body for StartDeviceLogin for application/json ContentType.
 type StartDeviceLoginJSONRequestBody = DeviceLoginRequest

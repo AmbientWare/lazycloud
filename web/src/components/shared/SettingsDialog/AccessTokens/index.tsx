@@ -23,8 +23,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { Schemas } from "@/lib/api/client";
 
-import { TimeCell } from "../TimeCell";
-
 import {
   useAccessTokensController,
   type AccessTokensController,
@@ -166,8 +164,8 @@ function TokenRow({
         <div className="micro-label mb-1 lg:hidden">Status</div>
         <StatusChip status={token.status} live={active} />
       </div>
-      <TimeCell label="Expires" value={token.expires_at} />
-      <TimeCell label="Last used" value={token.last_used_at} />
+      <TokenTime label="Expires" value={token.expires_at} />
+      <TokenTime label="Last used" value={token.last_used_at} />
       <div className="col-span-2 flex min-w-0 flex-col items-end justify-center gap-1 border-t border-border/70 pt-2 lg:col-span-2 lg:border-0 lg:pt-0">
         <ConfirmButton
           label={`Delete ${token.name}`}
@@ -179,6 +177,15 @@ function TokenRow({
         <ActionError error={owned ? controller.actionError : null} className="text-right" />
       </div>
     </li>
+  );
+}
+
+function TokenTime({ label, value }: { label: string; value: string | undefined }) {
+  return (
+    <div className="min-w-0 text-xs text-muted-foreground lg:col-span-2">
+      <div className="micro-label mb-1 lg:hidden">{label}</div>
+      {value ? <LiveRelativeTime value={value} /> : "Never"}
+    </div>
   );
 }
 

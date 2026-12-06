@@ -19,9 +19,8 @@ const sections = [
           LazyCloud is operated by AmbientWare, Inc., a Delaware corporation. In this policy,
           "LazyCloud," "we," and "us" mean AmbientWare, Inc. This Privacy Policy explains how
           LazyCloud collects, uses, discloses, and protects personal information when you visit
-          lazycloud.dev, create an account, or use our websites, APIs, command-line tools, connector
-          for chat apps and coding agents, hosted compute, and related services. We call these the
-          "Services."
+          lazycloud.dev, create an account, or use our websites, APIs, command-line tools, hosted
+          compute, and related services. We call these the "Services."
         </p>
         <p>
           LazyCloud controls the personal information used to operate accounts, billing, security,
@@ -33,8 +32,8 @@ const sections = [
         </p>
         <p>
           This policy does not cover third-party products or services that have their own privacy
-          policies, including services you connect to LazyCloud, chat apps and coding agents you
-          connect to your account, or workloads you operate outside LazyCloud.
+          policies, including services you connect to LazyCloud, AI tools and coding agents you use
+          with LazyCloud, or workloads you operate outside LazyCloud.
         </p>
       </>
     ),
@@ -52,14 +51,6 @@ const sections = [
           name, your email address and whether it is verified, and your profile image URL. We also
           keep workspace memberships, roles, access tokens, and account settings needed to provide
           the Services.
-        </p>
-
-        <h3>Connected apps</h3>
-        <p>
-          When you connect a chat app or coding agent to your account, we keep the name the app
-          gives us, the workspaces you approved, protected forms of the credentials we issued to it,
-          and when it was approved and last renewed its access. Requests the app sends for you, such
-          as files to deploy, function arguments, commands, and file contents, are Customer Content.
         </p>
 
         <h3>Customer Content</h3>
@@ -106,7 +97,6 @@ const sections = [
         <ul>
           <li>you, when you register, configure, pay for, or use the Services;</li>
           <li>the sign-in provider you choose, through our authentication provider;</li>
-          <li>chat apps and coding agents you connect to your account;</li>
           <li>your organization and its workspace administrators;</li>
           <li>services and infrastructure you connect to LazyCloud; and</li>
           <li>our systems and service providers as they operate and secure the Services.</li>
@@ -163,11 +153,6 @@ const sections = [
             domains, and applications;
           </li>
           <li>
-            chat apps and coding agents you connect to your account, which receive the results of
-            the requests they make for you, including workload details, task results, logs, file
-            contents, and command output from the workspaces you approved;
-          </li>
-          <li>
             law enforcement, regulators, courts, or other parties when reasonably necessary to
             comply with law, protect rights and safety, or investigate fraud or abuse; and
           </li>
@@ -180,9 +165,9 @@ const sections = [
         <p>
           WorkOS and the sign-in provider you choose process the sign-in information you authorize
           them to provide. Stripe processes payment information and hosts payment and
-          billing-management pages. The provider of an app you connect handles what that app
-          receives, including any use by an AI model, under its own terms. Their handling of
-          information is governed by their own privacy notices.
+          billing-management pages. The provider of an AI tool or coding agent you use with
+          LazyCloud handles what that tool reads, under its own terms. Their handling of information
+          is governed by their own privacy notices.
         </p>
         <p>
           We do not sell personal information. We do not share personal information for
@@ -223,14 +208,12 @@ const sections = [
           actions, operational needs, and legal requirements.
         </p>
         <p>
-          Account and workspace records generally remain while the account or workspace is active. A
-          connected app's record and credentials remain until you remove the app in Settings or it
-          goes 90 days without renewing its access. Customer Content remains until the customer
-          deletes it, a configured retention rule removes it, or the related workspace is deleted.
-          Some build artifacts, checkpoints, logs, and temporary operational data expire sooner.
-          Billing, security, audit, backup, and dispute records may remain longer when needed for
-          legal compliance, fraud prevention, accounting, or the establishment and defense of legal
-          claims.
+          Account and workspace records generally remain while the account or workspace is active.
+          Customer Content remains until the customer deletes it, a configured retention rule
+          removes it, or the related workspace is deleted. Some build artifacts, checkpoints, logs,
+          and temporary operational data expire sooner. Billing, security, audit, backup, and
+          dispute records may remain longer when needed for legal compliance, fraud prevention,
+          accounting, or the establishment and defense of legal claims.
         </p>
         <p>
           Deletion from active systems may not remove information immediately from backups. Backup
@@ -313,9 +296,9 @@ const sections = [
         </p>
         <p>
           We disclosed relevant categories to service providers, workspace members, user-directed
-          integrations and connected apps, and legal or transaction recipients for the purposes
-          described in this policy. We did not sell these categories or share them for cross-context
-          behavioral advertising in the preceding 12 months.
+          integrations, and legal or transaction recipients for the purposes described in this
+          policy. We did not sell these categories or share them for cross-context behavioral
+          advertising in the preceding 12 months.
         </p>
       </>
     ),
