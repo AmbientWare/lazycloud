@@ -64,6 +64,8 @@ type source struct {
 	app       *uuid.UUID
 	workload  *uuid.UUID
 	category  string
+	// build is the image build a build container ran.
+	build *uuid.UUID
 	// price prices holding the source for d under card.
 	price func(card RateCard, d time.Duration) (Charge, error)
 	// shape is what a container prices; storage sources leave it zero.
@@ -94,7 +96,7 @@ type sourcePlan struct {
 type meteredContainer struct {
 	id, workspace, owner uuid.UUID
 	app, workload        *uuid.UUID
-	build                bool
+	build                *uuid.UUID
 	shape                Shape
 	readyAt              time.Time
 	stoppedAt            *time.Time
@@ -146,7 +148,7 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 		return MeterResult{}, fmt.Errorf("read metering clock: %w", err)
 	}
 	now, measured := clock.Now, clock.MeasuredThrough
-	containers, err := b.meteredContainers(ctx, pick.Earlier(clock.StoppedSince, measured).Add(-maxStopCommitLag))
+	containers, err := b.meteredContainers(ctx, stoppedLookBack(clock))
 	if err != nil {
 		return MeterResult{}, err
 	}
@@ -282,6 +284,29 @@ func (b *Billing) Meter(ctx context.Context) (MeterResult, error) {
 	return result, nil
 }
 
+// WorkspaceBilled reports whether every use in the workspace has its ledger
+// entry, so erasing the workspace's rows loses no charge. A deleting
+// workspace gets there once its containers have stopped and a later pass
+// has written their last entries, its storage's and its egress.
+func (b *Billing) WorkspaceBilled(ctx context.Context, workspace uuid.UUID) (bool, error) {
+	clock, err := b.queries.MeteringClock(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read metering clock: %w", err)
+	}
+	owes, err := b.queries.WorkspaceOwesEntries(ctx, WorkspaceOwesEntriesParams{
+		WorkspaceID: workspace, Since: stoppedLookBack(clock),
+	})
+	if err != nil {
+		return false, fmt.Errorf("read unbilled usage: %w", err)
+	}
+	return !owes, nil
+}
+
+// stoppedLookBack is the earliest stop a pass still scans for entries.
+func stoppedLookBack(clock MeteringClockRow) time.Time {
+	return pick.Earlier(clock.StoppedSince, clock.MeasuredThrough).Add(-maxStopCommitLag)
+}
+
 func (b *Billing) meteredContainers(ctx context.Context, since time.Time) ([]meteredContainer, error) {
 	rows, err := b.queries.MeteredContainers(ctx, since)
 	if err != nil {
@@ -291,7 +316,7 @@ func (b *Billing) meteredContainers(ctx context.Context, since time.Time) ([]met
 	for _, r := range rows {
 		out = append(out, meteredContainer{
 			id: r.ID, workspace: r.WorkspaceID, owner: r.OwnerID, app: r.AppID, workload: r.WorkloadID,
-			build: r.ImageBuildID != nil, readyAt: r.ReadyAt, stoppedAt: r.StoppedAt, stopReason: r.StopReason,
+			build: r.ImageBuildID, readyAt: r.ReadyAt, stoppedAt: r.StoppedAt, stopReason: r.StopReason,
 			lastSeenAt: r.LastSeenAt, billedThrough: r.BilledThrough, replacedAt: r.ReplacedAt, heldFrom: r.HeldFrom,
 			preemptedFrom: r.PreemptedFrom, kept: spans(r.KeptStarts, r.KeptEnds),
 			shape: Shape{
@@ -317,12 +342,12 @@ func (b *Billing) meteredContainers(ctx context.Context, since time.Time) ([]met
 // buildBilledMemoryBytes as billing sees it.
 func (b *Billing) planContainer(c meteredContainer, now, measured time.Time) (sourcePlan, error) {
 	shape, category := c.shape, ""
-	if c.build {
+	if c.build != nil {
 		shape.MemoryBytes, category = min(shape.MemoryBytes, buildBilledMemoryBytes), categoryImageBuild
 	}
 	src := source{
 		kind: kindContainer, id: c.id, owner: c.owner, workspace: &c.workspace, app: c.app, workload: c.workload, shape: shape,
-		category: category, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
+		category: category, build: c.build, price: func(card RateCard, d time.Duration) (Charge, error) { return card.price(shape, d) },
 	}
 	start := c.readyAt
 	if c.billedThrough != nil && c.billedThrough.After(start) {
@@ -430,10 +455,11 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 
 // storageSource is a stored source with where its billing starts and ends.
 type storageSource struct {
-	src     source
-	from    time.Time
-	cursor  *time.Time
-	deleted *time.Time
+	src    source
+	from   time.Time
+	cursor *time.Time
+	// ended is when it was deleted or its workspace's deletion was requested.
+	ended *time.Time
 }
 
 // storageSources reads every volume, disk and app's artifacts with their
@@ -451,7 +477,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		out = append(out, storageSource{
 			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: &v.WorkspaceID, category: kindVolume,
 				price: volumePrice(bytes, waived)},
-			from: v.CreatedAt, cursor: v.BilledThrough, deleted: v.DeletedAt,
+			from: v.CreatedAt, cursor: v.BilledThrough, ended: v.EndedAt,
 		})
 	}
 	artifacts, err := b.queries.MeteredArtifacts(ctx)
@@ -462,7 +488,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		out = append(out, storageSource{
 			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID,
 				category: kindArtifacts, price: volumePrice(a.StoredBytes, a.Waived)},
-			from: a.FirstStoredAt, cursor: a.BilledThrough,
+			from: a.FirstStoredAt, cursor: a.BilledThrough, ended: a.EndedAt,
 		})
 	}
 	disks, err := b.queries.MeteredDisks(ctx)
@@ -487,7 +513,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 					}
 					return c, nil
 				}},
-			from: d.CreatedAt, cursor: d.BilledThrough, deleted: d.DeletedAt,
+			from: d.CreatedAt, cursor: d.BilledThrough, ended: d.EndedAt,
 		})
 	}
 	return out, nil
@@ -504,19 +530,18 @@ func volumePrice(bytes int64, waived bool) func(RateCard, time.Duration) (Charge
 }
 
 // planStorage writes a stored source's closed quarter-hours, through its
-// deletion when it was deleted.
+// end when it has one, which completes it.
 func (b *Billing) planStorage(s storageSource, now time.Time) (sourcePlan, error) {
 	start := s.from
 	if s.cursor != nil && s.cursor.After(start) {
 		start = *s.cursor
 	}
 	end, complete := now.Truncate(MeteringPeriod), false
-	if s.deleted != nil {
-		end, complete = *s.deleted, true
+	if s.ended != nil {
+		end, complete = *s.ended, true
 	}
-	plan := sourcePlan{src: s.src, through: start}
+	plan := sourcePlan{src: s.src, through: start, complete: complete, advance: complete}
 	if !end.After(start) {
-		plan.advance = complete && s.cursor == nil
 		return plan, nil
 	}
 	entries, err := b.entries(s.src, start, end)
@@ -650,6 +675,7 @@ func ledgerParams(batch []sourcePlan) ([]uuid.UUID, InsertLedgerEntriesParams, A
 			p.AppIds = append(p.AppIds, orNil(src.app))
 			p.WorkloadIds = append(p.WorkloadIds, orNil(src.workload))
 			p.Categories = append(p.Categories, src.category)
+			p.ImageBuildIds = append(p.ImageBuildIds, orNil(src.build))
 			shape := src.shape
 			if e.billed != nil {
 				shape = *e.billed
@@ -701,6 +727,9 @@ func writeLedger(ctx context.Context, q *Queries, users []uuid.UUID, p InsertLed
 	if len(p.SourceIds) > 0 {
 		if err := q.InsertLedgerEntries(ctx, p); err != nil {
 			return fmt.Errorf("insert ledger entries: %w", err)
+		}
+		if err := q.RecordBilledNames(ctx, slices.Concat(p.WorkspaceIds, p.AppIds, p.WorkloadIds, p.SourceIds, p.ImageBuildIds)); err != nil {
+			return fmt.Errorf("record billed names: %w", err)
 		}
 	}
 	if len(cursors.Ids) > 0 {

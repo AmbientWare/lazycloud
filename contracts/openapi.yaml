@@ -8137,10 +8137,10 @@ components:
 
     UsageCostCategory:
       description: >-
-        Usage no app explains: image builds, usage of resources outside any
-        app, and the account's seats.
+        Usage no app explains: image builds, disks, volumes, other usage
+        outside any app, and the account's seats.
       type: string
-      enum: [image-build, disk, seats, unattributed]
+      enum: [image-build, disk, volume, seats, unattributed]
 
     UsageCostBucket:
       type: string
@@ -8172,8 +8172,9 @@ components:
 
     UsageCostRow:
       description: >-
-        One app, workload or task over the window. Every level carries the
-        ids above it. A name is absent when its app or workload was deleted.
+        One app, workload, task or image build over the window. Every level
+        carries the ids above it. What was deleted keeps its name and is
+        marked deleted; a name is absent only when no record of it is left.
       type: object
       required: [cost_nanos, components]
       properties:
@@ -8182,15 +8183,37 @@ components:
           type: string
           format: uuid
         workspace_name: { type: string }
+        workspace_deleted:
+          description: Present with workspace_id.
+          type: boolean
         app_id: { type: string, format: uuid }
         app_name: { type: string }
+        app_deleted:
+          description: Present with app_id.
+          type: boolean
         workload_id: { type: string, format: uuid }
         workload_name: { type: string }
         workload_kind: { type: string }
+        workload_deleted:
+          description: Present with workload_id.
+          type: boolean
         task_id: { type: string, format: uuid }
         disk_id: { type: string, format: uuid }
-        disk_name:
-          description: Absent when the disk was deleted.
+        disk_name: { type: string }
+        disk_deleted:
+          description: Present with disk_id.
+          type: boolean
+        volume_id: { type: string, format: uuid }
+        volume_name: { type: string }
+        volume_deleted:
+          description: Present with volume_id.
+          type: boolean
+        image_build_id:
+          description: Present on image-build rows grouped by task.
+          type: string
+          format: uuid
+        image_id:
+          description: The image image_build_id built.
           type: string
         category: { $ref: "#/components/schemas/UsageCostCategory" }
         cost_nanos: { type: integer, format: int64 }

@@ -6,8 +6,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -24,13 +26,14 @@ type accountLoops struct {
 	execution     *execution.Execution
 	images        *images.Images
 	storage       *storage.Storage
+	billing       *billing.Billing
 	deliver       bool
 	emailWake     <-chan struct{}
 	deletionWake  <-chan struct{}
 	logger        *slog.Logger
 }
 
-func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.Images, store *storage.Storage, listener *database.Listener, logger *slog.Logger) (*accountLoops, func()) {
+func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.Images, store *storage.Storage, bill *billing.Billing, listener *database.Listener, logger *slog.Logger) (*accountLoops, func()) {
 	var sender *notifications.Resend
 	if key := os.Getenv("LAZYCLOUD_RESEND_API_KEY"); key != "" {
 		from := os.Getenv("LAZYCLOUD_RESEND_FROM")
@@ -49,6 +52,7 @@ func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.I
 		execution:     exec,
 		images:        im,
 		storage:       store,
+		billing:       bill,
 		deliver:       sender != nil,
 		emailWake:     emailWake,
 		deletionWake:  deletionWake,
@@ -94,6 +98,14 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 			continue
 		}
 		if live > 0 {
+			continue
+		}
+		billed, err := a.billing.WorkspaceBilled(ctx, uuid.UUID(ws.ID))
+		if err != nil {
+			a.logger.ErrorContext(ctx, "read workspace billing", "workspace", ws.Name, "error", err)
+			continue
+		}
+		if !billed {
 			continue
 		}
 		emptyBarLatePresignedUploads, err := a.storage.DeleteWorkspaceStorage(ctx, a.logger, ws.ID)

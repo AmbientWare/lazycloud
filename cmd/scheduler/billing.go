@@ -19,12 +19,12 @@ type billingLoops struct {
 	logger    *slog.Logger
 }
 
-func newBillingLoops(pool, session *pgxpool.Pool, exec *execution.Execution, store *storage.Storage, logger *slog.Logger) *billingLoops {
+func newBilling(pool, session *pgxpool.Pool, logger *slog.Logger) *billing.Billing {
 	cfg := billing.ConfigFromEnv("", session)
 	if cfg.Stripe.SecretKey == "" {
 		logger.Warn("payments are off: set LAZYCLOUD_STRIPE_API_KEY; usage is metered against credit only")
 	}
-	return &billingLoops{billing: billing.NewBilling(pool, cfg, logger), execution: exec, storage: store, logger: logger}
+	return billing.NewBilling(pool, cfg, logger)
 }
 
 func (b *billingLoops) loops(t ticks) []loop {

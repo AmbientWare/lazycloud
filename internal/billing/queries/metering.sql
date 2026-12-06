@@ -94,7 +94,7 @@ with entry as (
         source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, category,
         billing_owner, rate_class, gpu_type, gpu_count, cpu_millis, memory_bytes, pricing_version,
         container_nanos, cpu_nanos, memory_nanos, gpu_nanos, stored_bytes, attached_bytes, storage_nanos, attached_nanos,
-        egress_bytes, egress_nanos, seats, seat_nanos)
+        egress_bytes, egress_nanos, seats, seat_nanos, image_build_id)
     select e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id,
            nullif(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid),
            nullif(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid),
@@ -103,7 +103,7 @@ with entry as (
            e.cpu_millis, e.memory_bytes, e.pricing_version,
            e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos,
            e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos,
-           e.seats, e.seat_nanos
+           e.seats, e.seat_nanos, nullif(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
     from (
         select unnest(@source_kinds::text[]) as source_kind, unnest(@source_ids::uuid[]) as source_id, unnest(@started_ats::timestamptz[]) as started_at,
                unnest(@ended_ats::timestamptz[]) as ended_at, unnest(@user_ids::uuid[]) as user_id,
@@ -118,7 +118,8 @@ with entry as (
                unnest(@stored_bytes::bigint[]) as stored_bytes, unnest(@attached_bytes::bigint[]) as attached_bytes,
                unnest(@storage_nanos::bigint[]) as storage_nanos, unnest(@attached_nanos::bigint[]) as attached_nanos,
                unnest(@egress_bytes::bigint[]) as egress_bytes, unnest(@egress_nanos::bigint[]) as egress_nanos,
-               unnest(@seats::int[]) as seats, unnest(@seat_nanos::bigint[]) as seat_nanos
+               unnest(@seats::int[]) as seats, unnest(@seat_nanos::bigint[]) as seat_nanos,
+               unnest(@image_build_ids::uuid[]) as image_build_id
     ) e
     on conflict (source_kind, source_id, started_at) do nothing
     returning user_id, started_at, cost_nanos, seat_nanos
@@ -165,49 +166,110 @@ insert into metering_state (singleton, stopped_since) values (true, @stopped_sin
 on conflict (singleton) do update set stopped_since = excluded.stopped_since;
 
 -- name: PruneCursors :execrows
--- Complete cursors older than the look-back can no longer be scanned, and
--- a storage source unseen for a day is gone.
+-- A complete container cursor older than the look-back can no longer be
+-- scanned, and a storage source unseen for a day is gone.
 delete from usage_cursors u
 using (
     select c.source_kind, c.source_id from usage_cursors c
-    where (c.complete and c.updated_at < @complete_before::timestamptz)
+    where (c.complete and c.source_kind = 'container' and c.updated_at < @complete_before::timestamptz)
        or (c.source_kind <> 'container' and c.updated_at < @gone_before::timestamptz)
     limit @row_limit
 ) old
 where u.source_kind = old.source_kind and u.source_id = old.source_id;
 
 -- name: MeteredVolumes :many
--- Every volume row: active ones store bytes, deleting ones until they were
--- deleted. The sweep removes a row once its files are gone.
-select v.id, v.workspace_id, v.size_bytes, v.created_at, v.deleted_at, o.user_id as owner_id,
+-- Every volume row that still owes entries: active ones store bytes,
+-- deleting ones until they were deleted, and a deleting workspace's until
+-- its deletion was requested. The sweep removes a row once its files are
+-- gone.
+select v.id, v.workspace_id, v.size_bytes, v.created_at,
+       coalesce(v.deleted_at, w.deletion_requested_at) as ended_at,
+       o.user_id as owner_id,
        u.billed_through, exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from volumes v
+join workspaces w on w.id = v.workspace_id
 join workspace_members o on o.workspace_id = v.workspace_id and o.role = 'owner'
-left join usage_cursors u on u.source_kind = 'volume' and u.source_id = v.id;
+left join usage_cursors u on u.source_kind = 'volume' and u.source_id = v.id
+where not coalesce(u.complete, false);
 
 -- name: MeteredDisks :many
--- Every disk row: it stores bytes for its life and holds its declared size
--- while a container holds it or released it since the cursor.
-select d.id, d.workspace_id, d.stored_bytes, d.size_bytes, d.created_at, d.deleted_at,
+-- Every disk row that still owes entries: it stores bytes for its life,
+-- which a deleting workspace ends when its deletion was requested, and
+-- holds its declared size while a container holds it or released it since
+-- the cursor.
+select d.id, d.workspace_id, d.stored_bytes, d.size_bytes, d.created_at,
+       coalesce(d.deleted_at, w.deletion_requested_at) as ended_at,
        coalesce(d.holder_container_id is not null or d.released_at > u.billed_through, false)::bool as held,
        o.user_id as owner_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from disks d
+join workspaces w on w.id = d.workspace_id
 join workspace_members o on o.workspace_id = d.workspace_id and o.role = 'owner'
-left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id;
+left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id
+where not coalesce(u.complete, false);
 
 -- name: MeteredArtifacts :many
 -- Stored artifact bytes per app, or per workspace for artifacts no app
--- owns.
+-- owns, that still owe entries. A deleting workspace's are billed until its
+-- deletion was requested.
 select a.workspace_id, a.app_id, coalesce(a.app_id, a.workspace_id)::uuid as source_id,
        sum(a.size_bytes)::bigint as stored_bytes, min(a.stored_at)::timestamptz as first_stored_at,
+       w.deletion_requested_at as ended_at,
        o.user_id as owner_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from artifacts a
+join workspaces w on w.id = a.workspace_id
 join workspace_members o on o.workspace_id = a.workspace_id and o.role = 'owner'
 left join usage_cursors u on u.source_kind = 'artifacts' and u.source_id = coalesce(a.app_id, a.workspace_id)
-where a.state = 'stored'
-group by a.workspace_id, a.app_id, o.user_id, u.billed_through;
+where a.state = 'stored' and not coalesce(u.complete, false)
+group by a.workspace_id, a.app_id, w.deletion_requested_at, o.user_id, u.billed_through;
+
+-- name: RecordBilledNames :exec
+-- Runs with the entries that bill ids, while their rows still exist.
+insert into billed_names (id, name, kind)
+select n.id, n.name, n.kind
+from (
+    select w.id, w.name, null::text as kind from workspaces w where w.id = any(@ids::uuid[])
+    union all
+    select a.id, a.name, null from apps a where a.id = any(@ids::uuid[])
+    union all
+    select l.id, l.name, l.kind from workloads l where l.id = any(@ids::uuid[])
+    union all
+    select d.id, d.name, null from disks d where d.id = any(@ids::uuid[])
+    union all
+    select v.id, v.name, null from volumes v where v.id = any(@ids::uuid[])
+    union all
+    select b.id, i.id, null from image_builds b join images i on i.digest = b.image_digest where b.id = any(@ids::uuid[])
+) n
+on conflict (id) do update set name = excluded.name, kind = excluded.kind
+where billed_names.name <> excluded.name;
+
+-- name: WorkspaceOwesEntries :one
+-- Whether erasing the workspace's rows would lose usage no entry holds yet:
+-- a container the pass still scans, a stored source without its last entry,
+-- or egress not yet priced.
+select (exists (
+    select 1 from containers c
+    left join usage_cursors u on u.source_kind = 'container' and u.source_id = c.id
+    left join image_builds b on b.id = c.image_build_id
+    where c.workspace_id = @workspace_id and c.ready_at is not null
+      and (c.stopped_at is null or c.stopped_at >= @since::timestamptz)
+      and not coalesce(u.complete, false) and b.mirror is not true
+) or exists (
+    select 1 from volumes v
+    left join usage_cursors u on u.source_kind = 'volume' and u.source_id = v.id
+    where v.workspace_id = @workspace_id and not coalesce(u.complete, false)
+) or exists (
+    select 1 from disks d
+    left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id
+    where d.workspace_id = @workspace_id and not coalesce(u.complete, false)
+) or exists (
+    select 1 from artifacts a
+    left join usage_cursors u on u.source_kind = 'artifacts' and u.source_id = coalesce(a.app_id, a.workspace_id)
+    where a.workspace_id = @workspace_id and a.state = 'stored' and not coalesce(u.complete, false)
+) or exists (
+    select 1 from egress_quarters q where q.workspace_id = @workspace_id
+))::bool;
 
 -- name: MeteredSeats :many
 -- Every account with more members than the smallest plan includes, counted
@@ -234,11 +296,15 @@ on conflict (workspace_id, app_id, workload_id, quarter) do update set bytes = e
 
 -- name: ClosedEgress :many
 -- Quarters that closed before the edge's lag, locked so one pass prices
--- them; the pass deletes them with their entries.
+-- them; the pass deletes them with their entries. A deleting workspace
+-- whose containers have stopped sends no more, so its quarters do not wait.
 select q.workspace_id, q.app_id, q.workload_id, q.quarter, q.bytes, o.user_id as owner_id
 from egress_quarters q
+join workspaces w on w.id = q.workspace_id
 join workspace_members o on o.workspace_id = q.workspace_id and o.role = 'owner'
 where q.quarter < @before::timestamptz
+   or (w.state = 'deleting'
+       and not exists (select 1 from containers c where c.workspace_id = w.id and c.state <> 'stopped'))
 order by q.quarter
 limit @row_limit
 for update of q skip locked;

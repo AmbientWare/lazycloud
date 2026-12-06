@@ -6144,10 +6144,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
+         * @description Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
          * @enum {string}
          */
-        UsageCostCategory: "image-build" | "disk" | "seats" | "unattributed";
+        UsageCostCategory: "image-build" | "disk" | "volume" | "seats" | "unattributed";
         /**
          * @default day
          * @enum {string}
@@ -6170,7 +6170,7 @@ export interface components {
             /** Format: int64 */
             cost_nanos: number;
         };
-        /** @description One app, workload or task over the window. Every level carries the ids above it. A name is absent when its app or workload was deleted. */
+        /** @description One app, workload, task or image build over the window. Every level carries the ids above it. What was deleted keeps its name and is marked deleted; a name is absent only when no record of it is left. */
         UsageCostRow: {
             /**
              * Format: uuid
@@ -6178,19 +6178,38 @@ export interface components {
              */
             workspace_id?: string;
             workspace_name?: string;
+            /** @description Present with workspace_id. */
+            workspace_deleted?: boolean;
             /** Format: uuid */
             app_id?: string;
             app_name?: string;
+            /** @description Present with app_id. */
+            app_deleted?: boolean;
             /** Format: uuid */
             workload_id?: string;
             workload_name?: string;
             workload_kind?: string;
+            /** @description Present with workload_id. */
+            workload_deleted?: boolean;
             /** Format: uuid */
             task_id?: string;
             /** Format: uuid */
             disk_id?: string;
-            /** @description Absent when the disk was deleted. */
             disk_name?: string;
+            /** @description Present with disk_id. */
+            disk_deleted?: boolean;
+            /** Format: uuid */
+            volume_id?: string;
+            volume_name?: string;
+            /** @description Present with volume_id. */
+            volume_deleted?: boolean;
+            /**
+             * Format: uuid
+             * @description Present on image-build rows grouped by task.
+             */
+            image_build_id?: string;
+            /** @description The image image_build_id built. */
+            image_id?: string;
             category?: components["schemas"]["UsageCostCategory"];
             /** Format: int64 */
             cost_nanos: number;

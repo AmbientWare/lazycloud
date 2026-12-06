@@ -59,6 +59,14 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 			t.Fatalf("a joined machine priced %d", want)
 		}
 	}
+	// The build's cost is one line, split by build when asked by task.
+	builds := apitypes.UsageCostCategoryImageBuild
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{
+		Start: base.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Category: &builds, Limit: 50,
+	})
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].ImageBuildId == nil || *page.Rows[0].ImageBuildId != build || page.Rows[0].ImageId == nil {
+		t.Fatalf("image build rows %+v %v", page.Rows, err)
+	}
 	// A GPU container whose model placement never recorded is not priced
 	// as free; it waits.
 	unknown := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
@@ -184,7 +192,8 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		len(r.Components) != 1 || r.Components[0].Component != apitypes.UsageCostComponentKindDisk {
 		t.Fatalf("disk row %+v", r)
 	}
-	if r := rows[string(apitypes.UsageCostCategoryUnattributed)]; len(r.Components) != 1 || r.Components[0].Dimension != apitypes.BilledDimensionVolumeStorage {
+	if r := rows[string(apitypes.UsageCostCategoryVolume)]; r.VolumeId == nil || *r.VolumeId != volume || r.VolumeName == nil || *r.VolumeName != "data" ||
+		len(r.Components) != 1 || r.Components[0].Dimension != apitypes.BilledDimensionVolumeStorage {
 		t.Fatalf("volume row %+v", r)
 	}
 	if r := rows["app"]; r.AppId == nil || *r.AppId != rel.app {
@@ -338,5 +347,62 @@ func TestSeatsBillOnlyTheQuartersTheyWereHeld(t *testing.T) {
 	f.meter()
 	if got := f.seatCost(owner); got != billed {
 		t.Fatalf("no seats cost %d in all, want %d", got, billed)
+	}
+}
+
+func TestWhatWasDeletedKeepsItsNameOnTheUsagePage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	rel := f.release(ws)
+	created := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+	dbtest.Exec(t, f.pool, "insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at) values ($1, 'root', $2, $3, $4)",
+		ws, int64(100<<30), int64(5<<30), created)
+	dbtest.Exec(t, f.pool, "insert into volumes (workspace_id, name, size_bytes, created_at) values ($1, 'data', $2, $3)", ws, int64(10<<30), created)
+	dbtest.Exec(t, f.pool, `insert into artifacts (workspace_id, app_id, filename, content_type, size_bytes, state, retention_seconds, stored_at, expires_at)
+		values ($1, $2, 'report.html', 'text/html', $3, 'stored', 86400, $4::timestamptz, $4::timestamptz + interval '1 day')`, ws, rel.app, int64(2<<30), created)
+	f.meter()
+	var appName, wsName string
+	if err := f.pool.QueryRow(t.Context(), "select a.name, w.name from apps a join workspaces w on w.id = a.workspace_id where a.id = $1", rel.app).Scan(&appName, &wsName); err != nil {
+		t.Fatal(err)
+	}
+
+	type names struct{ workspace, app, disk, volume string }
+	shown := func(wantDeleted bool) names {
+		t.Helper()
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{
+			Start: created.Truncate(24 * time.Hour), End: time.Now().Add(time.Hour), GroupBy: apitypes.UsageCostGroupApp, Limit: 50,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got names
+		name := func(name *string, deleted *bool) string {
+			if name == nil || deleted == nil || *deleted != wantDeleted {
+				t.Fatalf("row named %v, deleted %v, want deleted %v: %+v", name, deleted, wantDeleted, page.Rows)
+			}
+			return *name
+		}
+		for _, r := range page.Rows {
+			got.workspace = name(r.WorkspaceName, r.WorkspaceDeleted)
+			switch {
+			case r.DiskId != nil:
+				got.disk = name(r.DiskName, r.DiskDeleted)
+			case r.VolumeId != nil:
+				got.volume = name(r.VolumeName, r.VolumeDeleted)
+			case r.AppId != nil:
+				got.app = name(r.AppName, r.AppDeleted)
+			}
+		}
+		return got
+	}
+	want := names{workspace: wsName, app: appName, disk: "root", volume: "data"}
+	if got := shown(false); got != want {
+		t.Fatalf("live names %+v, want %+v", got, want)
+	}
+	dbtest.Exec(t, f.pool, "delete from workspaces where id = $1", ws)
+	if got := shown(true); got != want {
+		t.Fatalf("names after the workspace went %+v, want %+v", got, want)
 	}
 }

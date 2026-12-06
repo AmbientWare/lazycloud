@@ -2438,6 +2438,7 @@ class UsageCostGroup(StrEnum):
 class UsageCostCategory(StrEnum):
     image_build = "image-build"
     disk = "disk"
+    volume = "volume"
     seats = "seats"
     unattributed = "unattributed"
 
@@ -2478,14 +2479,27 @@ class UsageCostRow(APIModel):
         UUID | None, Field(description="Absent for seats, which belong to the account.")
     ] = None
     workspace_name: str | None = None
+    workspace_deleted: Annotated[bool | None, Field(description="Present with workspace_id.")] = (
+        None
+    )
     app_id: UUID | None = None
     app_name: str | None = None
+    app_deleted: Annotated[bool | None, Field(description="Present with app_id.")] = None
     workload_id: UUID | None = None
     workload_name: str | None = None
     workload_kind: str | None = None
+    workload_deleted: Annotated[bool | None, Field(description="Present with workload_id.")] = None
     task_id: UUID | None = None
     disk_id: UUID | None = None
-    disk_name: Annotated[str | None, Field(description="Absent when the disk was deleted.")] = None
+    disk_name: str | None = None
+    disk_deleted: Annotated[bool | None, Field(description="Present with disk_id.")] = None
+    volume_id: UUID | None = None
+    volume_name: str | None = None
+    volume_deleted: Annotated[bool | None, Field(description="Present with volume_id.")] = None
+    image_build_id: Annotated[
+        UUID | None, Field(description="Present on image-build rows grouped by task.")
+    ] = None
+    image_id: Annotated[str | None, Field(description="The image image_build_id built.")] = None
     category: UsageCostCategory | None = None
     cost_nanos: int
     components: list[UsageCostComponent]

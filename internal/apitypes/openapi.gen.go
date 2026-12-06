@@ -2239,6 +2239,7 @@ const (
 	UsageCostCategoryImageBuild   UsageCostCategory = "image-build"
 	UsageCostCategorySeats        UsageCostCategory = "seats"
 	UsageCostCategoryUnattributed UsageCostCategory = "unattributed"
+	UsageCostCategoryVolume       UsageCostCategory = "volume"
 )
 
 // Valid indicates whether the value is a known member of the UsageCostCategory enum.
@@ -2251,6 +2252,8 @@ func (e UsageCostCategory) Valid() bool {
 	case UsageCostCategorySeats:
 		return true
 	case UsageCostCategoryUnattributed:
+		return true
+	case UsageCostCategoryVolume:
 		return true
 	default:
 		return false
@@ -5571,7 +5574,7 @@ type UsageBudget struct {
 // UsageCostBucket defines model for UsageCostBucket.
 type UsageCostBucket string
 
-// UsageCostCategory Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
+// UsageCostCategory Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
 type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
@@ -5623,23 +5626,43 @@ type UsageCostPage struct {
 	Start      time.Time      `json:"start"`
 }
 
-// UsageCostRow One app, workload or task over the window. Every level carries the ids above it. A name is absent when its app or workload was deleted.
+// UsageCostRow One app, workload, task or image build over the window. Every level carries the ids above it. What was deleted keeps its name and is marked deleted; a name is absent only when no record of it is left.
 type UsageCostRow struct {
-	AppId   *openapi_types.UUID `json:"app_id,omitempty"`
-	AppName *string             `json:"app_name,omitempty"`
+	// AppDeleted Present with app_id.
+	AppDeleted *bool               `json:"app_deleted,omitempty"`
+	AppId      *openapi_types.UUID `json:"app_id,omitempty"`
+	AppName    *string             `json:"app_name,omitempty"`
 
-	// Category Usage no app explains: image builds, usage of resources outside any app, and the account's seats.
+	// Category Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
 	Category   *UsageCostCategory   `json:"category,omitempty"`
 	Components []UsageCostComponent `json:"components"`
 	CostNanos  int64                `json:"cost_nanos"`
-	DiskId     *openapi_types.UUID  `json:"disk_id,omitempty"`
 
-	// DiskName Absent when the disk was deleted.
-	DiskName     *string             `json:"disk_name,omitempty"`
-	TaskId       *openapi_types.UUID `json:"task_id,omitempty"`
-	WorkloadId   *openapi_types.UUID `json:"workload_id,omitempty"`
-	WorkloadKind *string             `json:"workload_kind,omitempty"`
-	WorkloadName *string             `json:"workload_name,omitempty"`
+	// DiskDeleted Present with disk_id.
+	DiskDeleted *bool               `json:"disk_deleted,omitempty"`
+	DiskId      *openapi_types.UUID `json:"disk_id,omitempty"`
+	DiskName    *string             `json:"disk_name,omitempty"`
+
+	// ImageBuildId Present on image-build rows grouped by task.
+	ImageBuildId *openapi_types.UUID `json:"image_build_id,omitempty"`
+
+	// ImageId The image image_build_id built.
+	ImageId *string             `json:"image_id,omitempty"`
+	TaskId  *openapi_types.UUID `json:"task_id,omitempty"`
+
+	// VolumeDeleted Present with volume_id.
+	VolumeDeleted *bool               `json:"volume_deleted,omitempty"`
+	VolumeId      *openapi_types.UUID `json:"volume_id,omitempty"`
+	VolumeName    *string             `json:"volume_name,omitempty"`
+
+	// WorkloadDeleted Present with workload_id.
+	WorkloadDeleted *bool               `json:"workload_deleted,omitempty"`
+	WorkloadId      *openapi_types.UUID `json:"workload_id,omitempty"`
+	WorkloadKind    *string             `json:"workload_kind,omitempty"`
+	WorkloadName    *string             `json:"workload_name,omitempty"`
+
+	// WorkspaceDeleted Present with workspace_id.
+	WorkspaceDeleted *bool `json:"workspace_deleted,omitempty"`
 
 	// WorkspaceId Absent for seats, which belong to the account.
 	WorkspaceId   *openapi_types.UUID `json:"workspace_id,omitempty"`
