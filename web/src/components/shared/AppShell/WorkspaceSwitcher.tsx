@@ -111,10 +111,12 @@ export function WorkspaceSwitcher({
                       <Users />
                       Members
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => setRenaming(item)}>
-                      <Pencil />
-                      Rename
-                    </DropdownMenuItem>
+                    {item.role === "viewer" ? null : (
+                      <DropdownMenuItem onSelect={() => setRenaming(item)}>
+                        <Pencil />
+                        Rename
+                      </DropdownMenuItem>
+                    )}
                     {deletion.canManage ? (
                       <DropdownMenuItem
                         variant="destructive"

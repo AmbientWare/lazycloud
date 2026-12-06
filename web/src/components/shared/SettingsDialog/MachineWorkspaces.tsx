@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { ActionError } from "@/components/shared/ActionError";
+import { NameChecklist } from "@/components/shared/NameChecklist";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -15,43 +15,6 @@ import type { Schemas } from "@/lib/api/client";
 import { updateMachineWorkspaces } from "@/lib/queries/compute";
 import { accountQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
-
-export function WorkspaceChecklist({
-  workspaces,
-  selected,
-  onChange,
-  disabled = false,
-}: {
-  workspaces: readonly Pick<Schemas["Workspace"], "id" | "name">[];
-  selected: ReadonlySet<string>;
-  onChange: (next: Set<string>) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <ul className="divide-y divide-border border border-border">
-      {workspaces.map((workspace) => {
-        const checked = selected.has(workspace.name);
-        return (
-          <li key={workspace.id}>
-            <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-xs has-[:disabled]:cursor-default">
-              <Checkbox
-                checked={checked}
-                disabled={disabled}
-                onCheckedChange={(value) => {
-                  const next = new Set(selected);
-                  if (value === true) next.add(workspace.name);
-                  else next.delete(workspace.name);
-                  onChange(next);
-                }}
-              />
-              <span className="font-mono truncate">{workspace.name}</span>
-            </label>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 export function EditMachineWorkspacesDialog({
   machine,
@@ -103,8 +66,8 @@ function EditMachineWorkspacesForm({
           update.mutate();
         }}
       >
-        <WorkspaceChecklist
-          workspaces={workspaces}
+        <NameChecklist
+          items={workspaces}
           selected={selected}
           onChange={setSelected}
           disabled={update.isPending}
