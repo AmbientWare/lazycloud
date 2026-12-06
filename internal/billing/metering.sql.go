@@ -43,13 +43,15 @@ func (q *Queries) AdvanceCursors(ctx context.Context, arg AdvanceCursorsParams) 
 }
 
 const closedEgress = `-- name: ClosedEgress :many
+with sends_no_more as (
+    select w.id from workspaces w
+    where w.state = 'deleting'
+      and not exists (select 1 from containers c where c.workspace_id = w.id and c.state <> 'stopped')
+)
 select q.workspace_id, q.app_id, q.workload_id, q.quarter, q.bytes, o.user_id as owner_id
 from egress_quarters q
-join workspaces w on w.id = q.workspace_id
 join workspace_members o on o.workspace_id = q.workspace_id and o.role = 'owner'
-where q.quarter < $1::timestamptz
-   or (w.state = 'deleting'
-       and not exists (select 1 from containers c where c.workspace_id = w.id and c.state <> 'stopped'))
+where q.quarter < $1::timestamptz or q.workspace_id in (select id from sends_no_more)
 order by q.quarter
 limit $2
 for update of q skip locked
@@ -70,8 +72,7 @@ type ClosedEgressRow struct {
 }
 
 // Quarters that closed before the edge's lag, locked so one pass prices
-// them; the pass deletes them with their entries. A deleting workspace
-// whose containers have stopped sends no more, so its quarters do not wait.
+// them; the pass deletes them with their entries.
 func (q *Queries) ClosedEgress(ctx context.Context, arg ClosedEgressParams) ([]ClosedEgressRow, error) {
 	rows, err := q.db.Query(ctx, closedEgress, arg.Before, arg.RowLimit)
 	if err != nil {
@@ -199,7 +200,27 @@ with entry as (
                unnest($29::uuid[]) as image_build_id
     ) e
     on conflict (source_kind, source_id, started_at) do nothing
-    returning user_id, started_at, cost_nanos, seat_nanos
+    returning user_id, started_at, cost_nanos, seat_nanos, workspace_id, app_id, workload_id, source_id, image_build_id
+), billed as (
+    select distinct unnest(array[workspace_id, app_id, workload_id, source_id, image_build_id]) as id from entry
+), named as (
+    insert into billed_names (id, name, workload_kind)
+    select n.id, n.name, n.workload_kind
+    from (
+        select w.id, w.name, null::text as workload_kind from billed b join workspaces w on w.id = b.id
+        union all
+        select a.id, a.name, null from billed b join apps a on a.id = b.id
+        union all
+        select l.id, l.name, l.kind from billed b join workloads l on l.id = b.id
+        union all
+        select d.id, d.name, null from billed b join disks d on d.id = b.id
+        union all
+        select v.id, v.name, null from billed b join volumes v on v.id = b.id
+        union all
+        select g.id, i.id, null from billed b join image_builds g on g.id = b.id join images i on i.digest = g.image_digest
+    ) n
+    on conflict (id) do update set name = excluded.name
+    where billed_names.name <> excluded.name
 ), hour as (
     insert into billing_hours (user_id, hour, cost_nanos, seat_nanos)
     select user_id, date_trunc('hour', started_at, 'UTC'), sum(cost_nanos)::bigint, sum(seat_nanos)::bigint
@@ -364,7 +385,7 @@ func (q *Queries) MeasuredContainerUse(ctx context.Context, arg MeasuredContaine
 const meteredArtifacts = `-- name: MeteredArtifacts :many
 select a.workspace_id, a.app_id, coalesce(a.app_id, a.workspace_id)::uuid as source_id,
        sum(a.size_bytes)::bigint as stored_bytes, min(a.stored_at)::timestamptz as first_stored_at,
-       w.deletion_requested_at as ended_at,
+       w.deletion_requested_at as billing_ends_at,
        o.user_id as owner_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from artifacts a
@@ -381,15 +402,12 @@ type MeteredArtifactsRow struct {
 	SourceID      uuid.UUID
 	StoredBytes   int64
 	FirstStoredAt time.Time
-	EndedAt       *time.Time
+	BillingEndsAt *time.Time
 	OwnerID       uuid.UUID
 	BilledThrough *time.Time
 	Waived        bool
 }
 
-// Stored artifact bytes per app, or per workspace for artifacts no app
-// owns, that still owe entries. A deleting workspace's are billed until its
-// deletion was requested.
 func (q *Queries) MeteredArtifacts(ctx context.Context) ([]MeteredArtifactsRow, error) {
 	rows, err := q.db.Query(ctx, meteredArtifacts)
 	if err != nil {
@@ -405,7 +423,7 @@ func (q *Queries) MeteredArtifacts(ctx context.Context) ([]MeteredArtifactsRow, 
 			&i.SourceID,
 			&i.StoredBytes,
 			&i.FirstStoredAt,
-			&i.EndedAt,
+			&i.BillingEndsAt,
 			&i.OwnerID,
 			&i.BilledThrough,
 			&i.Waived,
@@ -544,7 +562,7 @@ func (q *Queries) MeteredContainers(ctx context.Context, since time.Time) ([]Met
 
 const meteredDisks = `-- name: MeteredDisks :many
 select d.id, d.workspace_id, d.stored_bytes, d.size_bytes, d.created_at,
-       coalesce(d.deleted_at, w.deletion_requested_at) as ended_at,
+       coalesce(d.deleted_at, w.deletion_requested_at) as billing_ends_at,
        coalesce(d.holder_container_id is not null or d.released_at > u.billed_through, false)::bool as held,
        o.user_id as owner_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
@@ -561,17 +579,13 @@ type MeteredDisksRow struct {
 	StoredBytes   int64
 	SizeBytes     int64
 	CreatedAt     time.Time
-	EndedAt       *time.Time
+	BillingEndsAt *time.Time
 	Held          bool
 	OwnerID       uuid.UUID
 	BilledThrough *time.Time
 	Waived        bool
 }
 
-// Every disk row that still owes entries: it stores bytes for its life,
-// which a deleting workspace ends when its deletion was requested, and
-// holds its declared size while a container holds it or released it since
-// the cursor.
 func (q *Queries) MeteredDisks(ctx context.Context) ([]MeteredDisksRow, error) {
 	rows, err := q.db.Query(ctx, meteredDisks)
 	if err != nil {
@@ -587,7 +601,7 @@ func (q *Queries) MeteredDisks(ctx context.Context) ([]MeteredDisksRow, error) {
 			&i.StoredBytes,
 			&i.SizeBytes,
 			&i.CreatedAt,
-			&i.EndedAt,
+			&i.BillingEndsAt,
 			&i.Held,
 			&i.OwnerID,
 			&i.BilledThrough,
@@ -652,7 +666,7 @@ func (q *Queries) MeteredSeats(ctx context.Context, leastIncluded int32) ([]Mete
 
 const meteredVolumes = `-- name: MeteredVolumes :many
 select v.id, v.workspace_id, v.size_bytes, v.created_at,
-       coalesce(v.deleted_at, w.deletion_requested_at) as ended_at,
+       coalesce(v.deleted_at, w.deletion_requested_at) as billing_ends_at,
        o.user_id as owner_id,
        u.billed_through, exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
 from volumes v
@@ -667,16 +681,12 @@ type MeteredVolumesRow struct {
 	WorkspaceID   uuid.UUID
 	SizeBytes     int64
 	CreatedAt     time.Time
-	EndedAt       *time.Time
+	BillingEndsAt *time.Time
 	OwnerID       uuid.UUID
 	BilledThrough *time.Time
 	Waived        bool
 }
 
-// Every volume row that still owes entries: active ones store bytes,
-// deleting ones until they were deleted, and a deleting workspace's until
-// its deletion was requested. The sweep removes a row once its files are
-// gone.
 func (q *Queries) MeteredVolumes(ctx context.Context) ([]MeteredVolumesRow, error) {
 	rows, err := q.db.Query(ctx, meteredVolumes)
 	if err != nil {
@@ -691,7 +701,7 @@ func (q *Queries) MeteredVolumes(ctx context.Context) ([]MeteredVolumesRow, erro
 			&i.WorkspaceID,
 			&i.SizeBytes,
 			&i.CreatedAt,
-			&i.EndedAt,
+			&i.BillingEndsAt,
 			&i.OwnerID,
 			&i.BilledThrough,
 			&i.Waived,
@@ -746,40 +756,12 @@ type PruneCursorsParams struct {
 	RowLimit       int32
 }
 
-// A complete container cursor older than the look-back can no longer be
-// scanned, and a storage source unseen for a day is gone.
 func (q *Queries) PruneCursors(ctx context.Context, arg PruneCursorsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneCursors, arg.CompleteBefore, arg.GoneBefore, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const recordBilledNames = `-- name: RecordBilledNames :exec
-insert into billed_names (id, name, kind)
-select n.id, n.name, n.kind
-from (
-    select w.id, w.name, null::text as kind from workspaces w where w.id = any($1::uuid[])
-    union all
-    select a.id, a.name, null from apps a where a.id = any($1::uuid[])
-    union all
-    select l.id, l.name, l.kind from workloads l where l.id = any($1::uuid[])
-    union all
-    select d.id, d.name, null from disks d where d.id = any($1::uuid[])
-    union all
-    select v.id, v.name, null from volumes v where v.id = any($1::uuid[])
-    union all
-    select b.id, i.id, null from image_builds b join images i on i.digest = b.image_digest where b.id = any($1::uuid[])
-) n
-on conflict (id) do update set name = excluded.name, kind = excluded.kind
-where billed_names.name <> excluded.name
-`
-
-// Runs with the entries that bill ids, while their rows still exist.
-func (q *Queries) RecordBilledNames(ctx context.Context, ids []uuid.UUID) error {
-	_, err := q.db.Exec(ctx, recordBilledNames, ids)
-	return err
 }
 
 const recordEgress = `-- name: RecordEgress :exec
@@ -813,6 +795,17 @@ select pg_advisory_unlock(hashtextextended('billing-metering', 0))
 
 func (q *Queries) ReleaseMeteringLock(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, releaseMeteringLock)
+	return err
+}
+
+const renameBilledWorkspaces = `-- name: RenameBilledWorkspaces :exec
+update billed_names n set name = w.name
+from workspaces w
+where w.id = n.id and w.name <> n.name
+`
+
+func (q *Queries) RenameBilledWorkspaces(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, renameBilledWorkspaces)
 	return err
 }
 
@@ -872,7 +865,7 @@ select (exists (
     left join usage_cursors u on u.source_kind = 'container' and u.source_id = c.id
     left join image_builds b on b.id = c.image_build_id
     where c.workspace_id = $1 and c.ready_at is not null
-      and (c.stopped_at is null or c.stopped_at >= $2::timestamptz)
+      and c.stopped_at >= $2::timestamptz
       and not coalesce(u.complete, false) and b.mirror is not true
 ) or exists (
     select 1 from volumes v
@@ -896,9 +889,6 @@ type WorkspaceOwesEntriesParams struct {
 	Since       time.Time
 }
 
-// Whether erasing the workspace's rows would lose usage no entry holds yet:
-// a container the pass still scans, a stored source without its last entry,
-// or egress not yet priced.
 func (q *Queries) WorkspaceOwesEntries(ctx context.Context, arg WorkspaceOwesEntriesParams) (bool, error) {
 	row := q.db.QueryRow(ctx, workspaceOwesEntries, arg.WorkspaceID, arg.Since)
 	var column_1 bool

@@ -165,8 +165,8 @@ having not $10::bool
 order by 8 desc, 1, 2, 3, 4, 5, 6, 7
 limit $19
 )
-select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, w.name as workspace_name, wn.name as billed_workspace_name, an.name as app_name,
-       ln.name as workload_name, ln.kind as workload_kind, sn.name as storage_name,
+select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, wn.name as workspace_name, an.name as app_name,
+       ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
        bn.name as image_id,
        coalesce(w.state <> 'active', true)::bool as workspace_deleted,
        coalesce(a.state = 'deleted', true)::bool as app_deleted,
@@ -209,53 +209,42 @@ type CostRowsParams struct {
 }
 
 type CostRowsRow struct {
-	WorkspaceKey        uuid.UUID
-	AppKey              uuid.UUID
-	WorkloadKey         uuid.UUID
-	TaskKey             uuid.UUID
-	Category            string
-	StorageKey          uuid.UUID
-	BuildKey            uuid.UUID
-	CostNanos           int64
-	ContainerNanos      int64
-	CpuNanos            int64
-	MemoryNanos         int64
-	GpuNanos            int64
-	VolumeNanos         int64
-	DiskNanos           int64
-	EgressNanos         int64
-	SeatNanos           int64
-	EgressGib           float64
-	Seconds             float64
-	CoreSeconds         float64
-	GibSeconds          float64
-	CardSeconds         float64
-	VolumeGibSeconds    float64
-	DiskGibSeconds      float64
-	SeatSeconds         float64
-	WorkspaceName       *string
-	BilledWorkspaceName *string
-	AppName             *string
-	WorkloadName        *string
-	WorkloadKind        *string
-	StorageName         *string
-	ImageID             *string
-	WorkspaceDeleted    bool
-	AppDeleted          bool
-	WorkloadDeleted     bool
-	StorageDeleted      bool
+	WorkspaceKey     uuid.UUID
+	AppKey           uuid.UUID
+	WorkloadKey      uuid.UUID
+	TaskKey          uuid.UUID
+	Category         string
+	StorageKey       uuid.UUID
+	BuildKey         uuid.UUID
+	CostNanos        int64
+	ContainerNanos   int64
+	CpuNanos         int64
+	MemoryNanos      int64
+	GpuNanos         int64
+	VolumeNanos      int64
+	DiskNanos        int64
+	EgressNanos      int64
+	SeatNanos        int64
+	EgressGib        float64
+	Seconds          float64
+	CoreSeconds      float64
+	GibSeconds       float64
+	CardSeconds      float64
+	VolumeGibSeconds float64
+	DiskGibSeconds   float64
+	SeatSeconds      float64
+	WorkspaceName    *string
+	AppName          *string
+	WorkloadName     *string
+	WorkloadKind     *string
+	StorageName      *string
+	ImageID          *string
+	WorkspaceDeleted bool
+	AppDeleted       bool
+	WorkloadDeleted  bool
+	StorageDeleted   bool
 }
 
-// One page of cost groups, most expensive first, then by key. Groups are
-// the workspace, app and category, and by_workload splits app rows by
-// workload and an app's artifact storage into its own row. Each disk and
-// each volume is one group, and the account's seats are one group in no
-// workspace. by_task also splits image builds by build and a container's
-// cost among the attempts that ran in it, each by the time it overlapped an
-// entry; time no attempt used (starting, keeping warm) stays with the
-// workload, and attempts running at once share by their overlap.
-// Names are the ones billed, which outlive their rows; only a workspace can
-// be renamed, so a live one shows its own.
 func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsRow, error) {
 	rows, err := q.db.Query(ctx, costRows,
 		arg.UserID,
@@ -311,7 +300,6 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 			&i.DiskGibSeconds,
 			&i.SeatSeconds,
 			&i.WorkspaceName,
-			&i.BilledWorkspaceName,
 			&i.AppName,
 			&i.WorkloadName,
 			&i.WorkloadKind,

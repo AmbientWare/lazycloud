@@ -1,12 +1,4 @@
 -- name: CostRows :many
--- One page of cost groups, most expensive first, then by key. Groups are
--- the workspace, app and category, and by_workload splits app rows by
--- workload and an app's artifact storage into its own row. Each disk and
--- each volume is one group, and the account's seats are one group in no
--- workspace. by_task also splits image builds by build and a container's
--- cost among the attempts that ran in it, each by the time it overlapped an
--- entry; time no attempt used (starting, keeping warm) stays with the
--- workload, and attempts running at once share by their overlap.
 with entries as (
     select e.*
     from ledger_entries e
@@ -108,10 +100,8 @@ having not @has_cursor::bool
 order by 8 desc, 1, 2, 3, 4, 5, 6, 7
 limit @row_limit
 )
--- Names are the ones billed, which outlive their rows; only a workspace can
--- be renamed, so a live one shows its own.
-select pg.*, w.name as workspace_name, wn.name as billed_workspace_name, an.name as app_name,
-       ln.name as workload_name, ln.kind as workload_kind, sn.name as storage_name,
+select pg.*, wn.name as workspace_name, an.name as app_name,
+       ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
        bn.name as image_id,
        coalesce(w.state <> 'active', true)::bool as workspace_deleted,
        coalesce(a.state = 'deleted', true)::bool as app_deleted,

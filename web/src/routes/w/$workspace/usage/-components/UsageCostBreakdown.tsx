@@ -8,7 +8,7 @@ import type { Schemas } from "@/lib/api/client";
 import { formatCostNanos } from "@/lib/money";
 import type { UsageCostScope, UsageCostWindow } from "@/lib/queries/usage";
 import { CostComponents } from "./CostComponents";
-import { DeletedMark } from "./DeletedMark";
+import { DeletedMark, type DeletedNoun } from "./DeletedMark";
 import { rowKey, UsageRows, useCostRows } from "./UsageRows";
 
 type UsageCostRow = Schemas["UsageCostRow"];
@@ -113,7 +113,7 @@ function UsageGroup({
 }: {
   row: UsageCostRow;
   title: string;
-  deleted?: "app" | "disk" | "volume";
+  deleted?: DeletedNoun;
   window: UsageCostWindow;
   currency: string;
   scope?: UsageCostScope;

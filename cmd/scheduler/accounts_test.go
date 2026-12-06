@@ -25,10 +25,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// Deleting a workspace cancels its work, fails the builds it is running,
-// waits for its containers to stop and their last usage to be billed,
-// deletes its objects and removes its rows, leaving other workspaces and
-// the builds they share alone.
 func TestWorkspaceDeletion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

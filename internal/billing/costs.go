@@ -115,10 +115,7 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 	out := apitypes.UsageCostRow{CostNanos: r.CostNanos}
 	if r.WorkspaceKey != uuid.Nil {
 		id := r.WorkspaceKey
-		out.WorkspaceId, out.WorkspaceName, out.WorkspaceDeleted = &id, r.BilledWorkspaceName, &r.WorkspaceDeleted
-		if r.WorkspaceName != nil {
-			out.WorkspaceName = r.WorkspaceName
-		}
+		out.WorkspaceId, out.WorkspaceName, out.WorkspaceDeleted = &id, r.WorkspaceName, &r.WorkspaceDeleted
 	}
 	if r.AppKey != uuid.Nil {
 		id := r.AppKey

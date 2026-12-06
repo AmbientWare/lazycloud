@@ -1,13 +1,10 @@
--- What the ledger billed outlives its row here: a workspace, app, workload,
--- disk or volume by its name, an image build by its image's id. kind is a
--- workload's. Metering writes a row with the entries it explains.
 create table billed_names (
     id uuid primary key,
     name text not null,
-    kind text
+    workload_kind text
 );
 
-insert into billed_names (id, name, kind)
+insert into billed_names (id, name, workload_kind)
 select id, name, null from workspaces
 union all select id, name, null from apps
 union all select id, name, kind from workloads
