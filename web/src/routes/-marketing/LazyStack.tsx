@@ -10,6 +10,7 @@ const skills = [
   { name: "structure", use: "One owner and one copy of everything" },
   { name: "fix", use: "Find the cause before changing code" },
   { name: "tests", use: "Test what is costly to get wrong" },
+  { name: "design", use: "Interfaces that read clearly" },
   { name: "review", use: "A final check before every pull request" },
   { name: "commits", use: "History a person can read" },
   { name: "cicd", use: "Checks on every change, deploys on a tag" },
@@ -63,7 +64,7 @@ export function LazyStackSection() {
               LazyStack. <em>Clean code from every agent.</em>
             </>
           }
-          body="Eight skills and a rules file that hold agent code to the standards of a careful engineer. One command adds them to Claude Code, Codex and Cursor."
+          body="Nine skills and a rules file that hold agent code to the standards of a careful engineer. One command adds them to Claude Code, Codex and Cursor."
         />
         <BentoGrid columns="lg:grid-cols-[2fr_3fr]">
           {(tick) => (
