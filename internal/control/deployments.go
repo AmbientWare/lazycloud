@@ -46,6 +46,7 @@ type WorkloadFilter struct {
 	ID   *uuid.UUID
 	// Search matches part of the app or workload name.
 	Search *string
+	Scope  identity.AppScope
 }
 
 // WorkloadPage is one page of deployed workloads by app, name and kind.
@@ -65,6 +66,7 @@ func (c *Control) ListWorkloads(ctx context.Context, workspace identity.Workspac
 	rows, err := c.queries.ListWorkloads(ctx, ListWorkloadsParams{
 		WorkspaceID: uuid.UUID(workspace), App: filter.App, Kind: (*string)(filter.Kind), Name: filter.Name, ID: filter.ID,
 		Search: lowered(filter.Search), AfterApp: after.App, AfterName: after.Name, AfterKind: after.Kind, MaxRows: int64(size) + 1,
+		Limited: filter.Scope.Limited, Reach: filter.Scope.Names,
 	})
 	if err != nil {
 		return WorkloadPage{}, fmt.Errorf("list workloads: %w", err)

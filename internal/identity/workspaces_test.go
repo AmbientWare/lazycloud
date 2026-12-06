@@ -2,6 +2,7 @@ package identity
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,14 +60,14 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.DeleteWorkspace(ctx, member, "gamma"); !errors.Is(err, ErrAdminRequired) {
 		t.Fatalf("member delete: %v", err)
 	}
-	if _, err := f.id.Invite(ctx, admin, "gamma", "guest@example.com", RoleMember); err != nil {
+	if _, err := f.id.Invite(ctx, admin, "gamma", "guest@example.com", RoleMember, nil); err != nil {
 		t.Fatal(err)
 	}
 	deleting, err := f.id.DeleteWorkspace(ctx, admin, "gamma")
 	if err != nil || deleting.State != WorkspaceDeleting {
 		t.Fatalf("delete %+v %v", deleting, err)
 	}
-	if _, err := f.id.AuthorizeWorkspace(ctx, member, "gamma"); apitypes.CodeOf(err) != apitypes.Conflict {
+	if _, err := f.id.AuthorizeWorkspaceRole(ctx, member, "gamma", RoleMember); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("authorize deleting: %v", err)
 	}
 	var revoked bool
@@ -189,7 +190,7 @@ func TestMembers(t *testing.T) {
 	if err := f.id.RemoveMember(ctx, plain, "acme", plain.User); err != nil {
 		t.Fatalf("leave: %v", err)
 	}
-	if _, err := f.id.AuthorizeWorkspace(ctx, plain, "acme"); !errors.Is(err, ErrForbidden) {
+	if _, err := f.id.AuthorizeWorkspaceRole(ctx, plain, "acme", RoleMember); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("after leaving: %v", err)
 	}
 	if err := f.id.RemoveMember(ctx, owner, "acme", adminMember.User); err != nil {
@@ -213,22 +214,22 @@ func TestInvitations(t *testing.T) {
 	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role)
 		select w.id, u.id, 'member' from workspaces w, users u where w.name = $1 and u.email = 'plain@example.com'`, ws)
 
-	if _, err := f.id.Invite(ctx, plain, ws, "new@example.com", RoleMember); apitypes.CodeOf(err) != apitypes.Forbidden {
+	if _, err := f.id.Invite(ctx, plain, ws, "new@example.com", RoleMember, nil); apitypes.CodeOf(err) != apitypes.Forbidden {
 		t.Fatalf("member invites: %v", err)
 	}
 	for _, bad := range []string{"no-at", "a@b", "two@@example.com", "sp ace@example.com"} {
-		if _, err := f.id.Invite(ctx, owner, ws, bad, RoleMember); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		if _, err := f.id.Invite(ctx, owner, ws, bad, RoleMember, nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Fatalf("bad email %q: %v", bad, err)
 		}
 	}
-	if _, err := f.id.Invite(ctx, owner, ws, "PLAIN@example.com", RoleMember); apitypes.CodeOf(err) != apitypes.Conflict {
+	if _, err := f.id.Invite(ctx, owner, ws, "PLAIN@example.com", RoleMember, nil); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("invite member: %v", err)
 	}
-	inv, err := f.id.Invite(ctx, owner, ws, " Guest@Example.com ", RoleAdministrator)
+	inv, err := f.id.Invite(ctx, owner, ws, " Guest@Example.com ", RoleAdministrator, nil)
 	if err != nil || inv.Email != "guest@example.com" || inv.InvitedByName != "Olive Owner" || inv.Delivery != notifications.StateQueued {
 		t.Fatalf("invite %+v %v", inv, err)
 	}
-	if _, err := f.id.Invite(ctx, owner, ws, "guest@example.com", RoleMember); apitypes.CodeOf(err) != apitypes.Conflict {
+	if _, err := f.id.Invite(ctx, owner, ws, "guest@example.com", RoleMember, nil); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("second invite: %v", err)
 	}
 
@@ -275,18 +276,18 @@ func TestInvitations(t *testing.T) {
 		t.Fatalf("joined administrator: %v", err)
 	}
 
-	up, _ := f.id.Invite(ctx, owner, ws, "elsewhere@example.com", RoleAdministrator)
+	up, _ := f.id.Invite(ctx, owner, ws, "elsewhere@example.com", RoleAdministrator, nil)
 	_, raised, err := f.id.AcceptInvitation(ctx, plain, f.invitationToken(up.ID))
 	if err != nil || raised.Role != RoleAdministrator {
 		t.Fatalf("raise %+v %v", raised, err)
 	}
-	down, _ := f.id.Invite(ctx, owner, ws, "down@example.com", RoleMember)
+	down, _ := f.id.Invite(ctx, owner, ws, "down@example.com", RoleMember, nil)
 	_, kept, err := f.id.AcceptInvitation(ctx, plain, f.invitationToken(down.ID))
 	if err != nil || kept.Role != RoleAdministrator {
 		t.Fatalf("keep %+v %v", kept, err)
 	}
 
-	late, _ := f.id.Invite(ctx, owner, ws, "late@example.com", RoleMember)
+	late, _ := f.id.Invite(ctx, owner, ws, "late@example.com", RoleMember, nil)
 	lateToken := f.invitationToken(late.ID)
 	dbtest.Exec(t, f.pool, "update invitations set expires_at = now() - interval '1 second' where id = $1", uuid.UUID(late.ID))
 	if p, err := f.id.PreviewInvitation(ctx, lateToken); err != nil || !p.Expired {
@@ -306,7 +307,7 @@ func TestInvitations(t *testing.T) {
 		t.Fatalf("decline: %v", err)
 	}
 
-	revokable, _ := f.id.Invite(ctx, owner, ws, "revoke@example.com", RoleMember)
+	revokable, _ := f.id.Invite(ctx, owner, ws, "revoke@example.com", RoleMember, nil)
 	if err := f.id.RevokeInvitation(ctx, owner, ws, revokable.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +324,7 @@ func TestConcurrentAcceptIsSingleUse(t *testing.T) {
 	if _, err := f.id.CreateWorkspace(ctx, "acme", "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	inv, err := f.id.Invite(ctx, owner, "acme", "guest@example.com", RoleMember)
+	inv, err := f.id.Invite(ctx, owner, "acme", "guest@example.com", RoleMember, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,4 +370,93 @@ func (f *fixture) invitationToken(id InvitationID) string {
 		f.t.Fatalf("no link in %q", body)
 	}
 	return strings.TrimPrefix(strings.Fields(body[start:])[0], prefix)
+}
+
+func TestAViewerReachesOnlyTheAppsTheyWereGiven(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	owner := f.account("owner@example.com", false)
+	member := f.account("member@example.com", false)
+	guest := f.account("guest@example.com", false)
+	platform := f.account("platform@example.com", true)
+	ws, err := f.id.CreateWorkspace(ctx, "acme", "owner@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, f.pool, `insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member'), ($1, $3, 'viewer')`,
+		uuid.UUID(ws.ID), uuid.UUID(member.User), uuid.UUID(platform.User))
+	dbtest.Exec(t, f.pool, `insert into apps (workspace_id, name, state) values
+		($1, 'reports', 'active'), ($1, 'ledger', 'active'), ($1, 'retired', 'deleted')`, uuid.UUID(ws.ID))
+
+	if _, err := f.id.Invite(ctx, owner, "acme", "guest@example.com", RoleMember, []string{"reports"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("apps offered to a member: %v", err)
+	}
+	for _, missing := range []string{"nowhere", "retired"} {
+		if _, err := f.id.Invite(ctx, owner, "acme", "guest@example.com", RoleViewer, []string{missing}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Fatalf("invite to app %s: %v", missing, err)
+		}
+	}
+	inv, err := f.id.Invite(ctx, owner, "acme", "guest@example.com", RoleViewer, []string{"reports"})
+	if err != nil || !slices.Equal(inv.Apps, []string{"reports"}) {
+		t.Fatalf("invite %+v %v", inv, err)
+	}
+	_, viewer, err := f.id.AcceptInvitation(ctx, guest, f.invitationToken(inv.ID))
+	if err != nil || viewer.Role != RoleViewer || !slices.Equal(viewer.Apps, []string{"reports"}) {
+		t.Fatalf("accept %+v %v", viewer, err)
+	}
+
+	if _, err := f.id.AuthorizeWorkspaceRole(ctx, guest, "acme", RoleMember); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a viewer acts as a member: %v", err)
+	}
+	if _, err := f.id.ListMembers(ctx, guest, "acme"); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a viewer lists members: %v", err)
+	}
+	reach := func(p Principal) AppScope {
+		t.Helper()
+		ws, err := f.id.AuthorizeWorkspaceRole(ctx, p, "acme", RoleViewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws.Apps
+	}
+	if apps := reach(guest); !apps.Reaches("reports") || apps.Reaches("ledger") || apps.Reaches("retired") {
+		t.Fatalf("viewer reach %+v", apps)
+	}
+	for name, p := range map[string]Principal{"member": member, "platform administrator": platform} {
+		if apps := reach(p); !apps.Reaches("ledger") {
+			t.Fatalf("%s reach %+v", name, apps)
+		}
+	}
+
+	if _, err := f.id.SetViewerApps(ctx, guest, "acme", guest.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Forbidden {
+		t.Fatalf("a viewer widens their own reach: %v", err)
+	}
+	if _, err := f.id.SetViewerApps(ctx, member, "acme", member.User, []string{"ledger"}); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("apps chosen for a member: %v", err)
+	}
+	if _, err := f.id.SetViewerApps(ctx, member, "acme", guest.User, []string{"ledger", "nowhere"}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("unknown app: %v", err)
+	}
+	changed, err := f.id.SetViewerApps(ctx, member, "acme", guest.User, []string{"ledger", "ledger"})
+	if err != nil || !slices.Equal(changed.Apps, []string{"ledger"}) {
+		t.Fatalf("replace apps %+v %v", changed, err)
+	}
+	if apps := reach(guest); apps.Reaches("reports") || !apps.Reaches("ledger") {
+		t.Fatalf("reach after replacing %+v", apps)
+	}
+
+	if _, err := f.id.SetMemberRole(ctx, owner, "acme", guest.User, RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	demoted, err := f.id.SetMemberRole(ctx, owner, "acme", guest.User, RoleViewer)
+	if err != nil || len(demoted.Apps) != 0 {
+		t.Fatalf("demoted %+v %v", demoted, err)
+	}
+	if apps := reach(guest); apps.Reaches("ledger") {
+		t.Fatalf("an earlier list returned with the role: %+v", apps)
+	}
+	if err := f.id.RemoveMember(ctx, guest, "acme", guest.User); err != nil {
+		t.Fatalf("a viewer leaves: %v", err)
+	}
 }

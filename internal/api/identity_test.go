@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/AmbientWare/lazycloud/internal/api"
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity/identitytest"
@@ -247,5 +249,107 @@ func TestResendWebhook(t *testing.T) {
 	}
 	if err := e.pool.QueryRow(t.Context(), "select state from email_outbox").Scan(&state); err != nil || state != "bounced" {
 		t.Fatalf("after older event %s %v", state, err)
+	}
+}
+
+func TestAViewerUsesTheirAppsAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.deploy()
+	e.deployApp("ledger")
+	viewer := e.token("viewer@example.com", false)
+	var me apitypes.Me
+	if status := e.do("GET", "/v1/me", viewer, nil, &me); status != 200 {
+		t.Fatalf("me: %d", status)
+	}
+	if _, err := e.pool.Exec(t.Context(), `insert into workspace_members (workspace_id, user_id, role)
+		select id, $1, 'member' from workspaces where name = 'acme'`, me.User.Id); err != nil {
+		t.Fatal(err)
+	}
+	member := "/v1/workspaces/acme/members/" + me.User.Id.String()
+	var m apitypes.Member
+	if status := e.do("PATCH", member, e.owner, apitypes.MemberRoleRequest{Role: apitypes.InvitationRoleViewer}, &m); status != 200 || m.Apps == nil || len(*m.Apps) != 0 {
+		t.Fatalf("make viewer: %d %+v", status, m)
+	}
+	if status := e.do("PUT", member+"/apps", e.owner, apitypes.ViewerAppsRequest{Apps: []string{"reports"}}, &m); status != 200 || !slices.Equal(*m.Apps, []string{"reports"}) {
+		t.Fatalf("give apps: %d %+v", status, m)
+	}
+
+	function := "/workloads/function/summarize_sales"
+	raw := json.RawMessage(`{"args": [], "kwargs": {}}`)
+	submit := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{Encoding: apitypes.TaskInputEncodingJson, Value: &raw}}}
+	var hidden apitypes.SubmitTasksResponse
+	if status := e.do("POST", "/v1/workspaces/acme/apps/ledger"+function+"/tasks", e.owner, submit, &hidden); status != 201 {
+		t.Fatalf("owner submit: %d", status)
+	}
+	var mine apitypes.SubmitTasksResponse
+	if status := e.do("POST", "/v1/workspaces/acme/apps/reports"+function+"/tasks", viewer, submit, &mine); status != 201 {
+		t.Fatalf("viewer submit: %d", status)
+	}
+	dependent := apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{{
+		Encoding: apitypes.TaskInputEncodingJson, Value: &raw, DependsOn: &[]uuid.UUID{hidden.Tasks[0].Id},
+	}}}
+
+	var apps apitypes.AppPage
+	if status := e.do("GET", "/v1/workspaces/acme/apps", viewer, nil, &apps); status != 200 || len(apps.Apps) != 1 || apps.Apps[0].Name != "reports" {
+		t.Fatalf("apps: %d %+v", status, apps)
+	}
+	var workloads apitypes.WorkloadPage
+	if status := e.do("GET", "/v1/workspaces/acme/workloads", viewer, nil, &workloads); status != 200 || len(workloads.Workloads) != 1 || workloads.Workloads[0].App != "reports" {
+		t.Fatalf("workloads: %d %+v", status, workloads)
+	}
+
+	for _, op := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"GET", "", nil, 200},
+		{"GET", "/apps/reports", nil, 200},
+		{"GET", "/apps/reports" + function, nil, 200},
+		{"GET", "/tasks/" + mine.Tasks[0].Id.String(), nil, 200},
+		{"POST", "/tasks/" + mine.Tasks[0].Id.String() + "/cancel", nil, 200},
+
+		{"GET", "/apps/ledger", nil, 404},
+		{"GET", "/apps/ledger" + function, nil, 404},
+		{"POST", "/apps/ledger" + function + "/tasks", submit, 404},
+		{"POST", "/apps/ledger" + function + "/invoke", raw, 404},
+		{"POST", "/apps/reports" + function + "/tasks", dependent, 404},
+		{"GET", "/tasks/" + hidden.Tasks[0].Id.String(), nil, 404},
+		{"GET", "/tasks/" + hidden.Tasks[0].Id.String() + "/result", nil, 404},
+		{"POST", "/tasks/" + hidden.Tasks[0].Id.String() + "/cancel", nil, 404},
+
+		{"PATCH", "/apps/reports", apitypes.AppUpdate{Paused: true}, 403},
+		{"DELETE", "/apps/reports", nil, 403},
+		{"POST", "/apps/reports/deployment-plan", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{}}, 403},
+		{"GET", "/apps/reports" + function + "/logs", nil, 403},
+		{"GET", "/apps/reports/requests", nil, 403},
+		{"GET", "/tasks", nil, 403},
+		{"GET", "/tasks/" + mine.Tasks[0].Id.String() + "/logs", nil, 403},
+		{"GET", "/containers", nil, 403},
+		{"GET", "/secrets", nil, 403},
+		{"GET", "/volumes", nil, 403},
+		{"GET", "/members", nil, 403},
+		{"GET", "/changes/stream", nil, 403},
+		{"PUT", "/members/" + me.User.Id.String() + "/apps", apitypes.ViewerAppsRequest{Apps: []string{"ledger"}}, 403},
+	} {
+		var out json.RawMessage
+		if status := e.do(op.method, "/v1/workspaces/acme"+op.path, viewer, op.body, &out); status != op.want {
+			t.Errorf("%s %s: %d, want %d: %s", op.method, op.path, status, op.want, out)
+		}
+	}
+
+	var waited apitypes.WaitTasksResponse
+	wait := apitypes.WaitTasksRequest{TaskIds: []uuid.UUID{hidden.Tasks[0].Id}, WaitSeconds: new(30)}
+	if status := e.do("POST", "/v1/workspaces/acme/tasks/wait", viewer, wait, &waited); status != 200 ||
+		len(waited.Tasks) != 0 || !slices.Equal(waited.MissingTaskIds, wait.TaskIds) {
+		t.Fatalf("waiting on a task out of reach: %d %+v", status, waited)
+	}
+	if status := e.do("PUT", member+"/apps", e.owner, apitypes.ViewerAppsRequest{Apps: []string{}}, &m); status != 200 {
+		t.Fatalf("take apps: %d", status)
+	}
+	var apiErr apitypes.Error
+	if status := e.do("GET", "/v1/workspaces/acme/apps/reports", viewer, nil, &apiErr); status != 404 {
+		t.Fatalf("after losing the app: %d %+v", status, apiErr)
 	}
 }

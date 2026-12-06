@@ -285,6 +285,18 @@ func (s *server) SetMemberRole(ctx context.Context, req SetMemberRoleRequestObje
 	return SetMemberRole200JSONResponse(memberOut(m)), nil
 }
 
+func (s *server) SetViewerApps(ctx context.Context, req SetViewerAppsRequestObject) (SetViewerAppsResponseObject, error) {
+	p, err := s.principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.owners.Identity.SetViewerApps(ctx, p, req.Workspace, identity.UserID(req.User), req.Body.Apps)
+	if err != nil {
+		return nil, err
+	}
+	return SetViewerApps200JSONResponse(memberOut(m)), nil
+}
+
 func (s *server) RemoveMember(ctx context.Context, req RemoveMemberRequestObject) (RemoveMemberResponseObject, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -321,7 +333,7 @@ func (s *server) CreateInvitation(ctx context.Context, req CreateInvitationReque
 	if req.Body.Role != nil {
 		role = identity.Role(*req.Body.Role)
 	}
-	inv, err := s.owners.Identity.Invite(ctx, p, req.Workspace, req.Body.Email, role)
+	inv, err := s.owners.Identity.Invite(ctx, p, req.Workspace, req.Body.Email, role, pick.Value(req.Body.Apps))
 	if err != nil {
 		return nil, err
 	}
@@ -435,14 +447,21 @@ func deviceCodeOut(c identity.DeviceCode) apitypes.DeviceCode {
 func memberOut(m identity.Member) apitypes.Member {
 	return apitypes.Member{
 		UserId: uuid.UUID(m.User), DisplayName: m.DisplayName, Email: m.Email,
-		Role: apitypes.WorkspaceRole(m.Role), CreatedAt: m.CreatedAt,
+		Role: apitypes.WorkspaceRole(m.Role), Apps: viewerApps(m.Role, m.Apps), CreatedAt: m.CreatedAt,
 	}
+}
+
+func viewerApps(role identity.Role, apps []string) *[]string {
+	if role != identity.RoleViewer {
+		return nil
+	}
+	return new(pick.NonNil(apps))
 }
 
 func invitationOut(inv identity.Invitation) apitypes.Invitation {
 	return apitypes.Invitation{
 		Id: uuid.UUID(inv.ID), WorkspaceId: uuid.UUID(inv.Workspace), Email: inv.Email,
-		Role: apitypes.InvitationRole(inv.Role), InvitedByUserId: (*uuid.UUID)(inv.InvitedBy),
+		Role: apitypes.InvitationRole(inv.Role), Apps: viewerApps(inv.Role, inv.Apps), InvitedByUserId: (*uuid.UUID)(inv.InvitedBy),
 		InvitedByName: inv.InvitedByName, Expired: inv.Expired, Delivery: apitypes.DeliveryState(inv.Delivery),
 		ExpiresAt: inv.ExpiresAt, CreatedAt: inv.CreatedAt, UpdatedAt: inv.UpdatedAt,
 	}

@@ -12,6 +12,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const appsByName = `-- name: AppsByName :many
+select id, name from apps
+where workspace_id = $1 and state <> 'deleted' and name = any($2::text[])
+order by name
+`
+
+type AppsByNameParams struct {
+	WorkspaceID uuid.UUID
+	Names       []string
+}
+
+type AppsByNameRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) AppsByName(ctx context.Context, arg AppsByNameParams) ([]AppsByNameRow, error) {
+	rows, err := q.db.Query(ctx, appsByName, arg.WorkspaceID, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AppsByNameRow
+	for rows.Next() {
+		var i AppsByNameRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteMember = `-- name: DeleteMember :exec
 delete from workspace_members where workspace_id = $1 and user_id = $2
 `
@@ -26,8 +62,42 @@ func (q *Queries) DeleteMember(ctx context.Context, arg DeleteMemberParams) erro
 	return err
 }
 
+const deleteViewerApps = `-- name: DeleteViewerApps :exec
+delete from app_viewers
+where workspace_id = $1 and user_id = $2 and not (app_id = any($3::uuid[]))
+`
+
+type DeleteViewerAppsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	Keep        []uuid.UUID
+}
+
+func (q *Queries) DeleteViewerApps(ctx context.Context, arg DeleteViewerAppsParams) error {
+	_, err := q.db.Exec(ctx, deleteViewerApps, arg.WorkspaceID, arg.UserID, arg.Keep)
+	return err
+}
+
+const insertViewerApps = `-- name: InsertViewerApps :exec
+insert into app_viewers (workspace_id, user_id, app_id)
+select $1, $2, unnest($3::uuid[])
+on conflict do nothing
+`
+
+type InsertViewerAppsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+	AppIds      []uuid.UUID
+}
+
+func (q *Queries) InsertViewerApps(ctx context.Context, arg InsertViewerAppsParams) error {
+	_, err := q.db.Exec(ctx, insertViewerApps, arg.WorkspaceID, arg.UserID, arg.AppIds)
+	return err
+}
+
 const listMembers = `-- name: ListMembers :many
-select m.user_id, u.display_name, u.email, m.role, m.created_at
+select m.user_id, u.display_name, u.email, m.role, m.created_at,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as apps
 from workspace_members m
 join users u on u.id = m.user_id
 where m.workspace_id = $1
@@ -40,6 +110,7 @@ type ListMembersRow struct {
 	Email       *string
 	Role        string
 	CreatedAt   time.Time
+	Apps        []string
 }
 
 // Owner first, then by when each joined.
@@ -58,6 +129,7 @@ func (q *Queries) ListMembers(ctx context.Context, workspaceID uuid.UUID) ([]Lis
 			&i.Email,
 			&i.Role,
 			&i.CreatedAt,
+			&i.Apps,
 		); err != nil {
 			return nil, err
 		}
@@ -151,4 +223,20 @@ type SetMemberRoleParams struct {
 func (q *Queries) SetMemberRole(ctx context.Context, arg SetMemberRoleParams) error {
 	_, err := q.db.Exec(ctx, setMemberRole, arg.Role, arg.WorkspaceID, arg.UserID)
 	return err
+}
+
+const viewerApps = `-- name: ViewerApps :one
+select viewer_apps($1, $2)::text[]
+`
+
+type ViewerAppsParams struct {
+	WorkspaceID uuid.UUID
+	UserID      uuid.UUID
+}
+
+func (q *Queries) ViewerApps(ctx context.Context, arg ViewerAppsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, viewerApps, arg.WorkspaceID, arg.UserID)
+	var column_1 []string
+	err := row.Scan(&column_1)
+	return column_1, err
 }

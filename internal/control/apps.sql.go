@@ -108,17 +108,20 @@ where a.workspace_id = $1
   and a.state <> 'deleted'
   and ($2::text is null or a.state = $2::text)
   and ($3::text is null or strpos(a.name, $3::text) > 0)
-  and a.name > $4
+  and (not $4::bool or a.name = any($5::text[]))
+  and a.name > $6
   and exists (select 1 from workloads w
               where w.app_id = a.id and w.desired_state <> 'deleted' and w.active_release_id is not null)
 order by a.name
-limit $5::bigint
+limit $7::bigint
 `
 
 type ListAppsParams struct {
 	WorkspaceID uuid.UUID
 	State       *string
 	Search      *string
+	Limited     bool
+	Reach       []string
 	After       string
 	MaxRows     int64
 }
@@ -140,6 +143,8 @@ func (q *Queries) ListApps(ctx context.Context, arg ListAppsParams) ([]ListAppsR
 		arg.WorkspaceID,
 		arg.State,
 		arg.Search,
+		arg.Limited,
+		arg.Reach,
 		arg.After,
 		arg.MaxRows,
 	)

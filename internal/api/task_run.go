@@ -14,7 +14,7 @@ import (
 
 func (s *server) RunTask(ctx context.Context, req RunTaskRequestObject) (RunTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	submit, err := submitRequest(ctx, ws, req.App, req.Name, []apitypes.TaskInput{req.Body.Input}, req.Body.ReleaseId, req.Body.ParentTaskId)
+	submit, err := s.submitRequest(ctx, ws, req.App, req.Name, []apitypes.TaskInput{req.Body.Input}, req.Body.ReleaseId, req.Body.ParentTaskId)
 	if err != nil {
 		return nil, err
 	}

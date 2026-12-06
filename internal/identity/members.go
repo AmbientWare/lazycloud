@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,12 +20,18 @@ type Member struct {
 	DisplayName string
 	Email       string
 	Role        Role
-	CreatedAt   time.Time
+	// Apps names the apps a viewer may use. Every other role reaches all
+	// apps and leaves it empty.
+	Apps      []string
+	CreatedAt time.Time
 }
 
-// ListMembers lists a workspace's members, owner first. Any member may.
+const maxViewerApps = 500
+
+// ListMembers lists a workspace's members, owner first. Any member may; a
+// viewer may not.
 func (i *Identity) ListMembers(ctx context.Context, p Principal, workspace string) ([]Member, error) {
-	ws, err := i.AuthorizeWorkspace(ctx, p, workspace)
+	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleMember)
 	if err != nil {
 		return nil, err
 	}
@@ -36,17 +43,22 @@ func (i *Identity) ListMembers(ctx context.Context, p Principal, workspace strin
 	for n, row := range rows {
 		out[n] = Member{
 			User: UserID(row.UserID), DisplayName: row.DisplayName, Email: pick.Value(row.Email),
-			Role: Role(row.Role), CreatedAt: row.CreatedAt,
+			Role: Role(row.Role), Apps: row.Apps, CreatedAt: row.CreatedAt,
 		}
 	}
 	return out, nil
 }
 
-// SetMemberRole makes a member an administrator or a member. It takes an
-// administrator; the owner's role never changes.
+func offerable(role Role) bool {
+	return role == RoleAdministrator || role == RoleMember || role == RoleViewer
+}
+
+// SetMemberRole makes a member an administrator, a member or a viewer. It
+// takes an administrator; the owner's role never changes. A new viewer
+// starts with no apps, and a viewer raised to another role loses the list.
 func (i *Identity) SetMemberRole(ctx context.Context, p Principal, workspace string, user UserID, role Role) (Member, error) {
-	if role != RoleAdministrator && role != RoleMember {
-		return Member{}, apitypes.Invalid("a workspace has exactly one owner; choose administrator or member")
+	if !offerable(role) {
+		return Member{}, apitypes.Invalid("a workspace has exactly one owner; choose administrator, member or viewer")
 	}
 	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleAdministrator)
 	if err != nil {
@@ -66,19 +78,79 @@ func (i *Identity) SetMemberRole(ctx context.Context, p Principal, workspace str
 		if err := q.SetMemberRole(ctx, SetMemberRoleParams{Role: string(role), WorkspaceID: uuid.UUID(ws.ID), UserID: uuid.UUID(user)}); err != nil {
 			return fmt.Errorf("set member role: %w", err)
 		}
+		return keepViewerApps(ctx, q, ws.ID, user, nil)
+	})
+	return member, err
+}
+
+// keepViewerApps removes the viewer's apps outside keep.
+func keepViewerApps(ctx context.Context, q *Queries, ws WorkspaceID, user UserID, keep []uuid.UUID) error {
+	if err := q.DeleteViewerApps(ctx, DeleteViewerAppsParams{WorkspaceID: uuid.UUID(ws), UserID: uuid.UUID(user), Keep: pick.NonNil(keep)}); err != nil {
+		return fmt.Errorf("remove viewer apps: %w", err)
+	}
+	return nil
+}
+
+// SetViewerApps replaces the apps a viewer may use. Any member may: members
+// reach every app, so they decide who else uses one.
+func (i *Identity) SetViewerApps(ctx context.Context, p Principal, workspace string, user UserID, apps []string) (Member, error) {
+	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleMember)
+	if err != nil {
+		return Member{}, err
+	}
+	var member Member
+	err = i.changeMember(ctx, ws.ID, user, func(q *Queries, current LockMemberRow) error {
+		if Role(current.Role) != RoleViewer {
+			return &apitypes.Error{Code: apitypes.Conflict, Message: "only a viewer is held to chosen apps; every other role reaches all of them"}
+		}
+		ids, names, err := liveApps(ctx, q, ws.ID, apps)
+		if err != nil {
+			return err
+		}
+		if err := keepViewerApps(ctx, q, ws.ID, user, ids); err != nil {
+			return err
+		}
+		if err := q.InsertViewerApps(ctx, InsertViewerAppsParams{WorkspaceID: uuid.UUID(ws.ID), UserID: uuid.UUID(user), AppIds: ids}); err != nil {
+			return fmt.Errorf("add viewer apps: %w", err)
+		}
+		member = Member{
+			User: user, DisplayName: current.DisplayName, Email: pick.Value(current.Email), Role: RoleViewer,
+			Apps: names, CreatedAt: current.CreatedAt,
+		}
 		return nil
 	})
 	return member, err
 }
 
+func liveApps(ctx context.Context, q *Queries, ws WorkspaceID, apps []string) ([]uuid.UUID, []string, error) {
+	wanted := slices.Compact(slices.Sorted(slices.Values(apps)))
+	if len(wanted) > maxViewerApps {
+		return nil, nil, apitypes.Invalid("a viewer is given at most %d apps", maxViewerApps)
+	}
+	rows, err := q.AppsByName(ctx, AppsByNameParams{WorkspaceID: uuid.UUID(ws), Names: wanted})
+	if err != nil {
+		return nil, nil, fmt.Errorf("read apps: %w", err)
+	}
+	ids, names := make([]uuid.UUID, len(rows)), make([]string, len(rows))
+	for n, row := range rows {
+		ids[n], names[n] = row.ID, row.Name
+	}
+	for _, name := range wanted {
+		if !slices.Contains(names, name) {
+			return nil, nil, apitypes.Invalid("this workspace has no app named %s", name)
+		}
+	}
+	return ids, names, nil
+}
+
 // RemoveMember takes user out of the workspace. Removing someone else takes
-// an administrator; removing yourself is leaving and takes only membership.
+// an administrator; removing yourself is leaving, which a viewer may too.
 // The owner can do neither.
 func (i *Identity) RemoveMember(ctx context.Context, p Principal, workspace string, user UserID) error {
 	leaving := user == p.User
 	required := RoleAdministrator
 	if leaving {
-		required = RoleMember
+		required = RoleViewer
 	}
 	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, required)
 	if err != nil {

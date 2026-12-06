@@ -106,11 +106,12 @@ where a.workspace_id = $1
   and ($3::text is null or w.kind = $3::text)
   and ($4::text is null or w.name = $4::text)
   and ($5::uuid is null or w.id = $5::uuid)
-  and ($6::text is null
-       or strpos(a.name, $6::text) > 0 or strpos(lower(w.name), $6::text) > 0)
-  and (a.name, w.name, w.kind) > ($7::text, $8::text, $9::text)
+  and (not $6::bool or a.name = any($7::text[]))
+  and ($8::text is null
+       or strpos(a.name, $8::text) > 0 or strpos(lower(w.name), $8::text) > 0)
+  and (a.name, w.name, w.kind) > ($9::text, $10::text, $11::text)
 order by a.name, w.name, w.kind
-limit $10::bigint
+limit $12::bigint
 `
 
 type ListWorkloadsParams struct {
@@ -119,6 +120,8 @@ type ListWorkloadsParams struct {
 	Kind        *string
 	Name        *string
 	ID          *uuid.UUID
+	Limited     bool
+	Reach       []string
 	Search      *string
 	AfterApp    string
 	AfterName   string
@@ -150,6 +153,8 @@ func (q *Queries) ListWorkloads(ctx context.Context, arg ListWorkloadsParams) ([
 		arg.Kind,
 		arg.Name,
 		arg.ID,
+		arg.Limited,
+		arg.Reach,
 		arg.Search,
 		arg.AfterApp,
 		arg.AfterName,

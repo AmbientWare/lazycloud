@@ -17,6 +17,7 @@ where a.workspace_id = @workspace_id
   and (sqlc.narg(kind)::text is null or w.kind = sqlc.narg(kind)::text)
   and (sqlc.narg(name)::text is null or w.name = sqlc.narg(name)::text)
   and (sqlc.narg(id)::uuid is null or w.id = sqlc.narg(id)::uuid)
+  and (not @limited::bool or a.name = any(@reach::text[]))
   and (sqlc.narg(search)::text is null
        or strpos(a.name, sqlc.narg(search)::text) > 0 or strpos(lower(w.name), sqlc.narg(search)::text) > 0)
   and (a.name, w.name, w.kind) > (@after_app::text, @after_name::text, @after_kind::text)

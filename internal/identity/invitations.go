@@ -31,10 +31,12 @@ func (id InvitationID) String() string { return uuid.UUID(id).String() }
 
 // Invitation is an open offer as the workspace's administrators see it.
 type Invitation struct {
-	ID            InvitationID
-	Workspace     WorkspaceID
-	Email         string
-	Role          Role
+	ID        InvitationID
+	Workspace WorkspaceID
+	Email     string
+	Role      Role
+	// Apps names the apps a viewer gains by accepting.
+	Apps          []string
 	InvitedBy     *UserID
 	InvitedByName string
 	// Expired is decided against the database clock, so every reader
@@ -48,14 +50,18 @@ type Invitation struct {
 }
 
 // Invite offers membership with role to email and queues the invitation
-// email in the same transaction. It takes a workspace administrator.
-func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email string, role Role) (Invitation, error) {
+// email in the same transaction. apps are what a viewer may use once they
+// accept; no other role takes any. It takes a workspace administrator.
+func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email string, role Role, apps []string) (Invitation, error) {
 	address, err := normalizeEmail(email)
 	if err != nil {
 		return Invitation{}, err
 	}
-	if role != RoleAdministrator && role != RoleMember {
-		return Invitation{}, apitypes.Invalid("an invitation offers administrator or member")
+	if !offerable(role) {
+		return Invitation{}, apitypes.Invalid("an invitation offers administrator, member or viewer")
+	}
+	if role != RoleViewer && len(apps) > 0 {
+		return Invitation{}, apitypes.Invalid("only a viewer is held to chosen apps; every other role reaches all of them")
 	}
 	ws, err := i.AuthorizeWorkspaceRole(ctx, p, workspace, RoleAdministrator)
 	if err != nil {
@@ -65,6 +71,10 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 	err = pgx.BeginFunc(ctx, i.pool, func(tx pgx.Tx) error {
 		q := i.queries.WithTx(tx)
 		if err := lockWorkspaceActive(ctx, q, ws.ID); err != nil {
+			return err
+		}
+		appIDs, appNames, err := liveApps(ctx, q, ws.ID, apps)
+		if err != nil {
 			return err
 		}
 		member, err := q.MemberWithEmail(ctx, MemberWithEmailParams{WorkspaceID: uuid.UUID(ws.ID), Email: address})
@@ -106,8 +116,11 @@ func (i *Identity) Invite(ctx context.Context, p Principal, workspace, email str
 		if err != nil {
 			return fmt.Errorf("insert invitation: %w", err)
 		}
+		if err := q.InsertInvitationApps(ctx, InsertInvitationAppsParams{InvitationID: row.ID, AppIds: appIDs}); err != nil {
+			return fmt.Errorf("insert invitation apps: %w", err)
+		}
 		inv = Invitation{
-			ID: InvitationID(row.ID), Workspace: ws.ID, Email: address, Role: role, InvitedBy: &p.User,
+			ID: InvitationID(row.ID), Workspace: ws.ID, Email: address, Role: role, Apps: appNames, InvitedBy: &p.User,
 			InvitedByName: inviterName, Delivery: notifications.StateQueued, ExpiresAt: expires,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}
@@ -144,7 +157,7 @@ func (i *Identity) ResendInvitation(ctx context.Context, p Principal, workspace 
 			return fmt.Errorf("reissue invitation: %w", err)
 		}
 		inv = Invitation{
-			ID: id, Workspace: ws.ID, Email: row.Email, Role: Role(row.Role), InvitedBy: (*UserID)(row.InvitedBy),
+			ID: id, Workspace: ws.ID, Email: row.Email, Role: Role(row.Role), Apps: row.Apps, InvitedBy: (*UserID)(row.InvitedBy),
 			InvitedByName: row.InvitedByName, Delivery: notifications.StateQueued, ExpiresAt: expires,
 			CreatedAt: row.CreatedAt, UpdatedAt: updated,
 		}
@@ -218,7 +231,7 @@ func (i *Identity) ListInvitations(ctx context.Context, p Principal, workspace s
 			}
 		}
 		out[n] = Invitation{
-			ID: InvitationID(row.ID), Workspace: ws.ID, Email: row.Email, Role: Role(row.Role),
+			ID: InvitationID(row.ID), Workspace: ws.ID, Email: row.Email, Role: Role(row.Role), Apps: row.Apps,
 			InvitedBy: (*UserID)(row.InvitedBy), InvitedByName: row.InvitedByName, Expired: row.Expired,
 			Delivery: delivery, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}
@@ -257,7 +270,8 @@ func (i *Identity) PreviewInvitation(ctx context.Context, token string) (Invitat
 // AcceptInvitation redeems the link as the signed-in account, whatever its
 // email: holding the link is the claim. The offer is deleted under its row
 // lock, so it is redeemed once. A member already holding less than the
-// offered role is raised to it.
+// offered role is raised to it. Whoever ends as a viewer gains the apps the
+// offer names; a viewer raised above it loses their list.
 func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token string) (Workspace, Member, error) {
 	if err := p.RequireAccount("accept invitations"); err != nil {
 		return Workspace{}, Member{}, err
@@ -293,6 +307,20 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 			if err := q.SetMemberRole(ctx, SetMemberRoleParams{Role: string(offered), WorkspaceID: inv.WorkspaceID, UserID: uuid.UUID(p.User)}); err != nil {
 				return fmt.Errorf("raise member role: %w", err)
 			}
+			if err := keepViewerApps(ctx, q, WorkspaceID(inv.WorkspaceID), p.User, nil); err != nil {
+				return err
+			}
+		}
+		var apps []string
+		if role == RoleViewer {
+			grant := GrantInvitationAppsParams{WorkspaceID: inv.WorkspaceID, UserID: uuid.UUID(p.User), InvitationID: inv.ID}
+			if err := q.GrantInvitationApps(ctx, grant); err != nil {
+				return fmt.Errorf("grant invitation apps: %w", err)
+			}
+			apps, err = q.ViewerApps(ctx, ViewerAppsParams{WorkspaceID: inv.WorkspaceID, UserID: uuid.UUID(p.User)})
+			if err != nil {
+				return fmt.Errorf("read viewer apps: %w", err)
+			}
 		}
 		if err := withdraw(ctx, tx, q, inv.ID, inv.MessageID); err != nil {
 			return err
@@ -302,7 +330,7 @@ func (i *Identity) AcceptInvitation(ctx context.Context, p Principal, token stri
 			return fmt.Errorf("read member: %w", err)
 		}
 		ws = Workspace{ID: WorkspaceID(active.ID), Name: active.Name, State: WorkspaceActive, Role: role, CreatedAt: active.CreatedAt}
-		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: pick.Value(profile.Email), Role: role, CreatedAt: since}
+		member = Member{User: p.User, DisplayName: profile.DisplayName, Email: pick.Value(profile.Email), Role: role, Apps: apps, CreatedAt: since}
 		return nil
 	})
 	if err != nil {
@@ -387,8 +415,12 @@ func invitationEmail(to string, role Role, expires time.Time, workspace, inviter
 		who = "A " + displayName + " administrator"
 	}
 	described := "a member"
-	if role == RoleAdministrator {
+	switch role {
+	case RoleAdministrator:
 		described = "an administrator"
+	case RoleViewer:
+		described = "a viewer"
+	case RoleOwner, RoleMember:
 	}
 	date := expires.UTC().Format("January 02, 2006")
 	text := fmt.Sprintf("%s invited you to join the workspace %s on %s as %s.\n\n"+

@@ -5,6 +5,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/edge"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
 func (s *server) workloadRoutes(mux *http.ServeMux) {
@@ -18,12 +19,15 @@ func (s *server) workloadRoutes(mux *http.ServeMux) {
 
 func (s *server) serveWorkload(kind apitypes.WorkloadKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ws, err := s.workspace(r.Context(), r.PathValue("workspace"))
+		ws, err := s.workspace(r.Context(), r.PathValue("workspace"), identity.RoleViewer)
+		app, name := r.PathValue("app"), r.PathValue("name")
+		if err == nil {
+			err = ws.Apps.Require(app)
+		}
 		if err != nil {
 			s.writeError(w, r, err)
 			return
 		}
-		app, name := r.PathValue("app"), r.PathValue("name")
 		stripCredentials(r)
 		r.Header.Set("X-Forwarded-Prefix", edge.InvokePath(ws.Name, app, kind, name))
 		s.owners.Edge.ServeWorkload(w, r, ws.ID, app, kind, name, r.PathValue("path"))

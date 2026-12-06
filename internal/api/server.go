@@ -40,11 +40,29 @@ func refusedToContainers(operationID string) bool {
 
 func identityScoped(operationID string) bool {
 	switch operationID {
-	case "GetWorkspace", "RenameWorkspace", "DeleteWorkspace", "ListMembers", "SetMemberRole", "RemoveMember",
+	case "GetWorkspace", "RenameWorkspace", "DeleteWorkspace", "ListMembers", "SetMemberRole", "SetViewerApps", "RemoveMember",
 		"ListInvitations", "CreateInvitation", "RevokeInvitation", "ResendInvitation":
 		return true
 	}
 	return false
+}
+
+type viewerAccess int
+
+const (
+	viewerRefused viewerAccess = iota
+	viewerAppInPath
+	viewerScopedByHandler
+)
+
+func viewerAccessTo(operationID string) viewerAccess {
+	switch operationID {
+	case "GetApp", "GetWorkload", "SubmitTasks", "RunTask", "InvokeFunction":
+		return viewerAppInPath
+	case "ListApps", "ListWorkloads", "GetTask", "GetTaskResult", "WaitTasks", "CancelTask":
+		return viewerScopedByHandler
+	}
+	return viewerRefused
 }
 
 type workspaceKey struct{}
@@ -58,9 +76,19 @@ func (s *server) authorizeWorkspace(next StrictHandlerFunc, operationID string) 
 		if name == "" || identityScoped(operationID) {
 			return next(ctx, w, r, request)
 		}
-		ws, err := s.workspace(ctx, name)
+		access := viewerAccessTo(operationID)
+		required := identity.RoleMember
+		if access != viewerRefused {
+			required = identity.RoleViewer
+		}
+		ws, err := s.workspace(ctx, name, required)
 		if err != nil {
 			return nil, err
+		}
+		if ws.Apps.Limited && access == viewerAppInPath {
+			if err := ws.Apps.Require(r.PathValue("app")); err != nil {
+				return nil, err
+			}
 		}
 		return next(context.WithValue(ctx, workspaceKey{}, ws), w, r, request)
 	}
@@ -71,7 +99,7 @@ func workspaceFrom(ctx context.Context) identity.Workspace {
 	return ws
 }
 
-func (s *server) workspace(ctx context.Context, name string) (identity.Workspace, error) {
+func (s *server) workspace(ctx context.Context, name string, required identity.Role) (identity.Workspace, error) {
 	if c, ok := containerFrom(ctx); ok {
 		return c.AuthorizeWorkspace(name)
 	}
@@ -79,7 +107,18 @@ func (s *server) workspace(ctx context.Context, name string) (identity.Workspace
 	if !ok {
 		return identity.Workspace{}, identity.ErrUnauthenticated
 	}
-	return s.owners.Identity.AuthorizeWorkspace(ctx, p, name)
+	return s.owners.Identity.AuthorizeWorkspaceRole(ctx, p, name, required)
+}
+
+func (s *server) taskInReach(ctx context.Context, ws identity.Workspace, id execution.TaskID) error {
+	if !ws.Apps.Limited {
+		return nil
+	}
+	task, err := s.owners.Execution.GetTask(ctx, s.owners.Listener, ws.ID, id, 0)
+	if err != nil {
+		return err
+	}
+	return ws.Apps.Require(task.App)
 }
 
 func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadRequestObject) (CreateSourceUploadResponseObject, error) {
@@ -124,7 +163,7 @@ func (s *server) DeployApp(ctx context.Context, req DeployAppRequestObject) (Dep
 
 func (s *server) SubmitTasks(ctx context.Context, req SubmitTasksRequestObject) (SubmitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	submit, err := submitRequest(ctx, ws, req.App, req.Name, req.Body.Inputs, req.Body.ReleaseId, req.Body.ParentTaskId)
+	submit, err := s.submitRequest(ctx, ws, req.App, req.Name, req.Body.Inputs, req.Body.ReleaseId, req.Body.ParentTaskId)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +178,7 @@ func (s *server) SubmitTasks(ctx context.Context, req SubmitTasksRequestObject) 
 	return out, nil
 }
 
-func submitRequest(ctx context.Context, ws identity.Workspace, app, function string, in []apitypes.TaskInput, release, parent *uuid.UUID) (execution.SubmitRequest, error) {
+func (s *server) submitRequest(ctx context.Context, ws identity.Workspace, app, function string, in []apitypes.TaskInput, release, parent *uuid.UUID) (execution.SubmitRequest, error) {
 	inputs := make([]execution.TaskInput, len(in))
 	for n, input := range in {
 		payload, err := payloadFrom(apitypes.Payload{
@@ -151,6 +190,9 @@ func submitRequest(ctx context.Context, ws identity.Workspace, app, function str
 		inputs[n] = execution.TaskInput{Payload: payload}
 		if input.DependsOn != nil {
 			for _, dep := range *input.DependsOn {
+				if err := s.taskInReach(ctx, ws, execution.TaskID(dep)); err != nil {
+					return execution.SubmitRequest{}, fmt.Errorf("input %d depends on task %s: %w", n, dep, err)
+				}
 				inputs[n].DependsOn = append(inputs[n].DependsOn, execution.TaskID(dep))
 			}
 		}
@@ -160,6 +202,9 @@ func submitRequest(ctx context.Context, ws identity.Workspace, app, function str
 	case ok && c.Task != nil:
 		submit.Parent = (*execution.TaskID)(c.Task)
 	case parent != nil:
+		if err := s.taskInReach(ctx, ws, execution.TaskID(*parent)); err != nil {
+			return execution.SubmitRequest{}, fmt.Errorf("parent task %s: %w", *parent, err)
+		}
 		submit.Parent = (*execution.TaskID)(parent)
 	}
 	return submit, nil
@@ -167,6 +212,9 @@ func submitRequest(ctx context.Context, ws identity.Workspace, app, function str
 
 func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := s.taskInReach(ctx, ws, execution.TaskID(req.Task)); err != nil {
+		return nil, err
+	}
 	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
 	task, err := s.owners.Execution.GetTask(ctx, s.owners.Listener, ws.ID, execution.TaskID(req.Task), wait)
 	if err != nil {
@@ -177,6 +225,9 @@ func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 
 func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObject) (GetTaskResultResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := s.taskInReach(ctx, ws, execution.TaskID(req.Task)); err != nil {
+		return nil, err
+	}
 	result, err := s.owners.Execution.TaskResult(ctx, ws.ID, execution.TaskID(req.Task))
 	if err != nil {
 		return nil, err
@@ -186,17 +237,30 @@ func (s *server) GetTaskResult(ctx context.Context, req GetTaskResultRequestObje
 
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	ids := make([]execution.TaskID, len(req.Body.TaskIds))
-	for n, id := range req.Body.TaskIds {
-		ids[n] = execution.TaskID(id)
+	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
+	var outOfReach []uuid.UUID
+	for _, id := range req.Body.TaskIds {
+		err := s.taskInReach(ctx, ws, execution.TaskID(id))
+		switch {
+		case err == nil:
+			ids = append(ids, execution.TaskID(id))
+		case apitypes.CodeOf(err) == apitypes.NotFound:
+			outOfReach = append(outOfReach, id)
+		default:
+			return nil, err
+		}
 	}
 	wait := time.Duration(pick.Value(req.Body.WaitSeconds)) * time.Second
+	if len(outOfReach) > 0 {
+		wait = 0
+	}
 	found, err := s.owners.Execution.WaitTasks(ctx, s.owners.Listener, ws.ID, ids, wait)
 	if err != nil {
 		return nil, err
 	}
 	out := waitTasksResponse{
-		Tasks: make([]apitypes.FinishedTask, len(found.Finished)), MissingTaskIds: database.IDs[uuid.UUID](found.Missing),
+		Tasks:          make([]apitypes.FinishedTask, len(found.Finished)),
+		MissingTaskIds: append(outOfReach, database.IDs[uuid.UUID](found.Missing)...),
 	}
 	for n, f := range found.Finished {
 		out.Tasks[n] = apitypes.FinishedTask{Task: execution.APITask(f.Task), ResultOmitted: f.ResultOmitted}
@@ -226,6 +290,9 @@ func (r waitTasksResponse) VisitWaitTasksResponse(w http.ResponseWriter) error {
 
 func (s *server) CancelTask(ctx context.Context, req CancelTaskRequestObject) (CancelTaskResponseObject, error) {
 	ws := workspaceFrom(ctx)
+	if err := s.taskInReach(ctx, ws, execution.TaskID(req.Task)); err != nil {
+		return nil, err
+	}
 	task, err := s.owners.Execution.CancelTask(ctx, ws.ID, execution.TaskID(req.Task))
 	if err != nil {
 		return nil, err

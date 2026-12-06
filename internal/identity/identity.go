@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -87,8 +88,10 @@ const (
 	RoleOwner Role = "owner"
 	// RoleAdministrator invites, changes roles and removes members.
 	RoleAdministrator Role = "administrator"
-	// RoleMember uses the workspace.
+	// RoleMember deploys, runs and changes everything in the workspace.
 	RoleMember Role = "member"
+	// RoleViewer uses the apps it was given and changes nothing.
+	RoleViewer Role = "viewer"
 )
 
 func (r Role) covers(required Role) bool { return r.rank() >= required.rank() }
@@ -96,10 +99,12 @@ func (r Role) covers(required Role) bool { return r.rank() >= required.rank() }
 func (r Role) rank() int {
 	switch r {
 	case RoleOwner:
-		return 3
+		return 4
 	case RoleAdministrator:
-		return 2
+		return 3
 	case RoleMember:
+		return 2
+	case RoleViewer:
 		return 1
 	}
 	return 0
@@ -124,6 +129,34 @@ type Workspace struct {
 	// member.
 	Role      Role
 	CreatedAt time.Time
+	Apps      AppScope
+}
+
+// AppScope is the apps a caller reaches in a workspace: every app, or for a
+// viewer only the apps they were given.
+type AppScope struct {
+	Limited bool
+	Names   []string
+}
+
+func (s AppScope) Reaches(app string) bool {
+	return !s.Limited || slices.Contains(s.Names, app)
+}
+
+// Require answers ErrNotFound for an app outside the scope, as for an app
+// that does not exist.
+func (s AppScope) Require(app string) error {
+	if !s.Reaches(app) {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func viewerScope(p Principal, role Role, apps []string) AppScope {
+	if role != RoleViewer || p.IsAdmin {
+		return AppScope{}
+	}
+	return AppScope{Limited: true, Names: apps}
 }
 
 // Config is what identity needs beyond the database.
@@ -215,20 +248,6 @@ func (i *Identity) Authenticate(ctx context.Context, token string) (Principal, e
 	return p, nil
 }
 
-// AuthorizeWorkspace returns the named workspace when p may act in it: the
-// token must reach it, the user must be a member or an administrator, and
-// the workspace must not be deleting.
-func (i *Identity) AuthorizeWorkspace(ctx context.Context, p Principal, name string) (Workspace, error) {
-	ws, err := i.reachWorkspace(ctx, p, name)
-	if err != nil {
-		return Workspace{}, err
-	}
-	if ws.State == WorkspaceDeleting {
-		return Workspace{}, errWorkspaceDeleting(ws.Name)
-	}
-	return ws, nil
-}
-
 func errWorkspaceDeleting(name string) error {
 	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("workspace %s is being deleted", name)}
 }
@@ -244,12 +263,17 @@ func lockWorkspaceActive(ctx context.Context, q *Queries, ws WorkspaceID) error 
 	return nil
 }
 
-// AuthorizeWorkspaceRole is AuthorizeWorkspace for actions that need at
-// least required. Administrators pass without membership.
+// AuthorizeWorkspaceRole returns the named workspace when p may act in it
+// with at least required: the token must reach it, the user must hold the
+// role or be an administrator, and the workspace must not be deleting. An
+// action open to RoleViewer stays within the workspace's Apps.
 func (i *Identity) AuthorizeWorkspaceRole(ctx context.Context, p Principal, name string, required Role) (Workspace, error) {
-	ws, err := i.AuthorizeWorkspace(ctx, p, name)
+	ws, err := i.reachWorkspace(ctx, p, name)
 	if err != nil {
 		return Workspace{}, err
+	}
+	if ws.State == WorkspaceDeleting {
+		return Workspace{}, errWorkspaceDeleting(ws.Name)
 	}
 	if !p.IsAdmin && !ws.Role.covers(required) {
 		return Workspace{}, &apitypes.Error{Code: apitypes.Forbidden, Message: fmt.Sprintf("this needs the %s role in the workspace", required)}
@@ -277,6 +301,7 @@ func (i *Identity) reachWorkspace(ctx context.Context, p Principal, name string)
 	return Workspace{
 		ID: WorkspaceID(row.ID), Name: row.Name, State: WorkspaceState(row.State),
 		Role: Role(row.Role), CreatedAt: row.CreatedAt,
+		Apps: viewerScope(p, Role(row.Role), row.ViewerApps),
 	}, nil
 }
 

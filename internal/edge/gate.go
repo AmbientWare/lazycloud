@@ -90,15 +90,20 @@ func (e *Edge) startGate(w http.ResponseWriter, r *http.Request) {
 // dashboard, to finish signing in to the workload at host: that host's
 // gatePath with a one-time code. host and state come from the browser, so
 // the address is rebuilt from the route host resolves to. It fails with
-// ErrNoApp when no workload requiring authorization answers on host, and
-// with identity's refusal when p cannot reach the workload's workspace.
+// ErrNoApp when no workload requiring authorization answers on host or its
+// app is outside a viewer's reach, and with identity's refusal when p cannot
+// reach the workload's workspace.
 func (e *Edge) AppSignIn(ctx context.Context, p identity.Principal, host, state string) (string, error) {
-	workspace, origin, err := e.gated(ctx, host)
+	workspace, app, origin, err := e.gated(ctx, host)
 	if err != nil {
 		return "", err
 	}
-	if _, err := e.identity.AuthorizeWorkspace(ctx, p, workspace); err != nil {
+	ws, err := e.identity.AuthorizeWorkspaceRole(ctx, p, workspace, identity.RoleViewer)
+	if err != nil {
 		return "", err
+	}
+	if ws.Apps.Require(app) != nil {
+		return "", ErrNoApp
 	}
 	if p.Session == nil {
 		return "", identity.ErrUnauthenticated
@@ -112,40 +117,40 @@ func (e *Edge) AppSignIn(ctx context.Context, p identity.Principal, host, state 
 
 var ErrNoApp = errors.New("no app that requires sign-in answers on this host")
 
-func (e *Edge) gated(ctx context.Context, host string) (workspace, origin string, err error) {
+func (e *Edge) gated(ctx context.Context, host string) (workspace, app, origin string, err error) {
 	label, under := e.urls.hostLabel(host)
 	if strings.ContainsFunc(label, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.'
 	}) {
-		return "", "", ErrNoApp
+		return "", "", "", ErrNoApp
 	}
 	authorized := false
 	if id, port, ok := portLabel(label); under && ok {
 		t, err := e.resolvePod(ctx, id, port)
 		if errors.Is(err, errNoRoute) || errors.Is(err, errPortNotExposed) {
-			return "", "", ErrNoApp
+			return "", "", "", ErrNoApp
 		}
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
-		workspace, authorized = t.workspaceName, t.authorized()
+		workspace, app, authorized = t.workspaceName, t.app, t.authorized()
 	} else {
 		t, err := e.resolveLabel(ctx, label, under)
 		if errors.Is(err, errNoRoute) {
-			return "", "", ErrNoApp
+			return "", "", "", ErrNoApp
 		}
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
-		workspace, authorized = t.workload.workspaceName, t.authorized
+		workspace, app, authorized = t.workload.workspaceName, t.workload.app, t.authorized
 	}
 	if !authorized {
-		return "", "", ErrNoApp
+		return "", "", "", ErrNoApp
 	}
 	if under {
 		label = e.urls.host(label)
 	}
-	return workspace, e.urls.build(label, ""), nil
+	return workspace, app, e.urls.build(label, ""), nil
 }
 
 func (e *Edge) completeGate(w http.ResponseWriter, r *http.Request) {

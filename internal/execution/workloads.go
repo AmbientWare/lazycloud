@@ -477,13 +477,13 @@ func (e *Execution) ExposePort(ctx context.Context, workspace identity.Workspace
 
 // ContainerRoute is what reaching a live container needs.
 type ContainerRoute struct {
-	ID        ContainerID
-	Host      *uuid.UUID
-	State     ContainerState
-	Purpose   ContainerPurpose
-	Workspace identity.WorkspaceID
-	// WorkspaceName is what authorizing a caller needs.
+	ID            ContainerID
+	Host          *uuid.UUID
+	State         ContainerState
+	Purpose       ContainerPurpose
+	Workspace     identity.WorkspaceID
 	WorkspaceName string
+	App           string
 	Workload      uuid.UUID
 	Kind          apitypes.WorkloadKind
 	// Accepting is false once the workload is stopped or its app paused.
@@ -506,8 +506,8 @@ func (e *Execution) Route(ctx context.Context, container ContainerID) (Container
 	}
 	out := ContainerRoute{
 		ID: ContainerID(row.ID), Host: row.HostID, State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
-		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, Workload: row.WorkloadID,
-		Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
+		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
+		Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
 	}
 	if row.CreatedByContainer != nil {
 		by := ContainerID(*row.CreatedByContainer)
@@ -525,6 +525,7 @@ type PodRoute struct {
 	Kind          apitypes.WorkloadKind
 	Workspace     identity.WorkspaceID
 	WorkspaceName string
+	App           string
 	Accepting     bool
 	Spec          apitypes.WorkloadSpec
 }
@@ -541,7 +542,8 @@ func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute
 	}
 	out := PodRoute{
 		Release: row.ID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
-		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, Accepting: row.Accepting,
+		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
+		Accepting: row.Accepting,
 	}
 	out.Spec = row.Spec
 	return out, nil

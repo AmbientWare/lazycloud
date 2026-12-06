@@ -211,6 +211,11 @@ func (e *env) send(method, path, token string, body any, header http.Header) (*h
 
 func (e *env) deploy() apitypes.Deployment {
 	e.t.Helper()
+	return e.deployApp("reports")
+}
+
+func (e *env) deployApp(app string) apitypes.Deployment {
+	e.t.Helper()
 	archive := make([]byte, 512)
 	_, _ = rand.Read(archive)
 	sum := sha256.Sum256(archive)
@@ -242,24 +247,19 @@ func (e *env) deploy() apitypes.Deployment {
 		Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
 	}
 	var d apitypes.Deployment
-	if status := e.do("POST", "/v1/workspaces/acme/apps/reports/deployments", e.owner,
+	if status := e.do("POST", "/v1/workspaces/acme/apps/"+app+"/deployments", e.owner,
 		apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{spec}}, &d); status != 200 || len(d.Releases) != 1 {
 		e.t.Fatalf("deploy: %d %+v", status, d)
 	}
 	return d
 }
 
-func (e *env) token(email string, admin bool, workspace string) string {
+func (e *env) token(email string, admin bool) string {
 	e.t.Helper()
 	if _, err := e.identity.CreateUser(e.t.Context(), email, admin); err != nil {
 		e.t.Fatal(err)
 	}
-	if workspace != "" {
-		if _, err := e.identity.CreateWorkspace(e.t.Context(), workspace, email); err != nil {
-			e.t.Fatal(err)
-		}
-	}
-	token, err := e.identity.CreateToken(e.t.Context(), email, workspace, "test")
+	token, err := e.identity.CreateToken(e.t.Context(), email, "", "test")
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 	ctx := t.Context()
 	e := newEnv(t)
 	e.deploy()
-	admin := e.token("admin@example.com", true, "")
+	admin := e.token("admin@example.com", true)
 	if _, err := e.identity.CreateWorkspace(ctx, "other", "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}

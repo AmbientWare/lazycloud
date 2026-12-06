@@ -1,6 +1,7 @@
 -- name: ListMembers :many
 -- Owner first, then by when each joined.
-select m.user_id, u.display_name, u.email, m.role, m.created_at
+select m.user_id, u.display_name, u.email, m.role, m.created_at,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as apps
 from workspace_members m
 join users u on u.id = m.user_id
 where m.workspace_id = @workspace_id
@@ -28,3 +29,20 @@ select exists (
 -- name: LockActiveWorkspace :one
 -- Fences writes against a deletion beginning beside them.
 select id, name, created_at from workspaces where id = @id and state = 'active' for share;
+
+-- name: AppsByName :many
+select id, name from apps
+where workspace_id = @workspace_id and state <> 'deleted' and name = any(@names::text[])
+order by name;
+
+-- name: ViewerApps :one
+select viewer_apps(@workspace_id, @user_id)::text[];
+
+-- name: InsertViewerApps :exec
+insert into app_viewers (workspace_id, user_id, app_id)
+select @workspace_id, @user_id, unnest(@app_ids::uuid[])
+on conflict do nothing;
+
+-- name: DeleteViewerApps :exec
+delete from app_viewers
+where workspace_id = @workspace_id and user_id = @user_id and not (app_id = any(@keep::uuid[]));
