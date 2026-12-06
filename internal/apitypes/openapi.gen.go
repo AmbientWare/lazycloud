@@ -1400,6 +1400,7 @@ func (e ImageStepKind) Valid() bool {
 const (
 	InvitationRoleAdministrator InvitationRole = "administrator"
 	InvitationRoleMember        InvitationRole = "member"
+	InvitationRoleViewer        InvitationRole = "viewer"
 )
 
 // Valid indicates whether the value is a known member of the InvitationRole enum.
@@ -1408,6 +1409,8 @@ func (e InvitationRole) Valid() bool {
 	case InvitationRoleAdministrator:
 		return true
 	case InvitationRoleMember:
+		return true
+	case InvitationRoleViewer:
 		return true
 	default:
 		return false
@@ -2451,6 +2454,7 @@ const (
 	WorkspaceRoleAdministrator WorkspaceRole = "administrator"
 	WorkspaceRoleMember        WorkspaceRole = "member"
 	WorkspaceRoleOwner         WorkspaceRole = "owner"
+	WorkspaceRoleViewer        WorkspaceRole = "viewer"
 )
 
 // Valid indicates whether the value is a known member of the WorkspaceRole enum.
@@ -2461,6 +2465,8 @@ func (e WorkspaceRole) Valid() bool {
 	case WorkspaceRoleMember:
 		return true
 	case WorkspaceRoleOwner:
+		return true
+	case WorkspaceRoleViewer:
 		return true
 	default:
 		return false
@@ -4283,7 +4289,9 @@ type Instance struct {
 
 // Invitation defines model for Invitation.
 type Invitation struct {
-	CreatedAt time.Time `json:"created_at"`
+	// Apps The apps a viewer gains by accepting; absent for other roles.
+	Apps      *[]AppName `json:"apps,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 
 	// Delivery What became of an email: `queued` until the provider accepts it, then `sent`, and `delivered`, `bounced` or `complained` as the provider reports; `failed` when delivery gave up; `discarded` when it was withdrawn before sending.
 	Delivery DeliveryState `json:"delivery"`
@@ -4322,6 +4330,8 @@ type InvitationPreview struct {
 
 // InvitationRequest defines model for InvitationRequest.
 type InvitationRequest struct {
+	// Apps The apps a viewer may use once they accept; a viewer's invitation only.
+	Apps  *ViewerApps     `json:"apps,omitempty"`
 	Email string          `json:"email"`
 	Role  *InvitationRole `json:"role,omitempty"`
 }
@@ -4526,12 +4536,17 @@ type Me struct {
 
 // Member defines model for Member.
 type Member struct {
+	// Apps The apps a viewer may use; absent for every other role.
+	Apps *[]AppName `json:"apps,omitempty"`
+
 	// CreatedAt When the user joined.
-	CreatedAt   time.Time          `json:"created_at"`
-	DisplayName string             `json:"display_name"`
-	Email       string             `json:"email"`
-	Role        WorkspaceRole      `json:"role"`
-	UserId      openapi_types.UUID `json:"user_id"`
+	CreatedAt   time.Time `json:"created_at"`
+	DisplayName string    `json:"display_name"`
+	Email       string    `json:"email"`
+
+	// Role `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+	Role   WorkspaceRole      `json:"role"`
+	UserId openapi_types.UUID `json:"user_id"`
 }
 
 // MemberList defines model for MemberList.
@@ -5725,6 +5740,15 @@ type VersionPage struct {
 	Versions   []Version `json:"versions"`
 }
 
+// ViewerApps The apps a viewer may use, by name.
+type ViewerApps = []AppName
+
+// ViewerAppsRequest defines model for ViewerAppsRequest.
+type ViewerAppsRequest struct {
+	// Apps The apps a viewer may use, by name.
+	Apps ViewerApps `json:"apps"`
+}
+
 // Volume defines model for Volume.
 type Volume struct {
 	CreatedAt time.Time          `json:"created_at"`
@@ -6056,7 +6080,7 @@ type WorkspaceRequest struct {
 // WorkspaceRequestCloud aws places the workspace in the caller's ready AWS connection, for good.
 type WorkspaceRequestCloud string
 
-// WorkspaceRole defines model for WorkspaceRole.
+// WorkspaceRole `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
 type WorkspaceRole string
 
 // WorkspaceState defines model for WorkspaceState.
@@ -6912,6 +6936,9 @@ type SetMapEntryJSONRequestBody = SetMapEntryRequest
 
 // SetMemberRoleJSONRequestBody defines body for SetMemberRole for application/json ContentType.
 type SetMemberRoleJSONRequestBody = MemberRoleRequest
+
+// SetViewerAppsJSONRequestBody defines body for SetViewerApps for application/json ContentType.
+type SetViewerAppsJSONRequestBody = ViewerAppsRequest
 
 // PutQueueMessagesJSONRequestBody defines body for PutQueueMessages for application/json ContentType.
 type PutQueueMessagesJSONRequestBody = PutQueueMessagesRequest

@@ -174,7 +174,8 @@ func (q *Queries) UserByEmail(ctx context.Context, email string) (UserByEmailRow
 }
 
 const workspaceAccess = `-- name: WorkspaceAccess :one
-select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role
+select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as viewer_apps
 from workspaces w
 left join workspace_members m on m.workspace_id = w.id and m.user_id = $1
 where w.name = $2
@@ -186,14 +187,14 @@ type WorkspaceAccessParams struct {
 }
 
 type WorkspaceAccessRow struct {
-	ID        uuid.UUID
-	Name      string
-	State     string
-	CreatedAt time.Time
-	Role      string
+	ID         uuid.UUID
+	Name       string
+	State      string
+	CreatedAt  time.Time
+	Role       string
+	ViewerApps []string
 }
 
-// The workspace and the user's role in it, empty when not a member.
 func (q *Queries) WorkspaceAccess(ctx context.Context, arg WorkspaceAccessParams) (WorkspaceAccessRow, error) {
 	row := q.db.QueryRow(ctx, workspaceAccess, arg.UserID, arg.Name)
 	var i WorkspaceAccessRow
@@ -203,6 +204,7 @@ func (q *Queries) WorkspaceAccess(ctx context.Context, arg WorkspaceAccessParams
 		&i.State,
 		&i.CreatedAt,
 		&i.Role,
+		&i.ViewerApps,
 	)
 	return i, err
 }

@@ -21,6 +21,26 @@ func (q *Queries) DeleteInvitation(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const grantInvitationApps = `-- name: GrantInvitationApps :exec
+insert into app_viewers (workspace_id, user_id, app_id)
+select $1, $2, ia.app_id
+from invitation_apps ia
+join apps a on a.id = ia.app_id
+where ia.invitation_id = $3 and a.state <> 'deleted'
+on conflict do nothing
+`
+
+type GrantInvitationAppsParams struct {
+	WorkspaceID  uuid.UUID
+	UserID       uuid.UUID
+	InvitationID uuid.UUID
+}
+
+func (q *Queries) GrantInvitationApps(ctx context.Context, arg GrantInvitationAppsParams) error {
+	_, err := q.db.Exec(ctx, grantInvitationApps, arg.WorkspaceID, arg.UserID, arg.InvitationID)
+	return err
+}
+
 const insertInvitation = `-- name: InsertInvitation :one
 insert into invitations (workspace_id, email, role, invited_by, token_hash, message_id, expires_at)
 values ($1, $2, $3, $4, $5, $6, $7)
@@ -57,6 +77,21 @@ func (q *Queries) InsertInvitation(ctx context.Context, arg InsertInvitationPara
 	var i InsertInvitationRow
 	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
 	return i, err
+}
+
+const insertInvitationApps = `-- name: InsertInvitationApps :exec
+insert into invitation_apps (invitation_id, app_id)
+select $1, unnest($2::uuid[])
+`
+
+type InsertInvitationAppsParams struct {
+	InvitationID uuid.UUID
+	AppIds       []uuid.UUID
+}
+
+func (q *Queries) InsertInvitationApps(ctx context.Context, arg InsertInvitationAppsParams) error {
+	_, err := q.db.Exec(ctx, insertInvitationApps, arg.InvitationID, arg.AppIds)
+	return err
 }
 
 const invitationByToken = `-- name: InvitationByToken :one
@@ -110,7 +145,11 @@ func (q *Queries) InvitationWorkspace(ctx context.Context, tokenHash []byte) (uu
 const listInvitations = `-- name: ListInvitations :many
 select i.id, i.email, i.role, i.invited_by, i.message_id, i.expires_at, i.created_at, i.updated_at,
        coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name,
-       (i.expires_at <= now())::bool as expired
+       (i.expires_at <= now())::bool as expired,
+       array(select a.name from invitation_apps ia
+             join apps a on a.id = ia.app_id
+             where ia.invitation_id = i.id and a.state <> 'deleted'
+             order by a.name)::text[] as apps
 from invitations i
 left join users u on u.id = i.invited_by
 where i.workspace_id = $1
@@ -128,6 +167,7 @@ type ListInvitationsRow struct {
 	UpdatedAt     time.Time
 	InvitedByName string
 	Expired       bool
+	Apps          []string
 }
 
 func (q *Queries) ListInvitations(ctx context.Context, workspaceID uuid.UUID) ([]ListInvitationsRow, error) {
@@ -150,6 +190,7 @@ func (q *Queries) ListInvitations(ctx context.Context, workspaceID uuid.UUID) ([
 			&i.UpdatedAt,
 			&i.InvitedByName,
 			&i.Expired,
+			&i.Apps,
 		); err != nil {
 			return nil, err
 		}
@@ -163,7 +204,11 @@ func (q *Queries) ListInvitations(ctx context.Context, workspaceID uuid.UUID) ([
 
 const lockInvitation = `-- name: LockInvitation :one
 select i.id, i.email, i.role, i.invited_by, i.message_id, i.created_at,
-       coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name
+       coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name,
+       array(select a.name from invitation_apps ia
+             join apps a on a.id = ia.app_id
+             where ia.invitation_id = i.id and a.state <> 'deleted'
+             order by a.name)::text[] as apps
 from invitations i
 left join users u on u.id = i.invited_by
 where i.id = $1 and i.workspace_id = $2
@@ -183,6 +228,7 @@ type LockInvitationRow struct {
 	MessageID     *uuid.UUID
 	CreatedAt     time.Time
 	InvitedByName string
+	Apps          []string
 }
 
 func (q *Queries) LockInvitation(ctx context.Context, arg LockInvitationParams) (LockInvitationRow, error) {
@@ -196,6 +242,7 @@ func (q *Queries) LockInvitation(ctx context.Context, arg LockInvitationParams) 
 		&i.MessageID,
 		&i.CreatedAt,
 		&i.InvitedByName,
+		&i.Apps,
 	)
 	return i, err
 }

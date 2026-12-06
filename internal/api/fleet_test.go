@@ -56,7 +56,7 @@ func TestFleetShowsLiveHostsInTheirStatesAndThePlanUntilItExpires(t *testing.T) 
 	t.Parallel()
 	ctx := t.Context()
 	e := newEnv(t)
-	admin := e.token("admin@example.com", true, "")
+	admin := e.token("admin@example.com", true)
 	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{
 		Version: "2.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}, RolloutPercent: 100,
 	}); err != nil {

@@ -15,6 +15,8 @@ import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext, type WorkspaceContextValue } from "@/lib/workspace-context";
 import { useWorkspaceSelection } from "@/lib/workspace-selection";
 
+import { ViewerWorkspace } from "./-viewer/ViewerWorkspace";
+
 export const Route = createFileRoute("/w/$workspace")({
   validateSearch: (search: Record<string, unknown>): { settings?: SettingsView } => {
     const view = settingsView(search.settings);
@@ -29,7 +31,7 @@ export const Route = createFileRoute("/w/$workspace")({
 
 function WorkspaceLayout() {
   const { workspace: workspaceName } = Route.useParams();
-  const { workspaces } = useSession();
+  const { user, workspaces } = useSession();
   const rememberWorkspaceName = useWorkspaceSelection((state) => state.rememberWorkspaceName);
   const workspace = workspaces.find((item) => item.name === workspaceName) ?? null;
   const rechecking = useSessionRecheck(workspaceName, workspace === null);
@@ -54,6 +56,10 @@ function WorkspaceLayout() {
         />
       ) : workspace.state === "deleting" ? (
         <WorkspaceDeletionRecovery workspace={workspace} />
+      ) : workspace.role === "viewer" && !user.is_admin ? (
+        <WorkspaceContext.Provider value={contextValue}>
+          <ViewerWorkspace />
+        </WorkspaceContext.Provider>
       ) : (
         <WorkspaceContext.Provider value={contextValue}>
           <WorkspaceLiveUpdatesProvider

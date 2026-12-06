@@ -45,7 +45,7 @@ func TestWorkspaceAuthorization(t *testing.T) {
 		{"restricted admin token elsewhere", adminRestricted, "beta", ErrForbidden},
 	}
 	for _, c := range cases {
-		ws, err := id.AuthorizeWorkspace(ctx, c.p, c.workspace)
+		ws, err := id.AuthorizeWorkspaceRole(ctx, c.p, c.workspace, RoleMember)
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
 			continue

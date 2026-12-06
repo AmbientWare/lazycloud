@@ -6,7 +6,11 @@ returning id, created_at, updated_at;
 
 -- name: LockInvitation :one
 select i.id, i.email, i.role, i.invited_by, i.message_id, i.created_at,
-       coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name
+       coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name,
+       array(select a.name from invitation_apps ia
+             join apps a on a.id = ia.app_id
+             where ia.invitation_id = i.id and a.state <> 'deleted'
+             order by a.name)::text[] as apps
 from invitations i
 left join users u on u.id = i.invited_by
 where i.id = @id and i.workspace_id = @workspace_id
@@ -24,7 +28,11 @@ delete from invitations where id = @id;
 -- name: ListInvitations :many
 select i.id, i.email, i.role, i.invited_by, i.message_id, i.expires_at, i.created_at, i.updated_at,
        coalesce(nullif(u.display_name, ''), u.email, '')::text as invited_by_name,
-       (i.expires_at <= now())::bool as expired
+       (i.expires_at <= now())::bool as expired,
+       array(select a.name from invitation_apps ia
+             join apps a on a.id = ia.app_id
+             where ia.invitation_id = i.id and a.state <> 'deleted'
+             order by a.name)::text[] as apps
 from invitations i
 left join users u on u.id = i.invited_by
 where i.workspace_id = @workspace_id
@@ -47,3 +55,15 @@ select i.id, i.workspace_id, i.email, i.role, i.message_id, (i.expires_at <= now
 from invitations i
 where i.token_hash = @token_hash
 for update;
+
+-- name: InsertInvitationApps :exec
+insert into invitation_apps (invitation_id, app_id)
+select @invitation_id, unnest(@app_ids::uuid[]);
+
+-- name: GrantInvitationApps :exec
+insert into app_viewers (workspace_id, user_id, app_id)
+select @workspace_id, @user_id, ia.app_id
+from invitation_apps ia
+join apps a on a.id = ia.app_id
+where ia.invitation_id = @invitation_id and a.state <> 'deleted'
+on conflict do nothing;

@@ -28,6 +28,7 @@ type AppFilter struct {
 	State *AppState
 	// Search matches part of the app name.
 	Search *string
+	Scope  identity.AppScope
 }
 
 func lowered(term *string) *string {
@@ -53,7 +54,10 @@ func (c *Control) ListApps(ctx context.Context, workspace identity.WorkspaceID, 
 		return AppPage{}, err
 	}
 	size := database.PageSize[int](limit)
-	params := ListAppsParams{WorkspaceID: uuid.UUID(workspace), Search: lowered(filter.Search), After: after, MaxRows: int64(size) + 1}
+	params := ListAppsParams{
+		WorkspaceID: uuid.UUID(workspace), Search: lowered(filter.Search), After: after, MaxRows: int64(size) + 1,
+		Limited: filter.Scope.Limited, Reach: filter.Scope.Names,
+	}
 	if filter.State != nil {
 		s := string(*filter.State)
 		params.State = &s

@@ -130,7 +130,7 @@ func (s *server) ownedWorkspaces(ctx context.Context, p identity.Principal, name
 	}
 	ids := make([]uuid.UUID, 0, len(names))
 	for _, name := range names {
-		ws, err := s.owners.Identity.AuthorizeWorkspace(ctx, p, name)
+		ws, err := s.owners.Identity.AuthorizeWorkspaceRole(ctx, p, name, identity.RoleMember)
 		if apitypes.CodeOf(err) == apitypes.Forbidden || errors.Is(err, identity.ErrNotFound) ||
 			(err == nil && ws.Role != identity.RoleOwner) {
 			return nil, apitypes.Invalid("workspace %q is not owned by this account", name)

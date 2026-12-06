@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -223,16 +224,20 @@ func (s *server) GetTaskActivity(ctx context.Context, req GetTaskActivityRequest
 	return GetTaskActivity200JSONResponse(activity), nil
 }
 
-func (s *server) memberWorkspaces(ctx context.Context) ([]identity.Workspace, error) {
+func (s *server) fullReachWorkspaces(ctx context.Context) ([]identity.Workspace, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.owners.Identity.Workspaces(ctx, p)
+	workspaces, err := s.owners.Identity.Workspaces(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(workspaces, func(ws identity.Workspace) bool { return ws.Role == identity.RoleViewer }), nil
 }
 
 func (s *server) GetAccountMetrics(ctx context.Context, _ GetAccountMetricsRequestObject) (GetAccountMetricsResponseObject, error) {
-	workspaces, err := s.memberWorkspaces(ctx)
+	workspaces, err := s.fullReachWorkspaces(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +249,7 @@ func (s *server) GetAccountMetrics(ctx context.Context, _ GetAccountMetricsReque
 }
 
 func (s *server) GetAccountActivity(ctx context.Context, req GetAccountActivityRequestObject) (GetAccountActivityResponseObject, error) {
-	workspaces, err := s.memberWorkspaces(ctx)
+	workspaces, err := s.fullReachWorkspaces(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -16,7 +16,7 @@ import { createMachineJoinCommand, machinesQueryOptions } from "@/lib/queries/co
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
-import { WorkspaceChecklist } from "./MachineWorkspaces";
+import { NameChecklist } from "@/components/shared/NameChecklist";
 
 type Machine = Schemas["Machine"];
 
@@ -138,7 +138,7 @@ function GenerateCommandStep({
         </label>
         <fieldset disabled={pending}>
           <legend className="mb-1.5 text-xs font-medium text-muted-foreground">Workspaces</legend>
-          <WorkspaceChecklist workspaces={workspaces} selected={selected} onChange={setSelected} />
+          <NameChecklist items={workspaces} selected={selected} onChange={setSelected} />
           <p className="mt-1 text-xs text-muted-foreground">
             {selected.size === 0
               ? "Select at least one workspace."

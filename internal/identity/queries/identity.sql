@@ -8,8 +8,8 @@ where t.token_hash = @token_hash
   and u.status = 'active';
 
 -- name: WorkspaceAccess :one
--- The workspace and the user's role in it, empty when not a member.
-select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role
+select w.id, w.name, w.state, w.created_at, coalesce(m.role, '')::text as role,
+       viewer_apps(m.workspace_id, m.user_id)::text[] as viewer_apps
 from workspaces w
 left join workspace_members m on m.workspace_id = w.id and m.user_id = @user_id
 where w.name = @name;

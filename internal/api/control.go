@@ -21,7 +21,7 @@ func (s *server) ListApps(ctx context.Context, req ListAppsRequestObject) (ListA
 		st := control.AppState(*req.Params.State)
 		state = &st
 	}
-	page, err := s.owners.Control.ListApps(ctx, ws.ID, control.AppFilter{State: state, Search: req.Params.Search},
+	page, err := s.owners.Control.ListApps(ctx, ws.ID, control.AppFilter{State: state, Search: req.Params.Search, Scope: ws.Apps},
 		pick.Or(req.Params.Limit, defaultPageLimit), pick.Value(req.Params.Cursor))
 	if err != nil {
 		return nil, err
@@ -84,7 +84,7 @@ func (s *server) PrepareRelease(ctx context.Context, req PrepareReleaseRequestOb
 func (s *server) ListWorkloads(ctx context.Context, req ListWorkloadsRequestObject) (ListWorkloadsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	p := req.Params
-	page, err := s.owners.Control.ListWorkloads(ctx, ws.ID, control.WorkloadFilter{App: p.App, Kind: p.Kind, Name: p.Name, ID: p.Id, Search: p.Search},
+	page, err := s.owners.Control.ListWorkloads(ctx, ws.ID, control.WorkloadFilter{App: p.App, Kind: p.Kind, Name: p.Name, ID: p.Id, Search: p.Search, Scope: ws.Apps},
 		pick.Or(p.Limit, defaultPageLimit), pick.Value(p.Cursor))
 	if err != nil {
 		return nil, err

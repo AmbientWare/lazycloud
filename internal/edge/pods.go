@@ -81,6 +81,7 @@ func (e *Edge) ContainerPortURL(container uuid.UUID, port int) string {
 type podTarget struct {
 	workspace     identity.WorkspaceID
 	workspaceName string
+	app           string
 	workload      uuid.UUID
 	release       *uuid.UUID
 	container     *uuid.UUID
@@ -102,7 +103,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 			return podTarget{}, errPortNotExposed
 		}
 		return podTarget{
-			workspace: route.Workspace, workspaceName: route.WorkspaceName, workload: route.Workload,
+			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, workload: route.Workload,
 			container: &id, port: port, spec: route.Spec, accepting: true,
 		}, nil
 	case !errors.Is(err, execution.ErrNotFound):
@@ -122,7 +123,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 		return podTarget{}, errPortNotExposed
 	}
 	return podTarget{
-		workspace: release.Workspace, workspaceName: release.WorkspaceName, workload: release.Workload,
+		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, workload: release.Workload,
 		release: &id, port: port, spec: release.Spec, accepting: release.Accepting,
 	}, nil
 }
@@ -234,7 +235,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 		return
 	}
 	platformTokenConsumed := t.authorized()
-	if platformTokenConsumed && e.turnedAway(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName}) {
+	if platformTokenConsumed && e.turnedAway(w, r, &workload{workspace: t.workspace, workspaceName: t.workspaceName, app: t.app}) {
 		return
 	}
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))

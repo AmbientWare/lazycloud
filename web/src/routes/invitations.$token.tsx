@@ -7,13 +7,19 @@ import { Notice } from "@/components/shared/Notice";
 import { PreShellScreen } from "@/components/shared/PreShellScreen";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, type Schemas } from "@/lib/api/client";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import {
   acceptInvitation,
   declineInvitation,
   invitationPreviewQueryOptions,
 } from "@/lib/queries/members";
+
+const ROLE_PHRASES: Record<Schemas["InvitationRole"], string> = {
+  administrator: "an administrator",
+  member: "a member",
+  viewer: "a viewer of the apps they chose for you",
+};
 
 export const Route = createFileRoute("/invitations/$token")({
   component: () => (
@@ -84,7 +90,7 @@ function InvitationPage() {
             {preview.data.invited_by_name
               ? `${preview.data.invited_by_name} invited ${preview.data.email}`
               : `An invitation was sent to ${preview.data.email}`}{" "}
-            as {preview.data.role === "administrator" ? "an administrator" : "a member"}.
+            as {ROLE_PHRASES[preview.data.role]}.
           </p>
           <Notice className="mt-3">
             You will join as the account you are signed in as, which may not be the address this was

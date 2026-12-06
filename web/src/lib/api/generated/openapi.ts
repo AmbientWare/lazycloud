@@ -272,8 +272,31 @@ export interface paths {
         delete: operations["removeMember"];
         options?: never;
         head?: never;
-        /** Change a member's role; administrators only, never the owner's */
+        /**
+         * Change a member's role; administrators only, never the owner's
+         * @description A member made a viewer starts with no apps, and a viewer given another role loses their list.
+         */
         patch: operations["setMemberRole"];
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/members/{user}/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                user: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace the apps a viewer may use; any member may */
+        put: operations["setViewerApps"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/workspaces/{workspace}/invitations": {
@@ -3551,8 +3574,11 @@ export interface components {
         };
         /** @enum {string} */
         WorkspaceState: "active" | "deleting";
-        /** @enum {string} */
-        WorkspaceRole: "owner" | "administrator" | "member";
+        /**
+         * @description `owner` and `administrator` also manage members and invitations. `member` deploys, runs and changes everything in the workspace. A `viewer` sees only the apps they were given: they read those apps and their deployments, call them and read the tasks they run, and change nothing.
+         * @enum {string}
+         */
+        WorkspaceRole: "owner" | "administrator" | "member" | "viewer";
         WorkspaceRequest: {
             name: components["schemas"]["Name"];
             /**
@@ -3655,6 +3681,8 @@ export interface components {
             display_name: string;
             email: string;
             role: components["schemas"]["WorkspaceRole"];
+            /** @description The apps a viewer may use; absent for every other role. */
+            apps?: components["schemas"]["AppName"][];
             /**
              * Format: date-time
              * @description When the user joined.
@@ -3671,7 +3699,12 @@ export interface components {
          * @description The roles an invitation or role change grants; ownership is never offered.
          * @enum {string}
          */
-        InvitationRole: "administrator" | "member";
+        InvitationRole: "administrator" | "member" | "viewer";
+        /** @description The apps a viewer may use, by name. */
+        ViewerApps: components["schemas"]["AppName"][];
+        ViewerAppsRequest: {
+            apps: components["schemas"]["ViewerApps"];
+        };
         /**
          * @description What became of an email: `queued` until the provider accepts it, then `sent`, and `delivered`, `bounced` or `complained` as the provider reports; `failed` when delivery gave up; `discarded` when it was withdrawn before sending.
          * @enum {string}
@@ -3681,6 +3714,8 @@ export interface components {
             email: string;
             /** @default member */
             role?: components["schemas"]["InvitationRole"];
+            /** @description The apps a viewer may use once they accept; a viewer's invitation only. */
+            apps?: components["schemas"]["ViewerApps"];
         };
         Invitation: {
             /** Format: uuid */
@@ -3689,6 +3724,8 @@ export interface components {
             workspace_id: string;
             email: string;
             role: components["schemas"]["InvitationRole"];
+            /** @description The apps a viewer gains by accepting; absent for other roles. */
+            apps?: components["schemas"]["AppName"][];
             /** Format: uuid */
             invited_by_user_id?: string;
             invited_by_name: string;
@@ -7114,6 +7151,34 @@ export interface operations {
         };
         responses: {
             /** @description The member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Member"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setViewerApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ViewerAppsRequest"];
+            };
+        };
+        responses: {
+            /** @description The viewer */
             200: {
                 headers: {
                     [name: string]: unknown;

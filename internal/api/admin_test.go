@@ -10,7 +10,7 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := t.Context()
-	admin := e.token("admin@example.com", true, "")
+	admin := e.token("admin@example.com", true)
 	restricted, err := e.identity.CreateToken(ctx, "admin@example.com", "acme", "test")
 	if err != nil {
 		t.Fatal(err)

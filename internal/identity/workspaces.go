@@ -60,7 +60,7 @@ func (i *Identity) CreateOwnedWorkspace(ctx context.Context, p Principal, name s
 // RenameWorkspace renames a workspace the caller may act in. Any member may
 // rename.
 func (i *Identity) RenameWorkspace(ctx context.Context, p Principal, name, newName string) (Workspace, error) {
-	ws, err := i.AuthorizeWorkspace(ctx, p, name)
+	ws, err := i.AuthorizeWorkspaceRole(ctx, p, name, RoleMember)
 	if err != nil {
 		return Workspace{}, err
 	}

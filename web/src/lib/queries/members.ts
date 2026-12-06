@@ -30,11 +30,12 @@ export function inviteWorkspaceMember(
   workspaceName: string,
   email: string,
   role: Schemas["InvitationRole"],
+  apps: string[],
 ): Promise<Schemas["Invitation"]> {
   return ok(
     api.POST("/v1/workspaces/{workspace}/invitations", {
       params: workspacePath(workspaceName),
-      body: { email, role },
+      body: role === "viewer" ? { email, role, apps } : { email, role },
     }),
   );
 }
@@ -71,6 +72,19 @@ export function setWorkspaceMemberRole(
     api.PATCH("/v1/workspaces/{workspace}/members/{user}", {
       params: { path: { workspace: workspaceName, user: userId } },
       body: { role },
+    }),
+  );
+}
+
+export function setViewerApps(
+  workspaceName: string,
+  userId: string,
+  apps: string[],
+): Promise<Schemas["Member"]> {
+  return ok(
+    api.PUT("/v1/workspaces/{workspace}/members/{user}/apps", {
+      params: { path: { workspace: workspaceName, user: userId } },
+      body: { apps },
     }),
   );
 }

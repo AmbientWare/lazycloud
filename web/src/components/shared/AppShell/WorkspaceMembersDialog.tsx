@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { useSession } from "@/components/shared/AuthGate/session";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
+import { NameChecklist } from "@/components/shared/NameChecklist";
 import { PanelError } from "@/components/shared/PanelError";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,6 +21,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
 import { memberUsagePhrase } from "@/lib/entitlements";
+import { appsQueryOptions } from "@/lib/queries/apps";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
@@ -28,6 +30,7 @@ import {
   removeWorkspaceMember,
   resendWorkspaceInvitation,
   revokeWorkspaceInvitation,
+  setViewerApps,
   setWorkspaceMemberRole,
   workspaceInvitationsQueryOptions,
   workspaceMembersQueryOptions,
@@ -48,7 +51,10 @@ const ROLE_LABELS: Record<Schemas["WorkspaceRole"], string> = {
   owner: "Owner",
   administrator: "Administrator",
   member: "Member",
+  viewer: "Viewer",
 };
+
+const INVITABLE_ROLES: InvitableRole[] = ["member", "administrator", "viewer"];
 
 export function WorkspaceMembersDialog({
   workspace,
@@ -58,7 +64,11 @@ export function WorkspaceMembersDialog({
   onClose: () => void;
 }) {
   const { user } = useSession();
-  const members = useQuery(workspaceMembersQueryOptions(workspace.name));
+  const viewing = workspace.role === "viewer" && !user.is_admin;
+  const members = useQuery({
+    ...workspaceMembersQueryOptions(workspace.name),
+    enabled: !viewing,
+  });
   const me = members.data?.members.find((member) => member.user_id === user.id);
   const manages = me?.role === "owner" || me?.role === "administrator";
   const owner = me?.role === "owner";
@@ -85,7 +95,24 @@ export function WorkspaceMembersDialog({
           </p>
         ) : null}
         {manages ? <InviteForm workspace={workspace} /> : null}
-        {members.isPending ? (
+        {viewing ? (
+          <ul className="border-y border-border">
+            <MemberRow
+              workspace={workspace}
+              member={{
+                user_id: user.id,
+                display_name: user.display_name,
+                email: user.email,
+                role: "viewer",
+                created_at: workspace.created_at,
+              }}
+              self
+              manages={false}
+              choosesApps={false}
+              onLeft={onClose}
+            />
+          </ul>
+        ) : members.isPending ? (
           <div className="space-y-2" aria-hidden="true">
             <Skeleton className="h-12 w-full" />
             <Skeleton className="h-12 w-full" />
@@ -101,6 +128,7 @@ export function WorkspaceMembersDialog({
                 member={member}
                 self={member.user_id === user.id}
                 manages={manages}
+                choosesApps
                 onLeft={onClose}
               />
             ))}
@@ -125,10 +153,12 @@ function InviteForm({ workspace }: { workspace: Workspace }) {
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InvitableRole>("member");
+  const [apps, setApps] = useState<string[]>([]);
   const invite = useMutation({
-    mutationFn: () => inviteWorkspaceMember(workspace.name, email.trim(), role),
+    mutationFn: () => inviteWorkspaceMember(workspace.name, email.trim(), role, apps),
     onSuccess: (invitation) => {
       setEmail("");
+      setApps([]);
       toast.success(`Invitation sent to ${invitation.email}`);
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.invitations(workspace.name),
@@ -145,35 +175,45 @@ function InviteForm({ workspace }: { workspace: Workspace }) {
 
   return (
     <form
-      className="flex flex-col gap-2 sm:flex-row"
+      className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         if (valid && !invite.isPending) invite.mutate();
       }}
     >
-      <Input
-        aria-label="Email address to invite"
-        autoComplete="off"
-        disabled={invite.isPending}
-        onChange={(event) => setEmail(event.target.value)}
-        placeholder="name@example.com"
-        type="email"
-        value={email}
-      />
-      <RoleSelect
-        aria-label="Role for the invited person"
-        disabled={invite.isPending}
-        onChange={setRole}
-        value={role}
-      />
-      <Button disabled={!valid || invite.isPending} type="submit" className="shrink-0">
-        {invite.isPending ? (
-          <Loader2 className="size-4 animate-spin" />
-        ) : (
-          <MailPlus className="size-4" />
-        )}
-        Invite
-      </Button>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          aria-label="Email address to invite"
+          autoComplete="off"
+          disabled={invite.isPending}
+          onChange={(event) => setEmail(event.target.value)}
+          placeholder="name@example.com"
+          type="email"
+          value={email}
+        />
+        <RoleSelect
+          aria-label="Role for the invited person"
+          disabled={invite.isPending}
+          onChange={setRole}
+          value={role}
+        />
+        <Button disabled={!valid || invite.isPending} type="submit" className="shrink-0">
+          {invite.isPending ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <MailPlus className="size-4" />
+          )}
+          Invite
+        </Button>
+      </div>
+      {role === "viewer" ? (
+        <AppChecklist
+          workspace={workspace}
+          selected={apps}
+          onChange={setApps}
+          disabled={invite.isPending}
+        />
+      ) : null}
     </form>
   );
 }
@@ -192,17 +232,92 @@ function RoleSelect({
   return (
     <Select
       disabled={disabled}
-      onValueChange={(next) => onChange(next === "administrator" ? "administrator" : "member")}
+      onValueChange={(next) => onChange(INVITABLE_ROLES.find((role) => role === next) ?? "member")}
       value={value}
     >
       <SelectTrigger aria-label={ariaLabel} className="w-full sm:w-40">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="member">Member</SelectItem>
-        <SelectItem value="administrator">Administrator</SelectItem>
+        {INVITABLE_ROLES.map((role) => (
+          <SelectItem key={role} value={role}>
+            {ROLE_LABELS[role]}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
+  );
+}
+
+function AppChecklist({
+  workspace,
+  selected,
+  onChange,
+  disabled,
+}: {
+  workspace: Workspace;
+  selected: readonly string[];
+  onChange: (apps: string[]) => void;
+  disabled: boolean;
+}) {
+  const apps = useQuery(appsQueryOptions(workspace.name));
+  if (apps.isPending) return <Skeleton className="h-9 w-full" aria-hidden="true" />;
+  if (apps.error) return <PanelError message={apps.error.message} />;
+  const names = [...new Set([...apps.data.map((app) => app.name), ...selected])].sort();
+  if (names.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        This workspace has no apps yet. A viewer sees nothing until you give them one.
+      </p>
+    );
+  }
+  return (
+    <NameChecklist
+      aria-label="Apps this viewer can use"
+      className="max-h-48 overflow-auto"
+      items={names.map((name) => ({ id: name, name }))}
+      selected={new Set(selected)}
+      onChange={(next) => onChange([...next])}
+      disabled={disabled}
+    />
+  );
+}
+
+function ViewerApps({ workspace, member }: { workspace: Workspace; member: Schemas["Member"] }) {
+  const queryClient = useQueryClient();
+  const [choosing, setChoosing] = useState(false);
+  const apps = member.apps ?? [];
+  const save = useMutation({
+    mutationFn: (next: string[]) => setViewerApps(workspace.name, member.user_id, next),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.members(workspace.name) }),
+    onError: (error) => toast.error("Could not change apps", { description: error.message }),
+  });
+  return (
+    <div className="mt-2 space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
+          {apps.length === 0 ? "Sees no apps yet" : `Uses ${apps.join(", ")}`}
+        </span>
+        <Button
+          aria-expanded={choosing}
+          onClick={() => setChoosing((open) => !open)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {choosing ? "Done" : "Choose apps"}
+        </Button>
+      </div>
+      {choosing ? (
+        <AppChecklist
+          workspace={workspace}
+          selected={apps}
+          onChange={(next) => save.mutate(next)}
+          disabled={save.isPending}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -211,12 +326,14 @@ function MemberRow({
   member,
   self,
   manages,
+  choosesApps,
   onLeft,
 }: {
   workspace: Workspace;
   member: Schemas["Member"];
   self: boolean;
   manages: boolean;
+  choosesApps: boolean;
   onLeft: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -251,47 +368,52 @@ function MemberRow({
   const removable = member.role !== "owner" && (self || manages);
 
   return (
-    <li className="flex items-center justify-between gap-3 py-3">
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium">
-          {label}
-          {self ? <span className="ml-1 text-xs text-muted-foreground">(you)</span> : null}
+    <li className="py-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium">
+            {label}
+            {self ? <span className="ml-1 text-xs text-muted-foreground">(you)</span> : null}
+          </span>
+          {member.email ? (
+            <span className="block truncate text-xs text-muted-foreground">{member.email}</span>
+          ) : null}
         </span>
-        {member.email ? (
-          <span className="block truncate text-xs text-muted-foreground">{member.email}</span>
-        ) : null}
-      </span>
-      <span className="flex shrink-0 items-center gap-2">
-        {editable ? (
-          <RoleSelect
-            aria-label={`Role for ${label}`}
-            disabled={setRole.isPending}
-            onChange={(role) => setRole.mutate(role)}
-            value={member.role === "administrator" ? "administrator" : "member"}
-          />
-        ) : (
-          <span className="text-xs text-muted-foreground">{ROLE_LABELS[member.role]}</span>
-        )}
-        {removable && self ? (
-          <Button
-            pending={remove.isPending}
-            aria-label="Leave this workspace"
-            onClick={() => remove.mutate()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Leave
-          </Button>
-        ) : removable ? (
-          <ConfirmButton
-            label={`Remove ${label}`}
-            icon={UserMinus}
-            pending={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
-        ) : null}
-      </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {editable ? (
+            <RoleSelect
+              aria-label={`Role for ${label}`}
+              disabled={setRole.isPending}
+              onChange={(role) => setRole.mutate(role)}
+              value={member.role === "owner" ? "member" : member.role}
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">{ROLE_LABELS[member.role]}</span>
+          )}
+          {removable && self ? (
+            <Button
+              pending={remove.isPending}
+              aria-label="Leave this workspace"
+              onClick={() => remove.mutate()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Leave
+            </Button>
+          ) : removable ? (
+            <ConfirmButton
+              label={`Remove ${label}`}
+              icon={UserMinus}
+              pending={remove.isPending}
+              onConfirm={() => remove.mutate()}
+            />
+          ) : null}
+        </span>
+      </div>
+      {choosesApps && member.role === "viewer" ? (
+        <ViewerApps workspace={workspace} member={member} />
+      ) : null}
     </li>
   );
 }
@@ -336,6 +458,7 @@ function InvitationRow({
           {invitation.invited_by_name ? ` by ${invitation.invited_by_name}` : ""}
           {" · "}
           {ROLE_LABELS[invitation.role]}
+          {invitation.apps?.length ? ` of ${invitation.apps.join(", ")}` : ""}
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-1">

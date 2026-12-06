@@ -276,6 +276,9 @@ paths:
     patch:
       operationId: setMemberRole
       summary: Change a member's role; administrators only, never the owner's
+      description: >-
+        A member made a viewer starts with no apps, and a viewer given
+        another role loses their list.
       requestBody:
         required: true
         content:
@@ -294,6 +297,29 @@ paths:
       responses:
         "204":
           description: Removed
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/members/{user}/apps:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - name: user
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      operationId: setViewerApps
+      summary: Replace the apps a viewer may use; any member may
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ViewerAppsRequest" }
+      responses:
+        "200":
+          description: The viewer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Member" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/invitations:
@@ -4229,8 +4255,14 @@ components:
       enum: [active, deleting]
 
     WorkspaceRole:
+      description: >-
+        `owner` and `administrator` also manage members and invitations.
+        `member` deploys, runs and changes everything in the workspace. A
+        `viewer` sees only the apps they were given: they read those apps
+        and their deployments, call them and read the tasks they run, and
+        change nothing.
       type: string
-      enum: [owner, administrator, member]
+      enum: [owner, administrator, member, viewer]
 
     WorkspaceRequest:
       type: object
@@ -4375,6 +4407,10 @@ components:
         display_name: { type: string }
         email: { type: string }
         role: { $ref: "#/components/schemas/WorkspaceRole" }
+        apps:
+          description: The apps a viewer may use; absent for every other role.
+          type: array
+          items: { $ref: "#/components/schemas/AppName" }
         created_at:
           description: When the user joined.
           type: string
@@ -4397,7 +4433,19 @@ components:
     InvitationRole:
       description: The roles an invitation or role change grants; ownership is never offered.
       type: string
-      enum: [administrator, member]
+      enum: [administrator, member, viewer]
+
+    ViewerApps:
+      description: The apps a viewer may use, by name.
+      type: array
+      maxItems: 500
+      items: { $ref: "#/components/schemas/AppName" }
+
+    ViewerAppsRequest:
+      type: object
+      required: [apps]
+      properties:
+        apps: { $ref: "#/components/schemas/ViewerApps" }
 
     DeliveryState:
       description: >-
@@ -4416,6 +4464,9 @@ components:
         role:
           allOf: [{ $ref: "#/components/schemas/InvitationRole" }]
           default: member
+        apps:
+          description: The apps a viewer may use once they accept; a viewer's invitation only.
+          allOf: [{ $ref: "#/components/schemas/ViewerApps" }]
 
     Invitation:
       type: object
@@ -4425,6 +4476,10 @@ components:
         workspace_id: { type: string, format: uuid }
         email: { type: string }
         role: { $ref: "#/components/schemas/InvitationRole" }
+        apps:
+          description: The apps a viewer gains by accepting; absent for other roles.
+          type: array
+          items: { $ref: "#/components/schemas/AppName" }
         invited_by_user_id: { type: string, format: uuid }
         invited_by_name: { type: string }
         expired:

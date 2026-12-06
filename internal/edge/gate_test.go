@@ -25,14 +25,14 @@ func TestABrowserReachesAnAuthorizedAppOnlyThroughAMembersSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbtest.OwnWorkspaces(t, pool)
-	principal := func(email string, member bool) identity.Principal {
+	principal := func(email string, role identity.Role) identity.Principal {
 		id, err := e.identity.CreateUser(ctx, email, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if member {
+		if role != "" {
 			if _, err := pool.Exec(ctx, `
-insert into workspace_members (workspace_id, user_id, role) select id, $1, 'member' from workspaces where name = $2`, id, subdomain); err != nil {
+insert into workspace_members (workspace_id, user_id, role) select id, $1, $3 from workspaces where name = $2`, id, subdomain, string(role)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -46,7 +46,8 @@ insert into workspace_members (workspace_id, user_id, role) select id, $1, 'memb
 		}
 		return p
 	}
-	member, outsider := principal("member@example.test", true), principal("outsider@example.test", false)
+	member, outsider := principal("member@example.test", identity.RoleMember), principal("outsider@example.test", "")
+	viewer := principal("viewer@example.test", identity.RoleViewer)
 
 	send := func(method, target string, header map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "http://"+host+target, nil)
@@ -86,6 +87,16 @@ insert into workspace_members (workspace_id, user_id, role) select id, $1, 'memb
 	}
 	if _, err := e.AppSignIn(ctx, member, "elsewhere.example.test", state); !errors.Is(err, ErrNoApp) {
 		t.Fatalf("signing in to a host the edge does not serve returned %v, want ErrNoApp", err)
+	}
+	if _, err := e.AppSignIn(ctx, viewer, signIn.Query().Get("host"), state); !errors.Is(err, ErrNoApp) {
+		t.Fatalf("signing in a viewer who was not given the app returned %v, want ErrNoApp", err)
+	}
+	if _, err := pool.Exec(ctx, `
+insert into app_viewers (workspace_id, user_id, app_id) select workspace_id, $1, id from apps`, viewer.User); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.AppSignIn(ctx, viewer, signIn.Query().Get("host"), state); err != nil {
+		t.Fatalf("signing in a viewer who was given the app: %v", err)
 	}
 	back, err := e.AppSignIn(ctx, member, subdomain+".lazycloud.localhost:80@elsewhere.example.test", state)
 	if err != nil {

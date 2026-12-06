@@ -99,6 +99,7 @@ class WorkspaceRole(StrEnum):
     owner = "owner"
     administrator = "administrator"
     member = "member"
+    viewer = "viewer"
 
 
 class WorkspaceRequest(APIModel):
@@ -219,6 +220,10 @@ class Member(APIModel):
     display_name: str
     email: str
     role: WorkspaceRole
+    apps: Annotated[
+        list[AppName] | None,
+        Field(description="The apps a viewer may use; absent for every other role."),
+    ] = None
     created_at: Annotated[AwareDatetime, Field(description="When the user joined.")]
 
 
@@ -229,6 +234,13 @@ class MemberList(APIModel):
 class InvitationRole(StrEnum):
     administrator = "administrator"
     member = "member"
+    viewer = "viewer"
+
+
+class ViewerAppsRequest(APIModel):
+    apps: Annotated[
+        list[AppName], Field(description="The apps a viewer may use, by name.", max_length=500)
+    ]
 
 
 class DeliveryState(StrEnum):
@@ -244,6 +256,13 @@ class DeliveryState(StrEnum):
 class InvitationRequest(APIModel):
     email: Annotated[str, Field(max_length=320, min_length=3)]
     role: InvitationRole = InvitationRole.member
+    apps: Annotated[
+        list[AppName] | None,
+        Field(
+            description="The apps a viewer may use once they accept; a viewer's invitation only.",
+            max_length=500,
+        ),
+    ] = None
 
 
 class Invitation(APIModel):
@@ -251,6 +270,10 @@ class Invitation(APIModel):
     workspace_id: UUID
     email: str
     role: InvitationRole
+    apps: Annotated[
+        list[AppName] | None,
+        Field(description="The apps a viewer gains by accepting; absent for other roles."),
+    ] = None
     invited_by_user_id: UUID | None = None
     invited_by_name: str
     expired: Annotated[bool, Field(description="Decided by the server's clock.")]
