@@ -1,6 +1,6 @@
 ---
 title: "Sign-in and tokens"
-description: "Browser sign-in for your own work, access tokens for CI and scripts, connected apps, and profiles for keeping several sign-ins."
+description: "Browser sign-in for your own work, access tokens for CI and scripts, and profiles for keeping several sign-ins."
 ---
 
 ## Sign in to the dashboard
@@ -51,13 +51,6 @@ uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <workspace-name>
 
 The same token authenticates HTTP calls to endpoints and pods that require it.
 See [Authentication](/concepts/endpoints#require-a-token).
-
-## Connected apps
-
-A chat app or coding agent that uses the
-[connector](/getting-started/connector) signs in through your browser and
-receives access to the workspaces you choose. Settings, then Tokens,
-lists connected apps and removes any of them at once.
 
 ## Profiles
 

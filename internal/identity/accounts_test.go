@@ -271,7 +271,7 @@ func TestDeviceLogin(t *testing.T) {
 		t.Fatalf("approved poll %+v", approved)
 	}
 	device, err := f.id.Authenticate(ctx, approved.Token)
-	if err != nil || device.User != person.User || device.TokenWorkspaces != nil {
+	if err != nil || device.User != person.User || device.TokenWorkspace != nil {
 		t.Fatalf("device token %+v %v", device, err)
 	}
 	page, err := f.id.ListTokens(ctx, person, false, nil, 10)

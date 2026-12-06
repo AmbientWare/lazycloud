@@ -20,8 +20,8 @@ const sections = [
           These Terms of Service are a binding agreement between you and AmbientWare, Inc., a
           Delaware corporation that operates LazyCloud. In these Terms, "LazyCloud," "we," and "us"
           mean AmbientWare, Inc. They govern your access to lazycloud.dev and the related websites,
-          APIs, software, command-line tools, connectors, plugins, agent skills, hosted compute,
-          storage, networking, and support we provide. We call these the "Services."
+          APIs, software, command-line tools, plugins, agent skills, hosted compute, storage,
+          networking, and support we provide. We call these the "Services."
         </p>
         <p>
           By creating an account, clicking to accept these Terms, or using the Services, you agree
@@ -175,31 +175,30 @@ const sections = [
     ),
   },
   {
-    id: "connected-apps",
-    title: "Connected apps and automated agents",
+    id: "automated-agents",
+    title: "Automated agents and AI tools",
     content: (
       <>
         <p>
-          The Services may let you connect a chat app, coding agent, or other software, including
-          one that uses an AI model, to act in workspaces you choose. We call these "Connected
-          Apps." When you approve a Connected App, you authorize it to deploy and delete code, run
-          workloads and commands, read and write files, read logs and results, and incur charges in
-          those workspaces. Everything a Connected App does with your authorization is your activity
-          under these Terms, whether or not you reviewed or intended it.
+          You may let a coding agent, AI tool, or other software use the Services for you, for
+          example by running our command-line tools with your sign-in or an access token. Everything
+          that software does with your credentials is your activity under these Terms, whether or
+          not you reviewed or intended it. That includes deploying and deleting code, running
+          workloads and commands, reading and changing data, and incurring charges.
         </p>
         <p>
-          Connected Apps and the AI models behind them are provided by third parties, not LazyCloud.
+          These tools and the AI models behind them are provided by third parties, not LazyCloud.
           Their output can be wrong, incomplete, insecure, or harmful, and they may act on
-          instructions contained in content they read. You are responsible for choosing which apps
-          and workspaces to connect, for reviewing code and actions before relying on them, for the
-          fees and data changes that result, and for the content you allow an app to receive.
-          LazyCloud is not responsible for the code or content a Connected App produces or for how
+          instructions contained in content they read. You are responsible for choosing which tools
+          to use and what access to give them, for reviewing code and actions before relying on
+          them, for the fees and data changes that result, and for the content you allow a tool to
+          read. LazyCloud is not responsible for the code or content such a tool produces or for how
           its provider handles information it receives.
         </p>
         <p>
           Skills, plugins, examples, and other guidance we publish for agents are instructions, not
-          professional advice. You can remove a Connected App at any time in Settings, which ends
-          its access. Removal does not undo what the app already did.
+          professional advice. You can end a tool's access at any time by signing it out or deleting
+          the access token it uses. Ending access does not undo what the tool already did.
         </p>
       </>
     ),
@@ -270,9 +269,9 @@ const sections = [
       <>
         <p>
           The Services interoperate with third-party services such as sign-in providers, GitHub,
-          Stripe, cloud providers, domain providers, software registries, and Connected Apps. Your
-          use of those services is governed by their terms. LazyCloud does not control them and is
-          not responsible for their acts, omissions, content, or availability.
+          Stripe, cloud providers, domain providers, software registries, and AI tools. Your use of
+          those services is governed by their terms. LazyCloud does not control them and is not
+          responsible for their acts, omissions, content, or availability.
         </p>
         <p>
           Software we distribute under an open-source license is governed by that license. If
@@ -406,11 +405,11 @@ const sections = [
       <p>
         You will defend, indemnify, and hold harmless LazyCloud and its personnel from third-party
         claims, damages, losses, and reasonable legal fees arising from Customer Content, your
-        connected infrastructure, your Connected Apps and the actions they take, your products or
-        services, your violation of these Terms or law, or your infringement of another person's
-        rights. We will promptly notify you of a covered claim and provide reasonable cooperation.
-        You may control the defense, but you may not settle a claim in a way that admits fault by or
-        imposes obligations on LazyCloud without our written consent.
+        connected infrastructure, the agents and tools you let act for you and the actions they
+        take, your products or services, your violation of these Terms or law, or your infringement
+        of another person's rights. We will promptly notify you of a covered claim and provide
+        reasonable cooperation. You may control the defense, but you may not settle a claim in a way
+        that admits fault by or imposes obligations on LazyCloud without our written consent.
       </p>
     ),
   },

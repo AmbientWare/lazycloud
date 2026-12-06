@@ -95,17 +95,12 @@ func NewHandler(document *openapi3.T, owners Owners, cfg Config, logger *slog.Lo
 	mux.HandleFunc("POST /webhooks/resend", s.receiveResendWebhook)
 	mux.HandleFunc("POST /webhooks/stripe", s.receiveStripeWebhook)
 	s.installRoutes(mux)
-	s.connectorRoutes(mux)
 	// net/http routes HEAD to a GET pattern.
 	mux.HandleFunc("GET "+LinksPath+"{token}", s.openLink)
 	mux.Handle("/", s.authenticate(ops))
 	outer := http.NewServeMux()
-	s.workloadRoutes(outer, s.authenticate)
+	s.workloadRoutes(outer)
 	outer.Handle("/", s.limitBody(mux))
-	authenticated := http.NewServeMux()
-	s.workloadRoutes(authenticated, func(next http.Handler) http.Handler { return next })
-	authenticated.Handle("/", ops)
-	s.authenticated = s.limitBody(authenticated)
 	return s.recommendClient(outer), nil
 }
 
@@ -124,11 +119,7 @@ func newServer(document *openapi3.T, owners Owners, cfg Config, logger *slog.Log
 	if err := owners.Listener.Require(Channels()...); err != nil {
 		return nil, nil, fmt.Errorf("api owners: %w", err)
 	}
-	schema, err := deploySchema(document)
-	if err != nil {
-		return nil, nil, err
-	}
-	s := &server{owners: owners, cfg: cfg, logger: logger, deploySchema: schema}
+	s := &server{owners: owners, cfg: cfg, logger: logger}
 	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{s.authorizeWorkspace, nameOperation, withQuery, withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeError(w, r, fmt.Errorf("%w: %w", errInvalidRequest, err))
@@ -252,21 +243,18 @@ func (s *server) recommendClient(next http.Handler) http.Handler {
 	})
 }
 
-func (s *server) bearer(r *http.Request) (identity.Principal, error) {
-	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
-		return identity.Principal{}, identity.ErrUnauthenticated
-	}
-	return s.owners.Identity.Authenticate(r.Context(), token)
-}
-
 // Browsers attach the session cookie to requests other sites start, so a
 // cookie-authenticated request that changes state must come from the
 // dashboard's origin.
 func (s *server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			p, err := s.bearer(r)
+		if header := r.Header.Get("Authorization"); header != "" {
+			scheme, token, ok := strings.Cut(header, " ")
+			if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
+				s.writeError(w, r, identity.ErrUnauthenticated)
+				return
+			}
+			p, err := s.owners.Identity.Authenticate(r.Context(), token)
 			if err != nil {
 				s.writeError(w, r, err)
 				return
@@ -313,7 +301,6 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		secretMissing  *secrets.NotFoundError
 		unsupported    *execution.UnsupportedError
 		signInProvider *identity.WorkOSError
-		connect        *identity.ConnectError
 	)
 	switch {
 	case errors.As(err, &refused):
@@ -322,8 +309,6 @@ func (s *server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, err.Error())
 	case errors.As(err, &owner):
 		apitypes.WriteJSON(w, errorStatus(owner.Code), owner)
-	case errors.As(err, &connect):
-		apitypes.WriteError(w, http.StatusBadRequest, apitypes.InvalidRequest, connect.Description)
 	case errors.Is(err, identity.ErrExists):
 		apitypes.WriteError(w, http.StatusConflict, apitypes.Conflict, "a workspace with that name already exists")
 	case errors.Is(err, errInvalidRequest), errors.Is(err, execution.ErrInvalidFilter), errors.Is(err, execution.ErrInvalidSubmit),

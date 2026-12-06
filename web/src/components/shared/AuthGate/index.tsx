@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Loader2 } from "lucide-react";
 
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
@@ -79,9 +79,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
 }
 
 function SignInRedirect() {
-  // The history's href is the address as it arrived. The router's parsed
-  // search rewrites values such as state=1e3, which a return path must keep.
-  const returnTo = useRouter().history.location.href;
+  const location = useRouterState({ select: (state) => state.location });
+  const returnTo = `${location.pathname}${location.searchStr}${location.hash ? `#${location.hash}` : ""}`;
   useEffect(() => {
     const startWhenVisible = () => {
       if (document.visibilityState === "visible") window.location.replace(signInHref(returnTo));
