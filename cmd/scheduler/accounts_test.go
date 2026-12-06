@@ -25,9 +25,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
-// Deleting a workspace cancels its work, fails the builds it is running,
-// waits for its containers to stop, deletes its objects and removes its
-// rows, leaving other workspaces and the builds they share alone.
 func TestWorkspaceDeletion(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -102,8 +99,21 @@ select done.id, live.id, c.id from done, live, c`, uuid.UUID(doomed.ID), uuid.UU
 	}
 
 	loops.deleteWorkspaces(ctx)
+	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err != nil {
+		t.Fatalf("finished before the containers' last usage was billed: %v", err)
+	}
+	dbtest.Exec(t, pool, "update container_metric_rollup set rolled_through = now() + interval '1 day'")
+	if _, err := loops.billing.Meter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	loops.deleteWorkspaces(ctx)
 	if _, err := ident.GetWorkspace(ctx, admin, "doomed"); err == nil {
 		t.Fatal("workspace remains")
+	}
+	var billed int
+	if err := pool.QueryRow(ctx, "select count(distinct source_id) from ledger_entries where source_id = any($1)",
+		[]uuid.UUID{uuid.UUID(container), buildContainer}).Scan(&billed); err != nil || billed != 2 {
+		t.Fatalf("containers billed before their rows went: %d %v", billed, err)
 	}
 	if empty, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), doomed.ID); err != nil || !empty {
 		t.Fatalf("objects left: empty %v err %v", empty, err)
@@ -139,15 +149,16 @@ func newDeletion(t *testing.T) (*pgxpool.Pool, *identity.Identity, *execution.Ex
 	ident := identity.NewIdentity(pool, identity.Config{})
 	exec := execution.NewExecution(pool)
 	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
+	bill := billing.NewBilling(pool, billing.Config{SessionPool: pool}, logger)
 	loops := &accountLoops{
 		identity: ident, notifications: notifications.NewNotifications(pool, nil, logger),
-		execution: exec, images: testImages(t, pool, exec, store), storage: store, logger: logger,
+		execution: exec, images: testImages(t, pool, exec, store), storage: store, billing: bill, logger: logger,
 	}
 	adminUser, err := ident.CreateUser(ctx, "admin@example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := billing.NewBilling(pool, billing.Config{}, logger).SetComplimentary(ctx, uuid.UUID(adminUser), true); err != nil {
+	if _, err := bill.SetComplimentary(ctx, uuid.UUID(adminUser), true); err != nil {
 		t.Fatal(err)
 	}
 	token, err := ident.CreateToken(ctx, "admin@example.com", "", "admin")

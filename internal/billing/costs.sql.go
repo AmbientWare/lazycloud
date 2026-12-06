@@ -65,7 +65,7 @@ func (q *Queries) CostBuckets(ctx context.Context, arg CostBucketsParams) ([]Cos
 
 const costRows = `-- name: CostRows :many
 with entries as (
-    select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos
+    select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id
     from ledger_entries e
     where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
       and ($4::uuid is null or e.workspace_id = $4::uuid)
@@ -74,9 +74,10 @@ with entries as (
       and ($7::text = ''
            or ($7::text = 'image-build' and e.category = 'image-build')
            or ($7::text = 'disk' and e.category = 'disk')
+           or ($7::text = 'volume' and e.category = 'volume')
            or ($7::text = 'seats' and e.category = 'seats')
            or ($7::text = 'unattributed' and e.app_id is null
-               and coalesce(e.category, '') not in ('image-build', 'disk', 'seats')))
+               and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 ), attempt_spans as (
     select e.id, a.task_id,
            extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
@@ -104,7 +105,7 @@ with entries as (
     left join (select id, sum(share) as share from runs group by id) r on r.id = e.id
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
-       g.category::text as category, g.disk_key::uuid as disk_key,
+       g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
        round(sum(g.cost_nanos))::bigint as cost_nanos,
        round(sum(g.container_nanos))::bigint as container_nanos,
        round(sum(g.cpu_nanos))::bigint as cpu_nanos,
@@ -128,11 +129,13 @@ from (
            (case when $9::bool then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
            coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
-           (case when e.category in ('image-build', 'disk', 'seats') then e.category
+           (case when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and $9::bool then 'artifacts'
                  else '' end)::text as category,
-           (case when e.category = 'disk' then e.source_id
-                 else '00000000-0000-0000-0000-000000000000'::uuid end) as disk_key,
+           (case when e.category in ('disk', 'volume') then e.source_id
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
+           (case when $8::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
            e.cost_nanos * p.share as cost_nanos, e.container_nanos * p.share as container_nanos,
            e.cpu_nanos * p.share as cpu_nanos, e.memory_nanos * p.share as memory_nanos, e.gpu_nanos * p.share as gpu_nanos,
            (case when e.source_kind in ('volume', 'artifacts') then e.storage_nanos else 0 end) * p.share as volume_nanos,
@@ -152,23 +155,35 @@ from (
     join entries e on e.id = p.id
     where p.share > 1e-9
 ) g
-group by 1, 2, 3, 4, 5, 6
+group by 1, 2, 3, 4, 5, 6, 7
 having not $10::bool
     or round(sum(g.cost_nanos)) < $11::bigint
     or (round(sum(g.cost_nanos)) = $11::bigint
-        and (g.workspace_key, g.app_key, g.workload_key, g.task_key, g.category, g.disk_key)
-            > ($12::uuid, $13::uuid, $14::uuid, $15::uuid, $16::text, $17::uuid))
-order by 7 desc, 1, 2, 3, 4, 5, 6
-limit $18
+        and (g.workspace_key, g.app_key, g.workload_key, g.task_key, g.category, g.storage_key, g.build_key)
+            > ($12::uuid, $13::uuid, $14::uuid, $15::uuid, $16::text,
+               $17::uuid, $18::uuid))
+order by 8 desc, 1, 2, 3, 4, 5, 6, 7
+limit $19
 )
-select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.disk_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, w.name as workspace_name, a.name as app_name, wl.name as workload_name, wl.kind as workload_kind,
-       d.name as disk_name
+select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, wn.name as workspace_name, an.name as app_name,
+       ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
+       bn.name as image_id,
+       coalesce(w.state <> 'active', true)::bool as workspace_deleted,
+       coalesce(a.state = 'deleted', true)::bool as app_deleted,
+       coalesce(wl.desired_state = 'deleted', true)::bool as workload_deleted,
+       coalesce(d.state <> 'active', v.state <> 'active', true)::bool as storage_deleted
 from page pg
 left join workspaces w on w.id = pg.workspace_key
-left join apps a on a.id = pg.app_key and a.state <> 'deleted'
+left join apps a on a.id = pg.app_key
 left join workloads wl on wl.id = pg.workload_key
-left join disks d on d.id = pg.disk_key and d.state = 'active'
-order by pg.cost_nanos desc, pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.disk_key
+left join disks d on d.id = pg.storage_key
+left join volumes v on v.id = pg.storage_key
+left join billed_names wn on wn.id = pg.workspace_key
+left join billed_names an on an.id = pg.app_key
+left join billed_names ln on ln.id = pg.workload_key
+left join billed_names sn on sn.id = pg.storage_key
+left join billed_names bn on bn.id = pg.build_key
+order by pg.cost_nanos desc, pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key
 `
 
 type CostRowsParams struct {
@@ -188,7 +203,8 @@ type CostRowsParams struct {
 	AfterWorkload  uuid.UUID
 	AfterTask      uuid.UUID
 	AfterCategory  string
-	AfterDisk      uuid.UUID
+	AfterStorage   uuid.UUID
+	AfterBuild     uuid.UUID
 	RowLimit       int32
 }
 
@@ -198,7 +214,8 @@ type CostRowsRow struct {
 	WorkloadKey      uuid.UUID
 	TaskKey          uuid.UUID
 	Category         string
-	DiskKey          uuid.UUID
+	StorageKey       uuid.UUID
+	BuildKey         uuid.UUID
 	CostNanos        int64
 	ContainerNanos   int64
 	CpuNanos         int64
@@ -220,17 +237,14 @@ type CostRowsRow struct {
 	AppName          *string
 	WorkloadName     *string
 	WorkloadKind     *string
-	DiskName         *string
+	StorageName      *string
+	ImageID          *string
+	WorkspaceDeleted bool
+	AppDeleted       bool
+	WorkloadDeleted  bool
+	StorageDeleted   bool
 }
 
-// One page of cost groups, most expensive first, then by key. Groups are
-// the workspace, app and category, and by_workload splits app rows by
-// workload and an app's artifact storage into its own row. Each disk is one
-// group, and the account's seats are one group in no workspace. by_task also splits a container's cost among the attempts that ran
-// in it, each by the time it overlapped an entry; time no attempt used
-// (starting, keeping warm) stays with the workload, and attempts running at
-// once share by their overlap.
-// A deleted app, workspace or disk shows no name.
 func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsRow, error) {
 	rows, err := q.db.Query(ctx, costRows,
 		arg.UserID,
@@ -249,7 +263,8 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 		arg.AfterWorkload,
 		arg.AfterTask,
 		arg.AfterCategory,
-		arg.AfterDisk,
+		arg.AfterStorage,
+		arg.AfterBuild,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -265,7 +280,8 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 			&i.WorkloadKey,
 			&i.TaskKey,
 			&i.Category,
-			&i.DiskKey,
+			&i.StorageKey,
+			&i.BuildKey,
 			&i.CostNanos,
 			&i.ContainerNanos,
 			&i.CpuNanos,
@@ -287,7 +303,12 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 			&i.AppName,
 			&i.WorkloadName,
 			&i.WorkloadKind,
-			&i.DiskName,
+			&i.StorageName,
+			&i.ImageID,
+			&i.WorkspaceDeleted,
+			&i.AppDeleted,
+			&i.WorkloadDeleted,
+			&i.StorageDeleted,
 		); err != nil {
 			return nil, err
 		}
@@ -328,9 +349,10 @@ where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
   and ($7::text = ''
        or ($7::text = 'image-build' and e.category = 'image-build')
        or ($7::text = 'disk' and e.category = 'disk')
+       or ($7::text = 'volume' and e.category = 'volume')
        or ($7::text = 'seats' and e.category = 'seats')
        or ($7::text = 'unattributed' and e.app_id is null
-           and coalesce(e.category, '') not in ('image-build', 'disk', 'seats')))
+           and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 `
 
 type WindowCostParams struct {

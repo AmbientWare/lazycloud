@@ -8,6 +8,7 @@ import type { Schemas } from "@/lib/api/client";
 import { formatCostNanos } from "@/lib/money";
 import type { UsageCostScope, UsageCostWindow } from "@/lib/queries/usage";
 import { CostComponents } from "./CostComponents";
+import { DeletedMark, type DeletedNoun } from "./DeletedMark";
 import { rowKey, UsageRows, useCostRows } from "./UsageRows";
 
 type UsageCostRow = Schemas["UsageCostRow"];
@@ -26,9 +27,10 @@ export function UsageCostBreakdown({
   if (!rows.length) return <PanelEmpty message={`No usage during ${caption}`} className="h-32" />;
   const apps = rows.filter((row) => row.app_id && !row.category);
   const disks = rows.filter((row) => row.category === "disk");
+  const volumes = rows.filter((row) => row.category === "volume");
   const builds = rows.filter((row) => row.category === "image-build");
   const seats = rows.filter((row) => row.category === "seats");
-  const unattributed = rows.filter((row) => !row.app_id && !row.category);
+  const unattributed = rows.filter((row) => row.category === "unattributed");
   return (
     <div className="content-transition min-h-0 lg:flex-1 lg:overflow-y-auto">
       {apps.map((row) => (
@@ -36,12 +38,13 @@ export function UsageCostBreakdown({
           key={rowKey(row)}
           row={row}
           title={row.app_name || "App removed"}
+          deleted={row.app_name && row.app_deleted ? "app" : undefined}
           window={window}
           currency={currency}
           scope={{ groupBy: "workload", appId: row.app_id, workspaceId: row.workspace_id }}
         />
       ))}
-      {(disks.length > 0 || builds.length > 0 || seats.length > 0 || unattributed.length > 0) && (
+      {rows.length > apps.length && (
         <h3 className="border-y border-border/70 bg-muted/15 px-4 py-2 text-xs text-muted-foreground">
           Other usage
         </h3>
@@ -61,6 +64,17 @@ export function UsageCostBreakdown({
           key={rowKey(row)}
           row={row}
           title={row.disk_name ? `Disk ${row.disk_name}` : "Disk removed"}
+          deleted={row.disk_name && row.disk_deleted ? "disk" : undefined}
+          window={window}
+          currency={currency}
+        />
+      ))}
+      {volumes.map((row) => (
+        <UsageGroup
+          key={rowKey(row)}
+          row={row}
+          title={row.volume_name ? `Volume ${row.volume_name}` : "Volume removed"}
+          deleted={row.volume_name && row.volume_deleted ? "volume" : undefined}
           window={window}
           currency={currency}
         />
@@ -72,6 +86,7 @@ export function UsageCostBreakdown({
           title="Image builds"
           window={window}
           currency={currency}
+          scope={{ groupBy: "task", workspaceId: row.workspace_id, category: "image-build" }}
         />
       ))}
       {seats.map((row) => (
@@ -91,12 +106,14 @@ export function UsageCostBreakdown({
 function UsageGroup({
   row,
   title,
+  deleted,
   window,
   currency,
   scope,
 }: {
   row: UsageCostRow;
   title: string;
+  deleted?: DeletedNoun;
   window: UsageCostWindow;
   currency: string;
   scope?: UsageCostScope;
@@ -111,8 +128,14 @@ function UsageGroup({
         <DisclosureChevron className="group-open/cost:rotate-90 group-open/cost:text-brand" />
         <span className="min-w-0 flex-1">
           <span className="font-medium">{title}</span>
-          <span className="ml-3 inline-block text-xs text-muted-foreground">
+          {deleted ? (
+            <span className="ml-1.5">
+              <DeletedMark noun={deleted} />
+            </span>
+          ) : null}
+          <span className="ml-3 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             {row.category === "seats" ? "Account" : row.workspace_name || "Workspace removed"}
+            {row.workspace_name && row.workspace_deleted ? <DeletedMark noun="workspace" /> : null}
           </span>
         </span>
         <span className="font-mono shrink-0 text-xs tabular-nums">

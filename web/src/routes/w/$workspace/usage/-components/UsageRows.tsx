@@ -16,6 +16,7 @@ import {
   type UsageCostScope,
 } from "@/lib/queries/usage";
 import { CostComponents } from "./CostComponents";
+import { DeletedMark } from "./DeletedMark";
 
 type UsageCostRow = Schemas["UsageCostRow"];
 
@@ -39,7 +40,13 @@ export function UsageRows({
         aria-hidden="true"
         className="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(6rem,auto)] gap-3 border-b border-border/50 py-2 pl-9 pr-4 text-xs text-muted-foreground"
       >
-        <span>{scope.groupBy === "task" ? "Run / resource" : "Workload"}</span>
+        <span>
+          {scope.category === "image-build"
+            ? "Build"
+            : scope.groupBy === "task"
+              ? "Run / resource"
+              : "Workload"}
+        </span>
         <span className="text-right">Runtime</span>
         <span className="text-right">Cost</span>
       </div>
@@ -73,16 +80,15 @@ function UsageRow({
       <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_4.5rem_minmax(6rem,auto)] items-center gap-3 py-2.5 pl-5 pr-4 text-xs outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 items-center gap-1.5">
           <DisclosureChevron className="group-open/usage:rotate-90 group-open/usage:text-brand" />
-          <span className="truncate">
-            {row.workload_name ||
-              (row.task_id
-                ? `Run ${shortId(row.task_id)}`
-                : row.workload_id
-                  ? "Workload removed"
-                  : "Compute")}
-          </span>
+          <span className="truncate">{rowTitle(row)}</span>
+          {row.image_id ? (
+            <span className="font-mono shrink-0 text-muted-foreground">{row.image_id}</span>
+          ) : null}
           {row.task_id && row.workload_name ? (
             <span className="font-mono shrink-0 text-muted-foreground">{shortId(row.task_id)}</span>
+          ) : null}
+          {row.workload_name && row.workload_deleted && !row.task_id ? (
+            <DeletedMark noun="workload" />
           ) : null}
         </span>
         <span className="font-mono text-right tabular-nums text-muted-foreground">
@@ -94,7 +100,7 @@ function UsageRow({
       </summary>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 pl-10">
         <CostComponents components={row.components} currency={currency} />
-        {row.task_id && row.workspace_name ? <ViewRun row={row} taskId={row.task_id} /> : null}
+        {row.task_id && canView(row) ? <ViewRun row={row} taskId={row.task_id} /> : null}
       </div>
       {runs ? (
         <UsageRuns
@@ -144,7 +150,7 @@ function UsageRuns({
             {formatCostNanos(row.cost_nanos, currency)}
           </span>
           <span className="text-right">
-            {row.task_id && row.workspace_name ? <ViewRun row={row} taskId={row.task_id} /> : null}
+            {row.task_id && canView(row) ? <ViewRun row={row} taskId={row.task_id} /> : null}
           </span>
         </div>
       ))}
@@ -163,6 +169,20 @@ function ViewRun({ row, taskId }: { row: UsageCostRow; taskId: string }) {
       View run
     </Link>
   );
+}
+
+function rowTitle(row: UsageCostRow): string {
+  if (row.category === "image-build") {
+    if (!row.image_build_id) return "Earlier builds";
+    return row.image_id ? "Build of" : `Build ${shortId(row.image_build_id)}`;
+  }
+  if (row.workload_name) return row.workload_name;
+  if (row.task_id) return `Run ${shortId(row.task_id)}`;
+  return row.workload_id ? "Workload removed" : "Compute";
+}
+
+function canView(row: UsageCostRow): boolean {
+  return Boolean(row.workspace_name) && !row.workspace_deleted;
 }
 
 function runtime(row: UsageCostRow): string {
@@ -189,5 +209,7 @@ export function rowKey(row: UsageCostRow): string {
     row.task_id,
     row.category,
     row.disk_id,
+    row.volume_id,
+    row.image_build_id,
   ].join("|");
 }

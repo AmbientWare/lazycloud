@@ -39,7 +39,8 @@ type costCursor struct {
 	Workload  uuid.UUID `json:"l"`
 	Task      uuid.UUID `json:"t"`
 	Category  string    `json:"g"`
-	Disk      uuid.UUID `json:"d"`
+	Storage   uuid.UUID `json:"d"`
+	Build     uuid.UUID `json:"b"`
 }
 
 func checkWindow(start, end time.Time) error {
@@ -55,11 +56,11 @@ func checkWindow(start, end time.Time) error {
 // Costs is one page of what the account's usage cost, grouped by app or by
 // workload, most expensive first, with the whole window's total. The
 // account pays for every workspace it owns, so rows carry their workspace.
-// Each disk is its own row; volumes are usage without an app, and an app's
-// artifacts are its own row by workload. The account's seats are one row in
-// no workspace, left out when the query names one. Grouping by task splits each
-// workload's container cost among its runs by the time they ran, leaving
-// idle container time on the workload's row.
+// Each disk and each volume is its own row, and an app's artifacts are its
+// own row by workload. The account's seats are one row in
+// no workspace, left out when the query names one. Grouping by task splits
+// image builds by build and each workload's container cost among its runs
+// by the time they ran, leaving idle container time on the workload's row.
 func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apitypes.UsageCostPage, error) {
 	if err := checkWindow(q.Start, q.End); err != nil {
 		return apitypes.UsageCostPage{}, err
@@ -79,8 +80,8 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 			return apitypes.UsageCostPage{}, err
 		}
 		params.HasCursor, params.AfterCost, params.AfterWorkspace = true, c.Cost, c.Workspace
-		params.AfterApp, params.AfterWorkload, params.AfterCategory, params.AfterDisk = c.App, c.Workload, c.Category, c.Disk
-		params.AfterTask = c.Task
+		params.AfterApp, params.AfterWorkload, params.AfterCategory, params.AfterStorage = c.App, c.Workload, c.Category, c.Storage
+		params.AfterTask, params.AfterBuild = c.Task, c.Build
 	}
 	rows, err := b.queries.CostRows(ctx, params)
 	if err != nil {
@@ -101,7 +102,7 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 		last := rows[len(rows)-1]
 		page.NextCursor = new(apitypes.EncodeCursor(costCursor{
 			Cost: last.CostNanos, Workspace: last.WorkspaceKey, App: last.AppKey, Workload: last.WorkloadKey,
-			Task: last.TaskKey, Category: last.Category, Disk: last.DiskKey,
+			Task: last.TaskKey, Category: last.Category, Storage: last.StorageKey, Build: last.BuildKey,
 		}))
 	}
 	for _, r := range rows {
@@ -111,21 +112,19 @@ func (b *Billing) Costs(ctx context.Context, user uuid.UUID, q CostQuery) (apity
 }
 
 func costRow(r CostRowsRow) apitypes.UsageCostRow {
-	out := apitypes.UsageCostRow{CostNanos: r.CostNanos, WorkspaceName: r.WorkspaceName}
+	out := apitypes.UsageCostRow{CostNanos: r.CostNanos}
 	if r.WorkspaceKey != uuid.Nil {
 		id := r.WorkspaceKey
-		out.WorkspaceId = &id
+		out.WorkspaceId, out.WorkspaceName, out.WorkspaceDeleted = &id, r.WorkspaceName, &r.WorkspaceDeleted
 	}
 	if r.AppKey != uuid.Nil {
 		id := r.AppKey
-		out.AppId, out.AppName = &id, r.AppName
+		out.AppId, out.AppName, out.AppDeleted = &id, r.AppName, &r.AppDeleted
 	}
 	if r.WorkloadKey != uuid.Nil {
 		id := r.WorkloadKey
-		out.WorkloadId = &id
-		if out.AppName != nil {
-			out.WorkloadName, out.WorkloadKind = r.WorkloadName, r.WorkloadKind
-		}
+		out.WorkloadId, out.WorkloadDeleted = &id, &r.WorkloadDeleted
+		out.WorkloadName, out.WorkloadKind = r.WorkloadName, r.WorkloadKind
 	}
 	if r.TaskKey != uuid.Nil {
 		id := r.TaskKey
@@ -135,11 +134,20 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 	case categoryImageBuild:
 		c := apitypes.UsageCostCategoryImageBuild
 		out.Category = &c
+		if r.BuildKey != uuid.Nil {
+			id := r.BuildKey
+			out.ImageBuildId, out.ImageId = &id, r.ImageID
+		}
 	case kindDisk:
 		c := apitypes.UsageCostCategoryDisk
 		out.Category = &c
-		id := r.DiskKey
-		out.DiskId, out.DiskName = &id, r.DiskName
+		id := r.StorageKey
+		out.DiskId, out.DiskName, out.DiskDeleted = &id, r.StorageName, &r.StorageDeleted
+	case kindVolume:
+		c := apitypes.UsageCostCategoryVolume
+		out.Category = &c
+		id := r.StorageKey
+		out.VolumeId, out.VolumeName, out.VolumeDeleted = &id, r.StorageName, &r.StorageDeleted
 	case kindSeats:
 		c := apitypes.UsageCostCategorySeats
 		out.Category = &c

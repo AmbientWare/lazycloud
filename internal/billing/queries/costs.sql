@@ -1,11 +1,4 @@
 -- name: CostRows :many
--- One page of cost groups, most expensive first, then by key. Groups are
--- the workspace, app and category, and by_workload splits app rows by
--- workload and an app's artifact storage into its own row. Each disk is one
--- group, and the account's seats are one group in no workspace. by_task also splits a container's cost among the attempts that ran
--- in it, each by the time it overlapped an entry; time no attempt used
--- (starting, keeping warm) stays with the workload, and attempts running at
--- once share by their overlap.
 with entries as (
     select e.*
     from ledger_entries e
@@ -16,9 +9,10 @@ with entries as (
       and (@category::text = ''
            or (@category::text = 'image-build' and e.category = 'image-build')
            or (@category::text = 'disk' and e.category = 'disk')
+           or (@category::text = 'volume' and e.category = 'volume')
            or (@category::text = 'seats' and e.category = 'seats')
            or (@category::text = 'unattributed' and e.app_id is null
-               and coalesce(e.category, '') not in ('image-build', 'disk', 'seats')))
+               and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 ), attempt_spans as (
     select e.id, a.task_id,
            extract(epoch from least(coalesce(a.finished_at, e.ended_at), e.ended_at) - greatest(a.started_at, e.started_at))::float8 as seconds
@@ -46,7 +40,7 @@ with entries as (
     left join (select id, sum(share) as share from runs group by id) r on r.id = e.id
 ), page as (
 select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.workload_key::uuid as workload_key, g.task_key::uuid as task_key,
-       g.category::text as category, g.disk_key::uuid as disk_key,
+       g.category::text as category, g.storage_key::uuid as storage_key, g.build_key::uuid as build_key,
        round(sum(g.cost_nanos))::bigint as cost_nanos,
        round(sum(g.container_nanos))::bigint as container_nanos,
        round(sum(g.cpu_nanos))::bigint as cpu_nanos,
@@ -70,11 +64,13 @@ from (
            (case when @by_workload::bool then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
            coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
-           (case when e.category in ('image-build', 'disk', 'seats') then e.category
+           (case when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and @by_workload::bool then 'artifacts'
                  else '' end)::text as category,
-           (case when e.category = 'disk' then e.source_id
-                 else '00000000-0000-0000-0000-000000000000'::uuid end) as disk_key,
+           (case when e.category in ('disk', 'volume') then e.source_id
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
+           (case when @by_task::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
            e.cost_nanos * p.share as cost_nanos, e.container_nanos * p.share as container_nanos,
            e.cpu_nanos * p.share as cpu_nanos, e.memory_nanos * p.share as memory_nanos, e.gpu_nanos * p.share as gpu_nanos,
            (case when e.source_kind in ('volume', 'artifacts') then e.storage_nanos else 0 end) * p.share as volume_nanos,
@@ -94,24 +90,35 @@ from (
     join entries e on e.id = p.id
     where p.share > 1e-9
 ) g
-group by 1, 2, 3, 4, 5, 6
+group by 1, 2, 3, 4, 5, 6, 7
 having not @has_cursor::bool
     or round(sum(g.cost_nanos)) < @after_cost::bigint
     or (round(sum(g.cost_nanos)) = @after_cost::bigint
-        and (g.workspace_key, g.app_key, g.workload_key, g.task_key, g.category, g.disk_key)
-            > (@after_workspace::uuid, @after_app::uuid, @after_workload::uuid, @after_task::uuid, @after_category::text, @after_disk::uuid))
-order by 7 desc, 1, 2, 3, 4, 5, 6
+        and (g.workspace_key, g.app_key, g.workload_key, g.task_key, g.category, g.storage_key, g.build_key)
+            > (@after_workspace::uuid, @after_app::uuid, @after_workload::uuid, @after_task::uuid, @after_category::text,
+               @after_storage::uuid, @after_build::uuid))
+order by 8 desc, 1, 2, 3, 4, 5, 6, 7
 limit @row_limit
 )
--- A deleted app, workspace or disk shows no name.
-select pg.*, w.name as workspace_name, a.name as app_name, wl.name as workload_name, wl.kind as workload_kind,
-       d.name as disk_name
+select pg.*, wn.name as workspace_name, an.name as app_name,
+       ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
+       bn.name as image_id,
+       coalesce(w.state <> 'active', true)::bool as workspace_deleted,
+       coalesce(a.state = 'deleted', true)::bool as app_deleted,
+       coalesce(wl.desired_state = 'deleted', true)::bool as workload_deleted,
+       coalesce(d.state <> 'active', v.state <> 'active', true)::bool as storage_deleted
 from page pg
 left join workspaces w on w.id = pg.workspace_key
-left join apps a on a.id = pg.app_key and a.state <> 'deleted'
+left join apps a on a.id = pg.app_key
 left join workloads wl on wl.id = pg.workload_key
-left join disks d on d.id = pg.disk_key and d.state = 'active'
-order by pg.cost_nanos desc, pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.disk_key;
+left join disks d on d.id = pg.storage_key
+left join volumes v on v.id = pg.storage_key
+left join billed_names wn on wn.id = pg.workspace_key
+left join billed_names an on an.id = pg.app_key
+left join billed_names ln on ln.id = pg.workload_key
+left join billed_names sn on sn.id = pg.storage_key
+left join billed_names bn on bn.id = pg.build_key
+order by pg.cost_nanos desc, pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key;
 
 -- name: WindowCost :one
 select coalesce(sum(e.cost_nanos), 0)::bigint
@@ -123,9 +130,10 @@ where e.user_id = @user_id and e.started_at >= @start_at and e.started_at < @end
   and (@category::text = ''
        or (@category::text = 'image-build' and e.category = 'image-build')
        or (@category::text = 'disk' and e.category = 'disk')
+       or (@category::text = 'volume' and e.category = 'volume')
        or (@category::text = 'seats' and e.category = 'seats')
        or (@category::text = 'unattributed' and e.app_id is null
-           and coalesce(e.category, '') not in ('image-build', 'disk', 'seats')));
+           and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')));
 
 -- name: CostBuckets :many
 -- Cost per whole bucket from the window's start and invoice line; only

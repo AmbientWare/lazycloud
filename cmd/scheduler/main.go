@@ -185,7 +185,8 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	defer cancelCapacityFleetWake()
 	buildWake, cancelBuildWake := listener.Subscribe(database.ChannelImageBuild, "")
 	defer cancelBuildWake()
-	accounts, cancelAccounts := newAccountLoops(pool, exec, im, store, listener, logger)
+	bill := newBilling(pool, session, logger)
+	accounts, cancelAccounts := newAccountLoops(pool, exec, im, store, bill, listener, logger)
 	defer cancelAccounts()
 	planWake, cancelPlanWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelPlanWake()
@@ -328,7 +329,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			pass: steps(logger, step{what: "image build recovery pass", do: im.Recover})},
 	}
 	loops = append(loops, accounts.loops(t)...)
-	loops = append(loops, newBillingLoops(pool, session, exec, store, logger).loops(t)...)
+	loops = append(loops, (&billingLoops{billing: bill, execution: exec, storage: store, logger: logger}).loops(t)...)
 	for _, l := range loops {
 		pass := l.pass
 		switch l.watch {

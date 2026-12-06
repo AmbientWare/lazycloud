@@ -59,6 +59,13 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 			t.Fatalf("a joined machine priced %d", want)
 		}
 	}
+	builds := apitypes.UsageCostCategoryImageBuild
+	page, err := f.billing.Costs(t.Context(), owner, CostQuery{
+		Start: base.Add(-time.Hour), End: stopped.Add(time.Hour), GroupBy: apitypes.UsageCostGroupTask, Category: &builds, Limit: 50,
+	})
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].ImageBuildId == nil || *page.Rows[0].ImageBuildId != build || page.Rows[0].ImageId == nil {
+		t.Fatalf("image build rows %+v %v", page.Rows, err)
+	}
 	// A GPU container whose model placement never recorded is not priced
 	// as free; it waits.
 	unknown := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: base, stopped: &stopped, cpuMillis: 1000, memoryBytes: 1 << 30})
@@ -184,7 +191,8 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 		len(r.Components) != 1 || r.Components[0].Component != apitypes.UsageCostComponentKindDisk {
 		t.Fatalf("disk row %+v", r)
 	}
-	if r := rows[string(apitypes.UsageCostCategoryUnattributed)]; len(r.Components) != 1 || r.Components[0].Dimension != apitypes.BilledDimensionVolumeStorage {
+	if r := rows[string(apitypes.UsageCostCategoryVolume)]; r.VolumeId == nil || *r.VolumeId != volume || r.VolumeName == nil || *r.VolumeName != "data" ||
+		len(r.Components) != 1 || r.Components[0].Dimension != apitypes.BilledDimensionVolumeStorage {
 		t.Fatalf("volume row %+v", r)
 	}
 	if r := rows["app"]; r.AppId == nil || *r.AppId != rel.app {
@@ -206,6 +214,47 @@ func TestStorageIsMeteredAndShownOnTheUsagePage(t *testing.T) {
 	}
 	if !dimensions[apitypes.BilledDimensionDisk] || !dimensions[apitypes.BilledDimensionVolumeStorage] || series.CostNanos != page.CostNanos {
 		t.Fatalf("series dimensions %v, cost %d against the page's %d", dimensions, series.CostNanos, page.CostNanos)
+	}
+
+	type shown struct {
+		name    string
+		deleted bool
+	}
+	names := func() map[string]shown {
+		t.Helper()
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: start, End: end, GroupBy: apitypes.UsageCostGroupApp, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]shown{}
+		add := func(key string, name *string, deleted *bool) {
+			if name == nil || deleted == nil {
+				t.Fatalf("%s is unnamed in %+v", key, page.Rows)
+			}
+			got[key] = shown{*name, *deleted}
+		}
+		for _, r := range page.Rows {
+			add("workspace", r.WorkspaceName, r.WorkspaceDeleted)
+			switch {
+			case r.DiskId != nil:
+				add("disk", r.DiskName, r.DiskDeleted)
+			case r.VolumeId != nil:
+				add("volume", r.VolumeName, r.VolumeDeleted)
+			case r.AppId != nil:
+				add("app", r.AppName, r.AppDeleted)
+			}
+		}
+		return got
+	}
+	live := names()
+	if len(live) != 4 || live["disk"] != (shown{"root", false}) || live["volume"] != (shown{"data", false}) {
+		t.Fatalf("live names %+v", live)
+	}
+	dbtest.Exec(t, f.pool, "delete from workspaces where id = $1", ws)
+	for key, was := range live {
+		if got := names()[key]; got != (shown{was.name, true}) {
+			t.Fatalf("%s shows %+v once its row went, want %q marked deleted", key, got, was.name)
+		}
 	}
 }
 
