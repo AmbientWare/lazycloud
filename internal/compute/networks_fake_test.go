@@ -61,7 +61,7 @@ type fakeTable struct {
 
 type fakeGroup struct {
 	ID, VPC, Name string
-	Peers         []string
+	Peers         map[string][]string
 	Tags          map[string]string
 }
 
@@ -424,9 +424,9 @@ func (f *fakeVPCs) describeGroups(call awsCall) awsReply {
 			continue
 		}
 		fmt.Fprintf(&b, `<item><ownerId>534742592531</ownerId><groupId>%s</groupId><groupName>%s</groupName><vpcId>%s</vpcId><ipPermissions>`, esc(g.ID), esc(g.Name), esc(g.VPC))
-		if len(g.Peers) > 0 {
-			b.WriteString(`<item><ipProtocol>tcp</ipProtocol><fromPort>12122</fromPort><toPort>12122</toPort><groups>`)
-			for _, p := range g.Peers {
+		for _, port := range sortedKeys(g.Peers) {
+			fmt.Fprintf(&b, `<item><ipProtocol>tcp</ipProtocol><fromPort>%s</fromPort><toPort>%s</toPort><groups>`, port, port)
+			for _, p := range g.Peers[port] {
 				fmt.Fprintf(&b, `<item><userId>534742592531</userId><groupId>%s</groupId></item>`, esc(p))
 			}
 			b.WriteString(`</groups><ipRanges/></item>`)
@@ -448,9 +448,17 @@ func (f *fakeVPCs) authorize(call awsCall) awsReply {
 	if !ok {
 		return notFound("InvalidGroup.NotFound", "security group", call.Form.Get("GroupId"))
 	}
-	if call.Form.Get("IpPermissions.1.FromPort") == "12122" && call.Form.Get("IpPermissions.1.IpProtocol") == "tcp" {
-		for n := 1; call.Form.Has(fmt.Sprintf("IpPermissions.1.Groups.%d.GroupId", n)); n++ {
-			g.Peers = append(g.Peers, call.Form.Get(fmt.Sprintf("IpPermissions.1.Groups.%d.GroupId", n)))
+	for i := 1; call.Form.Get(fmt.Sprintf("IpPermissions.%d.IpProtocol", i)) == "tcp"; i++ {
+		port := call.Form.Get(fmt.Sprintf("IpPermissions.%d.FromPort", i))
+		for n := 1; call.Form.Has(fmt.Sprintf("IpPermissions.%d.Groups.%d.GroupId", i, n)); n++ {
+			peer := call.Form.Get(fmt.Sprintf("IpPermissions.%d.Groups.%d.GroupId", i, n))
+			if slices.Contains(g.Peers[port], peer) {
+				return ec2Error(http.StatusBadRequest, "InvalidPermission.Duplicate", "the specified rule already exists")
+			}
+			if g.Peers == nil {
+				g.Peers = map[string][]string{}
+			}
+			g.Peers[port] = append(g.Peers[port], peer)
 		}
 	}
 	return reply("AuthorizeSecurityGroupIngress", `<return>true</return>`)

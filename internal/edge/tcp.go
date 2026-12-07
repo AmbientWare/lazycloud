@@ -5,9 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -131,19 +129,8 @@ func (e *Edge) relayTCP(ctx context.Context, conn *tls.Conn, tracer trace.Tracer
 		return
 	}
 	defer e.holds.hold(uuid.UUID(container))()
-	req, err := http.NewRequestWithContext(connCtx, http.MethodGet, "http://container/ports/"+strconv.Itoa(port), http.NoBody)
+	tunnel, err := e.portTunnel(connCtx, host, uuid.UUID(container), port)
 	if err != nil {
-		return
-	}
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", TunnelProtocol)
-	resp, err := e.RoundTrip(connCtx, host, uuid.UUID(container), ControlAPI, req)
-	if err != nil {
-		return
-	}
-	tunnel, ok := resp.Body.(io.ReadWriteCloser)
-	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
-		_ = resp.Body.Close()
 		return
 	}
 	pipe(conn, conn, tunnel)

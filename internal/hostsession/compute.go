@@ -2,7 +2,9 @@ package hostsession
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +66,12 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	open := compute.SessionOpen{
 		BootID: hello.GetBootId(), Capacity: capacityIn(hello.GetCapacity()), AgentVersion: hello.GetAgentVersion(),
 		AgentUpdatable: hello.GetUpdatable(), SleptSeconds: hello.GetSleptSeconds(), PeerAddress: hello.GetPeerAddress(),
+	}
+	if address, err := netip.ParseAddrPort(hello.GetPodAddress()); err == nil && address.Addr().IsPrivate() && address.Port() != 0 &&
+		len(hello.GetPodCertificate()) <= compute.MaxPodCertificate {
+		if _, err := x509.ParseCertificate(hello.GetPodCertificate()); err == nil {
+			open.Pods = &compute.PodListener{Address: address, Certificate: hello.GetPodCertificate()}
+		}
 	}
 	if rejected := hello.GetRejectedVersion(); rejected != "" {
 		open.AgentRejected = &rejected

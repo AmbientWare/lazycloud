@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -184,7 +185,22 @@ type SessionOpen struct {
 	// PeerAddress is where other hosts of the region read the host's cached
 	// volume frames, host:port, empty when it serves none.
 	PeerAddress string
+	// Pods is where the agent accepts pod connections from other hosts,
+	// nil when it accepts none.
+	Pods *PodListener
 }
+
+// PodListener is where a host's agent accepts pod connections from other
+// hosts' agents.
+type PodListener struct {
+	Address netip.AddrPort
+	// Certificate is the certificate the agent presents, in DER.
+	Certificate []byte
+}
+
+// MaxPodCertificate bounds a PodListener's certificate, as the hosts table
+// does.
+const MaxPodCertificate = 4096
 
 // OpenSession brings host online with the capacity it reported and returns
 // the epoch that supersedes every earlier session. A joining host becomes
@@ -198,6 +214,11 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 	if err != nil {
 		return 0, fmt.Errorf("open session: %w", err)
 	}
+	var podAddress *string
+	var podCertificate []byte
+	if open.Pods != nil {
+		podAddress, podCertificate = new(open.Pods.Address.String()), open.Pods.Certificate
+	}
 	var epoch int64
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		if err := settleSession(ctx, c.queries.WithTx(tx), uuid.UUID(host), open); err != nil {
@@ -207,6 +228,7 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		epoch, err = c.queries.WithTx(tx).OpenHostSession(ctx, OpenHostSessionParams{
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
 			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, PeerAddress: open.PeerAddress,
+			PodAddress: podAddress, PodCertificate: podCertificate,
 			CpuMillis: open.Capacity.CPUMillis, MemoryBytes: open.Capacity.MemoryBytes,
 			GpuType: open.Capacity.GPUType, GpuCount: gpus, DiskSlots: slots,
 		})

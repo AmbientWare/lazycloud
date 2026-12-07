@@ -1,10 +1,13 @@
 package hostsession_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -119,7 +122,7 @@ func grantsLasting(d time.Duration) func(*hostsession.Config) {
 func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure ...func(*hostsession.Config)) *harness {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost)...)
+	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelPodNames)...)
 	e := execution.NewExecution(pool)
 	c := compute.NewCompute(pool, e, compute.Config{})
 	store := storage.NewStorage(pool, cfg, c)
@@ -139,7 +142,12 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 	}
 	publishManagedImage(t, pool, "3.12")
 	obs := observability.NewObservability(pool, nil, logger)
+	podTickets, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := hostsession.Config{
+		PodTicketKey:   podTickets,
 		TouchInterval:  100 * time.Millisecond,
 		LayerLifetime:  hostsession.LayerLifetime,
 		ReplicaRecheck: hostsession.ReplicaRecheck,
@@ -292,12 +300,17 @@ func receive(t *testing.T, stream hostStream) *hostproto.ServerMessage {
 	got := make(chan *hostproto.ServerMessage, 1)
 	failed := make(chan error, 1)
 	go func() {
-		msg, err := stream.Recv()
-		if err != nil {
-			failed <- err
-			return
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				failed <- err
+				return
+			}
+			if msg.GetInternalNetworks() == nil {
+				got <- msg
+				return
+			}
 		}
-		got <- msg
 	}()
 	select {
 	case msg := <-got:
@@ -632,4 +645,104 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		_, plain := h.startingWith(host, `{"handler": "a:b", "image": {"python_version": "3.12"}}`)
 		failAlone(t, h, open(t, ctx, h.client), plain, map[uuid.UUID]string{volume: "storage grant", disk: "storage grant"})
 	})
+}
+
+func (h *harness) addressPods(container uuid.UUID) {
+	h.t.Helper()
+	tx, err := h.pool.Begin(h.t.Context())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(h.t.Context())) }()
+	var workspace uuid.UUID
+	if err := tx.QueryRow(h.t.Context(), `select workspace_id from containers where id = $1`, container).Scan(&workspace); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := execution.PodsChanged(h.t.Context(), tx, identity.WorkspaceID(workspace)); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := tx.Commit(h.t.Context()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestAHostLearnsThePodsEachContainerReachesByName(t *testing.T) {
+	t.Parallel()
+	public, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, func(c *hostsession.Config) { c.PodTicketKey = public })
+	host, ctx := h.enroll()
+	mine := h.startingPod(host, "pod")
+	h.addressPods(mine)
+	sent := commands(t, open(t, ctx, h.client))
+	const pod = "summarize.reports.internal=198.18.0.1"
+	told := func(what string, containers ...uuid.UUID) {
+		t.Helper()
+		want := map[string]string{}
+		for _, container := range containers {
+			want[container.String()] = pod
+		}
+		for {
+			msg := next(t, sent, func(m *hostproto.ServerMessage) bool { return m.GetInternalNetworks() != nil })
+			if !bytes.Equal(msg.GetInternalNetworks().GetTicketKey(), public) {
+				t.Fatalf("%s: the host was sent ticket key %x; want the server's", what, msg.GetInternalNetworks().GetTicketKey())
+			}
+			got := map[string]string{}
+			for _, network := range msg.GetInternalNetworks().GetNetworks() {
+				var pods []string
+				for _, pod := range network.GetPods() {
+					pods = append(pods, pod.GetName()+"="+pod.GetAddress())
+				}
+				for _, container := range network.GetContainerIds() {
+					got[container] = strings.Join(pods, ",")
+				}
+			}
+			if maps.Equal(got, want) {
+				return
+			}
+			t.Logf("%s: the host was told %v; waiting for %v", what, got, want)
+		}
+	}
+	told("at the start of its session", mine)
+	theirs := h.startingPod(host, "pod")
+	h.addressPods(theirs)
+	told("with a second workspace on the host", mine, theirs)
+	dbtest.Exec(t, h.pool, "update containers set block_network = true where id = $1", mine)
+	if _, err := h.pool.Exec(t.Context(), `select pg_notify($1, $2)`, database.ChannelPodNames, host.String()); err != nil {
+		t.Fatal(err)
+	}
+	told("with a container's network blocked", theirs)
+}
+
+func TestAHostsOpenPodConnectionsKeepTheirContainersInUse(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	container := h.startingPod(host, "pod")
+	stream := open(t, ctx, h.client)
+	report := func(containers ...string) {
+		t.Helper()
+		if err := stream.Send(&hostproto.HostMessage{Body: &hostproto.HostMessage_PodConnections{
+			PodConnections: &hostproto.PodConnections{ContainerIds: containers},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func() bool {
+		var live bool
+		err := h.pool.QueryRow(t.Context(), `select expires_at > now() from container_leases where container_id = $1 and holder_id = $2`,
+			container, host).Scan(&live)
+		return err == nil && live
+	}
+	elsewhere, _ := h.enroll()
+	foreign := h.startingPod(elsewhere, "pod")
+	report(container.String(), uuid.NewString(), foreign.String())
+	testkit.Eventually(t, "a container with pod connections open is held in use", held)
+	if leases := dbtest.One[int](t, h.pool, `select count(*) from container_leases where container_id = $1`, foreign); leases != 0 {
+		t.Fatalf("a host's report holds %d leases on another host's container; want none", leases)
+	}
+	report()
+	testkit.Eventually(t, "a container whose pod connections closed is no longer held", func() bool { return !held() })
 }

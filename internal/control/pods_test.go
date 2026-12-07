@@ -7,6 +7,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 func pod(name string, kind apitypes.PodKind) apitypes.WorkloadSpec {
@@ -56,14 +59,14 @@ func TestPodDefinitionsRejectWhatTheyCannotRun(t *testing.T) {
 			s.Pod.Tcp, s.Authorized = new(true), new(true)
 			return s
 		}(),
-		"docker with a network policy": func() apitypes.WorkloadSpec {
-			s := pod("web", apitypes.PodKindSandbox)
-			s.DockerEnabled, s.Pod.BlockNetwork = new(true), new(true)
-			return s
-		}(),
 		"bad cidr": func() apitypes.WorkloadSpec {
 			s := pod("web", apitypes.PodKindPod)
 			s.Pod.AllowList = &[]string{"example.com"}
+			return s
+		}(),
+		"checkpoint with docker": func() apitypes.WorkloadSpec {
+			s := function("f")
+			s.Checkpoint, s.DockerEnabled = &apitypes.CheckpointSpec{}, new(true)
 			return s
 		}(),
 		"checkpoint without readiness": func() apitypes.WorkloadSpec {
@@ -124,5 +127,59 @@ func TestWorkloadsOfEveryKindReadTheirActiveRelease(t *testing.T) {
 	var kind string
 	if err := pool.QueryRow(t.Context(), "select w.kind from workloads w join releases r on r.workload_id = w.id where r.id = $1", prepared.Id).Scan(&kind); err != nil || kind != "sandbox" {
 		t.Fatalf("prepared kind %q, %v", kind, err)
+	}
+}
+
+func TestAPodKeepsItsAddressAndNoOtherPodEverTakesIt(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	addresses := func() map[string]int {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), `
+select w.name, p.index from pod_addresses p join workloads w on w.id = p.workload_id where p.workspace_id = $1`, uuid.UUID(ws))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]int{}
+		for rows.Next() {
+			var name string
+			var index int
+			if err := rows.Scan(&name, &index); err != nil {
+				t.Fatal(err)
+			}
+			out[name] = index
+		}
+		return out
+	}
+	deploy(t, c, ws, false, pod("web", apitypes.PodKindPod), function("summarize"))
+	if got := addresses(); len(got) != 1 || got["web"] != 1 {
+		t.Fatalf("after the first deploy the addresses are %v; want only the pod, at 1", got)
+	}
+	deploy(t, c, ws, false, pod("web", apitypes.PodKindPod), pod("db", apitypes.PodKindPod))
+	if got := addresses(); len(got) != 2 || got["web"] != 1 || got["db"] != 2 {
+		t.Fatalf("after a second pod the addresses are %v; want web kept at 1 and db at 2", got)
+	}
+	db, err := c.FindWorkload(t.Context(), ws, WorkloadRef{App: "reports", Kind: apitypes.WorkloadKindPod, Name: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteWorkload(t.Context(), ws, db); err != nil {
+		t.Fatal(err)
+	}
+	deploy(t, c, ws, false, pod("cache", apitypes.PodKindPod))
+	if got := addresses(); got["web"] != 1 || got["cache"] != 3 {
+		t.Fatalf("after db was deleted the addresses are %v; want web kept at 1 and cache at 3, not db's", got)
+	}
+	last := 1<<(32-hostproto.PodAddresses().Bits()) - 2
+	dbtest.Exec(t, pool, `update pod_addresses set index = $2 where workspace_id = $1 and index = 3`, uuid.UUID(ws), last)
+	prune := false
+	_, err = c.Deploy(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{pod("queue", apitypes.PodKindPod)}, Prune: &prune})
+	if !errors.Is(err, execution.ErrPodAddressesExhausted) {
+		t.Fatalf("a deploy past the workspace's last address returned %v; want it refused as a reached limit", err)
+	}
+	if got := addresses(); len(got) != 3 {
+		t.Fatalf("the refused deploy left the addresses %v; want the pod not deployed", got)
 	}
 }

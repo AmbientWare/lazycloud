@@ -22,6 +22,9 @@ const payloadSeparator = "\n"
 const (
 	// ChannelHost wakes the session serving a host; payload is the host id.
 	ChannelHost Channel = "lc_host"
+	// ChannelPodNames wakes the session serving a host to name its
+	// containers' pods again; payload is the host id.
+	ChannelPodNames Channel = "lc_pod_names"
 	// ChannelExecution wakes execution planning; payload is a release id.
 	ChannelExecution Channel = "lc_execution"
 	// ChannelTask wakes waiters on a task; payload is the task id.

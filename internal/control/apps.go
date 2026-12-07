@@ -130,6 +130,9 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 			if err := database.Notify(ctx, tx, database.ChannelExecution, id.String()); err != nil {
 				return err
 			}
+			if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
+				return err
+			}
 		}
 		if state == AppActive {
 			releases, err := q.ActiveReleasesOfApp(ctx, id)

@@ -2,8 +2,13 @@ package hostproto
 
 import (
 	"bufio"
+	"context"
+	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"strings"
+	"sync"
 )
 
 // BufferedConn is a connection whose first bytes were already read into
@@ -42,4 +47,49 @@ func LoopbackAddress(address string) bool {
 func LocalName(host string) bool {
 	name := strings.ToLower(host)
 	return LoopbackAddress(name) || strings.HasSuffix(name, ".localhost")
+}
+
+// Stream is a connection each end of which can stop sending while it still
+// receives.
+type Stream interface {
+	io.ReadWriteCloser
+	CloseWrite() error
+}
+
+// Splice copies between a and b until both directions end or ctx does, and
+// closes both. When one stops sending, the other is told so and may still
+// answer.
+func Splice(ctx context.Context, a, b Stream) {
+	stop := context.AfterFunc(ctx, func() {
+		_ = a.Close()
+		_ = b.Close()
+	})
+	defer stop()
+	var copies sync.WaitGroup
+	copies.Go(func() {
+		_, _ = io.Copy(b, a)
+		_ = b.CloseWrite()
+	})
+	copies.Go(func() {
+		_, _ = io.Copy(a, b)
+		_ = a.CloseWrite()
+	})
+	copies.Wait()
+	_ = a.Close()
+	_ = b.Close()
+}
+
+// RouteSource is the address this machine sends from to reach address, a
+// host:port. It dials UDP, which sends nothing and only picks the route.
+func RouteSource(ctx context.Context, network, address string) (netip.Addr, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("find the route to %s: %w", address, err)
+	}
+	defer func() { _ = conn.Close() }()
+	local, err := netip.ParseAddrPort(conn.LocalAddr().String())
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("read the route's address: %w", err)
+	}
+	return local.Addr().Unmap(), nil
 }

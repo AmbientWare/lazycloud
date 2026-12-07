@@ -47,6 +47,8 @@ type session struct {
 	layersListed bool
 	live         map[execution.ContainerID]bool
 	networks     map[execution.ContainerID]int32
+	names        *hostproto.InternalNetworks
+	namesStale   bool
 	reserve      *reserveAttempt
 	builds       watch
 	platform     platformState
@@ -127,6 +129,8 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 
 	wake, unsubscribe := s.listener.Subscribe(database.ChannelHost, host.String())
 	defer unsubscribe()
+	podNames, unsubscribePodNames := s.listener.Subscribe(database.ChannelPodNames, host.String())
+	defer unsubscribePodNames()
 	epoch, err := s.compute.OpenSession(ctx, host, sessionOpenIn(hello))
 	if err != nil {
 		return s.grpcError(ctx, err)
@@ -138,7 +142,7 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 			running: slices.Compact(slices.Sorted(slices.Values(hello.GetRunningPlatformImages()))),
 			granted: map[string]layerGrant{}, failed: map[string]platformFailure{},
 		},
-		starts: map[execution.ContainerID]*pendingStart{}}
+		starts: map[execution.ContainerID]*pendingStart{}, namesStale: true}
 	defer sess.builds.set(s.listener)
 	defer sess.replicas.set(s.listener)
 	defer func() {
@@ -200,6 +204,8 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 				return err
 			}
 			continue
+		case <-podNames:
+			sess.namesStale = true
 		case <-sess.builds.wake:
 		case <-sess.again:
 		case <-sess.replicas.wake:
@@ -217,6 +223,7 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 			if err := sess.offerUpdate(ctx); err != nil {
 				return err
 			}
+			sess.namesStale = true
 		}
 		// An Ack that has already arrived settles its grant before sync
 		// would send it again.
@@ -255,6 +262,19 @@ func (sess *session) handle(ctx context.Context, msg *hostproto.HostMessage) err
 			}
 		}
 		return sess.sendActions(actions)
+	case *hostproto.HostMessage_PodConnections:
+		containers := make([]execution.ContainerID, 0, len(body.PodConnections.GetContainerIds()))
+		for _, raw := range body.PodConnections.GetContainerIds() {
+			id, err := uuid.Parse(raw)
+			if err != nil {
+				return status.Error(codes.InvalidArgument, "a pod connection names no container")
+			}
+			containers = append(containers, execution.ContainerID(id))
+		}
+		if err := sess.server.execution.HoldPodConnections(ctx, sess.host, containers); err != nil {
+			return sess.server.grpcError(ctx, err)
+		}
+		return nil
 	case *hostproto.HostMessage_Metrics:
 		sess.server.offerMetrics(sess.host, body.Metrics)
 		return nil
@@ -339,6 +359,7 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		}
 	}
 	sess.endStarts(ctx, starting)
+	sess.namesStale = sess.namesStale || len(starting) > 0
 	if sess.builds.set(sess.server.listener, slices.Sorted(maps.Keys(cache.waits))...) {
 		select {
 		case sess.again <- struct{}{}:
@@ -376,6 +397,9 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		return err
 	}
 	sess.sent = derived
+	if err := sess.syncInternal(ctx); err != nil {
+		return err
+	}
 	if err := sess.syncReserve(ctx); err != nil {
 		return err
 	}
@@ -532,9 +556,12 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		diskLimit = int64(*start.Spec.Resources.DiskMib) << 20
 	}
 	trace := s.startTrace(ctx, cache, start.Workspace, image.Reference)
-	restore, err := s.restoreOut(ctx, start.Container)
-	if err != nil {
-		return nil, layerGrant{}, err
+	checkpointable := execution.Checkpointable(start.Kind, start.Purpose, start.Spec)
+	var restore *hostproto.SnapshotRestore
+	if checkpointable {
+		if restore, err = s.restoreOut(ctx, start.Container); err != nil {
+			return nil, layerGrant{}, err
+		}
 	}
 	var function *hostproto.FunctionWorkload
 	var pod *hostproto.PodWorkload
@@ -567,9 +594,9 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		},
 		Function:       function,
 		Pod:            pod,
-		Docker:         start.Spec.DockerEnabled != nil && *start.Spec.DockerEnabled,
+		Docker:         execution.DockerEnabled(start.Spec),
 		Restore:        restore,
-		Checkpointable: execution.Checkpointable(start.Kind, start.Purpose, start.Spec),
+		Checkpointable: checkpointable,
 		Disks:          disksOut(start.Spec),
 		Http:           http,
 		Environment:    env,

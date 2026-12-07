@@ -140,11 +140,13 @@ func checkNetworkShape(t *testing.T, client *ec2.Client, region, fleet string, n
 	if aws.ToString(group.GroupName) != fleet+"-node" {
 		t.Errorf("security group named %s", aws.ToString(group.GroupName))
 	}
-	if !slices.ContainsFunc(group.IpPermissions, func(p ec2types.IpPermission) bool {
-		return aws.ToInt32(p.FromPort) == 12122 && aws.ToInt32(p.ToPort) == 12122 && aws.ToString(p.IpProtocol) == "tcp" &&
-			len(p.UserIdGroupPairs) == 1 && aws.ToString(p.UserIdGroupPairs[0].GroupId) == network.SecurityGroupID
-	}) {
-		t.Errorf("no peer ingress rule: %+v", group.IpPermissions)
+	for _, port := range []int32{12122, 12123} {
+		if !slices.ContainsFunc(group.IpPermissions, func(p ec2types.IpPermission) bool {
+			return aws.ToInt32(p.FromPort) == port && aws.ToInt32(p.ToPort) == port && aws.ToString(p.IpProtocol) == "tcp" &&
+				len(p.UserIdGroupPairs) == 1 && aws.ToString(p.UserIdGroupPairs[0].GroupId) == network.SecurityGroupID
+		}) {
+			t.Errorf("no ingress rule for peer port %d: %+v", port, group.IpPermissions)
+		}
 	}
 	if !slices.ContainsFunc(group.IpPermissionsEgress, func(p ec2types.IpPermission) bool {
 		return aws.ToString(p.IpProtocol) == "-1" && slices.ContainsFunc(p.IpRanges, func(r ec2types.IpRange) bool { return aws.ToString(r.CidrIp) == "0.0.0.0/0" })

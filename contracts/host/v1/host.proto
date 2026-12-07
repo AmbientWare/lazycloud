@@ -146,7 +146,15 @@ message HostMessage {
     // Spans the host recorded in traces the server sampled. The agent sends
     // them while the session's queue has room and drops them otherwise.
     Traces traces = 130;
+    PodConnections pod_connections = 140;
   }
+}
+
+// PodConnections is every container of the host that has a pod connection
+// open from a container, sent when the set changes and again every few
+// seconds while it is not empty. The server keeps those containers in use.
+message PodConnections {
+  repeated string container_ids = 1;
 }
 
 // Traces is spans of the host's agent and snapshotter: one OTLP
@@ -215,6 +223,12 @@ message Hello {
   // The private address other hosts of the region reach the host's volume
   // cache on, as host:port; empty when the host serves none.
   string peer_address = 74;
+  // Where the agent accepts pod connections from other hosts of the region,
+  // as host:port; empty when it accepts none.
+  string pod_address = 75;
+  // The certificate the agent presents there, in DER, which it makes anew
+  // each time it starts.
+  bytes pod_certificate = 76;
   // The images the agent runs on its own, such as its image builder and
   // volume mount image, by digest. The server answers with PlatformImages.
   repeated string platform_images = 110;
@@ -357,6 +371,7 @@ message ServerMessage {
     UpdateNetwork network = 90;
     SnapshotContainer snapshot = 91;
     PublishFilesystem publish_filesystem = 92;
+    InternalNetworks internal_networks = 93;
     LayerGrants layer_grants = 100;
     PlatformImages platform_images = 110;
   }
@@ -369,6 +384,30 @@ message UpdateNetwork {
   // Orders the container's policy changes; the host reports the newest it
   // applied in ContainerReport.network_version.
   int32 version = 90;
+}
+
+// InternalNetworks replaces, for every container of the host, the pods it
+// reaches by name. A container that no network lists reaches none.
+message InternalNetworks {
+  repeated InternalNetwork networks = 1;
+  // The Ed25519 public key that verifies the tickets of pod connections
+  // other hosts' agents open to this one.
+  bytes ticket_key = 2;
+}
+
+// InternalNetwork is the pods of one workspace and the host's containers of
+// that workspace that may reach them.
+message InternalNetwork {
+  repeated string container_ids = 1;
+  repeated InternalPod pods = 2;
+}
+
+message InternalPod {
+  // The name containers resolve, such as web.shop.internal.
+  string name = 1;
+  // The address the name resolves to in every container of the workspace.
+  // It routes nowhere: the host's agent takes connections to it.
+  string address = 2;
 }
 
 // SnapshotContainer checkpoints a running container's memory and writable

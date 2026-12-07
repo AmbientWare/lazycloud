@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -20,6 +21,9 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if err := resolveDisks(spec, out); err != nil {
 		return err
 	}
+	if spec.Checkpoint != nil && execution.DockerEnabled(spec) {
+		return invalid("checkpoint_enabled cannot be combined with docker_enabled: " + execution.DockerNotCheckpointable)
+	}
 	if spec.Pod == nil {
 		if spec.Handler == nil {
 			return invalid("handler is required")
@@ -30,11 +34,7 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 		return nil
 	}
 	p := *spec.Pod
-	docker := spec.DockerEnabled != nil && *spec.DockerEnabled
-	limited := (p.BlockNetwork != nil && *p.BlockNetwork) || (p.AllowList != nil && len(*p.AllowList) > 0)
 	switch {
-	case docker && limited:
-		return invalid("docker_enabled cannot be combined with block_network or allow_list: nested containers would bypass the policy")
 	case !p.Kind.Valid():
 		return invalid(fmt.Sprintf("unknown pod kind %q", p.Kind))
 	case spec.Handler != nil:

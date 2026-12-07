@@ -120,6 +120,9 @@ func (e *Execution) CreateInstance(ctx context.Context, workspace identity.Works
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "the workload is deleted or its app is paused"}
 		}
 		spec := row.Spec
+		if req.Snapshot != nil && DockerEnabled(spec) {
+			return apitypes.Invalid("a snapshot of a container with docker_enabled cannot be restored: %s", DockerNotCheckpointable)
+		}
 		params, err := instanceParams(workspace, row, spec, req)
 		if err != nil {
 			return err
@@ -363,16 +366,9 @@ func ParseNetworkPolicy(block bool, allow []string) (NetworkPolicy, error) {
 // host, which applies it.
 func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, container ContainerID, policy NetworkPolicy) (NetworkPolicy, error) {
 	var out NetworkPolicy
-	route, err := e.Route(ctx, container)
-	if err != nil {
-		return NetworkPolicy{}, err
-	}
-	if (policy.Block || len(policy.Allow) > 0) && route.Spec.DockerEnabled != nil && *route.Spec.DockerEnabled {
-		return NetworkPolicy{}, apitypes.Invalid("a container with docker_enabled cannot limit its network: nested containers would bypass the policy")
-	}
 	var placed bool
 	var version int32
-	err = pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		row, err := e.queries.WithTx(tx).SetContainerNetwork(ctx, SetContainerNetworkParams{
 			BlockNetwork: policy.Block, AllowList: policy.Allow, ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
 		})

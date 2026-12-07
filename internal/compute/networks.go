@@ -14,11 +14,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 const (
 	networkCIDR = "10.86.0.0/16"
-	peerPort    = 12122
 	tagStackID  = "aws:cloudformation:stack-id"
 )
 
@@ -266,21 +267,26 @@ func (c *Compute) ensureSecurityGroup(ctx context.Context, client *ec2.Client, v
 		group.GroupId = created.GroupId
 	}
 	id := aws.ToString(group.GroupId)
-	if slices.ContainsFunc(group.IpPermissions, func(p ec2types.IpPermission) bool {
-		return aws.ToString(p.IpProtocol) == "tcp" && aws.ToInt32(p.FromPort) == peerPort && aws.ToInt32(p.ToPort) == peerPort &&
-			slices.ContainsFunc(p.UserIdGroupPairs, func(g ec2types.UserIdGroupPair) bool { return aws.ToString(g.GroupId) == id })
-	}) {
+	var missing []ec2types.IpPermission
+	for _, port := range []int32{hostproto.VolumePeerPort, hostproto.PodPort} {
+		if !slices.ContainsFunc(group.IpPermissions, func(p ec2types.IpPermission) bool {
+			return aws.ToString(p.IpProtocol) == "tcp" && aws.ToInt32(p.FromPort) == port && aws.ToInt32(p.ToPort) == port &&
+				slices.ContainsFunc(p.UserIdGroupPairs, func(g ec2types.UserIdGroupPair) bool { return aws.ToString(g.GroupId) == id })
+		}) {
+			missing = append(missing, ec2types.IpPermission{
+				IpProtocol: aws.String("tcp"), FromPort: aws.Int32(port), ToPort: aws.Int32(port),
+				UserIdGroupPairs: []ec2types.UserIdGroupPair{{GroupId: aws.String(id)}},
+			})
+		}
+	}
+	if len(missing) == 0 {
 		return id, nil
 	}
 	if _, err := client.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
-		GroupId: aws.String(id),
-		IpPermissions: []ec2types.IpPermission{{
-			IpProtocol: aws.String("tcp"), FromPort: aws.Int32(peerPort), ToPort: aws.Int32(peerPort),
-			UserIdGroupPairs: []ec2types.UserIdGroupPair{{GroupId: aws.String(id)}},
-		}},
+		GroupId: aws.String(id), IpPermissions: missing,
 		TagSpecifications: c.networkTags(ec2types.ResourceTypeSecurityGroupRule, name),
 	}); err != nil {
-		return "", refusedOr(err, "admit the volume peer port in %s", id)
+		return "", refusedOr(err, "admit the host peer ports in %s", id)
 	}
 	return id, nil
 }

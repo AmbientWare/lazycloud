@@ -6,6 +6,7 @@ package hostsession
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -58,6 +59,9 @@ type Config struct {
 	// GrantAckWait is how long a host may take to confirm a storage grant
 	// before it is sent again; GrantAckWait in production.
 	GrantAckWait time.Duration
+	// PodTicketKey verifies the tickets the edge signs for pod connections
+	// between hosts; every session hands it to its host.
+	PodTicketKey ed25519.PublicKey
 	// Secrets resolves the secrets each start carries.
 	Secrets *secrets.Secrets
 	// ContainerAPI serves container API requests; see api.NewContainerHandler.
@@ -81,6 +85,9 @@ type Config struct {
 func (c Config) Validate() error {
 	if c.GrantAckWait <= 0 {
 		return fmt.Errorf("hostsession: the grant acknowledgement wait must be positive, not %s", c.GrantAckWait)
+	}
+	if len(c.PodTicketKey) != ed25519.PublicKeySize {
+		return errors.New("hostsession: the pod ticket key must be an Ed25519 public key")
 	}
 	return nil
 }
@@ -107,7 +114,7 @@ type Server struct {
 }
 
 // NewServer returns the host service. listener must listen on
-// database.ChannelHost and database.ChannelClaim.
+// database.ChannelHost, database.ChannelPodNames and database.ChannelClaim.
 func NewServer(c *compute.Compute, e *execution.Execution, s *storage.Storage, im *images.Images, listener *database.Listener, config Config, logger *slog.Logger) (*Server, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err

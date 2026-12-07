@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
@@ -44,6 +46,8 @@ type Config struct {
 	// hosts missing from the route table start; MissReloadInterval in
 	// production.
 	MissReloadInterval time.Duration
+	// PodTicketKey signs the tickets of pod connections between hosts.
+	PodTicketKey ed25519.PrivateKey
 }
 
 // FailureCheckInterval is Config.FailureCheckInterval in production.
@@ -64,6 +68,9 @@ func (c Config) validate() error {
 	}
 	if c.MissReloadInterval <= 0 {
 		return fmt.Errorf("edge: the miss reload interval must be positive, not %s", c.MissReloadInterval)
+	}
+	if len(c.PodTicketKey) != ed25519.PrivateKeySize {
+		return errors.New("edge: the pod ticket key must be an Ed25519 private key")
 	}
 	return nil
 }
@@ -95,6 +102,8 @@ type Edge struct {
 	relay          *relaying
 	tcp            tcpURLs
 	tcpTargets     tcpTargets
+	podTicketKey   ed25519.PrivateKey
+	podRelays      hostproto.Shares[identity.WorkspaceID]
 	podWaits       podWaits
 	holds          containerHolds
 	records        chan requestRecord
@@ -130,14 +139,15 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	e := &Edge{
 		id: uuid.New(), pool: pool, session: cfg.SessionPool, queries: New(pool), identity: id, execution: exec, listener: listener,
 		urls: urls, domains: cfg.Domains, logger: logger, failureCheck: cfg.FailureCheckInterval, requestFlush: cfg.RequestFlush, missReload: cfg.MissReloadInterval,
-		releases:  map[uuid.UUID]*release{},
-		versions:  map[versionKey]uuid.UUID{},
-		workloads: map[uuid.UUID]*workloadState{},
-		loads:     map[uuid.UUID]*releaseLoad{},
-		misses:    map[uuid.UUID]time.Time{},
-		refresh:   make(chan uuid.UUID, refreshQueue),
-		publish:   make(chan struct{}, 1),
-		records:   make(chan requestRecord, requestQueue),
+		releases:     map[uuid.UUID]*release{},
+		versions:     map[versionKey]uuid.UUID{},
+		workloads:    map[uuid.UUID]*workloadState{},
+		loads:        map[uuid.UUID]*releaseLoad{},
+		misses:       map[uuid.UUID]time.Time{},
+		refresh:      make(chan uuid.UUID, refreshQueue),
+		publish:      make(chan struct{}, 1),
+		records:      make(chan requestRecord, requestQueue),
+		podTicketKey: cfg.PodTicketKey,
 	}
 	e.auth.entries = map[authKey]time.Time{}
 	e.holds.first = make(chan struct{}, 1)

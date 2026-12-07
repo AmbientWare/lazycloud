@@ -18,6 +18,13 @@ service HostData {
   // Forward carries one request and its response. Bodies stream in both
   // directions under gRPC's per-stream flow control.
   rpc Forward(stream ForwardUp) returns (stream ForwardDown);
+  // ConnectPod opens one connection from a container on the host to a pod
+  // port of the container's workspace. The edge wakes the pod, holds one of
+  // its containers until the call ends and answers with the route. The
+  // agent then reaches the route's host itself and ends the call, after
+  // which that host's agent reports the pod in use, or it sends relay and
+  // the bytes travel on the call.
+  rpc ConnectPod(stream PodConnectUp) returns (stream PodConnectDown);
 }
 
 // EdgeRelay lets an edge reach a host whose data connection another server
@@ -26,6 +33,52 @@ service HostData {
 // metadata and authenticates with the calling edge's id and token.
 service EdgeRelay {
   rpc Forward(stream ForwardDown) returns (stream ForwardUp);
+}
+
+message PodConnectUp {
+  oneof body {
+    PodConnect connect = 1;
+    // The agent could not reach the route's host. The edge opens the pod
+    // port and data follows in both directions.
+    PodRelay relay = 2;
+    bytes data = 3;
+    // The connecting container closed its half.
+    End end = 4;
+  }
+}
+
+message PodConnect {
+  // The container that connects.
+  string container_id = 1;
+  // The pod's address in its workspace, as InternalPod names it.
+  string address = 2;
+  int32 port = 3;
+}
+
+message PodRelay {}
+
+message PodConnectDown {
+  oneof body {
+    PodRoute route = 1;
+    bytes data = 2;
+    // The pod closed its half.
+    End end = 3;
+  }
+}
+
+message PodRoute {
+  // The pod container that takes the connection.
+  string container_id = 1;
+  // Where the agent of that container's host accepts pod connections, as
+  // host:port. Empty when the calling host cannot reach it, which leaves
+  // only relay.
+  string address = 2;
+  // The certificate that agent presents, in DER. The caller trusts it
+  // alone.
+  bytes certificate = 3;
+  // Admits one connection to container_id on the port, for a short time;
+  // InternalNetworks carries the key that agent checks it with.
+  bytes ticket = 4;
 }
 
 message ListenRequest {}
