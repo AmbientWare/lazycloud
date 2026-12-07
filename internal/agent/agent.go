@@ -108,8 +108,10 @@ type Config struct {
 	// production.
 	OCIRuntime string
 	// AllowPrivilegedDocker lets docker_enabled containers run privileged
-	// under a runtime other than runsc, where they hold the host kernel's
-	// full privilege. Only hosts serving trusted tenants set it.
+	// under a runtime other than runsc. They hold the host kernel's full
+	// privilege there, so no tenant rule holds for them: they can remove
+	// their network filter and their limits. Only hosts serving trusted
+	// tenants set it.
 	AllowPrivilegedDocker bool
 	// GeeseFSPath is the pinned GeeseFS binary that mounts workspace volume
 	// buckets; empty means the host mounts no volumes.
@@ -121,8 +123,11 @@ type Config struct {
 	// get, which opens cached objects in place of the mount's files; empty
 	// gives none.
 	VolumeCacheLib string
-	// BuildNetwork is the Docker network image builds run on. It must reach
-	// the platform registry and the base images' registries.
+	// BuildNetwork is the Docker network image builds run on; empty is a
+	// bridge network the agent creates for them. It must reach the platform
+	// registry and the base images' registries, and it is never the
+	// workloads' network: a build step would take an address there that
+	// the agent knows no container by.
 	BuildNetwork string
 	// Limits caps the offered capacity.
 	Limits Limits
@@ -155,6 +160,7 @@ type Agent struct {
 	cfg             Config
 	log             *slog.Logger
 	docker          *client.Client
+	dockerRefusal   string
 	identity        identity
 	capacity        *hostproto.Capacity
 	topology        cpu.Topology
@@ -162,6 +168,9 @@ type Agent struct {
 	sources         *sourceCache
 	images          *imageCache
 	peerAddress     string
+	pods            *podEndpoint
+	buildNetwork    string
+	buildResolvers  string
 	platform        *platformImages
 	volumes         *volumes
 	layers          *layerSources
@@ -268,7 +277,8 @@ func Run(ctx context.Context, cfg Config) error {
 	offered := resolveOffer(machine, cfg.Limits)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
-	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker)}, offered.checks...)
+	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
+	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker), dockerEnabled}, offered.checks...)
 	var metadata *imds.Client
 	if cfg.IMDSEndpoint != "" {
 		metadata = newIMDS(cfg.IMDSEndpoint)
@@ -310,11 +320,16 @@ func Run(ctx context.Context, cfg Config) error {
 	drainAfterStop := context.AfterFunc(ctx, func() { time.AfterFunc(drainTimeout, endDrain) })
 	defer drainAfterStop()
 	httpClient := &http.Client{}
+	route, err := routeHost(ctx, cfg)
+	if err != nil {
+		cfg.Logger.Warn("the host's own address is unknown; other hosts reach neither its volume cache nor its pods directly", "error", err)
+	}
 	a := &Agent{
 		cfg:             cfg,
 		log:             cfg.Logger,
-		peerAddress:     peerAddress(ctx, cfg),
+		peerAddress:     peerAddress(cfg, route),
 		docker:          docker,
+		dockerRefusal:   dockerRefusal,
 		identity:        id,
 		capacity:        offered.capacity,
 		topology:        machine.topology,
@@ -348,6 +363,9 @@ func Run(ctx context.Context, cfg Config) error {
 		publishes:       make(chan struct{}, maxPublishes),
 		operations:      make(map[string]struct{}),
 	}
+	if a.pods, err = newPodEndpoint(a, hostproto.NewHostDataClient(traffic)); err != nil {
+		return err
+	}
 	a.volumes = newVolumes(a)
 	defer a.volumes.close()
 	snapshotter, err := layersource.Dial(layersource.Socket)
@@ -379,6 +397,18 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := a.removeBuildContainers(ctx); err != nil {
 		return err
 	}
+	builds, err := a.ensureBuildNetwork(ctx)
+	if err != nil {
+		return err
+	}
+	if err := a.pods.open(ctx, builds, route, cfg.CloudHostID != ""); err != nil {
+		if cfg.CloudHostID != "" {
+			return fmt.Errorf("take the containers' pod connections: %w", err)
+		}
+		a.log.Warn("this host's containers reach no pods by name", "error", err)
+	}
+	a.goOwned(a.pods.reconcile)
+	a.goOwned(a.pods.keepUsed)
 	if err := a.adopt(ctx); err != nil {
 		return err
 	}
@@ -399,7 +429,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a.goOwned(a.pruneExited)
 	a.goOwned(func(ctx context.Context) { a.layers.refreshLoop(ctx, a.log) })
-	data := &dataLink{a: a, client: hostproto.NewHostDataClient(traffic)}
+	data := &dataLink{a: a, client: a.pods.client}
 	a.goOwned(data.run)
 	a.goOwned(a.sampleUsage)
 	a.goOwned(a.releaseLoop)
@@ -442,6 +472,19 @@ func dockerCheck(ctx context.Context, docker *client.Client) *hostproto.Prefligh
 				"start Docker and check that docker info works")
 		}
 	}
+}
+
+func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) (string, *hostproto.PreflightCheck) {
+	var refusal string
+	if info, err := docker.Info(ctx, client.InfoOptions{}); err != nil {
+		refusal = "Docker's runtimes are unknown: " + err.Error()
+	} else {
+		refusal = dockerRefusal(cfg.OCIRuntime, cfg.AllowPrivilegedDocker, slices.Collect(maps.Keys(info.Info.Runtimes)))
+	}
+	if refusal != "" {
+		return refusal, &hostproto.PreflightCheck{Name: "docker-enabled", Message: refusal, Severity: severityWarning}
+	}
+	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
 }
 
 func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
@@ -602,24 +645,21 @@ var (
 	ErrPreflightFailed = errors.New("preflight failed")
 )
 
-func peerAddress(ctx context.Context, cfg Config) string {
-	if cfg.GeeseFSPath == "" {
+func peerAddress(cfg Config, route string) string {
+	if cfg.GeeseFSPath == "" || route == "" {
 		return ""
 	}
+	return net.JoinHostPort(route, strconv.Itoa(hostproto.VolumePeerPort))
+}
+
+func routeHost(ctx context.Context, cfg Config) (string, error) {
 	server := cfg.Server
 	if _, _, err := net.SplitHostPort(server); err != nil {
 		server = net.JoinHostPort(server, "443")
 	}
-	// A UDP dial sends nothing; it only picks the route's source address.
-	conn, err := (&net.Dialer{}).DialContext(ctx, "udp", server)
+	source, err := hostproto.RouteSource(ctx, "udp", server)
 	if err != nil {
-		cfg.Logger.Warn("the host's peer address is unknown; it serves no volume peers", "server", cfg.Server, "error", err)
-		return ""
+		return "", err
 	}
-	defer func() { _ = conn.Close() }()
-	host, _, err := net.SplitHostPort(conn.LocalAddr().String())
-	if err != nil {
-		return ""
-	}
-	return net.JoinHostPort(host, strconv.Itoa(layersource.VolumePeerPort))
+	return source.String(), nil
 }

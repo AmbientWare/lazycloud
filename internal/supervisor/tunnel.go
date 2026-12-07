@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -17,11 +15,6 @@ import (
 
 // TunnelProtocol is the Upgrade token of SSH and port tunnels.
 const TunnelProtocol = "lazycloud-tunnel"
-
-type stream interface {
-	io.ReadWriteCloser
-	CloseWrite() error
-}
 
 func hasToken(header http.Header, name, token string) bool {
 	for _, value := range header.Values(name) {
@@ -76,7 +69,7 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	//nolint:contextcheck // a tunnel lives until the control server closes
-	splice(c.ctx, conn, target)
+	hostproto.Splice(c.ctx, conn, target)
 	return nil
 }
 
@@ -93,24 +86,4 @@ func dialTCP(ctx context.Context, host string, port int) (*net.TCPConn, error) {
 		return nil, fmt.Errorf("connect to %s:%d made a %T, not a TCP connection", host, port, conn)
 	}
 	return tcp, nil
-}
-
-func splice(ctx context.Context, a, b stream) {
-	stop := context.AfterFunc(ctx, func() {
-		_ = a.Close()
-		_ = b.Close()
-	})
-	defer stop()
-	var copies sync.WaitGroup
-	copies.Go(func() {
-		_, _ = io.Copy(b, a)
-		_ = b.CloseWrite()
-	})
-	copies.Go(func() {
-		_, _ = io.Copy(a, b)
-		_ = a.CloseWrite()
-	})
-	copies.Wait()
-	_ = a.Close()
-	_ = b.Close()
 }

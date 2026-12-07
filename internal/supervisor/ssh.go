@@ -476,7 +476,7 @@ func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 		ssh.DiscardRequests(requests)
 		_ = target.Close()
 	}()
-	splice(ctx, channel, target)
+	hostproto.Splice(ctx, channel, target)
 	<-discarded
 }
 

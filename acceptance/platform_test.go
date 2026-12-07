@@ -15,6 +15,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -254,11 +255,15 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 		t.Fatal(err)
 	}
 
-	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelExecution)...)
+	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelPodNames, database.ChannelExecution)...)
 	edgeListener, relayListener := testkit.Listen(t), testkit.Listen(t)
 	p.edgeAddr = edgeListener.Addr().String()
+	podTickets, podTicketSigner, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	p.newEdge = func(url, relay string) (*edge.Edge, error) {
-		return edge.NewEdge(pool, ident, p.execution, listener, edge.Config{URL: url, RelayAddress: relay, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval}, logger)
+		return edge.NewEdge(pool, ident, p.execution, listener, edge.Config{URL: url, RelayAddress: relay, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner}, logger)
 	}
 	p.edge, err = p.newEdge("http://lazycloud.localhost:"+p.port(), relayListener.Addr().String())
 	if err != nil {
@@ -299,7 +304,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	}
 	hosts, err := hostsession.NewServer(p.compute, p.execution, p.storage, p.images, listener, hostsession.Config{
 		TouchInterval: 5 * time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
-		GrantAckWait: hostsession.GrantAckWait, Secrets: vault, ContainerAPI: containerAPI, Tracer: tel.Tracer(), SSH: sshKeys,
+		GrantAckWait: hostsession.GrantAckWait, PodTicketKey: podTickets, Secrets: vault, ContainerAPI: containerAPI, Tracer: tel.Tracer(), SSH: sshKeys,
 	}, logger)
 	if err != nil {
 		t.Fatal(err)

@@ -179,7 +179,7 @@ func newJoinFlags(name string) *joinFlags {
 	f.StringVar(&cfg.GeeseFSPath, "geesefs", envOr("LAZYCLOUD_GEESEFS", filepath.Join(release, "geesefs")), "pinned GeeseFS binary that mounts volumes; volumes are unavailable without it")
 	f.StringVar(&cfg.TrustBundle, "trust-bundle", agent.HostTrustBundle(), "CA bundle volume mounts verify object stores against")
 	f.StringVar(&cfg.VolumeCacheLib, "volume-cache-lib", envOr("LAZYCLOUD_VOLUME_CACHE_LIB", filepath.Join(release, "volume-cache.so")), "preload library workloads open cached volume objects through; absent, workloads read through their mounts")
-	f.StringVar(&cfg.BuildNetwork, "build-network", envOr("LAZYCLOUD_BUILD_NETWORK", "bridge"), "Docker network for image builds")
+	f.StringVar(&cfg.BuildNetwork, "build-network", os.Getenv("LAZYCLOUD_BUILD_NETWORK"), "Docker network for image builds; default is the agent's own bridge network")
 	f.StringVar(&j.maxCPU, "max-cpu", os.Getenv("LAZYCLOUD_MAX_CPU"), "CPU cores to offer, such as 2 or 1.5; default detects")
 	f.StringVar(&j.maxMemory, "max-memory", os.Getenv("LAZYCLOUD_MAX_MEMORY"), "memory to offer, such as 16gib or 4096 (MB); default detects")
 	f.StringVar(&j.maxGPUs, "max-gpus", os.Getenv("LAZYCLOUD_MAX_GPUS"), "offer the first N detected GPUs; 0 offers none")

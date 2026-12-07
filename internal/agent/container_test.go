@@ -53,6 +53,11 @@ func newTestAgent(t *testing.T, server *hostServer) (*Agent, *grpc.ClientConn) {
 		drain:      ctx,
 		containers: map[string]*container{},
 	}
+	var err error
+	if a.pods, err = newPodEndpoint(a, hostproto.NewHostDataClient(conn)); err != nil {
+		t.Fatal(err)
+	}
+	a.goOwned(a.pods.reconcile)
 	t.Cleanup(func() {
 		cancel()
 		a.work.Wait()
@@ -134,7 +139,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 			reason: hostproto.ExitReason_EXIT_REASON_EXITED, code: 7},
 		{name: "its command ended", causes: exitCauses{commandExit: code(0)},
 			reason: hostproto.ExitReason_EXIT_REASON_EXITED},
-		{name: "its volume mount died", state: containertypes.State{ExitCode: 137}, causes: exitCauses{volumeLost: "a volume mount stopped"},
+		{name: "its volume mount died", state: containertypes.State{ExitCode: 137}, causes: exitCauses{lost: "a volume mount stopped"},
 			reason: hostproto.ExitReason_EXIT_REASON_CRASHED, code: 137},
 		{name: "its exit could not be read", inspect: errors.New("no such container"),
 			reason: hostproto.ExitReason_EXIT_REASON_CRASHED},
@@ -154,7 +159,7 @@ func TestAnExitReportsItsMostSpecificCause(t *testing.T) {
 			if row.causes.loadError != nil && exit.GetError() != row.causes.loadError {
 				t.Fatalf("the exit lost the load error: %v", exit)
 			}
-			if row.causes.volumeLost != "" && exit.GetMessage() != row.causes.volumeLost {
+			if row.causes.lost != "" && exit.GetMessage() != row.causes.lost {
 				t.Fatalf("the exit does not say its volume was lost: %v", exit)
 			}
 		})

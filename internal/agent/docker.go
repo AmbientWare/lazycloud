@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -63,7 +64,17 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 
 const pidsLimit = 4096
 
-const runtimeRunsc = "runsc"
+const (
+	runtimeRunsc       = "runsc"
+	runtimeRunscDocker = "runsc-docker"
+)
+
+func (a *Agent) ociRuntimeOf(c *container) string {
+	if c.docker && a.cfg.OCIRuntime == runtimeRunsc {
+		return runtimeRunscDocker
+	}
+	return a.cfg.OCIRuntime
+}
 
 func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostproto.StartContainer, runtime, slice string, binds []mount.Mount, gpus []string, restore *restorePoint) error {
 	env := make([]string, 0, len(spec.GetEnvironment())+len(spec.GetSecrets())+8)
@@ -125,7 +136,9 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
 	}
 	privileged := false
-	if c.docker {
+	capDrop := []string{"NET_RAW"}
+	if c.holdsRawSockets() {
+		capDrop = nil
 		// A Docker daemon needs mounts, cgroups and device nodes. Under
 		// runsc every capability stays inside the sandbox kernel; gVisor
 		// cannot start a privileged container. Under runc only a privileged
@@ -154,9 +167,10 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode: networkMode(c),
-			Runtime:     a.cfg.OCIRuntime,
+			Runtime:     a.ociRuntimeOf(c),
 			Privileged:  privileged,
 			CapAdd:      capAdd,
+			CapDrop:     capDrop,
 			SecurityOpt: securityOpt,
 			Mounts:      append(mounts, binds...),
 			Resources:   resources,
@@ -263,6 +277,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 		return err
 	}
 	var holders []containertypes.Summary
+	var adopted []*container
 	for _, summary := range list {
 		switch summary.Labels[hostproto.KindLabel] {
 		case hostproto.MountKind:
@@ -305,8 +320,14 @@ func (a *Agent) adopt(ctx context.Context) error {
 			}
 			l.serve()
 			c.resumeNetwork()
+			adopted = append(adopted, c)
 			c.watchUsage(ctx)
 			a.track(c)
+			a.goOwned(func(ctx context.Context) {
+				if err := a.pods.attach(ctx, c); err != nil {
+					c.log.Error("an adopted container reaches no pods", "error", err)
+				}
+			})
 			a.goOwned(c.watch)
 			continue
 		}
@@ -324,6 +345,16 @@ func (a *Agent) adopt(ctx context.Context) error {
 		}
 		a.track(c)
 	}
+	a.goOwned(func(ctx context.Context) {
+		var held sync.WaitGroup
+		for _, c := range adopted {
+			held.Go(func() { c.holdAdopted(c.work) })
+		}
+		held.Wait()
+		if ctx.Err() == nil {
+			close(a.pods.adoptedHeld)
+		}
+	})
 	for _, h := range holders {
 		if a.lookup(h.Labels[labelContainer]) == nil {
 			if err := a.removeContainer(ctx, h.ID); err != nil {

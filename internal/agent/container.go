@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -92,7 +93,7 @@ type container struct {
 	loadError     *hostproto.RunnerError
 	commandExit   *int32
 	restoreFailed string
-	volumeLost    string
+	lost          string
 	link          *link
 	claiming      bool
 	isBuild       bool
@@ -102,7 +103,9 @@ type container struct {
 	startSpan trace.Span
 	traces    map[string]attemptTrace
 
-	usage atomic.Pointer[usageSource]
+	usage           atomic.Pointer[usageSource]
+	podNetwork      atomic.Pointer[podNetwork]
+	networkEndpoint atomic.Pointer[containerEndpoint]
 }
 
 type attemptTrace struct {
@@ -239,7 +242,7 @@ func (c *container) launch(ctx context.Context, spec *hostproto.StartContainer) 
 		}
 		c.log.Warn("container did not start", "error", err, "reason", reason)
 		c.mu.Lock()
-		message := cmp.Or(c.volumeLost, err.Error())
+		message := cmp.Or(c.lost, err.Error())
 		c.mu.Unlock()
 		c.exited(&hostproto.ContainerExit{Reason: reason, Message: message})
 		return
@@ -290,22 +293,28 @@ func (h *pendingHolder) settle(prepareErr error) {
 	h.cancel()
 }
 
-func startRefusal(spec *hostproto.StartContainer, ociRuntime string, allowPrivilegedDocker bool) error {
-	pod := spec.GetPod()
-	if pod == nil && spec.GetFunction().GetHandler() == "" {
-		return fmt.Errorf("start has neither a function handler nor a pod")
+func startRefusal(spec *hostproto.StartContainer, dockerRefusal string) error {
+	if spec.GetPod() == nil && spec.GetFunction().GetHandler() == "" {
+		return errors.New("start has neither a function handler nor a pod")
 	}
-	if spec.GetDocker() && ociRuntime != runtimeRunsc && !allowPrivilegedDocker {
-		return fmt.Errorf("this host runs containers with %s, where a Docker daemon needs host privilege; it runs docker_enabled containers only under runsc or with -allow-privileged-docker", ociRuntime)
-	}
-	if spec.GetDocker() && restricts(pod.GetNetwork()) {
-		return fmt.Errorf("a container with docker_enabled cannot limit its network: nested containers would bypass the policy")
+	if spec.GetDocker() && dockerRefusal != "" {
+		return errors.New(dockerRefusal)
 	}
 	return nil
 }
 
+func dockerRefusal(ociRuntime string, allowPrivilegedDocker bool, runtimes []string) string {
+	switch {
+	case ociRuntime != runtimeRunsc && !allowPrivilegedDocker:
+		return fmt.Sprintf("this host runs containers with %s, where a Docker daemon needs host privilege; it runs docker_enabled containers only under runsc or with -allow-privileged-docker", ociRuntime)
+	case ociRuntime == runtimeRunsc && !slices.Contains(runtimes, runtimeRunscDocker):
+		return fmt.Sprintf("this host's Docker has no %s runtime, which docker_enabled containers run under; the host needs the current node image", runtimeRunscDocker)
+	}
+	return ""
+}
+
 func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer) (err error) {
-	if err := startRefusal(spec, c.a.cfg.OCIRuntime, c.a.cfg.AllowPrivilegedDocker); err != nil {
+	if err := startRefusal(spec, c.a.dockerRefusal); err != nil {
 		return err
 	}
 	pod := spec.GetPod()
@@ -425,6 +434,9 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		if err := c.applyStartNetwork(ctx, pod.GetNetwork()); err != nil {
 			return err
 		}
+		if err := c.a.pods.attach(ctx, c); err != nil {
+			return err
+		}
 	}
 	err = telemetry.Step(ctx, "agent.create", func(ctx context.Context) error {
 		return c.a.createAndStart(ctx, c, spec, runtime, slice, binds, gpus, restore)
@@ -442,6 +454,11 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.created = created
 	c.mu.Unlock()
 	c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_CREATE, stageEnd, created, false)
+	if holder == nil {
+		if err := c.a.pods.attach(ctx, c); err != nil {
+			return err
+		}
+	}
 	c.watchUsage(ctx)
 	c.log.Info("container started",
 		"image_pulled", pulled,
@@ -519,7 +536,7 @@ func (c *container) observeExit(ctx context.Context) {
 	cancel()
 
 	c.mu.Lock()
-	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, volumeLost: c.volumeLost}
+	causes := exitCauses{stopping: c.stopping, loadError: c.loadError, commandExit: c.commandExit, lost: c.lost}
 	c.mu.Unlock()
 	c.exited(exitOf(state, inspectErr, causes))
 }
@@ -528,7 +545,7 @@ type exitCauses struct {
 	stopping    bool
 	loadError   *hostproto.RunnerError
 	commandExit *int32
-	volumeLost  string
+	lost        string
 }
 
 func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *hostproto.ContainerExit {
@@ -555,8 +572,8 @@ func exitOf(state *containertypes.State, inspectErr error, causes exitCauses) *h
 		exit.Reason = hostproto.ExitReason_EXIT_REASON_EXITED
 		exit.ExitCode = *causes.commandExit
 		exit.Message = fmt.Sprintf("the command exited with code %d", *causes.commandExit)
-	case causes.volumeLost != "":
-		exit.Message = causes.volumeLost
+	case causes.lost != "":
+		exit.Message = causes.lost
 	}
 	return exit
 }
@@ -587,6 +604,7 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 	}
 	c.a.goOwned(func(ctx context.Context) { c.a.layers.release(ctx, c.log, c.id) })
 	c.cancelWork()
+	c.a.pods.detach(c)
 	if l != nil {
 		l.close(0)
 	}
@@ -639,20 +657,20 @@ func (c *container) detach() {
 	}
 }
 
-func (c *container) failVolume(ctx context.Context, reason string) {
+func (c *container) fail(ctx context.Context, reason string) {
 	c.mu.Lock()
 	if c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
 		c.mu.Unlock()
 		return
 	}
-	c.volumeLost = reason
+	c.lost = cmp.Or(c.lost, reason)
 	started := c.started
 	c.mu.Unlock()
 	if !started {
 		c.cancelWork()
 	}
 	if err := c.a.stopDocker(ctx, c.dockerName(), 0); err != nil {
-		c.log.Warn("stopping a container whose volume mount died failed", "error", err)
+		c.log.Warn("stopping a failed container failed", "error", err)
 	}
 }
 

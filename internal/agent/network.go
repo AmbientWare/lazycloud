@@ -21,6 +21,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 	netfilterMemory    = 64 << 20
 	netfilterPids      = 64
 	maxNetfilterOutput = 2 << 10
+	stopUnheldEvery    = 5 * time.Second
 )
 
 type networkState struct {
@@ -64,9 +66,12 @@ func restricts(policy *hostproto.NetworkPolicy) bool {
 }
 
 func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.NetworkPolicy) error {
+	if err := c.a.isolate(ctx, c); err != nil {
+		return err
+	}
 	n := &c.network
 	n.mu.Lock()
-	if n.progress.wantedGeneration == 0 && restricts(policy) {
+	if n.progress.wantedGeneration == 0 && (restricts(policy) || c.holdsRawSockets()) {
 		n.want, n.progress.wantedGeneration = policy, 1
 	}
 	n.started, n.applying = true, true
@@ -176,12 +181,34 @@ func (c *container) resumeNetwork() {
 	c.updateNetwork(policy, 0)
 }
 
-type netfilterRules struct {
-	Block bool     `json:"block"`
-	Allow []string `json:"allow"`
+func (c *container) holdsRawSockets() bool { return c.docker }
+
+func (c *container) holdAdopted(ctx context.Context) {
+	err := c.a.isolate(ctx, c)
+	if err == nil && c.holdsRawSockets() {
+		err = c.a.runNetfilter(ctx, c, nil)
+	}
+	if err == nil || c.hasExited() || ctx.Err() != nil {
+		return
+	}
+	c.log.Error("an adopted container could not be isolated and held to its own address; stopping it", "error", err)
+	retry := time.NewTicker(stopUnheldEvery)
+	defer retry.Stop()
+	for {
+		c.fail(ctx, "the host could not confirm the container's network filter after its agent restarted")
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
+		}
+	}
 }
 
 func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostproto.NetworkPolicy) error {
+	image, err := a.platformImage(ctx, platformimages.Mount)
+	if err != nil {
+		return err
+	}
 	select {
 	case a.netfilters <- struct{}{}:
 		defer func() { <-a.netfilters }()
@@ -190,11 +217,22 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 	}
 	ctx, cancel := context.WithTimeout(ctx, netfilterTimeout)
 	defer cancel()
-	image, err := a.platformImage(ctx, platformimages.Mount)
+	endpoint, err := c.endpoint(ctx)
 	if err != nil {
 		return err
 	}
-	rules, err := json.Marshal(netfilterRules{Block: policy.GetBlock(), Allow: append([]string{}, policy.GetAllow()...)})
+	filter := supervisor.NetworkRules{Interfaces: []string{endpoint.hardware.String()}}
+	if policy != nil {
+		filter.Policy = &supervisor.NetworkPolicy{Block: policy.GetBlock(), Allow: append([]string{}, policy.GetAllow()...)}
+	}
+	if c.holdsRawSockets() {
+		sources := make([]string, len(endpoint.addresses))
+		for i, address := range endpoint.addresses {
+			sources[i] = address.String()
+		}
+		filter.Sources = &sources
+	}
+	rules, err := json.Marshal(filter)
 	if err != nil {
 		return fmt.Errorf("encode netfilter rules: %w", err)
 	}

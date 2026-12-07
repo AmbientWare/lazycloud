@@ -33,10 +33,10 @@ func main() {
 func run() int {
 	if len(os.Args) > 1 && os.Args[1] == "netfilter" {
 		if len(os.Args) != 3 {
-			fmt.Fprintln(os.Stderr, `usage: supervisor netfilter '{"block":bool,"allow":["cidr",...]}'`)
+			fmt.Fprintln(os.Stderr, `usage: supervisor netfilter '{"interfaces":["mac",...],"policy":{"block":bool,"allow":["cidr",...]},"sources":["address",...]}'`)
 			return exitUsage
 		}
-		if err := supervisor.ApplyNetworkPolicy(os.Args[2]); err != nil {
+		if err := supervisor.ApplyNetworkRules(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return exitFailed
 		}

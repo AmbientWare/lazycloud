@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,10 @@ import (
 )
 
 const labelBuildHost = "lazycloud.build-host-id"
+
+// buildNetworkName names the agent's build network and its bridge device,
+// which Linux holds to fifteen bytes.
+const buildNetworkName = "lazycloud-build"
 
 const (
 	buildContextDir    = "/build/context"
@@ -597,6 +602,9 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 		{Type: mount.TypeBind, Source: filepath.Join(c.dir, "docker"), Target: buildDockerConfig, ReadOnly: true},
 		{Type: mount.TypeBind, Source: cache, Target: buildCacheDir},
 	}
+	if a.buildResolvers != "" {
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: a.buildResolvers, Target: "/etc/resolv.conf", ReadOnly: true})
+	}
 	if len(build.GetSecrets()) > 0 {
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: filepath.Join(c.dir, "secrets"), Target: buildSecretsDir, ReadOnly: true})
 		for _, name := range slices.Sorted(maps.Keys(build.GetSecrets())) {
@@ -636,7 +644,7 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 			// Empty, not nil: Docker's systempaths=unconfined.
 			MaskedPaths:   []string{},
 			ReadonlyPaths: []string{},
-			NetworkMode:   containertypes.NetworkMode(a.cfg.BuildNetwork),
+			NetworkMode:   containertypes.NetworkMode(a.buildNetwork),
 			Mounts:        mounts,
 			Resources:     resources,
 		},
@@ -653,6 +661,12 @@ func (a *Agent) createBuilder(ctx context.Context, c *container, image string, s
 	}
 	if _, err := a.docker.ContainerStart(ctx, c.dockerName(), client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("start build container: %w", err)
+	}
+	if a.buildNetwork == "host" {
+		return nil
+	}
+	if err := a.isolate(ctx, c); err != nil {
+		return errors.Join(err, a.removeContainer(context.WithoutCancel(ctx), c.dockerName()))
 	}
 	return nil
 }
@@ -762,6 +776,56 @@ func (c *container) completeBuild(ctx context.Context, request *hostproto.Comple
 		return err
 	})
 	return resp
+}
+
+func (a *Agent) ensureBuildNetwork(ctx context.Context) ([]containerBridge, error) {
+	a.buildNetwork = a.cfg.BuildNetwork
+	switch a.buildNetwork {
+	case dockerBridge:
+		return nil, fmt.Errorf("image builds cannot run on the %s network, which is the workloads'", dockerBridge)
+	case "host":
+		return nil, nil
+	case "":
+		a.buildNetwork = buildNetworkName
+		_, err := a.docker.NetworkCreate(ctx, buildNetworkName, client.NetworkCreateOptions{
+			Driver:  "bridge",
+			Options: map[string]string{"com.docker.network.bridge.name": buildNetworkName},
+		})
+		if err != nil && !cerrdefs.IsConflict(err) {
+			return nil, fmt.Errorf("create the image build network: %w", err)
+		}
+	}
+	bridge, err := a.bridge(ctx, a.buildNetwork)
+	if err != nil {
+		return nil, err
+	}
+	a.buildResolvers = hostResolvers()
+	return []containerBridge{bridge}, nil
+}
+
+// hostResolvers is the host's file of the resolvers it asks itself, which
+// builds on a bridge network read in place of Docker's. On a network of
+// its own Docker hands a container its embedded resolver on loopback;
+// BuildKit keeps a loopback resolver from build steps and gives them
+// public ones, so steps would stop resolving what the host resolves. Empty
+// when the host lists none that a container can reach.
+func hostResolvers() string {
+	for _, path := range []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"} {
+		data, err := os.ReadFile(path) //nolint:gosec // fixed paths
+		if err != nil {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || fields[0] != "nameserver" {
+				continue
+			}
+			if resolver, err := netip.ParseAddr(fields[1]); err == nil && !resolver.IsLoopback() {
+				return path
+			}
+		}
+	}
+	return ""
 }
 
 func (a *Agent) removeBuildContainers(ctx context.Context) error {
