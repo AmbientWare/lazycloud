@@ -72,12 +72,17 @@ _DOCKER_INSTALL_COMMANDS = (
     ),
     (
         "apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io "
-        "docker-buildx-plugin docker-compose-plugin"
+        "docker-buildx-plugin docker-compose-plugin iptables"
     ),
     (
         "test -x /usr/local/bin/docker-compose || "
         "ln -sf /usr/libexec/docker/cli-plugins/docker-compose "
         "/usr/local/bin/docker-compose"
+    ),
+    # A sandboxed container has only the legacy tables.
+    (
+        "update-alternatives --set iptables /usr/sbin/iptables-legacy && "
+        "update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy"
     ),
     "docker --version && docker compose version",
     "apt-get clean && rm -rf /var/lib/apt/lists/*",

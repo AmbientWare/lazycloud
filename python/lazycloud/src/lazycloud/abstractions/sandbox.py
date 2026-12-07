@@ -12,9 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Never, Self, TypeVar
 from uuid import UUID
 
-from pydantic import JsonValue, ValidationError
+from pydantic import ValidationError
 
-from lazycloud._shared.app_identity import SANDBOX_COMPOSE_OVERRIDE_PATH
 from lazycloud._shared.deployment_records import (
     DEFAULT_CPU,
     DEFAULT_WORKLOAD_PREEMPTIBLE,
@@ -69,7 +68,6 @@ T = TypeVar("T")
 SANDBOX_CONTROL_TIMEOUT_SECONDS = 30.0
 SANDBOX_READY_TIMEOUT_SECONDS = 120.0
 SANDBOX_WAIT_POLL_INTERVAL_SECONDS = 0.5
-_DOCKER_SANDBOX_SECURITY_OPTIONS = ("systempaths=unconfined",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,9 +480,6 @@ class SandboxFileSystem:
         response = self._call("stat_file", path_text, self.client.stat_file)
         return _sandbox_file_info(response, requested_path=path_text)
 
-    def _write_text(self, sandbox_path: str | Path, content: str) -> None:
-        self._upload_bytes(sandbox_path, content.encode("utf-8"))
-
     def _read_text(self, sandbox_path: str | Path) -> str:
         return self._download_bytes(sandbox_path).decode("utf-8")
 
@@ -681,7 +676,6 @@ class DockerComposeStack:
     docker: SandboxDockerManager
     file: str
     cwd: str
-    override_path: str
     services: list[str]
     result: DockerResult
 
@@ -694,7 +688,6 @@ class DockerComposeStack:
     ) -> str:
         return self.docker.compose_logs(
             file=self.file,
-            override_file=self.override_path,
             follow=follow,
             tail=tail,
             service=service,
@@ -702,24 +695,16 @@ class DockerComposeStack:
         ).stdout
 
     def stop(self) -> DockerResult:
-        return self.docker.compose_down(
-            file=self.file,
-            override_file=self.override_path,
-            cwd=self.cwd,
-        )
+        return self.docker.compose_down(file=self.file, cwd=self.cwd)
 
     def ps(self) -> str:
-        return self.docker.compose_ps(
-            file=self.file,
-            override_file=self.override_path,
-            cwd=self.cwd,
-        ).stdout
+        return self.docker.compose_ps(file=self.file, cwd=self.cwd).stdout
 
 
 @dataclass(slots=True)
 class SandboxDockerManager:
     process: SandboxProcessManager
-    filesystem: SandboxFileSystem | None = None
+    filesystem: SandboxFileSystem
     daemon_timeout_seconds: float = 30.0
     _daemon_ready: bool = field(default=False, init=False, repr=False)
 
@@ -770,21 +755,15 @@ class SandboxDockerManager:
         volumes: Mapping[str, str] | Sequence[str] | None = None,
         cwd: str = "/workspace",
     ) -> DockerResult:
-        if ports:
-            raise SandboxProcessError(
-                "Nested Docker shares the sandbox network and cannot publish port mappings. "
-                "Bind the service to its sandbox port and use instance.expose_port(port)."
-            )
         args = ["docker", "run"]
         if detach:
             args.append("--detach")
         if remove:
             args.append("--rm")
-        args.extend(["--network", "host", "--pid", "host"])
-        for option in _DOCKER_SANDBOX_SECURITY_OPTIONS:
-            args.extend(["--security-opt", option])
         if name:
             args.extend(["--name", name])
+        for host_port, container_port in (ports or {}).items():
+            args.extend(["--publish", f"{host_port}:{container_port}"])
         args.extend(_docker_env_args(env or {}))
         args.extend(_docker_volume_args(volumes or {}))
         args.append(image)
@@ -799,13 +778,9 @@ class SandboxDockerManager:
         *,
         dockerfile: str | None = None,
         build_args: Mapping[str, str] | None = None,
-        network: str = "host",
         cwd: str = "/workspace",
     ) -> DockerResult:
-        args = ["docker", "build"]
-        if network:
-            args.extend(["--network", network])
-        args.extend(["-t", tag])
+        args = ["docker", "build", "-t", tag]
         if dockerfile:
             args.extend(["-f", dockerfile])
         for key, value in (build_args or {}).items():
@@ -874,72 +849,15 @@ class SandboxDockerManager:
         )
         return result
 
-    def _compose_override(
-        self,
-        *,
-        file: str = "docker-compose.yml",
-        output_file: str = SANDBOX_COMPOSE_OVERRIDE_PATH,
-        cwd: str = "/workspace",
-    ) -> str:
-        import yaml
-
-        if self.filesystem is None:
-            msg = "compose override generation requires sandbox filesystem access"
-            raise SandboxProcessError(msg)
-        compose_path = _remote_path(file, cwd=cwd)
-        try:
-            raw_compose_config = yaml.safe_load(self.filesystem._read_text(compose_path))
-            compose_config = validate_json_object(raw_compose_config or {})
-        except (SandboxFileSystemError, ValueError, yaml.YAMLError) as exc:
-            msg = f"failed to read compose file {compose_path}: {exc}"
-            raise SandboxProcessError(msg) from exc
-        services = compose_config.get("services", {})
-        if not isinstance(services, dict):
-            msg = f"compose file {compose_path} must contain a services mapping"
-            raise SandboxProcessError(msg)
-        service_names = [str(name) for name in services]
-        override_services: dict[str, dict[str, JsonValue]] = {}
-        for name, config in services.items():
-            service_name = str(name)
-            if isinstance(config, dict) and config.get("ports"):
-                raise SandboxProcessError(
-                    f"Compose service {service_name} declares port mappings, but nested Docker "
-                    "shares the sandbox network. Remove ports, bind the service to its sandbox "
-                    "port and use instance.expose_port(port)."
-                )
-            service_override: dict[str, JsonValue] = {
-                "network_mode": "host",
-                "pid": "host",
-                "security_opt": list(_DOCKER_SANDBOX_SECURITY_OPTIONS),
-                "extra_hosts": [
-                    f"{peer}:127.0.0.1" for peer in service_names if peer != service_name
-                ],
-            }
-            if isinstance(config, dict) and "build" in config:
-                service_override["build"] = _compose_build_override(config["build"])
-            override_services[service_name] = service_override
-        override = {"services": override_services}
-        output_path = _remote_path(output_file, cwd=cwd)
-        self.filesystem._write_text(output_path, yaml.safe_dump(override, sort_keys=False))
-        return output_path
-
     def compose_up(
         self,
         *,
         file: str = "docker-compose.yml",
-        override_file: str | None = None,
-        gvisor_safe: bool = True,
         detach: bool = True,
         build: bool = False,
         cwd: str = "/workspace",
     ) -> DockerComposeStack:
-        args, selected_override = self._compose_args(
-            file,
-            override_file,
-            gvisor_safe=gvisor_safe,
-            cwd=cwd,
-        )
-        args.append("up")
+        args = ["docker", "compose", "-f", file, "up"]
         if detach:
             args.append("--detach")
         if build:
@@ -949,7 +867,6 @@ class SandboxDockerManager:
             docker=self,
             file=file,
             cwd=cwd,
-            override_path=selected_override,
             services=self._compose_service_names(file=file, cwd=cwd),
             result=result,
         )
@@ -958,14 +875,11 @@ class SandboxDockerManager:
         self,
         *,
         file: str = "docker-compose.yml",
-        override_file: str | None = None,
-        gvisor_safe: bool = True,
         volumes: bool = False,
         remove_orphans: bool = False,
         cwd: str = "/workspace",
     ) -> DockerResult:
-        args, _ = self._compose_args(file, override_file, gvisor_safe=gvisor_safe, cwd=cwd)
-        args.append("down")
+        args = ["docker", "compose", "-f", file, "down"]
         if volumes:
             args.append("--volumes")
         if remove_orphans:
@@ -976,15 +890,12 @@ class SandboxDockerManager:
         self,
         *,
         file: str = "docker-compose.yml",
-        override_file: str | None = None,
-        gvisor_safe: bool = True,
         follow: bool = False,
         tail: int | None = None,
         service: str | None = None,
         cwd: str = "/workspace",
     ) -> DockerResult:
-        args, _ = self._compose_args(file, override_file, gvisor_safe=gvisor_safe, cwd=cwd)
-        args.append("logs")
+        args = ["docker", "compose", "-f", file, "logs"]
         if follow:
             args.append("--follow")
         if tail is not None:
@@ -997,26 +908,19 @@ class SandboxDockerManager:
         self,
         *,
         file: str = "docker-compose.yml",
-        override_file: str | None = None,
-        gvisor_safe: bool = True,
         cwd: str = "/workspace",
     ) -> DockerResult:
-        args, _ = self._compose_args(file, override_file, gvisor_safe=gvisor_safe, cwd=cwd)
-        args.append("ps")
-        return self._execute(args, cwd=cwd)
+        return self._execute(["docker", "compose", "-f", file, "ps"], cwd=cwd)
 
     def compose_build(
         self,
         *,
         file: str = "docker-compose.yml",
-        override_file: str | None = None,
-        gvisor_safe: bool = True,
         no_cache: bool = False,
         pull: bool = False,
         cwd: str = "/workspace",
     ) -> DockerResult:
-        args, _ = self._compose_args(file, override_file, gvisor_safe=gvisor_safe, cwd=cwd)
-        args.append("build")
+        args = ["docker", "compose", "-f", file, "build"]
         if no_cache:
             args.append("--no-cache")
         if pull:
@@ -1050,27 +954,9 @@ class SandboxDockerManager:
             return DockerResult(command=args, process=process)
         return DockerResult(command=args, response=self.process.run(args, cwd=cwd, env=env))
 
-    def _compose_args(
-        self,
-        file: str,
-        override_file: str | None,
-        *,
-        gvisor_safe: bool,
-        cwd: str,
-    ) -> tuple[list[str], str]:
-        selected_override = override_file
-        if selected_override is None and gvisor_safe:
-            selected_override = self._compose_override(file=file, cwd=cwd)
-        args = ["docker", "compose", "-f", file]
-        if selected_override:
-            args.extend(["-f", selected_override])
-        return args, selected_override or ""
-
     def _compose_service_names(self, *, file: str, cwd: str) -> list[str]:
         import yaml
 
-        if self.filesystem is None:
-            return []
         try:
             raw_compose_config = yaml.safe_load(
                 self.filesystem._read_text(_remote_path(file, cwd=cwd))
@@ -1809,14 +1695,6 @@ def _remote_path(path: str, *, cwd: str) -> str:
     if path.startswith("/"):
         return path
     return _join_remote_path(cwd, path)
-
-
-def _compose_build_override(build: JsonValue) -> JsonValue:
-    if isinstance(build, dict):
-        return {**build, "network": "host"}
-    if isinstance(build, str):
-        return {"context": build, "network": "host"}
-    return {"network": "host"}
 
 
 def _sandbox_file_info(file_info: ContainerFile, *, requested_path: str) -> SandboxFileInfo:
