@@ -273,6 +273,7 @@ class App:
             autoscaler, task_policy: Scheduling policies.
             inputs, outputs: Optional schema metadata for clients and validation.
             docker_enabled: Whether the execution container needs an isolated Docker daemon.
+                A deploy that also sets checkpoint_enabled is refused.
             machine, metadata: A joined machine this workload must run on, by name
                 (unset runs in the workspace), and custom metadata.
         """
@@ -486,7 +487,8 @@ class App:
             disks: Durable disks the pod keeps across restarts; one at ``/`` holds
                 the whole writable root. A pod with a disk runs one container.
             authorized: Whether ingress requires an authenticated client.
-            checkpoint_enabled: Enable checkpoint support when available.
+            checkpoint_enabled: Enable checkpoint support when available. A deploy
+                that also sets docker_enabled is refused.
             checkpoint_readiness_path, checkpoint_readiness_port: HTTP readiness probe used
                 before checkpointing a Pod without a managed runner.
             health_check_path, health_check_port: HTTP probe the proxy calls before routing
@@ -555,7 +557,8 @@ class App:
             command: Container command; unset keeps the container running idle.
             ports, env, secrets, volumes: As on `pod`.
             disks: Further disks, mounted away from ``/``.
-            docker_enabled: Allow Docker inside the devbox.
+            docker_enabled: Allow Docker inside the devbox. A devbox with Docker has no
+                memory snapshots.
             region, availability_zone, machine: Placement, as on `pod`.
         """
         from lazycloud.abstractions.pod import Pod

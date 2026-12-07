@@ -13,6 +13,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -315,7 +316,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return fmt.Errorf("change streams: %w", err)
 	}
-	listener := database.NewListener(session, logger, database.ChannelHost, database.ChannelTask, database.ChannelTaskFinished,
+	listener := database.NewListener(session, logger, database.ChannelHost, database.ChannelPodNames, database.ChannelTask, database.ChannelTaskFinished,
 		database.ChannelClaim, database.ChannelLogs, database.ChannelImageBuild, database.ChannelImageBuildLog, storage.ChannelQueue,
 		execution.ChannelContainerLog, database.ChannelContainerOp)
 	masterKey, err := secrets.LoadFileKey(cfg.secretsKey)
@@ -351,8 +352,10 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if relayURL == "" {
 		relayURL = cfg.relayAddr
 	}
+	podTicketKey := ed25519.NewKeyFromSeed(masterKey.Derive("lazycloud pod tickets"))
 	edgeConfig := edge.Config{
 		URL: cfg.edgeURL, RelayAddress: relayURL, TCPURL: cfg.tcp.url, SessionPool: session, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval,
+		PodTicketKey: podTicketKey,
 	}
 	var tcpConfig edge.TCPConfig
 	if ls.tcp != nil {
@@ -397,7 +400,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	hosts, err := hostsession.NewServer(comp, exec, store, im, listener, hostsession.Config{
 		TouchInterval: 10 * time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
-		GrantAckWait: hostsession.GrantAckWait, Secrets: vault, ContainerAPI: containerAPI, Observability: obs, SSH: sshKeys,
+		GrantAckWait: hostsession.GrantAckWait, PodTicketKey: podTicketKey.Public().(ed25519.PublicKey), Secrets: vault, ContainerAPI: containerAPI, Observability: obs, SSH: sshKeys,
 		Registerer: tel.Registry, Tracer: tel.Tracer(), Traces: hostTraces,
 	}, logger)
 	if err != nil {

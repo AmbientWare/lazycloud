@@ -62,7 +62,9 @@ func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {
 			}
 		}
 		if len(groups) != 1 || groups[0].ID != n.SecurityGroupID ||
-			!reflect.DeepEqual(groups[0].Peers, []string{n.SecurityGroupID}) {
+			!reflect.DeepEqual(groups[0].Peers, map[string][]string{
+				"12122": {n.SecurityGroupID}, "12123": {n.SecurityGroupID},
+			}) {
 			t.Errorf("node groups %+v", groups)
 		}
 		var endpoints []*fakeEndpoint

@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
@@ -41,6 +42,12 @@ func newTestEdgeConfig(t *testing.T, pool *pgxpool.Pool, cfg Config) *Edge {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	cfg.URL, cfg.SessionPool, cfg.FailureCheckInterval = "http://lazycloud.localhost:8082", pool, testFailureCheck
+	if cfg.PodTicketKey == nil {
+		var err error
+		if _, cfg.PodTicketKey, err = ed25519.GenerateKey(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	e, err := NewEdge(pool, identity.NewIdentity(pool, identity.Config{PublicURL: "http://127.0.0.1"}),
 		execution.NewExecution(pool), database.NewListener(pool, logger), cfg, logger)
 	if err != nil {

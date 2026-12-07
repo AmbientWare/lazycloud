@@ -155,6 +155,8 @@ jobs:
             go-${{ steps.go.outputs.go-version }}-
       - name: Install the snapshotter as hosts do
         run: deploy/local/install-snapshotter.sh
+      - name: Install gVisor as hosts do
+        run: deploy/local/install-gvisor.sh
       - name: Object store for layers and volumes
         run: docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
       - name: GeeseFS for volume mount tests
@@ -167,6 +169,7 @@ jobs:
       # The agent binds volumes and the snapshotter mounts FUSE and overlay
       # filesystems as root, as on hosts, and a join installs as root.
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -v ./internal/agent/... ./internal/imagefs/snapshotter
+      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE env LAZYCLOUD_TEST_OCI_RUNTIME=runsc "$(command -v go)" test -race -tags hostruntime -run 'TestAContainerSendsOnlyFromItsOwnAddress|TestADockerPod|TestAnAdoptedContainer|TestNetworkPolicy|TestAContainerWithADockerDaemon|TestContainersOnOneHostExchangeNoFrame' -v ./internal/agent
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run TestInstallScriptInstallsAReleaseAndRunsTheAgent -v ./cmd/agent
       # The supervisor's egress rules and Docker runs, as root on a host;
       # validate covers the rest of the supervisor.
@@ -230,19 +233,8 @@ jobs:
           python-version: "3.12"
       - name: Install the snapshotter as hosts do
         run: deploy/local/install-snapshotter.sh
-      # Node images run every workload under this runsc, with host sockets
-      # reachable both ways (deploy/ami/node-setup.sh).
       - name: Install gVisor as hosts do
-        run: |
-          . deploy/host-pins.sh
-          curl -fsSL -o "$RUNNER_TEMP/gvisor.tar.bz2" \
-            "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/x86_64/gvisor.tar.bz2"
-          echo "$GVISOR_SHA512_X86_64  $RUNNER_TEMP/gvisor.tar.bz2" | sha512sum -c -
-          sudo mkdir -p "/usr/local/lib/gvisor/$GVISOR_RELEASE"
-          sudo tar -xjf "$RUNNER_TEMP/gvisor.tar.bz2" -C "/usr/local/lib/gvisor/$GVISOR_RELEASE"
-          sudo "/usr/local/lib/gvisor/$GVISOR_RELEASE/runsc" install --runtime runsc -- --host-uds=all
-          sudo systemctl restart docker
-          docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+        run: deploy/local/install-gvisor.sh
       # Started after the snapshotter and gVisor installs, which restart
       # Docker.
       - name: PostgreSQL and the object store

@@ -78,6 +78,396 @@ func (ForwardErrorKind) EnumDescriptor() ([]byte, []int) {
 	return file_host_v1_data_proto_rawDescGZIP(), []int{0}
 }
 
+type PodConnectUp struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*PodConnectUp_Connect
+	//	*PodConnectUp_Relay
+	//	*PodConnectUp_Data
+	//	*PodConnectUp_End
+	Body          isPodConnectUp_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodConnectUp) Reset() {
+	*x = PodConnectUp{}
+	mi := &file_host_v1_data_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodConnectUp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodConnectUp) ProtoMessage() {}
+
+func (x *PodConnectUp) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodConnectUp.ProtoReflect.Descriptor instead.
+func (*PodConnectUp) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *PodConnectUp) GetBody() isPodConnectUp_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *PodConnectUp) GetConnect() *PodConnect {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectUp_Connect); ok {
+			return x.Connect
+		}
+	}
+	return nil
+}
+
+func (x *PodConnectUp) GetRelay() *PodRelay {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectUp_Relay); ok {
+			return x.Relay
+		}
+	}
+	return nil
+}
+
+func (x *PodConnectUp) GetData() []byte {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectUp_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+func (x *PodConnectUp) GetEnd() *End {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectUp_End); ok {
+			return x.End
+		}
+	}
+	return nil
+}
+
+type isPodConnectUp_Body interface {
+	isPodConnectUp_Body()
+}
+
+type PodConnectUp_Connect struct {
+	Connect *PodConnect `protobuf:"bytes,1,opt,name=connect,proto3,oneof"`
+}
+
+type PodConnectUp_Relay struct {
+	// The agent could not reach the route's host. The edge opens the pod
+	// port and data follows in both directions.
+	Relay *PodRelay `protobuf:"bytes,2,opt,name=relay,proto3,oneof"`
+}
+
+type PodConnectUp_Data struct {
+	Data []byte `protobuf:"bytes,3,opt,name=data,proto3,oneof"`
+}
+
+type PodConnectUp_End struct {
+	// The connecting container closed its half.
+	End *End `protobuf:"bytes,4,opt,name=end,proto3,oneof"`
+}
+
+func (*PodConnectUp_Connect) isPodConnectUp_Body() {}
+
+func (*PodConnectUp_Relay) isPodConnectUp_Body() {}
+
+func (*PodConnectUp_Data) isPodConnectUp_Body() {}
+
+func (*PodConnectUp_End) isPodConnectUp_Body() {}
+
+type PodConnect struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The container that connects.
+	ContainerId string `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	// The pod's address in its workspace, as InternalPod names it.
+	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	Port          int32  `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodConnect) Reset() {
+	*x = PodConnect{}
+	mi := &file_host_v1_data_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodConnect) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodConnect) ProtoMessage() {}
+
+func (x *PodConnect) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodConnect.ProtoReflect.Descriptor instead.
+func (*PodConnect) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *PodConnect) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *PodConnect) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *PodConnect) GetPort() int32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+type PodRelay struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodRelay) Reset() {
+	*x = PodRelay{}
+	mi := &file_host_v1_data_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodRelay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodRelay) ProtoMessage() {}
+
+func (x *PodRelay) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodRelay.ProtoReflect.Descriptor instead.
+func (*PodRelay) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{2}
+}
+
+type PodConnectDown struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*PodConnectDown_Route
+	//	*PodConnectDown_Data
+	//	*PodConnectDown_End
+	Body          isPodConnectDown_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodConnectDown) Reset() {
+	*x = PodConnectDown{}
+	mi := &file_host_v1_data_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodConnectDown) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodConnectDown) ProtoMessage() {}
+
+func (x *PodConnectDown) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodConnectDown.ProtoReflect.Descriptor instead.
+func (*PodConnectDown) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PodConnectDown) GetBody() isPodConnectDown_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *PodConnectDown) GetRoute() *PodRoute {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectDown_Route); ok {
+			return x.Route
+		}
+	}
+	return nil
+}
+
+func (x *PodConnectDown) GetData() []byte {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectDown_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+func (x *PodConnectDown) GetEnd() *End {
+	if x != nil {
+		if x, ok := x.Body.(*PodConnectDown_End); ok {
+			return x.End
+		}
+	}
+	return nil
+}
+
+type isPodConnectDown_Body interface {
+	isPodConnectDown_Body()
+}
+
+type PodConnectDown_Route struct {
+	Route *PodRoute `protobuf:"bytes,1,opt,name=route,proto3,oneof"`
+}
+
+type PodConnectDown_Data struct {
+	Data []byte `protobuf:"bytes,2,opt,name=data,proto3,oneof"`
+}
+
+type PodConnectDown_End struct {
+	// The pod closed its half.
+	End *End `protobuf:"bytes,3,opt,name=end,proto3,oneof"`
+}
+
+func (*PodConnectDown_Route) isPodConnectDown_Body() {}
+
+func (*PodConnectDown_Data) isPodConnectDown_Body() {}
+
+func (*PodConnectDown_End) isPodConnectDown_Body() {}
+
+type PodRoute struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The pod container that takes the connection.
+	ContainerId string `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	// Where the agent of that container's host accepts pod connections, as
+	// host:port. Empty when the calling host cannot reach it, which leaves
+	// only relay.
+	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	// The certificate that agent presents, in DER. The caller trusts it
+	// alone.
+	Certificate []byte `protobuf:"bytes,3,opt,name=certificate,proto3" json:"certificate,omitempty"`
+	// Admits one connection to container_id on the port, for a short time;
+	// InternalNetworks carries the key that agent checks it with.
+	Ticket        []byte `protobuf:"bytes,4,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodRoute) Reset() {
+	*x = PodRoute{}
+	mi := &file_host_v1_data_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodRoute) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodRoute) ProtoMessage() {}
+
+func (x *PodRoute) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_data_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodRoute.ProtoReflect.Descriptor instead.
+func (*PodRoute) Descriptor() ([]byte, []int) {
+	return file_host_v1_data_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PodRoute) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *PodRoute) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *PodRoute) GetCertificate() []byte {
+	if x != nil {
+		return x.Certificate
+	}
+	return nil
+}
+
+func (x *PodRoute) GetTicket() []byte {
+	if x != nil {
+		return x.Ticket
+	}
+	return nil
+}
+
 type ListenRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -86,7 +476,7 @@ type ListenRequest struct {
 
 func (x *ListenRequest) Reset() {
 	*x = ListenRequest{}
-	mi := &file_host_v1_data_proto_msgTypes[0]
+	mi := &file_host_v1_data_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -98,7 +488,7 @@ func (x *ListenRequest) String() string {
 func (*ListenRequest) ProtoMessage() {}
 
 func (x *ListenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[0]
+	mi := &file_host_v1_data_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -111,7 +501,7 @@ func (x *ListenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListenRequest.ProtoReflect.Descriptor instead.
 func (*ListenRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{0}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{5}
 }
 
 type ListenEvent struct {
@@ -124,7 +514,7 @@ type ListenEvent struct {
 
 func (x *ListenEvent) Reset() {
 	*x = ListenEvent{}
-	mi := &file_host_v1_data_proto_msgTypes[1]
+	mi := &file_host_v1_data_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -136,7 +526,7 @@ func (x *ListenEvent) String() string {
 func (*ListenEvent) ProtoMessage() {}
 
 func (x *ListenEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[1]
+	mi := &file_host_v1_data_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -149,7 +539,7 @@ func (x *ListenEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListenEvent.ProtoReflect.Descriptor instead.
 func (*ListenEvent) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{1}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ListenEvent) GetStreams() int32 {
@@ -175,7 +565,7 @@ type ForwardDown struct {
 
 func (x *ForwardDown) Reset() {
 	*x = ForwardDown{}
-	mi := &file_host_v1_data_proto_msgTypes[2]
+	mi := &file_host_v1_data_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -187,7 +577,7 @@ func (x *ForwardDown) String() string {
 func (*ForwardDown) ProtoMessage() {}
 
 func (x *ForwardDown) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[2]
+	mi := &file_host_v1_data_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -200,7 +590,7 @@ func (x *ForwardDown) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardDown.ProtoReflect.Descriptor instead.
 func (*ForwardDown) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{2}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ForwardDown) GetBody() isForwardDown_Body {
@@ -277,7 +667,7 @@ type RequestHead struct {
 
 func (x *RequestHead) Reset() {
 	*x = RequestHead{}
-	mi := &file_host_v1_data_proto_msgTypes[3]
+	mi := &file_host_v1_data_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -289,7 +679,7 @@ func (x *RequestHead) String() string {
 func (*RequestHead) ProtoMessage() {}
 
 func (x *RequestHead) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[3]
+	mi := &file_host_v1_data_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -302,7 +692,7 @@ func (x *RequestHead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestHead.ProtoReflect.Descriptor instead.
 func (*RequestHead) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{3}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RequestHead) GetContainerId() string {
@@ -396,7 +786,7 @@ type PortRequest struct {
 
 func (x *PortRequest) Reset() {
 	*x = PortRequest{}
-	mi := &file_host_v1_data_proto_msgTypes[4]
+	mi := &file_host_v1_data_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -408,7 +798,7 @@ func (x *PortRequest) String() string {
 func (*PortRequest) ProtoMessage() {}
 
 func (x *PortRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[4]
+	mi := &file_host_v1_data_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -421,7 +811,7 @@ func (x *PortRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortRequest.ProtoReflect.Descriptor instead.
 func (*PortRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{4}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PortRequest) GetPort() int32 {
@@ -453,7 +843,7 @@ type HttpRequest struct {
 
 func (x *HttpRequest) Reset() {
 	*x = HttpRequest{}
-	mi := &file_host_v1_data_proto_msgTypes[5]
+	mi := &file_host_v1_data_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -465,7 +855,7 @@ func (x *HttpRequest) String() string {
 func (*HttpRequest) ProtoMessage() {}
 
 func (x *HttpRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[5]
+	mi := &file_host_v1_data_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -478,7 +868,7 @@ func (x *HttpRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpRequest.ProtoReflect.Descriptor instead.
 func (*HttpRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{5}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *HttpRequest) GetMethod() string {
@@ -519,7 +909,7 @@ type Header struct {
 
 func (x *Header) Reset() {
 	*x = Header{}
-	mi := &file_host_v1_data_proto_msgTypes[6]
+	mi := &file_host_v1_data_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -531,7 +921,7 @@ func (x *Header) String() string {
 func (*Header) ProtoMessage() {}
 
 func (x *Header) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[6]
+	mi := &file_host_v1_data_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -544,7 +934,7 @@ func (x *Header) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Header.ProtoReflect.Descriptor instead.
 func (*Header) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{6}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Header) GetName() string {
@@ -573,7 +963,7 @@ type WorkspaceSync struct {
 
 func (x *WorkspaceSync) Reset() {
 	*x = WorkspaceSync{}
-	mi := &file_host_v1_data_proto_msgTypes[7]
+	mi := &file_host_v1_data_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -585,7 +975,7 @@ func (x *WorkspaceSync) String() string {
 func (*WorkspaceSync) ProtoMessage() {}
 
 func (x *WorkspaceSync) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[7]
+	mi := &file_host_v1_data_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -598,7 +988,7 @@ func (x *WorkspaceSync) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkspaceSync.ProtoReflect.Descriptor instead.
 func (*WorkspaceSync) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{7}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{12}
 }
 
 type End struct {
@@ -609,7 +999,7 @@ type End struct {
 
 func (x *End) Reset() {
 	*x = End{}
-	mi := &file_host_v1_data_proto_msgTypes[8]
+	mi := &file_host_v1_data_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -621,7 +1011,7 @@ func (x *End) String() string {
 func (*End) ProtoMessage() {}
 
 func (x *End) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[8]
+	mi := &file_host_v1_data_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -634,7 +1024,7 @@ func (x *End) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use End.ProtoReflect.Descriptor instead.
 func (*End) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{8}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{13}
 }
 
 // ForwardUp flows from the agent to the edge: a head or an error, then body
@@ -655,7 +1045,7 @@ type ForwardUp struct {
 
 func (x *ForwardUp) Reset() {
 	*x = ForwardUp{}
-	mi := &file_host_v1_data_proto_msgTypes[9]
+	mi := &file_host_v1_data_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -667,7 +1057,7 @@ func (x *ForwardUp) String() string {
 func (*ForwardUp) ProtoMessage() {}
 
 func (x *ForwardUp) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[9]
+	mi := &file_host_v1_data_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -680,7 +1070,7 @@ func (x *ForwardUp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardUp.ProtoReflect.Descriptor instead.
 func (*ForwardUp) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{9}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ForwardUp) GetBody() isForwardUp_Body {
@@ -779,7 +1169,7 @@ type ResponseHead struct {
 
 func (x *ResponseHead) Reset() {
 	*x = ResponseHead{}
-	mi := &file_host_v1_data_proto_msgTypes[10]
+	mi := &file_host_v1_data_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -791,7 +1181,7 @@ func (x *ResponseHead) String() string {
 func (*ResponseHead) ProtoMessage() {}
 
 func (x *ResponseHead) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[10]
+	mi := &file_host_v1_data_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -804,7 +1194,7 @@ func (x *ResponseHead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseHead.ProtoReflect.Descriptor instead.
 func (*ResponseHead) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{10}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ResponseHead) GetStatus() int32 {
@@ -831,7 +1221,7 @@ type ForwardError struct {
 
 func (x *ForwardError) Reset() {
 	*x = ForwardError{}
-	mi := &file_host_v1_data_proto_msgTypes[11]
+	mi := &file_host_v1_data_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +1233,7 @@ func (x *ForwardError) String() string {
 func (*ForwardError) ProtoMessage() {}
 
 func (x *ForwardError) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[11]
+	mi := &file_host_v1_data_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +1246,7 @@ func (x *ForwardError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardError.ProtoReflect.Descriptor instead.
 func (*ForwardError) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{11}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ForwardError) GetKind() ForwardErrorKind {
@@ -883,7 +1273,7 @@ type SyncResult struct {
 
 func (x *SyncResult) Reset() {
 	*x = SyncResult{}
-	mi := &file_host_v1_data_proto_msgTypes[12]
+	mi := &file_host_v1_data_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -895,7 +1285,7 @@ func (x *SyncResult) String() string {
 func (*SyncResult) ProtoMessage() {}
 
 func (x *SyncResult) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_data_proto_msgTypes[12]
+	mi := &file_host_v1_data_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -908,7 +1298,7 @@ func (x *SyncResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncResult.ProtoReflect.Descriptor instead.
 func (*SyncResult) Descriptor() ([]byte, []int) {
-	return file_host_v1_data_proto_rawDescGZIP(), []int{12}
+	return file_host_v1_data_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SyncResult) GetWritten() int32 {
@@ -929,7 +1319,30 @@ var File_host_v1_data_proto protoreflect.FileDescriptor
 
 const file_host_v1_data_proto_rawDesc = "" +
 	"\n" +
-	"\x12host/v1/data.proto\x12\x11lazycloud.host.v1\"\x0f\n" +
+	"\x12host/v1/data.proto\x12\x11lazycloud.host.v1\"\xc8\x01\n" +
+	"\fPodConnectUp\x129\n" +
+	"\aconnect\x18\x01 \x01(\v2\x1d.lazycloud.host.v1.PodConnectH\x00R\aconnect\x123\n" +
+	"\x05relay\x18\x02 \x01(\v2\x1b.lazycloud.host.v1.PodRelayH\x00R\x05relay\x12\x14\n" +
+	"\x04data\x18\x03 \x01(\fH\x00R\x04data\x12*\n" +
+	"\x03end\x18\x04 \x01(\v2\x16.lazycloud.host.v1.EndH\x00R\x03endB\x06\n" +
+	"\x04body\"]\n" +
+	"\n" +
+	"PodConnect\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x18\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
+	"\x04port\x18\x03 \x01(\x05R\x04port\"\n" +
+	"\n" +
+	"\bPodRelay\"\x8f\x01\n" +
+	"\x0ePodConnectDown\x123\n" +
+	"\x05route\x18\x01 \x01(\v2\x1b.lazycloud.host.v1.PodRouteH\x00R\x05route\x12\x14\n" +
+	"\x04data\x18\x02 \x01(\fH\x00R\x04data\x12*\n" +
+	"\x03end\x18\x03 \x01(\v2\x16.lazycloud.host.v1.EndH\x00R\x03endB\x06\n" +
+	"\x04body\"\x81\x01\n" +
+	"\bPodRoute\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x18\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12 \n" +
+	"\vcertificate\x18\x03 \x01(\fR\vcertificate\x12\x16\n" +
+	"\x06ticket\x18\x04 \x01(\fR\x06ticket\"\x0f\n" +
 	"\rListenRequest\"'\n" +
 	"\vListenEvent\x12\x18\n" +
 	"\astreams\x18\x01 \x01(\x05R\astreams\"\x8d\x01\n" +
@@ -979,10 +1392,12 @@ const file_host_v1_data_proto_rawDesc = "" +
 	"\x1eFORWARD_ERROR_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17FORWARD_ERROR_KIND_BUSY\x10\x01\x12\"\n" +
 	"\x1eFORWARD_ERROR_KIND_NOT_RUNNING\x10\x02\x12\x1d\n" +
-	"\x19FORWARD_ERROR_KIND_FAILED\x10\x032\xa5\x01\n" +
+	"\x19FORWARD_ERROR_KIND_FAILED\x10\x032\xfb\x01\n" +
 	"\bHostData\x12L\n" +
 	"\x06Listen\x12 .lazycloud.host.v1.ListenRequest\x1a\x1e.lazycloud.host.v1.ListenEvent0\x01\x12K\n" +
-	"\aForward\x12\x1c.lazycloud.host.v1.ForwardUp\x1a\x1e.lazycloud.host.v1.ForwardDown(\x010\x012X\n" +
+	"\aForward\x12\x1c.lazycloud.host.v1.ForwardUp\x1a\x1e.lazycloud.host.v1.ForwardDown(\x010\x01\x12T\n" +
+	"\n" +
+	"ConnectPod\x12\x1f.lazycloud.host.v1.PodConnectUp\x1a!.lazycloud.host.v1.PodConnectDown(\x010\x012X\n" +
 	"\tEdgeRelay\x12K\n" +
 	"\aForward\x12\x1e.lazycloud.host.v1.ForwardDown\x1a\x1c.lazycloud.host.v1.ForwardUp(\x010\x01B5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
 
@@ -999,49 +1414,61 @@ func file_host_v1_data_proto_rawDescGZIP() []byte {
 }
 
 var file_host_v1_data_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_host_v1_data_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_host_v1_data_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_host_v1_data_proto_goTypes = []any{
-	(ForwardErrorKind)(0), // 0: lazycloud.host.v1.ForwardErrorKind
-	(*ListenRequest)(nil), // 1: lazycloud.host.v1.ListenRequest
-	(*ListenEvent)(nil),   // 2: lazycloud.host.v1.ListenEvent
-	(*ForwardDown)(nil),   // 3: lazycloud.host.v1.ForwardDown
-	(*RequestHead)(nil),   // 4: lazycloud.host.v1.RequestHead
-	(*PortRequest)(nil),   // 5: lazycloud.host.v1.PortRequest
-	(*HttpRequest)(nil),   // 6: lazycloud.host.v1.HttpRequest
-	(*Header)(nil),        // 7: lazycloud.host.v1.Header
-	(*WorkspaceSync)(nil), // 8: lazycloud.host.v1.WorkspaceSync
-	(*End)(nil),           // 9: lazycloud.host.v1.End
-	(*ForwardUp)(nil),     // 10: lazycloud.host.v1.ForwardUp
-	(*ResponseHead)(nil),  // 11: lazycloud.host.v1.ResponseHead
-	(*ForwardError)(nil),  // 12: lazycloud.host.v1.ForwardError
-	(*SyncResult)(nil),    // 13: lazycloud.host.v1.SyncResult
+	(ForwardErrorKind)(0),  // 0: lazycloud.host.v1.ForwardErrorKind
+	(*PodConnectUp)(nil),   // 1: lazycloud.host.v1.PodConnectUp
+	(*PodConnect)(nil),     // 2: lazycloud.host.v1.PodConnect
+	(*PodRelay)(nil),       // 3: lazycloud.host.v1.PodRelay
+	(*PodConnectDown)(nil), // 4: lazycloud.host.v1.PodConnectDown
+	(*PodRoute)(nil),       // 5: lazycloud.host.v1.PodRoute
+	(*ListenRequest)(nil),  // 6: lazycloud.host.v1.ListenRequest
+	(*ListenEvent)(nil),    // 7: lazycloud.host.v1.ListenEvent
+	(*ForwardDown)(nil),    // 8: lazycloud.host.v1.ForwardDown
+	(*RequestHead)(nil),    // 9: lazycloud.host.v1.RequestHead
+	(*PortRequest)(nil),    // 10: lazycloud.host.v1.PortRequest
+	(*HttpRequest)(nil),    // 11: lazycloud.host.v1.HttpRequest
+	(*Header)(nil),         // 12: lazycloud.host.v1.Header
+	(*WorkspaceSync)(nil),  // 13: lazycloud.host.v1.WorkspaceSync
+	(*End)(nil),            // 14: lazycloud.host.v1.End
+	(*ForwardUp)(nil),      // 15: lazycloud.host.v1.ForwardUp
+	(*ResponseHead)(nil),   // 16: lazycloud.host.v1.ResponseHead
+	(*ForwardError)(nil),   // 17: lazycloud.host.v1.ForwardError
+	(*SyncResult)(nil),     // 18: lazycloud.host.v1.SyncResult
 }
 var file_host_v1_data_proto_depIdxs = []int32{
-	4,  // 0: lazycloud.host.v1.ForwardDown.head:type_name -> lazycloud.host.v1.RequestHead
-	9,  // 1: lazycloud.host.v1.ForwardDown.end:type_name -> lazycloud.host.v1.End
-	6,  // 2: lazycloud.host.v1.RequestHead.http:type_name -> lazycloud.host.v1.HttpRequest
-	8,  // 3: lazycloud.host.v1.RequestHead.sync:type_name -> lazycloud.host.v1.WorkspaceSync
-	6,  // 4: lazycloud.host.v1.RequestHead.control:type_name -> lazycloud.host.v1.HttpRequest
-	5,  // 5: lazycloud.host.v1.RequestHead.port:type_name -> lazycloud.host.v1.PortRequest
-	6,  // 6: lazycloud.host.v1.PortRequest.http:type_name -> lazycloud.host.v1.HttpRequest
-	7,  // 7: lazycloud.host.v1.HttpRequest.headers:type_name -> lazycloud.host.v1.Header
-	11, // 8: lazycloud.host.v1.ForwardUp.head:type_name -> lazycloud.host.v1.ResponseHead
-	9,  // 9: lazycloud.host.v1.ForwardUp.end:type_name -> lazycloud.host.v1.End
-	12, // 10: lazycloud.host.v1.ForwardUp.error:type_name -> lazycloud.host.v1.ForwardError
-	13, // 11: lazycloud.host.v1.ForwardUp.synced:type_name -> lazycloud.host.v1.SyncResult
-	7,  // 12: lazycloud.host.v1.ResponseHead.headers:type_name -> lazycloud.host.v1.Header
-	0,  // 13: lazycloud.host.v1.ForwardError.kind:type_name -> lazycloud.host.v1.ForwardErrorKind
-	1,  // 14: lazycloud.host.v1.HostData.Listen:input_type -> lazycloud.host.v1.ListenRequest
-	10, // 15: lazycloud.host.v1.HostData.Forward:input_type -> lazycloud.host.v1.ForwardUp
-	3,  // 16: lazycloud.host.v1.EdgeRelay.Forward:input_type -> lazycloud.host.v1.ForwardDown
-	2,  // 17: lazycloud.host.v1.HostData.Listen:output_type -> lazycloud.host.v1.ListenEvent
-	3,  // 18: lazycloud.host.v1.HostData.Forward:output_type -> lazycloud.host.v1.ForwardDown
-	10, // 19: lazycloud.host.v1.EdgeRelay.Forward:output_type -> lazycloud.host.v1.ForwardUp
-	17, // [17:20] is the sub-list for method output_type
-	14, // [14:17] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	2,  // 0: lazycloud.host.v1.PodConnectUp.connect:type_name -> lazycloud.host.v1.PodConnect
+	3,  // 1: lazycloud.host.v1.PodConnectUp.relay:type_name -> lazycloud.host.v1.PodRelay
+	14, // 2: lazycloud.host.v1.PodConnectUp.end:type_name -> lazycloud.host.v1.End
+	5,  // 3: lazycloud.host.v1.PodConnectDown.route:type_name -> lazycloud.host.v1.PodRoute
+	14, // 4: lazycloud.host.v1.PodConnectDown.end:type_name -> lazycloud.host.v1.End
+	9,  // 5: lazycloud.host.v1.ForwardDown.head:type_name -> lazycloud.host.v1.RequestHead
+	14, // 6: lazycloud.host.v1.ForwardDown.end:type_name -> lazycloud.host.v1.End
+	11, // 7: lazycloud.host.v1.RequestHead.http:type_name -> lazycloud.host.v1.HttpRequest
+	13, // 8: lazycloud.host.v1.RequestHead.sync:type_name -> lazycloud.host.v1.WorkspaceSync
+	11, // 9: lazycloud.host.v1.RequestHead.control:type_name -> lazycloud.host.v1.HttpRequest
+	10, // 10: lazycloud.host.v1.RequestHead.port:type_name -> lazycloud.host.v1.PortRequest
+	11, // 11: lazycloud.host.v1.PortRequest.http:type_name -> lazycloud.host.v1.HttpRequest
+	12, // 12: lazycloud.host.v1.HttpRequest.headers:type_name -> lazycloud.host.v1.Header
+	16, // 13: lazycloud.host.v1.ForwardUp.head:type_name -> lazycloud.host.v1.ResponseHead
+	14, // 14: lazycloud.host.v1.ForwardUp.end:type_name -> lazycloud.host.v1.End
+	17, // 15: lazycloud.host.v1.ForwardUp.error:type_name -> lazycloud.host.v1.ForwardError
+	18, // 16: lazycloud.host.v1.ForwardUp.synced:type_name -> lazycloud.host.v1.SyncResult
+	12, // 17: lazycloud.host.v1.ResponseHead.headers:type_name -> lazycloud.host.v1.Header
+	0,  // 18: lazycloud.host.v1.ForwardError.kind:type_name -> lazycloud.host.v1.ForwardErrorKind
+	6,  // 19: lazycloud.host.v1.HostData.Listen:input_type -> lazycloud.host.v1.ListenRequest
+	15, // 20: lazycloud.host.v1.HostData.Forward:input_type -> lazycloud.host.v1.ForwardUp
+	1,  // 21: lazycloud.host.v1.HostData.ConnectPod:input_type -> lazycloud.host.v1.PodConnectUp
+	8,  // 22: lazycloud.host.v1.EdgeRelay.Forward:input_type -> lazycloud.host.v1.ForwardDown
+	7,  // 23: lazycloud.host.v1.HostData.Listen:output_type -> lazycloud.host.v1.ListenEvent
+	8,  // 24: lazycloud.host.v1.HostData.Forward:output_type -> lazycloud.host.v1.ForwardDown
+	4,  // 25: lazycloud.host.v1.HostData.ConnectPod:output_type -> lazycloud.host.v1.PodConnectDown
+	15, // 26: lazycloud.host.v1.EdgeRelay.Forward:output_type -> lazycloud.host.v1.ForwardUp
+	23, // [23:27] is the sub-list for method output_type
+	19, // [19:23] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_data_proto_init() }
@@ -1049,18 +1476,29 @@ func file_host_v1_data_proto_init() {
 	if File_host_v1_data_proto != nil {
 		return
 	}
-	file_host_v1_data_proto_msgTypes[2].OneofWrappers = []any{
+	file_host_v1_data_proto_msgTypes[0].OneofWrappers = []any{
+		(*PodConnectUp_Connect)(nil),
+		(*PodConnectUp_Relay)(nil),
+		(*PodConnectUp_Data)(nil),
+		(*PodConnectUp_End)(nil),
+	}
+	file_host_v1_data_proto_msgTypes[3].OneofWrappers = []any{
+		(*PodConnectDown_Route)(nil),
+		(*PodConnectDown_Data)(nil),
+		(*PodConnectDown_End)(nil),
+	}
+	file_host_v1_data_proto_msgTypes[7].OneofWrappers = []any{
 		(*ForwardDown_Head)(nil),
 		(*ForwardDown_Data)(nil),
 		(*ForwardDown_End)(nil),
 	}
-	file_host_v1_data_proto_msgTypes[3].OneofWrappers = []any{
+	file_host_v1_data_proto_msgTypes[8].OneofWrappers = []any{
 		(*RequestHead_Http)(nil),
 		(*RequestHead_Sync)(nil),
 		(*RequestHead_Control)(nil),
 		(*RequestHead_Port)(nil),
 	}
-	file_host_v1_data_proto_msgTypes[9].OneofWrappers = []any{
+	file_host_v1_data_proto_msgTypes[14].OneofWrappers = []any{
 		(*ForwardUp_Head)(nil),
 		(*ForwardUp_Data)(nil),
 		(*ForwardUp_End)(nil),
@@ -1073,7 +1511,7 @@ func file_host_v1_data_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_v1_data_proto_rawDesc), len(file_host_v1_data_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

@@ -218,6 +218,9 @@ func (c *Control) changeWorkload(ctx context.Context, workspace identity.Workspa
 		if err := database.Notify(ctx, tx, database.ChannelExecution, row.ID.String()); err != nil {
 			return err
 		}
+		if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
+			return err
+		}
 		out, err = c.workloadView(ctx, q, workspace, id)
 		return err
 	})

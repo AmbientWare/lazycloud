@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -589,6 +590,7 @@ func (s *serverSession) messages() []*hostproto.HostMessage {
 type dataServer struct {
 	hostproto.UnimplementedHostDataServer
 	calls chan *forwardCall
+	pods  atomic.Pointer[podServer]
 }
 
 type forwardCall struct {

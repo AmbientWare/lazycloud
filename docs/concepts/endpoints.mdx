@@ -141,7 +141,7 @@ Two workers of eight requests make 16 per container, and the autoscaler adds a
 container per 16 in flight, up to 8. Past `max_pending_tasks`, 100 by default,
 requests get `429`. [Scaling](/concepts/scaling) covers choosing the numbers.
 `checkpoint_enabled=True` lets new containers restore a warmed worker instead
-of rerunning `on_start`.
+of rerunning `on_start`. It can't be combined with `docker_enabled`.
 
 ## Serve from your own domain
 

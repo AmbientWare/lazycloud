@@ -33,8 +33,9 @@ func reservedMemory(total int64) int64 {
 const gpuQueryTimeout = 5 * time.Second
 
 const (
-	severityInfo  = "info"
-	severityError = "error"
+	severityInfo    = "info"
+	severityWarning = "warning"
+	severityError   = "error"
 )
 
 // Limits caps what the host offers. Zero values offer what was detected.

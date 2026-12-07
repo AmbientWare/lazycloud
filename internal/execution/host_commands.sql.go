@@ -14,6 +14,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const assignPodAddresses = `-- name: AssignPodAddresses :one
+with wanted as (
+    select w.id,
+           coalesce((select max(used.index) from pod_addresses used where used.workspace_id = $1), 0)
+               + row_number() over (order by w.id) as index
+    from workloads w
+    join apps a on a.id = w.app_id
+    where a.workspace_id = $1 and a.state = 'active' and w.kind = 'pod' and w.desired_state = 'active'
+      and not exists (select 1 from pod_addresses p where p.workload_id = w.id)
+), assigned as (
+    insert into pod_addresses (workspace_id, index, workload_id)
+    select $1, wanted.index, wanted.id from wanted where wanted.index <= $2::int
+    returning 1
+)
+select ((select count(*) from wanted) - (select count(*) from assigned))::int as unassigned
+`
+
+type AssignPodAddressesParams struct {
+	WorkspaceID uuid.UUID
+	LastIndex   int32
+}
+
+func (q *Queries) AssignPodAddresses(ctx context.Context, arg AssignPodAddressesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, assignPodAddresses, arg.WorkspaceID, arg.LastIndex)
+	var unassigned int32
+	err := row.Scan(&unassigned)
+	return unassigned, err
+}
+
 const containerImage = `-- name: ContainerImage :one
 select workspace_id, image_reference::text as reference from containers
 where id = $1 and host_id = $2 and state <> 'stopped' and image_reference is not null
@@ -58,6 +87,21 @@ func (q *Queries) ContainerWorkload(ctx context.Context, arg ContainerWorkloadPa
 	return i, err
 }
 
+const endPodConnections = `-- name: EndPodConnections :exec
+update container_leases set expires_at = now()
+where holder_id = $1 and expires_at > now() and not (container_id = any($2::uuid[]))
+`
+
+type EndPodConnectionsParams struct {
+	HostID       uuid.UUID
+	ContainerIds []uuid.UUID
+}
+
+func (q *Queries) EndPodConnections(ctx context.Context, arg EndPodConnectionsParams) error {
+	_, err := q.db.Exec(ctx, endPodConnections, arg.HostID, arg.ContainerIds)
+	return err
+}
+
 const endedAttemptsOnHost = `-- name: EndedAttemptsOnHost :many
 select a.id, a.container_id
 from containers c
@@ -91,6 +135,50 @@ func (q *Queries) EndedAttemptsOnHost(ctx context.Context, arg EndedAttemptsOnHo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const holdPodConnections = `-- name: HoldPodConnections :exec
+insert into container_leases (container_id, holder_id, expires_at)
+select c.id, $1, now() + make_interval(secs => $2::float8)
+from containers c
+where c.id = any($3::uuid[]) and c.host_id = $1 and c.state <> 'stopped'
+on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at
+`
+
+type HoldPodConnectionsParams struct {
+	HostID       uuid.UUID
+	TtlSeconds   float64
+	ContainerIds []uuid.UUID
+}
+
+func (q *Queries) HoldPodConnections(ctx context.Context, arg HoldPodConnectionsParams) error {
+	_, err := q.db.Exec(ctx, holdPodConnections, arg.HostID, arg.TtlSeconds, arg.ContainerIds)
+	return err
+}
+
+const hostsOfWorkspace = `-- name: HostsOfWorkspace :many
+select distinct host_id::uuid as host_id from containers
+where workspace_id = $1 and state <> 'stopped' and host_id is not null
+`
+
+func (q *Queries) HostsOfWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, hostsOfWorkspace, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var host_id uuid.UUID
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -133,6 +221,48 @@ func (q *Queries) IdleDrainingContainersOnHost(ctx context.Context, hostID *uuid
 	return items, nil
 }
 
+const internalPods = `-- name: InternalPods :many
+select a.workspace_id, a.name as app, w.name, p.index
+from pod_addresses p
+join workloads w on w.id = p.workload_id
+join apps a on a.id = w.app_id
+where p.workspace_id = any($1::uuid[])
+  and w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active' and w.active_release_id is not null
+order by a.workspace_id, p.index
+`
+
+type InternalPodsRow struct {
+	WorkspaceID uuid.UUID
+	App         string
+	Name        string
+	Index       int32
+}
+
+func (q *Queries) InternalPods(ctx context.Context, workspaces []uuid.UUID) ([]InternalPodsRow, error) {
+	rows, err := q.db.Query(ctx, internalPods, workspaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InternalPodsRow
+	for rows.Next() {
+		var i InternalPodsRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.App,
+			&i.Name,
+			&i.Index,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const liveImagesOnHost = `-- name: LiveImagesOnHost :many
 select distinct image_reference::text
 from containers
@@ -158,6 +288,112 @@ func (q *Queries) LiveImagesOnHost(ctx context.Context, hostID *uuid.UUID) ([]st
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPodAddresses = `-- name: LockPodAddresses :exec
+select pg_advisory_xact_lock(hashtextextended('pod-addresses:' || cast($1::uuid as text), 0))
+`
+
+func (q *Queries) LockPodAddresses(ctx context.Context, workspaceID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockPodAddresses, workspaceID)
+	return err
+}
+
+const podConnection = `-- name: PodConnection :one
+select c.workspace_id, reaches_pods(c) as reaches_pods, r.workload_id, r.id as release_id, r.spec
+from containers c
+join pod_addresses p on p.workspace_id = c.workspace_id and p.index = $1
+join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active'
+join releases r on r.id = w.active_release_id
+where c.id = $2 and c.host_id = $3 and c.state <> 'stopped'
+`
+
+type PodConnectionParams struct {
+	Index  int32
+	ID     uuid.UUID
+	HostID *uuid.UUID
+}
+
+type PodConnectionRow struct {
+	WorkspaceID uuid.UUID
+	ReachesPods bool
+	WorkloadID  uuid.UUID
+	ReleaseID   uuid.UUID
+	Spec        apitypes.WorkloadSpec
+}
+
+func (q *Queries) PodConnection(ctx context.Context, arg PodConnectionParams) (PodConnectionRow, error) {
+	row := q.db.QueryRow(ctx, podConnection, arg.Index, arg.ID, arg.HostID)
+	var i PodConnectionRow
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.ReachesPods,
+		&i.WorkloadID,
+		&i.ReleaseID,
+		&i.Spec,
+	)
+	return i, err
+}
+
+const podDialers = `-- name: PodDialers :many
+select id, workspace_id, reaches_pods(c) as reaches_pods
+from containers c
+where host_id = $1 and state <> 'stopped'
+order by workspace_id, id
+`
+
+type PodDialersRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	ReachesPods bool
+}
+
+func (q *Queries) PodDialers(ctx context.Context, hostID *uuid.UUID) ([]PodDialersRow, error) {
+	rows, err := q.db.Query(ctx, podDialers, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PodDialersRow
+	for rows.Next() {
+		var i PodDialersRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID, &i.ReachesPods); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const podEndpoint = `-- name: PodEndpoint :one
+select t.pod_address::text as pod_address, t.pod_certificate
+from hosts t
+join hosts me on me.id = $1
+where t.id = $2 and t.state = 'online'
+  and t.pod_address is not null and t.pod_certificate is not null
+  and me.kind <> 'machine' and t.kind = me.kind
+  and t.connection_id is not distinct from me.connection_id and t.region = me.region
+`
+
+type PodEndpointParams struct {
+	FromHost uuid.UUID
+	ToHost   uuid.UUID
+}
+
+type PodEndpointRow struct {
+	PodAddress     string
+	PodCertificate []byte
+}
+
+func (q *Queries) PodEndpoint(ctx context.Context, arg PodEndpointParams) (PodEndpointRow, error) {
+	row := q.db.QueryRow(ctx, podEndpoint, arg.FromHost, arg.ToHost)
+	var i PodEndpointRow
+	err := row.Scan(&i.PodAddress, &i.PodCertificate)
+	return i, err
 }
 
 const recordImageReference = `-- name: RecordImageReference :execrows

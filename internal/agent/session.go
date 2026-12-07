@@ -119,6 +119,7 @@ func (a *Agent) runSession(ctx context.Context) error {
 		a.goOwned(c.cleanup)
 	}
 	a.log.Info("session open", "containers", len(hello.GetHello().GetContainers()))
+	a.pods.sessionOpened()
 
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -192,6 +193,8 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		SleptSeconds:          sleptSince(a.readyReserve, a.bootID, a.clock.gap()).Seconds(),
 		SleepAttemptId:        a.readyReserve.ID,
 		PeerAddress:           a.peerAddress,
+		PodAddress:            a.pods.advertised(),
+		PodCertificate:        a.pods.certificate.Certificate[0],
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
 	}}}, exited
@@ -243,6 +246,8 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 		if c := a.lookup(body.Network.GetContainerId()); c != nil {
 			c.updateNetwork(body.Network.GetPolicy(), body.Network.GetVersion())
 		}
+	case *hostproto.ServerMessage_InternalNetworks:
+		a.pods.update(body.InternalNetworks)
 	case *hostproto.ServerMessage_Snapshot:
 		a.snapshot(body.Snapshot)
 	case *hostproto.ServerMessage_PublishFilesystem:

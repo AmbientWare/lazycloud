@@ -90,6 +90,13 @@ type podTarget struct {
 	accepting     bool
 }
 
+func (t podTarget) exposing(ports []int) (podTarget, error) {
+	if !slices.Contains(ports, t.port) {
+		return podTarget{}, errPortNotExposed
+	}
+	return t, nil
+}
+
 func (t podTarget) authorized() bool { return t.spec.Authorized != nil && *t.spec.Authorized }
 
 func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {
@@ -99,13 +106,10 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 		if route.Kind != apitypes.WorkloadKindPod && route.Kind != apitypes.WorkloadKindSandbox {
 			return podTarget{}, errNoRoute
 		}
-		if !slices.Contains(route.Ports, port) {
-			return podTarget{}, errPortNotExposed
-		}
 		return podTarget{
 			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, workload: route.Workload,
 			container: &id, port: port, spec: route.Spec, accepting: true,
-		}, nil
+		}.exposing(route.Ports)
 	case !errors.Is(err, execution.ErrNotFound):
 		return podTarget{}, err
 	}
@@ -119,13 +123,10 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	if release.Kind != apitypes.WorkloadKindPod {
 		return podTarget{}, errNoRoute
 	}
-	if !slices.Contains(execution.PodPorts(release.Spec), port) {
-		return podTarget{}, errPortNotExposed
-	}
 	return podTarget{
 		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, workload: release.Workload,
 		release: &id, port: port, spec: release.Spec, accepting: release.Accepting,
-	}, nil
+	}.exposing(execution.PodPorts(release.Spec))
 }
 
 func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ContainerID, uuid.UUID, error) {

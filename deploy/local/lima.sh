@@ -83,9 +83,12 @@ delete_vm() {
 
 shell() { "$limactl" shell --workdir / "$vm" sudo "$@"; }
 
-# node_image runs the node image recipe once.
 node_image() {
-  shell test -f /etc/lazycloud-node-image.json && return 0
+  if shell test -f /etc/lazycloud-node-image.json; then
+    shell grep -q '"runsc-docker"' /etc/lazycloud-node-image.json && return 0
+    echo "VM $vm was set up by an older node image recipe, without Docker's runsc-docker runtime; reset it and bring it up again" >&2
+    exit 1
+  fi
   # The recipe mounts the data volume a fleet launch maps at /dev/sdf.
   printf 'KERNEL=="vdb", SYMLINK+="sdf"\n' | shell tee /etc/udev/rules.d/90-lazycloud-data.rules >/dev/null
   shell udevadm control --reload

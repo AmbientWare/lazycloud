@@ -104,7 +104,9 @@ image_id = instance.create_image_from_filesystem()
 ```
 
 A memory snapshot restores a running sandbox. A filesystem image captures the
-disk for reuse with `Image.from_id(...)`.
+disk for reuse with `Image.from_id(...)`. A sandbox created with
+`docker_enabled=True` has no memory snapshots, so `snapshot_memory()` is
+refused there.
 
 ## Call it from async code
 
@@ -121,8 +123,11 @@ Sandboxes accept `env`, `secrets`, `volumes`, `gpu` and `gpu_count`,
 
 `image=Image().with_docker()` with `docker_enabled=True` runs a Docker daemon in
 the sandbox, and `instance.docker` wraps `run`, `build`, `ps`, `logs`,
-`compose_up`, and the rest. Nested containers share the sandbox's network, so
-each service binds its own port and `instance.expose_port(port)` gives its URL.
+`compose_up`, and the rest. Containers get their own network: services reach
+each other by name, a published port is open on the sandbox, and
+`instance.expose_port(port)` gives its URL. They reach the internet over TCP and
+UDP, so `ping` from a container gets no reply. A sandbox with Docker has no
+memory snapshots.
 
 ## Stop a sandbox
 

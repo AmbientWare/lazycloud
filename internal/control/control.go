@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/google/uuid"
@@ -243,6 +244,11 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 				if err := database.Notify(ctx, tx, database.ChannelExecution, appRow.ID.String()); err != nil {
 					return err
 				}
+			}
+		}
+		if len(pruned) > 0 || slices.ContainsFunc(functions, func(f resolvedFunction) bool { return f.spec.Kind == apitypes.WorkloadKindPod }) {
+			if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
+				return err
 			}
 		}
 		view, err := c.appView(ctx, q, workspace, appRow.ID)

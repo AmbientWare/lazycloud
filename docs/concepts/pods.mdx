@@ -84,7 +84,7 @@ instance has a `url` and `terminate()`, and lives for `keep_warm` seconds unless
 | `health_check_path`, `health_check_port` | An HTTP probe that must pass before traffic arrives. |
 | `block_network`, `allow_list` | Cut outbound access, or limit it to CIDR ranges. |
 | `checkpoint_enabled` | Allow checkpoints, gated by `checkpoint_readiness_path` and `_port`. |
-| `docker_enabled` | Give the pod its own Docker daemon. |
+| `docker_enabled` | Give the pod its own Docker daemon. A deploy that also sets `checkpoint_enabled` is refused. |
 | `ssh` | Serve SSH through `lazycloud ssh`. [`app.devbox`](/concepts/dev-machines) sets it up for a devbox. |
 | `disks` | Durable [disks](/concepts/disks); a pod with one runs one container. |
 
@@ -123,6 +123,18 @@ with socket.create_connection((address.hostname, address.port)) as connection:
         stream.sendall(b"GET / HTTP/1.0\r\n\r\n")
         print(stream.recv(1024))
 ```
+
+## Reach a pod from your other workloads
+
+Inside any container of the same workspace, a deployed pod answers at
+`<pod>.<app>.internal` on the ports it declares, so the pod above is
+`web.tools.internal:8080`. The connection is plain TCP that never leaves the
+platform, needs no token, and starts the pod when it has scaled to zero. That
+suits a database or model server that only your own functions and endpoints call.
+
+The name is the pod and app names in lower case. A container with
+`block_network` or an `allow_list` doesn't get these names, and other
+workspaces can't use them.
 
 ## Stop a pod
 

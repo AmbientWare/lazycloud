@@ -127,6 +127,9 @@ path, runsc, args = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 with open(path) as f:
     config = json.load(f)
 config.setdefault("runtimes", {})["runsc"] = {"path": runsc, "runtimeArgs": args}
+# A Docker daemon in a container sets netfilter rules, which the sandbox
+# accepts only over raw sockets.
+config["runtimes"]["runsc-docker"] = {"path": runsc, "runtimeArgs": args + ["--net-raw"]}
 config["cgroup-parent"] = "lazycloud-workloads.slice"
 # Images are read lazily through lazycloud-snapshotter, which the agent
 # installs from its release at boot (cmd/agent/snapshotter.go, which sets
@@ -150,6 +153,7 @@ cat >>/etc/containerd/config.toml <<'TOML'
 TOML
 systemctl restart containerd docker
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+docker info --format '{{json .Runtimes}}' | grep -q '"runsc-docker"'
 docker info --format '{{.Driver}}' | grep -qx lazycloud
 systemctl show -p CPUWeight system.slice | grep -qx 'CPUWeight=1000'
 
@@ -199,37 +203,6 @@ UNIT
 systemctl daemon-reload
 systemctl enable lazycloud-data-volume.service
 
-# The fleet security group opens the volume peer port
-# (internal/imagefs/layersource.VolumePeerPort) to every host, and
-# workloads' traffic leaves through the same group, so the host drops the
-# port's traffic from its container bridge, to itself and forwarded,
-# before Docker's chains see it.
-cat >/usr/local/sbin/lazycloud-peer-firewall <<'SCRIPT'
-#!/bin/sh
-set -eu
-for chain in INPUT DOCKER-USER; do
-  iptables -N "$chain" 2>/dev/null || true
-  iptables -C "$chain" -i docker0 -p tcp --dport 12122 -j DROP 2>/dev/null ||
-    iptables -I "$chain" -i docker0 -p tcp --dport 12122 -j DROP
-done
-SCRIPT
-chmod 0755 /usr/local/sbin/lazycloud-peer-firewall
-cat >/etc/systemd/system/lazycloud-peer-firewall.service <<'UNIT'
-[Unit]
-Description=LazyCloud volume peer port firewall
-After=docker.service
-Wants=docker.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/sbin/lazycloud-peer-firewall
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable lazycloud-peer-firewall.service
 # The bake instance has a data volume of each variant's kind.
 systemctl start lazycloud-data-volume.service
 mountpoint -q /var/lib/lazycloud-data
@@ -262,7 +235,7 @@ systemctl enable hibinit-agent.service acpid.service
 systemctl mask update-motd.service update-motd.timer systemd-boot-update.service
 
 cat >/etc/lazycloud-node-image.json <<MARKER
-{"variant":"$VARIANT","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION"}
+{"variant":"$VARIANT","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION","runtimes":["runsc","runsc-docker"]}
 MARKER
 cd /
 rm -rf "$work"

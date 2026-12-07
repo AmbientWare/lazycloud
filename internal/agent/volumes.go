@@ -885,7 +885,7 @@ func (v *volumes) watch(ctx context.Context, m *mounter) {
 	output := v.a.containerOutput(ctx, m.name)
 	v.a.log.Error("volume mount exited; stopping its container", "mount", m.name, "container", m.container, "output", output)
 	if c := v.a.lookup(m.container); c != nil {
-		c.failVolume(ctx, "the volume mount "+m.name+" exited: "+output)
+		c.fail(ctx, "the volume mount "+m.name+" exited: "+output)
 	}
 }
 
@@ -1017,7 +1017,7 @@ func (v *volumes) adopt(ctx context.Context, summaries []containertypes.Summary)
 	}
 	for _, id := range lost {
 		if c := v.a.lookup(id); c != nil {
-			c.failVolume(ctx, "a volume mount of this container stopped while the agent was away")
+			c.fail(ctx, "a volume mount of this container stopped while the agent was away")
 		}
 	}
 	v.a.goOwned(func(ctx context.Context) { v.stopAll(ctx, dead, orphans...) })

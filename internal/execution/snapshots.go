@@ -64,6 +64,9 @@ func (e *Execution) CreateSnapshot(ctx context.Context, workspace identity.Works
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "only a running container can be snapshotted"}
 		}
 		spec := row.Spec
+		if DockerEnabled(spec) {
+			return apitypes.Invalid("a container with docker_enabled cannot be snapshotted: %s", DockerNotCheckpointable)
+		}
 		if !Checkpointable(apitypes.WorkloadKind(row.Kind), ContainerPurpose(row.Purpose), spec) {
 			return apitypes.Invalid("only pods, sandboxes, devboxes and functions with checkpoint_enabled can be snapshotted")
 		}
@@ -121,11 +124,23 @@ func waitContainerOp[T any](ctx context.Context, listener *database.Listener, id
 	return result, err
 }
 
+// DockerNotCheckpointable is why a container with a Docker daemon is never
+// snapshotted: the checkpoint fails on the bridges the daemon keeps in the
+// sandbox's network.
+const DockerNotCheckpointable = "the sandbox cannot save the network of a Docker daemon"
+
+// DockerEnabled reports whether the workload's containers run a Docker
+// daemon.
+func DockerEnabled(spec apitypes.WorkloadSpec) bool {
+	return spec.DockerEnabled != nil && *spec.DockerEnabled
+}
+
 // Checkpointable says whether a container may be snapshotted, and so
 // whether its host prepares it to be: pods, sandboxes and devboxes, and
-// functions with checkpoints. A shell container never is.
+// functions with checkpoints. A shell container and one with a Docker
+// daemon never are.
 func Checkpointable(kind apitypes.WorkloadKind, purpose ContainerPurpose, spec apitypes.WorkloadSpec) bool {
-	if purpose == PurposeShell {
+	if purpose == PurposeShell || DockerEnabled(spec) {
 		return false
 	}
 	return kind == apitypes.WorkloadKindPod || kind == apitypes.WorkloadKindSandbox || spec.Checkpoint != nil

@@ -292,7 +292,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 	lost := errors.Is(err, diskengine.ErrAttachmentLost)
 	switch {
 	case lost:
-		c.failVolume(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+		c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
 	case err != nil:
 		c.log.Warn("reading a disk's status failed", "disk", d.Name, "error", err)
 		return true
@@ -306,7 +306,7 @@ func (c *container) tendDisk(ctx context.Context, d *heldDisk, now bool) bool {
 			c.log.Warn("publishing disk failed; retrying next round", "disk", d.Name, "error", err)
 		}
 		if errors.Is(err, diskengine.ErrAttachmentLost) {
-			c.failVolume(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
+			c.fail(ctx, "disk "+d.Name+" stopped being served ("+err.Error()+"); what reached it is saved")
 		}
 		c.a.reportDisk(ctx, c.id, d, hostproto.DiskOperation_DISK_OPERATION_PUBLISH, err)
 		if dirty, stalled, err = c.a.diskEngine.Status(ctx, d.ID); err != nil {

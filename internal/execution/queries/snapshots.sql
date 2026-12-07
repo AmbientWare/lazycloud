@@ -51,6 +51,7 @@ select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true, 'pen
 from containers c
 join releases r on r.id = c.release_id
 where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
+  and not coalesce((r.spec ->> 'docker_enabled')::boolean, false)
   and not exists (
       select 1 from memory_snapshots s where s.release_id = c.release_id and s.automatic and s.state <> 'failed'
   )

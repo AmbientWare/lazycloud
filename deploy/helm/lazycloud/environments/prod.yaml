@@ -10,7 +10,7 @@ config:
   # 250 hosts do.
   LAZYCLOUD_FLEET_MAX_HOSTS: "250"
   # AMIs the Node images workflow baked, per region: Amazon Linux 2023 with
-  # Docker, gVisor (runsc as Docker's runtime, --host-uds=all), nbd, and
+  # Docker, gVisor (runsc and runsc-docker as Docker's runtimes, --host-uds=all), nbd, and
   # hibinit-agent and acpid so reserves hibernate and resume by PARTUUID.
   # Platform and connected-account hosts launch only from these; a region
   # missing here launches nothing. Commit the workflow's output here

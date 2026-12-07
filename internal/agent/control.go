@@ -43,7 +43,11 @@ func portTransport(control string) *http.Transport {
 			if err != nil {
 				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: err}
 			}
-			return dialPort(ctx, control, port)
+			conn, err := dialPort(ctx, control, port)
+			if err != nil {
+				return nil, err
+			}
+			return conn, nil
 		},
 		MaxIdleConnsPerHost: maxIdleRequestConns,
 		IdleConnTimeout:     90 * time.Second,
@@ -51,12 +55,12 @@ func portTransport(control string) *http.Transport {
 	}
 }
 
-func dialPort(ctx context.Context, control string, port int) (net.Conn, error) {
+func dialPort(ctx context.Context, control string, port int) (*hostproto.BufferedConn, error) {
 	conn, err := dialSupervisor(ctx, control)
 	if err != nil {
 		return nil, fmt.Errorf("reach the supervisor: %w", err)
 	}
-	fail := func(err error) (net.Conn, error) {
+	fail := func(err error) (*hostproto.BufferedConn, error) {
 		_ = conn.Close()
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: err}
 	}

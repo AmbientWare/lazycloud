@@ -74,12 +74,13 @@ func runContainer(t *testing.T, args ...string) string {
 	return name
 }
 
-func netfilter(t *testing.T, bin, container string) func(policy string) (string, error) {
+func netfilter(t *testing.T, bin, container string) func(rules string) (string, error) {
 	t.Helper()
 	admin := runContainer(t, "--network", "container:"+container, "--cap-add", "NET_ADMIN",
 		"-v", bin+":/supervisor:ro", busybox, "sleep", "300")
-	return func(policy string) (string, error) {
-		return docker(t, "exec", admin, "/supervisor", "netfilter", policy)
+	hardware := mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}", container)
+	return func(rules string) (string, error) {
+		return docker(t, "exec", admin, "/supervisor", "netfilter", `{"interfaces":["`+hardware+`"],`+rules+`}`)
 	}
 }
 
@@ -104,7 +105,7 @@ func TestNetfilterBlocksAndAllowsEgressInAContainer(t *testing.T) {
 		{`{"block":false,"allow":[]}`, true},
 	}
 	for _, step := range steps {
-		if out, err := apply(step.policy); err != nil {
+		if out, err := apply(`"policy":` + step.policy); err != nil {
 			t.Fatalf("apply %s: %v: %s", step.policy, err, out)
 		}
 		if step.reaches {
@@ -151,12 +152,9 @@ func rawFramesAreDropped(t *testing.T, bin string) {
 	target := runContainer(t, python, "python3", "-uc",
 		"import socket\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.bind(('0.0.0.0', 9999))\nwhile True: print(s.recv(100).decode(), flush=True)")
 	subject := runContainer(t, python, "sleep", "300")
-	address := func(name, field string) string {
-		return mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{."+field+"}}{{end}}", name)
-	}
 	send := func(payload string) {
 		out, err := docker(t, "exec", subject, "python3", "-c", rawFrame,
-			address(target, "IPAddress"), address(target, "MacAddress"), address(subject, "IPAddress"), address(subject, "MacAddress"), payload)
+			supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), supervisortest.NetworkField(t, subject, "IPAddress"), supervisortest.NetworkField(t, subject, "MacAddress"), payload)
 		if strings.Contains(out, "packet sockets refused") {
 			// gVisor offers no raw sockets unless configured to.
 			t.Skip("this runtime refuses packet sockets")
@@ -165,29 +163,73 @@ func rawFramesAreDropped(t *testing.T, bin string) {
 			t.Fatalf("send a raw frame: %v: %s", err, out)
 		}
 	}
-	arrived := func(payload string) string {
-		var logs string
-		testkit.Eventually(t, "the raw frame "+payload+" arrives", func() bool {
-			logs, _ = docker(t, "logs", target)
-			return strings.Contains(logs, payload)
-		})
-		return logs
-	}
 	apply := netfilter(t, bin, subject)
 	send("open-frame")
-	arrived("open-frame")
-	if out, err := apply(`{"block":true}`); err != nil {
+	supervisortest.Arrived(t, target, "open-frame")
+	if out, err := apply(`"policy":{"block":true}`); err != nil {
 		t.Fatalf("apply the policy: %v: %s", err, out)
 	}
 	send("blocked-frame")
 	// Frames on one path arrive in order, so once a frame sent after the
 	// block lifted arrives, a blocked frame that passed would have too.
-	if out, err := apply(`{"block":false}`); err != nil {
+	if out, err := apply(`"policy":{"block":false}`); err != nil {
 		t.Fatalf("lift the policy: %v: %s", err, out)
 	}
 	send("after-frame")
-	if logs := arrived("after-frame"); strings.Contains(logs, "blocked-frame") {
+	if logs := supervisortest.Arrived(t, target, "after-frame"); strings.Contains(logs, "blocked-frame") {
 		t.Fatal("a mislabelled raw frame passed the block")
+	}
+}
+
+func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
+	bin := dockerTest(t)
+	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
+	if _, err := docker(t, "image", "inspect", python); err != nil {
+		mustDocker(t, "pull", python)
+	}
+	target := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
+	subject := runContainer(t, "--cap-add", "NET_ADMIN", python, "sleep", "300")
+	own := supervisortest.NetworkField(t, subject, "IPAddress")
+	send := func(kind, ip, hardware, payload string) {
+		if out, err := docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, kind, supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), ip, hardware, payload); err != nil {
+			t.Fatalf("send a crafted %s frame: %v: %s", kind, err, out)
+		}
+	}
+	forged := func(n string) []string {
+		ip, hardware := own[:strings.LastIndex(own, ".")+1]+"25"+n, "02:00:00:00:00:0"+n
+		send("udp", ip, "own", "address"+n)
+		send("udp", own, hardware, "hardware"+n)
+		send("arp", ip, "own", "")
+		send("arp", own, hardware, "")
+		return []string{"udp " + ip + " address" + n, "udp " + own + " hardware" + n, "arp " + supervisortest.NetworkField(t, subject, "MacAddress") + " " + ip, "arp " + hardware + " " + own}
+	}
+	for _, line := range forged("0") {
+		supervisortest.Arrived(t, target, line)
+	}
+	if out, err := netfilter(t, bin, subject)(`"sources":["` + own + `"]`); err != nil {
+		t.Fatalf("apply the sources: %v: %s", err, out)
+	}
+	pinned := forged("1")
+	send("udp", own, "own", "own")
+	logs := supervisortest.Arrived(t, target, "udp "+own+" own")
+	for _, line := range pinned {
+		if strings.Contains(logs, line) {
+			t.Fatalf("a frame from another sender left the container: %s", line)
+		}
+	}
+
+	observer := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
+	take := `import fcntl, socket, struct, sys
+fcntl.ioctl(socket.socket(), 0x8924, struct.pack("16sH14s", b"eth0", 1, bytes.fromhex(sys.argv[1].replace(":", ""))))`
+	mustDocker(t, "exec", subject, "python3", "-c", take, supervisortest.NetworkField(t, target, "MacAddress"))
+	if out, err := docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, "udp", supervisortest.NetworkField(t, observer, "IPAddress"), supervisortest.NetworkField(t, observer, "MacAddress"), own, "own", "taken"); err != nil {
+		t.Fatalf("send with the taken hardware address: %v: %s", err, out)
+	}
+	mustDocker(t, "exec", observer, "python3", "-c",
+		"import socket, sys\nsocket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'still-delivered', (sys.argv[1], 9999))", supervisortest.NetworkField(t, target, "IPAddress"))
+	supervisortest.Arrived(t, target, "still-delivered")
+	if logs, _ := docker(t, "logs", observer); strings.Contains(logs, "taken") {
+		t.Fatalf("a frame left the container with another's hardware address: %s", logs)
 	}
 }
 

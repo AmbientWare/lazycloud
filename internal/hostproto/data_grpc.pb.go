@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	HostData_Listen_FullMethodName  = "/lazycloud.host.v1.HostData/Listen"
-	HostData_Forward_FullMethodName = "/lazycloud.host.v1.HostData/Forward"
+	HostData_Listen_FullMethodName     = "/lazycloud.host.v1.HostData/Listen"
+	HostData_Forward_FullMethodName    = "/lazycloud.host.v1.HostData/Forward"
+	HostData_ConnectPod_FullMethodName = "/lazycloud.host.v1.HostData/ConnectPod"
 )
 
 // HostDataClient is the client API for HostData service.
@@ -41,6 +42,13 @@ type HostDataClient interface {
 	// Forward carries one request and its response. Bodies stream in both
 	// directions under gRPC's per-stream flow control.
 	Forward(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ForwardUp, ForwardDown], error)
+	// ConnectPod opens one connection from a container on the host to a pod
+	// port of the container's workspace. The edge wakes the pod, holds one of
+	// its containers until the call ends and answers with the route. The
+	// agent then reaches the route's host itself and ends the call, after
+	// which that host's agent reports the pod in use, or it sends relay and
+	// the bytes travel on the call.
+	ConnectPod(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PodConnectUp, PodConnectDown], error)
 }
 
 type hostDataClient struct {
@@ -83,6 +91,19 @@ func (c *hostDataClient) Forward(ctx context.Context, opts ...grpc.CallOption) (
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type HostData_ForwardClient = grpc.BidiStreamingClient[ForwardUp, ForwardDown]
 
+func (c *hostDataClient) ConnectPod(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PodConnectUp, PodConnectDown], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &HostData_ServiceDesc.Streams[2], HostData_ConnectPod_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[PodConnectUp, PodConnectDown]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type HostData_ConnectPodClient = grpc.BidiStreamingClient[PodConnectUp, PodConnectDown]
+
 // HostDataServer is the server API for HostData service.
 // All implementations must embed UnimplementedHostDataServer
 // for forward compatibility.
@@ -101,6 +122,13 @@ type HostDataServer interface {
 	// Forward carries one request and its response. Bodies stream in both
 	// directions under gRPC's per-stream flow control.
 	Forward(grpc.BidiStreamingServer[ForwardUp, ForwardDown]) error
+	// ConnectPod opens one connection from a container on the host to a pod
+	// port of the container's workspace. The edge wakes the pod, holds one of
+	// its containers until the call ends and answers with the route. The
+	// agent then reaches the route's host itself and ends the call, after
+	// which that host's agent reports the pod in use, or it sends relay and
+	// the bytes travel on the call.
+	ConnectPod(grpc.BidiStreamingServer[PodConnectUp, PodConnectDown]) error
 	mustEmbedUnimplementedHostDataServer()
 }
 
@@ -116,6 +144,9 @@ func (UnimplementedHostDataServer) Listen(*ListenRequest, grpc.ServerStreamingSe
 }
 func (UnimplementedHostDataServer) Forward(grpc.BidiStreamingServer[ForwardUp, ForwardDown]) error {
 	return status.Error(codes.Unimplemented, "method Forward not implemented")
+}
+func (UnimplementedHostDataServer) ConnectPod(grpc.BidiStreamingServer[PodConnectUp, PodConnectDown]) error {
+	return status.Error(codes.Unimplemented, "method ConnectPod not implemented")
 }
 func (UnimplementedHostDataServer) mustEmbedUnimplementedHostDataServer() {}
 func (UnimplementedHostDataServer) testEmbeddedByValue()                  {}
@@ -156,6 +187,13 @@ func _HostData_Forward_Handler(srv interface{}, stream grpc.ServerStream) error 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type HostData_ForwardServer = grpc.BidiStreamingServer[ForwardUp, ForwardDown]
 
+func _HostData_ConnectPod_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(HostDataServer).ConnectPod(&grpc.GenericServerStream[PodConnectUp, PodConnectDown]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type HostData_ConnectPodServer = grpc.BidiStreamingServer[PodConnectUp, PodConnectDown]
+
 // HostData_ServiceDesc is the grpc.ServiceDesc for HostData service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -172,6 +210,12 @@ var HostData_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Forward",
 			Handler:       _HostData_Forward_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ConnectPod",
+			Handler:       _HostData_ConnectPod_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

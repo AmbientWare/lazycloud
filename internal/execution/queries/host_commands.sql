@@ -54,3 +54,70 @@ limit @max_peers;
 -- name: ContainerImage :one
 select workspace_id, image_reference::text as reference from containers
 where id = @id and host_id = @host_id and state <> 'stopped' and image_reference is not null;
+
+-- name: PodDialers :many
+select id, workspace_id, reaches_pods(c) as reaches_pods
+from containers c
+where host_id = @host_id and state <> 'stopped'
+order by workspace_id, id;
+
+-- name: PodConnection :one
+select c.workspace_id, reaches_pods(c) as reaches_pods, r.workload_id, r.id as release_id, r.spec
+from containers c
+join pod_addresses p on p.workspace_id = c.workspace_id and p.index = @index
+join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active'
+join releases r on r.id = w.active_release_id
+where c.id = @id and c.host_id = @host_id and c.state <> 'stopped';
+
+-- name: InternalPods :many
+select a.workspace_id, a.name as app, w.name, p.index
+from pod_addresses p
+join workloads w on w.id = p.workload_id
+join apps a on a.id = w.app_id
+where p.workspace_id = any(@workspaces::uuid[])
+  and w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active' and w.active_release_id is not null
+order by a.workspace_id, p.index;
+
+-- name: LockPodAddresses :exec
+select pg_advisory_xact_lock(hashtextextended('pod-addresses:' || cast(@workspace_id::uuid as text), 0));
+
+-- name: AssignPodAddresses :one
+with wanted as (
+    select w.id,
+           coalesce((select max(used.index) from pod_addresses used where used.workspace_id = @workspace_id), 0)
+               + row_number() over (order by w.id) as index
+    from workloads w
+    join apps a on a.id = w.app_id
+    where a.workspace_id = @workspace_id and a.state = 'active' and w.kind = 'pod' and w.desired_state = 'active'
+      and not exists (select 1 from pod_addresses p where p.workload_id = w.id)
+), assigned as (
+    insert into pod_addresses (workspace_id, index, workload_id)
+    select @workspace_id, wanted.index, wanted.id from wanted where wanted.index <= @last_index::int
+    returning 1
+)
+select ((select count(*) from wanted) - (select count(*) from assigned))::int as unassigned;
+
+-- name: HostsOfWorkspace :many
+select distinct host_id::uuid as host_id from containers
+where workspace_id = @workspace_id and state <> 'stopped' and host_id is not null;
+
+-- name: PodEndpoint :one
+select t.pod_address::text as pod_address, t.pod_certificate
+from hosts t
+join hosts me on me.id = @from_host
+where t.id = @to_host and t.state = 'online'
+  and t.pod_address is not null and t.pod_certificate is not null
+  and me.kind <> 'machine' and t.kind = me.kind
+  and t.connection_id is not distinct from me.connection_id and t.region = me.region;
+
+-- name: HoldPodConnections :exec
+insert into container_leases (container_id, holder_id, expires_at)
+select c.id, @host_id, now() + make_interval(secs => @ttl_seconds::float8)
+from containers c
+where c.id = any(@container_ids::uuid[]) and c.host_id = @host_id and c.state <> 'stopped'
+on conflict (container_id, holder_id) do update set expires_at = excluded.expires_at;
+
+-- name: EndPodConnections :exec
+update container_leases set expires_at = now()
+where holder_id = @host_id and expires_at > now() and not (container_id = any(@container_ids::uuid[]));

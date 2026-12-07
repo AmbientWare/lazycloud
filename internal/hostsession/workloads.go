@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -155,6 +156,7 @@ func (sess *session) syncWorkloads(ctx context.Context, commands execution.HostC
 		if err := sess.send(&hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Network{Network: msg}}); err != nil {
 			return err
 		}
+		sess.namesStale = true
 	}
 	return nil
 }
@@ -228,4 +230,38 @@ func (s *Server) CompleteFilesystemImage(ctx context.Context, req *hostproto.Com
 		return nil, s.grpcError(ctx, err)
 	}
 	return &hostproto.CompleteFilesystemImageResponse{}, nil
+}
+
+func (sess *session) syncInternal(ctx context.Context) error {
+	if !sess.namesStale {
+		return nil
+	}
+	networks, unnamed, err := sess.server.execution.InternalNetworks(ctx, sess.host)
+	if err != nil {
+		return sess.server.grpcError(ctx, err)
+	}
+	if len(unnamed) > 0 {
+		sess.server.logger.WarnContext(ctx, "pods got no internal name: the name is no host name, or two pods share it in lower case",
+			"host_id", sess.host.String(), "pods", unnamed)
+	}
+	current := &hostproto.InternalNetworks{TicketKey: sess.server.config.PodTicketKey}
+	for _, network := range networks {
+		out := &hostproto.InternalNetwork{}
+		for _, container := range network.Containers {
+			out.ContainerIds = append(out.ContainerIds, container.String())
+		}
+		for _, pod := range network.Pods {
+			out.Pods = append(out.Pods, &hostproto.InternalPod{Name: pod.Name, Address: pod.Address.String()})
+		}
+		current.Networks = append(current.Networks, out)
+	}
+	sess.namesStale = false
+	if sess.names != nil && proto.Equal(sess.names, current) {
+		return nil
+	}
+	if err := sess.stream.Send(&hostproto.ServerMessage{Body: &hostproto.ServerMessage_InternalNetworks{InternalNetworks: current}}); err != nil {
+		return fmt.Errorf("send internal networks: %w", err)
+	}
+	sess.names = current
+	return nil
 }

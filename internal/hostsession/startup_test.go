@@ -1,6 +1,7 @@
 package hostsession_test
 
 import (
+	"crypto/ed25519"
 	"io"
 	"log"
 	"log/slog"
@@ -54,10 +55,14 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	podTickets, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv, err := hostsession.NewServer(compute.NewCompute(pool, e, compute.Config{}), e, store, im,
 		database.NewListener(pool, logger, database.ChannelImageBuild), hostsession.Config{
 			TouchInterval: time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
-			GrantAckWait: hostsession.GrantAckWait,
+			GrantAckWait: hostsession.GrantAckWait, PodTicketKey: podTickets,
 		}, logger)
 	if err != nil {
 		t.Fatal(err)

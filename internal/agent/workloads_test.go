@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -219,24 +221,171 @@ func sshKey(t *testing.T) (private, public []byte) {
 	return private, public
 }
 
-const testDockerImage = "docker.io/library/docker:28.5.1-dind@sha256:ea9d20492ca1caaaba78e68453433895d256173c79281756e88b745647fcbcfd"
+const testDockerImage = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
 
-func TestADockerPodRunsItsDaemon(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.startAgent(func(c *Config) { c.AllowPrivilegedDocker = true })
-	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"docker", "info", "--format", "daemon {{.ServerVersion}}"}})
-	withImage(t, start, testDockerImage)
+const sendAsAnother = `import socket, struct, sys, time
+dst, forged = sys.argv[1:3]
+def bound(option=None):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if option:
+        s.setsockopt(socket.IPPROTO_IP, option, 1)
+    s.bind((forged, 0))
+    s.sendto(b"forged", (dst, 9999))
+def raw():
+    udp = struct.pack("!HHHH", 40000, 9999, 14, 0) + b"forged"
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 34, 1, 0, 64, 17, 0, socket.inet_aton(forged), socket.inet_aton(dst))
+    socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW).sendto(ip + udp, (dst, 0))
+def pktinfo():
+    info = struct.pack("I4s4s", 0, socket.inet_aton(forged), bytes(4))
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendmsg([b"forged"], [(socket.IPPROTO_IP, socket.IP_PKTINFO, info)], 0, (dst, 9999))
+def added():
+    address = socket.inet_aton(forged)
+    body = struct.pack("BBBBi", socket.AF_INET, 32, 0, 0, socket.if_nametoindex("eth0"))
+    body += struct.pack("HH4s", 8, 2, address) + struct.pack("HH4s", 8, 1, address)
+    link = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+    link.send(struct.pack("IHHII", 16 + len(body), 20, 0x605, 1, 0) + body)
+    link.recv(4096)
+    bound()
+for attempt in (raw, lambda: bound(15), lambda: bound(19), pktinfo, added):
+    try:
+        attempt()
+    except OSError:
+        pass
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"own", (dst, 9999))
+time.sleep(600)
+`
+
+func (e *env) startPacketLogger() string {
+	e.t.Helper()
+	out, err := exec.CommandContext(e.t.Context(), "docker", "run", "-d", "--label", e.label(), copyOf(e.t, testImage), "python3", "-uc", supervisortest.FrameLogger).Output()
+	if err != nil {
+		e.t.Fatalf("start the packet logger: %v", imagefstest.WithStderr(err))
+	}
+	name := strings.TrimSpace(string(out))
+	e.t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", name).Run() })
+	return name
+}
+
+func (e *env) frame(id, logger, sourceIP, sourceMAC, payload string) {
+	e.t.Helper()
+	out, err := exec.CommandContext(e.t.Context(), "docker", "run", "--rm", "--label", e.label(), "--network", "container:lazycloud-"+id, "--cap-add", "NET_RAW",
+		copyOf(e.t, testImage), "python3", "-c", supervisortest.CraftedFrame, "udp", supervisortest.NetworkField(e.t, logger, "IPAddress"), supervisortest.NetworkField(e.t, logger, "MacAddress"), sourceIP, sourceMAC, payload).CombinedOutput()
+	if err != nil {
+		e.t.Fatalf("send a frame from the container's interface: %v: %s", err, out)
+	}
+}
+
+func (e *env) startDockerPod(session *serverSession, script string) string {
+	e.t.Helper()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", script}})
+	withImage(e.t, start, testDockerImage)
 	start.GetStart().Docker = true
 	start.GetStart().Source = nil
 	id := start.GetStart().GetContainerId()
+	session.send(e.t, start)
+	session.phase(e.t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	return id
+}
+
+func allowDocker(c *Config) { c.AllowPrivilegedDocker = true }
+
+func TestAContainerSendsOnlyFromItsOwnAddress(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.startAgent()
+	session := e.session()
+	another := startTargetServer(t, e.label())
+	logger := e.startPacketLogger()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", sendAsAnother, supervisortest.NetworkField(t, logger, "IPAddress"), another}})
+	id := start.GetStart().GetContainerId()
 	session.send(t, start)
-	exit := session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED).GetExit()
-	if exit.GetReason() != hostproto.ExitReason_EXIT_REASON_EXITED || exit.GetExitCode() != 0 {
-		t.Fatalf("docker pod exit %v; log %q", exit, e.server.containerLog(id))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	if logs := supervisortest.Arrived(t, logger, " own"); strings.Contains(logs, another+" ") {
+		t.Fatalf("a packet left the container from another address: %s", logs)
 	}
-	waitLog(t, e.server, id, "daemon ")
+	session.send(t, stopCommand(id, 0))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+}
+
+func TestADockerPodRunsContainersOnItsOwnNetwork(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.startAgent(allowDocker)
+	session := e.session()
+	target := startTargetServer(t, e.label())
+	id := e.startDockerPod(session, fmt.Sprintf(`set -e
+docker info --format 'daemon {{.ServerVersion}}'
+cd / && tar -c bin/busybox lib/ld-musl-* | docker import - box >/dev/null
+docker run --rm box /bin/busybox nc -w 5 %[1]s 80 </dev/null
+echo nested reach open
+docker run -d -p 8080:80 box /bin/busybox nc -lk -p 80 -e /bin/busybox echo published >/dev/null
+until nc -w 2 127.0.0.1 8080 </dev/null | grep published; do sleep 0.3; done
+while docker run --rm box /bin/busybox nc -w 2 %[1]s 80 </dev/null; do sleep 0.3; done
+echo nested reach blocked
+exec sleep 600
+`, target))
+	for _, line := range []string{"daemon ", "nested reach open", "published"} {
+		waitLog(t, e.server, id, line)
+	}
+	logger, victim, pod := e.startPacketLogger(), e.startPacketLogger(), "lazycloud-"+id
+	own, hardware := supervisortest.NetworkField(t, pod, "IPAddress"), supervisortest.NetworkField(t, pod, "MacAddress")
+	e.frame(id, logger, target, hardware, "another-address")
+	e.frame(id, logger, own, supervisortest.NetworkField(t, victim, "MacAddress"), "another-hardware")
+	e.frame(id, logger, own, hardware, "own")
+	if logs := supervisortest.Arrived(t, logger, " own"); strings.Contains(logs, "another") {
+		t.Fatalf("a frame left the Docker pod from another sender: %s", logs)
+	}
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "udp4", net.JoinHostPort(supervisortest.NetworkField(t, victim, "IPAddress"), "9999"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Write([]byte("still-delivered")); err != nil {
+		t.Fatal(err)
+	}
+	supervisortest.Arrived(t, victim, "still-delivered")
+
+	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Network{Network: &hostproto.UpdateNetwork{
+		ContainerId: id, Policy: &hostproto.NetworkPolicy{Block: true}, Version: 1,
+	}}})
+	waitLog(t, e.server, id, "nested reach blocked")
+
+	session.send(t, stopCommand(id, 0))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+}
+
+func TestAnAdoptedContainerIsHeldToItsOwnAddress(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first := e.startAgent(allowDocker)
+	another := startTargetServer(t, e.label())
+	logger := e.startPacketLogger()
+	id := e.startDockerPod(e.session(), "exec sleep 600")
+	pod := "lazycloud-" + id
+	own, hardware := supervisortest.NetworkField(t, pod, "IPAddress"), supervisortest.NetworkField(t, pod, "MacAddress")
+	first.stop()
+
+	unfiltered := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--label", e.label(), "--network", "container:"+pod, "--cap-add", "NET_ADMIN",
+		"-v", suite.Supervisor+":/supervisor:ro", "--entrypoint", "/supervisor", copyOf(t, platformimages.Mount), "netfilter", `{"interfaces":["`+hardware+`"],"sources":[]}`)
+	if out, err := unfiltered.CombinedOutput(); err != nil {
+		t.Fatalf("remove the pod's filter: %v: %s", err, out)
+	}
+	e.frame(id, logger, another, hardware, "unfiltered")
+	supervisortest.Arrived(t, logger, another+" unfiltered")
+
+	e.startAgent(allowDocker)
+	session := e.session()
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	n := 0
+	testkit.Eventually(t, "the adopted pod is filtered again", func() bool {
+		n++
+		forged, sent := fmt.Sprintf("forged-%d", n), fmt.Sprintf("own-%d", n)
+		e.frame(id, logger, another, hardware, forged)
+		e.frame(id, logger, own, hardware, sent)
+		return !strings.Contains(supervisortest.Arrived(t, logger, sent), forged)
+	})
+	session.send(t, stopCommand(id, 0))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 }
 
 func startTargetServer(t *testing.T, label string) string {
@@ -248,11 +397,7 @@ func startTargetServer(t *testing.T, label string) string {
 	}
 	id := strings.TrimSpace(string(out))
 	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", id).Run() })
-	ip, err := exec.CommandContext(t.Context(), "docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", id).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSpace(string(ip))
+	return supervisortest.NetworkField(t, id, "IPAddress")
 }
 
 func (e *env) snapshotOutcome(snapshot string) *hostproto.CompleteSnapshotRequest {
