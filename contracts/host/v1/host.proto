@@ -631,8 +631,9 @@ message PodWorkload {
 // DatabaseNode is how a supervisor manages a database engine. It runs the
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
-// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT and
-// LAZYCLOUD_DATABASE_REBUILD (1 or 0), and gives apply the same variables.
+// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
+// LAZYCLOUD_DATABASE_STANDBY (1 or 0) and LAZYCLOUD_DATABASE_REBUILD (1 or
+// 0), and gives status and apply the same variables.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -669,6 +670,9 @@ message DatabaseNodeDirective {
   // primary again, so the next run of its command may replace or rewrite
   // its data.
   bool rebuild = 6;
+  // A primary: the database has a standby, so the primary holds the
+  // write-ahead log the standby has yet to receive.
+  bool standby = 7;
 }
 
 message DatabaseNodeReport {

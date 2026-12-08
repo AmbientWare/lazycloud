@@ -517,6 +517,9 @@ func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 				}
 				kept = standby
 			}
+			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || !d.Standby {
+				t.Fatalf("the primary of a database with a replica is directed %+v, want it to hold the log its standby needs", d)
+			}
 			removed, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Replicas: &none})
 			if err != nil {
 				t.Fatal(err)
@@ -534,8 +537,8 @@ func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 			if host := dbtest.One[uuid.UUID](t, f.pool, "select database_id from hosts where id = $1", uuid.UUID(kept.engine.Host)); host != uuid.UUID(db.ID) {
 				t.Fatalf("the kept node's host belongs to database row %s, want the database's own %s", host, db.ID)
 			}
-			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || d.Sync {
-				t.Fatalf("the kept node is directed %+v, want primary and committing alone", d)
+			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || d.Sync || d.Standby {
+				t.Fatalf("the kept node is directed %+v, want primary, committing alone and holding no log for a standby", d)
 			}
 			bigger := largest()
 			if resized, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Size: &bigger}); err != nil || resized.Size != bigger ||

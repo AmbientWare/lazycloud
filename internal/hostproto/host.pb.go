@@ -3930,8 +3930,9 @@ func (x *PodWorkload) GetDatabaseNode() *DatabaseNode {
 // DatabaseNode is how a supervisor manages a database engine. It runs the
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
-// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT and
-// LAZYCLOUD_DATABASE_REBUILD (1 or 0), and gives apply the same variables.
+// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
+// LAZYCLOUD_DATABASE_STANDBY (1 or 0) and LAZYCLOUD_DATABASE_REBUILD (1 or
+// 0), and gives status and apply the same variables.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -4009,7 +4010,10 @@ type DatabaseNodeDirective struct {
 	// recorded that this standby cannot be promoted until it streams from the
 	// primary again, so the next run of its command may replace or rewrite
 	// its data.
-	Rebuild       bool `protobuf:"varint,6,opt,name=rebuild,proto3" json:"rebuild,omitempty"`
+	Rebuild bool `protobuf:"varint,6,opt,name=rebuild,proto3" json:"rebuild,omitempty"`
+	// A primary: the database has a standby, so the primary holds the
+	// write-ahead log the standby has yet to receive.
+	Standby       bool `protobuf:"varint,7,opt,name=standby,proto3" json:"standby,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4082,6 +4086,13 @@ func (x *DatabaseNodeDirective) GetPrimaryPort() int32 {
 func (x *DatabaseNodeDirective) GetRebuild() bool {
 	if x != nil {
 		return x.Rebuild
+	}
+	return false
+}
+
+func (x *DatabaseNodeDirective) GetStandby() bool {
+	if x != nil {
+		return x.Standby
 	}
 	return false
 }
@@ -8708,14 +8719,15 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\rdatabase_node\x18\f \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"<\n" +
 	"\fDatabaseNode\x12\x16\n" +
 	"\x06status\x18\x01 \x03(\tR\x06status\x12\x14\n" +
-	"\x05apply\x18\x02 \x03(\tR\x05apply\"\xd6\x01\n" +
+	"\x05apply\x18\x02 \x03(\tR\x05apply\"\xf0\x01\n" +
 	"\x15DatabaseNodeDirective\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x123\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x1f.lazycloud.host.v1.DatabaseRoleR\x04role\x12\x12\n" +
 	"\x04sync\x18\x03 \x01(\bR\x04sync\x12!\n" +
 	"\fprimary_host\x18\x04 \x01(\tR\vprimaryHost\x12!\n" +
 	"\fprimary_port\x18\x05 \x01(\x05R\vprimaryPort\x12\x18\n" +
-	"\arebuild\x18\x06 \x01(\bR\arebuild\"\xde\x02\n" +
+	"\arebuild\x18\x06 \x01(\bR\arebuild\x12\x18\n" +
+	"\astandby\x18\a \x01(\bR\astandby\"\xde\x02\n" +
 	"\x12DatabaseNodeReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12<\n" +

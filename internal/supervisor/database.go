@@ -292,8 +292,13 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 	if rebuild {
 		may = "1"
 	}
+	standby := "0"
+	if directive.GetStandby() {
+		standby = "1"
+	}
 	return append(containerEnvironment(),
 		"LAZYCLOUD_DATABASE_REBUILD="+may,
+		"LAZYCLOUD_DATABASE_STANDBY="+standby,
 		"LAZYCLOUD_DATABASE_ROLE="+databaseRoleName(directive.GetRole()),
 		"LAZYCLOUD_DATABASE_EPOCH="+strconv.FormatInt(directive.GetEpoch(), 10),
 		"LAZYCLOUD_DATABASE_SYNC="+sync,

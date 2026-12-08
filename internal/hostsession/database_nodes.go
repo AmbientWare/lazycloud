@@ -98,7 +98,7 @@ func heldDirective(held *hostproto.DatabaseNodeDirective) *databases.NodeDirecti
 		return nil
 	}
 	return &databases.NodeDirective{
-		Epoch: held.GetEpoch(), Role: role, Sync: held.GetSync(),
+		Epoch: held.GetEpoch(), Role: role, Sync: held.GetSync(), Standby: held.GetStandby(),
 		PrimaryHost: held.GetPrimaryHost(), PrimaryPort: int(held.GetPrimaryPort()),
 	}
 }
@@ -109,6 +109,6 @@ func directiveMessage(d databases.NodeDirective) *hostproto.DatabaseNodeDirectiv
 		role = hostproto.DatabaseRole_DATABASE_ROLE_STANDBY
 	}
 	return &hostproto.DatabaseNodeDirective{
-		Epoch: d.Epoch, Role: role, Sync: d.Sync, PrimaryHost: d.PrimaryHost, PrimaryPort: arith.ClampInt32(d.PrimaryPort),
+		Epoch: d.Epoch, Role: role, Sync: d.Sync, Standby: d.Standby, PrimaryHost: d.PrimaryHost, PrimaryPort: arith.ClampInt32(d.PrimaryPort),
 	}
 }
