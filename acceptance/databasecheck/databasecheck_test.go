@@ -3,10 +3,11 @@
 // Package databasecheck checks managed databases on a running platform
 // whose fleet is real EC2: a database reaches ready on its own host and
 // another workload of the workspace reaches it by name, a stop is clean,
-// data outlives its host, and a backup restores into a new database. It
-// drives the public API only, and ends a database's instance through EC2
-// as a failed machine would. It creates paid hosts, volumes and snapshots
-// and deletes what it made; run it only with the owner's approval.
+// data outlives its host, a database with a replica keeps every confirmed
+// write through the loss of either node and a resize, and a backup restores
+// into a new database. It drives the public API only, and ends a database's instance
+// through EC2 as a failed machine would. It creates paid hosts, volumes and
+// snapshots and deletes what it made; run it only with the owner's approval.
 //
 // It needs a platform whose presigned upload URLs this machine reaches, and:
 //
@@ -19,7 +20,7 @@
 //
 // Without the first four the tests skip:
 //
-//	go test -tags cloudaccount -count=1 -timeout 30m -v ./acceptance/databasecheck
+//	go test -tags cloudaccount -count=1 -timeout 60m -v ./acceptance/databasecheck
 package databasecheck
 
 import (
@@ -138,10 +139,19 @@ func (c *check) must(method, path string, body, out any) {
 
 func (c *check) create(request apitypes.CreateDatabaseRequest) apitypes.Database {
 	c.t.Helper()
+	return c.createWith(request, 0)
+}
+
+func (c *check) createWith(request apitypes.CreateDatabaseRequest, replicas int) apitypes.Database {
+	c.t.Helper()
 	request.Name = request.Name + "-" + c.run
 	request.Size = "small"
+	var body any = request
+	if replicas > 0 {
+		body = replicatedRequest{request, replicas}
+	}
 	var db apitypes.Database
-	c.must(http.MethodPost, "/databases", request, &db)
+	c.must(http.MethodPost, "/databases", body, &db)
 	c.t.Cleanup(func() {
 		if status, reply := c.api(http.MethodDelete, "/databases/"+db.Id.String()+"?final_backup=false", nil, nil); status/100 != 2 {
 			c.t.Errorf("delete database %s: %d %s", db.Name, status, reply)
@@ -164,6 +174,23 @@ func (c *check) ready(id uuid.UUID) apitypes.Database {
 }
 
 func (c *check) deploy(handler string, dbs ...apitypes.Database) (app string, functions []string) {
+	c.t.Helper()
+	var made []function
+	for n, db := range dbs {
+		name := fmt.Sprintf("client%d", n)
+		functions = append(functions, name)
+		made = append(made, function{name: name, handler: handler, timeout: time.Minute, secrets: []string{db.Connection.UrlSecret}})
+	}
+	return c.release(made...), functions
+}
+
+type function struct {
+	name, handler string
+	timeout       time.Duration
+	secrets       []string
+}
+
+func (c *check) release(functions ...function) (app string) {
 	c.t.Helper()
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
@@ -214,18 +241,16 @@ func (c *check) deploy(handler string, dbs ...apitypes.Database) (app string, fu
 		})
 	}
 	var specs []apitypes.WorkloadSpec
-	for n, db := range dbs {
-		name := fmt.Sprintf("client%d", n)
-		functions = append(functions, name)
+	for _, f := range functions {
 		specs = append(specs, apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindFunction, Name: name, Handler: new("client:" + handler),
+			Kind: apitypes.WorkloadKindFunction, Name: f.name, Handler: new("client:" + f.handler),
 			Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
 			Resources: apitypes.Resources{CpuMillis: 250, MemoryMib: 256},
-			Secrets:   &[]string{db.Connection.UrlSecret}, TimeoutSeconds: new(60),
+			Secrets:   &f.secrets, TimeoutSeconds: new(int(f.timeout.Seconds())),
 		})
 	}
 	c.must(http.MethodPost, "/apps/"+app+"/deployments", apitypes.DeploymentRequest{Workloads: specs}, nil)
-	return app, functions
+	return app
 }
 
 type answer struct {
@@ -235,30 +260,40 @@ type answer struct {
 
 func (c *check) call(app, function string, db apitypes.Database, note string) (answer, bool) {
 	c.t.Helper()
-	value, err := json.Marshal(map[string]any{"args": []any{}, "kwargs": map[string]string{"url_secret": db.Connection.UrlSecret, "note": note}})
+	var a answer
+	ok := c.result(c.submit(app, function, map[string]string{"url_secret": db.Connection.UrlSecret, "note": note}), &a)
+	return a, ok
+}
+
+func (c *check) submit(app, function string, kwargs any) (task string) {
+	c.t.Helper()
+	value, err := json.Marshal(map[string]any{"args": []any{}, "kwargs": kwargs})
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	input := apitypes.TaskInput{Encoding: apitypes.TaskInputEncodingJson, Value: (*json.RawMessage)(&value)}
 	var submitted apitypes.SubmitTasksResponse
 	c.must(http.MethodPost, "/apps/"+app+"/workloads/function/"+function+"/tasks", apitypes.SubmitTasksRequest{Inputs: []apitypes.TaskInput{input}}, &submitted)
-	id := submitted.Tasks[0].Id.String()
+	return submitted.Tasks[0].Id.String()
+}
+
+func (c *check) result(id string, out any) bool {
+	c.t.Helper()
 	var task apitypes.Task
 	testkit.EventuallyWithin(c.t, hostWait, "task "+id+" ends", func() bool {
 		c.must(http.MethodGet, "/tasks/"+id+"?wait_seconds=60", nil, &task)
 		return task.Status != apitypes.TaskStatusQueued && task.Status != apitypes.TaskStatusRunning
 	})
 	if task.Status != apitypes.TaskStatusSucceeded {
-		c.t.Logf("task %s on %s: %s %+v", id, db.Name, task.Status, task.Failure)
-		return answer{}, false
+		c.t.Logf("task %s: %s %+v", id, task.Status, task.Failure)
+		return false
 	}
 	var result apitypes.Payload
 	c.must(http.MethodGet, "/tasks/"+id+"/result", nil, &result)
-	var a answer
-	if result.Value == nil || json.Unmarshal(*result.Value, &a) != nil {
+	if result.Value == nil || json.Unmarshal(*result.Value, out) != nil {
 		c.t.Fatalf("task %s result: %+v", id, result)
 	}
-	return a, true
+	return true
 }
 
 func (c *check) mustCall(app, function string, db apitypes.Database, note string) answer {
@@ -311,6 +346,142 @@ func (c *check) instance(db apitypes.Database) (ec2types.Instance, bool) {
 		}
 	}
 	return ec2types.Instance{}, false
+}
+
+type replicatedRequest struct {
+	apitypes.CreateDatabaseRequest
+	Replicas int `json:"replicas"`
+}
+
+type replicated struct {
+	apitypes.Database
+	SyncState string `json:"sync_state"`
+	ReadHost  string `json:"read_host"`
+	Nodes     []struct {
+		Role      string                 `json:"role"`
+		Phase     apitypes.DatabasePhase `json:"phase"`
+		Streaming bool                   `json:"streaming"`
+	} `json:"nodes"`
+}
+
+func (c *check) synced(id uuid.UUID) replicated {
+	c.t.Helper()
+	return c.syncedAnd(id, "", func(replicated) bool { return true })
+}
+
+func (c *check) syncedAnd(id uuid.UUID, what string, also func(replicated) bool) replicated {
+	c.t.Helper()
+	var db replicated
+	testkit.EventuallyWithin(c.t, hostWait, "database "+id.String()+" is in sync with a streaming standby"+what, func() bool {
+		db = replicated{}
+		c.must(http.MethodGet, "/databases/"+id.String(), nil, &db)
+		if db.Status.Phase == apitypes.DatabasePhaseFailed {
+			c.t.Fatalf("database %s failed: %+v", db.Name, db.Status)
+		}
+		if db.Status.Phase != apitypes.DatabasePhaseReady || db.SyncState != "sync" || len(db.Nodes) != 2 {
+			return false
+		}
+		var primaries, standbys int
+		for _, n := range db.Nodes {
+			switch {
+			case n.Phase == apitypes.DatabasePhaseReady && n.Role == "primary":
+				primaries++
+			case n.Phase == apitypes.DatabasePhaseReady && n.Role == "standby" && n.Streaming:
+				standbys++
+			}
+		}
+		return primaries == 1 && standbys == 1 && also(db)
+	})
+	return db
+}
+
+func (c *check) terminate(instance ec2types.Instance) time.Time {
+	c.t.Helper()
+	id := aws.ToString(instance.InstanceId)
+	at := time.Now()
+	if _, err := c.ec2.TerminateInstances(c.t.Context(), &ec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
+		c.t.Fatalf("terminate %s: %v", id, err)
+	}
+	testkit.EventuallyWithin(c.t, hostWait, "EC2 reports "+id+" terminated", func() bool {
+		out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+		if err != nil {
+			c.t.Fatalf("describe %s: %v", id, err)
+		}
+		for _, r := range out.Reservations {
+			for _, i := range r.Instances {
+				return i.State != nil && i.State.Name == ec2types.InstanceStateNameTerminated
+			}
+		}
+		return false
+	})
+	return at
+}
+
+type run struct {
+	URLSecret string `json:"url_secret"`
+	Run       string `json:"run"`
+	Stop      bool   `json:"stop,omitempty"`
+}
+
+type span struct {
+	First int64   `json:"first"`
+	Last  int64   `json:"last"`
+	Began float64 `json:"began"`
+	Ended float64 `json:"ended"`
+}
+
+type stored struct {
+	Host    string     `json:"host"`
+	Written [][2]int64 `json:"written"`
+}
+
+func (s stored) highest() int64 {
+	if len(s.Written) == 0 {
+		return 0
+	}
+	return s.Written[len(s.Written)-1][1]
+}
+
+func (s stored) holds(w span) bool {
+	return slices.ContainsFunc(s.Written, func(held [2]int64) bool { return held[0] <= w.First && w.Last <= held[1] })
+}
+
+func (c *check) read(what, app string, from run, done func(stored) bool) stored {
+	c.t.Helper()
+	var got stored
+	testkit.EventuallyWithin(c.t, hostWait, what, func() bool {
+		got = stored{}
+		return c.result(c.submit(app, "reader", from), &got) && done(got)
+	})
+	return got
+}
+
+func anyStored(stored) bool { return true }
+
+func (c *check) confirmed(app, writer string, writes run, mark int64, since string) []span {
+	c.t.Helper()
+	stop := writes
+	stop.Stop = true
+	c.read("the writer is told to stop", app, stop, anyStored)
+	var report struct {
+		Confirmed []span `json:"confirmed"`
+	}
+	if !c.result(writer, &report) {
+		c.t.Fatalf("the writer did not report the writes it had confirmed")
+	}
+	confirmed := report.Confirmed
+	if len(confirmed) == 0 || confirmed[len(confirmed)-1].Last <= mark {
+		c.t.Fatalf("no write numbered after %d was confirmed once %s: %+v", mark, since, confirmed)
+	}
+	kept := c.read("the database lists what it holds", app, writes, anyStored)
+	if missing := slices.DeleteFunc(slices.Clone(confirmed), kept.holds); len(missing) > 0 {
+		c.t.Fatalf("once %s the database lacks confirmed writes %+v; it holds %v", since, missing, kept.Written)
+	}
+	return confirmed
+}
+
+func seconds(s float64) time.Duration {
+	return time.Duration(s * float64(time.Second)).Round(time.Millisecond)
 }
 
 func TestAWorkloadReachesANewDatabaseByName(t *testing.T) {
@@ -393,6 +564,59 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 	if !slices.Equal(got.Notes, []string{"kept"}) {
 		t.Fatalf("on its new host the database holds %v; want the note written on the lost one", got.Notes)
 	}
+}
+
+func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
+	t.Parallel()
+	c := newCheck(t)
+	db := c.synced(c.createWith(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres)}, 1).Id)
+	url := db.Connection.UrlSecret
+	readURL := strings.TrimSuffix(url, "_URL") + "_RO_URL"
+	app := c.release(
+		function{name: "writer", handler: "write", timeout: 4 * hostWait, secrets: []string{url}},
+		function{name: "reader", handler: "written", timeout: time.Minute, secrets: []string{url, readURL}},
+	)
+	for _, role := range []string{"primary", "standby"} {
+		writes := run{URLSecret: url, Run: role}
+		writer := c.submit(app, "writer", writes)
+		before := c.read("the read address returns a row written through the primary address", app, run{URLSecret: readURL, Run: role},
+			func(s stored) bool { return s.highest() > 0 })
+		if before.Host != db.ReadHost {
+			t.Fatalf("the read secret names %s; the database's read host is %s", before.Host, db.ReadHost)
+		}
+		// An instance's tag holds its node's id, and the API gives only the
+		// first node's: the database's own. That node is the primary until
+		// the first failover and the standby once it returns.
+		instance, found := c.instance(db.Database)
+		if !found {
+			t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+		}
+		killed := c.terminate(instance)
+		mark := c.read("the database answers without its "+role+"'s instance", app, writes, anyStored).highest()
+		c.read("a write numbered after the loss of the "+role+" is stored", app, writes, func(s stored) bool { return s.highest() > mark })
+		confirmed := c.confirmed(app, writer, writes, mark, "the "+role+"'s instance was gone")
+		if role == "primary" && !slices.ContainsFunc(confirmed[1:], func(w span) bool { return w.First > before.highest() }) {
+			t.Fatalf("the writer's connection outlived the primary's instance, so the terminated instance was not the primary's: %+v", confirmed)
+		}
+		killedAt := float64(killed.UnixNano()) / float64(time.Second)
+		if n := slices.IndexFunc(confirmed[1:], func(w span) bool { return w.Began > killedAt }); n < 0 {
+			t.Logf("no write failed after the %s's instance was terminated", role)
+		} else {
+			t.Logf("after the %s's instance was terminated the first write to follow a failed one was confirmed %s later; the writer went %s without a confirmed write",
+				role, seconds(confirmed[n+1].Began-killedAt), seconds(confirmed[n+1].Began-confirmed[n].Ended))
+		}
+		db = c.synced(db.Id)
+	}
+
+	writes := run{URLSecret: url, Run: "resize"}
+	writer := c.submit(app, "writer", writes)
+	c.read("a write made before the resize is stored", app, writes, func(s stored) bool { return s.highest() > 0 })
+	first := db.Nodes[0].Role
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
+	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d replicated) bool { return d.Size == "medium" && d.Nodes[0].Role != first })
+	mark := c.read("the resized database answers", app, writes, anyStored).highest()
+	c.read("a write numbered after the switchover is stored", app, writes, func(s stored) bool { return s.highest() > mark })
+	c.confirmed(app, writer, writes, mark, "the database switched over to its new size")
 }
 
 func TestABackupRestoresIntoANewDatabase(t *testing.T) {

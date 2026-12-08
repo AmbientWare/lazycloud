@@ -7,12 +7,16 @@ import hmac
 import os
 import socket
 import struct
+import time
 from urllib.parse import unquote, urlparse
 
+_WRITER_PATIENCE = 2
+_WRITER_RETRY = 0.05
 
-def _connect(url_secret: str) -> tuple[socket.socket, str, str]:
+
+def _connect(url_secret: str, patience: float = 10) -> tuple[socket.socket, str, str]:
     url = urlparse(os.environ[url_secret])
-    sock = socket.create_connection((url.hostname, url.port), timeout=10)
+    sock = socket.create_connection((url.hostname, url.port), timeout=patience)
     return sock, unquote(url.password or ""), url.hostname or ""
 
 
@@ -96,8 +100,69 @@ def postgres(url_secret: str, note: str = "") -> dict:
         _authenticate(sock, password)
         _query(sock, "create table if not exists notes (id bigserial primary key, body text)")
         if note:
-            _query(sock, "insert into notes (body) values ('" + note.replace("'", "''") + "')")
+            _query(sock, "insert into notes (body) values (" + _quoted(note) + ")")
         return {"host": host, "notes": _query(sock, "select body from notes order by id")}
+
+
+def _quoted(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _writer_session(url_secret: str) -> socket.socket:
+    sock, password, _ = _connect(url_secret, _WRITER_PATIENCE)
+    try:
+        _authenticate(sock, password)
+        _query(sock, "create table if not exists writes (run text, n bigint, primary key (run, n))")
+        _query(sock, "create table if not exists stopped_runs (run text primary key)")
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def write(url_secret: str, run: str) -> dict:
+    confirmed: list[dict] = []
+    number = 0
+    unbroken = False
+    sock = None
+    while True:
+        try:
+            if sock is None:
+                sock = _writer_session(url_secret)
+            if _query(sock, "select 1 from stopped_runs where run = " + _quoted(run)):
+                sock.close()
+                return {"confirmed": confirmed}
+            number += 1
+            _query(sock, f"insert into writes (run, n) values ({_quoted(run)}, {number})")
+        except (OSError, RuntimeError):
+            if sock is not None:
+                sock.close()
+                sock = None
+            unbroken = False
+            time.sleep(_WRITER_RETRY)
+            continue
+        at = time.time()
+        if unbroken:
+            confirmed[-1].update(last=number, ended=at)
+        else:
+            confirmed.append({"first": number, "last": number, "began": at, "ended": at})
+            unbroken = True
+
+
+def written(url_secret: str, run: str, stop: bool = False) -> dict:
+    sock, password, host = _connect(url_secret)
+    name = _quoted(run)
+    with sock:
+        _authenticate(sock, password)
+        if stop:
+            _query(sock, f"insert into stopped_runs (run) values ({name}) on conflict do nothing")
+        spans = _query(
+            sock,
+            "select min(n) || ' ' || max(n)"
+            " from (select n, n - row_number() over (order by n) as island from writes"
+            f" where run = {name}) numbered group by island order by min(n)",
+        )
+        return {"host": host, "written": [[int(end) for end in span.split()] for span in spans]}
 
 
 def _command(sock: socket.socket, *words: str) -> str:
