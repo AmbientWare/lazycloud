@@ -4,12 +4,14 @@
 // whose fleet is real EC2: a database reaches ready on its own host and
 // another workload of the workspace reaches it by name, a stop is clean,
 // data outlives its host, a database with a replica keeps every confirmed
-// write through the loss of either node and a resize, and a backup restores
-// into a new database. It drives the public API only, and ends a database's instance
+// write through the loss of either node and a resize and answers this
+// machine at its public address throughout, and a backup restores into a new
+// database. It drives the public API only, and ends a database's instance
 // through EC2 as a failed machine would. It creates paid hosts, volumes and
 // snapshots and deletes what it made; run it only with the owner's approval.
 //
-// It needs a platform whose presigned upload URLs this machine reaches, and:
+// It needs a platform whose presigned upload URLs and TCP edge this machine
+// reaches, and:
 //
 //	LAZYCLOUD_TEST_ENDPOINT, LAZYCLOUD_TEST_TOKEN, LAZYCLOUD_TEST_WORKSPACE
 //	    the platform's API, a token and a workspace that may have databases
@@ -29,6 +31,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +49,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -370,6 +374,52 @@ func (c *check) syncedAnd(id uuid.UUID, what string, also func(apitypes.Database
 	return db
 }
 
+// outside connects from this machine to the URL a public secret holds until
+// the database there holds note, which it first stores when store is set,
+// and returns every note stored that way.
+func (c *check) outside(what, secret, note string, store bool) []string {
+	c.t.Helper()
+	var held apitypes.SecretValue
+	c.must(http.MethodGet, "/secrets/"+secret+"/value", nil, &held)
+	var notes []string
+	read := func() error {
+		ctx, cancel := context.WithTimeout(c.t.Context(), time.Minute)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, held.Value)
+		if err != nil {
+			return fmt.Errorf("connect: %w", err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		if _, encrypted := conn.PgConn().Conn().(*tls.Conn); !encrypted {
+			c.t.Fatalf("the connection to the URL in %s is not over TLS", secret)
+		}
+		if store {
+			if _, err := conn.Exec(ctx, "create table if not exists outside_notes (id bigserial primary key, body text unique)"); err != nil {
+				return fmt.Errorf("create the notes: %w", err)
+			}
+			if _, err := conn.Exec(ctx, "insert into outside_notes (body) values ($1) on conflict do nothing", note); err != nil {
+				return fmt.Errorf("store the note: %w", err)
+			}
+		}
+		rows, err := conn.Query(ctx, "select body from outside_notes order by id")
+		if err != nil {
+			return fmt.Errorf("read the notes: %w", err)
+		}
+		if notes, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return fmt.Errorf("read the notes: %w", err)
+		}
+		return nil
+	}
+	testkit.EventuallyWithin(c.t, hostWait, what, func() bool {
+		if err := read(); err != nil {
+			c.t.Logf("the URL in %s: %v", secret, err)
+			return false
+		}
+		return slices.Contains(notes, note)
+	})
+	return notes
+}
+
 func (c *check) terminate(instance ec2types.Instance) time.Time {
 	c.t.Helper()
 	id := aws.ToString(instance.InstanceId)
@@ -544,11 +594,18 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
 	t.Parallel()
 	c := newCheck(t)
-	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1)}).Id)
+	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1), Public: new(true)}).Id)
 	if db.ReadHost == nil || db.Connection.ReadUrlSecret == nil {
 		t.Fatalf("the database with a replica names no read address or no secret for it: %+v", db)
 	}
 	url, readURL := db.Connection.UrlSecret, *db.Connection.ReadUrlSecret
+	if db.PublicHost == nil || db.Connection.PublicUrlSecret == nil || db.Connection.PublicReadUrlSecret == nil {
+		t.Fatalf("the public database names no public host or no secrets for its public addresses: %+v", db)
+	}
+	publicHost, publicURL := *db.PublicHost, *db.Connection.PublicUrlSecret
+	outside := []string{"new"}
+	c.outside("the database stores a note sent to its public address", publicURL, outside[0], true)
+	c.outside("the public read address returns that note", *db.Connection.PublicReadUrlSecret, outside[0], false)
 	app := c.release(
 		function{name: "writer", handler: "write", timeout: 4 * hostWait, secrets: []string{url}},
 		function{name: "reader", handler: "written", timeout: time.Minute, secrets: []string{url, readURL}},
@@ -582,7 +639,13 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 			t.Logf("after the %s's instance was terminated the first write to follow a failed one was confirmed %s later; the writer went %s without a confirmed write",
 				role, seconds(confirmed[n+1].Began-killedAt), seconds(confirmed[n+1].Began-confirmed[n].Ended))
 		}
-		db = c.synced(db.Id)
+		outside = append(outside, "without its "+role)
+		if got := c.outside("the same public address stores a note after the loss of the "+role, publicURL, outside[len(outside)-1], true); !slices.Equal(got, outside) {
+			t.Fatalf("after the loss of the %s the public address holds the notes %v; want %v", role, got, outside)
+		}
+		if db = c.synced(db.Id); db.PublicHost == nil || *db.PublicHost != publicHost {
+			t.Fatalf("after the loss of the %s the database's public host is %v; want %s kept", role, db.PublicHost, publicHost)
+		}
 	}
 
 	writes := run{URLSecret: url, Run: "resize"}
