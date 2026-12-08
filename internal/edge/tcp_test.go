@@ -166,8 +166,6 @@ func TestATCPPodIsReachedOverTLSHoweverAPostgresClientAsksForIt(t *testing.T) {
 	}
 }
 
-// namingStream is one host stream whose agent opens every tunnel and sends
-// down it the id of the container the tunnel was asked of.
 type namingStream struct {
 	grpc.ServerStream
 	ctx context.Context
@@ -320,7 +318,8 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	dbtest.Exec(t, pool, "update workloads set desired_state = 'active' where id = $1", replica.Workload)
 
 	in(func(tx pgx.Tx) error {
-		return execution.UnpublishPodAlias(ctx, tx, identity.WorkspaceID(acme), "orders")
+		_, err := execution.UnpublishPodAlias(ctx, tx, identity.WorkspaceID(acme), "orders")
+		return err
 	})
 	unreachable("after the database is unpublished", public)
 	if got := reached(publicTheirs, podFixturePort); got != theirs.String() {

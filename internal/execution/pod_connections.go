@@ -189,9 +189,9 @@ func pointPodAlias(ctx context.Context, q *Queries, workspace identity.Workspace
 	return nil
 }
 
-// PublishPodAlias runs in the transaction of the alias's owner and gives
-// the alias an address outside the workspace: the id it answers under on
-// the TCP edge, which a published alias keeps.
+// PublishPodAlias runs in the transaction of the alias's owner and returns
+// the id the alias answers under on the TCP edge, which it keeps until it
+// is unpublished.
 func PublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) (uuid.UUID, error) {
 	id, err := New(tx).PublishPodAlias(ctx, PublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -203,19 +203,17 @@ func PublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.Workspac
 	return id, nil
 }
 
-// UnpublishPodAlias runs in the transaction of the alias's owner. The id
-// the alias answered under reaches nothing again: publishing the alias
-// later gives it another.
-func UnpublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) error {
-	if err := New(tx).UnpublishPodAlias(ctx, UnpublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias}); err != nil {
-		return fmt.Errorf("unpublish pod alias %s: %w", alias, err)
+// UnpublishPodAlias runs in the transaction of the alias's owner and
+// reports whether the alias was published. Its id is never given again, so
+// a name that stopped answering reaches nothing later.
+func UnpublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) (bool, error) {
+	n, err := New(tx).UnpublishPodAlias(ctx, UnpublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias})
+	if err != nil {
+		return false, fmt.Errorf("unpublish pod alias %s: %w", alias, err)
 	}
-	return nil
+	return n > 0, nil
 }
 
-// PublishedPod returns the active release of the pod that the alias
-// published under id routes to now: ErrNotFound when no alias is published
-// under it or its pod takes no connections.
 func (e *Execution) PublishedPod(ctx context.Context, id uuid.UUID) (PodRoute, error) {
 	row, err := e.queries.PublishedPod(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

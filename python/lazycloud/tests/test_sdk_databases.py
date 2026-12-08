@@ -502,6 +502,7 @@ def test_wait_returns_the_ready_database_or_raises_with_the_status_the_server_ga
         lambda: Postgres("orders", disk="big"),
         lambda: Valkey("cache", cache=True, disk="20Gi"),
         lambda: Postgres("orders-ro"),
+        lambda: Postgres("orders-public"),
         lambda: Postgres("orders", replicas=2),
         lambda: Valkey("cache", replicas=1, replica_zone=cast(Any, "elsewhere")),
     ],

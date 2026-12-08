@@ -1487,7 +1487,7 @@ export interface paths {
         put?: never;
         /**
          * Create a database, empty or from a backup
-         * @description The database starts at once and its status follows the start. Its secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet or when the workspace's connected AWS account lacks the volume permissions, with `invalid_request` when the name ends in `-ro`, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
+         * @description The database starts at once and its status follows the start. Its secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet, when the workspace's connected AWS account lacks the volume permissions or when a public address is asked of a server with no TCP address, with `invalid_request` when the name ends in `-ro` or `-public`, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
          */
         post: operations["createDatabase"];
         delete?: never;
@@ -1537,7 +1537,7 @@ export interface paths {
         head?: never;
         /**
          * Change the database's size, volume, replica or public address
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. A replica is added or removed, and the public address opened or closed, while the database runs.
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. A replica is added or removed, and the public address opened or closed, while the database runs. An address opened again has a new host.
          */
         patch: operations["updateDatabase"];
         trace?: never;

@@ -71,7 +71,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 	case body.RestoreFrom != nil:
 		db, err = s.owners.Databases.Restore(ctx, ws.ID, databases.RestoreRequest{
 			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.VolumeGib),
-			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone),
+			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone), Public: pick.Value(body.Public),
 		})
 	case body.Engine == nil:
 		return nil, fmt.Errorf("%w: name the engine of a new database, or the backup to restore from", errInvalidRequest)
@@ -79,7 +79,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 		db, err = s.owners.Databases.Create(ctx, ws.ID, databases.CreateRequest{
 			Name: body.Name, Engine: *body.Engine, Size: body.Size,
 			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.VolumeGib,
-			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone),
+			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone), Public: pick.Value(body.Public),
 		})
 	}
 	if err != nil {
@@ -109,7 +109,7 @@ func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestOb
 	ws := workspaceFrom(ctx)
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
 		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
-		Replicas: req.Body.Replicas, ReplicaZone: (*databases.ReplicaZone)(req.Body.ReplicaZone),
+		Replicas: req.Body.Replicas, ReplicaZone: (*databases.ReplicaZone)(req.Body.ReplicaZone), Public: req.Body.Public,
 	})
 	if err != nil {
 		return nil, err
@@ -247,6 +247,13 @@ func databaseOut(db databases.Database) apitypes.Database {
 		},
 		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
 		Replicas: &db.Replicas, ReadHost: db.ReadHost,
+		Public: &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
+	}
+	if db.Public {
+		out.Connection.PublicUrlSecret = new(databases.PublicURLSecret(db.Name))
+		if db.Replicas > 0 {
+			out.Connection.PublicReadUrlSecret = new(databases.PublicReadURLSecret(db.Name))
+		}
 	}
 	if db.Replicas > 0 {
 		out.ReplicaZone = new(apitypes.DatabaseReplicaZone(db.ReplicaZone))

@@ -148,6 +148,12 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		{name: "the name ends as a read address does", request: func(req *databases.CreateRequest) {
 			req.Name = "orders-ro"
 		}, want: apitypes.InvalidRequest},
+		{name: "the name ends as the secret of a public address does", request: func(req *databases.CreateRequest) {
+			req.Name = "orders-public"
+		}, want: apitypes.InvalidRequest},
+		{name: "a public address on a server with no TCP edge", options: []option{withoutTCPEdge}, request: func(req *databases.CreateRequest) {
+			req.Public = true
+		}, want: apitypes.Unsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -805,6 +811,20 @@ func TestADatabasesVolumeAndBackupChangesAreAnnouncedAsItsOwn(t *testing.T) {
 		}, change: func(f *fixture, _ databases.Database) { f.Passes() }},
 		{name: "a replica node of it is added", change: func(f *fixture, db databases.Database) {
 			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Replicas: new(1)}); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{name: "its public address is opened", change: func(f *fixture, db databases.Database) {
+			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)}); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{name: "its public address is closed", arrange: func(f *fixture, db databases.Database) {
+			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)}); err != nil {
+				f.t.Fatal(err)
+			}
+		}, change: func(f *fixture, db databases.Database) {
+			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(false)}); err != nil {
 				f.t.Fatal(err)
 			}
 		}},

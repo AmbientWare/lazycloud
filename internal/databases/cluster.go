@@ -492,7 +492,18 @@ func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, works
 	if err := execution.AllocatePodAlias(ctx, tx, workspace, alias, r.primaryWorkload); err != nil {
 		return err
 	}
-	return d.secrets.SetDatabaseSecret(ctx, tx, workspace, ReadURLSecret(r.name), r.engine.url(read, r.password))
+	if err := d.secrets.SetDatabaseSecret(ctx, tx, workspace, ReadURLSecret(r.name), r.engine.url(read, r.password)); err != nil {
+		return err
+	}
+	public, err := q.PublicAlias(ctx, PublicAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: r.name})
+	if err != nil {
+		return fmt.Errorf("read whether database %s is public: %w", r.name, err)
+	}
+	if !public {
+		return nil
+	}
+	_, outsideRead := outsides(r.name)
+	return d.openPublic(ctx, tx, q, workspace, outsideRead, r.engine, r.password)
 }
 
 // removeReplica runs in the caller's transaction, under the database's row
@@ -532,6 +543,10 @@ func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c 
 		return err
 	}
 	if err := d.deleteSecret(ctx, tx, c.workspace(), ReadURLSecret(c.root.Name)); err != nil {
+		return err
+	}
+	_, outsideRead := outsides(c.root.Name)
+	if err := d.closePublic(ctx, tx, c.workspace(), outsideRead); err != nil {
 		return err
 	}
 	if !c.primary.ReadsHere {

@@ -188,7 +188,8 @@ Reads from the read address can lag the primary, so a row written a moment ago
 may not show yet. Queries that have to see the latest write fit the main URL.
 While the standby isn't streaming, the read address reaches the primary.
 
-A database name can't end in `-ro`, because that ending names a read address.
+A database name can't end in `-ro`, because that ending names a read address,
+or in `-public`, which names the secret of a public address.
 
 ## Public address
 
@@ -212,7 +213,8 @@ uv run lazycloud secret show LAZYCLOUD_DB_SHOP_PUBLIC_URL --reveal
 `LAZYCLOUD_DB_SHOP_PUBLIC_URL` holds the full URL, and with a replica
 `LAZYCLOUD_DB_SHOP_RO_PUBLIC_URL` holds the one for reads.
 `db.public_url_secret` and `db.public_read_url_secret` return the names. The
-public address follows the primary through a failover.
+public address follows the primary through a failover. Closing the address
+and opening it again gives the database a new public host.
 
 A public address fits a client outside LazyCloud, such as a migration tool on
 your machine. Workloads in the workspace keep using the internal name and

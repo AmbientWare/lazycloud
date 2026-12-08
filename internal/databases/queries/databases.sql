@@ -33,10 +33,12 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select sqlc.embed(f), sqlc.embed(p), d.resize_to
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
+left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
 where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
 
 -- name: DatabaseNodeFacts :many
@@ -49,6 +51,9 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = f.container_id
 where root.workspace_id = @workspace_id and root.id = @id and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id;
+
+-- name: PublicAlias :one
+select (public_id is not null)::bool from pod_addresses where workspace_id = @workspace_id and alias = @alias::text;
 
 -- name: DatabasePrimary :one
 select n.id, n.name, n.workload_id, n.block_volume_id
@@ -80,10 +85,12 @@ where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and
   and w.active_release_id is not null;
 
 -- name: WorkspaceDatabaseFacts :many
-select sqlc.embed(f), sqlc.embed(p), d.resize_to
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
+left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
 where f.workspace_id = @workspace_id and f.name > @after_name and f.replica_of is null
   and (sqlc.narg(name)::text is null or f.name = sqlc.narg(name)::text)
 order by f.name

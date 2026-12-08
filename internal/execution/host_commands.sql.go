@@ -657,8 +657,9 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 	return items, nil
 }
 
-const unpublishPodAlias = `-- name: UnpublishPodAlias :exec
-update pod_addresses set public_id = null where workspace_id = $1 and alias = $2::text
+const unpublishPodAlias = `-- name: UnpublishPodAlias :execrows
+update pod_addresses set public_id = null
+where workspace_id = $1 and alias = $2::text and public_id is not null
 `
 
 type UnpublishPodAliasParams struct {
@@ -666,9 +667,12 @@ type UnpublishPodAliasParams struct {
 	Alias       string
 }
 
-func (q *Queries) UnpublishPodAlias(ctx context.Context, arg UnpublishPodAliasParams) error {
-	_, err := q.db.Exec(ctx, unpublishPodAlias, arg.WorkspaceID, arg.Alias)
-	return err
+func (q *Queries) UnpublishPodAlias(ctx context.Context, arg UnpublishPodAliasParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unpublishPodAlias, arg.WorkspaceID, arg.Alias)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const volumePeers = `-- name: VolumePeers :many

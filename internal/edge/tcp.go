@@ -48,7 +48,6 @@ type TCPConfig struct {
 	Tracer trace.Tracer
 }
 
-// TCPAddress is the host and port the TCP edge answers under.
 type TCPAddress struct {
 	host string
 	port string
@@ -62,13 +61,12 @@ func ParseTCPAddress(raw string) (TCPAddress, error) {
 	return TCPAddress{host: strings.ToLower(u.Hostname()), port: u.Port()}, nil
 }
 
-// Host names what answers on port: a pod's release or container, or a
-// published alias, by its id.
+// Host is one label under the address's host, which is all the edge's
+// wildcard certificate covers.
 func (a TCPAddress) Host(id uuid.UUID, port int) string {
 	return id.String() + "-" + strconv.Itoa(port) + "." + a.host
 }
 
-// Port is false when the address names none.
 func (a TCPAddress) Port() (int, bool) {
 	port, err := strconv.Atoi(a.port)
 	return port, err == nil

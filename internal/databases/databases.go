@@ -4,10 +4,12 @@
 // workspace secrets and, when durable, one block volume. Its name is a pod
 // alias that routes to the workload of its primary node; a replica is a
 // second row that names the database's row and has a workload and a volume
-// of its own. Control owns the release, execution the container and the
-// alias, compute the host, storage the volume and its snapshots, secrets the
-// credentials and billing the admission; this package composes them and
-// writes none of their tables.
+// of its own. A public database has its aliases published on the TCP edge
+// and their URLs in secrets of their own. Control owns the release,
+// execution the container and the alias, compute the host, storage the
+// volume and its snapshots, secrets the credentials, edge the public host
+// names and billing the admission; this package composes them and writes
+// none of their tables.
 package databases
 
 import (
@@ -32,6 +34,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -77,6 +80,8 @@ type Config struct {
 	// SyncLagBytes is how far behind a streaming Postgres standby may be
 	// when its primary is asked to require it for every commit.
 	SyncLagBytes int64
+	// Public is where the TCP edge answers; nil on a server that runs none.
+	Public *edge.TCPAddress
 }
 
 // DefaultConfig provisions volumes at the gp3 baseline, which costs nothing
@@ -132,6 +137,11 @@ type Database struct {
 	// SyncState is nil for Valkey, whose replication is asynchronous.
 	SyncState    *SyncState
 	ClusterEpoch int64
+	Public       bool
+	// The public hosts and port are nil on a server that runs no TCP edge,
+	// such as the scheduler.
+	PublicHost, PublicReadHost *string
+	PublicPort                 *int
 }
 
 type Page struct {
@@ -149,6 +159,7 @@ type CreateRequest struct {
 	Replicas  int
 	// ReplicaZone is where a replica goes; nil is ReplicaZoneSame.
 	ReplicaZone *ReplicaZone
+	Public      bool
 }
 
 type RestoreRequest struct {
@@ -158,6 +169,7 @@ type RestoreRequest struct {
 	VolumeGiB   int32
 	Replicas    int
 	ReplicaZone *ReplicaZone
+	Public      bool
 }
 
 type UpdateRequest struct {
@@ -167,6 +179,7 @@ type UpdateRequest struct {
 	// ReplicaZone is where a replica this update adds goes; nil is
 	// ReplicaZoneSame. A replica's zone is fixed once it exists.
 	ReplicaZone *ReplicaZone
+	Public      *bool
 }
 
 type Deleted struct {
@@ -183,6 +196,7 @@ type plan struct {
 	restore   *uuid.UUID
 	replicas  int
 	zone      *ReplicaZone
+	public    bool
 }
 
 const MaxReplicas = 1
@@ -222,7 +236,10 @@ func (d *Databases) Create(ctx context.Context, workspace identity.WorkspaceID, 
 	if err != nil {
 		return Database{}, err
 	}
-	p := plan{name: req.Name, engine: e, size: size, durable: req.Mode == ModeDurable, replicas: req.Replicas, zone: req.ReplicaZone}
+	p := plan{
+		name: req.Name, engine: e, size: size, durable: req.Mode == ModeDurable,
+		replicas: req.Replicas, zone: req.ReplicaZone, public: req.Public,
+	}
 	switch {
 	case req.Mode != ModeDurable && req.Mode != ModeCache:
 		return Database{}, apitypes.Invalid("unknown database mode %q", req.Mode)
@@ -270,7 +287,7 @@ func (d *Databases) Restore(ctx context.Context, workspace identity.WorkspaceID,
 	}
 	return d.create(ctx, workspace, plan{
 		name: req.Name, engine: e, size: size, durable: true, volumeGiB: arith.ClampInt32(volume), restore: &req.Backup,
-		replicas: req.Replicas, zone: req.ReplicaZone,
+		replicas: req.Replicas, zone: req.ReplicaZone, public: req.Public,
 	})
 }
 
@@ -304,6 +321,9 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	}
 	if strings.HasSuffix(p.name, readAliasSuffix) {
 		return Database{}, apitypes.Invalid("a database name cannot end in %s, which names a database's read address", readAliasSuffix)
+	}
+	if strings.HasSuffix(p.name, publicSuffix) {
+		return Database{}, apitypes.Invalid("a database name cannot end in %s, which names the secret of a database's public address", publicSuffix)
 	}
 	if err := checkReplicas(p.replicas); err != nil {
 		return Database{}, err
@@ -380,6 +400,11 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 				return err
 			}
 		}
+		if p.public {
+			if err := d.setPublic(ctx, tx, q, workspace, p.name, p.engine, password, true, p.replicas); err != nil {
+				return err
+			}
+		}
 		return database.Notify(ctx, tx, Channel, id.String())
 	})
 	if err != nil {
@@ -389,8 +414,9 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 }
 
 type facts struct {
-	root, primary DatabaseFact
-	resizeTo      *string
+	root, primary          DatabaseFact
+	resizeTo               *string
+	publicID, publicReadID *uuid.UUID
 }
 
 func (d *Databases) Get(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
@@ -401,7 +427,9 @@ func (d *Databases) Get(ctx context.Context, workspace identity.WorkspaceID, id 
 	if err != nil {
 		return Database{}, fmt.Errorf("read database: %w", err)
 	}
-	views, err := d.views(ctx, []facts{{root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo}})
+	views, err := d.views(ctx, []facts{{
+		root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo, publicID: row.PublicID, publicReadID: row.PublicReadID,
+	}})
 	if err != nil {
 		return Database{}, err
 	}
@@ -423,7 +451,9 @@ func (d *Databases) List(ctx context.Context, workspace identity.WorkspaceID, na
 	rows, more := database.Page(rows, size)
 	all := make([]facts, len(rows))
 	for n, row := range rows {
-		all[n] = facts{root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo}
+		all[n] = facts{
+			root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo, publicID: row.PublicID, publicReadID: row.PublicReadID,
+		}
 	}
 	page := Page{}
 	if page.Databases, err = d.views(ctx, all); err != nil {
@@ -446,14 +476,14 @@ func (d *Databases) views(ctx context.Context, all []facts) ([]Database, error) 
 	}
 	out := make([]Database, len(all))
 	for n, f := range all {
-		if out[n], err = view(f, statuses[n]); err != nil {
+		if out[n], err = d.view(f, statuses[n]); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-func view(f facts, status Status) (Database, error) {
+func (d *Databases) view(f facts, status Status) (Database, error) {
 	root, primary := f.root, f.primary
 	e, err := engineOf(apitypes.DatabaseEngine(root.Engine))
 	if err != nil {
@@ -479,6 +509,13 @@ func view(f facts, status Status) (Database, error) {
 			return Database{}, err
 		}
 		out.ReadHost = &read
+	}
+	out.Public = f.publicID != nil
+	if address, port, err := d.tcpEdge(); out.Public && err == nil {
+		out.PublicHost, out.PublicPort = new(address.Host(*f.publicID, e.port)), &port
+		if f.publicReadID != nil {
+			out.PublicReadHost = new(address.Host(*f.publicReadID, e.port))
+		}
 	}
 	if size, ok := compute.DatabaseSizeNamed(out.Size); ok {
 		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.InstanceMemoryBytes
@@ -526,7 +563,7 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 	// The password is read before the transaction, which never waits for a
 	// second connection of the pool it holds one of.
 	password := ""
-	if req.Replicas != nil && *req.Replicas > 0 {
+	if req.Replicas != nil && *req.Replicas > 0 || req.Public != nil && *req.Public {
 		current, err := d.Get(ctx, workspace, id)
 		if err != nil {
 			return Database{}, err
@@ -595,6 +632,15 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 			zone = asked
 		} else if add {
 			zone = ReplicaZoneSame
+		}
+		if req.Public != nil {
+			e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
+			if err != nil {
+				return err
+			}
+			if err := d.setPublic(ctx, tx, q, workspace, row.Name, e, password, *req.Public, min(replicas, int(row.Replicas))); err != nil {
+				return err
+			}
 		}
 		if !resize && !grow && !add && !drop {
 			return nil
@@ -793,8 +839,18 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 			}
 		}
 	}
-	for _, name := range []string{PasswordSecret(row.Name), URLSecret(row.Name), ReadURLSecret(row.Name)} {
+	held := []string{PasswordSecret(row.Name), URLSecret(row.Name)}
+	if row.Replicas > 0 {
+		held = append(held, ReadURLSecret(row.Name))
+	}
+	for _, name := range held {
 		if err := d.deleteSecret(ctx, tx, workspace, name); err != nil {
+			return Deleted{}, err
+		}
+	}
+	primary, read := outsides(row.Name)
+	for _, a := range []outside{primary, read} {
+		if err := d.closePublic(ctx, tx, workspace, a); err != nil {
 			return Deleted{}, err
 		}
 	}

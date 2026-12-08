@@ -378,7 +378,15 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		return err
 	}
 	sshKeys := execution.NewSSHKeys(pool, vault)
-	managed := databases.NewDatabases(pool, store, comp, exec, vault, databases.DefaultConfig())
+	databaseConfig := databases.DefaultConfig()
+	if ls.tcp != nil {
+		address, err := edge.ParseTCPAddress(cfg.tcp.url)
+		if err != nil {
+			return err
+		}
+		databaseConfig.Public = &address
+	}
+	managed := databases.NewDatabases(pool, store, comp, exec, vault, databaseConfig)
 	owners := api.Owners{
 		Identity: ident, Control: control.NewControl(pool), Storage: store,
 		Execution: exec, Images: im, Notifications: notifications.NewNotifications(pool, nil, logger),

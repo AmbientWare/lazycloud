@@ -183,6 +183,10 @@ class ManagedDatabase:
             )
         if self.name.endswith("-ro"):
             raise ValueError("database name cannot end in -ro, which names a read address")
+        if self.name.endswith("-public"):
+            raise ValueError(
+                "database name cannot end in -public, which names a public address's secret"
+            )
         _replica_count(self.replicas)
         _replica_zone(self.replica_zone)
         self._disk_gib()
