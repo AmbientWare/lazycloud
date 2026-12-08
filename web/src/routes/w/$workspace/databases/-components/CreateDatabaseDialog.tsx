@@ -150,7 +150,7 @@ function DatabaseForm({
     onSuccess: (database) => {
       void refreshDatabases(queryClient, workspace);
       void navigate({
-        to: "/w/$workspace/storage/databases/$databaseId",
+        to: "/w/$workspace/databases/$databaseId",
         params: { workspace, databaseId: database.id },
       });
     },

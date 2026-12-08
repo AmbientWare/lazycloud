@@ -354,7 +354,7 @@ function MobileNavigation({ path, basePath }: { path: string; basePath: string }
   return (
     <nav
       aria-label="Mobile navigation"
-      className="grid h-14 shrink-0 grid-cols-5 border-t border-sidebar-border bg-sidebar/90 shadow-lg lg:hidden"
+      className="grid h-14 shrink-0 grid-cols-6 border-t border-sidebar-border bg-sidebar/90 shadow-lg lg:hidden"
     >
       {primaryNav.map((item) => {
         const Icon = item.icon;

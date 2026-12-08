@@ -27,7 +27,7 @@ import { CreateDatabaseDialog } from "./CreateDatabaseDialog";
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
 import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
 
-export function DatabasesTab({
+export function DatabaseList({
   workspace,
   creating,
   onCreatingChange,
@@ -122,7 +122,7 @@ function DatabaseRow({
     <TableRow>
       <TableCell>
         <Link
-          to="/w/$workspace/storage/databases/$databaseId"
+          to="/w/$workspace/databases/$databaseId"
           params={{ workspace, databaseId: database.id }}
           className="font-mono block truncate text-sm font-medium text-foreground hover:underline"
         >

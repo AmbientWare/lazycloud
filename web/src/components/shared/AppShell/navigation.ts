@@ -1,4 +1,11 @@
-import { Activity, ChartNoAxesCombined, Database, LayoutGrid, Network } from "lucide-react";
+import {
+  Activity,
+  ChartNoAxesCombined,
+  Database,
+  HardDrive,
+  LayoutGrid,
+  Network,
+} from "lucide-react";
 
 export type NavItem = {
   label: string;
@@ -6,6 +13,7 @@ export type NavItem = {
   to:
     | "/w/$workspace/apps"
     | "/w/$workspace/tasks"
+    | "/w/$workspace/databases"
     | "/w/$workspace/storage"
     | "/w/$workspace/usage"
     | "/w/$workspace/map";
@@ -16,7 +24,8 @@ export const primaryNav: NavItem[] = [
   { label: "Map", segment: "map", to: "/w/$workspace/map", icon: Network },
   { label: "Apps", segment: "apps", to: "/w/$workspace/apps", icon: LayoutGrid },
   { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
-  { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: Database },
+  { label: "Databases", segment: "databases", to: "/w/$workspace/databases", icon: Database },
+  { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: HardDrive },
   { label: "Usage", segment: "usage", to: "/w/$workspace/usage", icon: ChartNoAxesCombined },
 ];
 

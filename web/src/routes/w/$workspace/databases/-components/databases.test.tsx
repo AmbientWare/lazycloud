@@ -16,8 +16,10 @@ import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
 
-import { Route as DatabaseRoute } from "../databases.$databaseId";
-import { Route as StorageRoute } from "../index";
+import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
+import { Route as StorageRoute } from "../../storage/index";
+import { Route as DatabaseRoute } from "../$databaseId";
+import { Route as DatabasesRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
 const fetchMock = stubFetch();
@@ -135,7 +137,7 @@ function serve(
 }
 
 async function createWith(fill: () => void) {
-  await renderStorage("/w/dev/storage?view=databases");
+  await renderDatabases("/w/dev/databases");
   fireEvent.click(await screen.findByRole("button", { name: "New database" }));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "orders" } });
   fill();
@@ -206,7 +208,7 @@ it("says why a workspace cannot have databases and offers no create", async () =
       unavailable_message: reason,
     }),
   );
-  await renderStorage("/w/dev/storage?view=databases");
+  await renderDatabases("/w/dev/databases");
 
   expect(await screen.findByText("Databases are not available in this workspace")).toBeVisible();
   expect(screen.getByText(reason)).toBeVisible();
@@ -216,7 +218,7 @@ it("says why a workspace cannot have databases and offers no create", async () =
 
 it("offers a new database where the workspace can have one", async () => {
   serve(options());
-  await renderStorage("/w/dev/storage?view=databases");
+  await renderDatabases("/w/dev/databases");
 
   expect(await screen.findByRole("button", { name: "New database" })).toBeEnabled();
   expect(screen.getByText("No databases")).toBeVisible();
@@ -224,7 +226,7 @@ it("offers a new database where the workspace can have one", async () => {
 
 it("a database page reads, follows and changes the database by its id", async () => {
   const { reads, writes } = serve(options(), () => Response.json(database()));
-  await renderStorage(`/w/dev/storage/databases/${databaseId}`);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   expect(await screen.findByRole("heading", { name: "orders" })).toBeVisible();
   await waitFor(() => expect(reads).toContain(`${databasePath}/logs`));
@@ -243,7 +245,7 @@ it("a database page reads, follows and changes the database by its id", async ()
 
 it("a database page shows each node and the read and public addresses", async () => {
   serve(options(), undefined, replicated());
-  await renderStorage(`/w/dev/storage/databases/${databaseId}`);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const nodes = (await screen.findByRole("heading", { name: "Nodes" })).closest("section");
   expect(nodes).toHaveTextContent(/Primary.*us-east-1a.*ready/);
@@ -285,7 +287,7 @@ it.each([
   },
 ])("a database page $name once confirmed", async ({ shown, action, choose, body }) => {
   const { writes } = serve(options(), () => Response.json(shown()), shown());
-  await renderStorage(`/w/dev/storage/databases/${databaseId}`);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   fireEvent.click(await screen.findByRole("button", { name: action }));
   if (choose) fireEvent.click(await screen.findByRole("radio", { name: choose }));
@@ -325,7 +327,22 @@ it.each([
   expect(writes[0].url.searchParams.get("final_backup")).toBe(finalBackup);
 });
 
-async function renderStorage(path: string) {
+it.each([
+  { from: "/w/dev/storage?view=databases", to: "/w/dev/databases", heading: "Databases" },
+  {
+    from: `/w/dev/storage/databases/${databaseId}`,
+    to: `/w/dev/databases/${databaseId}`,
+    heading: "orders",
+  },
+])("an old Storage link $from opens it under Databases", async ({ from, to, heading }) => {
+  serve(options());
+  const router = await renderDatabases(from);
+
+  expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
+  expect(router.state.location.href).toBe(to);
+});
+
+async function renderDatabases(path: string) {
   const current = workspace("workspace-1", "dev");
   const root = createRootRoute({ component: Outlet });
   const layout = createRoute({
@@ -337,20 +354,20 @@ async function renderStorage(path: string) {
       </WorkspaceContext.Provider>
     ),
   });
-  const page = StorageRoute.update({
-    id: "/storage/",
-    path: "/storage/",
-    getParentRoute: () => layout,
-  } as never);
-  const detail = DatabaseRoute.update({
-    id: "/storage/databases/$databaseId",
-    path: "/storage/databases/$databaseId",
-    getParentRoute: () => layout,
-  } as never);
+  const child = (route: { update: (options: never) => unknown }, path: string) =>
+    route.update({ id: path, path, getParentRoute: () => layout } as never) as typeof layout;
   const router = createRouter({
-    routeTree: root.addChildren([layout.addChildren([page, detail])]),
+    routeTree: root.addChildren([
+      layout.addChildren([
+        child(DatabasesRoute, "/databases/"),
+        child(DatabaseRoute, "/databases/$databaseId"),
+        child(StorageRoute, "/storage/"),
+        child(StorageDatabaseRoute, "/storage/databases/$databaseId"),
+      ]),
+    ]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   render(<RouterProvider router={router} />, { wrapper: queryClientWrapper() });
   await act(() => router.load());
+  return router;
 }

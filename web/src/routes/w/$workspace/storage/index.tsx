@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
@@ -9,14 +9,12 @@ import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Button } from "@/components/ui/button";
 import { CollectionAccordion } from "./-components/CollectionAccordion";
-import { DatabasesTab } from "./-components/DatabasesTab";
 import { DisksTab } from "./-components/DisksTab";
 import { SecretsTab } from "./-components/SecretsTab";
 import { VolumesTab } from "./-components/VolumesTab";
 import { Artifacts } from "@/components/shared/Artifacts";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { countLabel } from "@/lib/format";
-import { databaseOptionsQueryOptions } from "@/lib/queries/databases";
 import { secretsQueryOptions, volumesQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 import { pickOption } from "@/lib/utils";
@@ -24,7 +22,6 @@ import { pickOption } from "@/lib/utils";
 const STORAGE_TABS = [
   { key: "volumes", title: "Volumes" },
   { key: "disks", title: "Disks" },
-  { key: "databases", title: "Databases" },
   { key: "artifacts", title: "Artifacts" },
   { key: "secrets", title: "Secrets" },
   { key: "queues", title: "Queues" },
@@ -34,16 +31,19 @@ type StorageTab = (typeof STORAGE_TABS)[number]["key"];
 const COLLECTION_KINDS = ["queues", "maps"] as const;
 
 type StorageSearch = {
-  view: StorageTab;
+  view: StorageTab | "databases";
 };
 
 export const Route = createFileRoute("/w/$workspace/storage/")({
+  beforeLoad: ({ search, params }) => {
+    if (search.view === "databases") {
+      throw redirect({ to: "/w/$workspace/databases", params, replace: true });
+    }
+  },
   validateSearch: (search: Record<string, unknown>): StorageSearch => ({
     view:
-      pickOption(
-        search.view,
-        STORAGE_TABS.map((tab) => tab.key),
-      ) ?? "volumes",
+      pickOption(search.view, [...STORAGE_TABS.map((tab) => tab.key), "databases" as const]) ??
+      "volumes",
   }),
   component: StoragePage,
   errorComponent: RouteErrorFallback,
@@ -56,26 +56,18 @@ function StoragePage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const [creating, setCreating] = useState<Exclude<StorageTab, "artifacts" | "disks"> | null>(null);
-  const databaseOptions = useQuery({
-    ...databaseOptionsQueryOptions(workspace.name),
-    enabled: search.view === "databases",
-  });
   const createView =
-    search.view === "artifacts" ||
-    search.view === "disks" ||
-    (search.view === "databases" && databaseOptions.data?.available !== true)
+    search.view === "artifacts" || search.view === "disks" || search.view === "databases"
       ? null
       : search.view;
   const createLabel =
     createView === "volumes"
       ? "New volume"
-      : createView === "databases"
-        ? "New database"
-        : createView === "secrets"
-          ? "New secret"
-          : createView === "maps"
-            ? "New map"
-            : "New queue";
+      : createView === "secrets"
+        ? "New secret"
+        : createView === "maps"
+          ? "New map"
+          : "New queue";
 
   return (
     <WorkspacePage
@@ -139,14 +131,6 @@ function StoragePage() {
           </TabsContent>
           <TabsContent value="disks" className="min-h-0 flex-1 overflow-hidden">
             <DisksTab key={workspace.name} workspace={workspace.name} />
-          </TabsContent>
-          <TabsContent value="databases" className="min-h-0 flex-1 overflow-y-auto">
-            <DatabasesTab
-              key={workspace.name}
-              workspace={workspace.name}
-              creating={creating === "databases"}
-              onCreatingChange={(open) => setCreating(open ? "databases" : null)}
-            />
           </TabsContent>
           <TabsContent
             value="secrets"

@@ -101,6 +101,7 @@ test("dashboard entry lands on Map and the responsive shell switches workspaces"
   });
   await expect(nav.getByRole("link", { name: "Apps" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Tasks" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Databases" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Storage" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Usage" })).toBeVisible();
   if (mobile) {
