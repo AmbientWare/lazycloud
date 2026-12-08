@@ -13,13 +13,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
-type Role string
-
-const (
-	RolePrimary Role = "primary"
-	RoleStandby Role = "standby"
-)
-
 // ErrNotNode refuses a report from a container that is not the calling
 // host's live container of a database.
 var ErrNotNode = errors.New("the container is not a database node on this host")
@@ -47,9 +40,9 @@ type NodeReport struct {
 	LagBytes      int64
 }
 
-// Node is a node's directive and the database whose Channel notification
-// announces a change of it.
-type Node struct {
+// NodeOrders is a node's directive and the database whose Channel
+// notification announces a change of it.
+type NodeOrders struct {
 	Database  ID
 	Directive NodeDirective
 }
@@ -58,27 +51,27 @@ type Node struct {
 // host and returns the node's directive. A database has one node, which is
 // its primary and waits for no standby, so nothing of the report decides
 // anything yet and none of it is kept.
-func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, container execution.ContainerID, _ NodeReport) (Node, error) {
+func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, container execution.ContainerID, _ NodeReport) (NodeOrders, error) {
 	return d.NodeDirective(ctx, host, container)
 }
 
 // NodeDirective reads the directive of the database node that container is
 // on host: ErrNotNode when the host runs no such live container.
-func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (Node, error) {
+func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (NodeOrders, error) {
 	row, err := d.queries.ContainerNode(ctx, ContainerNodeParams{ContainerID: uuid.UUID(container), HostID: host.Ref()})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Node{}, ErrNotNode
+		return NodeOrders{}, ErrNotNode
 	}
 	if err != nil {
-		return Node{}, fmt.Errorf("read database node: %w", err)
+		return NodeOrders{}, fmt.Errorf("read database node: %w", err)
 	}
 	e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 	if err != nil {
-		return Node{}, err
+		return NodeOrders{}, err
 	}
 	primary, err := hostOf(row.Name)
 	if err != nil {
-		return Node{}, err
+		return NodeOrders{}, err
 	}
-	return Node{Database: ID(row.ID), Directive: NodeDirective{Role: RolePrimary, PrimaryHost: primary, PrimaryPort: e.port}}, nil
+	return NodeOrders{Database: ID(row.ID), Directive: NodeDirective{Role: RolePrimary, PrimaryHost: primary, PrimaryPort: e.port}}, nil
 }
