@@ -25,7 +25,10 @@ type NodeDirective struct {
 	Epoch int64
 	Role  Role
 	// Sync makes a Postgres primary require its standby for every commit.
-	Sync        bool
+	Sync bool
+	// Standby makes a primary hold the write-ahead log its standby has yet
+	// to receive.
+	Standby     bool
 	PrimaryHost string
 	PrimaryPort int
 }
@@ -82,6 +85,7 @@ func orders(row ContainerNodeRow) (NodeOrders, error) {
 	directive := NodeDirective{Epoch: row.ClusterEpoch, Role: RoleStandby, PrimaryHost: primary, PrimaryPort: e.port}
 	if row.ID == row.PrimaryID {
 		directive.Role = RolePrimary
+		directive.Standby = row.Replicas > 0
 		directive.Sync = row.Replicas > 0 && row.SyncState != nil &&
 			(SyncState(*row.SyncState) == SyncSync || row.StandbyCaughtUp)
 	}

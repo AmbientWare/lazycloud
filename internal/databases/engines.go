@@ -37,6 +37,7 @@ const (
 	valkeyStandby    = "/tmp/lazycloud-valkey-standby"
 
 	standbyApplicationName = "lazycloud_standby"
+	standbySlot            = "lazycloud_standby"
 
 	// VolumeMount is where the host mounts a durable database's volume in
 	// its container; the agent makes the data directory under it.
@@ -102,6 +103,17 @@ var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // only the write-ahead log the primary still holds, so a rewind that leaves
 // no segment for that checkpoint is replaced by a copy.
 //
+// A primary recycles write-ahead log its standby has yet to receive unless a
+// replication slot the standby streams from holds it, and a busy primary
+// writes faster than a standby receives. The primary's apply makes the slot,
+// on a standby it promotes before the promotion so the slot holds the log
+// from before the histories part, and a copy or rewind waits for it so
+// nothing it needs is recycled while it runs. Postgres drops what a slot holds once it lies more than
+// max_slot_wal_keep_size behind and keeps serving; a quarter of the volume
+// leaves the rest for the data and the log every primary keeps. A slot
+// Postgres has emptied that way can never be streamed from again, so the
+// standby drops it before it copies and the primary makes a new one.
+//
 // A standby's directory that is to be a primary starts as a standby of
 // nothing and apply promotes it, which also moves it to a new timeline.
 // primary_conninfo is given on the command line like the rest, and its
@@ -157,7 +169,7 @@ chmod 0600 "$conf/pgpass"
 chmod 0755 "$conf"
 chmod 0644 "$conf/pg_hba.conf" "$conf/pg_ident.conf"
 
-` + postgresMark + `
+` + postgresMark + postgresSlot + `
 control() {
 	LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p"
 }
@@ -220,7 +232,27 @@ judge() {
 	held=$(primary_sql "select count(*) > 0 from pg_ls_waldir() where name ~ '^[0-9A-F]{24}\$' and substr(name, 9) = substr(pg_walfile_name('$at'), 9)") || return 1
 	if [ "$held" != t ]; then
 		echo "copy the primary no longer holds the write-ahead log from $at"
+	elif [ "$(slot_of primary_sql)" = lost ]; then
+		echo "copy the primary dropped the write-ahead log it held for this standby"
 	fi
+}
+
+slotted() {
+	case "$(slot_of primary_sql)" in
+	lost)
+		primary_sql "select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = '` + standbySlot + `' and wal_status = 'lost' and not active" > /dev/null
+		echo "the primary dropped the write-ahead log it held for this standby" >&2
+		return 1
+		;;
+	none)
+		echo "the primary holds no write-ahead log for this standby yet" >&2
+		return 1
+		;;
+	"")
+		echo "the primary does not answer" >&2
+		return 1
+		;;
+	esac
 }
 
 await_primary() {
@@ -246,7 +278,7 @@ rewind() {
 		single -c wal_keep_size="${held}MB" < /dev/null | grep -F ' LOG:  ' >&2 || true
 		shut_down || return 1
 	fi
-	await_primary identify > /dev/null
+	await_primary slotted
 	mark rewinding || return 1
 	gosu postgres env PGPASSFILE="$conf/pgpass" pg_rewind -D "$data" --source-server="$upstream dbname=postgres" \
 		--no-ensure-shutdown >&2 || return 1
@@ -301,14 +333,15 @@ if [ "$role" = standby ]; then
 		fi
 	fi
 	if [ "$plan" = copy ]; then
-		await_primary identify > /dev/null
+		await_primary slotted
 		echo "lazycloud: copying the database from the primary: $why" >&2
 		began=$SECONDS
 		mark seeding
 		rm -rf "$data" "$seed"
 		install -d -m 0700 -o postgres -g postgres "$seed"
-		until gosu postgres env PGPASSFILE="$conf/pgpass" pg_basebackup -d "$upstream" -D "$seed" \
-			--checkpoint=fast --wal-method=stream --no-password; do
+		until await_primary slotted
+			gosu postgres env PGPASSFILE="$conf/pgpass" pg_basebackup -d "$upstream" -D "$seed" \
+				--checkpoint=fast --wal-method=stream --slot=` + standbySlot + ` --no-password; do
 			sleep 2
 			rm -rf "$seed"
 			install -d -m 0700 -o postgres -g postgres "$seed"
@@ -324,7 +357,7 @@ if [ "$role" = standby ]; then
 	fi
 	mark standby
 	rm -f ` + postgresSeeding + `
-	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `")
+	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `" -c primary_slot_name=` + standbySlot + `)
 elif [ "$last" = seeding ] || [ "$last" = rewinding ]; then
 	fail "the volume holds an unfinished copy or rewind of the primary"
 elif [ -e "$data/standby.signal" ]; then
@@ -377,6 +410,7 @@ maintenance=$(( mb / 16 ))
 if [ "$maintenance" -gt 2048 ]; then maintenance=2048; fi
 work=$(( mb / 800 ))
 if [ "$work" -lt 4 ]; then work=4; fi
+keep=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $2 }') / 1024 / 4 ))
 
 exec gosu postgres postgres -D "$data" \
 	-c hba_file="$conf/pg_hba.conf" -c ident_file="$conf/pg_ident.conf" \
@@ -386,10 +420,18 @@ exec gosu postgres postgres -D "$data" \
 	-c maintenance_work_mem="${maintenance}MB" -c work_mem="${work}MB" \
 	-c hot_standby=on -c full_page_writes=on -c wal_sender_timeout="${silent}s" -c wal_receiver_timeout="${silent}s" \
 	-c tcp_keepalives_idle="$keep_idle" -c tcp_keepalives_interval="$keep_every" -c tcp_keepalives_count="$keep_count" \
-	"${recovery[@]}"
+	-c max_slot_wal_keep_size="${keep}MB" "${recovery[@]}"
 `
 
 const postgresUpstream = `upstream="host=${LAZYCLOUD_DATABASE_PRIMARY_HOST:-} port=${LAZYCLOUD_DATABASE_PRIMARY_PORT:-} "`
+
+// slot_of prints what the slot holds for the standby on the node its
+// argument runs SQL on: none, lost, or the write-ahead log status Postgres
+// gives a slot that still holds it; nothing when that node does not answer.
+const postgresSlot = `slot_of() {
+	"$1" "select coalesce((select wal_status from pg_replication_slots where slot_name = '` + standbySlot + `'), 'none')" 2> /dev/null || true
+}
+`
 
 const postgresMark = `mark() {
 	printf '%s %s\n' "$1" "$epoch" > "$marker.new"
@@ -408,6 +450,14 @@ const postgresLocal = `"host=127.0.0.1 port=@PORT@ user=postgres dbname=postgres
 // more replicas to share the copy it sends; a database has one. A replica
 // resolves its primary's name each time it connects, so the name can be
 // pointed at another node.
+//
+// While a replica takes and loads a full copy, its primary queues every
+// write for it and drops the replica once the queue passes
+// client-output-buffer-limit, after which the copy starts over. The copy
+// takes as long as the data is large and the data grows with memory, so the
+// limit does too, and a replica that reconnects continues without a copy
+// only while what it missed is still in repl-backlog-size. Neither counts
+// toward maxmemory, so both come out of the memory left free beside it.
 const valkeyStart = `set -eu
 role="${LAZYCLOUD_DATABASE_ROLE:-}"
 case "$role" in
@@ -439,6 +489,8 @@ conf=$(mktemp)
 	echo "port @PORT@"
 	echo "requirepass $password"
 	echo "maxmemory $(( limit / 100 * @MEMORY_PERCENT@ ))"
+	echo "repl-backlog-size $(( limit / 64 ))"
+	echo "client-output-buffer-limit replica $(( limit / 16 )) 0 0"
 	echo 'save ""'
 	echo "repl-diskless-sync-delay 0"
 	if [ "$role" = standby ]; then
@@ -481,6 +533,10 @@ const valkeyCache = `	echo "dir /tmp"
 // position read after that checkpoint, the barrier, and the standby holds
 // them all once it has flushed past it. apply takes the barrier in a later
 // run than the one that reloads.
+//
+// A standby whose slot on the primary has lost its log stops streaming and
+// never resumes, so status then asks for apply, apply asks for a restart,
+// and the start asks the server to copy the primary.
 const postgresStatus = `set -euo pipefail
 barrier=0/0
 held=0
@@ -496,9 +552,14 @@ names=
 if [ "${LAZYCLOUD_DATABASE_SYNC:-0}" = 1 ]; then
 	names=` + standbyApplicationName + `
 fi
+holds=0
+if [ "$primary" = 1 ] && [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
+	holds=1
+fi
 ` + postgresUpstream + `
-PGPASSWORD="${@PASSWORD@}" exec psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
-	-v primary="$primary" -v names="$names" -v upstream="$upstream" ` + postgresLocal + ` <<'SQL'
+` + postgresSlot + postgresOnPrimary + `
+state=$(PGPASSWORD="${@PASSWORD@}" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
+	-v primary="$primary" -v names="$names" -v upstream="$upstream" -v holds="$holds" ` + postgresLocal + ` <<'SQL'
 with engine as (
 	select pg_is_in_recovery() as recovering,
 		current_setting('synchronous_standby_names') = :'names' as named
@@ -511,6 +572,8 @@ with engine as (
 	limit 1
 ), upstream as (
 	select status = 'streaming' as streaming from pg_stat_wal_receiver limit 1
+), slot as (
+	select count(*) > 0 as kept from pg_replication_slots where slot_name = '` + standbySlot + `'
 )
 select format(E'role=%s\npeer_connected=%s\npeer_sync=%s\nlag_bytes=%s\napply=%s',
 	case when recovering then 'standby' else 'primary' end,
@@ -518,10 +581,23 @@ select format(E'role=%s\npeer_connected=%s\npeer_sync=%s\nlag_bytes=%s\napply=%s
 	(not recovering and :held = 1 and coalesce(standby.sync and standby.past, false))::int,
 	greatest(coalesce(case when recovering then pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
 		else pg_wal_lsn_diff(pg_current_wal_lsn(), standby.replay_lsn) end, 0), 0)::bigint,
-	(case when :primary = 1 then recovering or not named or (:'names' <> '' and :held = 0 and coalesce(standby.sync, false))
+	(slot.kept <> (:holds = 1) or case when :primary = 1
+		then recovering or not named or (:'names' <> '' and :held = 0 and coalesce(standby.sync, false))
 		else not recovering or not starts_with(current_setting('primary_conninfo'), :'upstream') end)::int)
-from engine left join standby on true left join upstream on true;
+from engine cross join slot left join standby on true left join upstream on true;
 SQL
+)
+if [ "$primary" = 0 ] && [[ "$state" == role=standby$'\n'peer_connected=0$'\n'* ]] && [ "$(slot_of on_primary)" = lost ]; then
+	state=${state/apply=0/apply=1}
+fi
+printf '%s\n' "$state"
+`
+
+// on_primary gives up well within the time the supervisor gives status, so
+// a primary that does not answer never makes the standby's engine look down.
+const postgresOnPrimary = `on_primary() {
+	PGPASSWORD="${@PASSWORD@}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 "${upstream}user=postgres dbname=postgres connect_timeout=2" -c "$1"
+}
 `
 
 const postgresApply = `set -euo pipefail
@@ -539,14 +615,30 @@ sql() {
 	PGPASSWORD="${@PASSWORD@}" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
 }
 
+` + postgresUpstream + `
+` + postgresSlot + postgresOnPrimary + `
+release() {
+	sql -c "select pg_terminate_backend(active_pid) from pg_replication_slots where slot_name = '` + standbySlot + `' and active" \
+		-c "select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = '` + standbySlot + `' and not active" > /dev/null
+}
+
 engine=$(sql -c "select pg_is_in_recovery()::int, current_setting('synchronous_standby_names'), current_setting('primary_conninfo')")
 IFS='|' read -r recovering named follows <<< "$engine"
 if [ "$role" = standby ]; then
-	` + postgresUpstream + `
 	if [ "$recovering" != 1 ] || [ "${follows#"$upstream"}" = "$follows" ]; then
 		exit 75
 	fi
+	if [ "$(slot_of on_primary)" = lost ]; then
+		echo "lazycloud: the primary dropped the write-ahead log it held for this standby" >&2
+		exit 75
+	fi
+	release
 else
+	if [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
+		sql -c "select pg_create_physical_replication_slot('` + standbySlot + `', true) where not exists (select from pg_replication_slots where slot_name = '` + standbySlot + `')" > /dev/null
+	else
+		release
+	fi
 	settled=1
 	if [ "$named" != "$names" ]; then
 		rm -f ` + postgresBarrier + `
