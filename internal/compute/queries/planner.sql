@@ -101,6 +101,15 @@ where h.provider = 'aws' and h.database_id is not null
   and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready')
 order by h.id;
 
+-- name: DetachDatabaseHosts :many
+update hosts set database_id = null where database_id = @database_id returning id;
+
+-- name: MoveDatabaseHosts :exec
+update hosts set database_id = @to_database_id::uuid where database_id = @from_database_id::uuid;
+
+-- name: AttachDatabaseHosts :exec
+update hosts set database_id = @database_id::uuid where id = any(@ids::uuid[]);
+
 -- name: DatabaseLaunchFailures :many
 select h.database_id::uuid as database_id, count(*)::int as failures, max(h.phase_at)::timestamptz as failed_at,
        (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,

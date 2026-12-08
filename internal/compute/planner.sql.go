@@ -13,6 +13,20 @@ import (
 	"github.com/google/uuid"
 )
 
+const attachDatabaseHosts = `-- name: AttachDatabaseHosts :exec
+update hosts set database_id = $1::uuid where id = any($2::uuid[])
+`
+
+type AttachDatabaseHostsParams struct {
+	DatabaseID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+func (q *Queries) AttachDatabaseHosts(ctx context.Context, arg AttachDatabaseHostsParams) error {
+	_, err := q.db.Exec(ctx, attachDatabaseHosts, arg.DatabaseID, arg.Ids)
+	return err
+}
+
 const batchWaits = `-- name: BatchWaits :many
 with sample as (
     select c.created_at, c.workspace_id, c.release_id, c.image_build_id, c.state, c.capacity_host_id, c.billing_owner
@@ -188,6 +202,30 @@ func (q *Queries) DatabaseLaunchFailures(ctx context.Context, arg DatabaseLaunch
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const detachDatabaseHosts = `-- name: DetachDatabaseHosts :many
+update hosts set database_id = null where database_id = $1 returning id
+`
+
+func (q *Queries) DetachDatabaseHosts(ctx context.Context, databaseID *uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, detachDatabaseHosts, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -390,6 +428,20 @@ func (q *Queries) LockFleet(ctx context.Context) (LockFleetRow, error) {
 	var i LockFleetRow
 	err := row.Scan(&i.Locked, &i.Now)
 	return i, err
+}
+
+const moveDatabaseHosts = `-- name: MoveDatabaseHosts :exec
+update hosts set database_id = $1::uuid where database_id = $2::uuid
+`
+
+type MoveDatabaseHostsParams struct {
+	ToDatabaseID   uuid.UUID
+	FromDatabaseID uuid.UUID
+}
+
+func (q *Queries) MoveDatabaseHosts(ctx context.Context, arg MoveDatabaseHostsParams) error {
+	_, err := q.db.Exec(ctx, moveDatabaseHosts, arg.ToDatabaseID, arg.FromDatabaseID)
+	return err
 }
 
 const pendingDemand = `-- name: PendingDemand :many

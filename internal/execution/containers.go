@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -44,6 +45,9 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 	}
 	release := *row.ReleaseID
 	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
+		return err
+	}
+	if err := notifyDatabase(ctx, tx, q, row.ID); err != nil {
 		return err
 	}
 
@@ -158,6 +162,17 @@ func (r LockContainerRow) buildContainer() bool { return r.ReleaseID == nil }
 
 func exitedBeforeReady(state ContainerState, reason StopReason) bool {
 	return state == ContainerStarting && (reason == StopCrashed || reason == StopOutOfMemory || reason == StopExited)
+}
+
+func notifyDatabase(ctx context.Context, tx pgx.Tx, q *Queries, container uuid.UUID) error {
+	root, err := q.ContainerDatabase(ctx, container)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the container's database: %w", err)
+	}
+	return database.Notify(ctx, tx, database.ChannelDatabase, root.String())
 }
 
 func (e *Execution) notifyStopped(ctx context.Context, tx pgx.Tx, host *uuid.UUID, owner database.Channel, id string) error {

@@ -75,5 +75,3 @@ const (
 	ServiceLostAfter  = serviceLostAfter
 	DatabaseLostAfter = DatabaseLivenessTimeout + databaseLostGrace
 )
-
-const SilentAfter = silentAfter

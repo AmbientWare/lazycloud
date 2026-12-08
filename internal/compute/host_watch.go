@@ -12,8 +12,9 @@ import (
 	"github.com/google/uuid"
 )
 
+const SilentAfter = TouchInterval + TouchInterval/2
+
 const (
-	silentAfter         = TouchInterval + TouchInterval/2
 	instancePoll        = 2 * time.Second
 	watchedHostsPerPass = 2 * instanceFilterValues
 	watchDeadline       = 15 * time.Second
@@ -26,7 +27,7 @@ type HostWatch struct {
 func (c *Compute) WatchHosts(ctx context.Context, logger *slog.Logger) (HostWatch, error) {
 	ctx, cancel := context.WithTimeout(ctx, watchDeadline)
 	defer cancel()
-	rows, err := c.queries.WatchedHosts(ctx, WatchedHostsParams{SilentSeconds: silentAfter.Seconds(), BatchSize: watchedHostsPerPass})
+	rows, err := c.queries.WatchedHosts(ctx, WatchedHostsParams{SilentSeconds: SilentAfter.Seconds(), BatchSize: watchedHostsPerPass})
 	if err != nil {
 		return HostWatch{}, fmt.Errorf("list watched hosts: %w", err)
 	}

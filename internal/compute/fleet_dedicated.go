@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
 const dedicatedIdle = 5 * time.Minute
@@ -37,6 +40,24 @@ type DatabaseHostFailure struct {
 	Message  string
 	FailedAt time.Time
 	RetryAt  time.Time
+}
+
+// ExchangeDatabaseHosts runs in the transaction that exchanges what database
+// nodes a and b run. hosts_database is a unique index, which Postgres checks
+// row by row, so a's hosts name no database while b's move.
+func ExchangeDatabaseHosts(ctx context.Context, tx pgx.Tx, a, b uuid.UUID) error {
+	q := New(tx)
+	held, err := q.DetachDatabaseHosts(ctx, &a)
+	if err != nil {
+		return fmt.Errorf("detach the hosts of database %s: %w", a, err)
+	}
+	if err := q.MoveDatabaseHosts(ctx, MoveDatabaseHostsParams{FromDatabaseID: b, ToDatabaseID: a}); err != nil {
+		return fmt.Errorf("move the hosts of database %s: %w", b, err)
+	}
+	if err := q.AttachDatabaseHosts(ctx, AttachDatabaseHostsParams{DatabaseID: b, Ids: held}); err != nil {
+		return fmt.Errorf("attach hosts to database %s: %w", b, err)
+	}
+	return database.Notify(ctx, tx, ChannelCompute, a.String())
 }
 
 // DatabaseHostFailures reads, by database, the failure each database's

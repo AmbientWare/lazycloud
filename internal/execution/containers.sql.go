@@ -31,6 +31,20 @@ func (q *Queries) ClearServedDatabaseStartFailures(ctx context.Context, arg Clea
 	return err
 }
 
+const containerDatabase = `-- name: ContainerDatabase :one
+select coalesce(n.replica_of, n.id)::uuid as database_id
+from containers c
+join databases n on n.workload_id = c.workload_id and n.deleted_at is null
+where c.id = $1
+`
+
+func (q *Queries) ContainerDatabase(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, containerDatabase, id)
+	var database_id uuid.UUID
+	err := row.Scan(&database_id)
+	return database_id, err
+}
+
 const countStartFailure = `-- name: CountStartFailure :one
 update releases
 set start_failures = case when $1::bool then greatest(start_failures + 1, $2::int) else start_failures + 1 end
