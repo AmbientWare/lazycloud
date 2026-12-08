@@ -450,6 +450,14 @@ const postgresLocal = `"host=127.0.0.1 port=@PORT@ user=postgres dbname=postgres
 // more replicas to share the copy it sends; a database has one. A replica
 // resolves its primary's name each time it connects, so the name can be
 // pointed at another node.
+//
+// While a replica takes and loads a full copy, its primary queues every
+// write for it and drops the replica once the queue passes
+// client-output-buffer-limit, after which the copy starts over. The copy
+// takes as long as the data is large and the data grows with memory, so the
+// limit does too, and a replica that reconnects continues without a copy
+// only while what it missed is still in repl-backlog-size. Neither counts
+// toward maxmemory, so both come out of the memory left free beside it.
 const valkeyStart = `set -eu
 role="${LAZYCLOUD_DATABASE_ROLE:-}"
 case "$role" in
@@ -481,6 +489,8 @@ conf=$(mktemp)
 	echo "port @PORT@"
 	echo "requirepass $password"
 	echo "maxmemory $(( limit / 100 * @MEMORY_PERCENT@ ))"
+	echo "repl-backlog-size $(( limit / 64 ))"
+	echo "client-output-buffer-limit replica $(( limit / 16 )) 0 0"
 	echo 'save ""'
 	echo "repl-diskless-sync-delay 0"
 	if [ "$role" = standby ]; then
