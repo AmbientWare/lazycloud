@@ -84,8 +84,9 @@ func holding(epoch int64) func(*hostproto.DatabaseNodeReport) bool {
 // fakeEngine is a database engine made of shell commands. Its command
 // prints the directive it starts with and runs as that role until stopped.
 // It answers status once answers is called, with its role and the lines it
-// was given. Its apply records the directive and asks for a restart when the
-// directive's role is not the role the command runs as.
+// was given, or the lines answersUnder gave for the directive's epoch. Its
+// apply records the directive and asks for a restart when the directive's
+// role is not the role the command runs as.
 type fakeEngine struct {
 	dir string
 }
@@ -96,7 +97,7 @@ func (e fakeEngine) pod() *hostproto.PodProcess {
 echo "engine $LAZYCLOUD_DATABASE_ROLE epoch=$LAZYCLOUD_DATABASE_EPOCH sync=$LAZYCLOUD_DATABASE_SYNC primary=$LAZYCLOUD_DATABASE_PRIMARY_HOST:$LAZYCLOUD_DATABASE_PRIMARY_PORT"
 exec sleep 1000`, e.dir},
 		DatabaseNode: &hostproto.DatabaseNode{
-			Status: []string{"sh", "-c", `cat "$0/status" && echo "role=$(cat "$0/role")"`, e.dir},
+			Status: []string{"sh", "-c", `{ cat "$0/status.$LAZYCLOUD_DATABASE_EPOCH" 2>/dev/null || cat "$0/status"; } && echo "role=$(cat "$0/role")"`, e.dir},
 			Apply: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE $LAZYCLOUD_DATABASE_EPOCH" >> "$0/applied"
 [ "$LAZYCLOUD_DATABASE_ROLE" = "$(cat "$0/role")" ] || exit 75`, e.dir},
 		},
@@ -105,11 +106,21 @@ exec sleep 1000`, e.dir},
 
 func (e fakeEngine) answers(t *testing.T, lines ...string) {
 	t.Helper()
-	next := filepath.Join(e.dir, "status.next")
+	e.write(t, "status", lines)
+}
+
+func (e fakeEngine) answersUnder(t *testing.T, epoch int64, lines ...string) {
+	t.Helper()
+	e.write(t, "status."+strconv.FormatInt(epoch, 10), lines)
+}
+
+func (e fakeEngine) write(t *testing.T, name string, lines []string) {
+	t.Helper()
+	next := filepath.Join(e.dir, name+".next")
 	if err := os.WriteFile(next, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(next, filepath.Join(e.dir, "status")); err != nil {
+	if err := os.Rename(next, filepath.Join(e.dir, name)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -231,6 +242,17 @@ func TestDatabaseNodeReportsAChangedEngineWhileItsCallIsHeld(t *testing.T) {
 	h.nodeCall(t, "an engine that stopped answering", func(r *hostproto.DatabaseNodeReport) bool {
 		return !r.GetEngineUp() && r.GetRole() == hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED && r.GetSequence() > alone.report.GetSequence()
 	})
+}
+
+func TestDatabaseNodeClaimsASynchronousStandbyOnlyAsSeenUnderTheDirectiveItHolds(t *testing.T) {
+	h, _, engine := startPrimary(t)
+	engine.answers(t, "peer_connected=1", "peer_sync=1")
+	engine.answersUnder(t, 2, "peer_connected=1", "peer_sync=0")
+	synced := h.nodeCall(t, "a synchronous standby", func(r *hostproto.DatabaseNodeReport) bool { return r.GetPeerSync() })
+	synced.direct(&hostproto.DatabaseNodeDirective{Epoch: 2, Role: primary, Sync: true})
+	if r := h.nodeCall(t, "the directive of epoch 2", holding(2)).report; r.GetPeerSync() {
+		t.Fatalf("the first report under a directive the engine has not shown a synchronous standby under: %v", r)
+	}
 }
 
 func TestDatabaseEngineKeepsRunningWhileTheServerIsUnreachable(t *testing.T) {

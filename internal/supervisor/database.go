@@ -65,9 +65,12 @@ func (n *databaseNode) current() *hostproto.DatabaseNodeDirective {
 	return n.directive
 }
 
-func (n *databaseNode) observe(state engineState) {
+func (n *databaseNode) observe(state engineState, directive, applying *hostproto.DatabaseNodeDirective) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if !proto.Equal(directive, n.directive) || (applying != nil && !proto.Equal(applying, directive)) {
+		state.peerSync = false
+	}
 	n.state = state
 	if n.interrupt != nil && state.withoutLag() != n.sent.withoutLag() {
 		n.interrupt()
@@ -118,6 +121,7 @@ func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
 	changed := directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED && !proto.Equal(directive, n.directive)
 	if changed {
 		n.directive = directive
+		n.state.peerSync = false
 	}
 	n.mu.Unlock()
 	if !changed {
@@ -164,7 +168,7 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 		if ctx.Err() != nil {
 			return
 		}
-		n.observe(state)
+		n.observe(state, directive, pending)
 		if !state.up || pending != nil || (!asksApply && !failed && proto.Equal(directive, applied)) {
 			continue
 		}

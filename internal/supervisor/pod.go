@@ -201,7 +201,7 @@ func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProces
 		return false, &CommandExitedError{Code: int(code)}
 	case <-restarts:
 		run.stopWatch()
-		node.observe(engineState{})
+		node.observe(engineState{}, nil, nil)
 		code := run.stopWithin(stop, podStopGrace(pod))
 		finish()
 		s.log.Info("pod command stopped to run again as its directive asks", "code", code)
