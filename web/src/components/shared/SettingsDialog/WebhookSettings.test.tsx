@@ -4,13 +4,14 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { WorkspaceContext } from "@/lib/workspace-context";
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
+import { stubResizeObserver } from "@/test/resize-observer";
 
 import { WebhookSettings } from "./WebhookSettings";
 
 const workspaceValue = workspace("workspace-1", "acme");
 
 it("creates a webhook with the address, events and apps the form shows", async () => {
-  // The checkbox measures itself, and the app list scrolls its choice into view.
+  // The app list scrolls its choice into view.
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     value: () => undefined,
@@ -18,14 +19,7 @@ it("creates a webhook with the address, events and apps the form shows", async (
   onTestFinished(() => {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   const created: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const request = input as Request;

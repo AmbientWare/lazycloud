@@ -1,6 +1,7 @@
 import { deferred } from "@/test/deferred";
 import { billingAccount, pricingCatalog } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
+import { stubResizeObserver } from "@/test/resize-observer";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -22,14 +23,7 @@ it("saves preset and custom amounts without changing untouched settings or confu
   onTestFinished(() => {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   const client = testQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
