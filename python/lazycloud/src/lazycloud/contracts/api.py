@@ -858,6 +858,36 @@ class DatabaseVolume(APIModel):
     ]
 
 
+class DatabaseReplicaZone(StrEnum):
+    same = "same"
+    different = "different"
+
+
+class DatabaseSyncState(StrEnum):
+    solo = "solo"
+    sync = "sync"
+
+
+class DatabaseNodeRole(StrEnum):
+    primary = "primary"
+    standby = "standby"
+
+
+class DatabaseNode(APIModel):
+    role: DatabaseNodeRole
+    phase: DatabasePhase
+    zone: Annotated[
+        str | None,
+        Field(description="The availability zone of the node's volume, once it has one."),
+    ] = None
+    streaming: Annotated[
+        bool | None, Field(description="Whether a standby is receiving the primary's changes.")
+    ] = None
+    lag_bytes: Annotated[
+        int | None, Field(description="How far a streaming standby is behind the primary.")
+    ] = None
+
+
 class DatabaseConnection(APIModel):
     host: str
     port: int
@@ -868,6 +898,22 @@ class DatabaseConnection(APIModel):
     password_secret: Annotated[
         str, Field(description="The workspace secret that holds the password.")
     ]
+    read_url_secret: Annotated[
+        str | None,
+        Field(
+            description="The secret that holds the URL of the read address; present with a replica."
+        ),
+    ] = None
+    public_url_secret: Annotated[
+        str | None,
+        Field(
+            description="The secret that holds the URL of the public address; present when public."
+        ),
+    ] = None
+    public_read_url_secret: Annotated[
+        str | None,
+        Field(description="The secret that holds the public read address's URL; needs both."),
+    ] = None
 
 
 class Database(APIModel):
@@ -882,6 +928,38 @@ class Database(APIModel):
     volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
     status: DatabaseStatus
     connection: DatabaseConnection
+    replicas: Annotated[int | None, Field(description="How many standbys the database keeps.")] = (
+        None
+    )
+    replica_zone: DatabaseReplicaZone | None = None
+    sync_state: Annotated[
+        DatabaseSyncState | None, Field(description="Present for Postgres with a replica.")
+    ] = None
+    read_host: Annotated[
+        str | None,
+        Field(
+            description="Present with a replica; the standby while it streams, else the primary."
+        ),
+    ] = None
+    nodes: Annotated[list[DatabaseNode] | None, Field(description="The primary first.")] = None
+    public: Annotated[
+        bool | None, Field(description="Whether the database has an address outside the workspace.")
+    ] = None
+    public_host: Annotated[
+        str | None,
+        Field(
+            description="Present when public. Reaches the primary from the internet, over TLS only."
+        ),
+    ] = None
+    public_port: Annotated[
+        int | None, Field(description="Present when public; the port of both public hosts.")
+    ] = None
+    public_read_host: Annotated[
+        str | None,
+        Field(
+            description="Present when public with a replica; the read address from the internet."
+        ),
+    ] = None
     restored_from: Annotated[
         UUID | None, Field(description="The backup the database was created from.")
     ] = None
@@ -906,6 +984,18 @@ class CreateDatabaseRequest(APIModel):
     restore_from: Annotated[
         UUID | None, Field(description="The id of a ready backup of the workspace.")
     ] = None
+    replicas: Annotated[
+        int,
+        Field(
+            description="Standbys that take over when the primary fails and serve reads.",
+            ge=0,
+            le=1,
+        ),
+    ] = 0
+    replica_zone: DatabaseReplicaZone = DatabaseReplicaZone.same
+    public: Annotated[
+        bool, Field(description="An address on the internet, over TLS and behind the password.")
+    ] = False
 
 
 class UpdateDatabaseRequest(APIModel):
@@ -913,6 +1003,16 @@ class UpdateDatabaseRequest(APIModel):
     volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
         None
     )
+    replicas: Annotated[
+        int | None, Field(description="One adds a standby; zero removes it.", ge=0, le=1)
+    ] = None
+    replica_zone: Annotated[
+        DatabaseReplicaZone | None,
+        Field(description="Where an added replica runs; a replica that exists stays where it is."),
+    ] = None
+    public: Annotated[
+        bool | None, Field(description="Open or close the address on the internet.")
+    ] = None
 
 
 class DatabaseDeletion(APIModel):
@@ -964,6 +1064,12 @@ class DatabaseOptions(APIModel):
     sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
     engines: list[DatabaseEngineOption]
     volume: DatabaseVolumeOptions
+    replica_counts: Annotated[
+        list[int] | None, Field(description="The replica counts a database can have, fewest first.")
+    ] = None
+    replica_zones: Annotated[
+        list[DatabaseReplicaZone] | None, Field(description="Where a replica can run.")
+    ] = None
 
 
 class DatabasePage(APIModel):

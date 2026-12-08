@@ -784,6 +784,24 @@ func (e DatabaseMode) Valid() bool {
 	}
 }
 
+// Defines values for DatabaseNodeRole.
+const (
+	Primary DatabaseNodeRole = "primary"
+	Standby DatabaseNodeRole = "standby"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseNodeRole enum.
+func (e DatabaseNodeRole) Valid() bool {
+	switch e {
+	case Primary:
+		return true
+	case Standby:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DatabasePhase.
 const (
 	DatabasePhaseCreating DatabasePhase = "creating"
@@ -808,6 +826,24 @@ func (e DatabasePhase) Valid() bool {
 	case DatabasePhaseStopped:
 		return true
 	case DatabasePhaseStopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseReplicaZone.
+const (
+	Different DatabaseReplicaZone = "different"
+	Same      DatabaseReplicaZone = "same"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseReplicaZone enum.
+func (e DatabaseReplicaZone) Valid() bool {
+	switch e {
+	case Different:
+		return true
+	case Same:
 		return true
 	default:
 		return false
@@ -856,6 +892,24 @@ func (e DatabaseStatusReason) Valid() bool {
 	case DatabaseWaitingForHost:
 		return true
 	case DatabaseWaitingForVolume:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseSyncState.
+const (
+	Solo DatabaseSyncState = "solo"
+	Sync DatabaseSyncState = "sync"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseSyncState enum.
+func (e DatabaseSyncState) Valid() bool {
+	switch e {
+	case Solo:
+		return true
+	case Sync:
 		return true
 	default:
 		return false
@@ -3620,6 +3674,13 @@ type CreateDatabaseRequest struct {
 	Mode *DatabaseMode `json:"mode,omitempty"`
 	Name DatabaseName  `json:"name"`
 
+	// Public An address on the internet, over TLS and behind the password.
+	Public      *bool                `json:"public,omitempty"`
+	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
+
+	// Replicas Standbys that take over when the primary fails and serve reads.
+	Replicas *int `json:"replicas,omitempty"`
+
 	// RestoreFrom The id of a ready backup of the workspace.
 	RestoreFrom *openapi_types.UUID `json:"restore_from,omitempty"`
 
@@ -3704,7 +3765,7 @@ type CreditPurchaseTerms struct {
 
 // Database defines model for Database.
 type Database struct {
-	// Connection How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers.
+	// Connection How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port.
 	Connection DatabaseConnection `json:"connection"`
 
 	// ContainerId The container that runs the engine now, for getContainerMetrics.
@@ -3720,12 +3781,39 @@ type Database struct {
 	Mode DatabaseMode `json:"mode"`
 	Name DatabaseName `json:"name"`
 
+	// Nodes The primary first.
+	Nodes *[]DatabaseNode `json:"nodes,omitempty"`
+
+	// Public Whether the database has an address outside the workspace.
+	Public *bool `json:"public,omitempty"`
+
+	// PublicHost Present when public. Reaches the primary from the internet, over TLS only.
+	PublicHost *string `json:"public_host,omitempty"`
+
+	// PublicPort Present when public; the port of both public hosts.
+	PublicPort *int `json:"public_port,omitempty"`
+
+	// PublicReadHost Present when public with a replica; the read address from the internet.
+	PublicReadHost *string `json:"public_read_host,omitempty"`
+
+	// ReadHost Present with a replica; the standby while it streams, else the primary.
+	ReadHost *string `json:"read_host,omitempty"`
+
+	// ReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
+	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
+
+	// Replicas How many standbys the database keeps.
+	Replicas *int `json:"replicas,omitempty"`
+
 	// RestoredFrom The backup the database was created from.
 	RestoredFrom *openapi_types.UUID `json:"restored_from,omitempty"`
 
 	// Size The name of a DatabaseSize.
 	Size   string         `json:"size"`
 	Status DatabaseStatus `json:"status"`
+
+	// SyncState Present for Postgres with a replica.
+	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
 	// Volume Absent for a cache.
 	Volume *DatabaseVolume `json:"volume,omitempty"`
@@ -3763,13 +3851,22 @@ type DatabaseBackupPage struct {
 // DatabaseBackupState defines model for DatabaseBackupState.
 type DatabaseBackupState string
 
-// DatabaseConnection How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers.
+// DatabaseConnection How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port.
 type DatabaseConnection struct {
 	Host string `json:"host"`
 
 	// PasswordSecret The workspace secret that holds the password.
 	PasswordSecret string `json:"password_secret"`
 	Port           int    `json:"port"`
+
+	// PublicReadUrlSecret The secret that holds the public read address's URL; needs both.
+	PublicReadUrlSecret *string `json:"public_read_url_secret,omitempty"`
+
+	// PublicUrlSecret The secret that holds the URL of the public address; present when public.
+	PublicUrlSecret *string `json:"public_url_secret,omitempty"`
+
+	// ReadUrlSecret The secret that holds the URL of the read address; present with a replica.
+	ReadUrlSecret *string `json:"read_url_secret,omitempty"`
 
 	// UrlSecret The workspace secret that holds the connection URL, password included.
 	UrlSecret string `json:"url_secret"`
@@ -3802,11 +3899,36 @@ type DatabaseMode string
 // DatabaseName defines model for DatabaseName.
 type DatabaseName = string
 
+// DatabaseNode One machine of the database, with its own engine and volume.
+type DatabaseNode struct {
+	// LagBytes How far a streaming standby is behind the primary.
+	LagBytes *int64 `json:"lag_bytes,omitempty"`
+
+	// Phase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
+	Phase DatabasePhase    `json:"phase"`
+	Role  DatabaseNodeRole `json:"role"`
+
+	// Streaming Whether a standby is receiving the primary's changes.
+	Streaming *bool `json:"streaming,omitempty"`
+
+	// Zone The availability zone of the node's volume, once it has one.
+	Zone *string `json:"zone,omitempty"`
+}
+
+// DatabaseNodeRole defines model for DatabaseNodeRole.
+type DatabaseNodeRole string
+
 // DatabaseOptions defines model for DatabaseOptions.
 type DatabaseOptions struct {
 	// Available Whether the workspace can create a database.
 	Available bool                   `json:"available"`
 	Engines   []DatabaseEngineOption `json:"engines"`
+
+	// ReplicaCounts The replica counts a database can have, fewest first.
+	ReplicaCounts *[]int `json:"replica_counts,omitempty"`
+
+	// ReplicaZones Where a replica can run.
+	ReplicaZones *[]DatabaseReplicaZone `json:"replica_zones,omitempty"`
 
 	// Sizes Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`
@@ -3827,6 +3949,9 @@ type DatabasePage struct {
 
 // DatabasePhase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 type DatabasePhase string
+
+// DatabaseReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
+type DatabaseReplicaZone string
 
 // DatabaseSize defines model for DatabaseSize.
 type DatabaseSize struct {
@@ -3855,6 +3980,9 @@ type DatabaseStatus struct {
 
 // DatabaseStatusReason defines model for DatabaseStatusReason.
 type DatabaseStatusReason string
+
+// DatabaseSyncState sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
+type DatabaseSyncState string
 
 // DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
 type DatabaseUnavailableReason string
@@ -5933,6 +6061,15 @@ type TtlRequest struct {
 
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
 type UpdateDatabaseRequest struct {
+	// Public Open or close the address on the internet.
+	Public *bool `json:"public,omitempty"`
+
+	// ReplicaZone Where an added replica runs; a replica that exists stays where it is.
+	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
+
+	// Replicas One adds a standby; zero removes it.
+	Replicas *int `json:"replicas,omitempty"`
+
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`
 
