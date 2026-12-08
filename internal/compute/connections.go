@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,17 +28,46 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-//go:embed connection_template.json
-var connectionTemplate string
+//go:embed connection_templates/2026-10-17.v1.json
+var connectionTemplate20261017v1 string
 
-const TemplateVersion = "2026-10-17.v1"
+//go:embed connection_templates/2026-12-07.v2.json
+var connectionTemplate20261207v2 string
 
-const connectionRegion = "us-east-2"
+// Capability is something a connected account's authorization lets the
+// platform do there beyond running the fleet.
+type Capability string
 
-func TemplateSHA256() string {
-	sum := sha256.Sum256([]byte(connectionTemplate))
+// CapabilityBlockVolumes lets storage keep EBS volumes and their snapshots
+// in the account, as managed databases need.
+const CapabilityBlockVolumes Capability = "block_volumes"
+
+type stackTemplate struct {
+	version      string
+	body         string
+	capabilities []Capability
+}
+
+func stackTemplates() []stackTemplate {
+	return []stackTemplate{
+		{version: "2026-10-17.v1", body: connectionTemplate20261017v1},
+		{version: "2026-12-07.v2", body: connectionTemplate20261207v2, capabilities: []Capability{CapabilityBlockVolumes}},
+	}
+}
+
+func (t stackTemplate) sha256() string {
+	sum := sha256.Sum256([]byte(t.body))
 	return hex.EncodeToString(sum[:])
 }
+
+func (t stackTemplate) key() string { return "connection/" + t.sha256() + ".json" }
+
+func currentTemplate() stackTemplate {
+	templates := stackTemplates()
+	return templates[len(templates)-1]
+}
+
+const connectionRegion = "us-east-2"
 
 // ConnectionPhase is an AWS connection's lifecycle.
 type ConnectionPhase string
@@ -370,7 +400,7 @@ func (c *Compute) insertAuthorization(ctx context.Context, q *Queries, conn Clou
 		}
 	}
 	params := InsertAuthorizationParams{
-		ConnectionID: conn.ID, Generation: gen, ExternalID: externalID, Region: connectionRegion,
+		ConnectionID: conn.ID, Generation: gen, ExternalID: externalID, Region: connectionRegion, Capabilities: []string{},
 	}
 	if req.RoleARN != "" {
 		params.Mode, params.RoleArn = string(ModeExistingRole), req.RoleARN
@@ -380,7 +410,11 @@ func (c *Compute) insertAuthorization(ctx context.Context, q *Queries, conn Clou
 		stack := fmt.Sprintf("%s-g%d", stackPrefix(suffix), gen)
 		params.Mode, params.StackName = string(ModeManagedStack), &stack
 		params.RoleArn = fmt.Sprintf("arn:aws:iam::%s:role/%s", conn.AwsAccountID, stack)
-		params.TemplateVersion, params.TemplateSha256 = new(TemplateVersion), new(TemplateSHA256())
+		template := currentTemplate()
+		params.TemplateVersion, params.TemplateSha256 = new(template.version), new(template.sha256())
+		for _, capability := range template.capabilities {
+			params.Capabilities = append(params.Capabilities, string(capability))
+		}
 		node := fmt.Sprintf("lazycloud-node-%s-g%d", suffix, gen)
 		params.NodeRoleArn = new(fmt.Sprintf("arn:aws:iam::%s:role/%s", conn.AwsAccountID, node))
 		params.NodeInstanceProfile = &node
@@ -526,10 +560,8 @@ func (c *Compute) quickCreateURL(account string, a Authorization) string {
 		a.Region, a.Region, q.Encode())
 }
 
-func templateKey() string { return "connection/" + TemplateSHA256() + ".json" }
-
 func (c *Compute) templateURL() string {
-	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", c.fleet.TemplateBucket, c.fleet.AWS.Region, templateKey())
+	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", c.fleet.TemplateBucket, c.fleet.AWS.Region, currentTemplate().key())
 }
 
 // RunTemplatePublisher publishes the connection template until it
@@ -557,7 +589,8 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 		return nil
 	}
 	client := c.aws().s3(awsScope{key: string(KindPlatform)}, "")
-	bucket, key := aws.String(c.fleet.TemplateBucket), aws.String(templateKey())
+	template := currentTemplate()
+	bucket, key := aws.String(c.fleet.TemplateBucket), aws.String(template.key())
 	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: bucket, Key: key})
 	var missing *s3types.NotFound
 	switch {
@@ -567,7 +600,7 @@ func (c *Compute) PublishConnectionTemplate(ctx context.Context) error {
 		return fmt.Errorf("check the published connection template: %w", err)
 	}
 	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: bucket, Key: key, Body: strings.NewReader(connectionTemplate), ContentType: aws.String("application/json"),
+		Bucket: bucket, Key: key, Body: strings.NewReader(template.body), ContentType: aws.String("application/json"),
 	}); err != nil {
 		return fmt.Errorf("publish the connection template: %w", err)
 	}
@@ -907,6 +940,13 @@ type ConnectedAccount struct {
 	Region       string
 	role         string
 	externalID   string
+	capabilities []string
+}
+
+// Can reports whether the account's active authorization grants capability.
+// One made from an older template does not until the account reconnects.
+func (a ConnectedAccount) Can(capability Capability) bool {
+	return slices.Contains(a.capabilities, string(capability))
 }
 
 // ConnectedAccount returns the account of connection. Without an active
@@ -922,7 +962,9 @@ func (c *Compute) ConnectedAccount(ctx context.Context, connection uuid.UUID) (C
 	if AuthorizationPhase(row.Phase) == AuthDegraded && pick.Value(row.ErrorCode) == string(ErrAssumeRoleDenied) {
 		return ConnectedAccount{}, &apitypes.Error{Code: apitypes.Conflict, Message: "the connected AWS account refuses LazyCloud its role: " + pick.Value(row.ErrorMessage)}
 	}
-	return ConnectedAccount{AWSAccountID: row.AwsAccountID, Region: row.Region, role: row.RoleArn, externalID: row.ExternalID}, nil
+	return ConnectedAccount{
+		AWSAccountID: row.AwsAccountID, Region: row.Region, role: row.RoleArn, externalID: row.ExternalID, capabilities: row.Capabilities,
+	}, nil
 }
 
 // S3Endpoint is where connected accounts' buckets are reached: empty for

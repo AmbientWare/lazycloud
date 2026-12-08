@@ -51,6 +51,13 @@ service HostService {
   // failed, which the disk shows until a later one succeeds. A stale lease
   // returns FAILED_PRECONDITION.
   rpc RecordDiskFailure(RecordDiskFailureRequest) returns (RecordDiskFailureResponse);
+  rpc AcquireBlockVolume(AcquireBlockVolumeRequest) returns (AcquireBlockVolumeResponse);
+  rpc ReportBlockVolumeMounted(ReportBlockVolumeMountedRequest) returns (ReportBlockVolumeMountedResponse);
+  rpc ReleaseBlockVolume(ReleaseBlockVolumeRequest) returns (ReleaseBlockVolumeResponse);
+  // RecordBlockVolumeGrowFailure records why the holder could not grow the
+  // volume's filesystem to the volume's size, which the volume shows until a
+  // later grow succeeds. A stale lease returns FAILED_PRECONDITION.
+  rpc RecordBlockVolumeGrowFailure(RecordBlockVolumeGrowFailureRequest) returns (RecordBlockVolumeGrowFailureResponse);
   // ContainerAPI carries one public API request a container made through its
   // supervisor. The first APIRequest holds the head, later ones the body;
   // the host half-closes after the body. The server answers with the head,
@@ -237,6 +244,7 @@ message Hello {
   // a newer agent no longer names. Their grants keep coming while the
   // session lasts.
   repeated string running_platform_images = 111;
+  bool database_host = 112;
 }
 
 enum ContainerPhase {
@@ -249,6 +257,8 @@ enum ContainerPhase {
   CONTAINER_PHASE_READY = 3;
   // The container is gone. exit carries the reason.
   CONTAINER_PHASE_EXITED = 4;
+  CONTAINER_PHASE_WAITING_FOR_VOLUME = 90;
+  CONTAINER_PHASE_UNHEALTHY = 91;
 }
 
 enum ExitReason {
@@ -372,6 +382,7 @@ message ServerMessage {
     SnapshotContainer snapshot = 91;
     PublishFilesystem publish_filesystem = 92;
     InternalNetworks internal_networks = 93;
+    ResizeBlockVolume resize_block_volume = 94;
     LayerGrants layer_grants = 100;
     PlatformImages platform_images = 110;
   }
@@ -528,6 +539,7 @@ message StartContainer {
   HttpServing http = 30;
   repeated VolumeMount volumes = 40;
   repeated DiskAttachment disks = 41;
+  BlockVolumeMount block_volume = 42;
   // Set instead of function for pods, devboxes, sandboxes and shell
   // containers: the container runs a command, not a handler.
   PodWorkload pod = 90;
@@ -603,12 +615,19 @@ message PodWorkload {
   // The disk mounted at / is the root filesystem; the source is not mounted
   // and the working directory is /root.
   bool devbox = 7;
+  string stop_signal = 8;
+  int32 stop_grace_seconds = 9;
+  bool database = 11;
 }
 
-// HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx.
+// HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a
+// command that must exit 0.
 message HealthCheck {
   string path = 1;
   int32 port = 2;
+  repeated string command = 3;
+  int32 interval_seconds = 4;
+  int32 failures = 5;
 }
 
 // SshServer is the container's SSH identity. Clients log in as root with a
@@ -669,6 +688,16 @@ message CloudBucket {
 message DiskAttachment {
   string name = 1;
   string mount_path = 2;
+}
+
+message BlockVolumeMount {
+  string mount_path = 1;
+}
+
+message ResizeBlockVolume {
+  string container_id = 1;
+  int64 epoch = 2;
+  int32 size_gib = 3;
 }
 
 enum HttpKind {
@@ -983,6 +1012,43 @@ message RecordDiskFailureRequest {
 }
 
 message RecordDiskFailureResponse {}
+
+message AcquireBlockVolumeRequest {
+  string container_id = 1;
+}
+
+message AcquireBlockVolumeResponse {
+  string ec2_volume_id = 1;
+  int64 epoch = 2;
+  bool format_allowed = 3;
+}
+
+message ReportBlockVolumeMountedRequest {
+  string container_id = 1;
+  int64 epoch = 2;
+}
+
+message ReportBlockVolumeMountedResponse {}
+
+message ReleaseBlockVolumeRequest {
+  string container_id = 1;
+  int64 epoch = 2;
+}
+
+message ReleaseBlockVolumeResponse {}
+
+message BlockVolumeGrowFailure {
+  string message = 1;
+}
+
+message RecordBlockVolumeGrowFailureRequest {
+  string container_id = 1;
+  int64 epoch = 2;
+  // Absent clears the recorded failure: the holder's latest grow succeeded.
+  BlockVolumeGrowFailure failure = 3;
+}
+
+message RecordBlockVolumeGrowFailureResponse {}
 
 // APIRequest is one message of a container API call. Only the first carries
 // head; body chunks follow in order.

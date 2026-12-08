@@ -208,12 +208,13 @@ type pendingTrace struct {
 }
 
 type fleetWrites struct {
-	stuck, drains, retirePreparing, retires, returns, hibernate []uuid.UUID
-	handBacks, lends                                            []uuid.UUID
-	buys                                                        []requestedHost
-	resumes                                                     []uuid.UUID
-	cools                                                       []coolRow
-	markets                                                     []marketRow
+	stuck, drains, unneeded, retirePreparing, retires, returns, hibernate []uuid.UUID
+	unplaced                                                              []uuid.UUID
+	handBacks, lends                                                      []uuid.UUID
+	buys                                                                  []requestedHost
+	resumes                                                               []uuid.UUID
+	cools                                                                 []coolRow
+	markets                                                               []marketRow
 }
 
 type requestedHost struct {
@@ -236,6 +237,7 @@ type requestedHost struct {
 	HoldsMemoryBytes   *int64       `json:"holds_memory_bytes"`
 	HoldsDisks         *int         `json:"holds_disks"`
 	MarginWaived       bool         `json:"margin_waived"`
+	DatabaseID         *uuid.UUID   `json:"database_id"`
 }
 
 type coolRow struct {
@@ -260,7 +262,7 @@ func newFleetPass(c *Compute, p Policy, r fleetRead) *fleetPass {
 }
 
 func (ps *fleetPass) decide() error {
-	groups, err := pendingGroups(ps.r.pending)
+	groups, databases, err := pendingGroups(ps.r.pending)
 	if err != nil {
 		return err
 	}
@@ -276,19 +278,23 @@ func (ps *fleetPass) decide() error {
 		if !a.hosting {
 			continue
 		}
-		if err := ps.account(a, groups); err != nil {
+		if err := ps.account(a, groups, databases); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (ps *fleetPass) account(a account, groups []pendingGroup) error {
+func (ps *fleetPass) account(a account, groups []pendingGroup, databases []databaseDemand) error {
 	now := ps.r.now
 	var hosts []FleetHost
-	var failed []PlannerHostsRow
+	var failed, bound []PlannerHostsRow
 	for _, row := range ps.r.hosts {
 		if !a.owns(row.ConnectionID) {
+			continue
+		}
+		if row.DatabaseID != nil {
+			bound = append(bound, row)
 			continue
 		}
 		if stuckPreparing(row, now) {
@@ -307,7 +313,8 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 			pending = append(pending, g.group)
 		}
 	}
-	if len(hosts) == 0 && len(pending) == 0 && !a.inUse {
+	databases = slices.DeleteFunc(slices.Clone(databases), func(d databaseDemand) bool { return !a.owns(d.connection) })
+	if len(hosts) == 0 && len(pending) == 0 && len(bound) == 0 && len(databases) == 0 && !a.inUse {
 		return nil
 	}
 	p, holds := ps.p, ps.holds(a)
@@ -315,6 +322,11 @@ func (ps *fleetPass) account(a account, groups []pendingGroup) error {
 		p, holds = unusedPolicy(p), nil
 	}
 	in := ps.r.inputs(ps.c.fleet.StorageRegion, a, hosts)
+	dedicated, err := ps.dedicated(a, bound, databases, in, hosts)
+	if err != nil {
+		return err
+	}
+	in.Quotas = quotasLess(in.Quotas, dedicated)
 	var unproven []OfferCooldown
 	for _, row := range failed {
 		unproven = append(unproven, OfferCooldown{
@@ -541,7 +553,7 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	for _, t := range [][2]Phase{
 		{PhasePreparing, PhaseTerminating}, {PhaseStopped, PhaseResuming}, {PhaseStopping, PhaseResuming}, {PhaseReady, PhasePreparing},
 		{PhaseReady, PhaseDraining}, {PhasePreparing, PhaseReady}, {PhasePreparing, PhaseDraining}, {PhaseStopped, PhaseTerminating},
-		{PhaseRequested, PhaseDeleted},
+		{PhaseRequested, PhaseDeleted}, {PhaseReady, PhaseTerminating},
 	} {
 		if err := transition(t[0], t[1]); err != nil {
 			return err
@@ -606,7 +618,7 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	for _, d := range []struct {
 		ids    []uuid.UUID
 		reason string
-	}{{ps.w.drains, ReasonIdle.Message()}, {ps.w.retirePreparing, ReasonSurplus.Message()}} {
+	}{{ps.w.drains, ReasonIdle.Message()}, {ps.w.unneeded, ReasonUnneeded.Message()}, {ps.w.retirePreparing, ReasonSurplus.Message()}} {
 		if len(d.ids) == 0 {
 			continue
 		}
@@ -622,6 +634,18 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 		}
 		ps.result.Drained += len(drained)
 		moved = moved || len(drained) > 0
+	}
+	if len(ps.w.unplaced) > 0 {
+		ended, err := q.EndUnplacedHosts(ctx, EndUnplacedHostsParams{
+			Ids: ps.w.unplaced, Message: fmt.Sprintf("Its database's container was not placed on it within %s", ps.c.fleet.DatabasePlaceTimeout),
+		})
+		if err != nil {
+			return fmt.Errorf("end database hosts nothing was placed on: %w", err)
+		}
+		for _, id := range ended {
+			ps.note("database host ended: its container was never placed on it", "host_id", id)
+		}
+		ps.result.Failed, moved = ps.result.Failed+len(ended), moved || len(ended) > 0
 	}
 	if len(ps.w.handBacks)+len(ps.w.lends) > 0 {
 		changed, err := q.SetHandsBack(ctx, SetHandsBackParams{BackIds: ps.w.handBacks, LendIds: ps.w.lends})

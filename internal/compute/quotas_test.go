@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
+
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -16,26 +18,26 @@ func TestQuotaReadsAreStoredAndARefusalCoolsTheClass(t *testing.T) {
 	quotas := map[string]float64{
 		"L-1216C47A": 64, "L-34B43A08": 32, "L-DB2E81BA": 8, "L-3819A6DF": 16, "L-417A185B": 0, "L-7212CCBC": 0,
 	}
-	emulator.on("GetServiceQuota", func(call awsCall) awsReply {
+	emulator.On("GetServiceQuota", func(call ec2fake.Call) ec2fake.Reply {
 		if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
-			return awsReply{status: http.StatusBadRequest, body: `{"__type":"AccessDeniedException","Message":"denied"}`}
+			return ec2fake.Reply{Status: http.StatusBadRequest, Body: `{"__type":"AccessDeniedException","Message":"denied"}`}
 		}
 		var in struct{ ServiceCode, QuotaCode string }
 		if err := json.Unmarshal(call.Body, &in); err != nil || in.ServiceCode != "ec2" {
 			t.Errorf("GetServiceQuota %s, want an EC2 quota", call.Body)
 		}
-		return ok(fmt.Sprintf(`{"Quota":{"ServiceCode":"ec2","QuotaCode":%q,"Value":%g,"Unit":"None"}}`, in.QuotaCode, quotas[in.QuotaCode]))
+		return ec2fake.OK(fmt.Sprintf(`{"Quota":{"ServiceCode":"ec2","QuotaCode":%q,"Value":%g,"Unit":"None"}}`, in.QuotaCode, quotas[in.QuotaCode]))
 	})
 	stored, err := o.compute.RefreshQuotas(t.Context(), discard())
 	if stored != 6 || err == nil || !strings.Contains(err.Error(), "us-west-1") {
 		t.Fatalf("refresh stored %d (%v), want six us-east-2 quotas and the us-west-1 failure", stored, err)
 	}
-	reads := len(emulator.calls("GetServiceQuota"))
-	if _, err := o.compute.RefreshQuotas(t.Context(), discard()); err != nil || len(emulator.calls("GetServiceQuota")) != reads {
-		t.Fatalf("a second refresh read %d quotas (%v), want none before the recheck", len(emulator.calls("GetServiceQuota"))-reads, err)
+	reads := len(emulator.Calls("GetServiceQuota"))
+	if _, err := o.compute.RefreshQuotas(t.Context(), discard()); err != nil || len(emulator.Calls("GetServiceQuota")) != reads {
+		t.Fatalf("a second refresh read %d quotas (%v), want none before the recheck", len(emulator.Calls("GetServiceQuota"))-reads, err)
 	}
-	ec2.refuse = func(call awsCall) (awsReply, bool) {
-		return ec2Error(http.StatusBadRequest, "VcpuLimitExceeded", "You have requested more vCPU capacity than your current vCPU limit"),
+	ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+		return ec2fake.Error(http.StatusBadRequest, "VcpuLimitExceeded", "You have requested more vCPU capacity than your current vCPU limit"),
 			call.Action == "RunInstances"
 	}
 	dbtest.Exec(t, o.pool, `insert into hosts (name, state, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count, region, instance_type, market)
@@ -45,7 +47,7 @@ values ('g', 'offline', 'platform', 'aws', 'requested', 3500, 14::bigint << 30, 
 		t.Fatalf("launched %d past the quota", n)
 	}
 	inRegion := 0
-	for _, call := range emulator.calls("RunInstances") {
+	for _, call := range emulator.Calls("RunInstances") {
 		if strings.HasPrefix(call.Form.Get("SubnetId"), "subnet-east-") {
 			inRegion++
 		}

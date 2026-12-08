@@ -34,24 +34,30 @@ const (
 	// Every slot loaded its handler; the container can claim tasks.
 	ContainerPhase_CONTAINER_PHASE_READY ContainerPhase = 3
 	// The container is gone. exit carries the reason.
-	ContainerPhase_CONTAINER_PHASE_EXITED ContainerPhase = 4
+	ContainerPhase_CONTAINER_PHASE_EXITED             ContainerPhase = 4
+	ContainerPhase_CONTAINER_PHASE_WAITING_FOR_VOLUME ContainerPhase = 90
+	ContainerPhase_CONTAINER_PHASE_UNHEALTHY          ContainerPhase = 91
 )
 
 // Enum value maps for ContainerPhase.
 var (
 	ContainerPhase_name = map[int32]string{
-		0: "CONTAINER_PHASE_UNSPECIFIED",
-		1: "CONTAINER_PHASE_PREPARING",
-		2: "CONTAINER_PHASE_STARTING",
-		3: "CONTAINER_PHASE_READY",
-		4: "CONTAINER_PHASE_EXITED",
+		0:  "CONTAINER_PHASE_UNSPECIFIED",
+		1:  "CONTAINER_PHASE_PREPARING",
+		2:  "CONTAINER_PHASE_STARTING",
+		3:  "CONTAINER_PHASE_READY",
+		4:  "CONTAINER_PHASE_EXITED",
+		90: "CONTAINER_PHASE_WAITING_FOR_VOLUME",
+		91: "CONTAINER_PHASE_UNHEALTHY",
 	}
 	ContainerPhase_value = map[string]int32{
-		"CONTAINER_PHASE_UNSPECIFIED": 0,
-		"CONTAINER_PHASE_PREPARING":   1,
-		"CONTAINER_PHASE_STARTING":    2,
-		"CONTAINER_PHASE_READY":       3,
-		"CONTAINER_PHASE_EXITED":      4,
+		"CONTAINER_PHASE_UNSPECIFIED":        0,
+		"CONTAINER_PHASE_PREPARING":          1,
+		"CONTAINER_PHASE_STARTING":           2,
+		"CONTAINER_PHASE_READY":              3,
+		"CONTAINER_PHASE_EXITED":             4,
+		"CONTAINER_PHASE_WAITING_FOR_VOLUME": 90,
+		"CONTAINER_PHASE_UNHEALTHY":          91,
 	}
 )
 
@@ -1466,6 +1472,7 @@ type Hello struct {
 	// a newer agent no longer names. Their grants keep coming while the
 	// session lasts.
 	RunningPlatformImages []string `protobuf:"bytes,111,rep,name=running_platform_images,json=runningPlatformImages,proto3" json:"running_platform_images,omitempty"`
+	DatabaseHost          bool     `protobuf:"varint,112,opt,name=database_host,json=databaseHost,proto3" json:"database_host,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -1589,6 +1596,13 @@ func (x *Hello) GetRunningPlatformImages() []string {
 		return x.RunningPlatformImages
 	}
 	return nil
+}
+
+func (x *Hello) GetDatabaseHost() bool {
+	if x != nil {
+		return x.DatabaseHost
+	}
+	return false
 }
 
 type ContainerReport struct {
@@ -2201,6 +2215,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Snapshot
 	//	*ServerMessage_PublishFilesystem
 	//	*ServerMessage_InternalNetworks
+	//	*ServerMessage_ResizeBlockVolume
 	//	*ServerMessage_LayerGrants
 	//	*ServerMessage_PlatformImages
 	Body          isServerMessage_Body `protobuf_oneof:"body"`
@@ -2342,6 +2357,15 @@ func (x *ServerMessage) GetInternalNetworks() *InternalNetworks {
 	return nil
 }
 
+func (x *ServerMessage) GetResizeBlockVolume() *ResizeBlockVolume {
+	if x != nil {
+		if x, ok := x.Body.(*ServerMessage_ResizeBlockVolume); ok {
+			return x.ResizeBlockVolume
+		}
+	}
+	return nil
+}
+
 func (x *ServerMessage) GetLayerGrants() *LayerGrants {
 	if x != nil {
 		if x, ok := x.Body.(*ServerMessage_LayerGrants); ok {
@@ -2404,6 +2428,10 @@ type ServerMessage_InternalNetworks struct {
 	InternalNetworks *InternalNetworks `protobuf:"bytes,93,opt,name=internal_networks,json=internalNetworks,proto3,oneof"`
 }
 
+type ServerMessage_ResizeBlockVolume struct {
+	ResizeBlockVolume *ResizeBlockVolume `protobuf:"bytes,94,opt,name=resize_block_volume,json=resizeBlockVolume,proto3,oneof"`
+}
+
 type ServerMessage_LayerGrants struct {
 	LayerGrants *LayerGrants `protobuf:"bytes,100,opt,name=layer_grants,json=layerGrants,proto3,oneof"`
 }
@@ -2431,6 +2459,8 @@ func (*ServerMessage_Snapshot) isServerMessage_Body() {}
 func (*ServerMessage_PublishFilesystem) isServerMessage_Body() {}
 
 func (*ServerMessage_InternalNetworks) isServerMessage_Body() {}
+
+func (*ServerMessage_ResizeBlockVolume) isServerMessage_Body() {}
 
 func (*ServerMessage_LayerGrants) isServerMessage_Body() {}
 
@@ -3284,9 +3314,10 @@ type StartContainer struct {
 	ImagePlatform string `protobuf:"bytes,22,opt,name=image_platform,json=imagePlatform,proto3" json:"image_platform,omitempty"`
 	// Set for endpoint, ASGI and realtime workloads: the slots are workers that
 	// serve HTTP instead of claiming tasks.
-	Http    *HttpServing      `protobuf:"bytes,30,opt,name=http,proto3" json:"http,omitempty"`
-	Volumes []*VolumeMount    `protobuf:"bytes,40,rep,name=volumes,proto3" json:"volumes,omitempty"`
-	Disks   []*DiskAttachment `protobuf:"bytes,41,rep,name=disks,proto3" json:"disks,omitempty"`
+	Http        *HttpServing      `protobuf:"bytes,30,opt,name=http,proto3" json:"http,omitempty"`
+	Volumes     []*VolumeMount    `protobuf:"bytes,40,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Disks       []*DiskAttachment `protobuf:"bytes,41,rep,name=disks,proto3" json:"disks,omitempty"`
+	BlockVolume *BlockVolumeMount `protobuf:"bytes,42,opt,name=block_volume,json=blockVolume,proto3" json:"block_volume,omitempty"`
 	// Set instead of function for pods, devboxes, sandboxes and shell
 	// containers: the container runs a command, not a handler.
 	Pod *PodWorkload `protobuf:"bytes,90,opt,name=pod,proto3" json:"pod,omitempty"`
@@ -3453,6 +3484,13 @@ func (x *StartContainer) GetVolumes() []*VolumeMount {
 func (x *StartContainer) GetDisks() []*DiskAttachment {
 	if x != nil {
 		return x.Disks
+	}
+	return nil
+}
+
+func (x *StartContainer) GetBlockVolume() *BlockVolumeMount {
+	if x != nil {
+		return x.BlockVolume
 	}
 	return nil
 }
@@ -3723,9 +3761,12 @@ type PodWorkload struct {
 	Network *NetworkPolicy `protobuf:"bytes,6,opt,name=network,proto3" json:"network,omitempty"`
 	// The disk mounted at / is the root filesystem; the source is not mounted
 	// and the working directory is /root.
-	Devbox        bool `protobuf:"varint,7,opt,name=devbox,proto3" json:"devbox,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Devbox           bool   `protobuf:"varint,7,opt,name=devbox,proto3" json:"devbox,omitempty"`
+	StopSignal       string `protobuf:"bytes,8,opt,name=stop_signal,json=stopSignal,proto3" json:"stop_signal,omitempty"`
+	StopGraceSeconds int32  `protobuf:"varint,9,opt,name=stop_grace_seconds,json=stopGraceSeconds,proto3" json:"stop_grace_seconds,omitempty"`
+	Database         bool   `protobuf:"varint,11,opt,name=database,proto3" json:"database,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PodWorkload) Reset() {
@@ -3807,13 +3848,38 @@ func (x *PodWorkload) GetDevbox() bool {
 	return false
 }
 
-// HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx.
+func (x *PodWorkload) GetStopSignal() string {
+	if x != nil {
+		return x.StopSignal
+	}
+	return ""
+}
+
+func (x *PodWorkload) GetStopGraceSeconds() int32 {
+	if x != nil {
+		return x.StopGraceSeconds
+	}
+	return 0
+}
+
+func (x *PodWorkload) GetDatabase() bool {
+	if x != nil {
+		return x.Database
+	}
+	return false
+}
+
+// HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a
+// command that must exit 0.
 type HealthCheck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Port          int32                  `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Path            string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Port            int32                  `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	Command         []string               `protobuf:"bytes,3,rep,name=command,proto3" json:"command,omitempty"`
+	IntervalSeconds int32                  `protobuf:"varint,4,opt,name=interval_seconds,json=intervalSeconds,proto3" json:"interval_seconds,omitempty"`
+	Failures        int32                  `protobuf:"varint,5,opt,name=failures,proto3" json:"failures,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *HealthCheck) Reset() {
@@ -3856,6 +3922,27 @@ func (x *HealthCheck) GetPath() string {
 func (x *HealthCheck) GetPort() int32 {
 	if x != nil {
 		return x.Port
+	}
+	return 0
+}
+
+func (x *HealthCheck) GetCommand() []string {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *HealthCheck) GetIntervalSeconds() int32 {
+	if x != nil {
+		return x.IntervalSeconds
+	}
+	return 0
+}
+
+func (x *HealthCheck) GetFailures() int32 {
+	if x != nil {
+		return x.Failures
 	}
 	return 0
 }
@@ -4347,6 +4434,110 @@ func (x *DiskAttachment) GetMountPath() string {
 	return ""
 }
 
+type BlockVolumeMount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MountPath     string                 `protobuf:"bytes,1,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlockVolumeMount) Reset() {
+	*x = BlockVolumeMount{}
+	mi := &file_host_v1_host_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlockVolumeMount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlockVolumeMount) ProtoMessage() {}
+
+func (x *BlockVolumeMount) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlockVolumeMount.ProtoReflect.Descriptor instead.
+func (*BlockVolumeMount) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *BlockVolumeMount) GetMountPath() string {
+	if x != nil {
+		return x.MountPath
+	}
+	return ""
+}
+
+type ResizeBlockVolume struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	SizeGib       int32                  `protobuf:"varint,3,opt,name=size_gib,json=sizeGib,proto3" json:"size_gib,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResizeBlockVolume) Reset() {
+	*x = ResizeBlockVolume{}
+	mi := &file_host_v1_host_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResizeBlockVolume) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResizeBlockVolume) ProtoMessage() {}
+
+func (x *ResizeBlockVolume) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResizeBlockVolume.ProtoReflect.Descriptor instead.
+func (*ResizeBlockVolume) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *ResizeBlockVolume) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *ResizeBlockVolume) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *ResizeBlockVolume) GetSizeGib() int32 {
+	if x != nil {
+		return x.SizeGib
+	}
+	return 0
+}
+
 // HttpServing configures a container's workers to serve HTTP. Each of the
 // FunctionWorkload slots is one worker process admitting up to concurrency
 // requests at once.
@@ -4360,7 +4551,7 @@ type HttpServing struct {
 
 func (x *HttpServing) Reset() {
 	*x = HttpServing{}
-	mi := &file_host_v1_host_proto_msgTypes[47]
+	mi := &file_host_v1_host_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4372,7 +4563,7 @@ func (x *HttpServing) String() string {
 func (*HttpServing) ProtoMessage() {}
 
 func (x *HttpServing) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[47]
+	mi := &file_host_v1_host_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4385,7 +4576,7 @@ func (x *HttpServing) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpServing.ProtoReflect.Descriptor instead.
 func (*HttpServing) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{47}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *HttpServing) GetKind() HttpKind {
@@ -4415,7 +4606,7 @@ type RegistryAuth struct {
 
 func (x *RegistryAuth) Reset() {
 	*x = RegistryAuth{}
-	mi := &file_host_v1_host_proto_msgTypes[48]
+	mi := &file_host_v1_host_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4427,7 +4618,7 @@ func (x *RegistryAuth) String() string {
 func (*RegistryAuth) ProtoMessage() {}
 
 func (x *RegistryAuth) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[48]
+	mi := &file_host_v1_host_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4440,7 +4631,7 @@ func (x *RegistryAuth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegistryAuth.ProtoReflect.Descriptor instead.
 func (*RegistryAuth) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{48}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RegistryAuth) GetUsername() string {
@@ -4500,7 +4691,7 @@ type ImageBuild struct {
 
 func (x *ImageBuild) Reset() {
 	*x = ImageBuild{}
-	mi := &file_host_v1_host_proto_msgTypes[49]
+	mi := &file_host_v1_host_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4512,7 +4703,7 @@ func (x *ImageBuild) String() string {
 func (*ImageBuild) ProtoMessage() {}
 
 func (x *ImageBuild) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[49]
+	mi := &file_host_v1_host_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4525,7 +4716,7 @@ func (x *ImageBuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImageBuild.ProtoReflect.Descriptor instead.
 func (*ImageBuild) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{49}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ImageBuild) GetBuildId() string {
@@ -4623,7 +4814,7 @@ type Source struct {
 
 func (x *Source) Reset() {
 	*x = Source{}
-	mi := &file_host_v1_host_proto_msgTypes[50]
+	mi := &file_host_v1_host_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4635,7 +4826,7 @@ func (x *Source) String() string {
 func (*Source) ProtoMessage() {}
 
 func (x *Source) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[50]
+	mi := &file_host_v1_host_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4648,7 +4839,7 @@ func (x *Source) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Source.ProtoReflect.Descriptor instead.
 func (*Source) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{50}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *Source) GetSha256() string {
@@ -4688,7 +4879,7 @@ type Resources struct {
 
 func (x *Resources) Reset() {
 	*x = Resources{}
-	mi := &file_host_v1_host_proto_msgTypes[51]
+	mi := &file_host_v1_host_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4700,7 +4891,7 @@ func (x *Resources) String() string {
 func (*Resources) ProtoMessage() {}
 
 func (x *Resources) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[51]
+	mi := &file_host_v1_host_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4713,7 +4904,7 @@ func (x *Resources) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Resources.ProtoReflect.Descriptor instead.
 func (*Resources) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{51}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *Resources) GetCpuMillis() int64 {
@@ -4778,7 +4969,7 @@ type FunctionWorkload struct {
 
 func (x *FunctionWorkload) Reset() {
 	*x = FunctionWorkload{}
-	mi := &file_host_v1_host_proto_msgTypes[52]
+	mi := &file_host_v1_host_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4790,7 +4981,7 @@ func (x *FunctionWorkload) String() string {
 func (*FunctionWorkload) ProtoMessage() {}
 
 func (x *FunctionWorkload) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[52]
+	mi := &file_host_v1_host_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4803,7 +4994,7 @@ func (x *FunctionWorkload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FunctionWorkload.ProtoReflect.Descriptor instead.
 func (*FunctionWorkload) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{52}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *FunctionWorkload) GetHandler() string {
@@ -4851,7 +5042,7 @@ type LifecycleHooks struct {
 
 func (x *LifecycleHooks) Reset() {
 	*x = LifecycleHooks{}
-	mi := &file_host_v1_host_proto_msgTypes[53]
+	mi := &file_host_v1_host_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4863,7 +5054,7 @@ func (x *LifecycleHooks) String() string {
 func (*LifecycleHooks) ProtoMessage() {}
 
 func (x *LifecycleHooks) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[53]
+	mi := &file_host_v1_host_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4876,7 +5067,7 @@ func (x *LifecycleHooks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LifecycleHooks.ProtoReflect.Descriptor instead.
 func (*LifecycleHooks) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{53}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *LifecycleHooks) GetOnStart() []string {
@@ -4938,7 +5129,7 @@ type StopContainer struct {
 
 func (x *StopContainer) Reset() {
 	*x = StopContainer{}
-	mi := &file_host_v1_host_proto_msgTypes[54]
+	mi := &file_host_v1_host_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4950,7 +5141,7 @@ func (x *StopContainer) String() string {
 func (*StopContainer) ProtoMessage() {}
 
 func (x *StopContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[54]
+	mi := &file_host_v1_host_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4963,7 +5154,7 @@ func (x *StopContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopContainer.ProtoReflect.Descriptor instead.
 func (*StopContainer) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{54}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *StopContainer) GetContainerId() string {
@@ -4992,7 +5183,7 @@ type CancelAttempt struct {
 
 func (x *CancelAttempt) Reset() {
 	*x = CancelAttempt{}
-	mi := &file_host_v1_host_proto_msgTypes[55]
+	mi := &file_host_v1_host_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5004,7 +5195,7 @@ func (x *CancelAttempt) String() string {
 func (*CancelAttempt) ProtoMessage() {}
 
 func (x *CancelAttempt) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[55]
+	mi := &file_host_v1_host_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5017,7 +5208,7 @@ func (x *CancelAttempt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelAttempt.ProtoReflect.Descriptor instead.
 func (*CancelAttempt) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{55}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *CancelAttempt) GetContainerId() string {
@@ -5045,7 +5236,7 @@ type ClaimTasksRequest struct {
 
 func (x *ClaimTasksRequest) Reset() {
 	*x = ClaimTasksRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[56]
+	mi := &file_host_v1_host_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5057,7 +5248,7 @@ func (x *ClaimTasksRequest) String() string {
 func (*ClaimTasksRequest) ProtoMessage() {}
 
 func (x *ClaimTasksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[56]
+	mi := &file_host_v1_host_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5070,7 +5261,7 @@ func (x *ClaimTasksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimTasksRequest.ProtoReflect.Descriptor instead.
 func (*ClaimTasksRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{56}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ClaimTasksRequest) GetContainerId() string {
@@ -5103,7 +5294,7 @@ type ClaimTasksResponse struct {
 
 func (x *ClaimTasksResponse) Reset() {
 	*x = ClaimTasksResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[57]
+	mi := &file_host_v1_host_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5115,7 +5306,7 @@ func (x *ClaimTasksResponse) String() string {
 func (*ClaimTasksResponse) ProtoMessage() {}
 
 func (x *ClaimTasksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[57]
+	mi := &file_host_v1_host_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5128,7 +5319,7 @@ func (x *ClaimTasksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimTasksResponse.ProtoReflect.Descriptor instead.
 func (*ClaimTasksResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{57}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ClaimTasksResponse) GetTasks() []*ClaimedTask {
@@ -5162,7 +5353,7 @@ type ClaimedTask struct {
 
 func (x *ClaimedTask) Reset() {
 	*x = ClaimedTask{}
-	mi := &file_host_v1_host_proto_msgTypes[58]
+	mi := &file_host_v1_host_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5174,7 +5365,7 @@ func (x *ClaimedTask) String() string {
 func (*ClaimedTask) ProtoMessage() {}
 
 func (x *ClaimedTask) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[58]
+	mi := &file_host_v1_host_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5187,7 +5378,7 @@ func (x *ClaimedTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimedTask.ProtoReflect.Descriptor instead.
 func (*ClaimedTask) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{58}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ClaimedTask) GetTaskId() string {
@@ -5280,7 +5471,7 @@ type DependencyResult struct {
 
 func (x *DependencyResult) Reset() {
 	*x = DependencyResult{}
-	mi := &file_host_v1_host_proto_msgTypes[59]
+	mi := &file_host_v1_host_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5292,7 +5483,7 @@ func (x *DependencyResult) String() string {
 func (*DependencyResult) ProtoMessage() {}
 
 func (x *DependencyResult) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[59]
+	mi := &file_host_v1_host_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5305,7 +5496,7 @@ func (x *DependencyResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DependencyResult.ProtoReflect.Descriptor instead.
 func (*DependencyResult) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{59}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *DependencyResult) GetTaskId() string {
@@ -5344,7 +5535,7 @@ type CompleteTaskRequest struct {
 
 func (x *CompleteTaskRequest) Reset() {
 	*x = CompleteTaskRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[60]
+	mi := &file_host_v1_host_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5356,7 +5547,7 @@ func (x *CompleteTaskRequest) String() string {
 func (*CompleteTaskRequest) ProtoMessage() {}
 
 func (x *CompleteTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[60]
+	mi := &file_host_v1_host_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5369,7 +5560,7 @@ func (x *CompleteTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteTaskRequest.ProtoReflect.Descriptor instead.
 func (*CompleteTaskRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{60}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *CompleteTaskRequest) GetContainerId() string {
@@ -5441,7 +5632,7 @@ type TaskSuccess struct {
 
 func (x *TaskSuccess) Reset() {
 	*x = TaskSuccess{}
-	mi := &file_host_v1_host_proto_msgTypes[61]
+	mi := &file_host_v1_host_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5453,7 +5644,7 @@ func (x *TaskSuccess) String() string {
 func (*TaskSuccess) ProtoMessage() {}
 
 func (x *TaskSuccess) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[61]
+	mi := &file_host_v1_host_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5466,7 +5657,7 @@ func (x *TaskSuccess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskSuccess.ProtoReflect.Descriptor instead.
 func (*TaskSuccess) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{61}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *TaskSuccess) GetEncoding() PayloadEncoding {
@@ -5502,7 +5693,7 @@ type TaskFailure struct {
 
 func (x *TaskFailure) Reset() {
 	*x = TaskFailure{}
-	mi := &file_host_v1_host_proto_msgTypes[62]
+	mi := &file_host_v1_host_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5514,7 +5705,7 @@ func (x *TaskFailure) String() string {
 func (*TaskFailure) ProtoMessage() {}
 
 func (x *TaskFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[62]
+	mi := &file_host_v1_host_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5527,7 +5718,7 @@ func (x *TaskFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskFailure.ProtoReflect.Descriptor instead.
 func (*TaskFailure) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{62}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *TaskFailure) GetKind() AttemptFailureKind {
@@ -5559,7 +5750,7 @@ type CompleteTaskResponse struct {
 
 func (x *CompleteTaskResponse) Reset() {
 	*x = CompleteTaskResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[63]
+	mi := &file_host_v1_host_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5571,7 +5762,7 @@ func (x *CompleteTaskResponse) String() string {
 func (*CompleteTaskResponse) ProtoMessage() {}
 
 func (x *CompleteTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[63]
+	mi := &file_host_v1_host_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5584,7 +5775,7 @@ func (x *CompleteTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteTaskResponse.ProtoReflect.Descriptor instead.
 func (*CompleteTaskResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{63}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{65}
 }
 
 type AppendLogsRequest struct {
@@ -5597,7 +5788,7 @@ type AppendLogsRequest struct {
 
 func (x *AppendLogsRequest) Reset() {
 	*x = AppendLogsRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[64]
+	mi := &file_host_v1_host_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5609,7 +5800,7 @@ func (x *AppendLogsRequest) String() string {
 func (*AppendLogsRequest) ProtoMessage() {}
 
 func (x *AppendLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[64]
+	mi := &file_host_v1_host_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5622,7 +5813,7 @@ func (x *AppendLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendLogsRequest.ProtoReflect.Descriptor instead.
 func (*AppendLogsRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{64}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *AppendLogsRequest) GetContainerId() string {
@@ -5653,7 +5844,7 @@ type LogLine struct {
 
 func (x *LogLine) Reset() {
 	*x = LogLine{}
-	mi := &file_host_v1_host_proto_msgTypes[65]
+	mi := &file_host_v1_host_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5665,7 +5856,7 @@ func (x *LogLine) String() string {
 func (*LogLine) ProtoMessage() {}
 
 func (x *LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[65]
+	mi := &file_host_v1_host_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5678,7 +5869,7 @@ func (x *LogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogLine.ProtoReflect.Descriptor instead.
 func (*LogLine) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{65}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *LogLine) GetAttemptId() string {
@@ -5724,7 +5915,7 @@ type AppendLogsResponse struct {
 
 func (x *AppendLogsResponse) Reset() {
 	*x = AppendLogsResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[66]
+	mi := &file_host_v1_host_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5736,7 +5927,7 @@ func (x *AppendLogsResponse) String() string {
 func (*AppendLogsResponse) ProtoMessage() {}
 
 func (x *AppendLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[66]
+	mi := &file_host_v1_host_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5749,7 +5940,7 @@ func (x *AppendLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendLogsResponse.ProtoReflect.Descriptor instead.
 func (*AppendLogsResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{66}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{68}
 }
 
 type AcquireDiskRequest struct {
@@ -5762,7 +5953,7 @@ type AcquireDiskRequest struct {
 
 func (x *AcquireDiskRequest) Reset() {
 	*x = AcquireDiskRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[67]
+	mi := &file_host_v1_host_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5774,7 +5965,7 @@ func (x *AcquireDiskRequest) String() string {
 func (*AcquireDiskRequest) ProtoMessage() {}
 
 func (x *AcquireDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[67]
+	mi := &file_host_v1_host_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5787,7 +5978,7 @@ func (x *AcquireDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcquireDiskRequest.ProtoReflect.Descriptor instead.
 func (*AcquireDiskRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{67}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *AcquireDiskRequest) GetContainerId() string {
@@ -5820,7 +6011,7 @@ type AcquireDiskResponse struct {
 
 func (x *AcquireDiskResponse) Reset() {
 	*x = AcquireDiskResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[68]
+	mi := &file_host_v1_host_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5832,7 +6023,7 @@ func (x *AcquireDiskResponse) String() string {
 func (*AcquireDiskResponse) ProtoMessage() {}
 
 func (x *AcquireDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[68]
+	mi := &file_host_v1_host_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5845,7 +6036,7 @@ func (x *AcquireDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcquireDiskResponse.ProtoReflect.Descriptor instead.
 func (*AcquireDiskResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{68}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *AcquireDiskResponse) GetDiskId() string {
@@ -5903,7 +6094,7 @@ type DiskGeneration struct {
 
 func (x *DiskGeneration) Reset() {
 	*x = DiskGeneration{}
-	mi := &file_host_v1_host_proto_msgTypes[69]
+	mi := &file_host_v1_host_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5915,7 +6106,7 @@ func (x *DiskGeneration) String() string {
 func (*DiskGeneration) ProtoMessage() {}
 
 func (x *DiskGeneration) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[69]
+	mi := &file_host_v1_host_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5928,7 +6119,7 @@ func (x *DiskGeneration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskGeneration.ProtoReflect.Descriptor instead.
 func (*DiskGeneration) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{69}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DiskGeneration) GetGeneration() int64 {
@@ -5959,7 +6150,7 @@ type RecordDiskGenerationRequest struct {
 
 func (x *RecordDiskGenerationRequest) Reset() {
 	*x = RecordDiskGenerationRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[70]
+	mi := &file_host_v1_host_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5971,7 +6162,7 @@ func (x *RecordDiskGenerationRequest) String() string {
 func (*RecordDiskGenerationRequest) ProtoMessage() {}
 
 func (x *RecordDiskGenerationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[70]
+	mi := &file_host_v1_host_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5984,7 +6175,7 @@ func (x *RecordDiskGenerationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordDiskGenerationRequest.ProtoReflect.Descriptor instead.
 func (*RecordDiskGenerationRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{70}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RecordDiskGenerationRequest) GetContainerId() string {
@@ -6033,7 +6224,7 @@ type RecordDiskGenerationResponse struct {
 
 func (x *RecordDiskGenerationResponse) Reset() {
 	*x = RecordDiskGenerationResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[71]
+	mi := &file_host_v1_host_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6045,7 +6236,7 @@ func (x *RecordDiskGenerationResponse) String() string {
 func (*RecordDiskGenerationResponse) ProtoMessage() {}
 
 func (x *RecordDiskGenerationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[71]
+	mi := &file_host_v1_host_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6058,7 +6249,7 @@ func (x *RecordDiskGenerationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordDiskGenerationResponse.ProtoReflect.Descriptor instead.
 func (*RecordDiskGenerationResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{71}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RecordDiskGenerationResponse) GetOrphans() []*DiskGeneration {
@@ -6087,7 +6278,7 @@ type CollectDiskRequest struct {
 
 func (x *CollectDiskRequest) Reset() {
 	*x = CollectDiskRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[72]
+	mi := &file_host_v1_host_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6099,7 +6290,7 @@ func (x *CollectDiskRequest) String() string {
 func (*CollectDiskRequest) ProtoMessage() {}
 
 func (x *CollectDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[72]
+	mi := &file_host_v1_host_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6112,7 +6303,7 @@ func (x *CollectDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CollectDiskRequest.ProtoReflect.Descriptor instead.
 func (*CollectDiskRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{72}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *CollectDiskRequest) GetContainerId() string {
@@ -6165,7 +6356,7 @@ type CollectDiskResponse struct {
 
 func (x *CollectDiskResponse) Reset() {
 	*x = CollectDiskResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[73]
+	mi := &file_host_v1_host_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6177,7 +6368,7 @@ func (x *CollectDiskResponse) String() string {
 func (*CollectDiskResponse) ProtoMessage() {}
 
 func (x *CollectDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[73]
+	mi := &file_host_v1_host_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6190,7 +6381,7 @@ func (x *CollectDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CollectDiskResponse.ProtoReflect.Descriptor instead.
 func (*CollectDiskResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{73}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{75}
 }
 
 type GrantDiskReadRequest struct {
@@ -6204,7 +6395,7 @@ type GrantDiskReadRequest struct {
 
 func (x *GrantDiskReadRequest) Reset() {
 	*x = GrantDiskReadRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[74]
+	mi := &file_host_v1_host_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6216,7 +6407,7 @@ func (x *GrantDiskReadRequest) String() string {
 func (*GrantDiskReadRequest) ProtoMessage() {}
 
 func (x *GrantDiskReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[74]
+	mi := &file_host_v1_host_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6229,7 +6420,7 @@ func (x *GrantDiskReadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantDiskReadRequest.ProtoReflect.Descriptor instead.
 func (*GrantDiskReadRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{74}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *GrantDiskReadRequest) GetContainerId() string {
@@ -6263,7 +6454,7 @@ type GrantDiskReadResponse struct {
 
 func (x *GrantDiskReadResponse) Reset() {
 	*x = GrantDiskReadResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[75]
+	mi := &file_host_v1_host_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6275,7 +6466,7 @@ func (x *GrantDiskReadResponse) String() string {
 func (*GrantDiskReadResponse) ProtoMessage() {}
 
 func (x *GrantDiskReadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[75]
+	mi := &file_host_v1_host_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6288,7 +6479,7 @@ func (x *GrantDiskReadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantDiskReadResponse.ProtoReflect.Descriptor instead.
 func (*GrantDiskReadResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{75}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GrantDiskReadResponse) GetGrant() *imagefsproto.BucketGrant {
@@ -6309,7 +6500,7 @@ type ReleaseDiskRequest struct {
 
 func (x *ReleaseDiskRequest) Reset() {
 	*x = ReleaseDiskRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[76]
+	mi := &file_host_v1_host_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6321,7 +6512,7 @@ func (x *ReleaseDiskRequest) String() string {
 func (*ReleaseDiskRequest) ProtoMessage() {}
 
 func (x *ReleaseDiskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[76]
+	mi := &file_host_v1_host_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6334,7 +6525,7 @@ func (x *ReleaseDiskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseDiskRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseDiskRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{76}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ReleaseDiskRequest) GetContainerId() string {
@@ -6366,7 +6557,7 @@ type ReleaseDiskResponse struct {
 
 func (x *ReleaseDiskResponse) Reset() {
 	*x = ReleaseDiskResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[77]
+	mi := &file_host_v1_host_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6378,7 +6569,7 @@ func (x *ReleaseDiskResponse) String() string {
 func (*ReleaseDiskResponse) ProtoMessage() {}
 
 func (x *ReleaseDiskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[77]
+	mi := &file_host_v1_host_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6391,7 +6582,7 @@ func (x *ReleaseDiskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseDiskResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseDiskResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{77}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{79}
 }
 
 type DiskFailure struct {
@@ -6404,7 +6595,7 @@ type DiskFailure struct {
 
 func (x *DiskFailure) Reset() {
 	*x = DiskFailure{}
-	mi := &file_host_v1_host_proto_msgTypes[78]
+	mi := &file_host_v1_host_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6416,7 +6607,7 @@ func (x *DiskFailure) String() string {
 func (*DiskFailure) ProtoMessage() {}
 
 func (x *DiskFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[78]
+	mi := &file_host_v1_host_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6429,7 +6620,7 @@ func (x *DiskFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskFailure.ProtoReflect.Descriptor instead.
 func (*DiskFailure) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{78}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *DiskFailure) GetOperation() DiskOperation {
@@ -6460,7 +6651,7 @@ type RecordDiskFailureRequest struct {
 
 func (x *RecordDiskFailureRequest) Reset() {
 	*x = RecordDiskFailureRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[79]
+	mi := &file_host_v1_host_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6472,7 +6663,7 @@ func (x *RecordDiskFailureRequest) String() string {
 func (*RecordDiskFailureRequest) ProtoMessage() {}
 
 func (x *RecordDiskFailureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[79]
+	mi := &file_host_v1_host_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6485,7 +6676,7 @@ func (x *RecordDiskFailureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordDiskFailureRequest.ProtoReflect.Descriptor instead.
 func (*RecordDiskFailureRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{79}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *RecordDiskFailureRequest) GetContainerId() string {
@@ -6524,7 +6715,7 @@ type RecordDiskFailureResponse struct {
 
 func (x *RecordDiskFailureResponse) Reset() {
 	*x = RecordDiskFailureResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[80]
+	mi := &file_host_v1_host_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6536,7 +6727,7 @@ func (x *RecordDiskFailureResponse) String() string {
 func (*RecordDiskFailureResponse) ProtoMessage() {}
 
 func (x *RecordDiskFailureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[80]
+	mi := &file_host_v1_host_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6549,7 +6740,428 @@ func (x *RecordDiskFailureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordDiskFailureResponse.ProtoReflect.Descriptor instead.
 func (*RecordDiskFailureResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{80}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{82}
+}
+
+type AcquireBlockVolumeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcquireBlockVolumeRequest) Reset() {
+	*x = AcquireBlockVolumeRequest{}
+	mi := &file_host_v1_host_proto_msgTypes[83]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcquireBlockVolumeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcquireBlockVolumeRequest) ProtoMessage() {}
+
+func (x *AcquireBlockVolumeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[83]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcquireBlockVolumeRequest.ProtoReflect.Descriptor instead.
+func (*AcquireBlockVolumeRequest) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{83}
+}
+
+func (x *AcquireBlockVolumeRequest) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+type AcquireBlockVolumeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ec2VolumeId   string                 `protobuf:"bytes,1,opt,name=ec2_volume_id,json=ec2VolumeId,proto3" json:"ec2_volume_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	FormatAllowed bool                   `protobuf:"varint,3,opt,name=format_allowed,json=formatAllowed,proto3" json:"format_allowed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcquireBlockVolumeResponse) Reset() {
+	*x = AcquireBlockVolumeResponse{}
+	mi := &file_host_v1_host_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcquireBlockVolumeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcquireBlockVolumeResponse) ProtoMessage() {}
+
+func (x *AcquireBlockVolumeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcquireBlockVolumeResponse.ProtoReflect.Descriptor instead.
+func (*AcquireBlockVolumeResponse) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *AcquireBlockVolumeResponse) GetEc2VolumeId() string {
+	if x != nil {
+		return x.Ec2VolumeId
+	}
+	return ""
+}
+
+func (x *AcquireBlockVolumeResponse) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AcquireBlockVolumeResponse) GetFormatAllowed() bool {
+	if x != nil {
+		return x.FormatAllowed
+	}
+	return false
+}
+
+type ReportBlockVolumeMountedRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportBlockVolumeMountedRequest) Reset() {
+	*x = ReportBlockVolumeMountedRequest{}
+	mi := &file_host_v1_host_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBlockVolumeMountedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBlockVolumeMountedRequest) ProtoMessage() {}
+
+func (x *ReportBlockVolumeMountedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBlockVolumeMountedRequest.ProtoReflect.Descriptor instead.
+func (*ReportBlockVolumeMountedRequest) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *ReportBlockVolumeMountedRequest) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *ReportBlockVolumeMountedRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type ReportBlockVolumeMountedResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportBlockVolumeMountedResponse) Reset() {
+	*x = ReportBlockVolumeMountedResponse{}
+	mi := &file_host_v1_host_proto_msgTypes[86]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBlockVolumeMountedResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBlockVolumeMountedResponse) ProtoMessage() {}
+
+func (x *ReportBlockVolumeMountedResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[86]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBlockVolumeMountedResponse.ProtoReflect.Descriptor instead.
+func (*ReportBlockVolumeMountedResponse) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{86}
+}
+
+type ReleaseBlockVolumeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Epoch         int64                  `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseBlockVolumeRequest) Reset() {
+	*x = ReleaseBlockVolumeRequest{}
+	mi := &file_host_v1_host_proto_msgTypes[87]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseBlockVolumeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseBlockVolumeRequest) ProtoMessage() {}
+
+func (x *ReleaseBlockVolumeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[87]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseBlockVolumeRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseBlockVolumeRequest) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{87}
+}
+
+func (x *ReleaseBlockVolumeRequest) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *ReleaseBlockVolumeRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type ReleaseBlockVolumeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseBlockVolumeResponse) Reset() {
+	*x = ReleaseBlockVolumeResponse{}
+	mi := &file_host_v1_host_proto_msgTypes[88]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseBlockVolumeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseBlockVolumeResponse) ProtoMessage() {}
+
+func (x *ReleaseBlockVolumeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[88]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseBlockVolumeResponse.ProtoReflect.Descriptor instead.
+func (*ReleaseBlockVolumeResponse) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{88}
+}
+
+type BlockVolumeGrowFailure struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Message       string                 `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BlockVolumeGrowFailure) Reset() {
+	*x = BlockVolumeGrowFailure{}
+	mi := &file_host_v1_host_proto_msgTypes[89]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BlockVolumeGrowFailure) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BlockVolumeGrowFailure) ProtoMessage() {}
+
+func (x *BlockVolumeGrowFailure) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[89]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BlockVolumeGrowFailure.ProtoReflect.Descriptor instead.
+func (*BlockVolumeGrowFailure) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{89}
+}
+
+func (x *BlockVolumeGrowFailure) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+type RecordBlockVolumeGrowFailureRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Epoch       int64                  `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// Absent clears the recorded failure: the holder's latest grow succeeded.
+	Failure       *BlockVolumeGrowFailure `protobuf:"bytes,3,opt,name=failure,proto3" json:"failure,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordBlockVolumeGrowFailureRequest) Reset() {
+	*x = RecordBlockVolumeGrowFailureRequest{}
+	mi := &file_host_v1_host_proto_msgTypes[90]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordBlockVolumeGrowFailureRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordBlockVolumeGrowFailureRequest) ProtoMessage() {}
+
+func (x *RecordBlockVolumeGrowFailureRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[90]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordBlockVolumeGrowFailureRequest.ProtoReflect.Descriptor instead.
+func (*RecordBlockVolumeGrowFailureRequest) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{90}
+}
+
+func (x *RecordBlockVolumeGrowFailureRequest) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *RecordBlockVolumeGrowFailureRequest) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *RecordBlockVolumeGrowFailureRequest) GetFailure() *BlockVolumeGrowFailure {
+	if x != nil {
+		return x.Failure
+	}
+	return nil
+}
+
+type RecordBlockVolumeGrowFailureResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordBlockVolumeGrowFailureResponse) Reset() {
+	*x = RecordBlockVolumeGrowFailureResponse{}
+	mi := &file_host_v1_host_proto_msgTypes[91]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordBlockVolumeGrowFailureResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordBlockVolumeGrowFailureResponse) ProtoMessage() {}
+
+func (x *RecordBlockVolumeGrowFailureResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_host_proto_msgTypes[91]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordBlockVolumeGrowFailureResponse.ProtoReflect.Descriptor instead.
+func (*RecordBlockVolumeGrowFailureResponse) Descriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{91}
 }
 
 // APIRequest is one message of a container API call. Only the first carries
@@ -6564,7 +7176,7 @@ type APIRequest struct {
 
 func (x *APIRequest) Reset() {
 	*x = APIRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[81]
+	mi := &file_host_v1_host_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6576,7 +7188,7 @@ func (x *APIRequest) String() string {
 func (*APIRequest) ProtoMessage() {}
 
 func (x *APIRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[81]
+	mi := &file_host_v1_host_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6589,7 +7201,7 @@ func (x *APIRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APIRequest.ProtoReflect.Descriptor instead.
 func (*APIRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{81}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *APIRequest) GetHead() *APIRequestHead {
@@ -6620,7 +7232,7 @@ type APIRequestHead struct {
 
 func (x *APIRequestHead) Reset() {
 	*x = APIRequestHead{}
-	mi := &file_host_v1_host_proto_msgTypes[82]
+	mi := &file_host_v1_host_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6632,7 +7244,7 @@ func (x *APIRequestHead) String() string {
 func (*APIRequestHead) ProtoMessage() {}
 
 func (x *APIRequestHead) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[82]
+	mi := &file_host_v1_host_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6645,7 +7257,7 @@ func (x *APIRequestHead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APIRequestHead.ProtoReflect.Descriptor instead.
 func (*APIRequestHead) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{82}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *APIRequestHead) GetContainerId() string {
@@ -6688,7 +7300,7 @@ type APIResponse struct {
 
 func (x *APIResponse) Reset() {
 	*x = APIResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[83]
+	mi := &file_host_v1_host_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6700,7 +7312,7 @@ func (x *APIResponse) String() string {
 func (*APIResponse) ProtoMessage() {}
 
 func (x *APIResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[83]
+	mi := &file_host_v1_host_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6713,7 +7325,7 @@ func (x *APIResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APIResponse.ProtoReflect.Descriptor instead.
 func (*APIResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{83}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *APIResponse) GetHead() *ResponseHead {
@@ -6752,7 +7364,7 @@ type CompleteImageBuildRequest struct {
 
 func (x *CompleteImageBuildRequest) Reset() {
 	*x = CompleteImageBuildRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[84]
+	mi := &file_host_v1_host_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6764,7 +7376,7 @@ func (x *CompleteImageBuildRequest) String() string {
 func (*CompleteImageBuildRequest) ProtoMessage() {}
 
 func (x *CompleteImageBuildRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[84]
+	mi := &file_host_v1_host_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6777,7 +7389,7 @@ func (x *CompleteImageBuildRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteImageBuildRequest.ProtoReflect.Descriptor instead.
 func (*CompleteImageBuildRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{84}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *CompleteImageBuildRequest) GetContainerId() string {
@@ -6862,7 +7474,7 @@ type CompleteImageBuildResponse struct {
 
 func (x *CompleteImageBuildResponse) Reset() {
 	*x = CompleteImageBuildResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[85]
+	mi := &file_host_v1_host_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6874,7 +7486,7 @@ func (x *CompleteImageBuildResponse) String() string {
 func (*CompleteImageBuildResponse) ProtoMessage() {}
 
 func (x *CompleteImageBuildResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[85]
+	mi := &file_host_v1_host_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6887,7 +7499,7 @@ func (x *CompleteImageBuildResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteImageBuildResponse.ProtoReflect.Descriptor instead.
 func (*CompleteImageBuildResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{85}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *CompleteImageBuildResponse) GetLayerUploads() []*LayerUpload {
@@ -6918,7 +7530,7 @@ type LayerUpload struct {
 
 func (x *LayerUpload) Reset() {
 	*x = LayerUpload{}
-	mi := &file_host_v1_host_proto_msgTypes[86]
+	mi := &file_host_v1_host_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6930,7 +7542,7 @@ func (x *LayerUpload) String() string {
 func (*LayerUpload) ProtoMessage() {}
 
 func (x *LayerUpload) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[86]
+	mi := &file_host_v1_host_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6943,7 +7555,7 @@ func (x *LayerUpload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LayerUpload.ProtoReflect.Descriptor instead.
 func (*LayerUpload) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{86}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *LayerUpload) GetBlobDigest() string {
@@ -6992,7 +7604,7 @@ type ConvertedLayer struct {
 
 func (x *ConvertedLayer) Reset() {
 	*x = ConvertedLayer{}
-	mi := &file_host_v1_host_proto_msgTypes[87]
+	mi := &file_host_v1_host_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7004,7 +7616,7 @@ func (x *ConvertedLayer) String() string {
 func (*ConvertedLayer) ProtoMessage() {}
 
 func (x *ConvertedLayer) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[87]
+	mi := &file_host_v1_host_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7017,7 +7629,7 @@ func (x *ConvertedLayer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvertedLayer.ProtoReflect.Descriptor instead.
 func (*ConvertedLayer) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{87}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *ConvertedLayer) GetBlobDigest() string {
@@ -7052,7 +7664,7 @@ type UploadedLayer struct {
 
 func (x *UploadedLayer) Reset() {
 	*x = UploadedLayer{}
-	mi := &file_host_v1_host_proto_msgTypes[88]
+	mi := &file_host_v1_host_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7064,7 +7676,7 @@ func (x *UploadedLayer) String() string {
 func (*UploadedLayer) ProtoMessage() {}
 
 func (x *UploadedLayer) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[88]
+	mi := &file_host_v1_host_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7077,7 +7689,7 @@ func (x *UploadedLayer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadedLayer.ProtoReflect.Descriptor instead.
 func (*UploadedLayer) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{88}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *UploadedLayer) GetBlobDigest() string {
@@ -7104,7 +7716,7 @@ type AppendImageBuildLogsRequest struct {
 
 func (x *AppendImageBuildLogsRequest) Reset() {
 	*x = AppendImageBuildLogsRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[89]
+	mi := &file_host_v1_host_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7116,7 +7728,7 @@ func (x *AppendImageBuildLogsRequest) String() string {
 func (*AppendImageBuildLogsRequest) ProtoMessage() {}
 
 func (x *AppendImageBuildLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[89]
+	mi := &file_host_v1_host_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7129,7 +7741,7 @@ func (x *AppendImageBuildLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendImageBuildLogsRequest.ProtoReflect.Descriptor instead.
 func (*AppendImageBuildLogsRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{89}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *AppendImageBuildLogsRequest) GetContainerId() string {
@@ -7156,7 +7768,7 @@ type BuildLogLine struct {
 
 func (x *BuildLogLine) Reset() {
 	*x = BuildLogLine{}
-	mi := &file_host_v1_host_proto_msgTypes[90]
+	mi := &file_host_v1_host_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7168,7 +7780,7 @@ func (x *BuildLogLine) String() string {
 func (*BuildLogLine) ProtoMessage() {}
 
 func (x *BuildLogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[90]
+	mi := &file_host_v1_host_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7181,7 +7793,7 @@ func (x *BuildLogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuildLogLine.ProtoReflect.Descriptor instead.
 func (*BuildLogLine) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{90}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *BuildLogLine) GetData() string {
@@ -7206,7 +7818,7 @@ type AppendImageBuildLogsResponse struct {
 
 func (x *AppendImageBuildLogsResponse) Reset() {
 	*x = AppendImageBuildLogsResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[91]
+	mi := &file_host_v1_host_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7218,7 +7830,7 @@ func (x *AppendImageBuildLogsResponse) String() string {
 func (*AppendImageBuildLogsResponse) ProtoMessage() {}
 
 func (x *AppendImageBuildLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[91]
+	mi := &file_host_v1_host_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7231,7 +7843,7 @@ func (x *AppendImageBuildLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendImageBuildLogsResponse.ProtoReflect.Descriptor instead.
 func (*AppendImageBuildLogsResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{91}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{102}
 }
 
 type CompleteSnapshotRequest struct {
@@ -7250,7 +7862,7 @@ type CompleteSnapshotRequest struct {
 
 func (x *CompleteSnapshotRequest) Reset() {
 	*x = CompleteSnapshotRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[92]
+	mi := &file_host_v1_host_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7262,7 +7874,7 @@ func (x *CompleteSnapshotRequest) String() string {
 func (*CompleteSnapshotRequest) ProtoMessage() {}
 
 func (x *CompleteSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[92]
+	mi := &file_host_v1_host_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7275,7 +7887,7 @@ func (x *CompleteSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*CompleteSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{92}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *CompleteSnapshotRequest) GetContainerId() string {
@@ -7328,7 +7940,7 @@ type CompleteSnapshotResponse struct {
 
 func (x *CompleteSnapshotResponse) Reset() {
 	*x = CompleteSnapshotResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[93]
+	mi := &file_host_v1_host_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7340,7 +7952,7 @@ func (x *CompleteSnapshotResponse) String() string {
 func (*CompleteSnapshotResponse) ProtoMessage() {}
 
 func (x *CompleteSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[93]
+	mi := &file_host_v1_host_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7353,7 +7965,7 @@ func (x *CompleteSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*CompleteSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{93}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{104}
 }
 
 type CompleteFilesystemImageRequest struct {
@@ -7370,7 +7982,7 @@ type CompleteFilesystemImageRequest struct {
 
 func (x *CompleteFilesystemImageRequest) Reset() {
 	*x = CompleteFilesystemImageRequest{}
-	mi := &file_host_v1_host_proto_msgTypes[94]
+	mi := &file_host_v1_host_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7382,7 +7994,7 @@ func (x *CompleteFilesystemImageRequest) String() string {
 func (*CompleteFilesystemImageRequest) ProtoMessage() {}
 
 func (x *CompleteFilesystemImageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[94]
+	mi := &file_host_v1_host_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7395,7 +8007,7 @@ func (x *CompleteFilesystemImageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteFilesystemImageRequest.ProtoReflect.Descriptor instead.
 func (*CompleteFilesystemImageRequest) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{94}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *CompleteFilesystemImageRequest) GetContainerId() string {
@@ -7441,7 +8053,7 @@ type CompleteFilesystemImageResponse struct {
 
 func (x *CompleteFilesystemImageResponse) Reset() {
 	*x = CompleteFilesystemImageResponse{}
-	mi := &file_host_v1_host_proto_msgTypes[95]
+	mi := &file_host_v1_host_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7453,7 +8065,7 @@ func (x *CompleteFilesystemImageResponse) String() string {
 func (*CompleteFilesystemImageResponse) ProtoMessage() {}
 
 func (x *CompleteFilesystemImageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_host_proto_msgTypes[95]
+	mi := &file_host_v1_host_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7466,7 +8078,7 @@ func (x *CompleteFilesystemImageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteFilesystemImageResponse.ProtoReflect.Descriptor instead.
 func (*CompleteFilesystemImageResponse) Descriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{95}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{106}
 }
 
 var File_host_v1_host_proto protoreflect.FileDescriptor
@@ -7540,7 +8152,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\fInterruption\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x129\n" +
 	"\n" +
-	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\xa8\x04\n" +
+	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\xcd\x04\n" +
 	"\x05Hello\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\tR\x06bootId\x127\n" +
 	"\bcapacity\x18\x02 \x01(\v2\x1b.lazycloud.host.v1.CapacityR\bcapacity\x12B\n" +
@@ -7557,7 +8169,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"podAddress\x12'\n" +
 	"\x0fpod_certificate\x18L \x01(\fR\x0epodCertificate\x12'\n" +
 	"\x0fplatform_images\x18n \x03(\tR\x0eplatformImages\x126\n" +
-	"\x17running_platform_images\x18o \x03(\tR\x15runningPlatformImages\"\xbb\x03\n" +
+	"\x17running_platform_images\x18o \x03(\tR\x15runningPlatformImages\x12#\n" +
+	"\rdatabase_host\x18p \x01(\bR\fdatabaseHost\"\xbb\x03\n" +
 	"\x0fContainerReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x127\n" +
 	"\x05phase\x18\x02 \x01(\x0e2!.lazycloud.host.v1.ContainerPhaseR\x05phase\x124\n" +
@@ -7607,7 +8220,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\ttraceback\x18\x03 \x01(\tR\ttraceback\"$\n" +
 	"\x03Ack\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x01 \x01(\tR\tcommandId\"\xf5\x06\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\"\xcd\a\n" +
 	"\rServerMessage\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x129\n" +
@@ -7620,7 +8233,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\anetwork\x18Z \x01(\v2 .lazycloud.host.v1.UpdateNetworkH\x00R\anetwork\x12B\n" +
 	"\bsnapshot\x18[ \x01(\v2$.lazycloud.host.v1.SnapshotContainerH\x00R\bsnapshot\x12U\n" +
 	"\x12publish_filesystem\x18\\ \x01(\v2$.lazycloud.host.v1.PublishFilesystemH\x00R\x11publishFilesystem\x12R\n" +
-	"\x11internal_networks\x18] \x01(\v2#.lazycloud.host.v1.InternalNetworksH\x00R\x10internalNetworks\x12C\n" +
+	"\x11internal_networks\x18] \x01(\v2#.lazycloud.host.v1.InternalNetworksH\x00R\x10internalNetworks\x12V\n" +
+	"\x13resize_block_volume\x18^ \x01(\v2$.lazycloud.host.v1.ResizeBlockVolumeH\x00R\x11resizeBlockVolume\x12C\n" +
 	"\flayer_grants\x18d \x01(\v2\x1e.lazycloud.host.v1.LayerGrantsH\x00R\vlayerGrants\x12L\n" +
 	"\x0fplatform_images\x18n \x01(\v2!.lazycloud.host.v1.PlatformImagesH\x00R\x0eplatformImagesB\x06\n" +
 	"\x04body\"\x86\x01\n" +
@@ -7694,8 +8308,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\ragent_version\x18\x04 \x01(\tR\fagentVersion\x12\x12\n" +
 	"\x04gpus\x18\x05 \x01(\x05R\x04gpus\x12\x18\n" +
 	"\arefused\x18\x06 \x01(\tR\arefused\x12\x1a\n" +
-	"\bupdating\x18\a \x01(\bR\bupdating\"\xf4\n" +
-	"\n" +
+	"\bupdating\x18\a \x01(\bR\bupdating\"\xbc\v\n" +
 	"\x0eStartContainer\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12%\n" +
@@ -7713,7 +8326,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x0eimage_platform\x18\x16 \x01(\tR\rimagePlatform\x122\n" +
 	"\x04http\x18\x1e \x01(\v2\x1e.lazycloud.host.v1.HttpServingR\x04http\x128\n" +
 	"\avolumes\x18( \x03(\v2\x1e.lazycloud.host.v1.VolumeMountR\avolumes\x127\n" +
-	"\x05disks\x18) \x03(\v2!.lazycloud.host.v1.DiskAttachmentR\x05disks\x120\n" +
+	"\x05disks\x18) \x03(\v2!.lazycloud.host.v1.DiskAttachmentR\x05disks\x12F\n" +
+	"\fblock_volume\x18* \x01(\v2#.lazycloud.host.v1.BlockVolumeMountR\vblockVolume\x120\n" +
 	"\x03pod\x18Z \x01(\v2\x1e.lazycloud.host.v1.PodWorkloadR\x03pod\x12\x16\n" +
 	"\x06docker\x18[ \x01(\bR\x06docker\x12<\n" +
 	"\arestore\x18\\ \x01(\v2\".lazycloud.host.v1.SnapshotRestoreR\arestore\x12&\n" +
@@ -7740,7 +8354,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x04auth\x18\x03 \x01(\v2\x1f.lazycloud.host.v1.RegistryAuthR\x04auth\x12\x1a\n" +
 	"\bplatform\x18\x04 \x01(\tR\bplatform\x128\n" +
 	"\x06layers\x18\x05 \x03(\v2 .lazycloud.imagefs.v1.LayerGrantR\x06layers\x12\x18\n" +
-	"\afailure\x18\x06 \x01(\tR\afailure\"\x8d\x02\n" +
+	"\afailure\x18\x06 \x01(\tR\afailure\"\xf8\x02\n" +
 	"\vPodWorkload\x12\x18\n" +
 	"\acommand\x18\x01 \x03(\tR\acommand\x12\x12\n" +
 	"\x04idle\x18\x02 \x01(\bR\x04idle\x12\x14\n" +
@@ -7748,10 +8362,17 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x06health\x18\x04 \x01(\v2\x1e.lazycloud.host.v1.HealthCheckR\x06health\x12.\n" +
 	"\x03ssh\x18\x05 \x01(\v2\x1c.lazycloud.host.v1.SshServerR\x03ssh\x12:\n" +
 	"\anetwork\x18\x06 \x01(\v2 .lazycloud.host.v1.NetworkPolicyR\anetwork\x12\x16\n" +
-	"\x06devbox\x18\a \x01(\bR\x06devbox\"5\n" +
+	"\x06devbox\x18\a \x01(\bR\x06devbox\x12\x1f\n" +
+	"\vstop_signal\x18\b \x01(\tR\n" +
+	"stopSignal\x12,\n" +
+	"\x12stop_grace_seconds\x18\t \x01(\x05R\x10stopGraceSeconds\x12\x1a\n" +
+	"\bdatabase\x18\v \x01(\bR\bdatabase\"\x96\x01\n" +
 	"\vHealthCheck\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
-	"\x04port\x18\x02 \x01(\x05R\x04port\"M\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x18\n" +
+	"\acommand\x18\x03 \x03(\tR\acommand\x12)\n" +
+	"\x10interval_seconds\x18\x04 \x01(\x05R\x0fintervalSeconds\x12\x1a\n" +
+	"\bfailures\x18\x05 \x01(\x05R\bfailures\"M\n" +
 	"\tSshServer\x12\x19\n" +
 	"\bhost_key\x18\x01 \x01(\fR\ahostKey\x12%\n" +
 	"\x0euser_authority\x18\x02 \x01(\tR\ruserAuthority\";\n" +
@@ -7786,7 +8407,14 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x0eDiskAttachment\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
-	"mount_path\x18\x02 \x01(\tR\tmountPath\"`\n" +
+	"mount_path\x18\x02 \x01(\tR\tmountPath\"1\n" +
+	"\x10BlockVolumeMount\x12\x1d\n" +
+	"\n" +
+	"mount_path\x18\x01 \x01(\tR\tmountPath\"g\n" +
+	"\x11ResizeBlockVolume\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\x12\x19\n" +
+	"\bsize_gib\x18\x03 \x01(\x05R\asizeGib\"`\n" +
 	"\vHttpServing\x12/\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1b.lazycloud.host.v1.HttpKindR\x04kind\x12 \n" +
 	"\vconcurrency\x18\x02 \x01(\x05R\vconcurrency\"m\n" +
@@ -7971,7 +8599,28 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\vlease_token\x18\x03 \x01(\fR\n" +
 	"leaseToken\x128\n" +
 	"\afailure\x18\x04 \x01(\v2\x1e.lazycloud.host.v1.DiskFailureR\afailure\"\x1b\n" +
-	"\x19RecordDiskFailureResponse\"W\n" +
+	"\x19RecordDiskFailureResponse\">\n" +
+	"\x19AcquireBlockVolumeRequest\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\"}\n" +
+	"\x1aAcquireBlockVolumeResponse\x12\"\n" +
+	"\rec2_volume_id\x18\x01 \x01(\tR\vec2VolumeId\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\x12%\n" +
+	"\x0eformat_allowed\x18\x03 \x01(\bR\rformatAllowed\"Z\n" +
+	"\x1fReportBlockVolumeMountedRequest\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\"\"\n" +
+	" ReportBlockVolumeMountedResponse\"T\n" +
+	"\x19ReleaseBlockVolumeRequest\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\"\x1c\n" +
+	"\x1aReleaseBlockVolumeResponse\"2\n" +
+	"\x16BlockVolumeGrowFailure\x12\x18\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage\"\xa3\x01\n" +
+	"#RecordBlockVolumeGrowFailureRequest\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x03R\x05epoch\x12C\n" +
+	"\afailure\x18\x03 \x01(\v2).lazycloud.host.v1.BlockVolumeGrowFailureR\afailure\"&\n" +
+	"$RecordBlockVolumeGrowFailureResponse\"W\n" +
 	"\n" +
 	"APIRequest\x125\n" +
 	"\x04head\x18\x01 \x01(\v2!.lazycloud.host.v1.APIRequestHeadR\x04head\x12\x12\n" +
@@ -8037,13 +8686,15 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\treference\x18\x03 \x01(\tR\treference\x12\"\n" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12\x18\n" +
 	"\afailure\x18\x05 \x01(\tR\afailure\"!\n" +
-	"\x1fCompleteFilesystemImageResponse*\xa5\x01\n" +
+	"\x1fCompleteFilesystemImageResponse*\xec\x01\n" +
 	"\x0eContainerPhase\x12\x1f\n" +
 	"\x1bCONTAINER_PHASE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONTAINER_PHASE_PREPARING\x10\x01\x12\x1c\n" +
 	"\x18CONTAINER_PHASE_STARTING\x10\x02\x12\x19\n" +
 	"\x15CONTAINER_PHASE_READY\x10\x03\x12\x1a\n" +
-	"\x16CONTAINER_PHASE_EXITED\x10\x04*\xcc\x01\n" +
+	"\x16CONTAINER_PHASE_EXITED\x10\x04\x12&\n" +
+	"\"CONTAINER_PHASE_WAITING_FOR_VOLUME\x10Z\x12\x1d\n" +
+	"\x19CONTAINER_PHASE_UNHEALTHY\x10[*\xcc\x01\n" +
 	"\n" +
 	"ExitReason\x12\x1b\n" +
 	"\x17EXIT_REASON_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -8081,7 +8732,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\rDiskOperation\x12\x1e\n" +
 	"\x1aDISK_OPERATION_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16DISK_OPERATION_PUBLISH\x10\x01\x12\x1a\n" +
-	"\x16DISK_OPERATION_RELEASE\x10\x022\xda\f\n" +
+	"\x16DISK_OPERATION_RELEASE\x10\x022\xd8\x10\n" +
 	"\vHostService\x12M\n" +
 	"\x06Enroll\x12 .lazycloud.host.v1.EnrollRequest\x1a!.lazycloud.host.v1.EnrollResponse\x12O\n" +
 	"\aSession\x12\x1e.lazycloud.host.v1.HostMessage\x1a .lazycloud.host.v1.ServerMessage(\x010\x01\x12Y\n" +
@@ -8095,7 +8746,11 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\vCollectDisk\x12%.lazycloud.host.v1.CollectDiskRequest\x1a&.lazycloud.host.v1.CollectDiskResponse\x12b\n" +
 	"\rGrantDiskRead\x12'.lazycloud.host.v1.GrantDiskReadRequest\x1a(.lazycloud.host.v1.GrantDiskReadResponse\x12\\\n" +
 	"\vReleaseDisk\x12%.lazycloud.host.v1.ReleaseDiskRequest\x1a&.lazycloud.host.v1.ReleaseDiskResponse\x12n\n" +
-	"\x11RecordDiskFailure\x12+.lazycloud.host.v1.RecordDiskFailureRequest\x1a,.lazycloud.host.v1.RecordDiskFailureResponse\x12Q\n" +
+	"\x11RecordDiskFailure\x12+.lazycloud.host.v1.RecordDiskFailureRequest\x1a,.lazycloud.host.v1.RecordDiskFailureResponse\x12q\n" +
+	"\x12AcquireBlockVolume\x12,.lazycloud.host.v1.AcquireBlockVolumeRequest\x1a-.lazycloud.host.v1.AcquireBlockVolumeResponse\x12\x83\x01\n" +
+	"\x18ReportBlockVolumeMounted\x122.lazycloud.host.v1.ReportBlockVolumeMountedRequest\x1a3.lazycloud.host.v1.ReportBlockVolumeMountedResponse\x12q\n" +
+	"\x12ReleaseBlockVolume\x12,.lazycloud.host.v1.ReleaseBlockVolumeRequest\x1a-.lazycloud.host.v1.ReleaseBlockVolumeResponse\x12\x8f\x01\n" +
+	"\x1cRecordBlockVolumeGrowFailure\x126.lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest\x1a7.lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse\x12Q\n" +
 	"\fContainerAPI\x12\x1d.lazycloud.host.v1.APIRequest\x1a\x1e.lazycloud.host.v1.APIResponse(\x010\x01\x12q\n" +
 	"\x12CompleteImageBuild\x12,.lazycloud.host.v1.CompleteImageBuildRequest\x1a-.lazycloud.host.v1.CompleteImageBuildResponse\x12w\n" +
 	"\x14AppendImageBuildLogs\x12..lazycloud.host.v1.AppendImageBuildLogsRequest\x1a/.lazycloud.host.v1.AppendImageBuildLogsResponse\x12k\n" +
@@ -8115,130 +8770,141 @@ func file_host_v1_host_proto_rawDescGZIP() []byte {
 }
 
 var file_host_v1_host_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_host_v1_host_proto_msgTypes = make([]protoimpl.MessageInfo, 101)
+var file_host_v1_host_proto_msgTypes = make([]protoimpl.MessageInfo, 112)
 var file_host_v1_host_proto_goTypes = []any{
-	(ContainerPhase)(0),                     // 0: lazycloud.host.v1.ContainerPhase
-	(ExitReason)(0),                         // 1: lazycloud.host.v1.ExitReason
-	(StartupStageKind)(0),                   // 2: lazycloud.host.v1.StartupStageKind
-	(HttpKind)(0),                           // 3: lazycloud.host.v1.HttpKind
-	(PayloadEncoding)(0),                    // 4: lazycloud.host.v1.PayloadEncoding
-	(AttemptFailureKind)(0),                 // 5: lazycloud.host.v1.AttemptFailureKind
-	(LogStream)(0),                          // 6: lazycloud.host.v1.LogStream
-	(DiskOperation)(0),                      // 7: lazycloud.host.v1.DiskOperation
-	(*EnrollRequest)(nil),                   // 8: lazycloud.host.v1.EnrollRequest
-	(*PreflightCheck)(nil),                  // 9: lazycloud.host.v1.PreflightCheck
-	(*CloudIdentity)(nil),                   // 10: lazycloud.host.v1.CloudIdentity
-	(*EnrollResponse)(nil),                  // 11: lazycloud.host.v1.EnrollResponse
-	(*Capacity)(nil),                        // 12: lazycloud.host.v1.Capacity
-	(*HostMessage)(nil),                     // 13: lazycloud.host.v1.HostMessage
-	(*PodConnections)(nil),                  // 14: lazycloud.host.v1.PodConnections
-	(*Traces)(nil),                          // 15: lazycloud.host.v1.Traces
-	(*StartupTrace)(nil),                    // 16: lazycloud.host.v1.StartupTrace
-	(*ImageTrace)(nil),                      // 17: lazycloud.host.v1.ImageTrace
-	(*ContainerVolumeTrace)(nil),            // 18: lazycloud.host.v1.ContainerVolumeTrace
-	(*VolumeTrace)(nil),                     // 19: lazycloud.host.v1.VolumeTrace
-	(*Interruption)(nil),                    // 20: lazycloud.host.v1.Interruption
-	(*Hello)(nil),                           // 21: lazycloud.host.v1.Hello
-	(*ContainerReport)(nil),                 // 22: lazycloud.host.v1.ContainerReport
-	(*StartupStage)(nil),                    // 23: lazycloud.host.v1.StartupStage
-	(*ContainerMetrics)(nil),                // 24: lazycloud.host.v1.ContainerMetrics
-	(*ContainerSample)(nil),                 // 25: lazycloud.host.v1.ContainerSample
-	(*GPUSample)(nil),                       // 26: lazycloud.host.v1.GPUSample
-	(*ContainerExit)(nil),                   // 27: lazycloud.host.v1.ContainerExit
-	(*RunnerError)(nil),                     // 28: lazycloud.host.v1.RunnerError
-	(*Ack)(nil),                             // 29: lazycloud.host.v1.Ack
-	(*ServerMessage)(nil),                   // 30: lazycloud.host.v1.ServerMessage
-	(*UpdateNetwork)(nil),                   // 31: lazycloud.host.v1.UpdateNetwork
-	(*InternalNetworks)(nil),                // 32: lazycloud.host.v1.InternalNetworks
-	(*InternalNetwork)(nil),                 // 33: lazycloud.host.v1.InternalNetwork
-	(*InternalPod)(nil),                     // 34: lazycloud.host.v1.InternalPod
-	(*SnapshotContainer)(nil),               // 35: lazycloud.host.v1.SnapshotContainer
-	(*ReadinessProbe)(nil),                  // 36: lazycloud.host.v1.ReadinessProbe
-	(*PublishFilesystem)(nil),               // 37: lazycloud.host.v1.PublishFilesystem
-	(*StorageGrant)(nil),                    // 38: lazycloud.host.v1.StorageGrant
-	(*UpdateAgent)(nil),                     // 39: lazycloud.host.v1.UpdateAgent
-	(*PrepareReserve)(nil),                  // 40: lazycloud.host.v1.PrepareReserve
-	(*ReserveReady)(nil),                    // 41: lazycloud.host.v1.ReserveReady
-	(*StartContainer)(nil),                  // 42: lazycloud.host.v1.StartContainer
-	(*LayerGrants)(nil),                     // 43: lazycloud.host.v1.LayerGrants
-	(*PlatformImages)(nil),                  // 44: lazycloud.host.v1.PlatformImages
-	(*PlatformImage)(nil),                   // 45: lazycloud.host.v1.PlatformImage
-	(*PodWorkload)(nil),                     // 46: lazycloud.host.v1.PodWorkload
-	(*HealthCheck)(nil),                     // 47: lazycloud.host.v1.HealthCheck
-	(*SshServer)(nil),                       // 48: lazycloud.host.v1.SshServer
-	(*NetworkPolicy)(nil),                   // 49: lazycloud.host.v1.NetworkPolicy
-	(*SnapshotRestore)(nil),                 // 50: lazycloud.host.v1.SnapshotRestore
-	(*VolumeMount)(nil),                     // 51: lazycloud.host.v1.VolumeMount
-	(*PlatformVolume)(nil),                  // 52: lazycloud.host.v1.PlatformVolume
-	(*CloudBucket)(nil),                     // 53: lazycloud.host.v1.CloudBucket
-	(*DiskAttachment)(nil),                  // 54: lazycloud.host.v1.DiskAttachment
-	(*HttpServing)(nil),                     // 55: lazycloud.host.v1.HttpServing
-	(*RegistryAuth)(nil),                    // 56: lazycloud.host.v1.RegistryAuth
-	(*ImageBuild)(nil),                      // 57: lazycloud.host.v1.ImageBuild
-	(*Source)(nil),                          // 58: lazycloud.host.v1.Source
-	(*Resources)(nil),                       // 59: lazycloud.host.v1.Resources
-	(*FunctionWorkload)(nil),                // 60: lazycloud.host.v1.FunctionWorkload
-	(*LifecycleHooks)(nil),                  // 61: lazycloud.host.v1.LifecycleHooks
-	(*StopContainer)(nil),                   // 62: lazycloud.host.v1.StopContainer
-	(*CancelAttempt)(nil),                   // 63: lazycloud.host.v1.CancelAttempt
-	(*ClaimTasksRequest)(nil),               // 64: lazycloud.host.v1.ClaimTasksRequest
-	(*ClaimTasksResponse)(nil),              // 65: lazycloud.host.v1.ClaimTasksResponse
-	(*ClaimedTask)(nil),                     // 66: lazycloud.host.v1.ClaimedTask
-	(*DependencyResult)(nil),                // 67: lazycloud.host.v1.DependencyResult
-	(*CompleteTaskRequest)(nil),             // 68: lazycloud.host.v1.CompleteTaskRequest
-	(*TaskSuccess)(nil),                     // 69: lazycloud.host.v1.TaskSuccess
-	(*TaskFailure)(nil),                     // 70: lazycloud.host.v1.TaskFailure
-	(*CompleteTaskResponse)(nil),            // 71: lazycloud.host.v1.CompleteTaskResponse
-	(*AppendLogsRequest)(nil),               // 72: lazycloud.host.v1.AppendLogsRequest
-	(*LogLine)(nil),                         // 73: lazycloud.host.v1.LogLine
-	(*AppendLogsResponse)(nil),              // 74: lazycloud.host.v1.AppendLogsResponse
-	(*AcquireDiskRequest)(nil),              // 75: lazycloud.host.v1.AcquireDiskRequest
-	(*AcquireDiskResponse)(nil),             // 76: lazycloud.host.v1.AcquireDiskResponse
-	(*DiskGeneration)(nil),                  // 77: lazycloud.host.v1.DiskGeneration
-	(*RecordDiskGenerationRequest)(nil),     // 78: lazycloud.host.v1.RecordDiskGenerationRequest
-	(*RecordDiskGenerationResponse)(nil),    // 79: lazycloud.host.v1.RecordDiskGenerationResponse
-	(*CollectDiskRequest)(nil),              // 80: lazycloud.host.v1.CollectDiskRequest
-	(*CollectDiskResponse)(nil),             // 81: lazycloud.host.v1.CollectDiskResponse
-	(*GrantDiskReadRequest)(nil),            // 82: lazycloud.host.v1.GrantDiskReadRequest
-	(*GrantDiskReadResponse)(nil),           // 83: lazycloud.host.v1.GrantDiskReadResponse
-	(*ReleaseDiskRequest)(nil),              // 84: lazycloud.host.v1.ReleaseDiskRequest
-	(*ReleaseDiskResponse)(nil),             // 85: lazycloud.host.v1.ReleaseDiskResponse
-	(*DiskFailure)(nil),                     // 86: lazycloud.host.v1.DiskFailure
-	(*RecordDiskFailureRequest)(nil),        // 87: lazycloud.host.v1.RecordDiskFailureRequest
-	(*RecordDiskFailureResponse)(nil),       // 88: lazycloud.host.v1.RecordDiskFailureResponse
-	(*APIRequest)(nil),                      // 89: lazycloud.host.v1.APIRequest
-	(*APIRequestHead)(nil),                  // 90: lazycloud.host.v1.APIRequestHead
-	(*APIResponse)(nil),                     // 91: lazycloud.host.v1.APIResponse
-	(*CompleteImageBuildRequest)(nil),       // 92: lazycloud.host.v1.CompleteImageBuildRequest
-	(*CompleteImageBuildResponse)(nil),      // 93: lazycloud.host.v1.CompleteImageBuildResponse
-	(*LayerUpload)(nil),                     // 94: lazycloud.host.v1.LayerUpload
-	(*ConvertedLayer)(nil),                  // 95: lazycloud.host.v1.ConvertedLayer
-	(*UploadedLayer)(nil),                   // 96: lazycloud.host.v1.UploadedLayer
-	(*AppendImageBuildLogsRequest)(nil),     // 97: lazycloud.host.v1.AppendImageBuildLogsRequest
-	(*BuildLogLine)(nil),                    // 98: lazycloud.host.v1.BuildLogLine
-	(*AppendImageBuildLogsResponse)(nil),    // 99: lazycloud.host.v1.AppendImageBuildLogsResponse
-	(*CompleteSnapshotRequest)(nil),         // 100: lazycloud.host.v1.CompleteSnapshotRequest
-	(*CompleteSnapshotResponse)(nil),        // 101: lazycloud.host.v1.CompleteSnapshotResponse
-	(*CompleteFilesystemImageRequest)(nil),  // 102: lazycloud.host.v1.CompleteFilesystemImageRequest
-	(*CompleteFilesystemImageResponse)(nil), // 103: lazycloud.host.v1.CompleteFilesystemImageResponse
-	nil,                                     // 104: lazycloud.host.v1.CloudIdentity.HeadersEntry
-	nil,                                     // 105: lazycloud.host.v1.StartContainer.EnvironmentEntry
-	nil,                                     // 106: lazycloud.host.v1.StartContainer.SecretsEntry
-	nil,                                     // 107: lazycloud.host.v1.ImageBuild.RegistryAuthEntry
-	nil,                                     // 108: lazycloud.host.v1.ImageBuild.SecretsEntry
-	(*imagefsproto.FrameRead)(nil),          // 109: lazycloud.imagefs.v1.FrameRead
-	(*imagefsproto.VolumeRead)(nil),         // 110: lazycloud.imagefs.v1.VolumeRead
-	(*timestamppb.Timestamp)(nil),           // 111: google.protobuf.Timestamp
-	(*imagefsproto.LayerGrant)(nil),         // 112: lazycloud.imagefs.v1.LayerGrant
-	(*imagefsproto.BucketGrant)(nil),        // 113: lazycloud.imagefs.v1.BucketGrant
-	(*Header)(nil),                          // 114: lazycloud.host.v1.Header
-	(*ResponseHead)(nil),                    // 115: lazycloud.host.v1.ResponseHead
+	(ContainerPhase)(0),                          // 0: lazycloud.host.v1.ContainerPhase
+	(ExitReason)(0),                              // 1: lazycloud.host.v1.ExitReason
+	(StartupStageKind)(0),                        // 2: lazycloud.host.v1.StartupStageKind
+	(HttpKind)(0),                                // 3: lazycloud.host.v1.HttpKind
+	(PayloadEncoding)(0),                         // 4: lazycloud.host.v1.PayloadEncoding
+	(AttemptFailureKind)(0),                      // 5: lazycloud.host.v1.AttemptFailureKind
+	(LogStream)(0),                               // 6: lazycloud.host.v1.LogStream
+	(DiskOperation)(0),                           // 7: lazycloud.host.v1.DiskOperation
+	(*EnrollRequest)(nil),                        // 8: lazycloud.host.v1.EnrollRequest
+	(*PreflightCheck)(nil),                       // 9: lazycloud.host.v1.PreflightCheck
+	(*CloudIdentity)(nil),                        // 10: lazycloud.host.v1.CloudIdentity
+	(*EnrollResponse)(nil),                       // 11: lazycloud.host.v1.EnrollResponse
+	(*Capacity)(nil),                             // 12: lazycloud.host.v1.Capacity
+	(*HostMessage)(nil),                          // 13: lazycloud.host.v1.HostMessage
+	(*PodConnections)(nil),                       // 14: lazycloud.host.v1.PodConnections
+	(*Traces)(nil),                               // 15: lazycloud.host.v1.Traces
+	(*StartupTrace)(nil),                         // 16: lazycloud.host.v1.StartupTrace
+	(*ImageTrace)(nil),                           // 17: lazycloud.host.v1.ImageTrace
+	(*ContainerVolumeTrace)(nil),                 // 18: lazycloud.host.v1.ContainerVolumeTrace
+	(*VolumeTrace)(nil),                          // 19: lazycloud.host.v1.VolumeTrace
+	(*Interruption)(nil),                         // 20: lazycloud.host.v1.Interruption
+	(*Hello)(nil),                                // 21: lazycloud.host.v1.Hello
+	(*ContainerReport)(nil),                      // 22: lazycloud.host.v1.ContainerReport
+	(*StartupStage)(nil),                         // 23: lazycloud.host.v1.StartupStage
+	(*ContainerMetrics)(nil),                     // 24: lazycloud.host.v1.ContainerMetrics
+	(*ContainerSample)(nil),                      // 25: lazycloud.host.v1.ContainerSample
+	(*GPUSample)(nil),                            // 26: lazycloud.host.v1.GPUSample
+	(*ContainerExit)(nil),                        // 27: lazycloud.host.v1.ContainerExit
+	(*RunnerError)(nil),                          // 28: lazycloud.host.v1.RunnerError
+	(*Ack)(nil),                                  // 29: lazycloud.host.v1.Ack
+	(*ServerMessage)(nil),                        // 30: lazycloud.host.v1.ServerMessage
+	(*UpdateNetwork)(nil),                        // 31: lazycloud.host.v1.UpdateNetwork
+	(*InternalNetworks)(nil),                     // 32: lazycloud.host.v1.InternalNetworks
+	(*InternalNetwork)(nil),                      // 33: lazycloud.host.v1.InternalNetwork
+	(*InternalPod)(nil),                          // 34: lazycloud.host.v1.InternalPod
+	(*SnapshotContainer)(nil),                    // 35: lazycloud.host.v1.SnapshotContainer
+	(*ReadinessProbe)(nil),                       // 36: lazycloud.host.v1.ReadinessProbe
+	(*PublishFilesystem)(nil),                    // 37: lazycloud.host.v1.PublishFilesystem
+	(*StorageGrant)(nil),                         // 38: lazycloud.host.v1.StorageGrant
+	(*UpdateAgent)(nil),                          // 39: lazycloud.host.v1.UpdateAgent
+	(*PrepareReserve)(nil),                       // 40: lazycloud.host.v1.PrepareReserve
+	(*ReserveReady)(nil),                         // 41: lazycloud.host.v1.ReserveReady
+	(*StartContainer)(nil),                       // 42: lazycloud.host.v1.StartContainer
+	(*LayerGrants)(nil),                          // 43: lazycloud.host.v1.LayerGrants
+	(*PlatformImages)(nil),                       // 44: lazycloud.host.v1.PlatformImages
+	(*PlatformImage)(nil),                        // 45: lazycloud.host.v1.PlatformImage
+	(*PodWorkload)(nil),                          // 46: lazycloud.host.v1.PodWorkload
+	(*HealthCheck)(nil),                          // 47: lazycloud.host.v1.HealthCheck
+	(*SshServer)(nil),                            // 48: lazycloud.host.v1.SshServer
+	(*NetworkPolicy)(nil),                        // 49: lazycloud.host.v1.NetworkPolicy
+	(*SnapshotRestore)(nil),                      // 50: lazycloud.host.v1.SnapshotRestore
+	(*VolumeMount)(nil),                          // 51: lazycloud.host.v1.VolumeMount
+	(*PlatformVolume)(nil),                       // 52: lazycloud.host.v1.PlatformVolume
+	(*CloudBucket)(nil),                          // 53: lazycloud.host.v1.CloudBucket
+	(*DiskAttachment)(nil),                       // 54: lazycloud.host.v1.DiskAttachment
+	(*BlockVolumeMount)(nil),                     // 55: lazycloud.host.v1.BlockVolumeMount
+	(*ResizeBlockVolume)(nil),                    // 56: lazycloud.host.v1.ResizeBlockVolume
+	(*HttpServing)(nil),                          // 57: lazycloud.host.v1.HttpServing
+	(*RegistryAuth)(nil),                         // 58: lazycloud.host.v1.RegistryAuth
+	(*ImageBuild)(nil),                           // 59: lazycloud.host.v1.ImageBuild
+	(*Source)(nil),                               // 60: lazycloud.host.v1.Source
+	(*Resources)(nil),                            // 61: lazycloud.host.v1.Resources
+	(*FunctionWorkload)(nil),                     // 62: lazycloud.host.v1.FunctionWorkload
+	(*LifecycleHooks)(nil),                       // 63: lazycloud.host.v1.LifecycleHooks
+	(*StopContainer)(nil),                        // 64: lazycloud.host.v1.StopContainer
+	(*CancelAttempt)(nil),                        // 65: lazycloud.host.v1.CancelAttempt
+	(*ClaimTasksRequest)(nil),                    // 66: lazycloud.host.v1.ClaimTasksRequest
+	(*ClaimTasksResponse)(nil),                   // 67: lazycloud.host.v1.ClaimTasksResponse
+	(*ClaimedTask)(nil),                          // 68: lazycloud.host.v1.ClaimedTask
+	(*DependencyResult)(nil),                     // 69: lazycloud.host.v1.DependencyResult
+	(*CompleteTaskRequest)(nil),                  // 70: lazycloud.host.v1.CompleteTaskRequest
+	(*TaskSuccess)(nil),                          // 71: lazycloud.host.v1.TaskSuccess
+	(*TaskFailure)(nil),                          // 72: lazycloud.host.v1.TaskFailure
+	(*CompleteTaskResponse)(nil),                 // 73: lazycloud.host.v1.CompleteTaskResponse
+	(*AppendLogsRequest)(nil),                    // 74: lazycloud.host.v1.AppendLogsRequest
+	(*LogLine)(nil),                              // 75: lazycloud.host.v1.LogLine
+	(*AppendLogsResponse)(nil),                   // 76: lazycloud.host.v1.AppendLogsResponse
+	(*AcquireDiskRequest)(nil),                   // 77: lazycloud.host.v1.AcquireDiskRequest
+	(*AcquireDiskResponse)(nil),                  // 78: lazycloud.host.v1.AcquireDiskResponse
+	(*DiskGeneration)(nil),                       // 79: lazycloud.host.v1.DiskGeneration
+	(*RecordDiskGenerationRequest)(nil),          // 80: lazycloud.host.v1.RecordDiskGenerationRequest
+	(*RecordDiskGenerationResponse)(nil),         // 81: lazycloud.host.v1.RecordDiskGenerationResponse
+	(*CollectDiskRequest)(nil),                   // 82: lazycloud.host.v1.CollectDiskRequest
+	(*CollectDiskResponse)(nil),                  // 83: lazycloud.host.v1.CollectDiskResponse
+	(*GrantDiskReadRequest)(nil),                 // 84: lazycloud.host.v1.GrantDiskReadRequest
+	(*GrantDiskReadResponse)(nil),                // 85: lazycloud.host.v1.GrantDiskReadResponse
+	(*ReleaseDiskRequest)(nil),                   // 86: lazycloud.host.v1.ReleaseDiskRequest
+	(*ReleaseDiskResponse)(nil),                  // 87: lazycloud.host.v1.ReleaseDiskResponse
+	(*DiskFailure)(nil),                          // 88: lazycloud.host.v1.DiskFailure
+	(*RecordDiskFailureRequest)(nil),             // 89: lazycloud.host.v1.RecordDiskFailureRequest
+	(*RecordDiskFailureResponse)(nil),            // 90: lazycloud.host.v1.RecordDiskFailureResponse
+	(*AcquireBlockVolumeRequest)(nil),            // 91: lazycloud.host.v1.AcquireBlockVolumeRequest
+	(*AcquireBlockVolumeResponse)(nil),           // 92: lazycloud.host.v1.AcquireBlockVolumeResponse
+	(*ReportBlockVolumeMountedRequest)(nil),      // 93: lazycloud.host.v1.ReportBlockVolumeMountedRequest
+	(*ReportBlockVolumeMountedResponse)(nil),     // 94: lazycloud.host.v1.ReportBlockVolumeMountedResponse
+	(*ReleaseBlockVolumeRequest)(nil),            // 95: lazycloud.host.v1.ReleaseBlockVolumeRequest
+	(*ReleaseBlockVolumeResponse)(nil),           // 96: lazycloud.host.v1.ReleaseBlockVolumeResponse
+	(*BlockVolumeGrowFailure)(nil),               // 97: lazycloud.host.v1.BlockVolumeGrowFailure
+	(*RecordBlockVolumeGrowFailureRequest)(nil),  // 98: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
+	(*RecordBlockVolumeGrowFailureResponse)(nil), // 99: lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
+	(*APIRequest)(nil),                           // 100: lazycloud.host.v1.APIRequest
+	(*APIRequestHead)(nil),                       // 101: lazycloud.host.v1.APIRequestHead
+	(*APIResponse)(nil),                          // 102: lazycloud.host.v1.APIResponse
+	(*CompleteImageBuildRequest)(nil),            // 103: lazycloud.host.v1.CompleteImageBuildRequest
+	(*CompleteImageBuildResponse)(nil),           // 104: lazycloud.host.v1.CompleteImageBuildResponse
+	(*LayerUpload)(nil),                          // 105: lazycloud.host.v1.LayerUpload
+	(*ConvertedLayer)(nil),                       // 106: lazycloud.host.v1.ConvertedLayer
+	(*UploadedLayer)(nil),                        // 107: lazycloud.host.v1.UploadedLayer
+	(*AppendImageBuildLogsRequest)(nil),          // 108: lazycloud.host.v1.AppendImageBuildLogsRequest
+	(*BuildLogLine)(nil),                         // 109: lazycloud.host.v1.BuildLogLine
+	(*AppendImageBuildLogsResponse)(nil),         // 110: lazycloud.host.v1.AppendImageBuildLogsResponse
+	(*CompleteSnapshotRequest)(nil),              // 111: lazycloud.host.v1.CompleteSnapshotRequest
+	(*CompleteSnapshotResponse)(nil),             // 112: lazycloud.host.v1.CompleteSnapshotResponse
+	(*CompleteFilesystemImageRequest)(nil),       // 113: lazycloud.host.v1.CompleteFilesystemImageRequest
+	(*CompleteFilesystemImageResponse)(nil),      // 114: lazycloud.host.v1.CompleteFilesystemImageResponse
+	nil,                                          // 115: lazycloud.host.v1.CloudIdentity.HeadersEntry
+	nil,                                          // 116: lazycloud.host.v1.StartContainer.EnvironmentEntry
+	nil,                                          // 117: lazycloud.host.v1.StartContainer.SecretsEntry
+	nil,                                          // 118: lazycloud.host.v1.ImageBuild.RegistryAuthEntry
+	nil,                                          // 119: lazycloud.host.v1.ImageBuild.SecretsEntry
+	(*imagefsproto.FrameRead)(nil),               // 120: lazycloud.imagefs.v1.FrameRead
+	(*imagefsproto.VolumeRead)(nil),              // 121: lazycloud.imagefs.v1.VolumeRead
+	(*timestamppb.Timestamp)(nil),                // 122: google.protobuf.Timestamp
+	(*imagefsproto.LayerGrant)(nil),              // 123: lazycloud.imagefs.v1.LayerGrant
+	(*imagefsproto.BucketGrant)(nil),             // 124: lazycloud.imagefs.v1.BucketGrant
+	(*Header)(nil),                               // 125: lazycloud.host.v1.Header
+	(*ResponseHead)(nil),                         // 126: lazycloud.host.v1.ResponseHead
 }
 var file_host_v1_host_proto_depIdxs = []int32{
 	12,  // 0: lazycloud.host.v1.EnrollRequest.capacity:type_name -> lazycloud.host.v1.Capacity
 	9,   // 1: lazycloud.host.v1.EnrollRequest.preflight:type_name -> lazycloud.host.v1.PreflightCheck
 	10,  // 2: lazycloud.host.v1.EnrollRequest.cloud_identity:type_name -> lazycloud.host.v1.CloudIdentity
-	104, // 3: lazycloud.host.v1.CloudIdentity.headers:type_name -> lazycloud.host.v1.CloudIdentity.HeadersEntry
+	115, // 3: lazycloud.host.v1.CloudIdentity.headers:type_name -> lazycloud.host.v1.CloudIdentity.HeadersEntry
 	21,  // 4: lazycloud.host.v1.HostMessage.hello:type_name -> lazycloud.host.v1.Hello
 	22,  // 5: lazycloud.host.v1.HostMessage.container:type_name -> lazycloud.host.v1.ContainerReport
 	29,  // 6: lazycloud.host.v1.HostMessage.ack:type_name -> lazycloud.host.v1.Ack
@@ -8250,26 +8916,26 @@ var file_host_v1_host_proto_depIdxs = []int32{
 	15,  // 12: lazycloud.host.v1.HostMessage.traces:type_name -> lazycloud.host.v1.Traces
 	14,  // 13: lazycloud.host.v1.HostMessage.pod_connections:type_name -> lazycloud.host.v1.PodConnections
 	17,  // 14: lazycloud.host.v1.StartupTrace.trace:type_name -> lazycloud.host.v1.ImageTrace
-	109, // 15: lazycloud.host.v1.ImageTrace.reads:type_name -> lazycloud.imagefs.v1.FrameRead
-	110, // 16: lazycloud.host.v1.ContainerVolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
-	110, // 17: lazycloud.host.v1.VolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
-	111, // 18: lazycloud.host.v1.Interruption.reclaim_at:type_name -> google.protobuf.Timestamp
+	120, // 15: lazycloud.host.v1.ImageTrace.reads:type_name -> lazycloud.imagefs.v1.FrameRead
+	121, // 16: lazycloud.host.v1.ContainerVolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
+	121, // 17: lazycloud.host.v1.VolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
+	122, // 18: lazycloud.host.v1.Interruption.reclaim_at:type_name -> google.protobuf.Timestamp
 	12,  // 19: lazycloud.host.v1.Hello.capacity:type_name -> lazycloud.host.v1.Capacity
 	22,  // 20: lazycloud.host.v1.Hello.containers:type_name -> lazycloud.host.v1.ContainerReport
 	0,   // 21: lazycloud.host.v1.ContainerReport.phase:type_name -> lazycloud.host.v1.ContainerPhase
 	27,  // 22: lazycloud.host.v1.ContainerReport.exit:type_name -> lazycloud.host.v1.ContainerExit
-	111, // 23: lazycloud.host.v1.ContainerReport.observed_at:type_name -> google.protobuf.Timestamp
+	122, // 23: lazycloud.host.v1.ContainerReport.observed_at:type_name -> google.protobuf.Timestamp
 	23,  // 24: lazycloud.host.v1.ContainerReport.startup:type_name -> lazycloud.host.v1.StartupStage
 	2,   // 25: lazycloud.host.v1.StartupStage.kind:type_name -> lazycloud.host.v1.StartupStageKind
-	111, // 26: lazycloud.host.v1.StartupStage.started_at:type_name -> google.protobuf.Timestamp
-	111, // 27: lazycloud.host.v1.StartupStage.finished_at:type_name -> google.protobuf.Timestamp
+	122, // 26: lazycloud.host.v1.StartupStage.started_at:type_name -> google.protobuf.Timestamp
+	122, // 27: lazycloud.host.v1.StartupStage.finished_at:type_name -> google.protobuf.Timestamp
 	25,  // 28: lazycloud.host.v1.ContainerMetrics.samples:type_name -> lazycloud.host.v1.ContainerSample
 	26,  // 29: lazycloud.host.v1.ContainerSample.gpus:type_name -> lazycloud.host.v1.GPUSample
 	1,   // 30: lazycloud.host.v1.ContainerExit.reason:type_name -> lazycloud.host.v1.ExitReason
 	28,  // 31: lazycloud.host.v1.ContainerExit.error:type_name -> lazycloud.host.v1.RunnerError
 	42,  // 32: lazycloud.host.v1.ServerMessage.start:type_name -> lazycloud.host.v1.StartContainer
-	62,  // 33: lazycloud.host.v1.ServerMessage.stop:type_name -> lazycloud.host.v1.StopContainer
-	63,  // 34: lazycloud.host.v1.ServerMessage.cancel:type_name -> lazycloud.host.v1.CancelAttempt
+	64,  // 33: lazycloud.host.v1.ServerMessage.stop:type_name -> lazycloud.host.v1.StopContainer
+	65,  // 34: lazycloud.host.v1.ServerMessage.cancel:type_name -> lazycloud.host.v1.CancelAttempt
 	38,  // 35: lazycloud.host.v1.ServerMessage.storage_grant:type_name -> lazycloud.host.v1.StorageGrant
 	39,  // 36: lazycloud.host.v1.ServerMessage.update:type_name -> lazycloud.host.v1.UpdateAgent
 	40,  // 37: lazycloud.host.v1.ServerMessage.prepare_reserve:type_name -> lazycloud.host.v1.PrepareReserve
@@ -8277,112 +8943,123 @@ var file_host_v1_host_proto_depIdxs = []int32{
 	35,  // 39: lazycloud.host.v1.ServerMessage.snapshot:type_name -> lazycloud.host.v1.SnapshotContainer
 	37,  // 40: lazycloud.host.v1.ServerMessage.publish_filesystem:type_name -> lazycloud.host.v1.PublishFilesystem
 	32,  // 41: lazycloud.host.v1.ServerMessage.internal_networks:type_name -> lazycloud.host.v1.InternalNetworks
-	43,  // 42: lazycloud.host.v1.ServerMessage.layer_grants:type_name -> lazycloud.host.v1.LayerGrants
-	44,  // 43: lazycloud.host.v1.ServerMessage.platform_images:type_name -> lazycloud.host.v1.PlatformImages
-	49,  // 44: lazycloud.host.v1.UpdateNetwork.policy:type_name -> lazycloud.host.v1.NetworkPolicy
-	33,  // 45: lazycloud.host.v1.InternalNetworks.networks:type_name -> lazycloud.host.v1.InternalNetwork
-	34,  // 46: lazycloud.host.v1.InternalNetwork.pods:type_name -> lazycloud.host.v1.InternalPod
-	111, // 47: lazycloud.host.v1.SnapshotContainer.deadline:type_name -> google.protobuf.Timestamp
-	36,  // 48: lazycloud.host.v1.SnapshotContainer.ready:type_name -> lazycloud.host.v1.ReadinessProbe
-	56,  // 49: lazycloud.host.v1.PublishFilesystem.registry_auth:type_name -> lazycloud.host.v1.RegistryAuth
-	111, // 50: lazycloud.host.v1.PublishFilesystem.deadline:type_name -> google.protobuf.Timestamp
-	111, // 51: lazycloud.host.v1.StorageGrant.expires_at:type_name -> google.protobuf.Timestamp
-	58,  // 52: lazycloud.host.v1.StartContainer.source:type_name -> lazycloud.host.v1.Source
-	59,  // 53: lazycloud.host.v1.StartContainer.resources:type_name -> lazycloud.host.v1.Resources
-	60,  // 54: lazycloud.host.v1.StartContainer.function:type_name -> lazycloud.host.v1.FunctionWorkload
-	105, // 55: lazycloud.host.v1.StartContainer.environment:type_name -> lazycloud.host.v1.StartContainer.EnvironmentEntry
-	106, // 56: lazycloud.host.v1.StartContainer.secrets:type_name -> lazycloud.host.v1.StartContainer.SecretsEntry
-	56,  // 57: lazycloud.host.v1.StartContainer.image_auth:type_name -> lazycloud.host.v1.RegistryAuth
-	57,  // 58: lazycloud.host.v1.StartContainer.build:type_name -> lazycloud.host.v1.ImageBuild
-	55,  // 59: lazycloud.host.v1.StartContainer.http:type_name -> lazycloud.host.v1.HttpServing
-	51,  // 60: lazycloud.host.v1.StartContainer.volumes:type_name -> lazycloud.host.v1.VolumeMount
-	54,  // 61: lazycloud.host.v1.StartContainer.disks:type_name -> lazycloud.host.v1.DiskAttachment
-	46,  // 62: lazycloud.host.v1.StartContainer.pod:type_name -> lazycloud.host.v1.PodWorkload
-	50,  // 63: lazycloud.host.v1.StartContainer.restore:type_name -> lazycloud.host.v1.SnapshotRestore
-	112, // 64: lazycloud.host.v1.StartContainer.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	17,  // 65: lazycloud.host.v1.StartContainer.prefetch:type_name -> lazycloud.host.v1.ImageTrace
-	19,  // 66: lazycloud.host.v1.StartContainer.volume_trace:type_name -> lazycloud.host.v1.VolumeTrace
-	112, // 67: lazycloud.host.v1.LayerGrants.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	45,  // 68: lazycloud.host.v1.PlatformImages.images:type_name -> lazycloud.host.v1.PlatformImage
-	56,  // 69: lazycloud.host.v1.PlatformImage.auth:type_name -> lazycloud.host.v1.RegistryAuth
-	112, // 70: lazycloud.host.v1.PlatformImage.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	47,  // 71: lazycloud.host.v1.PodWorkload.health:type_name -> lazycloud.host.v1.HealthCheck
-	48,  // 72: lazycloud.host.v1.PodWorkload.ssh:type_name -> lazycloud.host.v1.SshServer
-	49,  // 73: lazycloud.host.v1.PodWorkload.network:type_name -> lazycloud.host.v1.NetworkPolicy
-	52,  // 74: lazycloud.host.v1.VolumeMount.volume:type_name -> lazycloud.host.v1.PlatformVolume
-	53,  // 75: lazycloud.host.v1.VolumeMount.cloud_bucket:type_name -> lazycloud.host.v1.CloudBucket
-	3,   // 76: lazycloud.host.v1.HttpServing.kind:type_name -> lazycloud.host.v1.HttpKind
-	58,  // 77: lazycloud.host.v1.ImageBuild.context:type_name -> lazycloud.host.v1.Source
-	107, // 78: lazycloud.host.v1.ImageBuild.registry_auth:type_name -> lazycloud.host.v1.ImageBuild.RegistryAuthEntry
-	111, // 79: lazycloud.host.v1.ImageBuild.deadline:type_name -> google.protobuf.Timestamp
-	108, // 80: lazycloud.host.v1.ImageBuild.secrets:type_name -> lazycloud.host.v1.ImageBuild.SecretsEntry
-	61,  // 81: lazycloud.host.v1.FunctionWorkload.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
-	66,  // 82: lazycloud.host.v1.ClaimTasksResponse.tasks:type_name -> lazycloud.host.v1.ClaimedTask
-	4,   // 83: lazycloud.host.v1.ClaimedTask.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	111, // 84: lazycloud.host.v1.ClaimedTask.deadline:type_name -> google.protobuf.Timestamp
-	67,  // 85: lazycloud.host.v1.ClaimedTask.dependencies:type_name -> lazycloud.host.v1.DependencyResult
-	4,   // 86: lazycloud.host.v1.DependencyResult.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	69,  // 87: lazycloud.host.v1.CompleteTaskRequest.success:type_name -> lazycloud.host.v1.TaskSuccess
-	70,  // 88: lazycloud.host.v1.CompleteTaskRequest.failure:type_name -> lazycloud.host.v1.TaskFailure
-	4,   // 89: lazycloud.host.v1.TaskSuccess.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	5,   // 90: lazycloud.host.v1.TaskFailure.kind:type_name -> lazycloud.host.v1.AttemptFailureKind
-	28,  // 91: lazycloud.host.v1.TaskFailure.error:type_name -> lazycloud.host.v1.RunnerError
-	73,  // 92: lazycloud.host.v1.AppendLogsRequest.lines:type_name -> lazycloud.host.v1.LogLine
-	6,   // 93: lazycloud.host.v1.LogLine.stream:type_name -> lazycloud.host.v1.LogStream
-	111, // 94: lazycloud.host.v1.LogLine.time:type_name -> google.protobuf.Timestamp
-	77,  // 95: lazycloud.host.v1.AcquireDiskResponse.generation:type_name -> lazycloud.host.v1.DiskGeneration
-	113, // 96: lazycloud.host.v1.AcquireDiskResponse.read:type_name -> lazycloud.imagefs.v1.BucketGrant
-	77,  // 97: lazycloud.host.v1.RecordDiskGenerationRequest.generation:type_name -> lazycloud.host.v1.DiskGeneration
-	77,  // 98: lazycloud.host.v1.RecordDiskGenerationResponse.orphans:type_name -> lazycloud.host.v1.DiskGeneration
-	113, // 99: lazycloud.host.v1.GrantDiskReadResponse.grant:type_name -> lazycloud.imagefs.v1.BucketGrant
-	7,   // 100: lazycloud.host.v1.DiskFailure.operation:type_name -> lazycloud.host.v1.DiskOperation
-	86,  // 101: lazycloud.host.v1.RecordDiskFailureRequest.failure:type_name -> lazycloud.host.v1.DiskFailure
-	90,  // 102: lazycloud.host.v1.APIRequest.head:type_name -> lazycloud.host.v1.APIRequestHead
-	114, // 103: lazycloud.host.v1.APIRequestHead.headers:type_name -> lazycloud.host.v1.Header
-	115, // 104: lazycloud.host.v1.APIResponse.head:type_name -> lazycloud.host.v1.ResponseHead
-	95,  // 105: lazycloud.host.v1.CompleteImageBuildRequest.converted_layers:type_name -> lazycloud.host.v1.ConvertedLayer
-	96,  // 106: lazycloud.host.v1.CompleteImageBuildRequest.uploaded_layers:type_name -> lazycloud.host.v1.UploadedLayer
-	94,  // 107: lazycloud.host.v1.CompleteImageBuildResponse.layer_uploads:type_name -> lazycloud.host.v1.LayerUpload
-	98,  // 108: lazycloud.host.v1.AppendImageBuildLogsRequest.lines:type_name -> lazycloud.host.v1.BuildLogLine
-	111, // 109: lazycloud.host.v1.BuildLogLine.time:type_name -> google.protobuf.Timestamp
-	56,  // 110: lazycloud.host.v1.ImageBuild.RegistryAuthEntry.value:type_name -> lazycloud.host.v1.RegistryAuth
-	8,   // 111: lazycloud.host.v1.HostService.Enroll:input_type -> lazycloud.host.v1.EnrollRequest
-	13,  // 112: lazycloud.host.v1.HostService.Session:input_type -> lazycloud.host.v1.HostMessage
-	64,  // 113: lazycloud.host.v1.HostService.ClaimTasks:input_type -> lazycloud.host.v1.ClaimTasksRequest
-	68,  // 114: lazycloud.host.v1.HostService.CompleteTask:input_type -> lazycloud.host.v1.CompleteTaskRequest
-	72,  // 115: lazycloud.host.v1.HostService.AppendLogs:input_type -> lazycloud.host.v1.AppendLogsRequest
-	75,  // 116: lazycloud.host.v1.HostService.AcquireDisk:input_type -> lazycloud.host.v1.AcquireDiskRequest
-	78,  // 117: lazycloud.host.v1.HostService.RecordDiskGeneration:input_type -> lazycloud.host.v1.RecordDiskGenerationRequest
-	80,  // 118: lazycloud.host.v1.HostService.CollectDisk:input_type -> lazycloud.host.v1.CollectDiskRequest
-	82,  // 119: lazycloud.host.v1.HostService.GrantDiskRead:input_type -> lazycloud.host.v1.GrantDiskReadRequest
-	84,  // 120: lazycloud.host.v1.HostService.ReleaseDisk:input_type -> lazycloud.host.v1.ReleaseDiskRequest
-	87,  // 121: lazycloud.host.v1.HostService.RecordDiskFailure:input_type -> lazycloud.host.v1.RecordDiskFailureRequest
-	89,  // 122: lazycloud.host.v1.HostService.ContainerAPI:input_type -> lazycloud.host.v1.APIRequest
-	92,  // 123: lazycloud.host.v1.HostService.CompleteImageBuild:input_type -> lazycloud.host.v1.CompleteImageBuildRequest
-	97,  // 124: lazycloud.host.v1.HostService.AppendImageBuildLogs:input_type -> lazycloud.host.v1.AppendImageBuildLogsRequest
-	100, // 125: lazycloud.host.v1.HostService.CompleteSnapshot:input_type -> lazycloud.host.v1.CompleteSnapshotRequest
-	102, // 126: lazycloud.host.v1.HostService.CompleteFilesystemImage:input_type -> lazycloud.host.v1.CompleteFilesystemImageRequest
-	11,  // 127: lazycloud.host.v1.HostService.Enroll:output_type -> lazycloud.host.v1.EnrollResponse
-	30,  // 128: lazycloud.host.v1.HostService.Session:output_type -> lazycloud.host.v1.ServerMessage
-	65,  // 129: lazycloud.host.v1.HostService.ClaimTasks:output_type -> lazycloud.host.v1.ClaimTasksResponse
-	71,  // 130: lazycloud.host.v1.HostService.CompleteTask:output_type -> lazycloud.host.v1.CompleteTaskResponse
-	74,  // 131: lazycloud.host.v1.HostService.AppendLogs:output_type -> lazycloud.host.v1.AppendLogsResponse
-	76,  // 132: lazycloud.host.v1.HostService.AcquireDisk:output_type -> lazycloud.host.v1.AcquireDiskResponse
-	79,  // 133: lazycloud.host.v1.HostService.RecordDiskGeneration:output_type -> lazycloud.host.v1.RecordDiskGenerationResponse
-	81,  // 134: lazycloud.host.v1.HostService.CollectDisk:output_type -> lazycloud.host.v1.CollectDiskResponse
-	83,  // 135: lazycloud.host.v1.HostService.GrantDiskRead:output_type -> lazycloud.host.v1.GrantDiskReadResponse
-	85,  // 136: lazycloud.host.v1.HostService.ReleaseDisk:output_type -> lazycloud.host.v1.ReleaseDiskResponse
-	88,  // 137: lazycloud.host.v1.HostService.RecordDiskFailure:output_type -> lazycloud.host.v1.RecordDiskFailureResponse
-	91,  // 138: lazycloud.host.v1.HostService.ContainerAPI:output_type -> lazycloud.host.v1.APIResponse
-	93,  // 139: lazycloud.host.v1.HostService.CompleteImageBuild:output_type -> lazycloud.host.v1.CompleteImageBuildResponse
-	99,  // 140: lazycloud.host.v1.HostService.AppendImageBuildLogs:output_type -> lazycloud.host.v1.AppendImageBuildLogsResponse
-	101, // 141: lazycloud.host.v1.HostService.CompleteSnapshot:output_type -> lazycloud.host.v1.CompleteSnapshotResponse
-	103, // 142: lazycloud.host.v1.HostService.CompleteFilesystemImage:output_type -> lazycloud.host.v1.CompleteFilesystemImageResponse
-	127, // [127:143] is the sub-list for method output_type
-	111, // [111:127] is the sub-list for method input_type
-	111, // [111:111] is the sub-list for extension type_name
-	111, // [111:111] is the sub-list for extension extendee
-	0,   // [0:111] is the sub-list for field type_name
+	56,  // 42: lazycloud.host.v1.ServerMessage.resize_block_volume:type_name -> lazycloud.host.v1.ResizeBlockVolume
+	43,  // 43: lazycloud.host.v1.ServerMessage.layer_grants:type_name -> lazycloud.host.v1.LayerGrants
+	44,  // 44: lazycloud.host.v1.ServerMessage.platform_images:type_name -> lazycloud.host.v1.PlatformImages
+	49,  // 45: lazycloud.host.v1.UpdateNetwork.policy:type_name -> lazycloud.host.v1.NetworkPolicy
+	33,  // 46: lazycloud.host.v1.InternalNetworks.networks:type_name -> lazycloud.host.v1.InternalNetwork
+	34,  // 47: lazycloud.host.v1.InternalNetwork.pods:type_name -> lazycloud.host.v1.InternalPod
+	122, // 48: lazycloud.host.v1.SnapshotContainer.deadline:type_name -> google.protobuf.Timestamp
+	36,  // 49: lazycloud.host.v1.SnapshotContainer.ready:type_name -> lazycloud.host.v1.ReadinessProbe
+	58,  // 50: lazycloud.host.v1.PublishFilesystem.registry_auth:type_name -> lazycloud.host.v1.RegistryAuth
+	122, // 51: lazycloud.host.v1.PublishFilesystem.deadline:type_name -> google.protobuf.Timestamp
+	122, // 52: lazycloud.host.v1.StorageGrant.expires_at:type_name -> google.protobuf.Timestamp
+	60,  // 53: lazycloud.host.v1.StartContainer.source:type_name -> lazycloud.host.v1.Source
+	61,  // 54: lazycloud.host.v1.StartContainer.resources:type_name -> lazycloud.host.v1.Resources
+	62,  // 55: lazycloud.host.v1.StartContainer.function:type_name -> lazycloud.host.v1.FunctionWorkload
+	116, // 56: lazycloud.host.v1.StartContainer.environment:type_name -> lazycloud.host.v1.StartContainer.EnvironmentEntry
+	117, // 57: lazycloud.host.v1.StartContainer.secrets:type_name -> lazycloud.host.v1.StartContainer.SecretsEntry
+	58,  // 58: lazycloud.host.v1.StartContainer.image_auth:type_name -> lazycloud.host.v1.RegistryAuth
+	59,  // 59: lazycloud.host.v1.StartContainer.build:type_name -> lazycloud.host.v1.ImageBuild
+	57,  // 60: lazycloud.host.v1.StartContainer.http:type_name -> lazycloud.host.v1.HttpServing
+	51,  // 61: lazycloud.host.v1.StartContainer.volumes:type_name -> lazycloud.host.v1.VolumeMount
+	54,  // 62: lazycloud.host.v1.StartContainer.disks:type_name -> lazycloud.host.v1.DiskAttachment
+	55,  // 63: lazycloud.host.v1.StartContainer.block_volume:type_name -> lazycloud.host.v1.BlockVolumeMount
+	46,  // 64: lazycloud.host.v1.StartContainer.pod:type_name -> lazycloud.host.v1.PodWorkload
+	50,  // 65: lazycloud.host.v1.StartContainer.restore:type_name -> lazycloud.host.v1.SnapshotRestore
+	123, // 66: lazycloud.host.v1.StartContainer.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	17,  // 67: lazycloud.host.v1.StartContainer.prefetch:type_name -> lazycloud.host.v1.ImageTrace
+	19,  // 68: lazycloud.host.v1.StartContainer.volume_trace:type_name -> lazycloud.host.v1.VolumeTrace
+	123, // 69: lazycloud.host.v1.LayerGrants.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	45,  // 70: lazycloud.host.v1.PlatformImages.images:type_name -> lazycloud.host.v1.PlatformImage
+	58,  // 71: lazycloud.host.v1.PlatformImage.auth:type_name -> lazycloud.host.v1.RegistryAuth
+	123, // 72: lazycloud.host.v1.PlatformImage.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	47,  // 73: lazycloud.host.v1.PodWorkload.health:type_name -> lazycloud.host.v1.HealthCheck
+	48,  // 74: lazycloud.host.v1.PodWorkload.ssh:type_name -> lazycloud.host.v1.SshServer
+	49,  // 75: lazycloud.host.v1.PodWorkload.network:type_name -> lazycloud.host.v1.NetworkPolicy
+	52,  // 76: lazycloud.host.v1.VolumeMount.volume:type_name -> lazycloud.host.v1.PlatformVolume
+	53,  // 77: lazycloud.host.v1.VolumeMount.cloud_bucket:type_name -> lazycloud.host.v1.CloudBucket
+	3,   // 78: lazycloud.host.v1.HttpServing.kind:type_name -> lazycloud.host.v1.HttpKind
+	60,  // 79: lazycloud.host.v1.ImageBuild.context:type_name -> lazycloud.host.v1.Source
+	118, // 80: lazycloud.host.v1.ImageBuild.registry_auth:type_name -> lazycloud.host.v1.ImageBuild.RegistryAuthEntry
+	122, // 81: lazycloud.host.v1.ImageBuild.deadline:type_name -> google.protobuf.Timestamp
+	119, // 82: lazycloud.host.v1.ImageBuild.secrets:type_name -> lazycloud.host.v1.ImageBuild.SecretsEntry
+	63,  // 83: lazycloud.host.v1.FunctionWorkload.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
+	68,  // 84: lazycloud.host.v1.ClaimTasksResponse.tasks:type_name -> lazycloud.host.v1.ClaimedTask
+	4,   // 85: lazycloud.host.v1.ClaimedTask.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	122, // 86: lazycloud.host.v1.ClaimedTask.deadline:type_name -> google.protobuf.Timestamp
+	69,  // 87: lazycloud.host.v1.ClaimedTask.dependencies:type_name -> lazycloud.host.v1.DependencyResult
+	4,   // 88: lazycloud.host.v1.DependencyResult.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	71,  // 89: lazycloud.host.v1.CompleteTaskRequest.success:type_name -> lazycloud.host.v1.TaskSuccess
+	72,  // 90: lazycloud.host.v1.CompleteTaskRequest.failure:type_name -> lazycloud.host.v1.TaskFailure
+	4,   // 91: lazycloud.host.v1.TaskSuccess.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	5,   // 92: lazycloud.host.v1.TaskFailure.kind:type_name -> lazycloud.host.v1.AttemptFailureKind
+	28,  // 93: lazycloud.host.v1.TaskFailure.error:type_name -> lazycloud.host.v1.RunnerError
+	75,  // 94: lazycloud.host.v1.AppendLogsRequest.lines:type_name -> lazycloud.host.v1.LogLine
+	6,   // 95: lazycloud.host.v1.LogLine.stream:type_name -> lazycloud.host.v1.LogStream
+	122, // 96: lazycloud.host.v1.LogLine.time:type_name -> google.protobuf.Timestamp
+	79,  // 97: lazycloud.host.v1.AcquireDiskResponse.generation:type_name -> lazycloud.host.v1.DiskGeneration
+	124, // 98: lazycloud.host.v1.AcquireDiskResponse.read:type_name -> lazycloud.imagefs.v1.BucketGrant
+	79,  // 99: lazycloud.host.v1.RecordDiskGenerationRequest.generation:type_name -> lazycloud.host.v1.DiskGeneration
+	79,  // 100: lazycloud.host.v1.RecordDiskGenerationResponse.orphans:type_name -> lazycloud.host.v1.DiskGeneration
+	124, // 101: lazycloud.host.v1.GrantDiskReadResponse.grant:type_name -> lazycloud.imagefs.v1.BucketGrant
+	7,   // 102: lazycloud.host.v1.DiskFailure.operation:type_name -> lazycloud.host.v1.DiskOperation
+	88,  // 103: lazycloud.host.v1.RecordDiskFailureRequest.failure:type_name -> lazycloud.host.v1.DiskFailure
+	97,  // 104: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest.failure:type_name -> lazycloud.host.v1.BlockVolumeGrowFailure
+	101, // 105: lazycloud.host.v1.APIRequest.head:type_name -> lazycloud.host.v1.APIRequestHead
+	125, // 106: lazycloud.host.v1.APIRequestHead.headers:type_name -> lazycloud.host.v1.Header
+	126, // 107: lazycloud.host.v1.APIResponse.head:type_name -> lazycloud.host.v1.ResponseHead
+	106, // 108: lazycloud.host.v1.CompleteImageBuildRequest.converted_layers:type_name -> lazycloud.host.v1.ConvertedLayer
+	107, // 109: lazycloud.host.v1.CompleteImageBuildRequest.uploaded_layers:type_name -> lazycloud.host.v1.UploadedLayer
+	105, // 110: lazycloud.host.v1.CompleteImageBuildResponse.layer_uploads:type_name -> lazycloud.host.v1.LayerUpload
+	109, // 111: lazycloud.host.v1.AppendImageBuildLogsRequest.lines:type_name -> lazycloud.host.v1.BuildLogLine
+	122, // 112: lazycloud.host.v1.BuildLogLine.time:type_name -> google.protobuf.Timestamp
+	58,  // 113: lazycloud.host.v1.ImageBuild.RegistryAuthEntry.value:type_name -> lazycloud.host.v1.RegistryAuth
+	8,   // 114: lazycloud.host.v1.HostService.Enroll:input_type -> lazycloud.host.v1.EnrollRequest
+	13,  // 115: lazycloud.host.v1.HostService.Session:input_type -> lazycloud.host.v1.HostMessage
+	66,  // 116: lazycloud.host.v1.HostService.ClaimTasks:input_type -> lazycloud.host.v1.ClaimTasksRequest
+	70,  // 117: lazycloud.host.v1.HostService.CompleteTask:input_type -> lazycloud.host.v1.CompleteTaskRequest
+	74,  // 118: lazycloud.host.v1.HostService.AppendLogs:input_type -> lazycloud.host.v1.AppendLogsRequest
+	77,  // 119: lazycloud.host.v1.HostService.AcquireDisk:input_type -> lazycloud.host.v1.AcquireDiskRequest
+	80,  // 120: lazycloud.host.v1.HostService.RecordDiskGeneration:input_type -> lazycloud.host.v1.RecordDiskGenerationRequest
+	82,  // 121: lazycloud.host.v1.HostService.CollectDisk:input_type -> lazycloud.host.v1.CollectDiskRequest
+	84,  // 122: lazycloud.host.v1.HostService.GrantDiskRead:input_type -> lazycloud.host.v1.GrantDiskReadRequest
+	86,  // 123: lazycloud.host.v1.HostService.ReleaseDisk:input_type -> lazycloud.host.v1.ReleaseDiskRequest
+	89,  // 124: lazycloud.host.v1.HostService.RecordDiskFailure:input_type -> lazycloud.host.v1.RecordDiskFailureRequest
+	91,  // 125: lazycloud.host.v1.HostService.AcquireBlockVolume:input_type -> lazycloud.host.v1.AcquireBlockVolumeRequest
+	93,  // 126: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:input_type -> lazycloud.host.v1.ReportBlockVolumeMountedRequest
+	95,  // 127: lazycloud.host.v1.HostService.ReleaseBlockVolume:input_type -> lazycloud.host.v1.ReleaseBlockVolumeRequest
+	98,  // 128: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:input_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
+	100, // 129: lazycloud.host.v1.HostService.ContainerAPI:input_type -> lazycloud.host.v1.APIRequest
+	103, // 130: lazycloud.host.v1.HostService.CompleteImageBuild:input_type -> lazycloud.host.v1.CompleteImageBuildRequest
+	108, // 131: lazycloud.host.v1.HostService.AppendImageBuildLogs:input_type -> lazycloud.host.v1.AppendImageBuildLogsRequest
+	111, // 132: lazycloud.host.v1.HostService.CompleteSnapshot:input_type -> lazycloud.host.v1.CompleteSnapshotRequest
+	113, // 133: lazycloud.host.v1.HostService.CompleteFilesystemImage:input_type -> lazycloud.host.v1.CompleteFilesystemImageRequest
+	11,  // 134: lazycloud.host.v1.HostService.Enroll:output_type -> lazycloud.host.v1.EnrollResponse
+	30,  // 135: lazycloud.host.v1.HostService.Session:output_type -> lazycloud.host.v1.ServerMessage
+	67,  // 136: lazycloud.host.v1.HostService.ClaimTasks:output_type -> lazycloud.host.v1.ClaimTasksResponse
+	73,  // 137: lazycloud.host.v1.HostService.CompleteTask:output_type -> lazycloud.host.v1.CompleteTaskResponse
+	76,  // 138: lazycloud.host.v1.HostService.AppendLogs:output_type -> lazycloud.host.v1.AppendLogsResponse
+	78,  // 139: lazycloud.host.v1.HostService.AcquireDisk:output_type -> lazycloud.host.v1.AcquireDiskResponse
+	81,  // 140: lazycloud.host.v1.HostService.RecordDiskGeneration:output_type -> lazycloud.host.v1.RecordDiskGenerationResponse
+	83,  // 141: lazycloud.host.v1.HostService.CollectDisk:output_type -> lazycloud.host.v1.CollectDiskResponse
+	85,  // 142: lazycloud.host.v1.HostService.GrantDiskRead:output_type -> lazycloud.host.v1.GrantDiskReadResponse
+	87,  // 143: lazycloud.host.v1.HostService.ReleaseDisk:output_type -> lazycloud.host.v1.ReleaseDiskResponse
+	90,  // 144: lazycloud.host.v1.HostService.RecordDiskFailure:output_type -> lazycloud.host.v1.RecordDiskFailureResponse
+	92,  // 145: lazycloud.host.v1.HostService.AcquireBlockVolume:output_type -> lazycloud.host.v1.AcquireBlockVolumeResponse
+	94,  // 146: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:output_type -> lazycloud.host.v1.ReportBlockVolumeMountedResponse
+	96,  // 147: lazycloud.host.v1.HostService.ReleaseBlockVolume:output_type -> lazycloud.host.v1.ReleaseBlockVolumeResponse
+	99,  // 148: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:output_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
+	102, // 149: lazycloud.host.v1.HostService.ContainerAPI:output_type -> lazycloud.host.v1.APIResponse
+	104, // 150: lazycloud.host.v1.HostService.CompleteImageBuild:output_type -> lazycloud.host.v1.CompleteImageBuildResponse
+	110, // 151: lazycloud.host.v1.HostService.AppendImageBuildLogs:output_type -> lazycloud.host.v1.AppendImageBuildLogsResponse
+	112, // 152: lazycloud.host.v1.HostService.CompleteSnapshot:output_type -> lazycloud.host.v1.CompleteSnapshotResponse
+	114, // 153: lazycloud.host.v1.HostService.CompleteFilesystemImage:output_type -> lazycloud.host.v1.CompleteFilesystemImageResponse
+	134, // [134:154] is the sub-list for method output_type
+	114, // [114:134] is the sub-list for method input_type
+	114, // [114:114] is the sub-list for extension type_name
+	114, // [114:114] is the sub-list for extension extendee
+	0,   // [0:114] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_host_proto_init() }
@@ -8414,6 +9091,7 @@ func file_host_v1_host_proto_init() {
 		(*ServerMessage_Snapshot)(nil),
 		(*ServerMessage_PublishFilesystem)(nil),
 		(*ServerMessage_InternalNetworks)(nil),
+		(*ServerMessage_ResizeBlockVolume)(nil),
 		(*ServerMessage_LayerGrants)(nil),
 		(*ServerMessage_PlatformImages)(nil),
 	}
@@ -8421,11 +9099,11 @@ func file_host_v1_host_proto_init() {
 		(*VolumeMount_Volume)(nil),
 		(*VolumeMount_CloudBucket)(nil),
 	}
-	file_host_v1_host_proto_msgTypes[60].OneofWrappers = []any{
+	file_host_v1_host_proto_msgTypes[62].OneofWrappers = []any{
 		(*CompleteTaskRequest_Success)(nil),
 		(*CompleteTaskRequest_Failure)(nil),
 	}
-	file_host_v1_host_proto_msgTypes[84].OneofWrappers = []any{
+	file_host_v1_host_proto_msgTypes[95].OneofWrappers = []any{
 		(*CompleteImageBuildRequest_Digest)(nil),
 		(*CompleteImageBuildRequest_Failure)(nil),
 	}
@@ -8435,7 +9113,7 @@ func file_host_v1_host_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_v1_host_proto_rawDesc), len(file_host_v1_host_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   101,
+			NumMessages:   112,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

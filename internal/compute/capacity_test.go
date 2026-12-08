@@ -68,6 +68,7 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	dbtest.Exec(t, pool, "update hosts set phase = 'stopping', reserve_mode = 'hibernate' where id = $1", uuid.UUID(stopping))
 	dbtest.Exec(t, pool, "update hosts set phase = 'stopped', reserve_mode = 'stop' where id = $1", uuid.UUID(stopped))
 	dbtest.Exec(t, pool, "update hosts set phase = 'resuming' where id = $1", uuid.UUID(resuming))
+	dbtest.ServingServer(t, pool)
 	stale, err := StaleHosts(t.Context(), pool, nil, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +92,51 @@ func TestMarkLostKeepsAHostThatReportedAfterTheScan(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseOnlyItsHost(t *testing.T) {
+	t.Parallel()
+	orders, billing := uuid.New(), uuid.New()
+	host := func(database *uuid.UUID) HostCapacity {
+		return HostCapacity{
+			Host: HostID{1}, Kind: KindPlatform, Provider: ProviderAWS, Market: MarketOnDemand, Database: database,
+			CPUMillis: 4000, MemoryBytes: 16 * gib, FreeCPUMillis: 4000, FreeMemoryBytes: 16 * gib, FreeDiskSlots: 2,
+		}
+	}
+	work := func(database *uuid.UUID) Requirement {
+		return Requirement{CPUMillis: 1000, MemoryBytes: gib, Database: database}
+	}
+	sized := func(database *uuid.UUID) Requirement {
+		whole := host(database)
+		return Requirement{CPUMillis: whole.CPUMillis, MemoryBytes: whole.MemoryBytes + gib/2, Database: database}
+	}
+	busy := func(database *uuid.UUID) HostCapacity {
+		h := host(database)
+		h.FreeCPUMillis, h.FreeMemoryBytes = 0, 0
+		return h
+	}
+	for _, c := range []struct {
+		name string
+		host HostCapacity
+		work Requirement
+		want bool
+	}{
+		{"a database's host takes its database", host(&orders), work(&orders), true},
+		{"a database's host refuses another database", host(&orders), work(&billing), false},
+		{"a database's host refuses other work it has room for", host(&orders), work(nil), false},
+		{"another host refuses a database it has room for", host(nil), work(&orders), false},
+		{"another host takes other work", host(nil), work(nil), true},
+		{"a database's host that reported less than the size takes its database", host(&orders), sized(&orders), true},
+		{"a database's host that runs a container takes no second one", busy(&orders), sized(&orders), false},
+		{"another host that is smaller than other work refuses it", host(nil), sized(nil), false},
+	} {
+		if got := c.host.Fits(c.work); got != c.want {
+			t.Errorf("%s: fits %v, want %v", c.name, got, c.want)
+		}
+		if chosen := ChooseHost([]HostCapacity{c.host}, c.work, FleetCapacity{}) == 0; chosen != c.want {
+			t.Errorf("%s: chosen %v, want %v", c.name, chosen, c.want)
+		}
 	}
 }
 

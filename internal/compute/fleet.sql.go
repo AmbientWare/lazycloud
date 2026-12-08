@@ -132,7 +132,7 @@ func (q *Queries) ClearCooldown(ctx context.Context, arg ClearCooldownParams) er
 
 const connectionAccounts = `-- name: ConnectionAccounts :many
 select cc.id, cc.phase, a.id as authorization_id, a.phase as authorization_phase, a.role_arn, a.external_id,
-       a.node_instance_profile, a.node_role_arn,
+       a.node_instance_profile, a.node_role_arn, a.capabilities,
        exists (select 1 from cloud_authorizations r where r.connection_id = cc.id and r.slot = 'retiring')::boolean
            as retiring,
        exists (select 1 from workspaces w where w.connection_id = cc.id and w.state = 'active')::boolean as in_use
@@ -151,6 +151,7 @@ type ConnectionAccountsRow struct {
 	ExternalID          string
 	NodeInstanceProfile *string
 	NodeRoleArn         *string
+	Capabilities        []string
 	Retiring            bool
 	InUse               bool
 }
@@ -173,6 +174,7 @@ func (q *Queries) ConnectionAccounts(ctx context.Context, connectionID *uuid.UUI
 			&i.ExternalID,
 			&i.NodeInstanceProfile,
 			&i.NodeRoleArn,
+			&i.Capabilities,
 			&i.Retiring,
 			&i.InUse,
 		); err != nil {
@@ -252,6 +254,29 @@ func (q *Queries) EndHost(ctx context.Context, arg EndHostParams) (int64, error)
 	return result.RowsAffected(), nil
 }
 
+const endLostHost = `-- name: EndLostHost :execrows
+update hosts
+set phase = 'terminating', failure = 'service_lost', phase_message = $1, phase_at = now(), state = 'retired',
+    token_hash = null, updated_at = now()
+where id = $2 and phase = 'ready' and state = 'lost'
+  and last_seen_at < now() - make_interval(secs => $3::float8)
+  and (updating_until is null or updating_until < now())
+`
+
+type EndLostHostParams struct {
+	Message       string
+	ID            uuid.UUID
+	SilentSeconds float64
+}
+
+func (q *Queries) EndLostHost(ctx context.Context, arg EndLostHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endLostHost, arg.Message, arg.ID, arg.SilentSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const failFleetNetwork = `-- name: FailFleetNetwork :exec
 insert into fleet_networks (owner, region, checked_at, error)
 values ($1, $2, now(), $3)
@@ -325,7 +350,7 @@ func (q *Queries) FailLaunch(ctx context.Context, arg FailLaunchParams) (int64, 
 
 const fleetHostsInRegion = `-- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure
+       interruption_at, failure, database_id
 from hosts
 where provider = 'aws' and region = $1
   and connection_id is not distinct from $2::uuid
@@ -351,6 +376,7 @@ type FleetHostsInRegionRow struct {
 	StopRequestedAt *time.Time
 	InterruptionAt  *time.Time
 	Failure         *string
+	DatabaseID      *uuid.UUID
 }
 
 func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegionParams) ([]FleetHostsInRegionRow, error) {
@@ -375,6 +401,7 @@ func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegion
 			&i.StopRequestedAt,
 			&i.InterruptionAt,
 			&i.Failure,
+			&i.DatabaseID,
 		); err != nil {
 			return nil, err
 		}
@@ -419,8 +446,11 @@ func (q *Queries) FleetNetworks(ctx context.Context, owner *string) ([]FleetNetw
 }
 
 const fleetRegions = `-- name: FleetRegions :many
-select distinct connection_id, region from hosts
-where provider = 'aws' and phase not in ('deleted', 'failed', 'requested') and region <> ''
+select distinct h.connection_id, h.region from hosts h
+where h.provider = 'aws' and h.region <> ''
+  and (h.phase not in ('deleted', 'failed', 'requested')
+       or (h.instance_id is not null and h.instance_terminated_at is null
+           and exists (select 1 from block_volumes v where v.attach_host_id = h.id)))
 `
 
 type FleetRegionsRow struct {
@@ -448,9 +478,21 @@ func (q *Queries) FleetRegions(ctx context.Context) ([]FleetRegionsRow, error) {
 	return items, nil
 }
 
+const hostInstanceTerminated = `-- name: HostInstanceTerminated :one
+select (instance_terminated_at is not null)::boolean as terminated from hosts where id = $1
+`
+
+func (q *Queries) HostInstanceTerminated(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hostInstanceTerminated, id)
+	var terminated bool
+	err := row.Scan(&terminated)
+	return terminated, err
+}
+
 const hostWaiters = `-- name: HostWaiters :many
 select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
-       coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(bv.region, '')::text as volume_region,
+       coalesce(bv.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
@@ -458,16 +500,19 @@ from containers c
 left join releases r on r.id = c.release_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
+left join databases d on d.workload_id = c.workload_id
+left join block_volumes bv on bv.id = d.block_volume_id
 where c.state = 'pending' and c.capacity_host_id = $1
 `
 
 type HostWaitersRow struct {
-	Region      string
-	Zone        string
-	Preemptible bool
-	Disks       int32
-	ReadRegion  *string
-	ReadBytes   int64
+	Region       string
+	VolumeRegion string
+	Zone         string
+	Preemptible  bool
+	Disks        int32
+	ReadRegion   *string
+	ReadBytes    int64
 }
 
 func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWaitersRow, error) {
@@ -481,6 +526,7 @@ func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWai
 		var i HostWaitersRow
 		if err := rows.Scan(
 			&i.Region,
+			&i.VolumeRegion,
 			&i.Zone,
 			&i.Preemptible,
 			&i.Disks,
@@ -585,6 +631,16 @@ func (q *Queries) MarkHostDeleted(ctx context.Context, arg MarkHostDeletedParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const markInstancesTerminated = `-- name: MarkInstancesTerminated :exec
+update hosts set instance_terminated_at = now(), updated_at = now()
+where id = any($1::uuid[]) and instance_terminated_at is null
+`
+
+func (q *Queries) MarkInstancesTerminated(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markInstancesTerminated, ids)
+	return err
 }
 
 const moveLaunchPool = `-- name: MoveLaunchPool :execrows
@@ -762,6 +818,49 @@ func (q *Queries) TryNetworksLock(ctx context.Context) (bool, error) {
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const unconfirmedInstances = `-- name: UnconfirmedInstances :many
+select h.id, h.instance_id::text as instance_id,
+       coalesce(h.launched_at < now() - make_interval(secs => $1::float8), false)::bool as listed
+from hosts h
+where h.provider = 'aws' and h.region = $2
+  and h.connection_id is not distinct from $3::uuid
+  and h.phase in ('deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null
+  and exists (select 1 from block_volumes v where v.attach_host_id = h.id)
+order by h.id
+`
+
+type UnconfirmedInstancesParams struct {
+	LaunchGraceSeconds float64
+	Region             string
+	ConnectionID       *uuid.UUID
+}
+
+type UnconfirmedInstancesRow struct {
+	ID         uuid.UUID
+	InstanceID string
+	Listed     bool
+}
+
+func (q *Queries) UnconfirmedInstances(ctx context.Context, arg UnconfirmedInstancesParams) ([]UnconfirmedInstancesRow, error) {
+	rows, err := q.db.Query(ctx, unconfirmedInstances, arg.LaunchGraceSeconds, arg.Region, arg.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnconfirmedInstancesRow
+	for rows.Next() {
+		var i UnconfirmedInstancesRow
+		if err := rows.Scan(&i.ID, &i.InstanceID, &i.Listed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertFleetNetwork = `-- name: UpsertFleetNetwork :exec

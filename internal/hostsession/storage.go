@@ -125,6 +125,9 @@ func (g *hostGrant) held() bool {
 }
 
 func (sess *session) ensureGrant(ctx context.Context, workspace identity.WorkspaceID) error {
+	if sess.databaseHost {
+		return nil
+	}
 	g := sess.grants[workspace]
 	if g != nil && time.Until(g.expires) > grantRefresh {
 		if g.acked || time.Since(g.sentAt) < sess.server.config.GrantAckWait {

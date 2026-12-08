@@ -2,8 +2,10 @@ package compute
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -19,6 +21,8 @@ const (
 	serviceLostAfter = 5 * time.Minute
 	// launchGrace is how long EC2 may take to list a launched instance.
 	launchGrace = 2 * time.Minute
+	// DescribeInstances takes at most 200 values in one filter.
+	instanceFilterValues = 200
 )
 
 const stopStuck = 3 * providerDeadline
@@ -29,8 +33,9 @@ const hostHistory = 30 * 24 * time.Hour
 // each owner's regions and writes phases only: a host whose instance is
 // gone ends, deleted when the fleet asked or failed otherwise, and its
 // containers stop through execution; a host whose instance must end, as
-// one stopped unasked, one that never enrolled or one lost for long,
-// terminates with its failure recorded, and the actuator ends the instance.
+// one stopped unasked, one that never enrolled, one lost for long or a
+// database's host lost past its grace, terminates with its failure recorded, and
+// the actuator ends the instance.
 // Reconcile ends only instances and Spot requests no live host records,
 // and drops host phase history older than hostHistory.
 func (c *Compute) Reconcile(ctx context.Context, logger *slog.Logger) error {
@@ -142,6 +147,12 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		updating := h.UpdatingUntil != nil && time.Now().Before(*h.UpdatingUntil)
 		phase := Phase(h.Phase)
 		reserve := phase == PhaseStopping || phase == PhaseStopped || phase == PhaseResuming
+		lostAfter := serviceLostAfter
+		if h.DatabaseID != nil {
+			// EC2 frees a database's volume for its replacement only once
+			// this instance terminates.
+			lostAfter = DatabaseLivenessTimeout + databaseLostGrace
+		}
 		end := func(failure Failure, message string) error {
 			return c.endHost(ctx, h.ID, phase, failure, message)
 		}
@@ -167,12 +178,15 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		case phase == PhaseProvisioning && o.state == ec2types.InstanceStateNameRunning:
 			_, err = changePhase(ctx, c.queries, h.ID, PhaseProvisioning, PhaseBooting)
 		case phase == PhaseReady && HostState(h.State) == HostLost && !updating && h.LastSeenAt != nil &&
-			time.Since(*h.LastSeenAt) > serviceLostAfter:
-			err = end(FailureServiceLost, "The agent stopped reporting")
+			time.Since(*h.LastSeenAt) > lostAfter:
+			err = c.endLostHost(ctx, h.ID, lostAfter)
 		}
 		if err != nil {
 			logger.ErrorContext(ctx, "reconcile host", "host_id", h.ID, "instance_id", instance, "error", err)
 		}
+	}
+	if err := c.confirmTerminated(ctx, client, acct, region, observed); err != nil {
+		logger.ErrorContext(ctx, "confirm terminated instances", "region", region, "error", err)
 	}
 	if err := c.cancelOrphanSpotRequests(ctx, logger, client); err != nil {
 		logger.ErrorContext(ctx, "cancel orphan spot requests", "region", region, "error", err)
@@ -253,6 +267,24 @@ func (c *Compute) endHost(ctx context.Context, host uuid.UUID, from Phase, failu
 	})
 }
 
+func (c *Compute) endLostHost(ctx context.Context, host uuid.UUID, silent time.Duration) error {
+	return inTx(ctx, c, func(tx pgx.Tx) error {
+		n, err := c.queries.WithTx(tx).EndLostHost(ctx, EndLostHostParams{
+			ID: host, Message: "The agent stopped reporting", SilentSeconds: silent.Seconds(),
+		})
+		if err != nil {
+			return fmt.Errorf("end lost host: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		if _, err := c.containers.StopHostContainers(ctx, tx, HostID(host), "the host's instance is ending"); err != nil {
+			return err
+		}
+		return notifyMachines(ctx, tx, host)
+	})
+}
+
 func (c *Compute) hostGone(ctx context.Context, host uuid.UUID, from Phase, failure Failure, message string) error {
 	to := PhaseFailed
 	if failure == "" {
@@ -281,6 +313,70 @@ func (c *Compute) hostGone(ctx context.Context, host uuid.UUID, from Phase, fail
 		}
 		return notifyMachines(ctx, tx, host)
 	})
+}
+
+// confirmTerminated records that EC2 terminated the instances of ended hosts
+// a block volume still names. EC2 lists a terminated instance for about an
+// hour and then forgets its id, so an id it launched, had time to list and
+// no longer lists is terminated too. Storage still checks that EC2 shows the
+// volume itself available with no attachment before it moves it.
+func (c *Compute) confirmTerminated(ctx context.Context, client *ec2.Client, acct account, region string, observed map[string]observedInstance) error {
+	hosts, err := c.queries.UnconfirmedInstances(ctx, UnconfirmedInstancesParams{
+		Region: region, ConnectionID: acct.connection, LaunchGraceSeconds: launchGrace.Seconds(),
+	})
+	if err != nil {
+		return fmt.Errorf("list unconfirmed instances: %w", err)
+	}
+	var confirmed []uuid.UUID
+	var unlisted []UnconfirmedInstancesRow
+	for _, h := range hosts {
+		o, seen := observed[h.InstanceID]
+		switch {
+		case !seen:
+			unlisted = append(unlisted, h)
+		case o.state == ec2types.InstanceStateNameTerminated:
+			confirmed = append(confirmed, h.ID)
+		}
+	}
+	for chunk := range slices.Chunk(unlisted, instanceFilterValues) {
+		ids := make([]string, len(chunk))
+		for n, h := range chunk {
+			ids[n] = h.InstanceID
+		}
+		states := map[string]ec2types.InstanceStateName{}
+		for i, err := range instancesWhere(ctx, client, ec2types.Filter{Name: aws.String("instance-id"), Values: ids}) {
+			if err != nil {
+				return fmt.Errorf("describe instances: %w", err)
+			}
+			if i.State != nil {
+				states[aws.ToString(i.InstanceId)] = i.State.Name
+			}
+		}
+		for _, h := range chunk {
+			state, listed := states[h.InstanceID]
+			if forgotten := !listed && h.Listed; forgotten || state == ec2types.InstanceStateNameTerminated {
+				confirmed = append(confirmed, h.ID)
+			}
+		}
+	}
+	if len(confirmed) == 0 {
+		return nil
+	}
+	if err := c.queries.MarkInstancesTerminated(ctx, confirmed); err != nil {
+		return fmt.Errorf("mark instances terminated: %w", err)
+	}
+	return nil
+}
+
+func InstanceTerminated(ctx context.Context, db DBTX, host HostID) (bool, error) {
+	terminated, err := New(db).HostInstanceTerminated(ctx, uuid.UUID(host))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("read host instance: %w", err)
+	}
+	return terminated, nil
 }
 
 func keepsResource(recorded *string, id string) bool {

@@ -5,15 +5,16 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 )
 
 const networkFleet = "lazycloud-test"
 
 func newNetworkOwner(t *testing.T) (*compute.Compute, *fakeVPCs) {
 	t.Helper()
-	e := newAWS(t)
+	e := ec2fake.NewEmulator(t)
 	f := newFakeVPCs(e)
-	return compute.NewCompute(nil, nil, compute.Config{Fleet: e.fleet(compute.Fleet{Name: networkFleet})}), f
+	return compute.NewCompute(nil, nil, compute.Config{Fleet: emulatorFleet(e, compute.Fleet{Name: networkFleet})}), f
 }
 
 func checkNetwork(t *testing.T, f *fakeVPCs, n compute.Network) {

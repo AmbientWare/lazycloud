@@ -255,7 +255,9 @@ func (s stsAssume) Retrieve(ctx context.Context) (aws.Credentials, error) {
 }
 
 func (c *Compute) checkStack(ctx context.Context, clients awsClients, scope awsScope, a Authorization) (validated, error) {
-	if a.TemplateVersion != TemplateVersion || a.TemplateSHA256 != TemplateSHA256() {
+	if !slices.ContainsFunc(stackTemplates(), func(t stackTemplate) bool {
+		return t.version == a.TemplateVersion && t.sha256() == a.TemplateSHA256
+	}) {
 		return validated{}, fail(ErrStackDrift, "AWS managed authorization uses an obsolete connection template; reconnect it")
 	}
 	out, err := clients.cloudFormation(scope, a.Region).DescribeStacks(ctx, &cloudformation.DescribeStacksInput{StackName: aws.String(a.StackName)})

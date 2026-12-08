@@ -28,6 +28,7 @@ func ConfigFromEnv(fleet compute.Fleet) (Config, error) {
 		AccessKeyID:     os.Getenv("LAZYCLOUD_OBJECT_STORE_ACCESS_KEY_ID"),
 		SecretAccessKey: os.Getenv("LAZYCLOUD_OBJECT_STORE_SECRET_ACCESS_KEY"),
 		DeleteChunk:     DefaultDeleteChunk,
+		BlockVolumes:    DefaultBlockVolumeConfig(fleet),
 		Workspaces: WorkspaceBuckets{
 			Provider:         BucketProvider(os.Getenv("LAZYCLOUD_WORKSPACE_BUCKET_PROVIDER")),
 			Prefix:           fleet.BucketPrefix,

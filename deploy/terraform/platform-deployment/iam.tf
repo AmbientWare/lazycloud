@@ -219,11 +219,113 @@ data "aws_iam_policy_document" "control_plane" {
   statement {
     sid       = "TagAtCreation"
     actions   = ["ec2:CreateTags"]
-    resources = ["${local.ec2_arn}:*"]
+    resources = ["${local.ec2_arn}:*", "${local.arn_prefix}:ec2:*::snapshot/*"]
     condition {
       test     = "StringEquals"
       variable = "ec2:CreateAction"
-      values   = concat(["RunInstances"], [for a in local.fleet_network_creates : trimprefix(a, "ec2:")])
+      values   = concat(["RunInstances", "CreateVolume", "CreateSnapshot"], [for a in local.fleet_network_creates : trimprefix(a, "ec2:")])
+    }
+  }
+
+  statement {
+    sid       = "DescribeDatabaseVolumes"
+    actions   = ["ec2:DescribeVolumes", "ec2:DescribeSnapshots"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "CreateTaggedVolumes"
+    actions   = ["ec2:CreateVolume"]
+    resources = ["${local.ec2_arn}:volume/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  statement {
+    sid       = "CreateTaggedSnapshots"
+    actions   = ["ec2:CreateSnapshot"]
+    resources = ["${local.arn_prefix}:ec2:*::snapshot/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  statement {
+    sid       = "UseTaggedVolumes"
+    actions   = ["ec2:AttachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"]
+    resources = ["${local.ec2_arn}:volume/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  statement {
+    sid       = "AttachToTaggedInstances"
+    actions   = ["ec2:AttachVolume"]
+    resources = ["${local.ec2_arn}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  statement {
+    sid       = "UseTaggedSnapshots"
+    actions   = ["ec2:CreateVolume", "ec2:DeleteSnapshot"]
+    resources = ["${local.arn_prefix}:ec2:*::snapshot/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  # Volumes and snapshots are encrypted with the account's default EBS key.
+  # The AWS managed key needs no grant here; these cover a default that is a
+  # customer managed key, which must carry the fleet tag, and only through
+  # EC2.
+  statement {
+    sid       = "EncryptVolumes"
+    actions   = ["kms:DescribeKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+    resources = ["${local.arn_prefix}:kms:*:${local.account_id}:key/*"]
+    condition {
+      test     = "StringLike"
+      variable = "kms:ViaService"
+      values   = ["ec2.*.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+  }
+
+  statement {
+    sid       = "GrantVolumeKeysToEC2"
+    actions   = ["kms:CreateGrant"]
+    resources = ["${local.arn_prefix}:kms:*:${local.account_id}:key/*"]
+    condition {
+      test     = "StringLike"
+      variable = "kms:ViaService"
+      values   = ["ec2.*.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/lazycloud:fleet"
+      values   = [local.fleet_name]
+    }
+    condition {
+      test     = "Bool"
+      variable = "kms:GrantIsForAWSResource"
+      values   = ["true"]
     }
   }
 

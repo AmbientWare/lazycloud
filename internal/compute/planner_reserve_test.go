@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
@@ -172,7 +173,7 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 		alice := newUser(t, o.pool, "alice@example.com")
 		dev := newWorkspace(t, o.pool, "dev", alice)
 		host := stoppedReserve(t, o, "m7i.xlarge", "i-0000000000000f801")
-		ec2.add(fakeInstance{ID: "i-0000000000000f801", State: "stopped", Type: "m7i.xlarge"}, host.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000f801", State: "stopped", Type: "m7i.xlarge"}, host.String())
 		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"preemptible": false}}`), 1000, gib)
 
 		if r := planCapacity(t, o); r.Resumed != 1 || r.Requested != 0 {

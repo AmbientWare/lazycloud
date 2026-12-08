@@ -61,6 +61,9 @@ where h.id = @id;
 -- name: HostByToken :one
 select id from hosts where token_hash = @token_hash and state <> 'retired';
 
+-- name: SessionHost :one
+select phase, provider, (database_id is not null)::bool as database_host from hosts where id = @id and state <> 'retired';
+
 -- name: OpenHostSession :one
 update hosts
 set session_epoch = session_epoch + 1,

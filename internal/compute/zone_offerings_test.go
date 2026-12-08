@@ -7,10 +7,11 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func filterValues(call awsCall, name string) []string {
+func filterValues(call ec2fake.Call, name string) []string {
 	for n := 1; ; n++ {
 		key := fmt.Sprintf("Filter.%d.", n)
 		switch call.Form.Get(key + "Name") {
@@ -30,19 +31,19 @@ func TestPurchasesSkipAZoneThatDoesNotOfferTheType(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
 	dbtest.Exec(t, o.pool, `insert into fleet_zone_offerings values ('us-west-1', 'usw1-az3', 'm7i.large', now() - interval '2 hours')`)
-	emulator.on("DescribeInstanceTypeOfferings", func(call awsCall) awsReply {
+	emulator.On("DescribeInstanceTypeOfferings", func(call ec2fake.Call) ec2fake.Reply {
 		zones := filterValues(call, "location")
 		if call.Form.Get("LocationType") != "availability-zone-id" || len(zones) == 0 || strings.HasPrefix(zones[0], "usw1") {
-			return ec2Error(http.StatusServiceUnavailable, "Unavailable", "The service is unavailable")
+			return ec2fake.Error(http.StatusServiceUnavailable, "Unavailable", "The service is unavailable")
 		}
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <DescribeInstanceTypeOfferingsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>req-0000</requestId><instanceTypeOfferingSet>`)
 		for _, typ := range filterValues(call, "instance-type") {
-			fmt.Fprintf(&b, `<item><instanceType>%s</instanceType><locationType>availability-zone-id</locationType><location>use2-az2</location></item>`, esc(typ))
+			fmt.Fprintf(&b, `<item><instanceType>%s</instanceType><locationType>availability-zone-id</locationType><location>use2-az2</location></item>`, ec2fake.Esc(typ))
 		}
 		b.WriteString(`</instanceTypeOfferingSet></DescribeInstanceTypeOfferingsResponse>`)
-		return ok(b.String())
+		return ec2fake.OK(b.String())
 	})
 	stored, err := o.compute.RefreshZoneOfferings(t.Context(), discard())
 	if stored == 0 || err == nil || !strings.Contains(err.Error(), "us-west-1") {

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -26,10 +27,10 @@ func idleFor(t *testing.T, o owners, host compute.HostID, ago time.Duration) {
 	dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), ago.Seconds())
 }
 
-func terminated(e *awsEmulator) []string {
+func terminated(e *ec2fake.Emulator) []string {
 	var out []string
-	for _, c := range e.calls("TerminateInstances") {
-		out = append(out, list(c.Form, "InstanceId")...)
+	for _, c := range e.Calls("TerminateInstances") {
+		out = append(out, ec2fake.List(c.Form, "InstanceId")...)
 	}
 	slices.Sort(out)
 	return out
@@ -39,7 +40,7 @@ func TestIdleHostsLeaveOnlyBeyondTheWarmTargetAndTerminate(t *testing.T) {
 	t.Parallel()
 	o, emulator, ec2 := reserveFleet(t)
 	for n := 1; n <= 4; n++ {
-		ec2.add(fakeInstance{ID: fmt.Sprintf("i-0000000000000a00%d", n), State: "running"}, "")
+		ec2.Add(ec2fake.Instance{ID: fmt.Sprintf("i-0000000000000a00%d", n), State: "running"}, "")
 	}
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
@@ -92,38 +93,50 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			t.Fatal(err)
 		}
 		unanswered := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
+		// EC2 no longer lists an instance long after it terminated it.
+		forgotten := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseDeleted, Region: "us-east-2", InstanceID: "i-0000000000000b00b"})
+		dbtest.Exec(t, o.pool, "update hosts set launched_at = now() - interval '30 days', phase_at = now() - interval '29 days' where id = $1", uuid.UUID(forgotten))
+		for _, host := range []compute.HostID{gone, vanished, slow, stopped, reclaimed, forgotten} {
+			dbtest.Exec(t, o.pool, `
+insert into block_volumes (workspace_id, region, zone, size_gib, target_gib, iops, throughput, state, attach_host_id)
+values ($1, 'us-east-2', 'us-east-2a', 20, 20, 3000, 125, 'released', $2)`, dev, uuid.UUID(host))
+		}
 		w := runningAttempt(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), vanished)
 		tags := func(host string) map[string]string {
 			return map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": host, "Name": "lazycloud"}
 		}
 		var mu sync.Mutex
 		ended := map[string]bool{}
-		emulator.on("DescribeInstances", func(call awsCall) awsReply {
+		shutDown := false
+		emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
 			if !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
-				return describeInstancesReply()
+				return ec2fake.DescribeInstancesReply()
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			state := func(id, s string) string {
+				if ended[id] && shutDown {
+					return "terminated"
+				}
 				if ended[id] {
 					return "shutting-down"
 				}
 				return s
 			}
-			return describeInstancesReply(
-				ec2Instance{ID: "i-0000000000000b003", State: state("i-0000000000000b003", "running"), Tags: tags(slow.String())},
-				ec2Instance{ID: "i-0000000000000b004", State: "running", Tags: tags(starting.String())},
-				ec2Instance{ID: "i-0000000000000b005", State: state("i-0000000000000b005", "running"), Tags: tags(uuid.NewString())},
-				ec2Instance{ID: "i-0000000000000b006", State: "pending", Tags: tags(unanswered.String())},
-				ec2Instance{ID: "i-0000000000000b007", State: state("i-0000000000000b007", "stopped"), Tags: tags(stopped.String())},
-				ec2Instance{ID: "i-0000000000000b008", State: "terminated", Tags: tags(uuid.NewString())},
-				ec2Instance{ID: "i-0000000000000b009", State: "terminated", Tags: tags(reclaimed.String())},
-				ec2Instance{ID: "i-0000000000000b00a", State: state("i-0000000000000b00a", "running"), Tags: tags(starting.String())},
+			return ec2fake.DescribeInstancesReply(
+				ec2fake.ListedInstance{ID: "i-0000000000000b003", State: state("i-0000000000000b003", "running"), Tags: tags(slow.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b004", State: "running", Tags: tags(starting.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b005", State: state("i-0000000000000b005", "running"), Tags: tags(uuid.NewString())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b006", State: "pending", Tags: tags(unanswered.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b007", State: state("i-0000000000000b007", "stopped"), Tags: tags(stopped.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b008", State: "terminated", Tags: tags(uuid.NewString())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b009", State: "terminated", Tags: tags(reclaimed.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000b00a", State: state("i-0000000000000b00a", "running"), Tags: tags(starting.String())},
 			)
 		})
-		emulator.on("TerminateInstances", func(call awsCall) awsReply {
+		emulator.On("TerminateInstances", func(call ec2fake.Call) ec2fake.Reply {
 			mu.Lock()
-			for _, id := range list(call.Form, "InstanceId") {
+			for _, id := range ec2fake.List(call.Form, "InstanceId") {
 				ended[id] = true
 			}
 			mu.Unlock()
@@ -133,9 +146,10 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 		if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 			t.Fatal(err)
 		}
-		for _, call := range emulator.calls("DescribeInstances") {
-			if call.Form.Get("Filter.1.Name") != "tag:lazycloud:fleet" || call.Form.Get("Filter.1.Value.1") != "lazycloud-test" {
-				t.Fatalf("DescribeInstances call %v, want it filtered by the fleet tag", call.Form)
+		for _, call := range emulator.Calls("DescribeInstances") {
+			if call.Form.Get("Filter.1.Name") != "instance-id" &&
+				(call.Form.Get("Filter.1.Name") != "tag:lazycloud:fleet" || call.Form.Get("Filter.1.Value.1") != "lazycloud-test") {
+				t.Fatalf("DescribeInstances call %v, want it filtered by the fleet tag or by instance id", call.Form)
 			}
 		}
 		if got, want := terminated(emulator), []string{"i-0000000000000b005", "i-0000000000000b00a"}; !slices.Equal(got, want) {
@@ -158,6 +172,17 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			gone: compute.PhaseDeleted, vanished: compute.PhaseFailed, reclaimed: compute.PhaseDeleted, slow: compute.PhaseTerminating,
 			starting: compute.PhaseBooting, stopped: compute.PhaseTerminating, unanswered: compute.PhaseRequested,
 		}, failures)
+		instanceTerminated := func(want map[compute.HostID]bool) {
+			t.Helper()
+			for host, terminated := range want {
+				if got, err := compute.InstanceTerminated(t.Context(), o.pool, host); err != nil || got != terminated {
+					t.Errorf("host %s instance terminated: %v %v, want %v", host, got, err, terminated)
+				}
+			}
+		}
+		instanceTerminated(map[compute.HostID]bool{
+			gone: false, vanished: true, reclaimed: true, forgotten: true, slow: false, stopped: false, starting: false,
+		})
 		assertRetried(t, o.pool, w)
 
 		if r := actuate(t, o); r.Terminated != 2 {
@@ -170,6 +195,14 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			t.Fatalf("terminated %v, want each of %v once", got, want)
 		}
 		expect(map[compute.HostID]compute.Phase{slow: compute.PhaseFailed, stopped: compute.PhaseFailed}, failures)
+		instanceTerminated(map[compute.HostID]bool{slow: false, stopped: false})
+		mu.Lock()
+		shutDown = true
+		mu.Unlock()
+		if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
+			t.Fatal(err)
+		}
+		instanceTerminated(map[compute.HostID]bool{slow: true, stopped: true, gone: false})
 	})
 
 	t.Run("a host that never enrolls, a launch EC2 does not list yet and an orphan in another region", func(t *testing.T) {
@@ -183,16 +216,16 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 		tags := func(host string) map[string]string {
 			return map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": host}
 		}
-		emulator.on("DescribeInstances", func(call awsCall) awsReply {
+		emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
 			if strings.Contains(call.Header.Get("Authorization"), "/us-west-1/") {
-				return describeInstancesReply(ec2Instance{ID: "i-0000000000000d004", State: "running", Tags: tags(uuid.NewString())})
+				return ec2fake.DescribeInstancesReply(ec2fake.ListedInstance{ID: "i-0000000000000d004", State: "running", Tags: tags(uuid.NewString())})
 			}
-			return describeInstancesReply(
-				ec2Instance{ID: "i-0000000000000d001", State: "running", Tags: tags(stuck.String())},
-				ec2Instance{ID: "i-0000000000000d002", State: "running", Tags: tags(terminating.String())},
+			return ec2fake.DescribeInstancesReply(
+				ec2fake.ListedInstance{ID: "i-0000000000000d001", State: "running", Tags: tags(stuck.String())},
+				ec2fake.ListedInstance{ID: "i-0000000000000d002", State: "running", Tags: tags(terminating.String())},
 			)
 		})
-		emulator.on("TerminateInstances", terminateInstancesReply)
+		emulator.On("TerminateInstances", terminateInstancesReply)
 		if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 			t.Fatal(err)
 		}
@@ -218,26 +251,26 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 		t.Parallel()
 		o, _, ec2 := reserveFleet(t)
 		stopped := reserve(t, o, compute.PhaseStopped, compute.MarketOnDemand, compute.ReserveHibernate, "i-0000000000000e001")
-		ec2.add(fakeInstance{ID: "i-0000000000000e001", State: "stopped", Hibernation: true}, stopped.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e001", State: "stopped", Hibernation: true}, stopped.String())
 		settling := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000e002")
-		ec2.add(fakeInstance{ID: "i-0000000000000e002", State: "stopped"}, settling.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e002", State: "stopped"}, settling.String())
 		dbtest.Exec(t, o.pool, "update hosts set stop_requested_at = now() where id = $1", uuid.UUID(settling))
 		outage := reserve(t, o, compute.PhaseStopping, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000e008")
-		ec2.add(fakeInstance{ID: "i-0000000000000e008", State: "stopped"}, outage.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e008", State: "stopped"}, outage.String())
 		for _, column := range []string{"phase_at", "stop_requested_at", "force_stop_at"} {
 			ago(t, o, outage, column, 24*time.Hour)
 		}
 		preparing := reserve(t, o, compute.PhasePreparing, compute.MarketSpot, compute.ReserveStop, "i-0000000000000e003")
-		ec2.add(fakeInstance{ID: "i-0000000000000e003", State: "stopped"}, preparing.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e003", State: "stopped"}, preparing.String())
 		woken := reserve(t, o, compute.PhaseStopped, compute.MarketOnDemand, compute.ReserveStop, "i-0000000000000e004")
-		ec2.add(fakeInstance{ID: "i-0000000000000e004", State: "running", Launched: time.Now().Add(-24 * time.Hour)}, woken.String())
-		ec2.add(fakeInstance{ID: "i-0000000000000e005", State: "running", SpotRequest: "sir-0000e005"}, uuid.NewString())
-		ec2.addRequest(fakeSpotRequest{ID: "sir-0000e005", State: "active", Instance: "i-0000000000000e005"}, uuid.NewString())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e004", State: "running", Launched: time.Now().Add(-24 * time.Hour)}, woken.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e005", State: "running", SpotRequest: "sir-0000e005"}, uuid.NewString())
+		ec2.AddRequest(ec2fake.SpotRequest{ID: "sir-0000e005", State: "active", Instance: "i-0000000000000e005"}, uuid.NewString())
 		live := reserve(t, o, compute.PhaseStopped, compute.MarketSpot, compute.ReserveStop, "i-0000000000000e006")
-		ec2.add(fakeInstance{ID: "i-0000000000000e006", State: "stopped", SpotRequest: "sir-0000e006"}, live.String())
-		ec2.addRequest(fakeSpotRequest{ID: "sir-0000e006", State: "disabled", Instance: "i-0000000000000e006"}, live.String())
+		ec2.Add(ec2fake.Instance{ID: "i-0000000000000e006", State: "stopped", SpotRequest: "sir-0000e006"}, live.String())
+		ec2.AddRequest(ec2fake.SpotRequest{ID: "sir-0000e006", State: "disabled", Instance: "i-0000000000000e006"}, live.String())
 		dbtest.Exec(t, o.pool, "update hosts set spot_request_id = 'sir-0000e006' where id = $1", uuid.UUID(live))
-		ec2.addRequest(fakeSpotRequest{ID: "sir-0000e007", State: "open"}, live.String())
+		ec2.AddRequest(ec2fake.SpotRequest{ID: "sir-0000e007", State: "open"}, live.String())
 
 		if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
 			t.Fatal(err)
@@ -261,12 +294,12 @@ func TestReconcileFollowsWhatEC2Reports(t *testing.T) {
 			"i-0000000000000e001": "stopped", "i-0000000000000e003": "shutting-down", "i-0000000000000e004": "shutting-down",
 			"i-0000000000000e005": "shutting-down", "i-0000000000000e006": "stopped",
 		} {
-			if s := ec2.get(id).State; s != want {
+			if s := ec2.Get(id).State; s != want {
 				t.Errorf("instance %s is %s, want %s", id, s, want)
 			}
 		}
 		for request, want := range map[string]string{"sir-0000e005": "cancelled", "sir-0000e007": "cancelled", "sir-0000e006": "disabled"} {
-			if s := ec2.request(request).State; s != want {
+			if s := ec2.Request(request).State; s != want {
 				t.Errorf("request %s is %s, want %s", request, s, want)
 			}
 		}

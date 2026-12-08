@@ -32,6 +32,7 @@ type SupervisorMessage struct {
 	//	*SupervisorMessage_Output
 	//	*SupervisorMessage_CommandExited
 	//	*SupervisorMessage_Detached
+	//	*SupervisorMessage_Unhealthy
 	Body          isSupervisorMessage_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -128,6 +129,15 @@ func (x *SupervisorMessage) GetDetached() *Detached {
 	return nil
 }
 
+func (x *SupervisorMessage) GetUnhealthy() *Unhealthy {
+	if x != nil {
+		if x, ok := x.Body.(*SupervisorMessage_Unhealthy); ok {
+			return x.Unhealthy
+		}
+	}
+	return nil
+}
+
 type isSupervisorMessage_Body interface {
 	isSupervisorMessage_Body()
 }
@@ -158,6 +168,10 @@ type SupervisorMessage_Detached struct {
 	Detached *Detached `protobuf:"bytes,91,opt,name=detached,proto3,oneof"`
 }
 
+type SupervisorMessage_Unhealthy struct {
+	Unhealthy *Unhealthy `protobuf:"bytes,92,opt,name=unhealthy,proto3,oneof"`
+}
+
 func (*SupervisorMessage_Ready) isSupervisorMessage_Body() {}
 
 func (*SupervisorMessage_LoadFailed) isSupervisorMessage_Body() {}
@@ -170,6 +184,52 @@ func (*SupervisorMessage_CommandExited) isSupervisorMessage_Body() {}
 
 func (*SupervisorMessage_Detached) isSupervisorMessage_Body() {}
 
+func (*SupervisorMessage_Unhealthy) isSupervisorMessage_Body() {}
+
+type Unhealthy struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Message       string                 `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Unhealthy) Reset() {
+	*x = Unhealthy{}
+	mi := &file_host_v1_container_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Unhealthy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Unhealthy) ProtoMessage() {}
+
+func (x *Unhealthy) ProtoReflect() protoreflect.Message {
+	mi := &file_host_v1_container_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Unhealthy.ProtoReflect.Descriptor instead.
+func (*Unhealthy) Descriptor() ([]byte, []int) {
+	return file_host_v1_container_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Unhealthy) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 type CommandExited struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ExitCode      int32                  `protobuf:"varint,1,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
@@ -179,7 +239,7 @@ type CommandExited struct {
 
 func (x *CommandExited) Reset() {
 	*x = CommandExited{}
-	mi := &file_host_v1_container_proto_msgTypes[1]
+	mi := &file_host_v1_container_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -191,7 +251,7 @@ func (x *CommandExited) String() string {
 func (*CommandExited) ProtoMessage() {}
 
 func (x *CommandExited) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[1]
+	mi := &file_host_v1_container_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -204,7 +264,7 @@ func (x *CommandExited) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandExited.ProtoReflect.Descriptor instead.
 func (*CommandExited) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{1}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CommandExited) GetExitCode() int32 {
@@ -226,7 +286,7 @@ type SlotsReady struct {
 
 func (x *SlotsReady) Reset() {
 	*x = SlotsReady{}
-	mi := &file_host_v1_container_proto_msgTypes[2]
+	mi := &file_host_v1_container_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -238,7 +298,7 @@ func (x *SlotsReady) String() string {
 func (*SlotsReady) ProtoMessage() {}
 
 func (x *SlotsReady) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[2]
+	mi := &file_host_v1_container_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -251,7 +311,7 @@ func (x *SlotsReady) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SlotsReady.ProtoReflect.Descriptor instead.
 func (*SlotsReady) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{2}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SlotsReady) GetRunningAttempts() []string {
@@ -270,7 +330,7 @@ type LoadFailed struct {
 
 func (x *LoadFailed) Reset() {
 	*x = LoadFailed{}
-	mi := &file_host_v1_container_proto_msgTypes[3]
+	mi := &file_host_v1_container_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -282,7 +342,7 @@ func (x *LoadFailed) String() string {
 func (*LoadFailed) ProtoMessage() {}
 
 func (x *LoadFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[3]
+	mi := &file_host_v1_container_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -295,7 +355,7 @@ func (x *LoadFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadFailed.ProtoReflect.Descriptor instead.
 func (*LoadFailed) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{3}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *LoadFailed) GetError() *RunnerError {
@@ -319,7 +379,7 @@ type AttemptFinished struct {
 
 func (x *AttemptFinished) Reset() {
 	*x = AttemptFinished{}
-	mi := &file_host_v1_container_proto_msgTypes[4]
+	mi := &file_host_v1_container_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -331,7 +391,7 @@ func (x *AttemptFinished) String() string {
 func (*AttemptFinished) ProtoMessage() {}
 
 func (x *AttemptFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[4]
+	mi := &file_host_v1_container_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -344,7 +404,7 @@ func (x *AttemptFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttemptFinished.ProtoReflect.Descriptor instead.
 func (*AttemptFinished) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{4}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *AttemptFinished) GetAttemptId() string {
@@ -411,7 +471,7 @@ type OutputChunk struct {
 
 func (x *OutputChunk) Reset() {
 	*x = OutputChunk{}
-	mi := &file_host_v1_container_proto_msgTypes[5]
+	mi := &file_host_v1_container_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -423,7 +483,7 @@ func (x *OutputChunk) String() string {
 func (*OutputChunk) ProtoMessage() {}
 
 func (x *OutputChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[5]
+	mi := &file_host_v1_container_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -436,7 +496,7 @@ func (x *OutputChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutputChunk.ProtoReflect.Descriptor instead.
 func (*OutputChunk) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{5}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *OutputChunk) GetAttemptId() string {
@@ -491,7 +551,7 @@ type SupervisorCommand struct {
 
 func (x *SupervisorCommand) Reset() {
 	*x = SupervisorCommand{}
-	mi := &file_host_v1_container_proto_msgTypes[6]
+	mi := &file_host_v1_container_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -503,7 +563,7 @@ func (x *SupervisorCommand) String() string {
 func (*SupervisorCommand) ProtoMessage() {}
 
 func (x *SupervisorCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[6]
+	mi := &file_host_v1_container_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -516,7 +576,7 @@ func (x *SupervisorCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SupervisorCommand.ProtoReflect.Descriptor instead.
 func (*SupervisorCommand) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{6}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SupervisorCommand) GetBody() isSupervisorCommand_Body {
@@ -655,7 +715,7 @@ type Configure struct {
 
 func (x *Configure) Reset() {
 	*x = Configure{}
-	mi := &file_host_v1_container_proto_msgTypes[7]
+	mi := &file_host_v1_container_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -667,7 +727,7 @@ func (x *Configure) String() string {
 func (*Configure) ProtoMessage() {}
 
 func (x *Configure) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[7]
+	mi := &file_host_v1_container_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -680,7 +740,7 @@ func (x *Configure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Configure.ProtoReflect.Descriptor instead.
 func (*Configure) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{7}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Configure) GetHandler() string {
@@ -781,14 +841,16 @@ type PodProcess struct {
 	Root string `protobuf:"bytes,5,opt,name=root,proto3" json:"root,omitempty"`
 	// Ports the command listens on, which readiness waits for when there is no
 	// health check.
-	Ports         []int32 `protobuf:"varint,6,rep,packed,name=ports,proto3" json:"ports,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Ports            []int32 `protobuf:"varint,6,rep,packed,name=ports,proto3" json:"ports,omitempty"`
+	StopSignal       string  `protobuf:"bytes,7,opt,name=stop_signal,json=stopSignal,proto3" json:"stop_signal,omitempty"`
+	StopGraceSeconds int32   `protobuf:"varint,8,opt,name=stop_grace_seconds,json=stopGraceSeconds,proto3" json:"stop_grace_seconds,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PodProcess) Reset() {
 	*x = PodProcess{}
-	mi := &file_host_v1_container_proto_msgTypes[8]
+	mi := &file_host_v1_container_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +862,7 @@ func (x *PodProcess) String() string {
 func (*PodProcess) ProtoMessage() {}
 
 func (x *PodProcess) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[8]
+	mi := &file_host_v1_container_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +875,7 @@ func (x *PodProcess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PodProcess.ProtoReflect.Descriptor instead.
 func (*PodProcess) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{8}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PodProcess) GetCommand() []string {
@@ -858,6 +920,20 @@ func (x *PodProcess) GetPorts() []int32 {
 	return nil
 }
 
+func (x *PodProcess) GetStopSignal() string {
+	if x != nil {
+		return x.StopSignal
+	}
+	return ""
+}
+
+func (x *PodProcess) GetStopGraceSeconds() int32 {
+	if x != nil {
+		return x.StopGraceSeconds
+	}
+	return 0
+}
+
 type RunAttempt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -876,7 +952,7 @@ type RunAttempt struct {
 
 func (x *RunAttempt) Reset() {
 	*x = RunAttempt{}
-	mi := &file_host_v1_container_proto_msgTypes[9]
+	mi := &file_host_v1_container_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -888,7 +964,7 @@ func (x *RunAttempt) String() string {
 func (*RunAttempt) ProtoMessage() {}
 
 func (x *RunAttempt) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[9]
+	mi := &file_host_v1_container_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -901,7 +977,7 @@ func (x *RunAttempt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunAttempt.ProtoReflect.Descriptor instead.
 func (*RunAttempt) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{9}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RunAttempt) GetTaskId() string {
@@ -984,7 +1060,7 @@ type CancelSlot struct {
 
 func (x *CancelSlot) Reset() {
 	*x = CancelSlot{}
-	mi := &file_host_v1_container_proto_msgTypes[10]
+	mi := &file_host_v1_container_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -996,7 +1072,7 @@ func (x *CancelSlot) String() string {
 func (*CancelSlot) ProtoMessage() {}
 
 func (x *CancelSlot) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[10]
+	mi := &file_host_v1_container_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1009,7 +1085,7 @@ func (x *CancelSlot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelSlot.ProtoReflect.Descriptor instead.
 func (*CancelSlot) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{10}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelSlot) GetAttemptId() string {
@@ -1029,7 +1105,7 @@ type Drain struct {
 
 func (x *Drain) Reset() {
 	*x = Drain{}
-	mi := &file_host_v1_container_proto_msgTypes[11]
+	mi := &file_host_v1_container_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1041,7 +1117,7 @@ func (x *Drain) String() string {
 func (*Drain) ProtoMessage() {}
 
 func (x *Drain) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[11]
+	mi := &file_host_v1_container_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1054,7 +1130,7 @@ func (x *Drain) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Drain.ProtoReflect.Descriptor instead.
 func (*Drain) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{11}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{12}
 }
 
 type Reload struct {
@@ -1065,7 +1141,7 @@ type Reload struct {
 
 func (x *Reload) Reset() {
 	*x = Reload{}
-	mi := &file_host_v1_container_proto_msgTypes[12]
+	mi := &file_host_v1_container_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1077,7 +1153,7 @@ func (x *Reload) String() string {
 func (*Reload) ProtoMessage() {}
 
 func (x *Reload) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[12]
+	mi := &file_host_v1_container_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1090,7 +1166,7 @@ func (x *Reload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reload.ProtoReflect.Descriptor instead.
 func (*Reload) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{12}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{13}
 }
 
 // Detach precedes a checkpoint, which no runtime takes while the container
@@ -1106,7 +1182,7 @@ type Detach struct {
 
 func (x *Detach) Reset() {
 	*x = Detach{}
-	mi := &file_host_v1_container_proto_msgTypes[13]
+	mi := &file_host_v1_container_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1118,7 +1194,7 @@ func (x *Detach) String() string {
 func (*Detach) ProtoMessage() {}
 
 func (x *Detach) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[13]
+	mi := &file_host_v1_container_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1131,7 +1207,7 @@ func (x *Detach) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Detach.ProtoReflect.Descriptor instead.
 func (*Detach) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{13}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{14}
 }
 
 type Detached struct {
@@ -1142,7 +1218,7 @@ type Detached struct {
 
 func (x *Detached) Reset() {
 	*x = Detached{}
-	mi := &file_host_v1_container_proto_msgTypes[14]
+	mi := &file_host_v1_container_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1154,7 +1230,7 @@ func (x *Detached) String() string {
 func (*Detached) ProtoMessage() {}
 
 func (x *Detached) ProtoReflect() protoreflect.Message {
-	mi := &file_host_v1_container_proto_msgTypes[14]
+	mi := &file_host_v1_container_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1167,14 +1243,14 @@ func (x *Detached) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Detached.ProtoReflect.Descriptor instead.
 func (*Detached) Descriptor() ([]byte, []int) {
-	return file_host_v1_container_proto_rawDescGZIP(), []int{14}
+	return file_host_v1_container_proto_rawDescGZIP(), []int{15}
 }
 
 var File_host_v1_container_proto protoreflect.FileDescriptor
 
 const file_host_v1_container_proto_rawDesc = "" +
 	"\n" +
-	"\x17host/v1/container.proto\x12\x11lazycloud.host.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x12host/v1/host.proto\"\x96\x03\n" +
+	"\x17host/v1/container.proto\x12\x11lazycloud.host.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x12host/v1/host.proto\"\xd4\x03\n" +
 	"\x11SupervisorMessage\x125\n" +
 	"\x05ready\x18\x01 \x01(\v2\x1d.lazycloud.host.v1.SlotsReadyH\x00R\x05ready\x12@\n" +
 	"\vload_failed\x18\x02 \x01(\v2\x1d.lazycloud.host.v1.LoadFailedH\x00R\n" +
@@ -1182,8 +1258,11 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\bfinished\x18\x03 \x01(\v2\".lazycloud.host.v1.AttemptFinishedH\x00R\bfinished\x128\n" +
 	"\x06output\x18\x04 \x01(\v2\x1e.lazycloud.host.v1.OutputChunkH\x00R\x06output\x12I\n" +
 	"\x0ecommand_exited\x18Z \x01(\v2 .lazycloud.host.v1.CommandExitedH\x00R\rcommandExited\x129\n" +
-	"\bdetached\x18[ \x01(\v2\x1b.lazycloud.host.v1.DetachedH\x00R\bdetachedB\x06\n" +
-	"\x04body\",\n" +
+	"\bdetached\x18[ \x01(\v2\x1b.lazycloud.host.v1.DetachedH\x00R\bdetached\x12<\n" +
+	"\tunhealthy\x18\\ \x01(\v2\x1c.lazycloud.host.v1.UnhealthyH\x00R\tunhealthyB\x06\n" +
+	"\x04body\"%\n" +
+	"\tUnhealthy\x12\x18\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage\",\n" +
 	"\rCommandExited\x12\x1b\n" +
 	"\texit_code\x18\x01 \x01(\x05R\bexitCode\"7\n" +
 	"\n" +
@@ -1230,7 +1309,7 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"httpSocket\x12/\n" +
 	"\x03pod\x18Z \x01(\v2\x1d.lazycloud.host.v1.PodProcessR\x03pod\x12%\n" +
 	"\x0econtrol_socket\x18[ \x01(\tR\rcontrolSocket\x12\x16\n" +
-	"\x06docker\x18\\ \x01(\bR\x06docker\"\xe5\x01\n" +
+	"\x06docker\x18\\ \x01(\bR\x06docker\"\xb4\x02\n" +
 	"\n" +
 	"PodProcess\x12\x18\n" +
 	"\acommand\x18\x01 \x03(\tR\acommand\x12+\n" +
@@ -1238,7 +1317,10 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\x06health\x18\x03 \x01(\v2\x1e.lazycloud.host.v1.HealthCheckR\x06health\x12.\n" +
 	"\x03ssh\x18\x04 \x01(\v2\x1c.lazycloud.host.v1.SshServerR\x03ssh\x12\x12\n" +
 	"\x04root\x18\x05 \x01(\tR\x04root\x12\x14\n" +
-	"\x05ports\x18\x06 \x03(\x05R\x05ports\"\xb8\x03\n" +
+	"\x05ports\x18\x06 \x03(\x05R\x05ports\x12\x1f\n" +
+	"\vstop_signal\x18\a \x01(\tR\n" +
+	"stopSignal\x12,\n" +
+	"\x12stop_grace_seconds\x18\b \x01(\x05R\x10stopGraceSeconds\"\xb8\x03\n" +
 	"\n" +
 	"RunAttempt\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
@@ -1279,72 +1361,74 @@ func file_host_v1_container_proto_rawDescGZIP() []byte {
 	return file_host_v1_container_proto_rawDescData
 }
 
-var file_host_v1_container_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_host_v1_container_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_host_v1_container_proto_goTypes = []any{
 	(*SupervisorMessage)(nil),     // 0: lazycloud.host.v1.SupervisorMessage
-	(*CommandExited)(nil),         // 1: lazycloud.host.v1.CommandExited
-	(*SlotsReady)(nil),            // 2: lazycloud.host.v1.SlotsReady
-	(*LoadFailed)(nil),            // 3: lazycloud.host.v1.LoadFailed
-	(*AttemptFinished)(nil),       // 4: lazycloud.host.v1.AttemptFinished
-	(*OutputChunk)(nil),           // 5: lazycloud.host.v1.OutputChunk
-	(*SupervisorCommand)(nil),     // 6: lazycloud.host.v1.SupervisorCommand
-	(*Configure)(nil),             // 7: lazycloud.host.v1.Configure
-	(*PodProcess)(nil),            // 8: lazycloud.host.v1.PodProcess
-	(*RunAttempt)(nil),            // 9: lazycloud.host.v1.RunAttempt
-	(*CancelSlot)(nil),            // 10: lazycloud.host.v1.CancelSlot
-	(*Drain)(nil),                 // 11: lazycloud.host.v1.Drain
-	(*Reload)(nil),                // 12: lazycloud.host.v1.Reload
-	(*Detach)(nil),                // 13: lazycloud.host.v1.Detach
-	(*Detached)(nil),              // 14: lazycloud.host.v1.Detached
-	(*RunnerError)(nil),           // 15: lazycloud.host.v1.RunnerError
-	(*TaskSuccess)(nil),           // 16: lazycloud.host.v1.TaskSuccess
-	(*TaskFailure)(nil),           // 17: lazycloud.host.v1.TaskFailure
-	(LogStream)(0),                // 18: lazycloud.host.v1.LogStream
-	(*timestamppb.Timestamp)(nil), // 19: google.protobuf.Timestamp
-	(*LifecycleHooks)(nil),        // 20: lazycloud.host.v1.LifecycleHooks
-	(*HttpServing)(nil),           // 21: lazycloud.host.v1.HttpServing
-	(*HealthCheck)(nil),           // 22: lazycloud.host.v1.HealthCheck
-	(*SshServer)(nil),             // 23: lazycloud.host.v1.SshServer
-	(PayloadEncoding)(0),          // 24: lazycloud.host.v1.PayloadEncoding
-	(*DependencyResult)(nil),      // 25: lazycloud.host.v1.DependencyResult
-	(*APIRequest)(nil),            // 26: lazycloud.host.v1.APIRequest
-	(*APIResponse)(nil),           // 27: lazycloud.host.v1.APIResponse
+	(*Unhealthy)(nil),             // 1: lazycloud.host.v1.Unhealthy
+	(*CommandExited)(nil),         // 2: lazycloud.host.v1.CommandExited
+	(*SlotsReady)(nil),            // 3: lazycloud.host.v1.SlotsReady
+	(*LoadFailed)(nil),            // 4: lazycloud.host.v1.LoadFailed
+	(*AttemptFinished)(nil),       // 5: lazycloud.host.v1.AttemptFinished
+	(*OutputChunk)(nil),           // 6: lazycloud.host.v1.OutputChunk
+	(*SupervisorCommand)(nil),     // 7: lazycloud.host.v1.SupervisorCommand
+	(*Configure)(nil),             // 8: lazycloud.host.v1.Configure
+	(*PodProcess)(nil),            // 9: lazycloud.host.v1.PodProcess
+	(*RunAttempt)(nil),            // 10: lazycloud.host.v1.RunAttempt
+	(*CancelSlot)(nil),            // 11: lazycloud.host.v1.CancelSlot
+	(*Drain)(nil),                 // 12: lazycloud.host.v1.Drain
+	(*Reload)(nil),                // 13: lazycloud.host.v1.Reload
+	(*Detach)(nil),                // 14: lazycloud.host.v1.Detach
+	(*Detached)(nil),              // 15: lazycloud.host.v1.Detached
+	(*RunnerError)(nil),           // 16: lazycloud.host.v1.RunnerError
+	(*TaskSuccess)(nil),           // 17: lazycloud.host.v1.TaskSuccess
+	(*TaskFailure)(nil),           // 18: lazycloud.host.v1.TaskFailure
+	(LogStream)(0),                // 19: lazycloud.host.v1.LogStream
+	(*timestamppb.Timestamp)(nil), // 20: google.protobuf.Timestamp
+	(*LifecycleHooks)(nil),        // 21: lazycloud.host.v1.LifecycleHooks
+	(*HttpServing)(nil),           // 22: lazycloud.host.v1.HttpServing
+	(*HealthCheck)(nil),           // 23: lazycloud.host.v1.HealthCheck
+	(*SshServer)(nil),             // 24: lazycloud.host.v1.SshServer
+	(PayloadEncoding)(0),          // 25: lazycloud.host.v1.PayloadEncoding
+	(*DependencyResult)(nil),      // 26: lazycloud.host.v1.DependencyResult
+	(*APIRequest)(nil),            // 27: lazycloud.host.v1.APIRequest
+	(*APIResponse)(nil),           // 28: lazycloud.host.v1.APIResponse
 }
 var file_host_v1_container_proto_depIdxs = []int32{
-	2,  // 0: lazycloud.host.v1.SupervisorMessage.ready:type_name -> lazycloud.host.v1.SlotsReady
-	3,  // 1: lazycloud.host.v1.SupervisorMessage.load_failed:type_name -> lazycloud.host.v1.LoadFailed
-	4,  // 2: lazycloud.host.v1.SupervisorMessage.finished:type_name -> lazycloud.host.v1.AttemptFinished
-	5,  // 3: lazycloud.host.v1.SupervisorMessage.output:type_name -> lazycloud.host.v1.OutputChunk
-	1,  // 4: lazycloud.host.v1.SupervisorMessage.command_exited:type_name -> lazycloud.host.v1.CommandExited
-	14, // 5: lazycloud.host.v1.SupervisorMessage.detached:type_name -> lazycloud.host.v1.Detached
-	15, // 6: lazycloud.host.v1.LoadFailed.error:type_name -> lazycloud.host.v1.RunnerError
-	16, // 7: lazycloud.host.v1.AttemptFinished.success:type_name -> lazycloud.host.v1.TaskSuccess
-	17, // 8: lazycloud.host.v1.AttemptFinished.failure:type_name -> lazycloud.host.v1.TaskFailure
-	18, // 9: lazycloud.host.v1.OutputChunk.stream:type_name -> lazycloud.host.v1.LogStream
-	19, // 10: lazycloud.host.v1.OutputChunk.time:type_name -> google.protobuf.Timestamp
-	7,  // 11: lazycloud.host.v1.SupervisorCommand.configure:type_name -> lazycloud.host.v1.Configure
-	9,  // 12: lazycloud.host.v1.SupervisorCommand.run:type_name -> lazycloud.host.v1.RunAttempt
-	10, // 13: lazycloud.host.v1.SupervisorCommand.cancel:type_name -> lazycloud.host.v1.CancelSlot
-	11, // 14: lazycloud.host.v1.SupervisorCommand.drain:type_name -> lazycloud.host.v1.Drain
-	12, // 15: lazycloud.host.v1.SupervisorCommand.reload:type_name -> lazycloud.host.v1.Reload
-	13, // 16: lazycloud.host.v1.SupervisorCommand.detach:type_name -> lazycloud.host.v1.Detach
-	20, // 17: lazycloud.host.v1.Configure.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
-	21, // 18: lazycloud.host.v1.Configure.http:type_name -> lazycloud.host.v1.HttpServing
-	8,  // 19: lazycloud.host.v1.Configure.pod:type_name -> lazycloud.host.v1.PodProcess
-	22, // 20: lazycloud.host.v1.PodProcess.health:type_name -> lazycloud.host.v1.HealthCheck
-	23, // 21: lazycloud.host.v1.PodProcess.ssh:type_name -> lazycloud.host.v1.SshServer
-	24, // 22: lazycloud.host.v1.RunAttempt.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	19, // 23: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
-	25, // 24: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
-	0,  // 25: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
-	26, // 26: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
-	6,  // 27: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
-	27, // 28: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
-	27, // [27:29] is the sub-list for method output_type
-	25, // [25:27] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	3,  // 0: lazycloud.host.v1.SupervisorMessage.ready:type_name -> lazycloud.host.v1.SlotsReady
+	4,  // 1: lazycloud.host.v1.SupervisorMessage.load_failed:type_name -> lazycloud.host.v1.LoadFailed
+	5,  // 2: lazycloud.host.v1.SupervisorMessage.finished:type_name -> lazycloud.host.v1.AttemptFinished
+	6,  // 3: lazycloud.host.v1.SupervisorMessage.output:type_name -> lazycloud.host.v1.OutputChunk
+	2,  // 4: lazycloud.host.v1.SupervisorMessage.command_exited:type_name -> lazycloud.host.v1.CommandExited
+	15, // 5: lazycloud.host.v1.SupervisorMessage.detached:type_name -> lazycloud.host.v1.Detached
+	1,  // 6: lazycloud.host.v1.SupervisorMessage.unhealthy:type_name -> lazycloud.host.v1.Unhealthy
+	16, // 7: lazycloud.host.v1.LoadFailed.error:type_name -> lazycloud.host.v1.RunnerError
+	17, // 8: lazycloud.host.v1.AttemptFinished.success:type_name -> lazycloud.host.v1.TaskSuccess
+	18, // 9: lazycloud.host.v1.AttemptFinished.failure:type_name -> lazycloud.host.v1.TaskFailure
+	19, // 10: lazycloud.host.v1.OutputChunk.stream:type_name -> lazycloud.host.v1.LogStream
+	20, // 11: lazycloud.host.v1.OutputChunk.time:type_name -> google.protobuf.Timestamp
+	8,  // 12: lazycloud.host.v1.SupervisorCommand.configure:type_name -> lazycloud.host.v1.Configure
+	10, // 13: lazycloud.host.v1.SupervisorCommand.run:type_name -> lazycloud.host.v1.RunAttempt
+	11, // 14: lazycloud.host.v1.SupervisorCommand.cancel:type_name -> lazycloud.host.v1.CancelSlot
+	12, // 15: lazycloud.host.v1.SupervisorCommand.drain:type_name -> lazycloud.host.v1.Drain
+	13, // 16: lazycloud.host.v1.SupervisorCommand.reload:type_name -> lazycloud.host.v1.Reload
+	14, // 17: lazycloud.host.v1.SupervisorCommand.detach:type_name -> lazycloud.host.v1.Detach
+	21, // 18: lazycloud.host.v1.Configure.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
+	22, // 19: lazycloud.host.v1.Configure.http:type_name -> lazycloud.host.v1.HttpServing
+	9,  // 20: lazycloud.host.v1.Configure.pod:type_name -> lazycloud.host.v1.PodProcess
+	23, // 21: lazycloud.host.v1.PodProcess.health:type_name -> lazycloud.host.v1.HealthCheck
+	24, // 22: lazycloud.host.v1.PodProcess.ssh:type_name -> lazycloud.host.v1.SshServer
+	25, // 23: lazycloud.host.v1.RunAttempt.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	20, // 24: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
+	26, // 25: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
+	0,  // 26: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
+	27, // 27: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
+	7,  // 28: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
+	28, // 29: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
+	28, // [28:30] is the sub-list for method output_type
+	26, // [26:28] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_container_proto_init() }
@@ -1360,12 +1444,13 @@ func file_host_v1_container_proto_init() {
 		(*SupervisorMessage_Output)(nil),
 		(*SupervisorMessage_CommandExited)(nil),
 		(*SupervisorMessage_Detached)(nil),
+		(*SupervisorMessage_Unhealthy)(nil),
 	}
-	file_host_v1_container_proto_msgTypes[4].OneofWrappers = []any{
+	file_host_v1_container_proto_msgTypes[5].OneofWrappers = []any{
 		(*AttemptFinished_Success)(nil),
 		(*AttemptFinished_Failure)(nil),
 	}
-	file_host_v1_container_proto_msgTypes[6].OneofWrappers = []any{
+	file_host_v1_container_proto_msgTypes[7].OneofWrappers = []any{
 		(*SupervisorCommand_Configure)(nil),
 		(*SupervisorCommand_Run)(nil),
 		(*SupervisorCommand_Cancel)(nil),
@@ -1379,7 +1464,7 @@ func file_host_v1_container_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_v1_container_proto_rawDesc), len(file_host_v1_container_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

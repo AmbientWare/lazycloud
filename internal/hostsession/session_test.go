@@ -70,6 +70,11 @@ func publishManagedImage(t *testing.T, pool *pgxpool.Pool, version string) {
 
 func convertManagedImage(t *testing.T, pool *pgxpool.Pool, version string) {
 	t.Helper()
+	convertImage(t, pool, managedSource(version), managedReference(version))
+}
+
+func convertImage(t *testing.T, pool *pgxpool.Pool, reference, mirror string) {
+	t.Helper()
 	_, err := pool.Exec(t.Context(), `
 with copy as (
     insert into platform_images (reference, architecture, mirror) values ($1, 'amd64', $2)
@@ -82,7 +87,7 @@ with copy as (
     insert into image_reference_layers (reference, position, layer_id) select $2, 0, id from layer
 )
 select pg_notify('lc_image_build', 'platform-images')`,
-		managedSource(version), managedReference(version), []byte("managed "+version))
+		reference, mirror, []byte(mirror))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +157,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 		LayerLifetime:  hostsession.LayerLifetime,
 		ReplicaRecheck: hostsession.ReplicaRecheck,
 		GrantAckWait:   hostsession.GrantAckWait,
+		ResizeAckWait:  hostsession.ResizeAckWait,
 		Secrets:        vault,
 		ContainerAPI:   containerAPI,
 		Observability:  obs,
@@ -620,6 +626,15 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		failing[unpinned] = "image"
 		_, missing := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}, "secrets": ["TOKEN"]}`)
 		failing[missing] = "TOKEN"
+		_, engineless := h.startingWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432}}}`)
+		failing[engineless] = "engine"
+		cacheWS, passwordless := h.startingWith(host, `{"name": "cache", "image": {"python_version": "3.12"},
+			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 6379},
+			        "database": {"engine": "valkey", "size": "small", "durable": false}}}`)
+		cache := dbtest.One[uuid.UUID](t, h.pool, "select workload_id from containers where id = $1", passwordless)
+		dbtest.NewDatabase(t, h.pool, dbtest.Database{Workspace: uuid.UUID(cacheWS), Name: "cache", Engine: "valkey", Workload: &cache})
+		failing[passwordless] = "password"
 		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
 			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
 			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)

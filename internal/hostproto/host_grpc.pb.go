@@ -19,22 +19,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	HostService_Enroll_FullMethodName                  = "/lazycloud.host.v1.HostService/Enroll"
-	HostService_Session_FullMethodName                 = "/lazycloud.host.v1.HostService/Session"
-	HostService_ClaimTasks_FullMethodName              = "/lazycloud.host.v1.HostService/ClaimTasks"
-	HostService_CompleteTask_FullMethodName            = "/lazycloud.host.v1.HostService/CompleteTask"
-	HostService_AppendLogs_FullMethodName              = "/lazycloud.host.v1.HostService/AppendLogs"
-	HostService_AcquireDisk_FullMethodName             = "/lazycloud.host.v1.HostService/AcquireDisk"
-	HostService_RecordDiskGeneration_FullMethodName    = "/lazycloud.host.v1.HostService/RecordDiskGeneration"
-	HostService_CollectDisk_FullMethodName             = "/lazycloud.host.v1.HostService/CollectDisk"
-	HostService_GrantDiskRead_FullMethodName           = "/lazycloud.host.v1.HostService/GrantDiskRead"
-	HostService_ReleaseDisk_FullMethodName             = "/lazycloud.host.v1.HostService/ReleaseDisk"
-	HostService_RecordDiskFailure_FullMethodName       = "/lazycloud.host.v1.HostService/RecordDiskFailure"
-	HostService_ContainerAPI_FullMethodName            = "/lazycloud.host.v1.HostService/ContainerAPI"
-	HostService_CompleteImageBuild_FullMethodName      = "/lazycloud.host.v1.HostService/CompleteImageBuild"
-	HostService_AppendImageBuildLogs_FullMethodName    = "/lazycloud.host.v1.HostService/AppendImageBuildLogs"
-	HostService_CompleteSnapshot_FullMethodName        = "/lazycloud.host.v1.HostService/CompleteSnapshot"
-	HostService_CompleteFilesystemImage_FullMethodName = "/lazycloud.host.v1.HostService/CompleteFilesystemImage"
+	HostService_Enroll_FullMethodName                       = "/lazycloud.host.v1.HostService/Enroll"
+	HostService_Session_FullMethodName                      = "/lazycloud.host.v1.HostService/Session"
+	HostService_ClaimTasks_FullMethodName                   = "/lazycloud.host.v1.HostService/ClaimTasks"
+	HostService_CompleteTask_FullMethodName                 = "/lazycloud.host.v1.HostService/CompleteTask"
+	HostService_AppendLogs_FullMethodName                   = "/lazycloud.host.v1.HostService/AppendLogs"
+	HostService_AcquireDisk_FullMethodName                  = "/lazycloud.host.v1.HostService/AcquireDisk"
+	HostService_RecordDiskGeneration_FullMethodName         = "/lazycloud.host.v1.HostService/RecordDiskGeneration"
+	HostService_CollectDisk_FullMethodName                  = "/lazycloud.host.v1.HostService/CollectDisk"
+	HostService_GrantDiskRead_FullMethodName                = "/lazycloud.host.v1.HostService/GrantDiskRead"
+	HostService_ReleaseDisk_FullMethodName                  = "/lazycloud.host.v1.HostService/ReleaseDisk"
+	HostService_RecordDiskFailure_FullMethodName            = "/lazycloud.host.v1.HostService/RecordDiskFailure"
+	HostService_AcquireBlockVolume_FullMethodName           = "/lazycloud.host.v1.HostService/AcquireBlockVolume"
+	HostService_ReportBlockVolumeMounted_FullMethodName     = "/lazycloud.host.v1.HostService/ReportBlockVolumeMounted"
+	HostService_ReleaseBlockVolume_FullMethodName           = "/lazycloud.host.v1.HostService/ReleaseBlockVolume"
+	HostService_RecordBlockVolumeGrowFailure_FullMethodName = "/lazycloud.host.v1.HostService/RecordBlockVolumeGrowFailure"
+	HostService_ContainerAPI_FullMethodName                 = "/lazycloud.host.v1.HostService/ContainerAPI"
+	HostService_CompleteImageBuild_FullMethodName           = "/lazycloud.host.v1.HostService/CompleteImageBuild"
+	HostService_AppendImageBuildLogs_FullMethodName         = "/lazycloud.host.v1.HostService/AppendImageBuildLogs"
+	HostService_CompleteSnapshot_FullMethodName             = "/lazycloud.host.v1.HostService/CompleteSnapshot"
+	HostService_CompleteFilesystemImage_FullMethodName      = "/lazycloud.host.v1.HostService/CompleteFilesystemImage"
 )
 
 // HostServiceClient is the client API for HostService service.
@@ -83,6 +87,13 @@ type HostServiceClient interface {
 	// failed, which the disk shows until a later one succeeds. A stale lease
 	// returns FAILED_PRECONDITION.
 	RecordDiskFailure(ctx context.Context, in *RecordDiskFailureRequest, opts ...grpc.CallOption) (*RecordDiskFailureResponse, error)
+	AcquireBlockVolume(ctx context.Context, in *AcquireBlockVolumeRequest, opts ...grpc.CallOption) (*AcquireBlockVolumeResponse, error)
+	ReportBlockVolumeMounted(ctx context.Context, in *ReportBlockVolumeMountedRequest, opts ...grpc.CallOption) (*ReportBlockVolumeMountedResponse, error)
+	ReleaseBlockVolume(ctx context.Context, in *ReleaseBlockVolumeRequest, opts ...grpc.CallOption) (*ReleaseBlockVolumeResponse, error)
+	// RecordBlockVolumeGrowFailure records why the holder could not grow the
+	// volume's filesystem to the volume's size, which the volume shows until a
+	// later grow succeeds. A stale lease returns FAILED_PRECONDITION.
+	RecordBlockVolumeGrowFailure(ctx context.Context, in *RecordBlockVolumeGrowFailureRequest, opts ...grpc.CallOption) (*RecordBlockVolumeGrowFailureResponse, error)
 	// ContainerAPI carries one public API request a container made through its
 	// supervisor. The first APIRequest holds the head, later ones the body;
 	// the host half-closes after the body. The server answers with the head,
@@ -224,6 +235,46 @@ func (c *hostServiceClient) RecordDiskFailure(ctx context.Context, in *RecordDis
 	return out, nil
 }
 
+func (c *hostServiceClient) AcquireBlockVolume(ctx context.Context, in *AcquireBlockVolumeRequest, opts ...grpc.CallOption) (*AcquireBlockVolumeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AcquireBlockVolumeResponse)
+	err := c.cc.Invoke(ctx, HostService_AcquireBlockVolume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) ReportBlockVolumeMounted(ctx context.Context, in *ReportBlockVolumeMountedRequest, opts ...grpc.CallOption) (*ReportBlockVolumeMountedResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportBlockVolumeMountedResponse)
+	err := c.cc.Invoke(ctx, HostService_ReportBlockVolumeMounted_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) ReleaseBlockVolume(ctx context.Context, in *ReleaseBlockVolumeRequest, opts ...grpc.CallOption) (*ReleaseBlockVolumeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseBlockVolumeResponse)
+	err := c.cc.Invoke(ctx, HostService_ReleaseBlockVolume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) RecordBlockVolumeGrowFailure(ctx context.Context, in *RecordBlockVolumeGrowFailureRequest, opts ...grpc.CallOption) (*RecordBlockVolumeGrowFailureResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecordBlockVolumeGrowFailureResponse)
+	err := c.cc.Invoke(ctx, HostService_RecordBlockVolumeGrowFailure_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *hostServiceClient) ContainerAPI(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &HostService_ServiceDesc.Streams[1], HostService_ContainerAPI_FullMethodName, cOpts...)
@@ -323,6 +374,13 @@ type HostServiceServer interface {
 	// failed, which the disk shows until a later one succeeds. A stale lease
 	// returns FAILED_PRECONDITION.
 	RecordDiskFailure(context.Context, *RecordDiskFailureRequest) (*RecordDiskFailureResponse, error)
+	AcquireBlockVolume(context.Context, *AcquireBlockVolumeRequest) (*AcquireBlockVolumeResponse, error)
+	ReportBlockVolumeMounted(context.Context, *ReportBlockVolumeMountedRequest) (*ReportBlockVolumeMountedResponse, error)
+	ReleaseBlockVolume(context.Context, *ReleaseBlockVolumeRequest) (*ReleaseBlockVolumeResponse, error)
+	// RecordBlockVolumeGrowFailure records why the holder could not grow the
+	// volume's filesystem to the volume's size, which the volume shows until a
+	// later grow succeeds. A stale lease returns FAILED_PRECONDITION.
+	RecordBlockVolumeGrowFailure(context.Context, *RecordBlockVolumeGrowFailureRequest) (*RecordBlockVolumeGrowFailureResponse, error)
 	// ContainerAPI carries one public API request a container made through its
 	// supervisor. The first APIRequest holds the head, later ones the body;
 	// the host half-closes after the body. The server answers with the head,
@@ -383,6 +441,18 @@ func (UnimplementedHostServiceServer) ReleaseDisk(context.Context, *ReleaseDiskR
 }
 func (UnimplementedHostServiceServer) RecordDiskFailure(context.Context, *RecordDiskFailureRequest) (*RecordDiskFailureResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RecordDiskFailure not implemented")
+}
+func (UnimplementedHostServiceServer) AcquireBlockVolume(context.Context, *AcquireBlockVolumeRequest) (*AcquireBlockVolumeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AcquireBlockVolume not implemented")
+}
+func (UnimplementedHostServiceServer) ReportBlockVolumeMounted(context.Context, *ReportBlockVolumeMountedRequest) (*ReportBlockVolumeMountedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportBlockVolumeMounted not implemented")
+}
+func (UnimplementedHostServiceServer) ReleaseBlockVolume(context.Context, *ReleaseBlockVolumeRequest) (*ReleaseBlockVolumeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseBlockVolume not implemented")
+}
+func (UnimplementedHostServiceServer) RecordBlockVolumeGrowFailure(context.Context, *RecordBlockVolumeGrowFailureRequest) (*RecordBlockVolumeGrowFailureResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecordBlockVolumeGrowFailure not implemented")
 }
 func (UnimplementedHostServiceServer) ContainerAPI(grpc.BidiStreamingServer[APIRequest, APIResponse]) error {
 	return status.Error(codes.Unimplemented, "method ContainerAPI not implemented")
@@ -607,6 +677,78 @@ func _HostService_RecordDiskFailure_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostService_AcquireBlockVolume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AcquireBlockVolumeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).AcquireBlockVolume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostService_AcquireBlockVolume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).AcquireBlockVolume(ctx, req.(*AcquireBlockVolumeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_ReportBlockVolumeMounted_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportBlockVolumeMountedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ReportBlockVolumeMounted(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostService_ReportBlockVolumeMounted_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ReportBlockVolumeMounted(ctx, req.(*ReportBlockVolumeMountedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_ReleaseBlockVolume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseBlockVolumeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ReleaseBlockVolume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostService_ReleaseBlockVolume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ReleaseBlockVolume(ctx, req.(*ReleaseBlockVolumeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_RecordBlockVolumeGrowFailure_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecordBlockVolumeGrowFailureRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).RecordBlockVolumeGrowFailure(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostService_RecordBlockVolumeGrowFailure_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).RecordBlockVolumeGrowFailure(ctx, req.(*RecordBlockVolumeGrowFailureRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _HostService_ContainerAPI_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(HostServiceServer).ContainerAPI(&grpc.GenericServerStream[APIRequest, APIResponse]{ServerStream: stream})
 }
@@ -732,6 +874,22 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RecordDiskFailure",
 			Handler:    _HostService_RecordDiskFailure_Handler,
+		},
+		{
+			MethodName: "AcquireBlockVolume",
+			Handler:    _HostService_AcquireBlockVolume_Handler,
+		},
+		{
+			MethodName: "ReportBlockVolumeMounted",
+			Handler:    _HostService_ReportBlockVolumeMounted_Handler,
+		},
+		{
+			MethodName: "ReleaseBlockVolume",
+			Handler:    _HostService_ReleaseBlockVolume_Handler,
+		},
+		{
+			MethodName: "RecordBlockVolumeGrowFailure",
+			Handler:    _HostService_RecordBlockVolumeGrowFailure_Handler,
 		},
 		{
 			MethodName: "CompleteImageBuild",

@@ -33,6 +33,7 @@ type pullKey struct {
 	workspace     identity.WorkspaceID
 	id, reference string
 	managedPython string
+	engine        string
 }
 
 func managedPullKey(python string) pullKey { return pullKey{managedPython: python} }
@@ -42,9 +43,18 @@ type pulled struct {
 	err  error
 }
 
-func (sess *session) imagePull(ctx context.Context, cache *syncCache, workspace identity.WorkspaceID, spec apitypes.ImageSpec) (images.Pull, error) {
+func (sess *session) imagePull(ctx context.Context, cache *syncCache, start execution.StartCommand) (images.Pull, error) {
+	workspace, workload := start.Workspace, start.Spec
+	spec := workload.Image
 	key := managedPullKey(string(spec.PythonVersion))
-	if spec.ImageId != nil {
+	switch {
+	case isDatabase(workload):
+		engine, err := databaseRuntimeOf(start)
+		if err != nil {
+			return images.Pull{}, err
+		}
+		key = pullKey{engine: engine.Image}
+	case spec.ImageId != nil:
 		key = pullKey{workspace: workspace, id: *spec.ImageId, reference: pick.Value(spec.Reference)}
 	}
 	if p, ok := cache.pulls[key]; ok {
@@ -52,6 +62,8 @@ func (sess *session) imagePull(ctx context.Context, cache *syncCache, workspace 
 	}
 	var p pulled
 	switch {
+	case key.engine != "":
+		p.pull, p.err = sess.server.images.PlatformImagePull(ctx, sess.host, key.engine)
 	case spec.ImageId == nil:
 		p.pull, p.err = sess.server.images.ManagedPull(ctx, sess.host, key.managedPython)
 	case spec.Reference == nil:

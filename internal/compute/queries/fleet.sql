@@ -9,7 +9,8 @@ where id = @id and action_token = @token and phase = 'requested';
 
 -- name: HostWaiters :many
 select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
-       coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(bv.region, '')::text as volume_region,
+       coalesce(bv.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
@@ -17,6 +18,8 @@ from containers c
 left join releases r on r.id = c.release_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
+left join databases d on d.workload_id = c.workload_id
+left join block_volumes bv on bv.id = d.block_volume_id
 where c.state = 'pending' and c.capacity_host_id = @host_id;
 
 -- name: RecordLaunch :execrows
@@ -46,6 +49,14 @@ update hosts
 set phase = 'terminating', failure = @failure, phase_message = @message, phase_at = now(), state = 'retired',
     token_hash = null, updated_at = now()
 where id = @id and phase = @from_phase;
+
+-- name: EndLostHost :execrows
+update hosts
+set phase = 'terminating', failure = 'service_lost', phase_message = @message, phase_at = now(), state = 'retired',
+    token_hash = null, updated_at = now()
+where id = @id and phase = 'ready' and state = 'lost'
+  and last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
+  and (updating_until is null or updating_until < now());
 
 -- name: RefuseRightsize :exec
 update hosts set rightsize_refused_at = now(), updated_at = now() where id = @id;
@@ -108,7 +119,7 @@ where cc.id = h.connection_id and cc.phase = 'disconnect_draining' and h.phase =
 
 -- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure
+       interruption_at, failure, database_id
 from hosts
 where provider = 'aws' and region = @region
   and connection_id is not distinct from sqlc.narg(connection_id)::uuid
@@ -116,8 +127,11 @@ where provider = 'aws' and region = @region
 order by id;
 
 -- name: FleetRegions :many
-select distinct connection_id, region from hosts
-where provider = 'aws' and phase not in ('deleted', 'failed', 'requested') and region <> '';
+select distinct h.connection_id, h.region from hosts h
+where h.provider = 'aws' and h.region <> ''
+  and (h.phase not in ('deleted', 'failed', 'requested')
+       or (h.instance_id is not null and h.instance_terminated_at is null
+           and exists (select 1 from block_volumes v where v.attach_host_id = h.id)));
 
 -- name: LiveHosts :many
 select id, instance_id, spot_request_id from hosts where id = any(@ids::uuid[]) and phase not in ('deleted', 'failed');
@@ -132,9 +146,26 @@ update hosts
 set phase = 'deleted', phase_message = 'Removed', phase_at = now(), state = 'retired', token_hash = null, updated_at = now()
 where id = @id and phase = @from_phase;
 
+-- name: UnconfirmedInstances :many
+select h.id, h.instance_id::text as instance_id,
+       coalesce(h.launched_at < now() - make_interval(secs => @launch_grace_seconds::float8), false)::bool as listed
+from hosts h
+where h.provider = 'aws' and h.region = @region
+  and h.connection_id is not distinct from sqlc.narg(connection_id)::uuid
+  and h.phase in ('deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null
+  and exists (select 1 from block_volumes v where v.attach_host_id = h.id)
+order by h.id;
+
+-- name: MarkInstancesTerminated :exec
+update hosts set instance_terminated_at = now(), updated_at = now()
+where id = any(@ids::uuid[]) and instance_terminated_at is null;
+
+-- name: HostInstanceTerminated :one
+select (instance_terminated_at is not null)::boolean as terminated from hosts where id = @id;
+
 -- name: ConnectionAccounts :many
 select cc.id, cc.phase, a.id as authorization_id, a.phase as authorization_phase, a.role_arn, a.external_id,
-       a.node_instance_profile, a.node_role_arn,
+       a.node_instance_profile, a.node_role_arn, a.capabilities,
        exists (select 1 from cloud_authorizations r where r.connection_id = cc.id and r.slot = 'retiring')::boolean
            as retiring,
        exists (select 1 from workspaces w where w.connection_id = cc.id and w.state = 'active')::boolean as in_use

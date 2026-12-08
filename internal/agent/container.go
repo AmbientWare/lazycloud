@@ -69,6 +69,9 @@ type container struct {
 	ports          *http.Transport
 	network        networkState
 	disks          diskSet
+	blockVolume    atomic.Pointer[heldBlockVolume]
+	resizing       atomic.Bool
+	stopGrace      time.Duration
 	detached       chan struct{}
 
 	work         context.Context
@@ -89,6 +92,9 @@ type container struct {
 	cleaned       bool
 	started       bool
 	stopping      bool
+	failing       bool
+	unreleased    bool
+	heldPhase     hostproto.ContainerPhase
 	grace         time.Duration
 	loadError     *hostproto.RunnerError
 	commandExit   *int32
@@ -108,6 +114,8 @@ type container struct {
 	networkEndpoint atomic.Pointer[containerEndpoint]
 }
 
+func dockerName(container string) string { return "lazycloud-" + container }
+
 type attemptTrace struct {
 	task string
 	span trace.Span
@@ -115,18 +123,19 @@ type attemptTrace struct {
 
 func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostproto.HttpServing, phase hostproto.ContainerPhase) *container {
 	c := &container{
-		a:        a,
-		log:      a.log.With("container_id", id),
-		id:       id,
-		dir:      filepath.Join(a.cfg.StateDir, "containers", id),
-		handler:  handler,
-		attempts: newAttempts(max(1, slots)),
-		http:     httpServing,
-		phase:    phase,
-		traces:   make(map[string]attemptTrace),
-		slotFree: make(chan struct{}, 1),
-		gone:     make(chan struct{}),
-		detached: make(chan struct{}, 1),
+		a:         a,
+		log:       a.log.With("container_id", id),
+		heldPhase: hostproto.ContainerPhase_CONTAINER_PHASE_STARTING,
+		id:        id,
+		dir:       filepath.Join(a.cfg.StateDir, "containers", id),
+		handler:   handler,
+		attempts:  newAttempts(max(1, slots)),
+		http:      httpServing,
+		phase:     phase,
+		traces:    make(map[string]attemptTrace),
+		slotFree:  make(chan struct{}, 1),
+		gone:      make(chan struct{}),
+		detached:  make(chan struct{}, 1),
 	}
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
@@ -150,7 +159,7 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 
 func (c *container) workspaceDir() string { return filepath.Join(c.dir, "workspace") }
 func (c *container) linkDir() string      { return filepath.Join(c.a.cfg.SocketDir, c.id) }
-func (c *container) dockerName() string   { return "lazycloud-" + c.id }
+func (c *container) dockerName() string   { return dockerName(c.id) }
 
 func (c *container) listenLink(ctx context.Context) (*link, error) {
 	return listenLink(ctx, c.linkDir(), linkInputs{
@@ -190,10 +199,14 @@ func (c *container) configure() *hostproto.Configure {
 func (c *container) snapshot() *hostproto.ContainerReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	phase, exit := c.phase, c.exit
+	if c.unreleased && phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
+		phase, exit = c.heldPhase, nil
+	}
 	return &hostproto.ContainerReport{
 		ContainerId:     c.id,
-		Phase:           c.phase,
-		Exit:            c.exit,
+		Phase:           phase,
+		Exit:            exit,
 		ObservedAt:      timestamppb.Now(),
 		RunningAttempts: c.attempts.running(),
 		Startup:         slices.Clone(c.startup),
@@ -293,9 +306,20 @@ func (h *pendingHolder) settle(prepareErr error) {
 	h.cancel()
 }
 
-func startRefusal(spec *hostproto.StartContainer, dockerRefusal string) error {
+var (
+	errDatabaseOnGeneralHost  = errors.New("a database container runs only on a database host")
+	errWorkloadOnDatabaseHost = errors.New("a database host runs its database's container and nothing else")
+)
+
+func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, databaseHost bool) error {
 	if spec.GetPod() == nil && spec.GetFunction().GetHandler() == "" {
 		return errors.New("start has neither a function handler nor a pod")
+	}
+	switch database := spec.GetPod().GetDatabase(); {
+	case database && !databaseHost:
+		return errDatabaseOnGeneralHost
+	case !database && databaseHost:
+		return errWorkloadOnDatabaseHost
 	}
 	if spec.GetDocker() && dockerRefusal != "" {
 		return errors.New(dockerRefusal)
@@ -314,7 +338,7 @@ func dockerRefusal(ociRuntime string, allowPrivilegedDocker bool, runtimes []str
 }
 
 func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer) (err error) {
-	if err := startRefusal(spec, c.a.dockerRefusal); err != nil {
+	if err := startRefusal(spec, c.a.dockerRefusal, c.a.cfg.DatabaseHost); err != nil {
 		return err
 	}
 	pod := spec.GetPod()
@@ -395,6 +419,22 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		stageEnd = time.Now()
 		c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_DISK, diskStart, stageEnd, false)
 	}
+	if spec.GetBlockVolume() != nil {
+		volumeStart := stageEnd
+		err := telemetry.Step(ctx, "agent.block_volume", func(ctx context.Context) error {
+			bind, err := c.attachBlockVolume(ctx, spec.GetBlockVolume())
+			if err != nil {
+				return err
+			}
+			diskBinds = append(diskBinds, bind)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		stageEnd = time.Now()
+		c.addStage(hostproto.StartupStageKind_STARTUP_STAGE_KIND_DISK, volumeStart, stageEnd, false)
+	}
 
 	l, err := c.listenLink(ctx)
 	if err != nil {
@@ -437,6 +477,9 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		if err := c.a.pods.attach(ctx, c); err != nil {
 			return err
 		}
+	}
+	if err := c.confirmBlockVolume(); err != nil {
+		return err
 	}
 	err = telemetry.Step(ctx, "agent.create", func(ctx context.Context) error {
 		return c.a.createAndStart(ctx, c, spec, runtime, slice, binds, gpus, restore)
@@ -584,9 +627,11 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 		c.mu.Unlock()
 		return
 	}
+	c.heldPhase = c.phase
 	c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
 	c.exit = exit
 	c.exitedAt = time.Now()
+	unreleased := c.unreleased
 	c.attempts.clear()
 	l := c.link
 	span := c.startSpan
@@ -609,6 +654,10 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 		l.close(0)
 	}
 	c.log.Info("container exited", "reason", exit.GetReason(), "message", exit.GetMessage())
+	if unreleased {
+		c.a.goOwned(c.releaseBeforeExitReport)
+		return
+	}
 	c.report()
 }
 
@@ -665,11 +714,20 @@ func (c *container) fail(ctx context.Context, reason string) {
 	}
 	c.lost = cmp.Or(c.lost, reason)
 	started := c.started
+	drain := started && c.stopGrace > 0 && c.link != nil
+	draining := c.failing
+	c.failing = c.failing || drain
 	c.mu.Unlock()
 	if !started {
 		c.cancelWork()
 	}
-	if err := c.a.stopDocker(ctx, c.dockerName(), 0); err != nil {
+	if drain {
+		if !draining {
+			c.a.goOwned(func(ctx context.Context) { c.drainThenStop(ctx, c.stopGrace) })
+		}
+		return
+	}
+	if err := c.a.stopDocker(ctx, c.dockerName(), int(c.stopGrace.Seconds())); err != nil {
 		c.log.Warn("stopping a failed container failed", "error", err)
 	}
 }
@@ -713,7 +771,7 @@ func (c *container) stop(grace time.Duration) {
 		return
 	}
 	c.stopping = true
-	c.grace = grace
+	c.grace = max(grace, c.stopGrace)
 	started := c.started
 	c.mu.Unlock()
 	c.cancelClaims()
@@ -726,7 +784,14 @@ func (c *container) stop(grace time.Duration) {
 
 func (c *container) stopRunning(ctx context.Context) {
 	c.mu.Lock()
-	grace, l := c.grace, c.link
+	grace := c.grace
+	c.mu.Unlock()
+	c.drainThenStop(ctx, grace)
+}
+
+func (c *container) drainThenStop(ctx context.Context, grace time.Duration) {
+	c.mu.Lock()
+	l := c.link
 	c.mu.Unlock()
 	l.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
 	timer := time.NewTimer(grace)
@@ -757,6 +822,8 @@ func (c *container) onSupervisorMessage(ctx context.Context, m *hostproto.Superv
 		c.onFinished(body.Finished)
 	case *hostproto.SupervisorMessage_CommandExited:
 		c.onCommandExited(body.CommandExited)
+	case *hostproto.SupervisorMessage_Unhealthy:
+		c.onUnhealthy(body.Unhealthy)
 	case *hostproto.SupervisorMessage_Detached:
 		select {
 		case c.detached <- struct{}{}:
@@ -769,6 +836,19 @@ func (c *container) onSupervisorMessage(ctx context.Context, m *hostproto.Superv
 		})
 	default:
 		c.log.Warn("ignoring unknown supervisor message")
+	}
+}
+
+func (c *container) onUnhealthy(unhealthy *hostproto.Unhealthy) {
+	c.mu.Lock()
+	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_EXITED && c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_UNHEALTHY
+	if changed {
+		c.phase = hostproto.ContainerPhase_CONTAINER_PHASE_UNHEALTHY
+	}
+	c.mu.Unlock()
+	if changed {
+		c.log.Warn("container is unhealthy", "message", unhealthy.GetMessage())
+		c.report()
 	}
 }
 

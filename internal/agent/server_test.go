@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -39,6 +41,7 @@ type hostServer struct {
 	refuseReleases int
 	answerBuild    func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
 	answerPlatform func(named []string) []*hostproto.PlatformImage
+	blockVolumes   map[string]blockGrant
 }
 
 func newHostServer() *hostServer {
@@ -49,6 +52,7 @@ func newHostServer() *hostServer {
 		queued:       map[string][]*hostproto.ClaimedTask{},
 		queueChanged: make(chan struct{}),
 		held:         map[string]*os.File{},
+		blockVolumes: map[string]blockGrant{},
 	}
 }
 
@@ -69,6 +73,8 @@ type hostView struct {
 	released           []*hostproto.ReleaseDiskRequest
 	refusedReleases    int
 	diskFailures       []*hostproto.DiskFailure
+	blockMounted       []*hostproto.ReportBlockVolumeMountedRequest
+	blockReleases      []blockRelease
 	logs               []*hostproto.LogLine
 	containerLogs      map[string][]string
 	buildLogs          []string
@@ -770,4 +776,66 @@ func (s *hostServer) ReleaseDisk(_ context.Context, req *hostproto.ReleaseDiskRe
 	}
 	s.view.fold(func() { s.view.released = append(s.view.released, req) })
 	return &hostproto.ReleaseDiskResponse{}, nil
+}
+
+type blockGrant struct {
+	grant  *hostproto.AcquireBlockVolumeResponse
+	device string
+}
+
+type blockRelease struct {
+	request *hostproto.ReleaseBlockVolumeRequest
+	mounted bool
+}
+
+func (s *hostServer) grantBlockVolume(container string, grant blockGrant) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.blockVolumes[container] = grant
+}
+
+func (s *hostServer) blockGrant(container string) (blockGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grant, ok := s.blockVolumes[container]
+	if !ok {
+		return blockGrant{}, status.Error(codes.NotFound, "no block volume for this container in this test")
+	}
+	return grant, nil
+}
+
+func (s *hostServer) AcquireBlockVolume(_ context.Context, r *hostproto.AcquireBlockVolumeRequest) (*hostproto.AcquireBlockVolumeResponse, error) {
+	grant, err := s.blockGrant(r.GetContainerId())
+	return grant.grant, err
+}
+
+func (s *hostServer) ReportBlockVolumeMounted(_ context.Context, r *hostproto.ReportBlockVolumeMountedRequest) (*hostproto.ReportBlockVolumeMountedResponse, error) {
+	s.view.fold(func() { s.view.blockMounted = append(s.view.blockMounted, r) })
+	return &hostproto.ReportBlockVolumeMountedResponse{}, nil
+}
+
+func (s *hostServer) ReleaseBlockVolume(_ context.Context, r *hostproto.ReleaseBlockVolumeRequest) (*hostproto.ReleaseBlockVolumeResponse, error) {
+	grant, err := s.blockGrant(r.GetContainerId())
+	if err != nil {
+		return nil, err
+	}
+	mounted, err := deviceMounted(grant.device)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	s.view.fold(func() {
+		s.view.blockReleases = append(s.view.blockReleases, blockRelease{request: r, mounted: mounted})
+	})
+	return &hostproto.ReleaseBlockVolumeResponse{}, nil
+}
+
+func deviceMounted(device string) (bool, error) {
+	fd, err := unix.Open(device, unix.O_RDONLY|unix.O_EXCL|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.EBUSY) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, unix.Close(fd)
 }

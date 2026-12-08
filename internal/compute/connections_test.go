@@ -3,6 +3,8 @@ package compute_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -56,29 +59,29 @@ func assumedKey(roleARN string) string {
 	return "ASIA-" + account + "-" + roleARN[strings.LastIndex(roleARN, "/")+1:]
 }
 
-func newCustomerAWS(e *awsEmulator) *customerAWS {
+func newCustomerAWS(e *ec2fake.Emulator) *customerAWS {
 	c := &customerAWS{roles: map[string]role{}, stacks: map[string]*cfnStack{}, failDelete: map[string]bool{}}
-	e.on("AssumeRole", func(call awsCall) awsReply {
+	e.On("AssumeRole", func(call ec2fake.Call) ec2fake.Reply {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		arn, external := call.Form.Get("RoleArn"), call.Form.Get("ExternalId")
 		r, ok := c.roles[arn]
 		if call.AccessKey != platformAccessKey || !ok || (!r.open && (external == "" || external != r.externalID)) {
-			return queryError(http.StatusForbidden, "AccessDenied",
+			return ec2fake.QueryError(http.StatusForbidden, "AccessDenied",
 				"User: "+platformPrincipal+" is not authorized to perform: sts:AssumeRole on resource: "+arn)
 		}
 		return assumeRoleReply(assumedKey(arn), arn, call.Form.Get("RoleSessionName"))
 	})
-	e.on("GetCallerIdentity", func(call awsCall) awsReply {
+	e.On("GetCallerIdentity", func(call ec2fake.Call) ec2fake.Reply {
 		parts := strings.SplitN(call.AccessKey, "-", 3)
 		if len(parts) != 3 {
-			return queryError(http.StatusForbidden, "InvalidClientTokenId", "The security token included in the request is invalid")
+			return ec2fake.QueryError(http.StatusForbidden, "InvalidClientTokenId", "The security token included in the request is invalid")
 		}
 		return callerIdentityReply(parts[1], "arn:aws:sts::"+parts[1]+":assumed-role/"+parts[2]+"/lazycloud", "AROAEXAMPLE:lazycloud")
 	})
 	// CloudFormation reads a deleted stack by its id, as DELETE_COMPLETE,
 	// but not by its name.
-	e.on("DescribeStacks", func(call awsCall) awsReply {
+	e.On("DescribeStacks", func(call ec2fake.Call) ec2fake.Reply {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		named := call.Form.Get("StackName")
@@ -89,11 +92,11 @@ func newCustomerAWS(e *awsEmulator) *customerAWS {
 			}
 		}
 		if !ok || !strings.HasPrefix(call.AccessKey, "ASIA-") || s.Name == named && s.Status == "DELETE_COMPLETE" {
-			return queryError(http.StatusBadRequest, "ValidationError", "Stack with id "+named+" does not exist")
+			return ec2fake.QueryError(http.StatusBadRequest, "ValidationError", "Stack with id "+named+" does not exist")
 		}
 		return describeStacksReply(*s)
 	})
-	e.on("DescribeStackEvents", func(call awsCall) awsReply {
+	e.On("DescribeStackEvents", func(call ec2fake.Call) ec2fake.Reply {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for _, s := range c.stacks {
@@ -101,9 +104,9 @@ func newCustomerAWS(e *awsEmulator) *customerAWS {
 				return describeStackEventsReply(*s)
 			}
 		}
-		return queryError(http.StatusBadRequest, "ValidationError", "Stack ["+call.Form.Get("StackName")+"] does not exist")
+		return ec2fake.QueryError(http.StatusBadRequest, "ValidationError", "Stack ["+call.Form.Get("StackName")+"] does not exist")
 	})
-	e.on("DeleteStack", func(call awsCall) awsReply {
+	e.On("DeleteStack", func(call ec2fake.Call) ec2fake.Reply {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		name := call.Form.Get("StackName")
@@ -117,7 +120,7 @@ func newCustomerAWS(e *awsEmulator) *customerAWS {
 		}
 		return deleteStackReply()
 	})
-	e.on("DescribeInstances", func(awsCall) awsReply { return describeInstancesReply() })
+	e.On("DescribeInstances", func(ec2fake.Call) ec2fake.Reply { return ec2fake.DescribeInstancesReply() })
 	c.vpcs = newFakeVPCs(e)
 	return c
 }
@@ -190,10 +193,10 @@ func (c *customerAWS) setStatus(name, status string) {
 	c.stacks[name].Status = status
 }
 
-func connectionFleet(t *testing.T) (owners, *awsEmulator, *customerAWS) {
+func connectionFleet(t *testing.T) (owners, *ec2fake.Emulator, *customerAWS) {
 	t.Helper()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test"})))
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test"})))
 	return o, emulator, newCustomerAWS(emulator)
 }
 
@@ -269,6 +272,27 @@ func TestConnectingAWSNeedsThePlanThatIncludesIt(t *testing.T) {
 	}
 }
 
+func TestOnlyAnAuthorizationFromATemplateThatGrantsVolumesCanKeepBlockVolumes(t *testing.T) {
+	t.Parallel()
+	o, _, customer := connectionFleet(t)
+	conn := connected(t, o, customer, newUser(t, o.pool, "alice@example.com"))
+	can := func() bool {
+		t.Helper()
+		account, err := o.compute.ConnectedAccount(t.Context(), conn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return account.Can(compute.CapabilityBlockVolumes)
+	}
+	if !can() {
+		t.Fatal("an account connected on the current template cannot keep block volumes")
+	}
+	dbtest.Exec(t, o.pool, "update cloud_authorizations set capabilities = default where connection_id = $1", conn.ID)
+	if can() {
+		t.Fatal("an authorization recorded before templates granted volumes can keep block volumes")
+	}
+}
+
 func TestConnectionRoleStorageIsScopedToItsOwnBuckets(t *testing.T) {
 	t.Parallel()
 	var template struct {
@@ -328,7 +352,7 @@ func TestConnectionRoleStorageIsScopedToItsOwnBuckets(t *testing.T) {
 
 func connectionTemplate(t *testing.T) []byte {
 	t.Helper()
-	body, err := os.ReadFile("connection_template.json")
+	body, err := os.ReadFile("connection_templates/2026-12-07.v2.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +373,8 @@ func TestConnectLinksTheConsoleToThePublishedTemplate(t *testing.T) {
 	conn := connect(t, o, newUser(t, o.pool, "alice@example.com"), "111111111111")
 	stack := quickCreateOf(t, *o.compute.View(conn).ConsoleURL)
 
-	key := "connection/" + compute.TemplateSHA256() + ".json"
+	sum := sha256.Sum256(connectionTemplate(t))
+	key := "connection/" + hex.EncodeToString(sum[:]) + ".json"
 	if want := "https://" + store.Bucket + ".s3." + store.Region + ".amazonaws.com/" + key; stack.templateURL != want {
 		t.Fatalf("templateURL %s, want %s", stack.templateURL, want)
 	}
@@ -459,8 +484,8 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1, authorization_id = $2 where id = any($3)", conn.ID, first.Active.ID,
 		[]uuid.UUID{uuid.UUID(host), uuid.UUID(reserve)})
 	advance(t, o)
-	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDraining) || len(emulator.calls("DeleteStack")) != 0 {
-		t.Fatalf("with a host on the old role: host %s, %d DeleteStack calls; want it draining and the stack kept", phase, len(emulator.calls("DeleteStack")))
+	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDraining) || len(emulator.Calls("DeleteStack")) != 0 {
+		t.Fatalf("with a host on the old role: host %s, %d DeleteStack calls; want it draining and the stack kept", phase, len(emulator.Calls("DeleteStack")))
 	}
 	if phase, _ := hostPhase(t, o.pool, reserve); phase != string(compute.PhaseTerminating) {
 		t.Fatalf("stopped reserve on the old role is %s, want terminating", phase)
@@ -468,7 +493,7 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	dbtest.Exec(t, o.pool, "update hosts set phase = 'deleted' where id = any($1)", []uuid.UUID{uuid.UUID(host), uuid.UUID(reserve)})
 	due(t, o, conn)
 	advance(t, o)
-	deletes := emulator.calls("DeleteStack")
+	deletes := emulator.Calls("DeleteStack")
 	if len(deletes) != 1 || deletes[0].Form.Get("StackName") != first.Active.StackName ||
 		deletes[0].AccessKey != assumedKey(conn.Active.RoleARN) {
 		t.Fatalf("DeleteStack calls %v, want the first generation's stack deleted through the new role", deletes)
@@ -496,7 +521,7 @@ func TestReconnectRetiresTheReplacedStack(t *testing.T) {
 	if kept == nil || kept.Phase != compute.ConnReady || kept.Active.Generation != 2 || kept.Pending != nil || kept.Retiring != nil {
 		t.Fatalf("after cancelling a reconnect: %+v, want ready on the second generation", kept)
 	}
-	deletes = emulator.calls("DeleteStack")
+	deletes = emulator.Calls("DeleteStack")
 	if len(deletes) != 2 || deletes[1].Form.Get("StackName") != again.Pending.StackName ||
 		deletes[1].AccessKey != assumedKey(kept.Active.RoleARN) {
 		t.Fatalf("DeleteStack calls %v, want the cancelled replacement's stack deleted through the active role", deletes)
@@ -518,22 +543,22 @@ func phaseOf(t *testing.T, o owners, account identity.UserID) compute.Connection
 	return ""
 }
 
-func deletedStacks(e *awsEmulator) []string {
+func deletedStacks(e *ec2fake.Emulator) []string {
 	var out []string
-	for _, c := range e.calls("DeleteStack") {
+	for _, c := range e.Calls("DeleteStack") {
 		out = append(out, c.Form.Get("StackName"))
 	}
 	return out
 }
 
-func imagedConnectionFleet(t *testing.T) (owners, *awsEmulator, *customerAWS) {
+func imagedConnectionFleet(t *testing.T) (owners, *ec2fake.Emulator, *customerAWS) {
 	t.Helper()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{
 		PrincipalARN: platformPrincipal, Images: &compute.NodeImages{CPU: map[string]string{"us-east-2": "ami-0baked"}},
 	})))
-	emulator.on("ModifyImageAttribute", func(awsCall) awsReply { return modifyImageAttributeReply() })
-	emulator.on("DescribeImages", func(call awsCall) awsReply {
+	emulator.On("ModifyImageAttribute", func(ec2fake.Call) ec2fake.Reply { return modifyImageAttributeReply() })
+	emulator.On("DescribeImages", func(call ec2fake.Call) ec2fake.Reply {
 		if call.Form.Get("Owner.1") != "self" || call.Form.Get("ExecutableBy.1") != "111111111111" ||
 			!strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
 			return describeImagesReply()
@@ -543,9 +568,9 @@ func imagedConnectionFleet(t *testing.T) (owners, *awsEmulator, *customerAWS) {
 	return o, emulator, newCustomerAWS(emulator)
 }
 
-func unshared(e *awsEmulator) bool {
+func unshared(e *ec2fake.Emulator) bool {
 	var removed []string
-	for _, c := range e.calls("ModifyImageAttribute") {
+	for _, c := range e.Calls("ModifyImageAttribute") {
 		if c.AccessKey == platformAccessKey && c.Form.Get("LaunchPermission.Remove.1.UserId") == "111111111111" {
 			removed = append(removed, c.Form.Get("ImageId"))
 		}
@@ -564,7 +589,7 @@ func TestDisconnectDrainsInstancesThenRemovesTheStack(t *testing.T) {
 	if err := o.compute.EnsureNetworks(ctx, discard()); err != nil {
 		t.Fatal(err)
 	}
-	if creates := emulator.calls("CreateVpc"); len(creates) != 1 || creates[0].AccessKey != assumedKey(conn.Active.RoleARN) {
+	if creates := emulator.Calls("CreateVpc"); len(creates) != 1 || creates[0].AccessKey != assumedKey(conn.Active.RoleARN) {
 		t.Fatalf("CreateVpc calls %v, want the account's network made through its role", creates)
 	}
 	ws := newWorkspace(t, o.pool, "prod", alice)
@@ -582,15 +607,15 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		Region: "us-east-2", InstanceID: "i-0000000000000c001"})
 	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1 where id = $2", conn.ID, uuid.UUID(host))
 	var ended atomic.Bool
-	emulator.on("TerminateInstances", func(call awsCall) awsReply {
+	emulator.On("TerminateInstances", func(call ec2fake.Call) ec2fake.Reply {
 		ended.Store(true)
 		return terminateInstancesReply(call)
 	})
-	emulator.on("DescribeInstances", func(call awsCall) awsReply {
+	emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
 		if ended.Load() || !strings.Contains(call.Header.Get("Authorization"), "/us-east-2/") {
-			return describeInstancesReply()
+			return ec2fake.DescribeInstancesReply()
 		}
-		return describeInstancesReply(ec2Instance{ID: "i-0000000000000c001", State: "running",
+		return ec2fake.DescribeInstancesReply(ec2fake.ListedInstance{ID: "i-0000000000000c001", State: "running",
 			Tags: map[string]string{"lazycloud:fleet": "lazycloud-test", "lazycloud:host-id": uuid.UUID(host).String()}})
 	})
 
@@ -613,7 +638,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	}
 	dbtest.Exec(t, o.pool, "update hosts set phase = 'deleted' where id = $1", uuid.UUID(stopped))
 	actuate(t, o)
-	terms := emulator.calls("TerminateInstances")
+	terms := emulator.Calls("TerminateInstances")
 	if len(terms) != 1 || terms[0].AccessKey != assumedKey(conn.Active.RoleARN) {
 		t.Fatalf("TerminateInstances calls %v, want the account's instance terminated through its role", terms)
 	}
@@ -623,14 +648,14 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseDeleted) {
 		t.Fatalf("terminated connection host is %s, want deleted", phase)
 	}
-	describe := emulator.handler("DescribeStacks")
-	emulator.on("DescribeStacks", func(awsCall) awsReply { return dropped() })
+	describe := emulator.Handler("DescribeStacks")
+	emulator.On("DescribeStacks", func(ec2fake.Call) ec2fake.Reply { return dropped() })
 	due(t, o, conn)
 	advance(t, o)
 	if n := dbtest.One[int](t, o.pool, "select count(*)::int from cloud_authorizations where id = $1 and stack_deleted_at is null", conn.Active.ID); n != 1 || phaseOf(t, o, alice) == "" {
 		t.Fatal("a stack read without an answer was recorded as the stack deleted")
 	}
-	emulator.on("DescribeStacks", describe)
+	emulator.On("DescribeStacks", describe)
 	due(t, o, conn)
 	advance(t, o)
 	if phase := phaseOf(t, o, alice); phase != compute.ConnVerifying {
@@ -639,11 +664,11 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	if deletes := deletedStacks(emulator); len(deletes) != 1 || deletes[0] != conn.Active.StackName {
 		t.Fatalf("DeleteStack calls %v, want the active stack", deletes)
 	}
-	assumed := len(emulator.calls("AssumeRole"))
+	assumed := len(emulator.Calls("AssumeRole"))
 	if err := o.compute.Reconcile(ctx, discard()); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range emulator.calls("AssumeRole")[assumed:] {
+	for _, c := range emulator.Calls("AssumeRole")[assumed:] {
 		if c.Form.Get("RoleArn") == conn.Active.RoleARN {
 			t.Fatal("reconcile assumed the role the removal is deleting")
 		}
@@ -655,7 +680,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 	}
 	if !unshared(emulator) {
 		t.Fatalf("ModifyImageAttribute calls %v, want the platform removing 111111111111's launch permission on ami-0baked",
-			emulator.calls("ModifyImageAttribute"))
+			emulator.Calls("ModifyImageAttribute"))
 	}
 	if n := dbtest.One[int](t, o.pool, `select (select count(*) from capacity_cooldowns where connection_key = $1::text) +
 (select count(*) from fleet_markets where starts_with(market, $1::text)) +
@@ -690,7 +715,7 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 		if phase := phaseOf(t, o, alice); phase != "" {
 			t.Fatalf("the connection is %s, want deleted", phase)
 		}
-		deletes := emulator.calls("DeleteStack")
+		deletes := emulator.Calls("DeleteStack")
 		if got := deletedStacks(emulator); !slices.Equal(got, []string{reconnecting.Pending.StackName, first.Active.StackName}) {
 			t.Fatalf("DeleteStack calls %v, want the replacement's stack, then the active one", got)
 		}
@@ -740,9 +765,9 @@ values ($1::text || '/spot', '{}', now(), now() + interval '1 hour')`, conn.ID)
 			t.Fatal(err)
 		}
 		advance(t, o)
-		if phase := phaseOf(t, o, alice); phase != "" || len(emulator.calls("DeleteStack")) != 0 || !unshared(emulator) {
+		if phase := phaseOf(t, o, alice); phase != "" || len(emulator.Calls("DeleteStack")) != 0 || !unshared(emulator) {
 			t.Fatalf("connection %q with %d DeleteStack calls and image calls %v, want it removed with the launch permission",
-				phase, len(emulator.calls("DeleteStack")), emulator.calls("ModifyImageAttribute"))
+				phase, len(emulator.Calls("DeleteStack")), emulator.Calls("ModifyImageAttribute"))
 		}
 	})
 }
@@ -817,7 +842,7 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 	}
 	if phase := phaseOf(t, o, alice); phase != "" || !unshared(emulator) {
 		t.Fatalf("after forget the connection is %q with ModifyImageAttribute calls %v, want it deleted and the launch permission removed",
-			phase, emulator.calls("ModifyImageAttribute"))
+			phase, emulator.Calls("ModifyImageAttribute"))
 	}
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseFailed) {
 		t.Fatalf("the forgotten connection's host is %s, want failed", phase)
@@ -861,8 +886,8 @@ func TestARevokedRoleDuringTheDrainEndsInForget(t *testing.T) {
 	t.Run("instances that outlast the drain bound", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		emulator := newAWS(t)
-		o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{
+		emulator := ec2fake.NewEmulator(t)
+		o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{
 			PrincipalARN: platformPrincipal, BucketPrefix: "lazycloud-ws-test", DrainWait: time.Nanosecond,
 		})))
 		customer := newCustomerAWS(emulator)
@@ -899,7 +924,7 @@ func TestConcurrentPassesRunEachConnectionStepOnce(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	var read []string
-	emulator.on("DescribeStacks", func(call awsCall) awsReply {
+	emulator.On("DescribeStacks", func(call ec2fake.Call) ec2fake.Reply {
 		mu.Lock()
 		read = append(read, call.Form.Get("StackName"))
 		first := len(read) == 1
@@ -908,7 +933,7 @@ func TestConcurrentPassesRunEachConnectionStepOnce(t *testing.T) {
 			close(entered)
 			<-release
 		}
-		return queryError(http.StatusBadRequest, "ValidationError", "Stack with id "+call.Form.Get("StackName")+" does not exist")
+		return ec2fake.QueryError(http.StatusBadRequest, "ValidationError", "Stack with id "+call.Form.Get("StackName")+" does not exist")
 	})
 	done := make(chan error, 1)
 	go func() {
@@ -932,11 +957,11 @@ func TestConcurrentPassesRunEachConnectionStepOnce(t *testing.T) {
 func TestALaunchRacingADisconnectDoesNotLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{PrincipalARN: platformPrincipal})))
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{PrincipalARN: platformPrincipal})))
 	publish(t, o.compute)
 	customer := newCustomerAWS(emulator)
-	emulator.on("RunInstances", launched(t))
+	emulator.On("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 	nodeRole := dbtest.One[string](t, o.pool, "select node_role_arn from cloud_authorizations where connection_id = $1", conn.ID)
@@ -945,8 +970,8 @@ func TestALaunchRacingADisconnectDoesNotLaunch(t *testing.T) {
 		Market: compute.MarketSpot, Region: "us-east-2", Zone: "us-east-2a", ZoneID: "use2-az1", Unenrolled: true})
 	dbtest.Exec(t, o.pool, "update hosts set connection_id = $1, instance_type = 'm7i.large' where id = $2", conn.ID, uuid.UUID(roleless))
 	launch(t, o)
-	if phase, _ := hostPhase(t, o.pool, roleless); phase != string(compute.PhaseFailed) || len(emulator.calls("RunInstances")) != 0 {
-		t.Fatalf("host of a connection without a node role is %s after %d RunInstances calls, want failed and none", phase, len(emulator.calls("RunInstances")))
+	if phase, _ := hostPhase(t, o.pool, roleless); phase != string(compute.PhaseFailed) || len(emulator.Calls("RunInstances")) != 0 {
+		t.Fatalf("host of a connection without a node role is %s after %d RunInstances calls, want failed and none", phase, len(emulator.Calls("RunInstances")))
 	}
 	dbtest.Exec(t, o.pool, "update cloud_authorizations set node_role_arn = $2 where connection_id = $1", conn.ID, nodeRole)
 	host := compute.NewTestHost(t, o.pool, compute.TestHost{Kind: compute.KindConnection, Provider: compute.ProviderAWS, Phase: compute.PhaseRequested,
@@ -956,8 +981,8 @@ func TestALaunchRacingADisconnectDoesNotLaunch(t *testing.T) {
 	if _, err := o.compute.Disconnect(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
-	if n := launch(t, o); n != 0 || len(emulator.calls("RunInstances")) != 0 {
-		t.Fatalf("launched %d with %d RunInstances calls into a disconnecting account", n, len(emulator.calls("RunInstances")))
+	if n := launch(t, o); n != 0 || len(emulator.Calls("RunInstances")) != 0 {
+		t.Fatalf("launched %d with %d RunInstances calls into a disconnecting account", n, len(emulator.Calls("RunInstances")))
 	}
 	advance(t, o)
 	if phase := phaseOf(t, o, alice); phase == compute.ConnDraining {
@@ -997,19 +1022,19 @@ func TestAWorkspaceCreatedDuringADisconnectBlocksIt(t *testing.T) {
 func TestAConnectionTakesWorkWhileItsRoleIsRevalidated(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{PrincipalARN: platformPrincipal})))
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{PrincipalARN: platformPrincipal})))
 	publish(t, o.compute)
 	customer := newCustomerAWS(emulator)
-	emulator.on("RunInstances", launched(t))
+	emulator.On("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	conn := connected(t, o, customer, alice)
 
-	identify := emulator.handler("GetCallerIdentity")
+	identify := emulator.Handler("GetCallerIdentity")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enter, leave sync.Once
 	defer leave.Do(func() { close(release) })
-	emulator.on("GetCallerIdentity", func(call awsCall) awsReply {
+	emulator.On("GetCallerIdentity", func(call ec2fake.Call) ec2fake.Reply {
 		enter.Do(func() {
 			close(entered)
 			<-release

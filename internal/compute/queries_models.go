@@ -36,6 +36,7 @@ type CloudAuthorization struct {
 	StackDeleteRequestedAt  *time.Time
 	StackDeletedAt          *time.Time
 	SetupStep               *string
+	Capabilities            []string
 }
 
 type CloudConnection struct {

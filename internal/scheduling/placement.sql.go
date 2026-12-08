@@ -15,7 +15,7 @@ import (
 
 const assignContainers = `-- name: AssignContainers :many
 with online as (
-    select h.id, h.kind, h.gpu_type from hosts h
+    select h.id, h.kind, h.gpu_type, h.database_id from hosts h
     where h.id = any($2::uuid[]) and h.state = 'online' and h.phase = 'ready'
       and h.capacity_state = 'available'
     for share of h
@@ -31,6 +31,7 @@ set state = 'starting', host_id = a.host_id, assigned_at = now(), capacity_wait 
 from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host_id) a
 join online on online.id = a.host_id
 where c.id = a.id and c.state = 'pending'
+  and online.database_id is not distinct from database_of(c.workload_id)
 returning c.id, c.host_id, c.release_id, c.created_at, c.traceparent
 `
 
@@ -50,8 +51,11 @@ type AssignContainersRow struct {
 // The state check loses to a planner that stopped the container meanwhile.
 // Hosts are locked FOR SHARE and must still take work, so an assignment
 // either commits before host loss, a drain or a removal touches the host's
-// containers, or skips a host that one of them changed meanwhile. The host
-// decides what billing prices: its GPU model and whose machine it is.
+// containers, or skips a host that one of them changed meanwhile. A host
+// bound to a database takes only that database's container, and such a
+// container goes nowhere else: every check that a container is assigned to
+// the calling host then means that one database. The host decides what
+// billing prices: its GPU model and whose machine it is.
 func (q *Queries) AssignContainers(ctx context.Context, arg AssignContainersParams) ([]AssignContainersRow, error) {
 	rows, err := q.db.Query(ctx, assignContainers, arg.Ids, arg.HostIds)
 	if err != nil {
@@ -126,7 +130,7 @@ func (q *Queries) PackedContainers(ctx context.Context, hostIds []uuid.UUID) ([]
 
 const pendingContainers = `-- name: PendingContainers :many
 select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.connection_id,
-       q.machine,
+       q.machine, q.database_id,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
@@ -145,18 +149,20 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
        coalesce(q.purpose = 'serve' and release_packs(r.spec), false)::bool as packs
 from (
     select p.id, p.workspace_id, p.release_id, p.image_build_id, p.purpose, p.cpu_millis, p.memory_bytes, p.connection_id,
-           p.machine, p.bought, p.turn, p.created_at
+           p.machine, p.database_id, p.bought, p.turn, p.created_at
     from (
         select c.id, c.workspace_id, c.release_id, c.image_build_id, c.purpose, c.cpu_millis, c.memory_bytes, c.created_at,
-               cw.connection_id, c.capacity_host_id as bought,
+               cw.connection_id, c.capacity_host_id as bought, db.id as database_id,
                coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
                row_number() over (partition by c.workspace_id order by c.created_at, c.id) as turn
         from containers c
         left join releases r on r.id = c.release_id
         left join image_builds b on b.id = c.image_build_id
         left join workspaces cw on cw.id = c.workspace_id and b.mirror is not true
+        left join databases db on db.id = database_of(c.workload_id)
         where c.state = 'pending'
-          and (c.gpu_count > 0 or c.cpu_millis <= $2 and c.memory_bytes <= $3)
+          and (c.gpu_count > 0 or db.id is not null
+               or c.cpu_millis <= $2 and c.memory_bytes <= $3)
     ) p
     where (case
                when p.machine <> '' then 'machine:' || p.workspace_id::text || ':' || p.machine
@@ -188,6 +194,7 @@ type PendingContainersRow struct {
 	MemoryBytes  int64
 	ConnectionID *uuid.UUID
 	Machine      string
+	DatabaseID   *uuid.UUID
 	Region       string
 	Zone         string
 	Preemptible  bool
@@ -233,6 +240,7 @@ func (q *Queries) PendingContainers(ctx context.Context, arg PendingContainersPa
 			&i.MemoryBytes,
 			&i.ConnectionID,
 			&i.Machine,
+			&i.DatabaseID,
 			&i.Region,
 			&i.Zone,
 			&i.Preemptible,

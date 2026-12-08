@@ -188,6 +188,9 @@ type SessionOpen struct {
 	// Pods is where the agent accepts pod connections from other hosts,
 	// nil when it accepts none.
 	Pods *PodListener
+	// DatabaseHost is set by an agent configured to run one managed
+	// database and nothing else.
+	DatabaseHost bool
 }
 
 // PodListener is where a host's agent accepts pod connections from other
@@ -204,8 +207,13 @@ const MaxPodCertificate = 4096
 
 // OpenSession brings host online with the capacity it reported and returns
 // the epoch that supersedes every earlier session. A joining host becomes
-// ready; a reserve's moves are settleSession's.
+// ready; a reserve's moves are settleSession's. An agent whose database
+// role differs from what the host was launched as gets ErrHostRole, and the
+// host ends.
 func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen) (SessionEpoch, error) {
+	if err := c.checkRole(ctx, host, open.DatabaseHost); err != nil {
+		return 0, fmt.Errorf("open session: %w", err)
+	}
 	gpus, err := reportedCount(open.Capacity.GPUCount, "GPUs")
 	if err != nil {
 		return 0, fmt.Errorf("open session: %w", err)
@@ -244,6 +252,26 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		return 0, fmt.Errorf("open session: %w", err)
 	}
 	return SessionEpoch(epoch), nil
+}
+
+func (c *Compute) checkRole(ctx context.Context, host HostID, databaseHost bool) error {
+	h, err := c.queries.SessionHost(ctx, uuid.UUID(host))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnknownHost
+	}
+	if err != nil {
+		return fmt.Errorf("read the host's role: %w", err)
+	}
+	if h.DatabaseHost == databaseHost {
+		return nil
+	}
+	const message = "The agent's database host setting does not match what the host was launched for"
+	if Provider(h.Provider) == ProviderAWS {
+		err = c.endHost(ctx, uuid.UUID(host), Phase(h.Phase), FailureEnrollment, message)
+	} else {
+		err = c.hostGone(ctx, uuid.UUID(host), Phase(h.Phase), FailureEnrollment, message)
+	}
+	return errors.Join(ErrHostRole, err)
 }
 
 // Touch records that the session with epoch is alive. It reports false once

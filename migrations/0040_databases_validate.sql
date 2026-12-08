@@ -1,0 +1,2 @@
+alter table containers validate constraint containers_volume_wait_check;
+alter table ledger_entries validate constraint ledger_entries_source_kind_check;

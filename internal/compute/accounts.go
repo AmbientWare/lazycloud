@@ -24,6 +24,7 @@ type account struct {
 	nodeRole, instanceProfile string
 	pays                      bool
 	hosting, managed, inUse   bool
+	blockVolumes              bool
 }
 
 func (a account) key() string { return hostOwner(a.connection) }
@@ -42,7 +43,7 @@ func (a account) owns(connection *uuid.UUID) bool {
 func (c *Compute) platformAccount(inUse bool) account {
 	return account{
 		awsAccount: c.fleet.AccountID, scope: awsScope{key: ownerPlatform}, nodeRole: c.fleet.NodeRoleARN,
-		instanceProfile: c.fleet.InstanceProfile, hosting: true, managed: true, inUse: inUse,
+		instanceProfile: c.fleet.InstanceProfile, hosting: true, managed: true, inUse: inUse, blockVolumes: true,
 	}
 }
 
@@ -55,6 +56,8 @@ func (c *Compute) connectionAccount(row ConnectionAccountsRow) account {
 		hosting: hostsWorkloads(ConnectionPhase(row.Phase), AuthorizationPhase(row.AuthorizationPhase)),
 		managed: managesCapacity(ConnectionPhase(row.Phase), AuthorizationPhase(row.AuthorizationPhase), row.Retiring),
 		inUse:   row.InUse,
+
+		blockVolumes: slices.Contains(row.Capabilities, string(CapabilityBlockVolumes)),
 	}
 }
 

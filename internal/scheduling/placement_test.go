@@ -292,6 +292,7 @@ func TestPlacementSkipsAHostMarkedLostConcurrently(t *testing.T) {
 	host := dbtest.NewHost(t, pool, 4000, 8*gib)
 	container := pendingContainer(t, pool, newRelease(t, pool), 1000, gib, time.Minute)
 
+	dbtest.ServingServer(t, pool)
 	loss, err := pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -393,5 +394,95 @@ select t.status, t.preemptions, t.max_attempts, a.preempted from tasks t join at
 	if status != "queued" || preemptions != 1 || maxAttempts != 2 || !preempted {
 		t.Errorf("the evicted task is %s after %d preemptions with %d attempts, its attempt preempted %v; want queued after one, its retry not spent, and preempted, which bills nothing",
 			status, preemptions, maxAttempts, preempted)
+	}
+}
+
+func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseGoesNowhereElse(t *testing.T) {
+	t.Parallel()
+	type fixture struct {
+		pool           *pgxpool.Pool
+		database       uuid.UUID
+		bound, general uuid.UUID
+	}
+	boundHost := func(t *testing.T, pool *pgxpool.Pool, database uuid.UUID) uuid.UUID {
+		t.Helper()
+		host := dbtest.NewHost(t, pool, 2000, 4*gib)
+		dbtest.Exec(t, pool, "update hosts set market = 'on_demand', database_id = $2 where id = $1", host, database)
+		return host
+	}
+	general := func(t *testing.T, f *fixture) { f.general = dbtest.NewHost(t, f.pool, 64000, 64*gib) }
+	own := func(t *testing.T, f *fixture) { f.bound = boundHost(t, f.pool, f.database) }
+	another := func(t *testing.T, f *fixture) { boundHost(t, f.pool, uuid.New()) }
+	cases := []struct {
+		name          string
+		hosts         []func(*testing.T, *fixture)
+		engine, other int
+		want          func(fixture) []*uuid.UUID
+	}{
+		{
+			name:  "a database's container lands on its host though others have more room",
+			hosts: []func(*testing.T, *fixture){general, another, own}, engine: 1,
+			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.bound} },
+		},
+		{
+			name: "a database's container lands on its host though the host reported less than its size",
+			hosts: []func(*testing.T, *fixture){func(t *testing.T, f *fixture) {
+				f.bound = dbtest.NewHost(t, f.pool, 900, gib/2)
+				dbtest.Exec(t, f.pool, "update hosts set market = 'on_demand', database_id = $2 where id = $1", f.bound, f.database)
+			}},
+			engine: 1,
+			want:   func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.bound} },
+		},
+		{
+			name:  "a database's container waits when only other hosts have room",
+			hosts: []func(*testing.T, *fixture){general, another}, engine: 1,
+			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
+		},
+		{
+			name:  "other work waits when only a database's host has room",
+			hosts: []func(*testing.T, *fixture){own}, other: 1,
+			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
+		},
+		{
+			name:  "other work takes a general host though an idle database host fits it tighter",
+			hosts: []func(*testing.T, *fixture){own, general}, other: 1,
+			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.general} },
+		},
+		{
+			name: "a waiting database's container reserves no room on a general host",
+			hosts: []func(*testing.T, *fixture){func(t *testing.T, f *fixture) {
+				f.general = dbtest.NewHost(t, f.pool, 1000, gib)
+			}},
+			engine: 1, other: 1,
+			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{nil, &f.general} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := fixture{pool: dbtest.New(t)}
+			engine := newRelease(t, f.pool)
+			dbtest.Exec(t, f.pool, `update releases set spec = jsonb_set(spec, '{placement}', '{"preemptible": false}') where id = $1`, engine.id)
+			workload := dbtest.One[uuid.UUID](t, f.pool, "select workload_id from releases where id = $1", engine.id)
+			f.database = dbtest.NewDatabase(t, f.pool, dbtest.Database{Workspace: engine.workspace, Name: "orders", Workload: &workload}).ID
+			for _, host := range tc.hosts {
+				host(t, &f)
+			}
+			var containers []uuid.UUID
+			for range tc.engine {
+				containers = append(containers, pendingContainer(t, f.pool, engine, 1000, gib, time.Hour))
+			}
+			for range tc.other {
+				containers = append(containers, pendingContainer(t, f.pool, newRelease(t, f.pool), 1000, gib, time.Minute))
+			}
+
+			place(t, newScheduling(f.pool))
+			for n, want := range tc.want(f) {
+				got := dbtest.One[*uuid.UUID](t, f.pool, "select host_id from containers where id = $1", containers[n])
+				if (got == nil) != (want == nil) || got != nil && *got != *want {
+					t.Errorf("container %d is on host %v, want %v", n, got, want)
+				}
+			}
+		})
 	}
 }

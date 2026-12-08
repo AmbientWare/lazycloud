@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -40,8 +41,9 @@ const (
 )
 
 const (
-	tagFleet = "lazycloud:fleet"
-	tagHost  = "lazycloud:host-id"
+	tagFleet    = "lazycloud:fleet"
+	tagHost     = "lazycloud:host-id"
+	tagDatabase = "lazycloud:database"
 )
 
 // Launch starts instances for requested hosts. Each launch is claimed as
@@ -264,8 +266,9 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		need.Read = cmp.Or(need.Read, VolumeReadOf(w.ReadRegion, w.ReadBytes))
 	}
 	hibernate, reserve := h.ReserveMode != nil && ReserveMode(*h.ReserveMode) == ReserveHibernate, h.ReserveMode != nil
+	bound := h.DatabaseID != nil
 	samePool := func(o FleetOffer) bool {
-		return o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate
+		return o.Market == market && o.Type.GPU == h.GpuType && o.Hibernate == hibernate && (!bound || o.Type.Name == h.InstanceType)
 	}
 	smallestEvenCooling := fewestVCPUsOf(RankOffers(p, need, reserve, withoutCooldowns(in)), samePool)
 	reserveStepsUp := func(o FleetOffer) bool { return reserve && o.Type.VCPUs() > smallestEvenCooling }
@@ -273,11 +276,12 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		return slices.DeleteFunc(RankOffers(p, need, reserve, in), func(o FleetOffer) bool {
 			return !samePool(o) || !imaged(o.Region, o.Type.GPUCount > 0) || reserveStepsUp(o) ||
 				slices.ContainsFunc(waiters, func(w HostWaitersRow) bool {
-					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || (w.Zone != "" && o.Zone != w.Zone && o.ZoneID != w.Zone)
+					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || (w.VolumeRegion != "" && o.Region != w.VolumeRegion) ||
+						(w.Zone != "" && o.Zone != w.Zone && o.ZoneID != w.Zone)
 				})
 		})
 	}
-	in.WaiveMargin = h.MarginWaived
+	in.WaiveMargin, in.OwnerPays = h.MarginWaived, in.OwnerPays || bound
 	offers, refs := walkable(in), sizeRefs(p, need, reserve, in)
 	soon := offers
 	if refs != nil {
@@ -363,6 +367,9 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		{Key: aws.String(tagHost), Value: aws.String(h.ID.String())},
 		{Key: aws.String("Name"), Value: aws.String(h.Name)},
 	}
+	if h.DatabaseID != nil {
+		tags = append(tags, ec2types.Tag{Key: aws.String(tagDatabase), Value: aws.String(h.DatabaseID.String())})
+	}
 	input := &ec2.RunInstancesInput{
 		ClientToken:  aws.String(launchToken(h, image)),
 		ImageId:      aws.String(image),
@@ -370,7 +377,7 @@ func (c *Compute) launchHost(ctx context.Context, logger *slog.Logger, h ClaimHo
 		MinCount:     aws.Int32(1),
 		MaxCount:     aws.Int32(1),
 		SubnetId:     aws.String(subnet.ID),
-		UserData:     aws.String(base64.StdEncoding.EncodeToString([]byte(c.bootstrap(h.ID, release)))),
+		UserData:     aws.String(base64.StdEncoding.EncodeToString([]byte(c.bootstrap(h.ID, release, h.DatabaseID != nil)))),
 		MetadataOptions: &ec2types.InstanceMetadataOptionsRequest{
 			HttpTokens: ec2types.HttpTokensStateRequired, HttpPutResponseHopLimit: aws.Int32(1),
 			HttpEndpoint: ec2types.InstanceMetadataEndpointStateEnabled,
@@ -653,18 +660,28 @@ func (c *Compute) launchTarget(ctx context.Context, h ClaimHostActionsRow) (laun
 	return launchTarget{account: acct, network: network}, nil
 }
 
-func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease) string {
+const databaseHostDropIn = "/etc/systemd/system/lazycloud-agent.service.d/database-host.conf"
+
+func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, databaseHost bool) string {
 	args := append(c.installArgs(release.Version), "--cloud-host-id", hostproto.ShellQuote(host.String()), "--background")
 	if digest, ok := release.SHA256["amd64"]; ok {
 		args = append(args, "--agent-sha256", hostproto.ShellQuote(digest))
 	}
-	return strings.Join([]string{
+	lines := []string{
 		"#!/bin/sh",
 		"set -eu",
 		"exec >>/var/log/lazycloud-bootstrap.log 2>&1",
 		"command -v docker >/dev/null 2>&1 || dnf install -y docker",
 		"systemctl enable --now docker",
-		"curl -fsSL --retry 10 --retry-connrefused " + hostproto.ShellQuote(c.config.InstallURL+"/install/agent") + " | sh -s -- " + strings.Join(args, " "),
+	}
+	if databaseHost {
+		lines = append(lines,
+			"mkdir -p "+path.Dir(databaseHostDropIn),
+			`printf '[Service]\nEnvironment=LAZYCLOUD_DATABASE_HOST=1\n' >`+databaseHostDropIn,
+		)
+	}
+	return strings.Join(append(lines,
+		"curl -fsSL --retry 10 --retry-connrefused "+hostproto.ShellQuote(c.config.InstallURL+"/install/agent")+" | sh -s -- "+strings.Join(args, " "),
 		"",
-	}, "\n")
+	), "\n")
 }

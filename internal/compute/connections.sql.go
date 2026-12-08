@@ -104,7 +104,7 @@ func (q *Queries) ClaimDueConnection(ctx context.Context, leaseSeconds float64) 
 }
 
 const connectionAccess = `-- name: ConnectionAccess :one
-select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message
+select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
 from cloud_connections cc
 join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
 where cc.id = $1
@@ -118,6 +118,7 @@ type ConnectionAccessRow struct {
 	Phase        string
 	ErrorCode    *string
 	ErrorMessage *string
+	Capabilities []string
 }
 
 func (q *Queries) ConnectionAccess(ctx context.Context, id uuid.UUID) (ConnectionAccessRow, error) {
@@ -131,12 +132,13 @@ func (q *Queries) ConnectionAccess(ctx context.Context, id uuid.UUID) (Connectio
 		&i.Phase,
 		&i.ErrorCode,
 		&i.ErrorMessage,
+		&i.Capabilities,
 	)
 	return i, err
 }
 
 const connectionAuthorizations = `-- name: ConnectionAuthorizations :many
-select id, connection_id, generation, mode, slot, phase, role_arn, external_id, region, stack_name, stack_id, template_version, template_sha256, node_role_arn, node_instance_profile, error_code, error_message, last_validation_started_at, last_validated_at, expires_at, created_at, updated_at, stack_delete_requested_at, stack_deleted_at, setup_step from cloud_authorizations where connection_id = $1 and slot is not null order by generation
+select id, connection_id, generation, mode, slot, phase, role_arn, external_id, region, stack_name, stack_id, template_version, template_sha256, node_role_arn, node_instance_profile, error_code, error_message, last_validation_started_at, last_validated_at, expires_at, created_at, updated_at, stack_delete_requested_at, stack_deleted_at, setup_step, capabilities from cloud_authorizations where connection_id = $1 and slot is not null order by generation
 `
 
 func (q *Queries) ConnectionAuthorizations(ctx context.Context, connectionID uuid.UUID) ([]CloudAuthorization, error) {
@@ -174,6 +176,7 @@ func (q *Queries) ConnectionAuthorizations(ctx context.Context, connectionID uui
 			&i.StackDeleteRequestedAt,
 			&i.StackDeletedAt,
 			&i.SetupStep,
+			&i.Capabilities,
 		); err != nil {
 			return nil, err
 		}
@@ -359,12 +362,12 @@ func (q *Queries) DrainAuthorizationHosts(ctx context.Context, authorizationID *
 const insertAuthorization = `-- name: InsertAuthorization :one
 insert into cloud_authorizations (connection_id, generation, mode, slot, phase, role_arn, external_id, region,
                                   stack_name, template_version, template_sha256, node_role_arn,
-                                  node_instance_profile, expires_at, setup_step)
+                                  node_instance_profile, expires_at, setup_step, capabilities)
 values ($1, $2, $3, 'pending', 'awaiting_authorization', $4, $5, $6,
         $7, $8, $9, $10,
         $11, now() + interval '1 day',
-        case when $3::text = 'managed_stack' then 'waiting_for_stack' end)
-returning id, connection_id, generation, mode, slot, phase, role_arn, external_id, region, stack_name, stack_id, template_version, template_sha256, node_role_arn, node_instance_profile, error_code, error_message, last_validation_started_at, last_validated_at, expires_at, created_at, updated_at, stack_delete_requested_at, stack_deleted_at, setup_step
+        case when $3::text = 'managed_stack' then 'waiting_for_stack' end, $12::text[])
+returning id, connection_id, generation, mode, slot, phase, role_arn, external_id, region, stack_name, stack_id, template_version, template_sha256, node_role_arn, node_instance_profile, error_code, error_message, last_validation_started_at, last_validated_at, expires_at, created_at, updated_at, stack_delete_requested_at, stack_deleted_at, setup_step, capabilities
 `
 
 type InsertAuthorizationParams struct {
@@ -379,6 +382,7 @@ type InsertAuthorizationParams struct {
 	TemplateSha256      *string
 	NodeRoleArn         *string
 	NodeInstanceProfile *string
+	Capabilities        []string
 }
 
 func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizationParams) (CloudAuthorization, error) {
@@ -394,6 +398,7 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		arg.TemplateSha256,
 		arg.NodeRoleArn,
 		arg.NodeInstanceProfile,
+		arg.Capabilities,
 	)
 	var i CloudAuthorization
 	err := row.Scan(
@@ -422,6 +427,7 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		&i.StackDeleteRequestedAt,
 		&i.StackDeletedAt,
 		&i.SetupStep,
+		&i.Capabilities,
 	)
 	return i, err
 }

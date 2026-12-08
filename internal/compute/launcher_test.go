@@ -13,17 +13,18 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
-func launchFleet(t *testing.T, f compute.Fleet) (owners, *awsEmulator, compute.AgentRelease) {
+func launchFleet(t *testing.T, f compute.Fleet) (owners, *ec2fake.Emulator, compute.AgentRelease) {
 	t.Helper()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(f)))
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, f)))
 	return o, emulator, publish(t, o.compute)
 }
 
-func launched(t *testing.T) awsHandler {
+func launched(t *testing.T) ec2fake.Handler {
 	t.Helper()
 	zones := map[string]string{}
 	for _, n := range fleetNetworks() {
@@ -32,7 +33,7 @@ func launched(t *testing.T) awsHandler {
 		}
 	}
 	var n atomic.Int64
-	return func(call awsCall) awsReply {
+	return func(call ec2fake.Call) ec2fake.Reply {
 		id := fmt.Sprintf("i-%017x", 0xa0000+n.Add(1))
 		return runInstancesReply(id, call.Form.Get("InstanceType"), zones[call.Form.Get("SubnetId")])
 	}
@@ -77,9 +78,9 @@ func spotQuote(t *testing.T, o owners, region, zone, instanceType string, micros
 values ($1, $2, $3, $4, now(), now())`, region, zone, instanceType, micros)
 }
 
-func runsByToken(emulator *awsEmulator) map[string]awsCall {
-	calls := map[string]awsCall{}
-	for _, c := range emulator.calls("RunInstances") {
+func runsByToken(emulator *ec2fake.Emulator) map[string]ec2fake.Call {
+	calls := map[string]ec2fake.Call{}
+	for _, c := range emulator.Calls("RunInstances") {
 		calls[c.Form.Get("ClientToken")] = c
 	}
 	return calls
@@ -90,7 +91,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 	t.Run("work hosts", func(t *testing.T) {
 		t.Parallel()
 		o, emulator, release := launchFleet(t, compute.Fleet{})
-		emulator.on("RunInstances", launched(t))
+		emulator.On("RunInstances", launched(t))
 		alice := newUser(t, o.pool, "alice@example.com")
 		dev := newWorkspace(t, o.pool, "dev", alice)
 		spot := requestedHost(t, o, dev, `{}`)
@@ -106,7 +107,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 				t.Fatalf("no RunInstances with client token %s among %d calls", host, len(calls))
 			}
 			form := call.Form
-			tags := instanceTags(form)
+			tags := ec2fake.InstanceTags(form)
 			if tags["lazycloud:fleet"] != "lazycloud-test" || tags["lazycloud:host-id"] != host.String() {
 				t.Errorf("instance tags %v, want the fleet and host id", tags)
 			}
@@ -166,7 +167,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 		s := calls[spot.String()].Form
 		if s.Get("HibernationOptions.Configured") != "true" || options(spot, "SpotInstanceType") != "persistent" ||
 			options(spot, "InstanceInterruptionBehavior") != "hibernate" ||
-			specTags(s, "spot-instances-request")["lazycloud:host-id"] != spot.String() {
+			ec2fake.SpecTags(s, "spot-instances-request")["lazycloud:host-id"] != spot.String() {
 			t.Errorf("Spot reserve launch %v, want hibernation and a persistent request tagged with its host", s)
 		}
 		for _, host := range []compute.HostID{plain, large} {
@@ -188,7 +189,7 @@ func TestLaunchRunsATaggedIdempotentInstanceThatEnrollsAsItsHost(t *testing.T) {
 				uuid.UUID(host)).Scan(&request, &instance); err != nil {
 				t.Fatal(err)
 			}
-			if request == "" || request != ec2.get(instance).SpotRequest {
+			if request == "" || request != ec2.Get(instance).SpotRequest {
 				t.Errorf("host %s recorded request %q, want its persistent request", host, request)
 			}
 		}
@@ -213,22 +214,22 @@ func launchAll(t *testing.T, o owners) {
 	t.Fatal("hosts still requested after 20 launch passes")
 }
 
-func refuseCapacity(awsCall) awsReply {
-	return ec2Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "There is no Spot capacity available that matches your request.")
+func refuseCapacity(ec2fake.Call) ec2fake.Reply {
+	return ec2fake.Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "There is no Spot capacity available that matches your request.")
 }
 
-func refuseFirstPool(t *testing.T, code string) awsHandler {
+func refuseFirstPool(t *testing.T, code string) ec2fake.Handler {
 	t.Helper()
 	succeed := launched(t)
-	return func(call awsCall) awsReply {
+	return func(call ec2fake.Call) ec2fake.Reply {
 		if _, err := uuid.Parse(call.Form.Get("ClientToken")); err == nil {
-			return ec2Error(http.StatusInternalServerError, code, "refused "+call.Form.Get("InstanceType"))
+			return ec2fake.Error(http.StatusInternalServerError, code, "refused "+call.Form.Get("InstanceType"))
 		}
 		return succeed(call)
 	}
 }
 
-func pool(call awsCall) string {
+func pool(call ec2fake.Call) string {
 	return call.Form.Get("InstanceType") + " " + call.Form.Get("SubnetId") + " " + call.Form.Get("InstanceMarketOptions.MarketType")
 }
 
@@ -236,18 +237,18 @@ const poolKey = "region || '/' || availability_zone_id || '/' || instance_type |
 
 func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 	t.Parallel()
-	refusedOnce := func(t *testing.T) (owners, *awsEmulator) {
+	refusedOnce := func(t *testing.T) (owners, *ec2fake.Emulator) {
 		t.Helper()
 		o, emulator, _ := launchFleet(t, compute.Fleet{})
-		emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
+		emulator.On("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 		return o, emulator
 	}
-	moved := func(t *testing.T, o owners, emulator *awsEmulator) []awsCall {
+	moved := func(t *testing.T, o owners, emulator *ec2fake.Emulator) []ec2fake.Call {
 		t.Helper()
 		if n := launch(t, o); n != 1 {
 			t.Fatalf("launched %d, want the host in its next pool", n)
 		}
-		calls := emulator.calls("RunInstances")
+		calls := emulator.Calls("RunInstances")
 		if len(calls) != 2 || pool(calls[0]) == pool(calls[1]) {
 			var pools []string
 			for _, c := range calls {
@@ -262,7 +263,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			o, emulator, _ := launchFleet(t, compute.Fleet{})
-			emulator.on("RunInstances", refuseFirstPool(t, code))
+			emulator.On("RunInstances", refuseFirstPool(t, code))
 			alice := newUser(t, o.pool, "alice@example.com")
 			host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
 			bought := dbtest.One[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", uuid.UUID(host))
@@ -331,7 +332,7 @@ func TestARefusedPoolLaunchesTheNextPoolInTheSamePass(t *testing.T) {
 		spotQuote(t, o, "us-east-2", "use2-az2", "m7i.xlarge", 50000)
 		host := requestedAs(t, o, "m7i.large", compute.MarketSpot, "reserve_mode = 'hibernate'")
 		launch(t, o)
-		for _, c := range emulator.calls("RunInstances") {
+		for _, c := range emulator.Calls("RunInstances") {
 			if c.Form.Get("InstanceType") != "m7i.large" {
 				t.Fatalf("the reserve's walk launched %s, want m7i.large only", pool(c))
 			}
@@ -384,8 +385,8 @@ values ('old', 'online', 'platform', 'aws', 'ready', 16000, $1, 'us-west-1', 'us
 returning id`, 64*gib)
 		requestedAs(t, o, "c6a.2xlarge", compute.MarketSpot,
 			fmt.Sprintf("replaces = '%s', holds_cpu_millis = 4000, holds_memory_bytes = 8::bigint << 30", replaced))
-		if n := launch(t, o); n != 0 || len(emulator.calls("RunInstances")) != 1 {
-			t.Fatalf("launched %d after %d calls, want one refused call", n, len(emulator.calls("RunInstances")))
+		if n := launch(t, o); n != 0 || len(emulator.Calls("RunInstances")) != 1 {
+			t.Fatalf("launched %d after %d calls, want one refused call", n, len(emulator.Calls("RunInstances")))
 		}
 		if phase, _ := hostPhase(t, o.pool, compute.HostID(replaced)); phase != "ready" {
 			t.Fatalf("replaced host is %s, want it kept", phase)
@@ -423,7 +424,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 	t.Run("when every pool refuses the host fails and the next pass buys no cooling pool", func(t *testing.T) {
 		t.Parallel()
 		o, emulator, _ := launchFleet(t, compute.Fleet{})
-		emulator.on("RunInstances", refuseCapacity)
+		emulator.On("RunInstances", refuseCapacity)
 		alice := newUser(t, o.pool, "alice@example.com")
 		refused := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
 		offer := dbtest.One[string](t, o.pool, "select "+poolKey+" from hosts where id = $1", uuid.UUID(refused))
@@ -442,7 +443,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 			t.Fatalf("refused host is %s, want failed", phase)
 		}
 		cooled := dbtest.One[[]string](t, o.pool, "select array_agg("+poolKey+") from capacity_cooldowns where until > now()")
-		if tried := len(emulator.calls("RunInstances")); tried < 2 || len(cooled) != tried || !slices.Contains(cooled, offer) {
+		if tried := len(emulator.Calls("RunInstances")); tried < 2 || len(cooled) != tried || !slices.Contains(cooled, offer) {
 			t.Fatalf("%d pools tried, cooldowns on %v, want one on each including the bought offer %s", tried, cooled, offer)
 		}
 		planCapacity(t, o)
@@ -457,7 +458,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 	t.Run("a launch in a pool that was refused ends its cooldown", func(t *testing.T) {
 		t.Parallel()
 		o, emulator, _ := launchFleet(t, compute.Fleet{})
-		emulator.on("RunInstances", refuseCapacity)
+		emulator.On("RunInstances", refuseCapacity)
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		host := requestedHost(t, o, dev, `{}`)
 		offer := dbtest.One[string](t, o.pool, "select "+poolKey+" from hosts where id = $1", uuid.UUID(host))
@@ -469,7 +470,7 @@ values ('busy', 'online', 'platform', 'aws', 'ready', 1000, 1::bigint << 30, 'us
 			t.Fatalf("the refused pool %s did not cool", offer)
 		}
 		dbtest.Exec(t, o.pool, "update capacity_cooldowns set until = now()")
-		emulator.on("RunInstances", launched(t))
+		emulator.On("RunInstances", launched(t))
 		if result := planCapacity(t, o); result.Requested != 1 {
 			t.Fatalf("pass after the cooldowns %+v, want a host", result)
 		}
@@ -490,19 +491,19 @@ func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 			alice := newUser(t, o.pool, "alice@example.com")
 			host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
 			succeed := launched(t)
-			emulator.on("RunInstances", func(call awsCall) awsReply {
+			emulator.On("RunInstances", func(call ec2fake.Call) ec2fake.Reply {
 				if _, err := o.pool.Exec(t.Context(), "update hosts set action_token = gen_random_uuid() where id = $1", uuid.UUID(host)); err != nil {
 					t.Error(err)
 				}
 				if refuse {
-					return ec2Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "refused")
+					return ec2fake.Error(http.StatusInternalServerError, "InsufficientInstanceCapacity", "refused")
 				}
 				return succeed(call)
 			})
 			if n := launch(t, o); n != 0 {
 				t.Fatalf("launched %d for a host another claim holds", n)
 			}
-			runs := emulator.calls("RunInstances")
+			runs := emulator.Calls("RunInstances")
 			if len(runs) != 1 {
 				t.Fatalf("%d launches, want the fenced one alone", len(runs))
 			}
@@ -514,7 +515,7 @@ func TestALaunchWhoseClaimPassedLeavesTheHostToTheNewHolder(t *testing.T) {
 			if phase != string(compute.PhaseRequested) || instanceType != runs[0].Form.Get("InstanceType") {
 				t.Fatalf("host %s as %s, want it requested where it was", phase, instanceType)
 			}
-			if terminated := len(emulator.calls("TerminateInstances")); terminated != 0 {
+			if terminated := len(emulator.Calls("TerminateInstances")); terminated != 0 {
 				t.Fatalf("the launcher made %d terminations, want the fenced instance left to reconcile", terminated)
 			}
 		})
@@ -528,13 +529,13 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 	t.Run("a platform host launches the baked image of its region", func(t *testing.T) {
 		t.Parallel()
 		o, emulator, _ := launchFleet(t, compute.Fleet{Images: images})
-		emulator.on("RunInstances", launched(t))
+		emulator.On("RunInstances", launched(t))
 		alice := newUser(t, o.pool, "alice@example.com")
 		host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
 		if n := launch(t, o); n != 1 {
 			t.Fatalf("launched %d, want 1", n)
 		}
-		calls := emulator.calls("RunInstances")
+		calls := emulator.Calls("RunInstances")
 		if len(calls) != 1 || calls[0].Form.Get("ClientToken") != host.String() || calls[0].Form.Get("ImageId") != "ami-0baked" {
 			t.Fatalf("RunInstances %v, want the baked us-east-2 image", calls)
 		}
@@ -542,26 +543,26 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 
 	t.Run("a connection's host launches it through the connection's role", func(t *testing.T) {
 		t.Parallel()
-		emulator := newAWS(t)
-		o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{PrincipalARN: platformPrincipal, Images: images})))
+		emulator := ec2fake.NewEmulator(t)
+		o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{PrincipalARN: platformPrincipal, Images: images})))
 		publish(t, o.compute)
 		customer := newCustomerAWS(emulator)
 		alice := newUser(t, o.pool, "alice@example.com")
 		conn := connected(t, o, customer, alice)
 		ws := newWorkspace(t, o.pool, "prod", alice)
 		dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
-		emulator.on("ModifyImageAttribute", func(awsCall) awsReply { return modifyImageAttributeReply() })
-		emulator.on("RunInstances", launched(t))
+		emulator.On("ModifyImageAttribute", func(ec2fake.Call) ec2fake.Reply { return modifyImageAttributeReply() })
+		emulator.On("RunInstances", launched(t))
 		host := requestedHost(t, o, ws, `{}`)
 		if n := launch(t, o); n != 1 {
 			t.Fatalf("launched %d, want 1", n)
 		}
-		shares := emulator.calls("ModifyImageAttribute")
+		shares := emulator.Calls("ModifyImageAttribute")
 		if len(shares) == 0 || shares[0].AccessKey != platformAccessKey || shares[0].Form.Get("ImageId") != "ami-0baked" ||
 			shares[0].Form.Get("LaunchPermission.Add.1.UserId") != "111111111111" {
 			t.Fatalf("ModifyImageAttribute calls %v, want the platform sharing ami-0baked with 111111111111", shares)
 		}
-		runs := emulator.calls("RunInstances")
+		runs := emulator.Calls("RunInstances")
 		if len(runs) != 1 || runs[0].Form.Get("ClientToken") != host.String() || runs[0].Form.Get("ImageId") != "ami-0baked" ||
 			runs[0].AccessKey != assumedKey(conn.Active.RoleARN) {
 			t.Fatalf("RunInstances calls %v, want ami-0baked launched through the connection role", runs)
@@ -571,7 +572,7 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 	t.Run("a connection's reserve stops and starts through the connection's role", func(t *testing.T) {
 		t.Parallel()
 		o, emulator, customer := connectionFleet(t)
-		ec2 := newFakeEC2(emulator)
+		ec2 := ec2fake.New(emulator)
 		publish(t, o.compute)
 		conn := connected(t, o, customer, newUser(t, o.pool, "alice@example.com"))
 		host := requestedAs(t, o, "m7i.large", compute.MarketSpot,
@@ -580,19 +581,19 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 			t.Fatalf("launched %d, want the reserve", n)
 		}
 		key := assumedKey(conn.Active.RoleARN)
-		runs := emulator.calls("RunInstances")
+		runs := emulator.Calls("RunInstances")
 		if len(runs) != 1 || runs[0].AccessKey != key || runs[0].Form.Get("HibernationOptions.Configured") != "true" ||
 			runs[0].Form.Get("InstanceMarketOptions.SpotOptions.SpotInstanceType") != "persistent" {
 			t.Fatalf("RunInstances %v, want a hibernating persistent Spot reserve through the connection role", runs)
 		}
 		instance := dbtest.One[string](t, o.pool, "select instance_id from hosts where id = $1", uuid.UUID(host))
-		ec2.set(instance, func(i *fakeInstance) { i.State, i.Launched = "running", time.Now().Add(-24*time.Hour) })
+		ec2.Set(instance, func(i *ec2fake.Instance) { i.State, i.Launched = "running", time.Now().Add(-24*time.Hour) })
 		dbtest.Exec(t, o.pool, "update hosts set phase = 'stopping', launch_lease_until = null where id = $1", uuid.UUID(host))
 		if r := actuate(t, o); r.Stopped != 1 {
 			t.Fatalf("actuate %+v, want the reserve hibernated", r)
 		}
-		ec2.set(instance, func(i *fakeInstance) { i.State = "stopped" })
-		ec2.setRequest(ec2.get(instance).SpotRequest, func(r *fakeSpotRequest) { r.State = "disabled" })
+		ec2.Set(instance, func(i *ec2fake.Instance) { i.State = "stopped" })
+		ec2.SetRequest(ec2.Get(instance).SpotRequest, func(r *ec2fake.SpotRequest) { r.State = "disabled" })
 		expireLeases(t, o)
 		actuate(t, o)
 		if f := stopOf(t, o, host); f.Phase != "stopped" {
@@ -604,8 +605,8 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 			t.Fatalf("actuate %+v, want the reserve started", r)
 		}
 		for _, action := range []string{"StopInstances", "StartInstances"} {
-			calls := emulator.calls(action)
-			if len(calls) == 0 || slices.ContainsFunc(calls, func(c awsCall) bool { return c.AccessKey != key }) {
+			calls := emulator.Calls(action)
+			if len(calls) == 0 || slices.ContainsFunc(calls, func(c ec2fake.Call) bool { return c.AccessKey != key }) {
 				t.Fatalf("%s %v, want every call through the connection role", action, calls)
 			}
 		}
@@ -614,8 +615,8 @@ func TestConnectionHostsLaunchTheBakedImageSharedWithTheirAccount(t *testing.T) 
 
 func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 	t.Parallel()
-	emulator := newAWS(t)
-	o := newOwners(t, fleetConfig(emulator.fleet(compute.Fleet{
+	emulator := ec2fake.NewEmulator(t)
+	o := newOwners(t, fleetConfig(emulatorFleet(emulator, compute.Fleet{
 		PrincipalARN: platformPrincipal, Images: &compute.NodeImages{CPU: map[string]string{"us-east-2": "ami-0baked"}},
 	})))
 	publish(t, o.compute)
@@ -624,8 +625,8 @@ func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 	conn := connected(t, o, customer, alice)
 	ws := newWorkspace(t, o.pool, "prod", alice)
 	dbtest.Exec(t, o.pool, "update workspaces set connection_id = $1 where id = $2", conn.ID, ws)
-	emulator.on("ModifyImageAttribute", func(awsCall) awsReply { return modifyImageAttributeReply() })
-	emulator.on("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
+	emulator.On("ModifyImageAttribute", func(ec2fake.Call) ec2fake.Reply { return modifyImageAttributeReply() })
+	emulator.On("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 	requestedHost(t, o, ws, `{"placement": {"preemptible": false}}`)
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d, want the connection host in its next pool", n)
@@ -634,7 +635,7 @@ func TestARefusedConnectionLaunchWalksOnlyItsOwnNetworks(t *testing.T) {
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d, want the platform host", n)
 	}
-	for _, c := range emulator.calls("RunInstances") {
+	for _, c := range emulator.Calls("RunInstances") {
 		subnet := c.Form.Get("SubnetId")
 		own := c.AccessKey == assumedKey(conn.Active.RoleARN)
 		platformSubnet := strings.HasPrefix(subnet, "subnet-east-") || strings.HasPrefix(subnet, "subnet-west-")
@@ -650,9 +651,9 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	var failing atomic.Bool
 	failing.Store(true)
 	succeed := launched(t)
-	emulator.on("RunInstances", func(call awsCall) awsReply {
+	emulator.On("RunInstances", func(call ec2fake.Call) ec2fake.Reply {
 		if failing.Load() {
-			return ec2Error(http.StatusInternalServerError, "InternalError", "An internal error has occurred")
+			return ec2fake.Error(http.StatusInternalServerError, "InternalError", "An internal error has occurred")
 		}
 		return succeed(call)
 	})
@@ -665,7 +666,7 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 		t.Fatalf("host after a transient error is %s, want requested for a retry", phase)
 	}
 	launch(t, o)
-	if n := len(emulator.calls("RunInstances")); n != 1 {
+	if n := len(emulator.Calls("RunInstances")); n != 1 {
 		t.Fatalf("%d launches while the first launcher's lease holds, want 1", n)
 	}
 	expireLeases(t, o)
@@ -673,7 +674,7 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d after the lease passed, want 1", n)
 	}
-	for _, c := range emulator.calls("RunInstances") {
+	for _, c := range emulator.Calls("RunInstances") {
 		if c.Form.Get("ClientToken") != host.String() {
 			t.Fatalf("retry used client token %q, want the host id so AWS returns the same instance", c.Form.Get("ClientToken"))
 		}
@@ -702,17 +703,17 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 
 func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 	t.Parallel()
-	emulator := newAWS(t)
-	config := fleetConfig(emulator.fleet(compute.Fleet{}))
+	emulator := ec2fake.NewEmulator(t)
+	config := fleetConfig(emulatorFleet(emulator, compute.Fleet{}))
 	config.ServedRelease = "1.1.0"
 	o := newOwners(t, config)
 	publish(t, o.compute)
-	emulator.on("RunInstances", launched(t))
+	emulator.On("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	dev := newWorkspace(t, o.pool, "dev", alice)
 	host := requestedHost(t, o, dev, `{}`)
 
-	if n := launch(t, o); n != 0 || len(emulator.calls("RunInstances")) != 0 {
+	if n := launch(t, o); n != 0 || len(emulator.Calls("RunInstances")) != 0 {
 		t.Fatalf("launched %d to release 1.0.0 while the server serves 1.1.0", n)
 	}
 	if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseRequested) {
@@ -726,7 +727,7 @@ func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 	if n := launch(t, o); n != 1 {
 		t.Fatalf("launched %d once the served release is the target, want 1", n)
 	}
-	data, err := base64.StdEncoding.DecodeString(emulator.calls("RunInstances")[0].Form.Get("UserData"))
+	data, err := base64.StdEncoding.DecodeString(emulator.Calls("RunInstances")[0].Form.Get("UserData"))
 	if err != nil || !strings.Contains(string(data), "--agent-version 1.1.0") {
 		t.Fatalf("the launch did not install the served release: %v", err)
 	}
@@ -735,7 +736,7 @@ func TestLaunchesWaitUntilTheTargetReleaseIsTheServedOne(t *testing.T) {
 func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 	t.Parallel()
 	o, emulator, _ := launchFleet(t, compute.Fleet{})
-	emulator.on("RunInstances", launched(t))
+	emulator.On("RunInstances", launched(t))
 	alice := newUser(t, o.pool, "alice@example.com")
 	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{"resources": {"gpu": ["`+soldGPU(t)+`"]}}`)
 	dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now(), capacity_host_id = null where capacity_host_id = $1", uuid.UUID(host))
@@ -744,7 +745,7 @@ func TestAPurchaseWhoseDemandEndedIsNotLaunched(t *testing.T) {
 		t.Fatalf("purchase whose container stopped is %s, want deleted", phase)
 	}
 	launch(t, o)
-	for _, c := range emulator.calls("RunInstances") {
+	for _, c := range emulator.Calls("RunInstances") {
 		if c.Form.Get("ClientToken") == uuid.UUID(host).String() {
 			t.Fatal("launched a purchase nothing waits for")
 		}
