@@ -3,12 +3,86 @@
 package agent
 
 import (
+	"net"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/vishvananda/netlink"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
+
+const egressSender = `
+import socket
+socket.create_server(("0.0.0.0", 8000)).accept()
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for address in ("10.1.2.3", "100.64.1.1", "169.254.169.254", "172.16.5.5", "192.168.7.7", "198.18.0.9"):
+    for _ in range(20):
+        udp.sendto(b"p" * 1000, (address, 9))
+for _ in range(10):
+    udp.sendto(b"x" * 1000, ("203.0.113.7", 9))
+print("sent", flush=True)
+`
+
+// A datagram of 1000 bytes is 1028 on the wire: IPv4 and UDP headers.
+const publicEgressBytes = 10 * 1028
+
+func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
+	t.Parallel()
+	// Packets to the documentation range go out a dummy interface, which
+	// drops them, so nothing reaches a real network.
+	dummy := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "eg" + uuid.NewString()[:8]}}
+	if err := netlink.LinkAdd(dummy); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netlink.LinkDel(dummy) })
+	if err := netlink.LinkSetUp(dummy); err != nil {
+		t.Fatal(err)
+	}
+	_, documentation, _ := net.ParseCIDR("203.0.113.0/24")
+	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: dummy.Attrs().Index, Dst: documentation}); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	e.metricsInterval = 200 * time.Millisecond
+	e.startAgent()
+	s := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	counted := func() (*hostproto.EgressCounter, bool) {
+		var last *hostproto.EgressCounter
+		for _, m := range s.messages() {
+			for _, c := range m.GetMetrics().GetEgress() {
+				if c.GetContainerId() == id {
+					last = c
+				}
+			}
+		}
+		return last, last != nil
+	}
+	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(); return ok })
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	waitLog(t, e.server, id, "sent")
+	testkit.Eventually(t, "the counter of "+id+" holds what it sent past the private networks", func() bool {
+		c, _ := counted()
+		if c.GetBytes() > publicEgressBytes {
+			t.Fatalf("the container's counter holds %d bytes; it sent %d past the private networks", c.GetBytes(), publicEgressBytes)
+		}
+		return c.GetBytes() == publicEgressBytes
+	})
+	if c, _ := counted(); uuid.MustParse(c.GetCounterId()).Version() != 7 {
+		t.Fatalf("the counter id %s is not time-ordered", c.GetCounterId())
+	}
+}
 
 func TestAgentSamplesAContainerUntilItExits(t *testing.T) {
 	t.Parallel()

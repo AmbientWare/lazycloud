@@ -120,7 +120,7 @@ func newEnvIn(t *testing.T, fleet bool) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner}, logger)
+	edges, err := edge.NewEdge(pool, id, e, listener, edge.Config{URL: "https://lazycloud.test", TCPURL: tcpURL, SessionPool: pool, FailureCheckInterval: edge.FailureCheckInterval, RequestFlush: edge.RequestFlush, MissReloadInterval: edge.MissReloadInterval, PodTicketKey: podTicketSigner}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,13 +141,19 @@ func newEnvIn(t *testing.T, fleet bool) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tcp, err := edge.ParseTCPAddress(tcpURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	databaseConfig := databases.DefaultConfig()
+	databaseConfig.Public = &tcp
 	owners := api.Owners{
 		Identity: id, Control: control.NewControl(pool), Storage: store,
 		Execution: e, Notifications: notifications.NewNotifications(pool, nil, logger), Listener: listener, Billing: bill,
 		Images:        im,
 		Observability: observability.NewObservability(pool, nil, logger), Changes: changes,
 		Compute: comp, Schedules: schedules.NewSchedules(pool, e), Edge: edges, Webhooks: callbacks.NewWebhooks(pool), Secrets: secretStore,
-		Databases: databases.NewDatabases(pool, store, comp, e, secretStore, databases.DefaultConfig()),
+		Databases: databases.NewDatabases(pool, store, comp, e, secretStore, databaseConfig),
 	}
 	cfg := api.Config{PublicURL: dashboardURL, ResendWebhookSecret: webhookSecret, ClientReleaseVersion: "9.9.9", AgentDistDir: dist}
 	handler, err := api.NewHandler(document, owners, cfg, logger)

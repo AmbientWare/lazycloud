@@ -26,10 +26,14 @@ const passBatch = 100
 func (d *Databases) CreateBackup(ctx context.Context, workspace identity.WorkspaceID, id ID) (Backup, error) {
 	var backup uuid.UUID
 	err := d.change(ctx, workspace, id, "back up", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if row.BlockVolumeID == nil {
+		primary, err := q.DatabasePrimary(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("read the database's primary: %w", err)
+		}
+		if primary.BlockVolumeID == nil {
 			return apitypes.Invalid("a cache keeps no data to back up")
 		}
-		busy, err := q.BackupInProgress(ctx, row.BlockVolumeID)
+		busy, err := q.BackupInProgress(ctx, row.ID)
 		if err != nil {
 			return fmt.Errorf("read backups in progress: %w", err)
 		}
@@ -37,7 +41,7 @@ func (d *Databases) CreateBackup(ctx context.Context, workspace identity.Workspa
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "a backup of this database is already being taken"}
 		}
 		backup, err = d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
-			Volume: *row.BlockVolumeID, Kind: storage.BlockVolumeSnapshotManual,
+			Volume: *primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotManual,
 		})
 		return err
 	})
@@ -67,7 +71,7 @@ type Pass struct {
 
 // TakeBackups asks storage for a backup of every serving durable database
 // whose latest is older than Config.BackupEvery, then ends each backup a
-// newer ready one replaces unless its database is failed, whose newer
+// newer ready one replaces unless the database is failed, whose newer
 // backup may hold what broke it. Each request runs under its database's row
 // lock and reads again there whether one is still due, which holds two
 // invariants however many schedulers run: a database is asked for one
@@ -99,18 +103,18 @@ func (d *Databases) TakeBackups(ctx context.Context, logger *slog.Logger) (Pass,
 		after = due[len(due)-1].ID
 	}
 	for ctx.Err() == nil {
-		volumes, err := d.queries.VolumesWithSupersededBackups(ctx, VolumesWithSupersededBackupsParams{
+		superseded, err := d.queries.DatabasesWithSupersededBackups(ctx, DatabasesWithSupersededBackupsParams{
 			StartFailureLimit: execution.StartFailureLimit, MaxRows: passBatch,
 		})
 		if err != nil {
-			return out, fmt.Errorf("read volumes with superseded backups: %w", err)
+			return out, fmt.Errorf("read databases with superseded backups: %w", err)
 		}
-		expired, err := d.storage.ExpireSupersededBlockVolumeBackups(ctx, volumes)
+		expired, err := d.storage.ExpireSupersededDatabaseBackups(ctx, superseded)
 		if err != nil {
 			return out, err
 		}
 		out.Expired += expired
-		if len(volumes) < passBatch || expired == 0 {
+		if len(superseded) < passBatch || expired == 0 {
 			break
 		}
 	}
@@ -138,11 +142,18 @@ func (d *Databases) takeBackup(ctx context.Context, due DatabasesDueForBackupRow
 		if err != nil {
 			return fmt.Errorf("read whether the backup is still due: %w", err)
 		}
-		if len(still) == 0 || row.BlockVolumeID == nil {
+		if len(still) == 0 {
+			return nil
+		}
+		primary, err := q.DatabasePrimary(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("read the database's primary: %w", err)
+		}
+		if primary.BlockVolumeID == nil {
 			return nil
 		}
 		_, err = d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
-			Volume: *row.BlockVolumeID, Kind: storage.BlockVolumeSnapshotScheduled,
+			Volume: *primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotScheduled,
 		})
 		if errors.Is(err, storage.ErrBlockVolumeNotSnapshottable) {
 			return nil

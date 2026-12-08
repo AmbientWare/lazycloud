@@ -85,4 +85,5 @@ select (select coalesce(sum(k.size_bytes), 0) from disks k
         from block_volumes v
         left join databases d on d.block_volume_id = v.id
         where v.workspace_id = @workspace_id and v.delete_requested_at is null
-          and (sqlc.narg(except_database)::uuid is null or d.id is distinct from sqlc.narg(except_database)::uuid))::bigint as volume_bytes;
+          and (sqlc.narg(except_database)::uuid is null
+               or coalesce(d.replica_of, d.id) is distinct from sqlc.narg(except_database)::uuid))::bigint as volume_bytes;

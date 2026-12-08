@@ -16,8 +16,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
-const ChannelBlockVolume database.Channel = "lc_block_volume"
-
 type BlockVolumeConfig struct {
 	Fleet    string
 	AWS      *aws.Config
@@ -40,10 +38,6 @@ type BlockVolumeConfig struct {
 	LostAfter time.Duration
 }
 
-// DefaultBlockVolumeConfig paces EC2 calls for production. Compute ends a
-// lost host five minutes after its agent went quiet, on a reconcile that
-// runs every minute, and the instance then frees its volumes in under half
-// a minute.
 func DefaultBlockVolumeConfig(fleet compute.Fleet) BlockVolumeConfig {
 	return BlockVolumeConfig{
 		Fleet: fleet.Name, AWS: &fleet.AWS, Endpoint: fleet.Endpoints.EC2, Regions: fleet.Regions,
@@ -160,7 +154,7 @@ func (s *Storage) GrowBlockVolume(ctx context.Context, tx pgx.Tx, id uuid.UUID, 
 	if n == 0 {
 		return nil
 	}
-	return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+	return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 }
 
 func (s *Storage) DeleteBlockVolume(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
@@ -178,11 +172,12 @@ func (s *Storage) DeleteBlockVolume(ctx context.Context, tx pgx.Tx, id uuid.UUID
 		}
 		return ErrBlockVolumeInUse
 	}
-	return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+	return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 }
 
 func (s *Storage) AcquireBlockVolume(ctx context.Context, host compute.HostID, container uuid.UUID) (BlockVolumeGrant, error) {
 	var grant BlockVolumeGrant
+	var moving *BlockVolumeBusyError
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
 		v, err := q.LockContainerBlockVolume(ctx, LockContainerBlockVolumeParams{ContainerID: container, HostID: host.Ref()})
@@ -225,11 +220,12 @@ func (s *Storage) AcquireBlockVolume(ctx context.Context, host compute.HostID, c
 		case v.HolderContainerID != nil && (!stopped || v.ReleasedAt == nil):
 			return &BlockVolumeBusyError{Volume: v.ID, Reason: BlockVolumeHeld}
 		}
-		if err := database.Notify(ctx, tx, ChannelBlockVolume, v.ID.String()); err != nil {
-			return err
-		}
-		return &BlockVolumeBusyError{Volume: v.ID, Reason: BlockVolumeMoving}
+		moving = &BlockVolumeBusyError{Volume: v.ID, Reason: BlockVolumeMoving}
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, v.ID.String())
 	})
+	if err == nil && moving != nil {
+		err = moving
+	}
 	if err != nil {
 		return BlockVolumeGrant{}, fmt.Errorf("acquire block volume: %w", err)
 	}
@@ -256,7 +252,7 @@ func (s *Storage) ReleaseBlockVolume(ctx context.Context, host compute.HostID, c
 		if err != nil {
 			return err
 		}
-		return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 	})
 	if err != nil {
 		return fmt.Errorf("release block volume: %w", err)
@@ -287,7 +283,7 @@ func (s *Storage) RecordBlockVolumeGrowFailure(ctx context.Context, host compute
 		if err != nil {
 			return err
 		}
-		return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 	})
 	if err != nil {
 		return fmt.Errorf("record block volume grow failure: %w", err)

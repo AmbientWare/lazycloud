@@ -1,6 +1,8 @@
 package billing
 
 import (
+	"context"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -292,6 +294,52 @@ func TestEgressIsPricedOncePerClosedQuarter(t *testing.T) {
 	var pending int
 	if err := f.pool.QueryRow(t.Context(), "select count(*) from egress_quarters").Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("%d open egress quarters, want the current one: %v", pending, err)
+	}
+}
+
+func TestHostEgressCountsEachByteOnceAndOnlyOnThePlatformsFleet(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ws := f.workspace(f.user())
+	rel := f.release(ws)
+	host, other := f.host(time.Now()), f.host(time.Now())
+	fleet := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+	connected := f.container(containerSpec{workspace: ws, host: host, release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
+	dbtest.Exec(t, f.pool, "update containers set billing_owner = 'connected_cloud' where id = $1", connected)
+	first, later := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	count := func(container, counter uuid.UUID, bytes uint64) EgressCount {
+		return EgressCount{Host: host, Container: container, Counter: counter, Bytes: bytes}
+	}
+	egress := NewHostEgress(f.pool, slog.New(slog.DiscardHandler))
+	for _, step := range []struct {
+		name   string
+		counts []EgressCount
+		want   int64
+	}{
+		{"a first total counts whole", []EgressCount{count(fleet, first, 100)}, 100},
+		{"a repeated total adds nothing", []EgressCount{count(fleet, first, 100)}, 100},
+		{"totals of one flush count once", []EgressCount{count(fleet, first, 200), count(fleet, first, 250)}, 250},
+		{"a counter that starts again counts from zero", []EgressCount{count(fleet, later, 40)}, 290},
+		{"an earlier counter's late total adds nothing", []EgressCount{count(fleet, first, 900)}, 290},
+		{"another host's total adds nothing", []EgressCount{{Host: other, Container: fleet, Counter: later, Bytes: 900}}, 290},
+		{"a connected account's container bills no egress", []EgressCount{count(connected, first, 500)}, 290},
+	} {
+		ctx, stop := context.WithCancel(t.Context())
+		if !egress.Offer(step.counts) {
+			t.Fatalf("%s: the counts were not queued", step.name)
+		}
+		stop()
+		if err := egress.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var got int64
+		if err := f.pool.QueryRow(t.Context(), "select coalesce(sum(bytes), 0) from egress_quarters where workspace_id = $1 and app_id = $2 and workload_id = $3",
+			ws, rel.app, rel.workload).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != step.want {
+			t.Fatalf("%s: the workload's egress is %d bytes, want %d", step.name, got, step.want)
+		}
 	}
 }
 

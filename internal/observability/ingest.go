@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/AmbientWare/lazycloud/internal/batch"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
@@ -18,6 +19,7 @@ const (
 	queuedBatchesBeforeDrop = 512
 	flushSamples            = 5000
 	flushInterval           = time.Second
+	finalFlush              = 5 * time.Second
 )
 
 // MetricSample is one container's use over IntervalMs, as its host
@@ -93,10 +95,12 @@ func (o *Observability) OfferSamples(samples []MetricSample) bool {
 // RunIngest stores queued samples until ctx ends, one statement per flush
 // across every host, then writes what is still queued.
 func (o *Observability) RunIngest(ctx context.Context) error {
-	ticker := time.NewTicker(flushInterval)
-	defer ticker.Stop()
 	var pending []MetricSample
-	flush := func(ctx context.Context) {
+	take := func(samples []MetricSample) (time.Duration, bool) {
+		pending = append(pending, samples...)
+		return 0, len(pending) >= flushSamples
+	}
+	flush := func(ctx context.Context, _ bool) {
 		if len(pending) == 0 {
 			return
 		}
@@ -106,31 +110,8 @@ func (o *Observability) RunIngest(ctx context.Context) error {
 		}
 		pending = pending[:0]
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			for {
-				select {
-				case batch := <-o.ingest.batches:
-					pending = append(pending, batch...)
-					continue
-				default:
-				}
-				break
-			}
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			flush(final)
-			cancel()
-			return nil
-		case batch := <-o.ingest.batches:
-			pending = append(pending, batch...)
-			if len(pending) >= flushSamples {
-				flush(ctx)
-			}
-		case <-ticker.C:
-			flush(ctx)
-		}
-	}
+	batch.Run(ctx, o.ingest.batches, flushInterval, finalFlush, take, flush)
+	return nil
 }
 
 // StoreSamples writes samples in one statement. A sample whose container

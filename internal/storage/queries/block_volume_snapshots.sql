@@ -1,10 +1,11 @@
 -- name: InsertBlockVolumeSnapshot :one
 insert into block_volume_snapshots (workspace_id, connection_id, region, block_volume_id, database_id, database_name, engine,
                                     major_version, kind, expires_at)
-select v.workspace_id, v.connection_id, v.region, v.id, d.id, d.name, d.engine, d.major_version,
+select v.workspace_id, v.connection_id, v.region, v.id, root.id, root.name, root.engine, root.major_version,
        @kind::text, sqlc.narg(expires_at)::timestamptz
 from block_volumes v
-join databases d on d.block_volume_id = v.id
+join databases node on node.block_volume_id = v.id
+join databases root on root.id = coalesce(node.replica_of, node.id)
 where v.id = @block_volume_id and v.ec2_volume_id is not null and v.region is not null
   and v.formatted_at is not null
   and v.state not in ('creating', 'deleting', 'lost')
@@ -40,19 +41,19 @@ update block_volume_snapshots set state = 'deleting'
 where workspace_id = @workspace_id and state <> 'deleting'
   and (not @platform_only::bool or connection_id is null);
 
--- name: ExpireVolumeBackups :exec
+-- name: ExpireDatabaseBackups :exec
 update block_volume_snapshots set expires_at = now()
-where block_volume_id = @block_volume_id and kind <> 'final' and state <> 'deleting'
+where database_id = @database_id and kind <> 'final' and state <> 'deleting'
   and (expires_at is null or expires_at > now());
 
--- name: ExpireVolumeBackupsButLatest :many
+-- name: ExpireDatabaseBackupsButLatest :many
 with latest as (
     select s.id from block_volume_snapshots s
-    where s.block_volume_id = @block_volume_id and s.kind <> 'final' and s.state = 'ready'
+    where s.database_id = @database_id and s.kind <> 'final' and s.state = 'ready'
     order by s.id desc limit 1
 ), expired as (
     update block_volume_snapshots s set expires_at = now()
-    where s.block_volume_id = @block_volume_id and s.kind <> 'final' and s.state <> 'deleting'
+    where s.database_id = @database_id and s.kind <> 'final' and s.state <> 'deleting'
       and not exists (select 1 from latest l where l.id = s.id)
       and (s.expires_at is null or s.expires_at > now())
 )
@@ -60,11 +61,11 @@ select l.id from latest l;
 
 -- name: ExpireSupersededBackups :execrows
 update block_volume_snapshots s set expires_at = now()
-where s.block_volume_id = any(@volumes::uuid[])
+where s.database_id = any(@databases::uuid[])
   and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
   and exists (
       select 1 from block_volume_snapshots newer
-      where newer.block_volume_id = s.block_volume_id and newer.kind <> 'final' and newer.state = 'ready'
+      where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
         and newer.id > s.id);
 
 -- name: ExpireBlockVolumeSnapshots :exec
@@ -116,11 +117,11 @@ where id = @id and state = 'failed';
 with done as (
     update block_volume_snapshots f set state = @to_state, bytes = sqlc.narg(bytes)
     where f.id = @id and f.state = 'creating'
-    returning f.block_volume_id, f.kind, f.state
+    returning f.database_id, f.kind, f.state
 )
 update block_volume_snapshots s set expires_at = now()
 from done
-where done.kind = 'final' and done.state = 'ready' and s.block_volume_id = done.block_volume_id
+where done.kind = 'final' and done.state = 'ready' and s.database_id = done.database_id
   and s.kind <> 'final' and s.state <> 'deleting' and (s.expires_at is null or s.expires_at > now());
 
 -- name: DeleteBlockVolumeSnapshotRow :exec

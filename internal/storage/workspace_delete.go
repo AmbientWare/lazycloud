@@ -78,7 +78,7 @@ func (s *Storage) deleteWorkspaceBlockStorage(ctx context.Context, logger *slog.
 		if _, err := q.MarkWorkspaceBlockVolumeSnapshotsDeleting(ctx, MarkWorkspaceBlockVolumeSnapshotsDeletingParams{WorkspaceID: id}); err != nil {
 			return err
 		}
-		return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 	})
 	if err != nil {
 		return false, fmt.Errorf("delete workspace block storage: %w", err)

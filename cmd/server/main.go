@@ -320,7 +320,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	}
 	listener := database.NewListener(session, logger, database.ChannelHost, database.ChannelPodNames, database.ChannelTask, database.ChannelTaskFinished,
 		database.ChannelClaim, database.ChannelLogs, database.ChannelImageBuild, database.ChannelImageBuildLog, storage.ChannelQueue,
-		execution.ChannelContainerLog, database.ChannelContainerOp)
+		execution.ChannelContainerLog, database.ChannelContainerOp, databases.Channel)
 	masterKey, err := secrets.LoadFileKey(cfg.secretsKey)
 	if err != nil {
 		return err
@@ -378,12 +378,21 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		return err
 	}
 	sshKeys := execution.NewSSHKeys(pool, vault)
+	databaseConfig := databases.DefaultConfig()
+	if ls.tcp != nil {
+		address, err := edge.ParseTCPAddress(cfg.tcp.url)
+		if err != nil {
+			return err
+		}
+		databaseConfig.Public = &address
+	}
+	managed := databases.NewDatabases(pool, store, comp, exec, vault, databaseConfig)
 	owners := api.Owners{
 		Identity: ident, Control: control.NewControl(pool), Storage: store,
 		Execution: exec, Images: im, Notifications: notifications.NewNotifications(pool, nil, logger),
 		Secrets: vault, Webhooks: callbacks.NewWebhooks(pool), Schedules: schedules.NewSchedules(pool, exec), Billing: bill, Listener: listener, Compute: comp,
 		Observability: obs, Changes: changes, Edge: edges, SSH: sshKeys,
-		Databases: databases.NewDatabases(pool, store, comp, exec, vault, databases.DefaultConfig()),
+		Databases: managed,
 	}
 	document, err := api.GetSpec()
 	if err != nil {
@@ -401,9 +410,11 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return err
 	}
+	hostEgress := billing.NewHostEgress(pool, logger)
 	hosts, err := hostsession.NewServer(comp, exec, store, im, listener, hostsession.Config{
-		TouchInterval: 10 * time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
+		TouchInterval: compute.TouchInterval, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
 		GrantAckWait: hostsession.GrantAckWait, ResizeAckWait: hostsession.ResizeAckWait, PodTicketKey: podTicketKey.Public().(ed25519.PublicKey), Secrets: vault, ContainerAPI: containerAPI, Observability: obs, SSH: sshKeys,
+		Egress: hostEgress, Databases: managed, DatabaseNodeHold: hostsession.DatabaseNodeHold,
 		Registerer: tel.Registry, Tracer: tel.Tracer(), Traces: hostTraces,
 	}, logger)
 	if err != nil {
@@ -435,6 +446,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	g.Go(func() error { return listener.Run(outlivesServers) })
 	g.Go(func() error { return changes.Run(outlivesServers) })
 	g.Go(func() error { return obs.RunIngest(outlivesServers) })
+	g.Go(func() error { return hostEgress.Run(outlivesServers) })
 	g.Go(func() error { return obs.RunStartedPublisher(outlivesServers) })
 	g.Go(func() error { return tel.ServeMetrics(outlivesServers, logger) })
 	g.Go(func() error { return hostTraces.Run(outlivesServers) })

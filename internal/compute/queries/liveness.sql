@@ -5,11 +5,7 @@ where state = 'online'
   and last_seen_at < now() - make_interval(secs => case when database_id is null then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
-  and exists (
-      select 1 from server_heartbeats s
-      where s.seen_at > now() - make_interval(secs => @heartbeat_seconds::float8)
-        and s.serving_since < now() - make_interval(secs => @serving_seconds::float8)
-  )
+  and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now()
   and (last_seen_at, id) > (@after_seen_at::timestamptz, @after_id::uuid)
 order by last_seen_at, id
 limit @batch_size;
@@ -22,11 +18,7 @@ where id = @id
   and last_seen_at < now() - make_interval(secs => case when database_id is null then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
-  and exists (
-      select 1 from server_heartbeats s
-      where s.seen_at > now() - make_interval(secs => @heartbeat_seconds::float8)
-        and s.serving_since < now() - make_interval(secs => @serving_seconds::float8)
-  );
+  and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now();
 
 -- name: BeatServer :exec
 with expired as (

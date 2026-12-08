@@ -4,6 +4,7 @@ from functools import partial
 from typing import Annotated
 
 import typer
+from pydantic import JsonValue
 
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus, timestamp
@@ -11,6 +12,7 @@ from lazycloud.abstractions.database import (
     DEFAULT_DATABASE_SIZE,
     create_database,
     database_request,
+    database_update_request,
     database_volume_gib,
     status_text,
     wait_ready,
@@ -36,6 +38,28 @@ SizeOption = Annotated[
 ]
 WaitOption = Annotated[
     bool, typer.Option("--wait", help="Wait until the database is ready or has failed.")
+]
+ReplicasOption = Annotated[
+    int,
+    typer.Option(
+        "--replicas",
+        min=0,
+        max=1,
+        help="1 adds a standby that takes over when the primary fails and serves reads.",
+    ),
+]
+ReplicaZoneOption = Annotated[
+    api.DatabaseReplicaZone,
+    typer.Option(
+        "--replica-zone", help="Run the standby in the same availability zone or a different one."
+    ),
+]
+PublicOption = Annotated[
+    bool,
+    typer.Option(
+        "--public/--no-public",
+        help="Give the database an address on the internet, over TLS and behind its password.",
+    ),
 ]
 
 
@@ -71,24 +95,27 @@ def database_list(ctx: typer.Context, workspace: WorkspaceOption = None) -> None
 def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> None:
     options = workspace_databases(workspace=workspace).get_options()
     volume = options.volume
+    rows: dict[str, JsonValue] = {
+        "available": "yes" if options.available else "no",
+        "sizes": [
+            f"{item.name}: {cpus(item.cpu_millis)}, {_gibibytes(item.memory_bytes)}"
+            for item in options.sizes
+        ],
+        "engines": [
+            f"{item.engine.value} {item.major_version}, port {item.port}"
+            for item in options.engines
+        ],
+        "disk": f"{volume.min_gib}Gi to {volume.max_gib}Gi, {volume.default_gib}Gi when unset",
+    }
+    if options.replica_counts:
+        rows["replicas"] = [str(count) for count in options.replica_counts]
+    if options.replica_zones:
+        rows["replica zones"] = [zone.value for zone in options.replica_zones]
     emit(
         ctx,
         payload=options.model_dump(mode="json"),
         view=result_card(
-            {
-                "available": "yes" if options.available else "no",
-                "sizes": [
-                    f"{item.name}: {cpus(item.cpu_millis)}, {_gibibytes(item.memory_bytes)}"
-                    for item in options.sizes
-                ],
-                "engines": [
-                    f"{item.engine.value} {item.major_version}, port {item.port}"
-                    for item in options.engines
-                ],
-                "disk": (
-                    f"{volume.min_gib}Gi to {volume.max_gib}Gi, {volume.default_gib}Gi when unset"
-                ),
-            },
+            rows,
             title="Database options",
             message=options.unavailable_message or "",
         ),
@@ -110,6 +137,9 @@ def database_create(
     cache: Annotated[
         bool, typer.Option("--cache", help="A Valkey cache: no disk, empty after a restart.")
     ] = False,
+    replicas: ReplicasOption = 0,
+    replica_zone: ReplicaZoneOption = api.DatabaseReplicaZone.same,
+    public: PublicOption = False,
     wait: WaitOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -119,6 +149,9 @@ def database_create(
         engine=engine.value,
         mode="cache" if cache else None,
         volume_gib=_volume_gib(disk, cache=cache),
+        replicas=replicas,
+        replica_zone=replica_zone.value,
+        public=public,
     )
     client = workspace_databases(workspace=workspace)
     database = create_database(client, request)
@@ -135,7 +168,7 @@ def database_create(
     )
 
 
-@database_app.command("get", help="Show a database's status, size and connection.")
+@database_app.command("get", help="Show a database's status, size, nodes and connection.")
 def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
     database = _named(client, name)
@@ -151,9 +184,11 @@ def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = Non
                 "cpu": cpus(database.cpu_millis),
                 "memory": _gibibytes(database.memory_bytes),
                 "disk": _disk(database),
+                **_replication(database),
                 "address": f"{connection.host}:{connection.port}",
                 "url secret": connection.url_secret,
                 "password secret": connection.password_secret,
+                **_other_addresses(database),
                 "created": timestamp(database.created_at),
             },
             title=f"{client.workspace}/{database.name}",
@@ -199,6 +234,49 @@ def database_grow(
         _named(client, name).id, api.UpdateDatabaseRequest(volume_gib=volume_gib)
     )
     _changed(ctx, database, f"Growing the disk of {database.name} to {volume_gib}Gi")
+
+
+@database_app.command(
+    "update", help="Add or remove a database's replica, or open or close its public address."
+)
+def database_update(
+    ctx: typer.Context,
+    name: str,
+    replicas: Annotated[
+        int | None,
+        typer.Option("--replicas", min=0, max=1, help="1 adds a standby; 0 removes it."),
+    ] = None,
+    replica_zone: Annotated[
+        api.DatabaseReplicaZone | None,
+        typer.Option(
+            "--replica-zone",
+            help="Where an added standby runs: the same availability zone or a different one.",
+        ),
+    ] = None,
+    public: Annotated[
+        bool | None,
+        typer.Option(
+            "--public/--no-public", help="Open or close the database's address on the internet."
+        ),
+    ] = None,
+    workspace: WorkspaceOption = None,
+) -> None:
+    try:
+        request = database_update_request(
+            replicas=replicas,
+            replica_zone=None if replica_zone is None else replica_zone.value,
+            public=public,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    client = workspace_databases(workspace=workspace)
+    database = client.update_database(_named(client, name).id, request)
+    changes: list[str] = []
+    if replicas is not None:
+        changes.append("adding a replica" if replicas else "removing its replica")
+    if public is not None:
+        changes.append("opening its public address" if public else "closing its public address")
+    _changed(ctx, database, f"Changing {database.name}, {' and '.join(changes)}")
 
 
 @database_app.command("delete", help="Delete a database, its secrets and its disk.")
@@ -333,10 +411,19 @@ def backup_restore(
         str | None,
         typer.Option("--disk", help="Disk size in whole Gi; at least the backup's data."),
     ] = None,
+    replicas: ReplicasOption = 0,
+    replica_zone: ReplicaZoneOption = api.DatabaseReplicaZone.same,
+    public: PublicOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     request = database_request(
-        name, size, volume_gib=_volume_gib(disk), restore_from=parse_id(backup_id, "BACKUP_ID")
+        name,
+        size,
+        volume_gib=_volume_gib(disk),
+        restore_from=parse_id(backup_id, "BACKUP_ID"),
+        replicas=replicas,
+        replica_zone=replica_zone.value,
+        public=public,
     )
     database = create_database(workspace_databases(workspace=workspace), request)
     emit(
@@ -387,6 +474,62 @@ def _disk(database: api.Database) -> str:
     if volume.target_gib > volume.size_gib:
         return f"{volume.size_gib}Gi, growing to {volume.target_gib}Gi"
     return f"{volume.size_gib}Gi"
+
+
+def _replication(database: api.Database) -> dict[str, JsonValue]:
+    if not database.replicas:
+        return {}
+    zone = database.replica_zone.value if database.replica_zone else ""
+    rows: dict[str, JsonValue] = {
+        "replicas": f"{database.replicas}, {zone} zone" if zone else str(database.replicas)
+    }
+    if database.sync_state is not None:
+        rows["sync state"] = database.sync_state.value
+    nodes: dict[str, JsonValue] = {}
+    for node in database.nodes or []:
+        state = [node.phase.value]
+        if node.zone:
+            state.append(node.zone)
+        if node.streaming is not None:
+            state.append("streaming" if node.streaming else "not streaming")
+        if node.lag_bytes is not None:
+            state.append(f"{_binary_size(node.lag_bytes)} behind")
+        role = node.role.value
+        nodes[f"{role} {len(nodes) + 1}" if role in nodes else role] = ", ".join(state)
+    if nodes:
+        rows["nodes"] = nodes
+    return rows
+
+
+def _other_addresses(database: api.Database) -> dict[str, str]:
+    connection = database.connection
+    rows: dict[str, str] = {}
+    if database.read_host:
+        rows["read address"] = f"{database.read_host}:{connection.port}"
+    if connection.read_url_secret:
+        rows["read url secret"] = connection.read_url_secret
+    if database.public_host:
+        rows["public address"] = _public(database.public_host, database.public_port)
+    if database.public_read_host:
+        rows["public read address"] = _public(database.public_read_host, database.public_port)
+    if connection.public_url_secret:
+        rows["public url secret"] = connection.public_url_secret
+    if connection.public_read_url_secret:
+        rows["public read url secret"] = connection.public_read_url_secret
+    return rows
+
+
+def _public(host: str, port: int | None) -> str:
+    return host if port is None else f"{host}:{port}"
+
+
+def _binary_size(size_bytes: int) -> str:
+    size = float(size_bytes)
+    for unit in ("B", "KiB", "MiB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GiB"
 
 
 def _gibibytes(size_bytes: int) -> str:

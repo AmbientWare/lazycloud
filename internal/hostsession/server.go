@@ -27,8 +27,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -72,8 +74,11 @@ type Config struct {
 	// Observability stores container metrics and start stages; nil drops
 	// them.
 	Observability *observability.Observability
+	Egress        *billing.HostEgress
 	// SSH holds the keys of pods that serve SSH.
-	SSH *execution.SSHKeys
+	SSH              *execution.SSHKeys
+	Databases        *databases.Databases
+	DatabaseNodeHold time.Duration
 	// Registerer takes the host service's metrics; nil leaves them
 	// unregistered.
 	Registerer prometheus.Registerer
@@ -91,6 +96,9 @@ func (c Config) Validate() error {
 	}
 	if c.ResizeAckWait <= 0 {
 		return fmt.Errorf("hostsession: the resize acknowledgement wait must be positive, not %s", c.ResizeAckWait)
+	}
+	if c.Databases != nil && c.DatabaseNodeHold <= 0 {
+		return fmt.Errorf("hostsession: the database node hold must be positive, not %s", c.DatabaseNodeHold)
 	}
 	if len(c.PodTicketKey) != ed25519.PublicKeySize {
 		return errors.New("hostsession: the pod ticket key must be an Ed25519 public key")

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -39,9 +40,21 @@ const engineMirror = "127.0.0.1:1/lazycloud/platform/engine@sha256:eeeeeeeeeeeee
 
 func (h *harness) database(host compute.HostID) managedDatabase {
 	h.t.Helper()
-	return h.databaseWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+	db := h.databaseWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
+		"secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 		"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 		        "database": {"engine": "postgres", "size": "small", "durable": true}}}`)
+	h.issuePassword(db)
+	return db
+}
+
+func (h *harness) issuePassword(db managedDatabase) {
+	h.t.Helper()
+	if err := pgx.BeginFunc(h.t.Context(), h.pool, func(tx pgx.Tx) error {
+		return h.secrets.SetDatabaseSecret(h.t.Context(), tx, db.workspace, "LAZYCLOUD_DB_ORDERS_PASSWORD", "issued")
+	}); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *harness) databaseWith(host compute.HostID, spec string) managedDatabase {
@@ -110,11 +123,7 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 				"secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 				"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 				        "database": {"engine": %q, "size": "small", "durable": %t}}}`, c.engine, c.durable))
-			if err := pgx.BeginFunc(t.Context(), h.pool, func(tx pgx.Tx) error {
-				return h.secrets.SetDatabaseSecret(t.Context(), tx, db.workspace, "LAZYCLOUD_DB_ORDERS_PASSWORD", "issued")
-			}); err != nil {
-				t.Fatal(err)
-			}
+			h.issuePassword(db)
 			convertImage(t, h.pool, c.image, engineMirror)
 
 			start := next(t, commands(t, openDatabaseHost(t, ctx, h.client)), func(m *hostproto.ServerMessage) bool {
@@ -136,6 +145,9 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 			}
 			if probe := pod.GetHealth(); len(probe.GetCommand()) == 0 || probe.GetIntervalSeconds() <= 0 || probe.GetFailures() <= 0 {
 				t.Fatalf("health %v, want a command probed on an interval with a failure limit", probe)
+			}
+			if node := pod.GetDatabaseNode(); len(node.GetStatus()) == 0 || len(node.GetApply()) == 0 {
+				t.Fatalf("database node %v, want the commands that read and change the engine's role", node)
 			}
 		})
 	}
@@ -192,9 +204,10 @@ func TestADatabaseHostIsSentNoWorkspaceStorageGrant(t *testing.T) {
 	h := start(t)
 	host, ctx := h.enroll()
 	db := h.databaseWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
-		"volumes": [{"name": "data", "mount_path": "data"}],
+		"volumes": [{"name": "data", "mount_path": "data"}], "secrets": ["LAZYCLOUD_DB_ORDERS_PASSWORD"],
 		"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432},
 		        "database": {"engine": "postgres", "size": "small", "durable": true}}}`)
+	h.issuePassword(db)
 	convertImage(t, h.pool, platformimages.Postgres, engineMirror)
 	sent := h.synced(host, commands(t, openDatabaseHost(t, ctx, h.client)))
 	if !slices.ContainsFunc(sent, func(m *hostproto.ServerMessage) bool { return m.GetStart().GetContainerId() == db.container.String() }) {
@@ -425,5 +438,48 @@ func TestAnAgentWhoseRoleDiffersFromItsHostsIsRefused(t *testing.T) {
 				t.Fatalf("session ended with %v, want the role refused", err)
 			}
 		})
+	}
+}
+
+func TestADatabaseNodeIsDirectedOnlyThroughItsOwnHost(t *testing.T) {
+	t.Parallel()
+	h := start(t, func(c *hostsession.Config) { c.DatabaseNodeHold = 50 * time.Millisecond })
+	host, ctx := h.enroll()
+	db := h.database(host)
+	directive, err := h.client.DatabaseNode(ctx, &hostproto.DatabaseNodeReport{ContainerId: db.container.String(), Sequence: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY || directive.GetSync() ||
+		directive.GetPrimaryHost() != "orders.db.internal" || directive.GetPrimaryPort() <= 0 {
+		t.Fatalf("directive %v, want a database's one node to be its primary, waiting for no standby, at its own address", directive)
+	}
+	held, err := h.client.DatabaseNode(ctx, &hostproto.DatabaseNodeReport{
+		ContainerId: db.container.String(), Sequence: 2, Held: directive,
+		Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY, EngineUp: true,
+	})
+	if err != nil || !proto.Equal(held, directive) {
+		t.Fatalf("a node that holds its directive got %v, %v; want the same directive once the hold ends", held, err)
+	}
+
+	general, generalCtx := h.enroll()
+	_, otherCtx := h.enroll()
+	_, function := h.startingWith(general, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
+	for _, c := range []struct {
+		name      string
+		ctx       context.Context
+		container uuid.UUID
+		stopped   bool
+	}{
+		{name: "a host the container is not on", ctx: otherCtx, container: db.container},
+		{name: "a container of no database", ctx: generalCtx, container: function},
+		{name: "a stopped container", ctx: ctx, container: db.container, stopped: true},
+	} {
+		if c.stopped {
+			dbtest.Exec(t, h.pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where id = $1", c.container)
+		}
+		if _, err := h.client.DatabaseNode(c.ctx, &hostproto.DatabaseNodeReport{ContainerId: c.container.String(), Sequence: 3}); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("report from %s: %v, want it refused", c.name, err)
+		}
 	}
 }

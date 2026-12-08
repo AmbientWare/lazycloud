@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
 const dedicatedIdle = 5 * time.Minute
@@ -37,6 +40,23 @@ type DatabaseHostFailure struct {
 	Message  string
 	FailedAt time.Time
 	RetryAt  time.Time
+}
+
+// hosts_database is a unique index, which Postgres checks row by row, so
+// a's hosts name no database while b's move.
+func ExchangeDatabaseHosts(ctx context.Context, tx pgx.Tx, a, b uuid.UUID) error {
+	q := New(tx)
+	held, err := q.DetachDatabaseHosts(ctx, &a)
+	if err != nil {
+		return fmt.Errorf("detach the hosts of database %s: %w", a, err)
+	}
+	if err := q.MoveDatabaseHosts(ctx, MoveDatabaseHostsParams{FromDatabaseID: b, ToDatabaseID: a}); err != nil {
+		return fmt.Errorf("move the hosts of database %s: %w", b, err)
+	}
+	if err := q.AttachDatabaseHosts(ctx, AttachDatabaseHostsParams{DatabaseID: b, Ids: held}); err != nil {
+		return fmt.Errorf("attach hosts to database %s: %w", b, err)
+	}
+	return database.Notify(ctx, tx, ChannelCompute, a.String())
 }
 
 // DatabaseHostFailures reads, by database, the failure each database's
@@ -73,11 +93,16 @@ type databaseDemand struct {
 	size       string
 	since      time.Time
 	region     string
-	at         volumePlace
+	at         databasePlace
 }
 
-type volumePlace struct {
-	region, zone string
+type databasePlace struct {
+	region, zone, avoidZone string
+}
+
+func (at databasePlace) admits(region, zone, zoneID string) bool {
+	return (at.region == "" || at.region == region) && (at.zone == "" || at.zone == zone || at.zone == zoneID) &&
+		(at.avoidZone == "" || (at.avoidZone != zone && at.avoidZone != zoneID))
 }
 
 type boundHost struct {
@@ -91,13 +116,12 @@ type boundHost struct {
 	containers   int
 	idleSince    time.Time
 	size         string
-	volume       volumePlace
+	place        databasePlace
 }
 
-func (h boundHost) serves(size string, at volumePlace) bool {
+func (h boundHost) serves(size string, at databasePlace) bool {
 	s, sold := DatabaseSizeNamed(size)
-	return sold && s.InstanceType == h.instanceType && (at.region == "" || at.region == h.region) &&
-		(at.zone == "" || at.zone == h.zone || at.zone == h.zoneID)
+	return sold && s.InstanceType == h.instanceType && at.admits(h.region, h.zone, h.zoneID)
 }
 
 type dedicatedBuy struct {
@@ -122,7 +146,7 @@ func planDedicated(p Policy, now time.Time, hosts []boundHost, pending []databas
 	kept := map[uuid.UUID]boundHost{}
 	leaving := map[uuid.UUID]bool{}
 	for _, h := range hosts {
-		size, at := h.size, h.volume
+		size, at := h.size, h.place
 		d, waited := wanted[h.database]
 		if waited {
 			size, at = d.size, d.at
@@ -210,13 +234,16 @@ func dedicatedOffer(p Policy, d databaseDemand, in OfferInputs) (FleetOffer, Cap
 		in.Networks = map[string]Network{d.at.region: network}
 	}
 	need := Requirement{Region: d.region, Zone: d.at.zone}
-	if offers := RankOffers(p, need, false, in); len(offers) > 0 {
+	ranked := func(in OfferInputs) []FleetOffer {
+		return slices.DeleteFunc(RankOffers(p, need, false, in), func(o FleetOffer) bool { return !d.at.admits(o.Region, o.Zone, o.ZoneID) })
+	}
+	if offers := ranked(in); len(offers) > 0 {
 		return offers[0], WaitNone
 	}
 	offered := func(relax func(*OfferInputs)) bool {
 		relaxed := in
 		relax(&relaxed)
-		return len(RankOffers(p, need, false, relaxed)) > 0
+		return len(ranked(relaxed)) > 0
 	}
 	switch {
 	case offered(func(in *OfferInputs) { in.Cooldowns = nil }):
@@ -241,7 +268,7 @@ func (ps *fleetPass) dedicated(a account, rows []PlannerHostsRow, pending []data
 			id: row.ID, database: *row.DatabaseID, instanceType: row.InstanceType,
 			region: row.Region, zone: row.AvailabilityZone, zoneID: row.AvailabilityZoneID,
 			phase: Phase(row.Phase), serving: h.State == FleetServing, containers: int(row.Containers), idleSince: target.IdleSince,
-			size: target.Size, volume: volumePlace{region: target.Region, zone: target.Zone},
+			size: target.Size, place: databasePlace{region: target.Region, zone: target.Zone, avoidZone: target.AvoidZone},
 		})
 	}
 	used := QuotaUse(held, in.Catalog)

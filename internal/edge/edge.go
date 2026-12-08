@@ -100,8 +100,9 @@ type Edge struct {
 	hosts          hostStreams
 	bodies         bodyBudget
 	relay          *relaying
-	tcp            tcpURLs
+	tcp            TCPAddress
 	tcpTargets     tcpTargets
+	tcpFlows       tcpFlows
 	podTicketKey   ed25519.PrivateKey
 	podRelays      hostproto.Shares[identity.WorkspaceID]
 	podWaits       podWaits
@@ -152,7 +153,7 @@ func NewEdge(pool *pgxpool.Pool, id *identity.Identity, exec *execution.Executio
 	e.auth.entries = map[authKey]time.Time{}
 	e.holds.first = make(chan struct{}, 1)
 	if cfg.TCPURL != "" {
-		if e.tcp, err = parseTCPURL(cfg.TCPURL); err != nil {
+		if e.tcp, err = ParseTCPAddress(cfg.TCPURL); err != nil {
 			return nil, err
 		}
 	}

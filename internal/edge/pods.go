@@ -82,6 +82,7 @@ type podTarget struct {
 	workspace     identity.WorkspaceID
 	workspaceName string
 	app           string
+	appID         uuid.UUID
 	workload      uuid.UUID
 	release       *uuid.UUID
 	container     *uuid.UUID
@@ -107,7 +108,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 			return podTarget{}, errNoRoute
 		}
 		return podTarget{
-			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, workload: route.Workload,
+			workspace: route.Workspace, workspaceName: route.WorkspaceName, app: route.App, appID: route.AppID, workload: route.Workload,
 			container: &id, port: port, spec: route.Spec, accepting: true,
 		}.exposing(route.Ports)
 	case !errors.Is(err, execution.ErrNotFound):
@@ -124,7 +125,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 		return podTarget{}, errNoRoute
 	}
 	return podTarget{
-		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, workload: release.Workload,
+		workspace: release.Workspace, workspaceName: release.WorkspaceName, app: release.App, appID: release.AppID, workload: release.Workload,
 		release: &id, port: port, spec: release.Spec, accepting: release.Accepting,
 	}.exposing(execution.PodPorts(release.Spec))
 }

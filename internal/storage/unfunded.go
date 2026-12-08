@@ -59,7 +59,7 @@ func (s *Storage) deleteUnfundedBlockStorage(ctx context.Context, workspace iden
 		if marked = volumes + backups; marked == 0 {
 			return nil
 		}
-		return database.Notify(ctx, tx, ChannelBlockVolume, workspace.String())
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, workspace.String())
 	})
 	if err != nil {
 		return 0, fmt.Errorf("delete block storage: %w", err)

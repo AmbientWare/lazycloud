@@ -1,0 +1,108 @@
+-- name: ContainerNode :one
+select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
+       root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch,
+       coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= @sync_lag_bytes::bigint, false)::bool as standby_caught_up
+from containers c
+join databases node on node.workload_id = c.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id) and root.deleted_at is null
+left join database_node_reports pr on pr.database_id = root.primary_id
+where c.id = @container_id and c.host_id = @host_id and c.state <> 'stopped';
+
+-- name: NodeReport :one
+select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync,
+       (streamed_from is not null)::bool as streamed
+from database_node_reports where database_id = @database_id;
+
+-- name: StoreNodeReport :exec
+insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from)
+values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected, @peer_sync, @lag_bytes, sqlc.narg(streamed_from))
+on conflict (database_id) do update
+set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
+    peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
+    streamed_from = case when r.container_id = excluded.container_id and not @rebuilds::bool
+                         then coalesce(excluded.streamed_from, r.streamed_from)
+                         else excluded.streamed_from end,
+    reported_at = now();
+
+-- name: ForgetStreaming :exec
+update database_node_reports r set streamed_from = null
+from databases n
+where n.id = r.database_id and coalesce(n.replica_of, n.id) = @id::uuid;
+
+-- name: DeleteNodeReports :exec
+delete from database_node_reports r
+using databases n
+where n.id = r.database_id and coalesce(n.replica_of, n.id) = @id::uuid;
+
+-- name: ClusterNodes :many
+select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, (f.id = root.primary_id)::bool as is_primary,
+       f.desired_state, f.size, f.volume_state, f.volume_target_gib, f.region, f.zone,
+       (f.replica_of is not null)::bool as replica,
+       (n.place_region is not null)::bool as placed,
+       exists (select 1 from pod_addresses a
+               where a.workspace_id = root.workspace_id and a.alias = @read_alias::text
+                 and a.workload_id = f.workload_id)::bool as reads_here,
+       exists (select 1 from containers c
+               where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
+       (serving.id is not null)::bool as serving,
+       (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
+                and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now(), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => @silent_seconds::float8),
+                                                     host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8)) - now()), 0),
+                0)::float8 as silent_in_seconds,
+       coalesce(rep.role, '')::text as reported_role,
+       coalesce(rep.peer_connected, false)::bool as peer_connected,
+       coalesce(rep.lag_bytes, 0)::bigint as lag_bytes,
+       coalesce(rep.streamed_from = root.primary_id, false)::bool as streamed
+from databases root
+join database_facts f on coalesce(f.replica_of, f.id) = root.id
+join databases n on n.id = f.id
+join workloads w on w.id = f.workload_id
+left join lateral (
+    select c.id, c.host_id, c.release_id from containers c
+    where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
+    order by c.id desc limit 1
+) serving on true
+left join hosts h on h.id = serving.host_id
+left join database_node_reports rep on rep.database_id = f.id and rep.container_id = serving.id
+where root.id = @id and root.replica_of is null and root.deleted_at is null
+order by f.replica_of nulls first, f.id;
+
+-- name: Clusters :many
+select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+from databases d
+where d.replica_of is null and d.deleted_at is null and d.id > @after
+  and (d.replicas > 0 or d.resize_to is not null)
+order by d.id
+limit @max_rows;
+
+-- name: InsertReplica :one
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
+select root.workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), root.engine, root.major_version, root.mode, root.id
+from databases root
+where root.id = @replica_of and root.replica_of is null and root.deleted_at is null
+returning id;
+
+-- name: SetReplicas :exec
+update databases set replicas = @replicas, replica_zone = @replica_zone where id = @id and replica_of is null;
+
+-- name: PlaceNode :exec
+update databases set place_region = @region::text, place_zone = sqlc.narg(zone), avoid_zone = sqlc.narg(avoid_zone)
+where id = @id and replica_of is not null;
+
+-- name: SetResize :exec
+update databases set resize_to = sqlc.narg(resize_to) where id = @id and replica_of is null;
+
+-- name: ReleaseDeletedNodeVolume :exec
+update databases set block_volume_id = null where id = @id and deleted_at is not null;
+
+-- name: ExchangeWorkloads :exec
+update databases d
+set workload_id = o.workload_id
+from databases o
+where (d.id = @root and o.id = @replica) or (d.id = @replica and o.id = @root);
+
+-- name: SetNodeVolume :exec
+update databases set block_volume_id = sqlc.narg(block_volume_id) where id = @id;

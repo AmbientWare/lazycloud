@@ -57,6 +57,14 @@ func engineGone(engine string, major int32) string {
 	return fmt.Sprintf("the platform no longer runs %s %d, so the database cannot start", engine, major)
 }
 
+func runnableEngine(name string, major int32) (engine, error) {
+	e, err := engineAt(apitypes.DatabaseEngine(name), major)
+	if errors.Is(err, ErrNoEngineImage) {
+		return engine{}, &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(name, major)}
+	}
+	return e, err
+}
+
 func settled(f DatabaseFact) (Status, bool) {
 	wanted := control.WorkloadState(f.DesiredState) == control.WorkloadActive
 	lost := storage.BlockVolumeState(f.VolumeState) == storage.BlockVolumeLost

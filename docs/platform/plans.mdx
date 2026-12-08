@@ -10,8 +10,11 @@ dashboard manages it under Settings, then Billing, and the
 ## What you pay for
 
 Compute bills per second from the moment a container is ready until it stops,
-including warm idle time; pulling its image and importing its code are free. Volumes bill per GiB-month, and API responses and
-internet egress are metered. A [disk](/concepts/disks#pricing) bills per
+including warm idle time; pulling its image and importing its code are free. Volumes bill per GiB-month, and internet
+egress is metered: what workloads send through the edge over HTTP, WebSocket
+and TCP, and what containers on LazyCloud's fleet send to the internet
+themselves. Traffic between your pods and a database's own replication are
+free. A [disk](/concepts/disks#pricing) bills per
 GiB-month for what it stores, plus its declared size while a container holds
 it, and shows as one line. Direct downloads through signed object-storage
 URLs are free. Members past the number your plan includes bill per seat, for
@@ -55,8 +58,8 @@ Placement choices multiply the base compute rate:
 Pinning placement needs a plan that allows it. Storage and transfer rates never
 change with placement. A [database](/concepts/databases) bills like an always-on
 pod of its CPU and memory, plus its disk and backup storage at the storage
-rates. Volume storage includes artifacts and prorates over a
-30-day month.
+rates, and its replica bills as a second pod and disk. Volume storage includes
+artifacts and prorates over a 30-day month.
 
 On a connected AWS account, AWS bills the machines and LazyCloud charges a
 management fee as a percentage of base compute rates. The

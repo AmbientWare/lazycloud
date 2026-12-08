@@ -31,7 +31,6 @@ const (
 	blockDevicePrefix = "nvme-Amazon_Elastic_Block_Store_"
 	blockDeviceWait   = 2 * time.Minute
 	blockDevicePoll   = 500 * time.Millisecond
-	blockCallTimeout  = 30 * time.Second
 	blockFilesystem   = "ext4"
 	blockDataDir      = "data"
 
@@ -96,7 +95,7 @@ func (c *container) attachBlockVolume(ctx context.Context, spec *hostproto.Block
 }
 
 func (c *container) grantBlockVolume(ctx context.Context) (*heldBlockVolume, bool, error) {
-	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), blockCallTimeout)
+	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostproto.BlockVolumeCallTimeout)
 	defer cancel()
 	defer context.AfterFunc(c.a.drain, cancel)() //nolint:contextcheck // The agent's drain bounds the call; the start's context must not.
 	grant, err := c.a.payload.AcquireBlockVolume(call, &hostproto.AcquireBlockVolumeRequest{ContainerId: c.id})
@@ -133,6 +132,7 @@ func (c *container) acquireBlockVolume(ctx context.Context) (*heldBlockVolume, b
 		}
 		if status.Code(err) == codes.Aborted {
 			c.setWaitingForVolume(true)
+			retry.Reset()
 		}
 		c.log.Info("the block volume is not free yet; waiting", "error", err)
 		if !hostproto.Sleep(ctx, retry.Next()) {
@@ -160,7 +160,7 @@ func (c *container) setWaitingForVolume(waiting bool) {
 func (c *container) reportBlockVolumeMounted(ctx context.Context, held *heldBlockVolume) error {
 	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	for {
-		call, cancel := context.WithTimeout(ctx, blockCallTimeout)
+		call, cancel := context.WithTimeout(ctx, hostproto.BlockVolumeCallTimeout)
 		_, err := c.a.payload.ReportBlockVolumeMounted(call, &hostproto.ReportBlockVolumeMountedRequest{ContainerId: c.id, Epoch: held.Epoch})
 		cancel()
 		if err == nil {
@@ -503,7 +503,7 @@ func (a *Agent) recoverBlockLease(ctx context.Context, c *container, id string, 
 			return held, nil
 		}
 	}
-	call, cancel := context.WithTimeout(ctx, blockCallTimeout)
+	call, cancel := context.WithTimeout(ctx, hostproto.BlockVolumeCallTimeout)
 	defer cancel()
 	grant, err := a.payload.AcquireBlockVolume(call, &hostproto.AcquireBlockVolumeRequest{ContainerId: id})
 	switch code := status.Code(err); {
@@ -644,7 +644,7 @@ func (a *Agent) resizeBlockVolume(command string, resize *hostproto.ResizeBlockV
 			c.log.Error("growing the block volume's filesystem failed", "size_gib", resize.GetSizeGib(), "error", err)
 			req.Failure = &hostproto.BlockVolumeGrowFailure{Message: err.Error()}
 		}
-		call, cancel := context.WithTimeout(ctx, blockCallTimeout)
+		call, cancel := context.WithTimeout(ctx, hostproto.BlockVolumeCallTimeout)
 		_, recordErr := a.payload.RecordBlockVolumeGrowFailure(call, req)
 		cancel()
 		if recordErr != nil && !fenced(recordErr) {

@@ -69,7 +69,7 @@ test("an administrator creates, renames, invites to and deletes a workspace", as
   await page.getByRole("button", { name: "Workspace", exact: true }).click();
   await page.getByRole("menuitem", { name: "Create workspace" }).click();
   await page.getByRole("dialog").getByRole("textbox").fill(name);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create secret" }).click();
   await expect(page).toHaveURL(new RegExp(`/w/${name}/apps$`));
   await expect(page.getByText("Run your first function")).toBeVisible();
 
@@ -200,17 +200,17 @@ test("a waiting CLI is approved at /activate", async ({ page, baseURL, request }
 test("a secret is created masked, revealed on request and deleted", async ({ page, baseURL }) => {
   await signIn(page, baseURL!);
   const name = `E2E_${Date.now().toString(36).toUpperCase()}`;
-  await page.goto(`/w/${workspace}/storage?view=secrets`);
+  await page.goto(`/w/${workspace}/secrets`);
   await page.getByRole("button", { name: "New secret" }).click();
   await page.getByPlaceholder("SECRET_NAME").fill(name);
   await page.getByLabel("Value", { exact: true }).fill("test-only-value");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create secret" }).click();
   await expect(page.getByRole("button", { name: `Reveal secret ${name}` })).toBeVisible();
   await expect(page.getByText("test-only-value")).toHaveCount(0);
   await page.getByRole("button", { name: `Reveal secret ${name}` }).click();
   await expect(page.getByText("test-only-value")).toBeVisible();
   await page.getByRole("button", { name: `Delete secret ${name}` }).click();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: `Confirm: Delete secret ${name}` }).click();
   await expect(page.getByRole("button", { name: `Reveal secret ${name}` })).toHaveCount(0);
 
   const secrets = await page.request.get(`/v1/workspaces/${workspace}/secrets`, {
@@ -231,7 +231,7 @@ test("a volume is created, a file uploaded, listed, downloaded and removed", asy
   await page.goto(`/w/${workspace}/storage?view=volumes`);
   await page.getByRole("button", { name: "New volume" }).click();
   await page.getByPlaceholder("volume-name").fill(name);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create secret" }).click();
   await page.getByRole("button", { name, exact: true }).click();
 
   await page.locator('input[type="file"]').setInputFiles({

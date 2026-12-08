@@ -83,7 +83,7 @@ func (s *Storage) RequestBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, req
 			return uuid.Nil, fmt.Errorf("expire failed block volume backups: %w", err)
 		}
 	}
-	if err := database.Notify(ctx, tx, ChannelBlockVolume, id.String()); err != nil {
+	if err := database.Notify(ctx, tx, database.ChannelBlockVolume, id.String()); err != nil {
 		return uuid.Nil, err
 	}
 	return id, nil
@@ -155,7 +155,7 @@ func (s *Storage) DeleteBlockVolumeSnapshot(ctx context.Context, workspace ident
 			}
 			return conflict("a database is being restored from backup %s", id)
 		}
-		return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+		return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 	})
 	if err != nil {
 		return fmt.Errorf("delete block volume snapshot: %w", err)
@@ -163,19 +163,19 @@ func (s *Storage) DeleteBlockVolumeSnapshot(ctx context.Context, workspace ident
 	return nil
 }
 
-func (s *Storage) ExpireBlockVolumeBackups(ctx context.Context, tx pgx.Tx, volume uuid.UUID) error {
-	if err := s.queries.WithTx(tx).ExpireVolumeBackups(ctx, &volume); err != nil {
-		return fmt.Errorf("expire block volume backups: %w", err)
+func (s *Storage) ExpireDatabaseBackups(ctx context.Context, tx pgx.Tx, database uuid.UUID) error {
+	if err := s.queries.WithTx(tx).ExpireDatabaseBackups(ctx, database); err != nil {
+		return fmt.Errorf("expire the backups of database %s: %w", database, err)
 	}
-	return database.Notify(ctx, tx, ChannelBlockVolume, volume.String())
+	return wakeBlockVolumes(ctx, tx, database)
 }
 
-func (s *Storage) KeepLatestBlockVolumeBackup(ctx context.Context, tx pgx.Tx, volume uuid.UUID) (*uuid.UUID, error) {
-	kept, err := s.queries.WithTx(tx).ExpireVolumeBackupsButLatest(ctx, &volume)
+func (s *Storage) KeepLatestDatabaseBackup(ctx context.Context, tx pgx.Tx, database uuid.UUID) (*uuid.UUID, error) {
+	kept, err := s.queries.WithTx(tx).ExpireDatabaseBackupsButLatest(ctx, database)
 	if err != nil {
-		return nil, fmt.Errorf("expire block volume backups but the latest: %w", err)
+		return nil, fmt.Errorf("expire the backups of database %s but the latest: %w", database, err)
 	}
-	if err := database.Notify(ctx, tx, ChannelBlockVolume, volume.String()); err != nil {
+	if err := wakeBlockVolumes(ctx, tx, database); err != nil {
 		return nil, err
 	}
 	if len(kept) == 0 {
@@ -184,13 +184,17 @@ func (s *Storage) KeepLatestBlockVolumeBackup(ctx context.Context, tx pgx.Tx, vo
 	return &kept[0], nil
 }
 
-func (s *Storage) ExpireSupersededBlockVolumeBackups(ctx context.Context, volumes []uuid.UUID) (int, error) {
-	if len(volumes) == 0 {
+func wakeBlockVolumes(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
+}
+
+func (s *Storage) ExpireSupersededDatabaseBackups(ctx context.Context, databases []uuid.UUID) (int, error) {
+	if len(databases) == 0 {
 		return 0, nil
 	}
-	n, err := s.queries.ExpireSupersededBackups(ctx, volumes)
+	n, err := s.queries.ExpireSupersededBackups(ctx, databases)
 	if err != nil {
-		return 0, fmt.Errorf("expire superseded block volume backups: %w", err)
+		return 0, fmt.Errorf("expire superseded database backups: %w", err)
 	}
 	return int(n), nil
 }

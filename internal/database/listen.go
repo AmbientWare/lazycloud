@@ -46,7 +46,9 @@ const (
 	// image when its host reports it; payload is its id.
 	ChannelContainerOp Channel = "lc_container_op"
 	// ChannelCallback wakes callback delivery when callbacks are queued.
-	ChannelCallback Channel = "lc_callback"
+	ChannelCallback    Channel = "lc_callback"
+	ChannelBlockVolume Channel = "lc_block_volume"
+	ChannelDatabase    Channel = "lc_database"
 )
 
 // Listener holds one connection that LISTENs on a fixed set of channels and

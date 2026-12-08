@@ -13,17 +13,27 @@ import (
 )
 
 type testDatabase struct {
+	name                               string
 	id, app, workload, release, volume uuid.UUID
 }
 
 func (f *fixture) database(workspace uuid.UUID, gib int) testDatabase {
 	f.t.Helper()
-	n := strconv.FormatInt(names.Add(1), 10)
+	return f.databaseNode(workspace, "main"+strconv.FormatInt(names.Add(1), 10), nil, gib)
+}
+
+func (f *fixture) replica(workspace uuid.UUID, of testDatabase, gib int) testDatabase {
+	f.t.Helper()
+	return f.databaseNode(workspace, of.name+"_r1", &of.id, gib)
+}
+
+func (f *fixture) databaseNode(workspace uuid.UUID, name string, replicaOf *uuid.UUID, gib int) testDatabase {
+	f.t.Helper()
 	rows := dbtest.NewDatabase(f.t, f.pool, dbtest.Database{
-		Workspace: workspace, Name: "main" + n,
-		Volume: &dbtest.BlockVolume{Region: "us-east-1", Zone: "us-east-1a", EC2VolumeID: "vol-" + n, SizeGiB: int32(gib)},
+		Workspace: workspace, Name: name, ReplicaOf: replicaOf,
+		Volume: &dbtest.BlockVolume{Region: "us-east-1", Zone: "us-east-1a", EC2VolumeID: "vol-" + name, SizeGiB: int32(gib)},
 	})
-	return testDatabase{id: rows.ID, app: rows.App, workload: rows.Workload, release: rows.Release, volume: rows.Volume}
+	return testDatabase{name: name, id: rows.ID, app: rows.App, workload: rows.Workload, release: rows.Release, volume: rows.Volume}
 }
 
 const owed = 2 * time.Hour
@@ -166,6 +176,25 @@ values ($1, 'us-east-1', $2, $7, $3, 'postgres', 17, 'scheduled', $4, $5, $6) re
 	}
 }
 
+func TestABackupOfAReplicasVolumeIsBilledUnderItsDatabase(t *testing.T) {
+	t.Parallel()
+	const gib = 40
+	f := newFixture(t)
+	ws := f.workspace(f.user())
+	d := f.database(ws, gib)
+	replica := f.replica(ws, d, gib)
+	backup := dbtest.One[uuid.UUID](t, f.pool, `
+insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
+values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', 'ready', now() - interval '3 hours', $5) returning id`,
+		ws, replica.volume, d.id, d.name, int64(gib<<30))
+	f.meter()
+	under := dbtest.One[uuid.UUID](t, f.pool, "select distinct workload_id from ledger_entries where source_kind = $1 and source_id = $2",
+		kindDatabaseBackup, backup)
+	if under != d.workload {
+		t.Fatalf("the backup is billed under workload %s, want the database's %s, not its replica's %s", under, d.workload, replica.workload)
+	}
+}
+
 func TestDatabaseStorageIsFreeThroughAnUnfundedPeriod(t *testing.T) {
 	t.Parallel()
 	const gib = 40
@@ -195,8 +224,8 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 		t.Fatal(err)
 	}
 	allowed := int64(team.Entitlements.MaxWorkspaceDiskGiB)
-	if allowed < 4 {
-		t.Skipf("the Team plan allows %d GiB of disks; the rule needs four", allowed)
+	if allowed < 5 {
+		t.Skipf("the Team plan allows %d GiB of disks; the rule needs five", allowed)
 	}
 	f := newFixture(t)
 	owner := f.user()
@@ -207,6 +236,7 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return AdmitDatabase(t.Context(), tx, req) })
 	}
 	held := f.database(ws, 1)
+	f.replica(ws, held, 1)
 	dbtest.Exec(t, f.pool, "insert into disks (workspace_id, name, size_bytes, stored_bytes) values ($1, 'root', $2, 0)", ws, int64(1<<30))
 	for _, c := range []struct {
 		name     string
@@ -214,10 +244,10 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 		refused  bool
 		noCredit bool
 	}{
-		{name: "a new volume up to the allowance", req: DatabaseRequest{VolumeGiB: allowed - 2}},
-		{name: "a new volume past the allowance", req: DatabaseRequest{VolumeGiB: allowed - 1}, refused: true},
-		{name: "growing its own volume up to the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed - 1}},
-		{name: "growing its own volume past the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed}, refused: true},
+		{name: "a new volume up to the allowance", req: DatabaseRequest{VolumeGiB: new(allowed - 3)}},
+		{name: "a new volume past the allowance", req: DatabaseRequest{VolumeGiB: new(allowed - 2)}, refused: true},
+		{name: "growing its nodes' volumes up to the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: new(allowed - 1)}},
+		{name: "growing its nodes' volumes past the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: new(allowed)}, refused: true},
 		{name: "starting with no credit", req: DatabaseRequest{Database: &held.id}, noCredit: true},
 	} {
 		if c.noCredit {

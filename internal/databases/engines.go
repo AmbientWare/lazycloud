@@ -22,14 +22,22 @@ const (
 	// A durable Valkey rewrites its append-only file from a forked child,
 	// and every page written meanwhile is copied, so half the container's
 	// memory stays free for the copy, the rewrite buffer and client buffers.
-	// A cache never forks and keeps a quarter free for fragmentation and
-	// client buffers.
+	// A cache forks only to copy itself to a replica and keeps a quarter
+	// free for fragmentation and client buffers.
 	valkeyDurableMemoryPercent = 50
 	valkeyCacheMemoryPercent   = 75
 
 	passwordSuffix = "_PASSWORD"
 
 	postgresAccepted = "/tmp/lazycloud-postgres-accepted"
+	postgresStandby  = "/tmp/lazycloud-postgres-standby"
+	postgresSeeding  = "/tmp/lazycloud-postgres-seeding"
+	postgresBarrier  = "/tmp/lazycloud-postgres-barrier"
+	valkeyAnswered   = "/tmp/lazycloud-valkey-answered"
+	valkeyStandby    = "/tmp/lazycloud-valkey-standby"
+
+	standbyApplicationName = "lazycloud_standby"
+	standbySlot            = "lazycloud_standby"
 
 	// VolumeMount is where the host mounts a durable database's volume in
 	// its container; the agent makes the data directory under it.
@@ -56,19 +64,294 @@ var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // crash recovery, after which the engine itself starts from a clean
 // shutdown, so its recovery lines are printed or the log would never show
 // one.
+//
+// A commit in single-user mode waits for the synchronous standby that
+// postgresql.auto.conf names and no single-user server has, so that run
+// names none on its command line.
+//
+// A directory that is past the point where the primary's timeline left its
+// own holds changes the primary never made, and one whose next write-ahead
+// log the primary has recycled can never catch up. A directory that ran as a
+// standby and may follow starts on what it holds, whether or not the primary
+// answers yet. One that ran as a primary waits for the primary to answer and
+// follows it as it is when its history is a prefix of the primary's; a
+// directory shut down as a primary ends with a checkpoint record that begins
+// at the location pg_controldata prints, so it is a prefix only when the
+// primary left its timeline after that location. Otherwise pg_rewind
+// replaces the blocks the directory changed after the two histories parted,
+// and when it cannot, or the directory can never catch up, the directory is
+// replaced by a copy of the primary once the primary answers. The copy's and
+// the rewind's connections must not carry the standby's name, or the primary
+// would count them as its synchronous standby.
+//
+// pg_rewind needs a directory that was shut down, so a primary's directory
+// that was not first recovers in single-user mode, which Postgres refuses
+// on a standby's directory. pg_rewind reads the directory's write-ahead log
+// back to the last checkpoint the histories share, and recovery ends with
+// checkpoints that recycle what lies before them, so that run keeps every
+// segment the directory holds. pg_rewind needs every hint bit change in the
+// write-ahead log, which data checksums give, and full pages after each
+// checkpoint, so full_page_writes is fixed on the command line. Recovery
+// after a rewind starts from that shared checkpoint and pg_rewind brings
+// only the write-ahead log the primary still holds, so a rewind that leaves
+// no segment for that checkpoint is replaced by a copy.
+//
+// A primary recycles write-ahead log its standby has yet to receive unless a
+// replication slot the standby streams from holds it, and a busy primary
+// writes faster than a standby receives. Postgres drops what a slot holds
+// once it lies more than max_slot_wal_keep_size behind and keeps serving. A
+// slot Postgres has emptied that way can never be streamed from again, so the
+// standby drops it before it copies and the primary makes a new one.
+//
+// A standby's directory that is to be a primary starts as a standby of
+// nothing and apply promotes it, which also moves it to a new timeline.
 const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
 init=$mount/init
-password="${@PASSWORD@:?the database password is not set}"
+seed=$mount/seed
+marker=$mount/lazycloud-node
+# The primary ends a standby it has heard nothing from for this many
+# seconds, and a standby its primary; each asks the other at half of it.
+silent=10
+# The kernel probes a connection idle for keep_idle seconds every keep_every
+# seconds and ends it after keep_count unanswered probes: 10 s in all.
+keep_idle=4
+keep_every=2
+keep_count=3
 
 fail() {
 	echo "lazycloud: $1" >&2
 	exit 78
 }
 
+role="${LAZYCLOUD_DATABASE_ROLE:-}"
+case "$role" in
+primary | standby) ;;
+"") fail "no database role was given: this host's agent is too old to run a database node" ;;
+*) fail "unknown database role: $role" ;;
+esac
+epoch="${LAZYCLOUD_DATABASE_EPOCH:?the cluster epoch is not set}"
+password="${@PASSWORD@:?the database password is not set}"
+rm -f ` + postgresAccepted + ` ` + postgresStandby + ` ` + postgresSeeding + ` ` + postgresBarrier + `
+
 [ ! -L "$data" ] || fail "the data directory is a symbolic link"
-if [ ! -s "$data/PG_VERSION" ]; then
+last=
+if [ -s "$marker" ]; then
+	read -r last _ < "$marker" || true
+fi
+
+conf=$(mktemp -d)
+cat > "$conf/pg_hba.conf" <<'HBA'
+local all all scram-sha-256
+host all all 127.0.0.1/32 scram-sha-256
+host all all ::1/128 scram-sha-256
+host replication all 127.0.0.1/32 scram-sha-256
+host replication all ::1/128 scram-sha-256
+HBA
+: > "$conf/pg_ident.conf"
+printf '*:*:*:postgres:%s\n' "$password" > "$conf/pgpass"
+chown postgres:postgres "$conf/pgpass"
+chmod 0600 "$conf/pgpass"
+chmod 0755 "$conf"
+chmod 0644 "$conf/pg_hba.conf" "$conf/pg_ident.conf"
+
+` + postgresMark + postgresSlot + `
+control() {
+	LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p"
+}
+
+lsn() {
+	echo $(( (16#${1%/*} << 32) + 16#${1#*/} ))
+}
+
+identify() {
+	PGPASSFILE=$conf/pgpass psql -XAtqw -F ' ' "$upstream replication=1" -c IDENTIFY_SYSTEM
+}
+
+primary_sql() {
+	PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream dbname=postgres" -c "$1"
+}
+
+single() {
+	gosu postgres postgres --single -D "$data" -c synchronous_standby_names= \
+		-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
+		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
+		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
+		-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= "$@" postgres 2>&1
+}
+
+shut_down() {
+	[ "$(control 'Database cluster state')" = 'shut down' ]
+}
+
+judge() {
+	local mine at ends=0 fork held
+	if [ "$(control 'Database system identifier')" != "$1" ]; then
+		echo "copy the data directory belongs to another database"
+		return
+	fi
+	if [ ! -e "$data/standby.signal" ] && ! shut_down; then
+		echo "rewind the data directory ran as a primary and was not shut down"
+		return
+	fi
+	mine=$(control "Min recovery ending loc's timeline")
+	at=$(control 'Minimum recovery ending location')
+	if [ "$mine" = 0 ]; then
+		mine=$(control "Latest checkpoint's TimeLineID")
+		at=$(control "Latest checkpoint's REDO location")
+		if shut_down; then
+			ends=1
+		fi
+	fi
+	if [ "$mine" -gt "$2" ]; then
+		echo "rewind the data directory is on timeline $mine and the primary on $2"
+		return
+	fi
+	if [ "$mine" -lt "$2" ]; then
+		fork=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream replication=1" -c "TIMELINE_HISTORY $2" |
+			awk -v mine="$mine" '{ sub(/^.*\|/, "") } $1 == mine { print $2 }') || return 1
+		if [ -z "$fork" ] || [ "$(( $(lsn "$at") + ends ))" -gt "$(lsn "$fork")" ]; then
+			echo "rewind the data directory is past the point the primary left timeline $mine"
+			return
+		fi
+	fi
+	held=$(primary_sql "select count(*) > 0 from pg_ls_waldir() where name ~ '^[0-9A-F]{24}\$' and substr(name, 9) = substr(pg_walfile_name('$at'), 9)") || return 1
+	if [ "$held" != t ]; then
+		echo "copy the primary no longer holds the write-ahead log from $at"
+	elif [ "$(slot_of primary_sql)" = lost ]; then
+		echo "copy the primary dropped the write-ahead log it held for this standby"
+	fi
+}
+
+slotted() {
+	case "$(slot_of primary_sql)" in
+	lost)
+		primary_sql "select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = '` + standbySlot + `' and wal_status = 'lost' and not active" > /dev/null
+		echo "the primary dropped the write-ahead log it held for this standby" >&2
+		return 1
+		;;
+	none)
+		echo "the primary holds no write-ahead log for this standby yet" >&2
+		return 1
+		;;
+	"")
+		echo "the primary does not answer" >&2
+		return 1
+		;;
+	esac
+}
+
+await_primary() {
+	local tries=0
+	until "$@" 2> "$conf/error"; do
+		if [ $(( tries++ % 30 )) -eq 0 ]; then
+			echo "lazycloud: waiting for the primary: $(tail -n 1 "$conf/error")" >&2
+		fi
+		sleep 1
+	done
+}
+
+judged() {
+	local answer
+	answer=$(identify) && verdict=$(judge $answer)
+}
+
+rewind() {
+	local began=$SECONDS first held
+	echo "lazycloud: rewinding the data directory to the primary: $why" >&2
+	if ! shut_down; then
+		held=$(( $(du -sm "$data/pg_wal" | cut -f1) + $(control 'Bytes per WAL segment') / 1048576 ))
+		single -c wal_keep_size="${held}MB" < /dev/null | grep -F ' LOG:  ' >&2 || true
+		shut_down || return 1
+	fi
+	await_primary slotted
+	mark rewinding || return 1
+	gosu postgres env PGPASSFILE="$conf/pgpass" pg_rewind -D "$data" --source-server="$upstream dbname=postgres" \
+		--no-ensure-shutdown >&2 || return 1
+	if [ -e "$data/backup_label" ]; then
+		first=$(sed -n 's/^START WAL LOCATION: .*(file [0-9A-F]\{8\}\([0-9A-F]\{16\}\))$/\1/p' "$data/backup_label")
+		[ -n "$first" ] && [ -n "$(find "$data/pg_wal" -maxdepth 1 -name "????????$first")" ] || return 1
+	fi
+	install -m 0600 -o postgres -g postgres /dev/null "$data/standby.signal" || return 1
+	sync -f "$data"
+	await_primary judged
+	[ -z "$verdict" ] || return 1
+	echo "lazycloud: rewound the data directory in $(( SECONDS - began )) s" >&2
+}
+
+recovery=()
+if [ "$role" = standby ]; then
+	: > ` + postgresStandby + `
+	: "${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set}"
+	: "${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
+	` + postgresUpstream + `
+	upstream="${upstream}user=postgres passfile=$conf/pgpass connect_timeout=5 keepalives_idle=$keep_idle"
+	upstream="$upstream keepalives_interval=$keep_every keepalives_count=$keep_count tcp_user_timeout=$(( silent * 1000 ))"
+	verdict=
+	if [ ! -s "$data/PG_VERSION" ]; then
+		verdict="copy the data directory is empty"
+	elif [ "$last" = seeding ]; then
+		verdict="copy an earlier copy did not finish"
+	elif [ "$last" = rewinding ]; then
+		verdict="copy an earlier rewind did not finish"
+	elif [ "$last" = standby ] && [ -e "$data/standby.signal" ]; then
+		judged 2> /dev/null || verdict=
+	else
+		: > ` + postgresSeeding + `
+		await_primary judged
+	fi
+	read -r plan why <<< "$verdict"
+	if [ "$plan" = rewind ] && [ -e "$data/standby.signal" ]; then
+		plan=copy
+	fi
+	if [ -n "$plan" ]; then
+		case "${LAZYCLOUD_DATABASE_REBUILD:-}" in
+		1) ;;
+		0)
+			echo "lazycloud: asking the server before the data directory changes: $why" >&2
+			exit 77
+			;;
+		*) fail "this host's agent is too old to copy or rewind a standby's data" ;;
+		esac
+		: > ` + postgresSeeding + `
+		if [ "$plan" = rewind ] && ! rewind; then
+			plan=copy why="the rewind failed"
+		fi
+	fi
+	if [ "$plan" = copy ]; then
+		await_primary slotted
+		echo "lazycloud: copying the database from the primary: $why" >&2
+		began=$SECONDS
+		mark seeding
+		rm -rf "$data" "$seed"
+		install -d -m 0700 -o postgres -g postgres "$seed"
+		until await_primary slotted
+			gosu postgres env PGPASSFILE="$conf/pgpass" pg_basebackup -d "$upstream" -D "$seed" \
+				--checkpoint=fast --wal-method=stream --slot=` + standbySlot + ` --no-password; do
+			sleep 2
+			rm -rf "$seed"
+			install -d -m 0700 -o postgres -g postgres "$seed"
+		done
+		install -m 0600 -o postgres -g postgres /dev/null "$seed/standby.signal"
+		mv -T "$seed" "$data"
+		sync -f "$data"
+		echo "lazycloud: copied the database from the primary in $(( SECONDS - began )) s" >&2
+	elif [ -z "$plan" ] && [ ! -e "$data/standby.signal" ]; then
+		echo "lazycloud: the data directory ran as a primary and follows the primary as it is" >&2
+		install -m 0600 -o postgres -g postgres /dev/null "$data/standby.signal"
+		sync -f "$data"
+	fi
+	mark standby
+	rm -f ` + postgresSeeding + `
+	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `" -c primary_slot_name=` + standbySlot + `)
+elif [ "$last" = seeding ] || [ "$last" = rewinding ]; then
+	fail "the volume holds an unfinished copy or rewind of the primary"
+elif [ -e "$data/standby.signal" ]; then
+	: > ` + postgresStandby + `
+	recovery=(-c primary_conninfo=)
+elif [ ! -s "$data/PG_VERSION" ]; then
+	[ -z "$last" ] || fail "the data directory is empty and last ran as a $last"
 	rm -rf "$init"
 	install -d -m 0700 -o postgres -g postgres "$init"
 	pwfile=$(mktemp)
@@ -85,32 +368,25 @@ if [ "$(stat -c %U:%G "$data")" != postgres:postgres ]; then
 fi
 chmod 0700 "$data"
 
-conf=$(mktemp -d)
-cat > "$conf/pg_hba.conf" <<'HBA'
-local all all scram-sha-256
-host all all 127.0.0.1/32 scram-sha-256
-host all all ::1/128 scram-sha-256
-HBA
-: > "$conf/pg_ident.conf"
-chmod 0755 "$conf"
-chmod 0644 "$conf/pg_hba.conf" "$conf/pg_ident.conf"
-
-set +e
-out=$(printf "ALTER ROLE postgres PASSWORD '%s';\n" "$password" | gosu postgres postgres --single -D "$data" \
-	-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
-	-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
-	-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
-	-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= postgres 2>&1)
-status=$?
-set -e
-if [ "$status" -ne 0 ] || printf '%s\n' "$out" | grep -Eq '(ERROR|FATAL|PANIC):'; then
-	printf '%s\n' "$out" | grep -E '(ERROR|FATAL|PANIC):' | sed "s/$password/[password]/g" >&2 || true
-	fail "the database password could not be set"
+if [ "${#recovery[@]}" -eq 0 ]; then
+	mark primary
+	names=
+	if [ "${LAZYCLOUD_DATABASE_SYNC:-0}" = 1 ]; then
+		names=` + standbyApplicationName + `
+	fi
+	set +e
+	out=$(printf "ALTER ROLE postgres PASSWORD '%s';\nALTER SYSTEM SET synchronous_standby_names = '%s';\n" "$password" "$names" | single)
+	status=$?
+	set -e
+	if [ "$status" -ne 0 ] || printf '%s\n' "$out" | grep -Eq '(ERROR|FATAL|PANIC):'; then
+		printf '%s\n' "$out" | grep -E '(ERROR|FATAL|PANIC):' | sed "s/$password/[password]/g" >&2 || true
+		fail "the database password could not be set"
+	fi
+	if printf '%s\n' "$out" | grep -q 'automatic recovery in progress'; then
+		printf '%s\n' "$out" | sed -e 's/^\(backend> \)*//' -e "s/$password/[password]/g" | grep -F ' LOG:  ' >&2 || true
+	fi
+	unset out
 fi
-if printf '%s\n' "$out" | grep -q 'automatic recovery in progress'; then
-	printf '%s\n' "$out" | sed -e 's/^\(backend> \)*//' -e "s/$password/[password]/g" | grep -F ' LOG:  ' >&2 || true
-fi
-unset out
 
 limit=$(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo max)
 if [ "$limit" = max ]; then
@@ -121,17 +397,72 @@ maintenance=$(( mb / 16 ))
 if [ "$maintenance" -gt 2048 ]; then maintenance=2048; fi
 work=$(( mb / 800 ))
 if [ "$work" -lt 4 ]; then work=4; fi
+keep=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $2 }') / 1024 / 4 ))
 
 exec gosu postgres postgres -D "$data" \
 	-c hba_file="$conf/pg_hba.conf" -c ident_file="$conf/pg_ident.conf" \
 	-c listen_addresses=127.0.0.1 -c port=@PORT@ -c unix_socket_directories= \
 	-c password_encryption=scram-sha-256 -c dynamic_shared_memory_type=sysv \
 	-c max_connections=200 -c shared_buffers="$(( mb / 4 ))MB" -c effective_cache_size="$(( mb * 3 / 4 ))MB" \
-	-c maintenance_work_mem="${maintenance}MB" -c work_mem="${work}MB"
+	-c maintenance_work_mem="${maintenance}MB" -c work_mem="${work}MB" \
+	-c hot_standby=on -c full_page_writes=on -c wal_sender_timeout="${silent}s" -c wal_receiver_timeout="${silent}s" \
+	-c tcp_keepalives_idle="$keep_idle" -c tcp_keepalives_interval="$keep_every" -c tcp_keepalives_count="$keep_count" \
+	-c max_slot_wal_keep_size="${keep}MB" "${recovery[@]}"
 `
 
+const postgresUpstream = `upstream="host=${LAZYCLOUD_DATABASE_PRIMARY_HOST:-} port=${LAZYCLOUD_DATABASE_PRIMARY_PORT:-} "`
+
+const postgresSlot = `slot_of() {
+	"$1" "select coalesce((select wal_status from pg_replication_slots where slot_name = '` + standbySlot + `'), 'none')" 2> /dev/null || true
+}
+`
+
+const postgresMark = `mark() {
+	printf '%s %s\n' "$1" "$epoch" > "$marker.new"
+	sync "$marker.new"
+	mv -f "$marker.new" "$marker"
+	sync "$mount"
+}
+`
+
+// A connection that asks for replication on a database is a walsender that
+// also runs SQL, and walsenders have slots of their own: status and apply
+// still answer when clients hold every one of max_connections.
+const postgresLocal = `"host=127.0.0.1 port=@PORT@ user=postgres dbname=postgres replication=database connect_timeout=3"`
+
+// A primary waits repl-diskless-sync-delay, 5 s unless told otherwise, for
+// more replicas to share the copy it sends; a database has one. A replica
+// resolves its primary's name each time it connects, so the name can be
+// pointed at another node.
+//
+// While a replica takes and loads a full copy, its primary queues every
+// write for it and drops the replica once the queue passes
+// client-output-buffer-limit, after which the copy starts over. The copy
+// takes as long as the data is large and the data grows with memory, so the
+// limit does too, and a replica that reconnects continues without a copy
+// only while what it missed is still in repl-backlog-size. Neither counts
+// toward maxmemory, so both come out of the memory left free beside it.
 const valkeyStart = `set -eu
+role="${LAZYCLOUD_DATABASE_ROLE:-}"
+case "$role" in
+primary) ;;
+standby)
+	primary="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set} ${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
+	;;
+"")
+	echo "lazycloud: no database role was given: this host's agent is too old to run a database node" >&2
+	exit 78
+	;;
+*)
+	echo "lazycloud: unknown database role: $role" >&2
+	exit 78
+	;;
+esac
 password="${@PASSWORD@:?the database password is not set}"
+rm -f ` + valkeyAnswered + ` ` + valkeyStandby + `
+if [ "$role" = standby ]; then
+	: > ` + valkeyStandby + `
+fi
 limit=$(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo max)
 if [ "$limit" = max ]; then
 	limit=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) * 1024 ))
@@ -142,7 +473,14 @@ conf=$(mktemp)
 	echo "port @PORT@"
 	echo "requirepass $password"
 	echo "maxmemory $(( limit / 100 * @MEMORY_PERCENT@ ))"
+	echo "repl-backlog-size $(( limit / 64 ))"
+	echo "client-output-buffer-limit replica $(( limit / 16 )) 0 0"
 	echo 'save ""'
+	echo "repl-diskless-sync-delay 0"
+	if [ "$role" = standby ]; then
+		echo "replicaof $primary"
+		echo "masterauth $password"
+	fi
 @PERSISTENCE@
 } > "$conf"
 chown valkey:valkey "$conf"
@@ -166,15 +504,191 @@ const valkeyCache = `	echo "dir /tmp"
 	echo "appendonly no"
 	echo "maxmemory-policy allkeys-lru"`
 
+// A reload reaches the checkpointer some time after pg_reload_conf returns,
+// and until then a commit does not wait for the standby that
+// synchronous_standby_names now names. A checkpoint asked for after the
+// walsender shows the reload ends only after the checkpointer has taken it
+// too, so every commit confirmed without the standby lies before the
+// position read after that checkpoint, the barrier, and the standby holds
+// them all once it has flushed past it.
+//
+// A standby whose slot on the primary has lost its log stops streaming and
+// never resumes, so status then asks for apply, apply asks for a restart,
+// and the start asks the server to copy the primary.
+const postgresStatus = `set -euo pipefail
+barrier=0/0
+held=0
+if [ -s ` + postgresBarrier + ` ]; then
+	read -r barrier < ` + postgresBarrier + `
+	held=1
+fi
+primary=0
+if [ "${LAZYCLOUD_DATABASE_ROLE:-}" = primary ]; then
+	primary=1
+fi
+names=
+if [ "${LAZYCLOUD_DATABASE_SYNC:-0}" = 1 ]; then
+	names=` + standbyApplicationName + `
+fi
+holds=0
+if [ "$primary" = 1 ] && [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
+	holds=1
+fi
+` + postgresUpstream + `
+` + postgresSlot + postgresOnPrimary + `
+state=$(PGPASSWORD="${@PASSWORD@}" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
+	-v primary="$primary" -v names="$names" -v upstream="$upstream" -v holds="$holds" ` + postgresLocal + ` <<'SQL'
+with engine as (
+	select pg_is_in_recovery() as recovering,
+		current_setting('synchronous_standby_names') = :'names' as named
+), standby as (
+	select state = 'streaming' as streaming, sync_state = 'sync' as sync,
+		flush_lsn >= :'barrier'::pg_lsn as past, replay_lsn
+	from pg_stat_replication
+	where application_name = '` + standbyApplicationName + `'
+	order by state = 'streaming' desc, flush_lsn desc nulls last
+	limit 1
+), upstream as (
+	select status = 'streaming' as streaming from pg_stat_wal_receiver limit 1
+), slot as (
+	select count(*) > 0 as kept from pg_replication_slots where slot_name = '` + standbySlot + `'
+)
+select format(E'role=%s\npeer_connected=%s\npeer_sync=%s\nlag_bytes=%s\napply=%s',
+	case when recovering then 'standby' else 'primary' end,
+	coalesce(case when recovering then upstream.streaming else standby.streaming end, false)::int,
+	(not recovering and :held = 1 and coalesce(standby.sync and standby.past, false))::int,
+	greatest(coalesce(case when recovering then pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
+		else pg_wal_lsn_diff(pg_current_wal_lsn(), standby.replay_lsn) end, 0), 0)::bigint,
+	(slot.kept <> (:holds = 1) or case when :primary = 1
+		then recovering or not named or (:'names' <> '' and :held = 0 and coalesce(standby.sync, false))
+		else not recovering or not starts_with(current_setting('primary_conninfo'), :'upstream') end)::int)
+from engine cross join slot left join standby on true left join upstream on true;
+SQL
+)
+if [ "$primary" = 0 ] && [[ "$state" == role=standby$'\n'peer_connected=0$'\n'* ]] && [ "$(slot_of on_primary)" = lost ]; then
+	state=${state/apply=0/apply=1}
+fi
+printf '%s\n' "$state"
+`
+
+const postgresOnPrimary = `on_primary() {
+	PGPASSWORD="${@PASSWORD@}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 "${upstream}user=postgres dbname=postgres connect_timeout=2" -c "$1"
+}
+`
+
+const postgresApply = `set -euo pipefail
+mount=@MOUNT@
+marker=$mount/lazycloud-node
+role="${LAZYCLOUD_DATABASE_ROLE:?the database role is not set}"
+epoch="${LAZYCLOUD_DATABASE_EPOCH:?the cluster epoch is not set}"
+names=
+if [ "${LAZYCLOUD_DATABASE_SYNC:-0}" = 1 ]; then
+	names=` + standbyApplicationName + `
+fi
+
+` + postgresMark + `
+sql() {
+	PGPASSWORD="${@PASSWORD@}" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
+}
+
+` + postgresUpstream + `
+` + postgresSlot + postgresOnPrimary + `
+release() {
+	sql -c "select pg_terminate_backend(active_pid) from pg_replication_slots where slot_name = '` + standbySlot + `' and active" \
+		-c "select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = '` + standbySlot + `' and not active" > /dev/null
+}
+
+engine=$(sql -c "select pg_is_in_recovery()::int, current_setting('synchronous_standby_names'), current_setting('primary_conninfo')")
+IFS='|' read -r recovering named follows <<< "$engine"
+if [ "$role" = standby ]; then
+	if [ "$recovering" != 1 ] || [ "${follows#"$upstream"}" = "$follows" ]; then
+		exit 75
+	fi
+	if [ "$(slot_of on_primary)" = lost ]; then
+		echo "lazycloud: the primary dropped the write-ahead log it held for this standby" >&2
+		exit 75
+	fi
+	release
+else
+	if [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
+		sql -c "select pg_create_physical_replication_slot('` + standbySlot + `', true) where not exists (select from pg_replication_slots where slot_name = '` + standbySlot + `')" > /dev/null
+	else
+		release
+	fi
+	settled=1
+	if [ "$named" != "$names" ]; then
+		rm -f ` + postgresBarrier + `
+		sql -c "ALTER SYSTEM SET synchronous_standby_names = '$names'" -c "select pg_reload_conf()" > /dev/null
+		settled=0
+	fi
+	if [ "$recovering" = 1 ]; then
+		mark primary
+		if [ "$(sql -c "select pg_promote(true)")" != t ]; then
+			echo "lazycloud: the standby did not finish its promotion" >&2
+			exit 1
+		fi
+		settled=0
+	fi
+	if [ "$settled" = 1 ] && [ -n "$names" ] && [ ! -s ` + postgresBarrier + ` ]; then
+		synced=$(sql -c "select count(*) from pg_stat_replication where application_name = '$names' and sync_state = 'sync'")
+		if [ "$synced" -gt 0 ]; then
+			sql -c CHECKPOINT -c "select pg_current_wal_lsn()" > ` + postgresBarrier + `.new
+			mv -f ` + postgresBarrier + `.new ` + postgresBarrier + `
+		fi
+	fi
+fi
+if [ "$(cat "$marker" 2> /dev/null)" != "$role $epoch" ]; then
+	mark "$role"
+fi
+`
+
+const valkeyStatus = `VALKEYCLI_AUTH="${@PASSWORD@}" valkey-cli -e -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
+	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
+$1 == "role" { role = $2 == "master" ? "primary" : "standby" }
+$1 == "master_link_status" { connected = $2 == "up" }
+$1 == "master_repl_offset" { written = $2 }
+$1 ~ /^slave[0-9]+$/ && /state=online/ {
+	connected = 1
+	n = split($0, fields, ",")
+	for (i = 1; i <= n; i++) {
+		if (split(fields[i], pair, "=") == 2 && pair[1] == "offset" && pair[2] > replicated) replicated = pair[2]
+	}
+}
+END {
+	if (role == "") exit 1
+	lag = role == "primary" && connected && written > replicated ? written - replicated : 0
+	printf "role=%s\npeer_connected=%d\npeer_sync=0\nlag_bytes=%d\napply=%d\n", role, connected, lag, role != directed
+}'
+`
+
+// REPLICAOF answers OK to a node that already has the role it names, so
+// apply sends it whatever the engine runs as.
+const valkeyApply = `set -eu
+cli() {
+	VALKEYCLI_AUTH="${@PASSWORD@}" valkey-cli -e -h 127.0.0.1 -p @PORT@ "$@" > /dev/null
+}
+case "${LAZYCLOUD_DATABASE_ROLE:?the database role is not set}" in
+primary) cli replicaof no one ;;
+standby)
+	primary_host="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set}"
+	primary_port="${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
+	printf '%s' "${@PASSWORD@}" | cli -x config set masterauth
+	cli replicaof "$primary_host" "$primary_port"
+	;;
+esac
+`
+
 type engine struct {
-	name               apitypes.DatabaseEngine
-	port               int
-	images             []string
-	major              int32
-	image              string
-	stopSignal         string
-	probe              func(port, password string) []string
-	probeNeedsPassword bool
+	name       apitypes.DatabaseEngine
+	port       int
+	images     []string
+	major      int32
+	image      string
+	stopSignal string
+	probe      func(port, password string) []string
+	shell      string
+	status     string
+	apply      string
 }
 
 func engineNames() []apitypes.DatabaseEngine {
@@ -184,9 +698,13 @@ func engineNames() []apitypes.DatabaseEngine {
 // Postgres stops on INT without waiting for its clients to leave, and
 // Valkey saves and stops on TERM. pg_isready exits 0 when the server accepts
 // connections, 1 while it starts up or recovers and 2 when nothing answers:
-// a Postgres that accepted connections once and now recovers is alive.
-// valkey-cli exits 0 on an error reply such as NOAUTH or LOADING unless -e
-// is given, and reads its password from VALKEYCLI_AUTH.
+// a Postgres that accepted connections once and now recovers is alive, a
+// standby recovers from its start, and one that copies its primary listens
+// nowhere until the copy is whole. valkey-cli exits 0 on an error reply such
+// as NOAUTH or LOADING unless -e is given, and reads its password from
+// VALKEYCLI_AUTH. Valkey answers LOADING while it reads its file at start
+// and while a replica reads its primary's copy, for as long as the data is
+// large: a node that answered once, or started as a standby, is alive.
 func engineOf(name apitypes.DatabaseEngine) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
@@ -219,37 +737,44 @@ func engineNamed(name apitypes.DatabaseEngine) (engine, error) {
 	case apitypes.Postgres:
 		return engine{
 			name: name, port: postgresPort, images: platformimages.PostgresImages(), stopSignal: "INT",
+			shell: "bash", status: postgresStatus, apply: postgresApply,
 			probe: func(port, _ string) []string {
 				return []string{"sh", "-c", `
 pg_isready -q -h 127.0.0.1 -p ` + port + `
 case $? in
 0) : > ` + postgresAccepted + ` ;;
-1) [ -e ` + postgresAccepted + ` ] ;;
+1) [ -e ` + postgresAccepted + ` ] || [ -e ` + postgresStandby + ` ] ;;
+2) [ -e ` + postgresSeeding + ` ] ;;
 *) false ;;
 esac`}
 			},
 		}, nil
 	case apitypes.Valkey:
 		return engine{
-			name: name, port: valkeyPort, images: platformimages.ValkeyImages(), stopSignal: "TERM", probeNeedsPassword: true,
+			name: name, port: valkeyPort, images: platformimages.ValkeyImages(), stopSignal: "TERM",
+			shell: "sh", status: valkeyStatus, apply: valkeyApply,
 			probe: func(port, password string) []string {
-				return []string{"sh", "-c", `VALKEYCLI_AUTH="$` + password + `" exec valkey-cli -e -h 127.0.0.1 -p ` + port + ` ping`}
+				return []string{"sh", "-c", `
+case "$(VALKEYCLI_AUTH="$` + password + `" valkey-cli -h 127.0.0.1 -p ` + port + ` ping 2> /dev/null)" in
+PONG) : > ` + valkeyAnswered + ` ;;
+LOADING*) [ -e ` + valkeyAnswered + ` ] || [ -e ` + valkeyStandby + ` ] ;;
+*) false ;;
+esac`}
 			},
 		}, nil
 	}
 	return engine{}, apitypes.Invalid("unknown database engine %q", name)
 }
 
-// Runtime is what a host needs to run an engine and tell that it is alive.
 type Runtime struct {
 	Image      string
 	StopSignal string
 	Probe      []string
+	Status     []string
+	Apply      []string
 }
 
-// ErrNoProbePassword means a release names no password secret, or one that
-// is not a shell variable name, and its engine's probe signs in.
-var ErrNoProbePassword = errors.New("the release names no password secret its engine's probe signs in with")
+var ErrNoProbePassword = errors.New("the release names no password secret its engine's commands sign in with")
 
 // RuntimeOf returns how a host runs a database of name made at major, for a
 // release that listens on port and is given secrets.
@@ -258,14 +783,17 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, secrets []st
 	if err != nil {
 		return Runtime{}, err
 	}
-	var password string
-	if e.probeNeedsPassword {
-		found := false
-		if password, found = passwordSecretIn(secrets); !found || !secretVariable.MatchString(password) {
-			return Runtime{}, ErrNoProbePassword
-		}
+	password, found := passwordSecretIn(secrets)
+	if !found || !secretVariable.MatchString(password) {
+		return Runtime{}, ErrNoProbePassword
 	}
-	return Runtime{Image: e.image, StopSignal: e.stopSignal, Probe: e.probe(strconv.Itoa(port), password)}, nil
+	command := func(script string) []string {
+		return []string{e.shell, "-c", strings.NewReplacer("@PORT@", strconv.Itoa(port), "@PASSWORD@", password, "@MOUNT@", VolumeMount).Replace(script)}
+	}
+	return Runtime{
+		Image: e.image, StopSignal: e.stopSignal, Probe: e.probe(strconv.Itoa(port), password),
+		Status: command(e.status), Apply: command(e.apply),
+	}, nil
 }
 
 func secretStem(name string) string {
@@ -273,6 +801,8 @@ func secretStem(name string) string {
 }
 
 func URLSecret(name string) string { return secretStem(name) + "_URL" }
+
+func ReadURLSecret(name string) string { return secretStem(name) + "_RO_URL" }
 
 func PasswordSecret(name string) string { return secretStem(name) + passwordSuffix }
 
@@ -285,44 +815,40 @@ func passwordSecretIn(names []string) (string, bool) {
 	return "", false
 }
 
-func (e engine) start(name string, durable bool) []string {
-	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@PASSWORD@", PasswordSecret(name)}
+func (e engine) start(secret string, durable bool) []string {
+	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@PASSWORD@", secret}
 	if e.name == apitypes.Postgres {
-		return []string{"bash", "-c", strings.NewReplacer(replace...).Replace(postgresStart)}
+		return []string{e.shell, "-c", strings.NewReplacer(replace...).Replace(postgresStart)}
 	}
 	persistence, percent := valkeyCache, valkeyCacheMemoryPercent
 	if durable {
 		persistence, percent = valkeyDurable, valkeyDurableMemoryPercent
 	}
 	script := strings.Replace(valkeyStart, "@PERSISTENCE@", persistence, 1)
-	return []string{"sh", "-c", strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
+	return []string{e.shell, "-c", strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
 }
 
-func hostOf(name string) (string, error) {
-	host, ok := execution.InternalName(control.DatabaseApp, name)
+func hostOf(alias string) (string, error) {
+	host, ok := execution.InternalName(control.DatabaseApp, alias)
 	if !ok {
-		return "", apitypes.Invalid("database name %q cannot be part of an address", name)
+		return "", apitypes.Invalid("database name %q cannot be part of an address", alias)
 	}
 	return host, nil
 }
 
-func (e engine) url(name, password string) (string, error) {
-	host, err := hostOf(name)
-	if err != nil {
-		return "", err
-	}
+func (e engine) url(host, password string) string {
 	if e.name == apitypes.Postgres {
-		return fmt.Sprintf("postgresql://postgres:%s@%s:%d/postgres", password, host, e.port), nil
+		return fmt.Sprintf("postgresql://postgres:%s@%s:%d/postgres", password, host, e.port)
 	}
-	return fmt.Sprintf("redis://:%s@%s:%d/0", password, host, e.port), nil
+	return fmt.Sprintf("redis://:%s@%s:%d/0", password, host, e.port)
 }
 
-func (e engine) spec(name string, size compute.DatabaseSize, durable bool) apitypes.WorkloadSpec {
-	command := e.start(name, durable)
+func (e engine) spec(workload, database string, size compute.DatabaseSize, durable bool) apitypes.WorkloadSpec {
+	command := e.start(PasswordSecret(database), durable)
 	return apitypes.WorkloadSpec{
-		Kind: apitypes.WorkloadKindPod, Name: name, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
+		Kind: apitypes.WorkloadKindPod, Name: workload, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
 		Resources:       apitypes.Resources{CpuMillis: int(size.CPUMillis), MemoryMib: int(size.MemoryBytes >> 20)},
-		KeepWarmSeconds: new(-1), Secrets: &[]string{PasswordSecret(name)},
+		KeepWarmSeconds: new(-1), Secrets: &[]string{PasswordSecret(database)},
 		Pod: &apitypes.PodSpec{
 			Kind: apitypes.PodKindDatabase, Command: &command, Ports: &map[string]int{string(e.name): e.port},
 			Database: &apitypes.PodDatabase{Engine: e.name, Size: size.Name, Durable: durable},

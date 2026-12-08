@@ -844,8 +844,12 @@ type PodProcess struct {
 	Ports            []int32 `protobuf:"varint,6,rep,packed,name=ports,proto3" json:"ports,omitempty"`
 	StopSignal       string  `protobuf:"bytes,7,opt,name=stop_signal,json=stopSignal,proto3" json:"stop_signal,omitempty"`
 	StopGraceSeconds int32   `protobuf:"varint,8,opt,name=stop_grace_seconds,json=stopGraceSeconds,proto3" json:"stop_grace_seconds,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Set for a database engine: the supervisor asks the server for the
+	// node's directive before it runs the command, and keeps the engine
+	// matching it.
+	DatabaseNode  *DatabaseNode `protobuf:"bytes,9,opt,name=database_node,json=databaseNode,proto3" json:"database_node,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PodProcess) Reset() {
@@ -932,6 +936,13 @@ func (x *PodProcess) GetStopGraceSeconds() int32 {
 		return x.StopGraceSeconds
 	}
 	return 0
+}
+
+func (x *PodProcess) GetDatabaseNode() *DatabaseNode {
+	if x != nil {
+		return x.DatabaseNode
+	}
+	return nil
 }
 
 type RunAttempt struct {
@@ -1309,7 +1320,7 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"httpSocket\x12/\n" +
 	"\x03pod\x18Z \x01(\v2\x1d.lazycloud.host.v1.PodProcessR\x03pod\x12%\n" +
 	"\x0econtrol_socket\x18[ \x01(\tR\rcontrolSocket\x12\x16\n" +
-	"\x06docker\x18\\ \x01(\bR\x06docker\"\xb4\x02\n" +
+	"\x06docker\x18\\ \x01(\bR\x06docker\"\xfa\x02\n" +
 	"\n" +
 	"PodProcess\x12\x18\n" +
 	"\acommand\x18\x01 \x03(\tR\acommand\x12+\n" +
@@ -1320,7 +1331,8 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\x05ports\x18\x06 \x03(\x05R\x05ports\x12\x1f\n" +
 	"\vstop_signal\x18\a \x01(\tR\n" +
 	"stopSignal\x12,\n" +
-	"\x12stop_grace_seconds\x18\b \x01(\x05R\x10stopGraceSeconds\"\xb8\x03\n" +
+	"\x12stop_grace_seconds\x18\b \x01(\x05R\x10stopGraceSeconds\x12D\n" +
+	"\rdatabase_node\x18\t \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"\xb8\x03\n" +
 	"\n" +
 	"RunAttempt\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
@@ -1344,10 +1356,11 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\x06Reload\"\b\n" +
 	"\x06Detach\"\n" +
 	"\n" +
-	"\bDetached2\xb4\x01\n" +
+	"\bDetached2\x95\x02\n" +
 	"\rContainerLink\x12Y\n" +
 	"\aConnect\x12$.lazycloud.host.v1.SupervisorMessage\x1a$.lazycloud.host.v1.SupervisorCommand(\x010\x01\x12H\n" +
-	"\x03API\x12\x1d.lazycloud.host.v1.APIRequest\x1a\x1e.lazycloud.host.v1.APIResponse(\x010\x01B5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
+	"\x03API\x12\x1d.lazycloud.host.v1.APIRequest\x1a\x1e.lazycloud.host.v1.APIResponse(\x010\x01\x12_\n" +
+	"\fDatabaseNode\x12%.lazycloud.host.v1.DatabaseNodeReport\x1a(.lazycloud.host.v1.DatabaseNodeDirectiveB5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
 
 var (
 	file_host_v1_container_proto_rawDescOnce sync.Once
@@ -1388,10 +1401,13 @@ var file_host_v1_container_proto_goTypes = []any{
 	(*HttpServing)(nil),           // 22: lazycloud.host.v1.HttpServing
 	(*HealthCheck)(nil),           // 23: lazycloud.host.v1.HealthCheck
 	(*SshServer)(nil),             // 24: lazycloud.host.v1.SshServer
-	(PayloadEncoding)(0),          // 25: lazycloud.host.v1.PayloadEncoding
-	(*DependencyResult)(nil),      // 26: lazycloud.host.v1.DependencyResult
-	(*APIRequest)(nil),            // 27: lazycloud.host.v1.APIRequest
-	(*APIResponse)(nil),           // 28: lazycloud.host.v1.APIResponse
+	(*DatabaseNode)(nil),          // 25: lazycloud.host.v1.DatabaseNode
+	(PayloadEncoding)(0),          // 26: lazycloud.host.v1.PayloadEncoding
+	(*DependencyResult)(nil),      // 27: lazycloud.host.v1.DependencyResult
+	(*APIRequest)(nil),            // 28: lazycloud.host.v1.APIRequest
+	(*DatabaseNodeReport)(nil),    // 29: lazycloud.host.v1.DatabaseNodeReport
+	(*APIResponse)(nil),           // 30: lazycloud.host.v1.APIResponse
+	(*DatabaseNodeDirective)(nil), // 31: lazycloud.host.v1.DatabaseNodeDirective
 }
 var file_host_v1_container_proto_depIdxs = []int32{
 	3,  // 0: lazycloud.host.v1.SupervisorMessage.ready:type_name -> lazycloud.host.v1.SlotsReady
@@ -1417,18 +1433,21 @@ var file_host_v1_container_proto_depIdxs = []int32{
 	9,  // 20: lazycloud.host.v1.Configure.pod:type_name -> lazycloud.host.v1.PodProcess
 	23, // 21: lazycloud.host.v1.PodProcess.health:type_name -> lazycloud.host.v1.HealthCheck
 	24, // 22: lazycloud.host.v1.PodProcess.ssh:type_name -> lazycloud.host.v1.SshServer
-	25, // 23: lazycloud.host.v1.RunAttempt.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	20, // 24: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
-	26, // 25: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
-	0,  // 26: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
-	27, // 27: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
-	7,  // 28: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
-	28, // 29: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
-	28, // [28:30] is the sub-list for method output_type
-	26, // [26:28] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	25, // 23: lazycloud.host.v1.PodProcess.database_node:type_name -> lazycloud.host.v1.DatabaseNode
+	26, // 24: lazycloud.host.v1.RunAttempt.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	20, // 25: lazycloud.host.v1.RunAttempt.deadline:type_name -> google.protobuf.Timestamp
+	27, // 26: lazycloud.host.v1.RunAttempt.dependencies:type_name -> lazycloud.host.v1.DependencyResult
+	0,  // 27: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
+	28, // 28: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
+	29, // 29: lazycloud.host.v1.ContainerLink.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
+	7,  // 30: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
+	30, // 31: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
+	31, // 32: lazycloud.host.v1.ContainerLink.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
+	30, // [30:33] is the sub-list for method output_type
+	27, // [27:30] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_container_proto_init() }

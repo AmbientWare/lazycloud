@@ -41,6 +41,13 @@ func Earlier(a, b time.Time) time.Time {
 	return b
 }
 
+func EarlierSet(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
 func Later(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a

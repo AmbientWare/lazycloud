@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +18,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-const databasesPath = "/v1/workspaces/acme/databases"
+const (
+	databasesPath = "/v1/workspaces/acme/databases"
+	tcpURL        = "tls://tcp.lazycloud.test:1995"
+)
 
 func (e *env) databaseOptions() apitypes.DatabaseOptions {
 	e.t.Helper()
@@ -154,7 +159,13 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 		{"a volume above the maximum", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "volume_gib": volume.MaxGib + 1}},
 		{"neither an engine nor a backup", "POST", create, map[string]any{"name": "orders", "size": size}},
 		{"a restore that names an engine", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "restore_from": uuid.NewString()}},
+		{"a name that ends as a read address does", "POST", create, map[string]any{"name": "orders-ro", "engine": "postgres", "size": size}},
+		{"a name that ends as the secret of a public address does", "POST", create, map[string]any{"name": "orders-public", "engine": "postgres", "size": size}},
+		{"a replica under a name too long for its read address", "POST", create, map[string]any{"name": strings.Repeat("a", 63), "engine": "postgres", "size": size, "replicas": 1}},
+		{"more replicas than the options offer", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "replicas": slices.Max(*options.ReplicaCounts) + 1}},
+		{"an unknown replica zone", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "replicas": 1, "replica_zone": "elsewhere"}},
 		{"an update that changes nothing", "PATCH", update, map[string]any{}},
+		{"an update to more replicas than the options offer", "PATCH", update, map[string]any{"replicas": slices.Max(*options.ReplicaCounts) + 1}},
 		{"an update to an unknown size", "PATCH", update, map[string]any{"size": "boundless"}},
 		{"an update that shrinks the volume", "PATCH", update, map[string]any{"volume_gib": db.Volume.TargetGib - 1}},
 	} {
@@ -203,6 +214,131 @@ func TestACreatedDatabaseSaysHowToConnectAndItsSecretsExist(t *testing.T) {
 	if status := e.do("GET", databasesPath+"/"+db.Id.String(), e.owner, nil, &read); status != 200 || read.Connection != c {
 		t.Errorf("read database: %d %+v, want the connection %+v", status, read.Connection, c)
 	}
+}
+
+func TestADatabasesReplicaIsAskedForShownAndChangedThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	e := newFleetEnv(t)
+	options := e.databaseOptions()
+	if options.ReplicaCounts == nil || !slices.Contains(*options.ReplicaCounts, 1) || options.ReplicaZones == nil ||
+		!slices.Contains(*options.ReplicaZones, apitypes.Different) {
+		t.Fatalf("options %+v, want a replica and a zone for it on offer", options)
+	}
+	request := e.postgresRequest("orders")
+	request.Replicas, request.ReplicaZone = new(1), new(apitypes.Different)
+	created := e.createDatabase(request)
+	path := databasesPath + "/" + created.Id.String()
+	replicated := func(step string, db apitypes.Database) {
+		t.Helper()
+		if db.Replicas == nil || *db.Replicas != 1 || db.ReplicaZone == nil || *db.ReplicaZone != apitypes.Different ||
+			db.SyncState == nil || *db.SyncState != apitypes.Solo || db.ReadHost == nil || *db.ReadHost != "orders-ro.db.internal" ||
+			db.Connection.ReadUrlSecret == nil {
+			t.Fatalf("%s: %+v, want one replica in another zone, committing alone, with a read address and its secret", step, db)
+		}
+	}
+	replicated("the created database", created)
+	var url apitypes.SecretValue
+	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+*created.Connection.ReadUrlSecret+"/value", e.owner, nil, &url); status != 200 ||
+		!strings.Contains(url.Value, fmt.Sprintf("@%s:%d/", *created.ReadHost, created.Connection.Port)) {
+		t.Errorf("read url secret %q: %d, want a URL to the read address", *created.Connection.ReadUrlSecret, status)
+	}
+	roles := func(db apitypes.Database) []apitypes.DatabaseNodeRole {
+		var out []apitypes.DatabaseNodeRole
+		for _, node := range pick.Value(db.Nodes) {
+			out = append(out, node.Role)
+		}
+		return out
+	}
+	both := []apitypes.DatabaseNodeRole{apitypes.Primary, apitypes.Standby}
+	var read apitypes.Database
+	if status := e.do("GET", path, e.owner, nil, &read); status != 200 || !slices.Equal(roles(read), both) || (*read.Nodes)[1].Streaming == nil {
+		t.Fatalf("read database: %d %+v, want its primary then its standby, which says whether it streams", status, read.Nodes)
+	}
+	replicated("the read database", read)
+	var page apitypes.DatabasePage
+	if status := e.do("GET", databasesPath, e.owner, nil, &page); status != 200 || len(page.Databases) != 1 {
+		t.Fatalf("listed databases: %d %+v, want the one database and not its replica", status, page)
+	}
+	replicated("the listed database", page.Databases[0])
+
+	dbtest.Exec(t, e.pool, `
+update databases root set primary_id = replica.id from databases replica where replica.replica_of = root.id and root.id = $1`, created.Id)
+	if status := e.do("GET", path, e.owner, nil, &read); status != 200 || !slices.Equal(roles(read), both) || read.WorkloadId == created.WorkloadId {
+		t.Fatalf("after the replica became primary: %d %+v, want the primary listed first and the database running its workload", status, read)
+	}
+	dbtest.Exec(t, e.pool, `update databases set primary_id = id where id = $1`, created.Id)
+
+	var alone apitypes.Database
+	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Replicas: new(0)}, &alone); status != 200 ||
+		alone.Replicas == nil || *alone.Replicas != 0 || alone.ReplicaZone != nil || alone.SyncState != nil || alone.ReadHost != nil ||
+		alone.Connection.ReadUrlSecret != nil || len(roles(alone)) != 1 {
+		t.Fatalf("without its replica: %d %+v, want no replica, zone, sync state, read address or read secret, and one node", status, alone)
+	}
+	var again apitypes.Database
+	add := apitypes.UpdateDatabaseRequest{Replicas: new(1), ReplicaZone: new(apitypes.Different)}
+	if status := e.do("PATCH", path, e.owner, add, &again); status != 200 {
+		t.Fatalf("adding the replica again: %d", status)
+	}
+	replicated("the database with its replica added again", again)
+	var refused apitypes.Error
+	move := apitypes.UpdateDatabaseRequest{ReplicaZone: new(apitypes.Same)}
+	if status := e.do("PATCH", path, e.owner, move, &refused); status != http.StatusBadRequest || refused.Code != apitypes.InvalidRequest {
+		t.Errorf("moving a replica that exists to another zone: %d %+v, want it refused as invalid", status, refused)
+	}
+}
+
+func TestADatabasesPublicAddressIsOpenedShownAndClosedThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	e := newFleetEnv(t)
+	request := e.postgresRequest("orders")
+	request.Replicas, request.Public = new(1), new(true)
+	created := e.createDatabase(request)
+	path := databasesPath + "/" + created.Id.String()
+	value := func(secret string) (int, string) {
+		var got apitypes.SecretValue
+		return e.do("GET", "/v1/workspaces/acme/secrets/"+secret+"/value", e.owner, nil, &got), got.Value
+	}
+	public := func(step string, db apitypes.Database) {
+		t.Helper()
+		c := db.Connection
+		if db.Public == nil || !*db.Public || db.PublicHost == nil || db.PublicPort == nil || db.PublicReadHost == nil ||
+			!strings.HasSuffix(tcpURL, fmt.Sprintf(":%d", *db.PublicPort)) || c.PublicUrlSecret == nil || c.PublicReadUrlSecret == nil {
+			t.Fatalf("%s: %+v, want it public with a host, a read host, the TCP edge's port and a secret for each", step, db)
+		}
+		for secret, host := range map[string]string{*c.PublicUrlSecret: *db.PublicHost, *c.PublicReadUrlSecret: *db.PublicReadHost} {
+			if status, url := value(secret); status != 200 || !strings.Contains(url, fmt.Sprintf("@%s:%d/", host, *db.PublicPort)) {
+				t.Fatalf("%s: secret %s: %d, want a URL to %s:%d", step, secret, status, host, *db.PublicPort)
+			}
+		}
+	}
+	public("the created database", created)
+	var read apitypes.Database
+	if status := e.do("GET", path, e.owner, nil, &read); status != 200 || *read.PublicHost != *created.PublicHost {
+		t.Fatalf("read database: %d %+v, want the public host %s", status, read, *created.PublicHost)
+	}
+	public("the read database", read)
+	var page apitypes.DatabasePage
+	if status := e.do("GET", databasesPath, e.owner, nil, &page); status != 200 || len(page.Databases) != 1 {
+		t.Fatalf("listed databases: %d %+v, want the one database", status, page)
+	}
+	public("the listed database", page.Databases[0])
+
+	var closed apitypes.Database
+	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Public: new(false)}, &closed); status != 200 ||
+		closed.Public == nil || *closed.Public || closed.PublicHost != nil || closed.PublicPort != nil || closed.PublicReadHost != nil ||
+		closed.Connection.PublicUrlSecret != nil || closed.Connection.PublicReadUrlSecret != nil {
+		t.Fatalf("the closed database: %d %+v, want it not public, with no public host, port or secret", status, closed)
+	}
+	for _, secret := range []string{*created.Connection.PublicUrlSecret, *created.Connection.PublicReadUrlSecret} {
+		if status, _ := value(secret); status != http.StatusNotFound {
+			t.Errorf("secret %s after the address closed: %d, want it gone", secret, status)
+		}
+	}
+	var reopened apitypes.Database
+	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Public: new(true)}, &reopened); status != 200 {
+		t.Fatalf("opening the address again: %d", status)
+	}
+	public("the database opened again", reopened)
 }
 
 func TestDeletingADatabaseReturnsItsFinalBackupWhichStaysListed(t *testing.T) {

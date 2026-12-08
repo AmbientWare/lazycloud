@@ -1658,11 +1658,13 @@ paths:
       tags: [databases]
       summary: Create a database, empty or from a backup
       description: >-
-        The database starts at once and its status follows the start. Its two
+        The database starts at once and its status follows the start. Its
         secrets exist when the call returns. Refused with `unsupported` on a
-        server with no cloud fleet or when the workspace's connected AWS
-        account lacks the volume permissions, with `conflict` when the name
-        is taken or the workspace has an app named `db`, and with
+        server with no cloud fleet, when the workspace's connected AWS
+        account lacks the volume permissions or when a public address is
+        asked of a server with no TCP address, with `invalid_request` when
+        the name ends in `-ro` or `-public`, with `conflict` when the name is
+        taken or the workspace has an app named `db`, and with
         `payment_required` or `limit_reached` by billing.
       requestBody:
         required: true
@@ -1709,11 +1711,13 @@ paths:
     patch:
       operationId: updateDatabase
       tags: [databases]
-      summary: Change the database's size or grow its volume
+      summary: Change the database's size, volume, replica or public address
       description: >-
         A new size restarts the engine on a host of that size; a stopped
         database stays stopped. A volume grows while the database runs and
-        never shrinks.
+        never shrinks. A replica is added or removed, and the public address
+        opened or closed, while the database runs. An address opened again
+        has a new host.
       requestBody:
         required: true
         content:
@@ -6040,10 +6044,48 @@ components:
           description: Larger than size_gib while the volume is growing.
           type: integer
 
+    DatabaseReplicaZone:
+      description: >-
+        Where a replica runs: in the primary's availability zone or in
+        another zone of the same region.
+      type: string
+      enum: [same, different]
+
+    DatabaseSyncState:
+      description: >-
+        sync: every commit waits for the standby, so a failover loses no
+        confirmed write. solo: the primary commits alone and the standby is
+        not promoted.
+      type: string
+      enum: [solo, sync]
+
+    DatabaseNodeRole:
+      type: string
+      enum: [primary, standby]
+
+    DatabaseNode:
+      description: One machine of the database, with its own engine and volume.
+      type: object
+      required: [role, phase]
+      properties:
+        role: { $ref: "#/components/schemas/DatabaseNodeRole" }
+        phase: { $ref: "#/components/schemas/DatabasePhase" }
+        zone:
+          description: The availability zone of the node's volume, once it has one.
+          type: string
+        streaming:
+          description: Whether a standby is receiving the primary's changes.
+          type: boolean
+        lag_bytes:
+          description: How far a streaming standby is behind the primary.
+          type: integer
+          format: int64
+
     DatabaseConnection:
       description: >-
-        How a workload of the workspace reaches the database. The host
-        resolves only inside the workspace's containers.
+        How a workload of the workspace reaches the database. The host and
+        the database's read_host resolve only inside the workspace's
+        containers, and both listen on the port.
       type: object
       required: [host, port, url_secret, password_secret]
       properties:
@@ -6054,6 +6096,15 @@ components:
           type: string
         password_secret:
           description: The workspace secret that holds the password.
+          type: string
+        read_url_secret:
+          description: The secret that holds the URL of the read address; present with a replica.
+          type: string
+        public_url_secret:
+          description: The secret that holds the URL of the public address; present when public.
+          type: string
+        public_read_url_secret:
+          description: The secret that holds the public read address's URL; needs both.
           type: string
 
     Database:
@@ -6076,6 +6127,32 @@ components:
           description: Absent for a cache.
         status: { $ref: "#/components/schemas/DatabaseStatus" }
         connection: { $ref: "#/components/schemas/DatabaseConnection" }
+        replicas:
+          description: How many standbys the database keeps.
+          type: integer
+        replica_zone: { $ref: "#/components/schemas/DatabaseReplicaZone" }
+        sync_state:
+          allOf: [{ $ref: "#/components/schemas/DatabaseSyncState" }]
+          description: Present for Postgres with a replica.
+        read_host:
+          description: Present with a replica; the standby while it streams, else the primary.
+          type: string
+        nodes:
+          description: The primary first.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseNode" }
+        public:
+          description: Whether the database has an address outside the workspace.
+          type: boolean
+        public_host:
+          description: Present when public. Reaches the primary from the internet, over TLS only.
+          type: string
+        public_port:
+          description: Present when public; the port of both public hosts.
+          type: integer
+        public_read_host:
+          description: Present when public with a replica; the read address from the internet.
+          type: string
         restored_from:
           description: The backup the database was created from.
           type: string
@@ -6114,6 +6191,19 @@ components:
           description: The id of a ready backup of the workspace.
           type: string
           format: uuid
+        replicas:
+          description: Standbys that take over when the primary fails and serve reads.
+          type: integer
+          minimum: 0
+          maximum: 1
+          default: 0
+        replica_zone:
+          allOf: [{ $ref: "#/components/schemas/DatabaseReplicaZone" }]
+          default: same
+        public:
+          description: An address on the internet, over TLS and behind the password.
+          type: boolean
+          default: false
 
     UpdateDatabaseRequest:
       type: object
@@ -6126,6 +6216,17 @@ components:
           description: At least the volume's current size.
           type: integer
           format: int32
+        replicas:
+          description: One adds a standby; zero removes it.
+          type: integer
+          minimum: 0
+          maximum: 1
+        replica_zone:
+          allOf: [{ $ref: "#/components/schemas/DatabaseReplicaZone" }]
+          description: Where an added replica runs; a replica that exists stays where it is.
+        public:
+          description: Open or close the address on the internet.
+          type: boolean
 
     DatabaseDeletion:
       type: object
@@ -6198,6 +6299,14 @@ components:
           type: array
           items: { $ref: "#/components/schemas/DatabaseEngineOption" }
         volume: { $ref: "#/components/schemas/DatabaseVolumeOptions" }
+        replica_counts:
+          description: The replica counts a database can have, fewest first.
+          type: array
+          items: { type: integer }
+        replica_zones:
+          description: Where a replica can run.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseReplicaZone" }
 
     DatabasePage:
       type: object

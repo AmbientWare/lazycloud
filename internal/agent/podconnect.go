@@ -365,6 +365,9 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 			if err = p.filter.redirect(latest); err != nil {
 				p.a.log.Error("updating the bridge table failed", "error", err)
 			}
+			if err := p.filter.count(sources); err != nil {
+				p.a.log.Error("updating the egress counters failed", "error", err)
+			}
 		}
 		p.mu.Lock()
 		p.sources = sources

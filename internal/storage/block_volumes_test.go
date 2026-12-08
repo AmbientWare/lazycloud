@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
@@ -98,6 +99,11 @@ func newBlockFixture(t *testing.T, configure ...func(*BlockVolumeConfig)) *block
 
 func (f *blockFixture) database(name string, spec BlockVolumeSpec) blockDatabase {
 	f.t.Helper()
+	return f.node(name, nil, spec)
+}
+
+func (f *blockFixture) node(name string, replicaOf *uuid.UUID, spec BlockVolumeSpec) blockDatabase {
+	f.t.Helper()
 	var volume uuid.UUID
 	err := pgx.BeginFunc(f.t.Context(), f.pool, func(tx pgx.Tx) error {
 		var err error
@@ -107,7 +113,9 @@ func (f *blockFixture) database(name string, spec BlockVolumeSpec) blockDatabase
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	rows := dbtest.NewDatabase(f.t, f.pool, dbtest.Database{Workspace: uuid.UUID(f.ws), Name: name, Volume: &dbtest.BlockVolume{ID: &volume}})
+	rows := dbtest.NewDatabase(f.t, f.pool, dbtest.Database{
+		Workspace: uuid.UUID(f.ws), Name: name, ReplicaOf: replicaOf, Volume: &dbtest.BlockVolume{ID: &volume},
+	})
 	return blockDatabase{id: rows.ID, volume: volume, release: rows.Release}
 }
 
@@ -377,6 +385,16 @@ func TestBlockVolumeHasOneWriter(t *testing.T) {
 				t.Fatalf("the former holder's release = %v, want a stale lease", err)
 			}
 		})
+	}
+}
+
+func TestTheHostABlockVolumeAttachesToIsWoken(t *testing.T) {
+	t.Parallel()
+	f := newBlockFixture(t)
+	host := f.cloudHost(firstInstance)
+	woken := dbtest.Listen(t, f.pool, database.ChannelHost)
+	f.mustAcquire(host, f.containerOn(host))
+	for woken().Payload != host.String() {
 	}
 }
 
@@ -942,5 +960,41 @@ func TestWorkspaceDeletionWaitsForBlockStorage(t *testing.T) {
 	}
 	if volumes := f.ec2.Volumes(); len(volumes) != 0 {
 		t.Fatalf("EC2 still holds %+v", volumes)
+	}
+}
+
+func TestAReplicaNodeHoldsOnlyItsOwnVolumeAndItsBackupIsItsDatabases(t *testing.T) {
+	t.Parallel()
+	f := newBlockFixture(t)
+	ctx := t.Context()
+	replica := f.node("orders_r1", &f.db.id, BlockVolumeSpec{SizeGiB: 20, IOPS: 3000, Throughput: 125})
+	primaryHost := f.cloudHost(firstInstance)
+	if grant, err := f.storage.AcquireBlockVolume(ctx, primaryHost, f.containerOf(replica, primaryHost)); !errors.Is(err, ErrNoBlockVolume) {
+		t.Fatalf("the replica's container on the database's own host acquired %+v, %v; want ErrNoBlockVolume", grant, err)
+	}
+
+	host := f.hostOf(&replica, secondInstance)
+	container := f.containerOf(replica, host)
+	f.mounted(host, container, f.mustAcquire(host, container))
+	if own, other := f.volume(replica.volume), f.volume(f.db.volume); own.Holder == nil || *own.Holder != container || other.Holder != nil {
+		t.Fatalf("the replica's volume = %+v and the database's = %+v, want the replica's container to hold its own alone", own, other)
+	}
+
+	var backup uuid.UUID
+	err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+		var err error
+		backup, err = f.storage.RequestBlockVolumeSnapshot(ctx, tx, BlockVolumeSnapshotRequest{Volume: replica.volume, Kind: BlockVolumeSnapshotManual})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := f.storage.ListBlockVolumeSnapshots(ctx, f.ws, &f.db.id, "", 10)
+	if err != nil || len(listed.Snapshots) != 1 {
+		t.Fatalf("the database's backups = %+v, %v; want the one taken from its replica's volume", listed.Snapshots, err)
+	}
+	if got := listed.Snapshots[0]; got.ID != backup || got.Database != f.db.id || got.DatabaseName != "orders" ||
+		got.Volume == nil || *got.Volume != replica.volume {
+		t.Fatalf("the backup = %+v, want it recorded on the database orders and taken from the replica's volume", got)
 	}
 }

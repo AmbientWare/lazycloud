@@ -350,7 +350,7 @@ func (q *Queries) FailLaunch(ctx context.Context, arg FailLaunchParams) (int64, 
 
 const fleetHostsInRegion = `-- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure, database_id
+       interruption_at, failure, database_id, region, connection_id
 from hosts
 where provider = 'aws' and region = $1
   and connection_id is not distinct from $2::uuid
@@ -377,6 +377,8 @@ type FleetHostsInRegionRow struct {
 	InterruptionAt  *time.Time
 	Failure         *string
 	DatabaseID      *uuid.UUID
+	Region          string
+	ConnectionID    *uuid.UUID
 }
 
 func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegionParams) ([]FleetHostsInRegionRow, error) {
@@ -402,6 +404,8 @@ func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegion
 			&i.InterruptionAt,
 			&i.Failure,
 			&i.DatabaseID,
+			&i.Region,
+			&i.ConnectionID,
 		); err != nil {
 			return nil, err
 		}
@@ -491,8 +495,9 @@ func (q *Queries) HostInstanceTerminated(ctx context.Context, id uuid.UUID) (boo
 
 const hostWaiters = `-- name: HostWaiters :many
 select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
-       coalesce(bv.region, '')::text as volume_region,
-       coalesce(bv.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(dp.avoid_zone, '')::text as avoid_zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
@@ -501,18 +506,19 @@ left join releases r on r.id = c.release_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = c.workload_id
-left join block_volumes bv on bv.id = d.block_volume_id
+left join database_places dp on dp.database_id = d.id
 where c.state = 'pending' and c.capacity_host_id = $1
 `
 
 type HostWaitersRow struct {
-	Region       string
-	VolumeRegion string
-	Zone         string
-	Preemptible  bool
-	Disks        int32
-	ReadRegion   *string
-	ReadBytes    int64
+	Region         string
+	DatabaseRegion string
+	Zone           string
+	AvoidZone      string
+	Preemptible    bool
+	Disks          int32
+	ReadRegion     *string
+	ReadBytes      int64
 }
 
 func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWaitersRow, error) {
@@ -526,8 +532,9 @@ func (q *Queries) HostWaiters(ctx context.Context, hostID *uuid.UUID) ([]HostWai
 		var i HostWaitersRow
 		if err := rows.Scan(
 			&i.Region,
-			&i.VolumeRegion,
+			&i.DatabaseRegion,
 			&i.Zone,
+			&i.AvoidZone,
 			&i.Preemptible,
 			&i.Disks,
 			&i.ReadRegion,
@@ -584,6 +591,22 @@ func (q *Queries) InsertCooldown(ctx context.Context, arg InsertCooldownParams) 
 	return err
 }
 
+const instancesAwaited = `-- name: InstancesAwaited :one
+select exists (
+    select 1 from block_volumes v
+    join hosts h on h.id = v.attach_host_id
+    where h.provider = 'aws' and h.region <> ''
+      and h.phase in ('terminating', 'deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null
+)::boolean
+`
+
+func (q *Queries) InstancesAwaited(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, instancesAwaited)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const liveHosts = `-- name: LiveHosts :many
 select id, instance_id, spot_request_id from hosts where id = any($1::uuid[]) and phase not in ('deleted', 'failed')
 `
@@ -633,14 +656,30 @@ func (q *Queries) MarkHostDeleted(ctx context.Context, arg MarkHostDeletedParams
 	return result.RowsAffected(), nil
 }
 
-const markInstancesTerminated = `-- name: MarkInstancesTerminated :exec
+const markInstancesTerminated = `-- name: MarkInstancesTerminated :many
 update hosts set instance_terminated_at = now(), updated_at = now()
 where id = any($1::uuid[]) and instance_terminated_at is null
+returning id
 `
 
-func (q *Queries) MarkInstancesTerminated(ctx context.Context, ids []uuid.UUID) error {
-	_, err := q.db.Exec(ctx, markInstancesTerminated, ids)
-	return err
+func (q *Queries) MarkInstancesTerminated(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, markInstancesTerminated, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const moveLaunchPool = `-- name: MoveLaunchPool :execrows
@@ -863,6 +902,39 @@ func (q *Queries) UnconfirmedInstances(ctx context.Context, arg UnconfirmedInsta
 	return items, nil
 }
 
+const unconfirmedRegions = `-- name: UnconfirmedRegions :many
+select distinct h.connection_id, h.region
+from block_volumes v
+join hosts h on h.id = v.attach_host_id
+where h.provider = 'aws' and h.region <> ''
+  and h.phase in ('deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null
+`
+
+type UnconfirmedRegionsRow struct {
+	ConnectionID *uuid.UUID
+	Region       string
+}
+
+func (q *Queries) UnconfirmedRegions(ctx context.Context) ([]UnconfirmedRegionsRow, error) {
+	rows, err := q.db.Query(ctx, unconfirmedRegions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnconfirmedRegionsRow
+	for rows.Next() {
+		var i UnconfirmedRegionsRow
+		if err := rows.Scan(&i.ConnectionID, &i.Region); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertFleetNetwork = `-- name: UpsertFleetNetwork :exec
 insert into fleet_networks (owner, region, network, checked_at)
 values ($1, $2, $3, now())
@@ -878,4 +950,76 @@ type UpsertFleetNetworkParams struct {
 func (q *Queries) UpsertFleetNetwork(ctx context.Context, arg UpsertFleetNetworkParams) error {
 	_, err := q.db.Exec(ctx, upsertFleetNetwork, arg.Owner, arg.Region, arg.Network)
 	return err
+}
+
+const watchedHosts = `-- name: WatchedHosts :many
+select h.id, h.phase, h.phase_message, h.state, h.instance_id, h.launched_at, h.last_seen_at, h.phase_at, h.updating_until,
+       h.stop_requested_at, h.interruption_at, h.failure, h.database_id, h.region, h.connection_id
+from hosts h
+where h.provider = 'aws' and h.region <> '' and h.instance_id is not null
+  and ((h.state in ('online', 'lost') and h.phase not in ('deleted', 'failed', 'requested', 'terminating')
+        and h.last_seen_at < now() - make_interval(secs => $1::float8)
+        and not (h.phase = 'resuming' or h.phase in ('stopping', 'stopped') and h.reserve_mode is not null))
+       or (h.phase = 'terminating' and exists (select 1 from block_volumes v where v.attach_host_id = h.id)))
+order by (h.phase = 'terminating') desc, h.last_seen_at, h.id
+limit $2
+`
+
+type WatchedHostsParams struct {
+	SilentSeconds float64
+	BatchSize     int32
+}
+
+type WatchedHostsRow struct {
+	ID              uuid.UUID
+	Phase           string
+	PhaseMessage    string
+	State           string
+	InstanceID      *string
+	LaunchedAt      *time.Time
+	LastSeenAt      *time.Time
+	PhaseAt         time.Time
+	UpdatingUntil   *time.Time
+	StopRequestedAt *time.Time
+	InterruptionAt  *time.Time
+	Failure         *string
+	DatabaseID      *uuid.UUID
+	Region          string
+	ConnectionID    *uuid.UUID
+}
+
+func (q *Queries) WatchedHosts(ctx context.Context, arg WatchedHostsParams) ([]WatchedHostsRow, error) {
+	rows, err := q.db.Query(ctx, watchedHosts, arg.SilentSeconds, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WatchedHostsRow
+	for rows.Next() {
+		var i WatchedHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Phase,
+			&i.PhaseMessage,
+			&i.State,
+			&i.InstanceID,
+			&i.LaunchedAt,
+			&i.LastSeenAt,
+			&i.PhaseAt,
+			&i.UpdatingUntil,
+			&i.StopRequestedAt,
+			&i.InterruptionAt,
+			&i.Failure,
+			&i.DatabaseID,
+			&i.Region,
+			&i.ConnectionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

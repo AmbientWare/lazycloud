@@ -517,6 +517,7 @@ type ContainerRoute struct {
 	Workspace     identity.WorkspaceID
 	WorkspaceName string
 	App           string
+	AppID         uuid.UUID
 	Workload      uuid.UUID
 	Kind          apitypes.WorkloadKind
 	// Accepting is false once the workload is stopped or its app paused.
@@ -557,7 +558,7 @@ func (e *Execution) route(ctx context.Context, container ContainerID) (Container
 	out := ContainerRoute{
 		ID: ContainerID(row.ID), Host: row.HostID, State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
-		Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
+		AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind), Accepting: row.AppState == "active" && row.DesiredState == "active",
 	}
 	if row.CreatedByContainer != nil {
 		by := ContainerID(*row.CreatedByContainer)
@@ -571,6 +572,7 @@ func (e *Execution) route(ctx context.Context, container ContainerID) (Container
 // PodRoute is a pod or sandbox release as routing to it sees it.
 type PodRoute struct {
 	Release       uuid.UUID
+	AppID         uuid.UUID
 	Workload      uuid.UUID
 	Kind          apitypes.WorkloadKind
 	Workspace     identity.WorkspaceID
@@ -591,7 +593,7 @@ func (e *Execution) PodRelease(ctx context.Context, release uuid.UUID) (PodRoute
 		return PodRoute{}, fmt.Errorf("read pod release: %w", err)
 	}
 	out := PodRoute{
-		Release: row.ID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
+		Release: row.ID, AppID: row.AppID, Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.Kind),
 		Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName, App: row.AppName,
 		Accepting: row.Accepting,
 	}

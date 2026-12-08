@@ -21,7 +21,8 @@ import (
 
 type linkServer struct {
 	hostproto.UnimplementedContainerLinkServer
-	conns chan *linkConn
+	conns     chan *linkConn
+	nodeCalls chan *nodeCall
 }
 
 type linkConn struct {
@@ -72,7 +73,7 @@ func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 	dir := testkit.ShortDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{
-		t: t, socket: filepath.Join(dir, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4)},
+		t: t, socket: filepath.Join(dir, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4), nodeCalls: make(chan *nodeCall)},
 		result: make(chan error, 1), cancel: cancel,
 	}
 	h.listen()

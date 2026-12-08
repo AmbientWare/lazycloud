@@ -449,10 +449,11 @@ func TestASystemAppsContainerHasNoWorkspaceAuthority(t *testing.T) {
 	e := NewExecution(pool)
 	f := deployedPod(t, pool, "pod", 600)
 	host, container := placedContainer(t, pool, f, ContainerReady, 1)
+	peer := podBeside(t, pool, f.workspace, "api")
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return PodsChanged(ctx, tx, f.workspace) }); err != nil {
 		t.Fatal(err)
 	}
-	address := podAddress(dbtest.One[int32](t, pool, "select index from pod_addresses where workload_id = $1", f.workload))
+	address := podAddress(dbtest.One[int32](t, pool, "select index from pod_addresses where workload_id = $1", peer.workload))
 
 	if _, err := e.ContainerPrincipal(ctx, host, container, nil); err != nil {
 		t.Fatalf("a user app's container is refused as its workspace: %v", err)
@@ -491,10 +492,7 @@ with app as (insert into apps (workspace_id, name, state) values ($1, 'reports',
              returning id, workload_id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 select $1, rel.id, rel.workload_id, 'ready', $2, 1, 1000, 1 << 28, now() from rel returning id`, uuid.UUID(db.workspace), host)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return PodsChanged(ctx, tx, db.workspace) }); err != nil {
-		t.Fatal(err)
-	}
-	address := podAddress(dbtest.One[int32](t, pool, "select index from pod_addresses where workload_id = $1", db.workload))
+	address := aliasAddress(t, pool, db.workspace, "orders")
 
 	networks, _, err := e.InternalNetworks(ctx, compute.HostID(host))
 	if err != nil || len(networks) != 1 || len(networks[0].Pods) != 1 || networks[0].Pods[0] != (InternalPod{Name: "orders.db.internal", Address: address}) {

@@ -1,11 +1,15 @@
 package edge
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/batch"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -129,71 +134,49 @@ func (e *Edge) queueRecord(rec requestRecord) {
 }
 
 func (e *Edge) writeRequests(ctx context.Context) {
-	flush := time.NewTicker(e.requestFlush)
-	defer flush.Stop()
-	prune := time.NewTicker(pruneInterval)
-	defer prune.Stop()
-	batch := make([]requestRecord, 0, requestBatch)
-	soonTimer := time.NewTimer(time.Hour)
-	soonTimer.Stop()
-	defer soonTimer.Stop()
-	var soon <-chan time.Time
+	records := make([]requestRecord, 0, requestBatch)
 	var retryAt time.Time
-	write := func(ctx context.Context) {
-		if len(batch) == 0 || time.Now().Before(retryAt) {
+	prunedAt := time.Now()
+	tcp := map[periodKey]int64{}
+	take := func(rec requestRecord) (time.Duration, bool) {
+		records = append(records, rec)
+		if len(records) >= requestBatch {
+			return 0, true
+		}
+		return callbackFlush, rec.callback
+	}
+	write := func(ctx context.Context, final bool) {
+		if final {
+			retryAt = time.Time{}
+		} else if time.Since(prunedAt) >= pruneInterval {
+			e.prune(ctx)
+			prunedAt = time.Now()
+		}
+		period := time.Now().UTC().Truncate(billing.MeteringPeriod)
+		for key, sent := range e.tcpFlows.drain() {
+			tcp[periodKey{key, period}] += sent
+		}
+		if len(records)+len(tcp) == 0 || time.Now().Before(retryAt) {
 			return
 		}
-		if err := e.insertRequests(ctx, batch); err != nil {
+		if err := e.insertRequests(ctx, records, tcp); err != nil {
 			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(batch), "error", err)
+				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(records), "error", err)
 			}
 			retryAt = time.Now().Add(e.requestFlush)
-			if over := len(batch) - requestQueue; over > 0 {
-				batch = append(batch[:0], batch[over:]...)
+			if over := len(records) - requestQueue; over > 0 {
+				records = append(records[:0], records[over:]...)
 				e.droppedRecords.Add(int64(over))
 			}
 			return
 		}
-		batch = batch[:0]
+		records = records[:0]
+		clear(tcp)
 		if dropped := e.droppedRecords.Swap(0); dropped > 0 {
 			e.logger.WarnContext(ctx, "request records dropped", "records", dropped)
 		}
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalFlush)
-			defer cancel()
-			for {
-				select {
-				case rec := <-e.records:
-					batch = append(batch, rec)
-					continue
-				default:
-				}
-				break
-			}
-			retryAt = time.Time{}
-			write(final)
-			return
-		case rec := <-e.records:
-			batch = append(batch, rec)
-			if len(batch) >= requestBatch {
-				write(ctx)
-				soon = nil
-			} else if rec.callback && soon == nil {
-				soonTimer.Reset(callbackFlush)
-				soon = soonTimer.C
-			}
-		case <-soon:
-			soon = nil
-			write(ctx)
-		case <-flush.C:
-			write(ctx)
-		case <-prune.C:
-			e.prune(ctx)
-		}
-	}
+	batch.Run(ctx, e.records, e.requestFlush, finalFlush, take, write)
 }
 
 func (e *Edge) prune(ctx context.Context) {
@@ -225,7 +208,7 @@ func (e *Edge) prune(ctx context.Context) {
 	}
 }
 
-func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error {
+func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord, tcp map[periodKey]int64) error {
 	p := InsertRequestsParams{}
 	for _, rec := range batch {
 		p.Ids = append(p.Ids, rec.id)
@@ -241,27 +224,16 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 		p.RequestBytes = append(p.RequestBytes, rec.requestBytes)
 		p.ResponseBytes = append(p.ResponseBytes, rec.responseBytes)
 	}
-	// The records, their callbacks and the egress they carry commit
-	// together, so a batch written again after a failure never counts its
-	// bytes twice or calls back twice.
+	// The records, their callbacks and the egress they and the TCP
+	// connections carry commit together, so a batch written again after a
+	// failure never counts its bytes twice or calls back twice.
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
-		q := e.queries.WithTx(tx)
-		if err := q.InsertRequests(ctx, p); err != nil {
-			return fmt.Errorf("insert request records: %w", err)
-		}
-		callbacks, err := q.InsertRequestCallbacks(ctx, InsertRequestCallbacksParams{Ids: p.Ids, MaxPending: maxPendingCallbacks})
-		if err != nil {
-			return fmt.Errorf("insert request callbacks: %w", err)
-		}
-		if callbacks.Dropped > 0 {
-			e.logger.WarnContext(ctx, "request callbacks dropped: their release has the most waiting", "callbacks", callbacks.Dropped, "max_pending", maxPendingCallbacks)
-		}
-		if callbacks.Queued > 0 {
-			if err := database.Notify(ctx, tx, database.ChannelCallback, ""); err != nil {
+		if len(batch) > 0 {
+			if err := e.insertRecords(ctx, tx, p); err != nil {
 				return err
 			}
 		}
-		for _, egress := range egressOf(batch) {
+		for _, egress := range egressOf(batch, tcp) {
 			if err := billing.RecordEgress(ctx, tx, egress); err != nil {
 				return err
 			}
@@ -270,6 +242,24 @@ func (e *Edge) insertRequests(ctx context.Context, batch []requestRecord) error 
 	})
 	if err != nil {
 		return fmt.Errorf("write request records: %w", err)
+	}
+	return nil
+}
+
+func (e *Edge) insertRecords(ctx context.Context, tx pgx.Tx, p InsertRequestsParams) error {
+	q := e.queries.WithTx(tx)
+	if err := q.InsertRequests(ctx, p); err != nil {
+		return fmt.Errorf("insert request records: %w", err)
+	}
+	callbacks, err := q.InsertRequestCallbacks(ctx, InsertRequestCallbacksParams{Ids: p.Ids, MaxPending: maxPendingCallbacks})
+	if err != nil {
+		return fmt.Errorf("insert request callbacks: %w", err)
+	}
+	if callbacks.Dropped > 0 {
+		e.logger.WarnContext(ctx, "request callbacks dropped: their release has the most waiting", "callbacks", callbacks.Dropped, "max_pending", maxPendingCallbacks)
+	}
+	if callbacks.Queued > 0 {
+		return database.Notify(ctx, tx, database.ChannelCallback, "")
 	}
 	return nil
 }
@@ -321,22 +311,29 @@ func requestOut(row ListRequestsRow) apitypes.HttpRequest {
 	return out
 }
 
-func egressOf(batch []requestRecord) []billing.Egress {
-	type key struct {
-		workspace, app, workload uuid.UUID
-		period                   time.Time
-	}
-	totals := map[key]int64{}
-	var order []key
+type periodKey struct {
+	egressKey
+	period time.Time
+}
+
+// egressOf totals the responses' and the TCP connections' bytes per
+// workload and quarter, in one order every edge shares so concurrent
+// writers lock the quarters' rows alike.
+func egressOf(batch []requestRecord, tcp map[periodKey]int64) []billing.Egress {
+	totals := make(map[periodKey]int64, len(tcp)+len(batch))
+	maps.Copy(totals, tcp)
 	for _, rec := range batch {
-		k := key{rec.workspace, rec.app, rec.workload, rec.started.UTC().Truncate(billing.MeteringPeriod)}
-		if _, seen := totals[k]; !seen {
-			order = append(order, k)
-		}
+		k := periodKey{egressKey{rec.workspace, rec.app, rec.workload}, rec.started.UTC().Truncate(billing.MeteringPeriod)}
 		totals[k] += rec.responseBytes
 	}
-	out := make([]billing.Egress, 0, len(order))
-	for _, k := range order {
+	keys := slices.SortedFunc(maps.Keys(totals), func(a, b periodKey) int {
+		return cmp.Or(
+			bytes.Compare(a.workspace[:], b.workspace[:]), bytes.Compare(a.app[:], b.app[:]),
+			bytes.Compare(a.workload[:], b.workload[:]), a.period.Compare(b.period),
+		)
+	})
+	out := make([]billing.Egress, 0, len(keys))
+	for _, k := range keys {
 		app, workload := k.app, k.workload
 		out = append(out, billing.Egress{Workspace: k.workspace, App: &app, Workload: &workload, Bytes: totals[k], At: k.period})
 	}

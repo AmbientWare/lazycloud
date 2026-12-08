@@ -687,7 +687,7 @@ func (p *volumePass) stepAttaching(ctx context.Context, r ActiveBlockVolumesRow,
 		return p.fail(ctx, r, BlockVolumeAttachedElsewhere, "the volume is attached to instance "+aws.ToString(a.InstanceId)+
 			" and stays there until that instance is terminated")
 	case a.State == ec2types.VolumeAttachmentStateAttached:
-		return p.move(ctx, r, BlockVolumeReleased, blockMove{})
+		return p.move(ctx, r, BlockVolumeReleased, blockMove{wakeHost: r.AttachHostID})
 	}
 	return p.blocked(ctx, r, BlockVolumeAttachStuck,
 		"EC2 shows the attachment to instance "+aws.ToString(a.InstanceId)+" still "+string(a.State))

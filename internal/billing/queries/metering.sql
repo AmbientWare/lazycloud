@@ -254,7 +254,8 @@ from (
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
 left join lateral (
-    select n.workload_id from databases n
+    select root.workload_id from databases n
+    join databases root on root.id = coalesce(n.replica_of, n.id)
     where n.workspace_id = s.workspace_id and (n.block_volume_id = s.block_volume_id or n.name = s.database_name)
     order by (n.block_volume_id = s.block_volume_id) desc nulls last, n.created_at desc
     limit 1
@@ -331,6 +332,31 @@ delete from usage_cursors where source_kind = 'seats' and source_id <> all(@held
 insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)
 values (@workspace_id, @app_id, @workload_id, @quarter, @bytes)
 on conflict (workspace_id, app_id, workload_id, quarter) do update set bytes = egress_quarters.bytes + excluded.bytes;
+
+-- name: AdvanceEgressCounters :many
+with report as (
+    select unnest(@container_ids::uuid[]) as container_id, unnest(@host_ids::uuid[]) as host_id,
+           unnest(@counter_ids::uuid[]) as counter_id, unnest(@bytes::bigint[]) as bytes
+), advanced as (
+    insert into container_egress_counters as e (container_id, counter_id, bytes, added)
+    select r.container_id, r.counter_id, r.bytes, r.bytes
+    from report r
+    join containers c on c.id = r.container_id and c.host_id = r.host_id and c.billing_owner = 'platform_fleet'
+    order by r.container_id
+    on conflict (container_id) do update
+    set counter_id = excluded.counter_id, bytes = excluded.bytes,
+        added = case when excluded.counter_id = e.counter_id then excluded.bytes - e.bytes else excluded.bytes end
+    where excluded.counter_id > e.counter_id or (excluded.counter_id = e.counter_id and excluded.bytes > e.bytes)
+    returning e.container_id, e.added
+)
+select c.workspace_id, w.app_id, w.id as workload_id, sum(a.added)::bigint as bytes
+from advanced a
+join containers c on c.id = a.container_id
+join releases r on r.id = c.release_id
+join workloads w on w.id = r.workload_id
+where a.added > 0
+group by c.workspace_id, w.app_id, w.id
+order by c.workspace_id, w.app_id, w.id;
 
 -- name: ClosedEgress :many
 -- Quarters that closed before the edge's lag, locked so one pass prices

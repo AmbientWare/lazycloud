@@ -466,7 +466,7 @@ func TestRequestsOfAReleaseWithACallbackURLAreCalledBackOnce(t *testing.T) {
 		batch = append(batch, rec)
 	}
 	for range 2 {
-		if err := e.insertRequests(ctx, batch); err != nil {
+		if err := e.insertRequests(ctx, batch, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -518,10 +518,10 @@ func TestAReleasesCallbacksPastTheCapAreRecordedAsFailed(t *testing.T) {
 		}
 		return out
 	}
-	if err := e.insertRequests(ctx, records(maxPendingCallbacks-2)); err != nil {
+	if err := e.insertRequests(ctx, records(maxPendingCallbacks-2), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.insertRequests(ctx, records(5)); err != nil {
+	if err := e.insertRequests(ctx, records(5), nil); err != nil {
 		t.Fatal(err)
 	}
 	var pending, dropped int

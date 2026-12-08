@@ -18,7 +18,7 @@ type blockVolumeLoops struct {
 }
 
 func newBlockVolumeLoops(store *storage.Storage, session *pgxpool.Pool, listener *database.Listener, logger *slog.Logger) (*blockVolumeLoops, func()) {
-	wake, cancel := listener.Subscribe(storage.ChannelBlockVolume, "")
+	wake, cancel := listener.Subscribe(database.ChannelBlockVolume, "")
 	return &blockVolumeLoops{storage: store, session: session, wake: wake, logger: logger}, cancel
 }
 

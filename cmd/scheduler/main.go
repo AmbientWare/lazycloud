@@ -39,6 +39,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/scheduling"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -174,13 +175,15 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	}
 	listener := database.NewListener(session, logger, database.ChannelExecution, database.ChannelImageBuild,
 		notifications.Channel, identity.ChannelWorkspace, compute.ChannelCompute, schedules.Channel, database.ChannelCallback,
-		storage.ChannelBlockVolume, databases.Channel)
+		database.ChannelBlockVolume, databases.Channel)
 	fleetWake, cancelFleetWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelFleetWake()
 	launchWake, cancelLaunchWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelLaunchWake()
 	connectionWake, cancelConnectionWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelConnectionWake()
+	hostWatchWake, cancelHostWatchWake := listener.Subscribe(compute.ChannelCompute, "")
+	defer cancelHostWatchWake()
 	capacityWake, cancelCapacityWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelCapacityWake()
 	capacityFleetWake, cancelCapacityFleetWake := listener.Subscribe(compute.ChannelCompute, "")
@@ -193,7 +196,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	defer cancelAccounts()
 	blockVolumes, cancelBlockVolumes := newBlockVolumeLoops(store, session, listener, logger)
 	defer cancelBlockVolumes()
-	databaseLoops, cancelDatabaseLoops := newDatabaseLoops(managed, listener, logger)
+	databaseLoops, cancelDatabaseLoops := newDatabaseLoops(managed, listener, p.isLeading, logger)
 	defer cancelDatabaseLoops()
 	planWake, cancelPlanWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelPlanWake()
@@ -229,7 +232,8 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	})
 	group.Go(func() error { return p.watch(ctx, exec.HasLiveWork, liveWake, logger) })
 	group.Go(func() error { return tel.ServeMetrics(ctx, logger) })
-	var planRetryAt, fleetRerunAt time.Time
+	var planRetryAt, hostWatchedAt time.Time
+	var fleetRerunAt *time.Time
 	loops := []loop{
 		{name: "metrics_rollup", cadence: cadence{every: t.rollup}, watch: tracked, pass: func(ctx context.Context) bool {
 			result, err := obs.RollUp(ctx)
@@ -253,9 +257,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 						logger.ErrorContext(ctx, planner.what, "error", err)
 					}
 					skipped, created = skipped || result.Skipped, created+result.Created
-					if at := result.RetryAt; !at.IsZero() && (planRetryAt.IsZero() || at.Before(planRetryAt)) {
-						planRetryAt = at
-					}
+					planRetryAt = pick.EarlierSet(planRetryAt, result.RetryAt)
 				}
 				if created > 0 {
 					p.setLive(true)
@@ -288,17 +290,26 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			step{what: "callback purge", do: func(ctx context.Context, _ *slog.Logger) error { return deliverer.Purge(ctx) }})},
 		{name: "host_loss", cadence: cadence{every: t.hostLoss}, watch: tracked,
 			pass: steps(logger, step{what: "host loss pass", do: exec.ReleaseLostHosts})},
+		ledByLeader(loop{name: "host_watch", watch: timedOnly, wake: hostWatchWake, cadence: cadence{every: t.hostLoss}},
+			p.isLeading, logger, "host watch pass", func(ctx context.Context, logger *slog.Logger) (*time.Time, error) {
+				if next := hostWatchedAt.Add(t.tick); time.Now().Before(next) {
+					return &next, nil
+				}
+				result, err := comp.WatchHosts(ctx, logger)
+				hostWatchedAt = time.Now()
+				return pick.NilIfZero(result.Again), err
+			}),
 		{
 			name: "fleet_plan", watch: timedOnly, wake: capacityWake, also: capacityFleetWake,
-			cadence: cadence{every: t.fleet, rerun: func() (time.Time, bool) { return fleetRerunAt, !fleetRerunAt.IsZero() }},
+			cadence: cadence{every: t.fleet, rerun: func() *time.Time { return fleetRerunAt }},
 			pass: func(ctx context.Context) bool {
 				result, err := comp.Plan(ctx, logger)
 				if err != nil {
 					logger.ErrorContext(ctx, "fleet planning pass", "error", err)
 				}
-				fleetRerunAt = time.Time{}
+				fleetRerunAt = nil
 				if result.BatchWait > 0 {
-					fleetRerunAt = time.Now().Add(result.BatchWait)
+					fleetRerunAt = new(time.Now().Add(result.BatchWait))
 				}
 				return result.Skipped
 			},

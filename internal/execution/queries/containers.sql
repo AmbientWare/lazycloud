@@ -50,3 +50,8 @@ for update of r;
 
 -- name: RetryReleaseStarts :exec
 update releases set start_failures = @start_failures, load_error = null where id = any(@ids::uuid[]);
+
+-- name: ContainerDatabase :one
+select database_root(c.workload_id)::uuid as database_id
+from containers c
+where c.id = @id and database_root(c.workload_id) is not null;

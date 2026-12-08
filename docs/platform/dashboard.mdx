@@ -25,11 +25,29 @@ the app page.
 
 ## Retrieve files
 
-Storage has browsers for volumes and artifacts, plus disks, databases, secrets, queues, and maps.
+Storage has browsers for volumes and artifacts, plus disks, queues, and maps.
 Artifacts can be searched, filtered, previewed, and downloaded until their
 [retention](/concepts/artifacts#retention) runs out, and each task's Artifacts
 tab lists its own. Storage's Artifacts tab also shows bytes stored and the
 estimated monthly storage charge.
+
+## Manage databases
+
+Databases lists each [managed database](/concepts/databases) with its engine,
+size, disk, and status, and New database creates one. A database's page shows
+how to connect, its nodes, logs, and backups. Its controls resize it, grow its
+disk, add or remove a replica, open a public address, and stop, start, or
+delete it.
+
+## Manage secrets
+
+Secrets lists each [secret](/concepts/secrets) in the workspace with the
+workloads that use it and when it last changed, and search finds one by its
+name or a workload's name. New secret creates one. A value stays hidden until
+you reveal it, and then you can copy it. Rotate sets a new value and Delete
+removes the secret. Database secrets, named `LAZYCLOUD_DB_*`, have their own
+group: you can reveal and copy them, and LazyCloud deletes them with their
+database.
 
 ## Edit queues and maps
 

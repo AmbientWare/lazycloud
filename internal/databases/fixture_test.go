@@ -15,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
+	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -31,6 +32,8 @@ type fixture struct {
 	storage   *storage.Storage
 	secrets   *secrets.Secrets
 	databases *databases.Databases
+	execution *execution.Execution
+	tcp       *edge.TCPAddress
 	ec2       *ec2fake.EC2
 	logger    *slog.Logger
 }
@@ -41,16 +44,24 @@ func withoutFleet(store *storage.Config, _ *databases.Config) {
 	store.BlockVolumes = storage.BlockVolumeConfig{}
 }
 
+func withoutTCPEdge(_ *storage.Config, config *databases.Config) { config.Public = nil }
+
 func newFixture(t *testing.T, options ...option) *fixture {
 	t.Helper()
 	f := &fixture{t: t, pool: dbtest.New(t), logger: slog.New(slog.DiscardHandler)}
 	store := storagetest.Config(t)
 	store.BlockVolumes, f.ec2 = databasestest.BlockVolumes(t)
 	config := databases.DefaultConfig()
+	tcp, err := edge.ParseTCPAddress("tls://tcp.lazycloud.test:1995")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Public = &tcp
 	for _, o := range options {
 		o(&store, &config)
 	}
 	exec := execution.NewExecution(f.pool)
+	f.execution, f.tcp = exec, config.Public
 	comp := compute.NewCompute(f.pool, exec, compute.Config{})
 	f.storage = storage.NewStorage(f.pool, store, comp)
 	f.Fleet = &databasestest.Fleet{T: t, Pool: f.pool, Storage: f.storage, EC2: f.ec2}

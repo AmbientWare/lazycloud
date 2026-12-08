@@ -14,6 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -51,9 +52,7 @@ type drainedContainer struct {
 
 func (r *PlanResult) add(p releasePlan) {
 	r.Created += len(p.created)
-	if !p.retryAt.IsZero() && (r.RetryAt.IsZero() || p.retryAt.Before(r.RetryAt)) {
-		r.RetryAt = p.retryAt
-	}
+	r.RetryAt = pick.EarlierSet(r.RetryAt, p.retryAt)
 }
 
 func (p *releasePlan) holdStart(shape ReleaseShape) bool {

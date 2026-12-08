@@ -75,6 +75,7 @@ type hostView struct {
 	diskFailures       []*hostproto.DiskFailure
 	blockMounted       []*hostproto.ReportBlockVolumeMountedRequest
 	blockReleases      []blockRelease
+	nodeReports        []*hostproto.DatabaseNodeReport
 	logs               []*hostproto.LogLine
 	containerLogs      map[string][]string
 	buildLogs          []string
@@ -802,6 +803,19 @@ func (s *hostServer) blockGrant(container string) (blockGrant, error) {
 		return blockGrant{}, status.Error(codes.NotFound, "no block volume for this container in this test")
 	}
 	return grant, nil
+}
+
+func (s *hostServer) databaseDirective() *hostproto.DatabaseNodeDirective {
+	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY}
+}
+
+func (s *hostServer) DatabaseNode(ctx context.Context, r *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
+	s.view.fold(func() { s.view.nodeReports = append(s.view.nodeReports, r) })
+	if r.GetHeld().GetEpoch() == s.databaseDirective().GetEpoch() {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	return s.databaseDirective(), nil
 }
 
 func (s *hostServer) AcquireBlockVolume(_ context.Context, r *hostproto.AcquireBlockVolumeRequest) (*hostproto.AcquireBlockVolumeResponse, error) {

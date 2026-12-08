@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 
@@ -8,6 +8,7 @@ import { PanelError } from "@/components/shared/PanelError";
 import { RadioOption } from "@/components/shared/RadioOption";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +26,7 @@ import {
   refreshDatabases,
 } from "@/lib/queries/databases";
 
+import { DatabaseReplicaOptions, replicaZonesOffered } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 import { engineLabel } from "./database-labels";
 
@@ -48,13 +50,13 @@ export function CreateDatabaseDialog(props: DialogProps) {
 
   return (
     <Dialog open onOpenChange={(next) => (next || busy ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{backup ? "Restore to a new database" : "New database"}</DialogTitle>
           <DialogDescription>
             {backup
               ? `A new ${engineLabel(backup)} database starts with the data ${backup.database_name} held on ${exactTime(backup.taken_at)}.`
-              : "Workloads in this workspace reach it by name. Nothing outside the workspace can."}
+              : "Workloads in this workspace reach it by name."}
           </DialogDescription>
         </DialogHeader>
         {options.isPending ? (
@@ -111,6 +113,10 @@ function DatabaseForm({
   const [size, setSize] = useState(options.sizes[0]?.name);
   const [cacheChosen, setCacheChosen] = useState(false);
   const [diskGib, setDiskGib] = useState(backup ? "" : String(defaultGib));
+  const [replicaZone, setReplicaZone] = useState<Schemas["DatabaseReplicaZone"] | null>(null);
+  const [publicAddress, setPublicAddress] = useState(false);
+  const publicId = useId();
+  const replicaZones = replicaZonesOffered(options);
 
   const cache = !backup && engine === "valkey" && cacheChosen;
   const disk = diskGib.trim() === "" ? undefined : Number(diskGib);
@@ -127,7 +133,12 @@ function DatabaseForm({
   const create = useMutation({
     mutationFn: () => {
       if (size === undefined) throw new Error("Choose a size.");
-      const base = { name: name.trim(), size };
+      const base = {
+        name: name.trim(),
+        size,
+        ...(replicaZone ? { replicas: 1, replica_zone: replicaZone } : {}),
+        ...(publicAddress ? { public: true } : {}),
+      };
       if (backup) {
         return createDatabase(workspace, { ...base, restore_from: backup.id, volume_gib: disk });
       }
@@ -139,7 +150,7 @@ function DatabaseForm({
     onSuccess: (database) => {
       void refreshDatabases(queryClient, workspace);
       void navigate({
-        to: "/w/$workspace/storage/databases/$databaseId",
+        to: "/w/$workspace/databases/$databaseId",
         params: { workspace, databaseId: database.id },
       });
     },
@@ -233,6 +244,30 @@ function DatabaseForm({
             </span>
           </label>
         )}
+        {replicaZones.length > 0 ? (
+          <DatabaseReplicaOptions
+            zones={replicaZones}
+            value={replicaZone}
+            onChange={setReplicaZone}
+            none
+          />
+        ) : null}
+        <div className="flex items-start gap-2.5 text-sm">
+          <Checkbox
+            id={publicId}
+            className="mt-0.5"
+            checked={publicAddress}
+            onCheckedChange={(checked) => setPublicAddress(checked === true)}
+          />
+          <label htmlFor={publicId} className="min-w-0">
+            Public address
+            <span className="block text-xs text-muted-foreground">
+              {publicAddress
+                ? "Open to the internet, behind TLS and the password."
+                : "Only workloads in this workspace can connect."}
+            </span>
+          </label>
+        </div>
       </fieldset>
       <div className="flex items-center gap-2">
         <Button pending={create.isPending} type="submit" size="sm" disabled={!ready}>
