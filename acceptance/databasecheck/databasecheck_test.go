@@ -139,19 +139,10 @@ func (c *check) must(method, path string, body, out any) {
 
 func (c *check) create(request apitypes.CreateDatabaseRequest) apitypes.Database {
 	c.t.Helper()
-	return c.createWith(request, 0)
-}
-
-func (c *check) createWith(request apitypes.CreateDatabaseRequest, replicas int) apitypes.Database {
-	c.t.Helper()
 	request.Name = request.Name + "-" + c.run
 	request.Size = "small"
-	var body any = request
-	if replicas > 0 {
-		body = replicatedRequest{request, replicas}
-	}
 	var db apitypes.Database
-	c.must(http.MethodPost, "/databases", body, &db)
+	c.must(http.MethodPost, "/databases", request, &db)
 	c.t.Cleanup(func() {
 		if status, reply := c.api(http.MethodDelete, "/databases/"+db.Id.String()+"?final_backup=false", nil, nil); status/100 != 2 {
 			c.t.Errorf("delete database %s: %d %s", db.Name, status, reply)
@@ -348,49 +339,33 @@ func (c *check) instance(db apitypes.Database) (ec2types.Instance, bool) {
 	return ec2types.Instance{}, false
 }
 
-type replicatedRequest struct {
-	apitypes.CreateDatabaseRequest
-	Replicas int `json:"replicas"`
-}
-
-type replicated struct {
-	apitypes.Database
-	SyncState string `json:"sync_state"`
-	ReadHost  string `json:"read_host"`
-	Nodes     []struct {
-		Role      string                 `json:"role"`
-		Phase     apitypes.DatabasePhase `json:"phase"`
-		Streaming bool                   `json:"streaming"`
-	} `json:"nodes"`
-}
-
-func (c *check) synced(id uuid.UUID) replicated {
+func (c *check) synced(id uuid.UUID) apitypes.Database {
 	c.t.Helper()
-	return c.syncedAnd(id, "", func(replicated) bool { return true })
+	return c.syncedAnd(id, "", func(apitypes.Database) bool { return true })
 }
 
-func (c *check) syncedAnd(id uuid.UUID, what string, also func(replicated) bool) replicated {
+func (c *check) syncedAnd(id uuid.UUID, what string, also func(apitypes.Database) bool) apitypes.Database {
 	c.t.Helper()
-	var db replicated
+	var db apitypes.Database
 	testkit.EventuallyWithin(c.t, hostWait, "database "+id.String()+" is in sync with a streaming standby"+what, func() bool {
-		db = replicated{}
+		db = apitypes.Database{}
 		c.must(http.MethodGet, "/databases/"+id.String(), nil, &db)
 		if db.Status.Phase == apitypes.DatabasePhaseFailed {
 			c.t.Fatalf("database %s failed: %+v", db.Name, db.Status)
 		}
-		if db.Status.Phase != apitypes.DatabasePhaseReady || db.SyncState != "sync" || len(db.Nodes) != 2 {
+		if db.Status.Phase != apitypes.DatabasePhaseReady || db.SyncState == nil || *db.SyncState != apitypes.Sync || db.Nodes == nil {
 			return false
 		}
 		var primaries, standbys int
-		for _, n := range db.Nodes {
+		for _, n := range *db.Nodes {
 			switch {
-			case n.Phase == apitypes.DatabasePhaseReady && n.Role == "primary":
+			case n.Phase == apitypes.DatabasePhaseReady && n.Role == apitypes.Primary:
 				primaries++
-			case n.Phase == apitypes.DatabasePhaseReady && n.Role == "standby" && n.Streaming:
+			case n.Phase == apitypes.DatabasePhaseReady && n.Role == apitypes.Standby && n.Streaming != nil && *n.Streaming:
 				standbys++
 			}
 		}
-		return primaries == 1 && standbys == 1 && also(db)
+		return len(*db.Nodes) == 2 && primaries == 1 && standbys == 1 && also(db)
 	})
 	return db
 }
@@ -569,9 +544,11 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
 	t.Parallel()
 	c := newCheck(t)
-	db := c.synced(c.createWith(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres)}, 1).Id)
-	url := db.Connection.UrlSecret
-	readURL := strings.TrimSuffix(url, "_URL") + "_RO_URL"
+	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1)}).Id)
+	if db.ReadHost == nil || db.Connection.ReadUrlSecret == nil {
+		t.Fatalf("the database with a replica names no read address or no secret for it: %+v", db)
+	}
+	url, readURL := db.Connection.UrlSecret, *db.Connection.ReadUrlSecret
 	app := c.release(
 		function{name: "writer", handler: "write", timeout: 4 * hostWait, secrets: []string{url}},
 		function{name: "reader", handler: "written", timeout: time.Minute, secrets: []string{url, readURL}},
@@ -581,13 +558,13 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 		writer := c.submit(app, "writer", writes)
 		before := c.read("the read address returns a row written through the primary address", app, run{URLSecret: readURL, Run: role},
 			func(s stored) bool { return s.highest() > 0 })
-		if before.Host != db.ReadHost {
-			t.Fatalf("the read secret names %s; the database's read host is %s", before.Host, db.ReadHost)
+		if before.Host != *db.ReadHost {
+			t.Fatalf("the read secret names %s; the database's read host is %s", before.Host, *db.ReadHost)
 		}
 		// An instance's tag holds its node's id, and the API gives only the
 		// first node's: the database's own. That node is the primary until
 		// the first failover and the standby once it returns.
-		instance, found := c.instance(db.Database)
+		instance, found := c.instance(db)
 		if !found {
 			t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
 		}
@@ -611,9 +588,9 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 	writes := run{URLSecret: url, Run: "resize"}
 	writer := c.submit(app, "writer", writes)
 	c.read("a write made before the resize is stored", app, writes, func(s stored) bool { return s.highest() > 0 })
-	first := db.Nodes[0].Role
+	primary := db.WorkloadId
 	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
-	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d replicated) bool { return d.Size == "medium" && d.Nodes[0].Role != first })
+	db = c.syncedAnd(db.Id, " at its new size, its nodes' roles exchanged", func(d apitypes.Database) bool { return d.Size == "medium" && d.WorkloadId != primary })
 	mark := c.read("the resized database answers", app, writes, anyStored).highest()
 	c.read("a write numbered after the switchover is stored", app, writes, func(s stored) bool { return s.highest() > mark })
 	c.confirmed(app, writer, writes, mark, "the database switched over to its new size")

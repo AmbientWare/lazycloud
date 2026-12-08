@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -26,6 +27,14 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
 		},
 	}
+	counts, zones := make([]int, options.MaxReplicas+1), make([]apitypes.DatabaseReplicaZone, len(options.ReplicaZones))
+	for n := range counts {
+		counts[n] = n
+	}
+	for n, zone := range options.ReplicaZones {
+		zones[n] = apitypes.DatabaseReplicaZone(zone)
+	}
+	out.ReplicaCounts, out.ReplicaZones = &counts, &zones
 	if u := options.Unavailable; u != nil {
 		out.UnavailableReason, out.UnavailableMessage = new(apitypes.DatabaseUnavailableReason(u.Reason)), &u.Message
 	}
@@ -62,6 +71,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 	case body.RestoreFrom != nil:
 		db, err = s.owners.Databases.Restore(ctx, ws.ID, databases.RestoreRequest{
 			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.VolumeGib),
+			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone),
 		})
 	case body.Engine == nil:
 		return nil, fmt.Errorf("%w: name the engine of a new database, or the backup to restore from", errInvalidRequest)
@@ -69,12 +79,17 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 		db, err = s.owners.Databases.Create(ctx, ws.ID, databases.CreateRequest{
 			Name: body.Name, Engine: *body.Engine, Size: body.Size,
 			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.VolumeGib,
+			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone),
 		})
 	}
 	if err != nil {
 		return nil, err
 	}
-	return CreateDatabase201JSONResponse(databaseOut(db)), nil
+	out, err := s.databaseWithNodes(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return CreateDatabase201JSONResponse(out), nil
 }
 
 func (s *server) GetDatabase(ctx context.Context, req GetDatabaseRequestObject) (GetDatabaseResponseObject, error) {
@@ -83,18 +98,27 @@ func (s *server) GetDatabase(ctx context.Context, req GetDatabaseRequestObject) 
 	if err != nil {
 		return nil, err
 	}
-	return GetDatabase200JSONResponse(databaseOut(db)), nil
+	out, err := s.databaseWithNodes(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return GetDatabase200JSONResponse(out), nil
 }
 
 func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestObject) (UpdateDatabaseResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
 		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
+		Replicas: req.Body.Replicas, ReplicaZone: (*databases.ReplicaZone)(req.Body.ReplicaZone),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return UpdateDatabase200JSONResponse(databaseOut(db)), nil
+	out, err := s.databaseWithNodes(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return UpdateDatabase200JSONResponse(out), nil
 }
 
 func (s *server) DeleteDatabase(ctx context.Context, req DeleteDatabaseRequestObject) (DeleteDatabaseResponseObject, error) {
@@ -112,7 +136,11 @@ func (s *server) StartDatabase(ctx context.Context, req StartDatabaseRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return StartDatabase200JSONResponse(databaseOut(db)), nil
+	out, err := s.databaseWithNodes(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return StartDatabase200JSONResponse(out), nil
 }
 
 func (s *server) StopDatabase(ctx context.Context, req StopDatabaseRequestObject) (StopDatabaseResponseObject, error) {
@@ -121,7 +149,11 @@ func (s *server) StopDatabase(ctx context.Context, req StopDatabaseRequestObject
 	if err != nil {
 		return nil, err
 	}
-	return StopDatabase200JSONResponse(databaseOut(db)), nil
+	out, err := s.databaseWithNodes(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return StopDatabase200JSONResponse(out), nil
 }
 
 func (s *server) StreamDatabaseLogs(ctx context.Context, req StreamDatabaseLogsRequestObject) (StreamDatabaseLogsResponseObject, error) {
@@ -177,6 +209,30 @@ func (s *server) DeleteDatabaseBackup(ctx context.Context, req DeleteDatabaseBac
 	return DeleteDatabaseBackup204Response{}, nil
 }
 
+func (s *server) databaseWithNodes(ctx context.Context, db databases.Database) (apitypes.Database, error) {
+	nodes, err := s.owners.Databases.Nodes(ctx, db.Workspace, db.ID)
+	if err != nil {
+		return apitypes.Database{}, err
+	}
+	if at := slices.IndexFunc(nodes, func(n databases.Node) bool { return n.Role == databases.RolePrimary }); at > 0 {
+		primary := nodes[at]
+		nodes = slices.Insert(slices.Delete(nodes, at, at+1), 0, primary)
+	}
+	out := databaseOut(db)
+	listed := make([]apitypes.DatabaseNode, len(nodes))
+	for n, node := range nodes {
+		listed[n] = apitypes.DatabaseNode{Role: apitypes.DatabaseNodeRole(node.Role), Phase: apitypes.DatabasePhase(node.Status.Phase), Zone: node.Zone}
+		if node.Role == databases.RoleStandby {
+			listed[n].Streaming = &node.Streaming
+		}
+		if node.Streaming {
+			listed[n].LagBytes = &node.LagBytes
+		}
+	}
+	out.Nodes = &listed
+	return out, nil
+}
+
 func databaseOut(db databases.Database) apitypes.Database {
 	out := apitypes.Database{
 		Id: uuid.UUID(db.ID), Name: db.Name, Engine: db.Engine, MajorVersion: db.MajorVersion, Mode: apitypes.DatabaseMode(db.Mode),
@@ -190,6 +246,12 @@ func databaseOut(db databases.Database) apitypes.Database {
 			UrlSecret: databases.URLSecret(db.Name), PasswordSecret: databases.PasswordSecret(db.Name),
 		},
 		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
+		Replicas: &db.Replicas, ReadHost: db.ReadHost,
+	}
+	if db.Replicas > 0 {
+		out.ReplicaZone = new(apitypes.DatabaseReplicaZone(db.ReplicaZone))
+		out.SyncState = (*apitypes.DatabaseSyncState)(db.SyncState)
+		out.Connection.ReadUrlSecret = new(databases.ReadURLSecret(db.Name))
 	}
 	if db.Status.Reason != databases.ReasonNone {
 		out.Status.Reason = new(apitypes.DatabaseStatusReason(db.Status.Reason))
