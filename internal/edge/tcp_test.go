@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -215,8 +216,10 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	acme, other := dbtest.NewWorkspace(t, pool, "acme"), dbtest.NewWorkspace(t, pool, "other")
 	orders, primary := databaseNode(t, pool, acme, "orders", nil, host)
 	replica, standby := databaseNode(t, pool, acme, "orders_r1", &orders.ID, host)
-	_, theirs := databaseNode(t, pool, other, "orders", nil, host)
+	theirsRows, theirs := databaseNode(t, pool, other, "orders", nil, host)
 	dbtest.OwnWorkspaces(t, pool)
+	recording := make(chan struct{})
+	go func() { e.writeRequests(ctx); close(recording) }()
 	in := func(do func(tx pgx.Tx) error) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, pool, do); err != nil {
@@ -246,6 +249,7 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	go func() { served <- e.ServeTCP(ctx, listener, TCPConfig{Certificate: certificate}) }()
 	t.Cleanup(func() {
 		<-parked
+		<-recording
 		if err := <-served; err != nil {
 			t.Errorf("serving TCP ended with %v", err)
 		}
@@ -329,6 +333,31 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 		t.Fatalf("published again the alias is named %s and reaches %s, want a new name that reaches %s", again, reached(again, podFixturePort), standby)
 	}
 	unreachable("after the database is published under a new name", public)
+
+	sent := int64(len(uuid.Nil.String()))
+	want := map[uuid.UUID]int64{orders.Workload: 2 * sent, replica.Workload: 2 * sent, theirsRows.Workload: 2 * sent}
+	testkit.Eventually(t, "what each database sent its clients is recorded as its egress", func() bool {
+		rows, err := pool.Query(ctx, `
+select q.workload_id, sum(q.bytes)::bigint from egress_quarters q
+join workloads w on w.id = q.workload_id and w.app_id = q.app_id
+group by q.workload_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type egress struct {
+			Workload uuid.UUID
+			Bytes    int64
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[egress])
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded := map[uuid.UUID]int64{}
+		for _, r := range got {
+			recorded[r.Workload] = r.Bytes
+		}
+		return maps.Equal(recorded, want)
+	})
 }
 
 func TestTCPConnectionsAreBoundedPerTarget(t *testing.T) {

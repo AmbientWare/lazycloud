@@ -65,7 +65,7 @@ func (q *Queries) ContainerReleaseOf(ctx context.Context, id uuid.UUID) (uuid.UU
 
 const containerRoute = `-- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
+       w.id as workload_id, w.app_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -84,6 +84,7 @@ type ContainerRouteRow struct {
 	WorkspaceID        uuid.UUID
 	WorkspaceName      string
 	WorkloadID         uuid.UUID
+	AppID              uuid.UUID
 	Kind               string
 	AppName            string
 	AppState           string
@@ -105,6 +106,7 @@ func (q *Queries) ContainerRoute(ctx context.Context, id uuid.UUID) (ContainerRo
 		&i.WorkspaceID,
 		&i.WorkspaceName,
 		&i.WorkloadID,
+		&i.AppID,
 		&i.Kind,
 		&i.AppName,
 		&i.AppState,
@@ -678,7 +680,7 @@ func (q *Queries) ParkPod(ctx context.Context, workloadID uuid.UUID) error {
 }
 
 const podRelease = `-- name: PodRelease :one
-select r.id, r.workload_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
+select r.id, r.workload_id, w.app_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,
        (w.desired_state = 'active' and a.state = 'active')::bool as accepting
 from releases r
 join workloads w on w.id = r.workload_id
@@ -690,6 +692,7 @@ where r.id = $1 and w.kind in ('pod', 'sandbox')
 type PodReleaseRow struct {
 	ID            uuid.UUID
 	WorkloadID    uuid.UUID
+	AppID         uuid.UUID
 	Kind          string
 	AppName       string
 	WorkspaceID   uuid.UUID
@@ -704,6 +707,7 @@ func (q *Queries) PodRelease(ctx context.Context, id uuid.UUID) (PodReleaseRow, 
 	err := row.Scan(
 		&i.ID,
 		&i.WorkloadID,
+		&i.AppID,
 		&i.Kind,
 		&i.AppName,
 		&i.WorkspaceID,
