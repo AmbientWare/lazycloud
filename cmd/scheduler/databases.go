@@ -27,26 +27,14 @@ func newDatabaseLoops(owner *databases.Databases, listener *database.Listener, l
 }
 
 func (d *databaseLoops) loops(t ticks) []loop {
-	var clustersAgainAt time.Time
 	return []loop{
 		{name: "database_status", cadence: cadence{every: t.hostLoss, quiet: true}, wake: d.changed, watch: tracked,
 			pass: steps(d.logger, step{what: "database status pass", do: discard(d.databases.AnnounceStatus)})},
-		{
-			name: "database_clusters", watch: timedOnly, wake: d.nodes,
-			cadence: cadence{every: t.hostLoss, rerun: func() (time.Time, bool) { return clustersAgainAt, !clustersAgainAt.IsZero() }},
-			pass: func(ctx context.Context) bool {
-				clustersAgainAt = time.Time{}
-				if !d.leading() {
-					return false
-				}
-				result, err := d.databases.SettleClusters(ctx, d.logger)
-				if err != nil && ctx.Err() == nil {
-					d.logger.ErrorContext(ctx, "database cluster pass", "error", err)
-				}
-				clustersAgainAt = result.Again
-				return false
-			},
-		},
+		ledByLeader(loop{name: "database_clusters", watch: timedOnly, wake: d.nodes, cadence: cadence{every: t.hostLoss}},
+			d.leading, d.logger, "database cluster pass", func(ctx context.Context, logger *slog.Logger) (*time.Time, error) {
+				result, err := d.databases.SettleClusters(ctx, logger)
+				return result.Again, err
+			}),
 		{name: "database_backups", cadence: cadence{every: t.reconcile}, watch: tracked,
 			pass: steps(d.logger, step{what: "database backup pass", do: discard(d.databases.TakeBackups)})},
 	}

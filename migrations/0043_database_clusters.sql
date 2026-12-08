@@ -20,3 +20,8 @@ alter table databases add column resize_to text;
 alter table databases
     drop constraint databases_workload_id_key,
     add constraint databases_workload_id_key unique (workload_id) deferrable initially immediate;
+
+create function host_silence_counts_at(heartbeat_seconds float8, serving_seconds float8) returns timestamptz
+language sql stable parallel safe
+return (select min(s.serving_since) + make_interval(secs => serving_seconds) from server_heartbeats s
+        where s.seen_at > now() - make_interval(secs => heartbeat_seconds));

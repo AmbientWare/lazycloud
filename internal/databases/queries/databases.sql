@@ -38,7 +38,7 @@ from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
 left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
-left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || @read_alias_suffix::text
 where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
 
 -- name: DatabaseNodeFacts :many
@@ -90,7 +90,7 @@ from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
 left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
-left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || @read_alias_suffix::text
 where f.workspace_id = @workspace_id and f.name > @after_name and f.replica_of is null
   and (sqlc.narg(name)::text is null or f.name = sqlc.narg(name)::text)
 order by f.name

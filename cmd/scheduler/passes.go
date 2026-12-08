@@ -90,3 +90,21 @@ func discard[T any](do func(context.Context, *slog.Logger) (T, error)) func(cont
 		return err
 	}
 }
+
+func ledByLeader(l loop, leading func() bool, logger *slog.Logger, what string, do func(context.Context, *slog.Logger) (*time.Time, error)) loop {
+	var again *time.Time
+	l.cadence.rerun = func() *time.Time { return again }
+	l.pass = func(ctx context.Context) bool {
+		again = nil
+		if !leading() {
+			return false
+		}
+		at, err := do(ctx, logger)
+		if err != nil && ctx.Err() == nil {
+			logger.ErrorContext(ctx, what, "error", err)
+		}
+		again = at
+		return false
+	}
+	return l
+}

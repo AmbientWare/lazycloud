@@ -10,6 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const SilentAfter = TouchInterval + TouchInterval/2
@@ -65,14 +67,14 @@ func (c *Compute) WatchHosts(ctx context.Context, logger *slog.Logger) (HostWatc
 			}
 			logger.WarnContext(ctx, "watch hosts", "owner", hostOwner(p.connection), "region", p.region, "error", err)
 		}
-		watch.Again = earliest(watch.Again, due)
+		watch.Again = pick.EarlierSet(watch.Again, due)
 	}
 	awaited, err := c.queries.InstancesAwaited(ctx)
 	if err != nil {
 		return watch, fmt.Errorf("read awaited instances: %w", err)
 	}
 	if awaited {
-		watch.Again = earliest(watch.Again, time.Now().Add(instancePoll))
+		watch.Again = pick.EarlierSet(watch.Again, time.Now().Add(instancePoll))
 	}
 	return watch, nil
 }
@@ -106,7 +108,7 @@ func (c *Compute) watchRegion(ctx context.Context, logger *slog.Logger, connecti
 		}
 		if Phase(h.Phase) == PhaseReady && h.LastSeenAt != nil {
 			if at := h.LastSeenAt.Add(lostAfter(h)); at.After(time.Now()) {
-				due = earliest(due, at)
+				due = pick.EarlierSet(due, at)
 			}
 		}
 	}
@@ -114,11 +116,4 @@ func (c *Compute) watchRegion(ctx context.Context, logger *slog.Logger, connecti
 		return due, fmt.Errorf("confirm terminated instances: %w", err)
 	}
 	return due, nil
-}
-
-func earliest(a, b time.Time) time.Time {
-	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
-		return b
-	}
-	return a
 }

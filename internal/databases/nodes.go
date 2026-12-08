@@ -16,48 +16,31 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
-// ErrNotNode refuses a report from a container that is not the calling
-// host's live container of a database.
 var ErrNotNode = errors.New("the container is not a database node on this host")
 
-// NodeDirective is what a node's engine must run as.
 type NodeDirective struct {
-	Epoch int64
-	Role  Role
-	// Sync makes a Postgres primary require its standby for every commit.
-	Sync bool
-	// Standby makes a primary hold the write-ahead log its standby has yet
-	// to receive.
+	Epoch       int64
+	Role        Role
+	Sync        bool
 	Standby     bool
 	PrimaryHost string
 	PrimaryPort int
 }
 
-// NodeReport is what a node's supervisor saw of its engine.
 type NodeReport struct {
-	// Sequence grows with every report of one container.
-	Sequence uint64
-	// Held is the directive the node last received, nil before the first.
-	Held *NodeDirective
-	// Role is nil while the engine does not answer.
+	Sequence      uint64
+	Held          *NodeDirective
 	Role          *Role
 	PeerConnected bool
 	PeerSync      bool
 	LagBytes      int64
-	// Rebuild asks to replace or rewrite the data of a node whose engine is
-	// stopped.
-	Rebuild bool
+	Rebuild       bool
 }
 
-// NodeOrders is a node's directive and the database whose Channel
-// notification announces a change of it.
 type NodeOrders struct {
 	Database  ID
 	Directive NodeDirective
-	// Rebuild answers a report that asked to rebuild: the node is recorded
-	// as not having streamed from the primary, so no failover promotes it
-	// until it reports that it streams again, and it may rebuild.
-	Rebuild bool
+	Rebuild   bool
 }
 
 func (d *Databases) containerNode(ctx context.Context, q *Queries, host compute.HostID, container execution.ContainerID) (ContainerNodeRow, error) {
@@ -92,8 +75,6 @@ func orders(row ContainerNodeRow) (NodeOrders, error) {
 	return NodeOrders{Database: ID(row.RootID), Directive: directive}, nil
 }
 
-// NodeDirective reads the directive of the database node that container is
-// on host: ErrNotNode when the host runs no such live container.
 func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (NodeOrders, error) {
 	row, err := d.containerNode(ctx, d.queries, host, container)
 	if err != nil {

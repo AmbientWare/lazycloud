@@ -36,15 +36,12 @@ func (e engine) publicURL(host string, port int, password string) string {
 
 type outside struct {
 	alias, secret string
-	// rival is the name of the database whose own URL secret has this
-	// secret's name. No such database is made any more, and one made before
-	// names ending in publicSuffix were refused may still live.
-	rival string
+	rival         string
 }
 
 func outsides(name string) (primary, read outside) {
 	return outside{alias: name, secret: PublicURLSecret(name), rival: name + publicSuffix},
-		outside{alias: name + readAliasSuffix, secret: PublicReadURLSecret(name), rival: name + readAliasSuffix + publicSuffix}
+		outside{alias: readAlias(name), secret: PublicReadURLSecret(name), rival: readAlias(name) + publicSuffix}
 }
 
 func (d *Databases) tcpEdge() (edge.TCPAddress, int, error) {
@@ -62,13 +59,10 @@ func (d *Databases) tcpEdge() (edge.TCPAddress, int, error) {
 // lock, so the addresses that answer and the secrets that name them change
 // together.
 func (d *Databases) setPublic(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, name string, e engine, password string, public bool, replicas int) error {
-	primary, read := outsides(name)
 	if !public {
-		if err := d.closePublic(ctx, tx, workspace, primary); err != nil {
-			return err
-		}
-		return d.closePublic(ctx, tx, workspace, read)
+		return d.closeAllPublic(ctx, tx, workspace, name)
 	}
+	primary, read := outsides(name)
 	if err := d.openPublic(ctx, tx, q, workspace, primary, e, password); err != nil {
 		return err
 	}
@@ -96,12 +90,20 @@ func (d *Databases) openPublic(ctx context.Context, tx pgx.Tx, q *Queries, works
 	return d.secrets.SetDatabaseSecret(ctx, tx, workspace, a.secret, e.publicURL(address.Host(id, e.port), port, password))
 }
 
-// closePublic deletes the secret only of an address that was open: the
-// secret of one that was not may be its rival's.
 func (d *Databases) closePublic(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, a outside) error {
 	was, err := execution.UnpublishPodAlias(ctx, tx, workspace, a.alias)
 	if err != nil || !was {
 		return err
 	}
 	return d.deleteSecret(ctx, tx, workspace, a.secret)
+}
+
+func (d *Databases) closeAllPublic(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, name string) error {
+	primary, read := outsides(name)
+	for _, a := range []outside{primary, read} {
+		if err := d.closePublic(ctx, tx, workspace, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }

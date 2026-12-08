@@ -53,11 +53,7 @@ where id = $1
   and last_seen_at < now() - make_interval(secs => case when database_id is null then $2::float8 else $3::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
-  and exists (
-      select 1 from server_heartbeats s
-      where s.seen_at > now() - make_interval(secs => $4::float8)
-        and s.serving_since < now() - make_interval(secs => $5::float8)
-  )
+  and host_silence_counts_at($4::float8, $5::float8) < now()
 `
 
 type MarkHostLostParams struct {
@@ -89,11 +85,7 @@ where state = 'online'
   and last_seen_at < now() - make_interval(secs => case when database_id is null then $1::float8 else $2::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
-  and exists (
-      select 1 from server_heartbeats s
-      where s.seen_at > now() - make_interval(secs => $3::float8)
-        and s.serving_since < now() - make_interval(secs => $4::float8)
-  )
+  and host_silence_counts_at($3::float8, $4::float8) < now()
   and (last_seen_at, id) > ($5::timestamptz, $6::uuid)
 order by last_seen_at, id
 limit $7

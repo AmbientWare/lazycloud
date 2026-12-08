@@ -48,9 +48,7 @@ const (
 	// ChannelCallback wakes callback delivery when callbacks are queued.
 	ChannelCallback    Channel = "lc_callback"
 	ChannelBlockVolume Channel = "lc_block_volume"
-	// ChannelDatabase wakes whoever follows a managed database when it, a
-	// node of it or a node's container changes; payload is the database id.
-	ChannelDatabase Channel = "lc_database"
+	ChannelDatabase    Channel = "lc_database"
 )
 
 // Listener holds one connection that LISTENs on a fixed set of channels and

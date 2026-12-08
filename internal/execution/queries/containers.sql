@@ -52,7 +52,6 @@ for update of r;
 update releases set start_failures = @start_failures, load_error = null where id = any(@ids::uuid[]);
 
 -- name: ContainerDatabase :one
-select coalesce(n.replica_of, n.id)::uuid as database_id
+select database_root(c.workload_id)::uuid as database_id
 from containers c
-join databases n on n.workload_id = c.workload_id and n.deleted_at is null
-where c.id = @id;
+where c.id = @id and database_root(c.workload_id) is not null;

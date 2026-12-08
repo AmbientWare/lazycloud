@@ -40,14 +40,16 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (f.replica_of is not null)::bool as replica,
        (n.place_region is not null)::bool as placed,
        exists (select 1 from pod_addresses a
-               where a.workspace_id = root.workspace_id and a.alias = root.name || '-ro'
+               where a.workspace_id = root.workspace_id and a.alias = @read_alias::text
                  and a.workload_id = f.workload_id)::bool as reads_here,
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
-       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8), false)::bool as host_silent,
-       coalesce(greatest(extract(epoch from h.last_seen_at + make_interval(secs => @silent_seconds::float8) - now()), 0),
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
+                and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now(), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => @silent_seconds::float8),
+                                                     host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8)) - now()), 0),
                 0)::float8 as silent_in_seconds,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
@@ -104,10 +106,3 @@ where (d.id = @root and o.id = @replica) or (d.id = @replica and o.id = @root);
 
 -- name: SetNodeVolume :exec
 update databases set block_volume_id = sqlc.narg(block_volume_id) where id = @id;
-
--- name: AdoptPrimary :one
-update databases d
-set primary_id = d.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
-where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary_id = @from_primary_id::uuid
-  and d.cluster_epoch = @epoch
-returning d.cluster_epoch;

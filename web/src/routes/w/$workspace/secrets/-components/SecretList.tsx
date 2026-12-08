@@ -15,8 +15,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { deleteSecret, revealSecretValue, secretsQueryOptions } from "@/lib/queries/storage";
-import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
+import {
+  deleteSecret,
+  refreshSecrets,
+  revealSecretValue,
+  secretsQueryOptions,
+} from "@/lib/queries/storage";
 import { asError } from "@/lib/utils";
 
 import { SecretDialog } from "./SecretDialog";
@@ -28,15 +32,7 @@ const DATABASE_PREFIX = "LAZYCLOUD_DB_";
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_10rem_8.5rem] md:gap-x-4";
 
-export function SecretList({
-  workspace,
-  creating,
-  onCreatingChange,
-}: {
-  workspace: string;
-  creating: boolean;
-  onCreatingChange: (open: boolean) => void;
-}) {
+export function SecretList({ workspace }: { workspace: string }) {
   const query = useQuery(secretsQueryOptions(workspace));
   const [rotating, setRotating] = useState<Secret | null>(null);
   const [search, setSearch] = useState("");
@@ -129,9 +125,6 @@ export function SecretList({
           ) : null}
         </>
       )}
-      {creating ? (
-        <SecretDialog workspace={workspace} onClose={() => onCreatingChange(false)} />
-      ) : null}
       {rotating ? (
         <SecretDialog workspace={workspace} secret={rotating} onClose={() => setRotating(null)} />
       ) : null}
@@ -195,8 +188,7 @@ function SecretRow({
   );
   const remove = useMutation({
     mutationFn: () => deleteSecret(workspace, secret.name),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.storage.secrets(workspace) }),
+    onSuccess: () => refreshSecrets(queryClient, workspace),
   });
 
   const toggleReveal = async () => {

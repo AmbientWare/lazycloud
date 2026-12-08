@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
+import { NewButton } from "@/components/shared/NewButton";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
-import { Button } from "@/components/ui/button";
 import { CollectionAccordion } from "./-components/CollectionAccordion";
 import { DisksTab } from "./-components/DisksTab";
 import { VolumesTab } from "./-components/VolumesTab";
@@ -56,16 +55,10 @@ export const Route = createFileRoute("/w/$workspace/storage/")({
 function StoragePage() {
   const { workspace } = useWorkspace();
   const volumes = useQuery(volumesQueryOptions(workspace.name));
-  const search = Route.useSearch();
+  const view = Route.useSearch({ select: (search) => search.view as StorageTab });
   const navigate = Route.useNavigate();
   const [creating, setCreating] = useState<Exclude<StorageTab, "artifacts" | "disks"> | null>(null);
-  const createView =
-    search.view === "artifacts" ||
-    search.view === "disks" ||
-    search.view === "databases" ||
-    search.view === "secrets"
-      ? null
-      : search.view;
+  const createView = view === "artifacts" || view === "disks" ? null : view;
   const createLabel =
     createView === "volumes" ? "New volume" : createView === "maps" ? "New map" : "New queue";
 
@@ -78,7 +71,7 @@ function StoragePage() {
     >
       <section className="panel flex h-full min-h-0 flex-col overflow-hidden rounded-md">
         <Tabs
-          value={search.view}
+          value={view}
           onValueChange={(view) => {
             setCreating(null);
             void navigate({ search: { view: view as StorageTab }, replace: true });
@@ -91,17 +84,11 @@ function StoragePage() {
             listClassName="sm:flex-none"
             action={
               createView ? (
-                <Button
-                  size="sm"
-                  className="px-2 sm:px-3"
-                  aria-label={createLabel}
-                  title={createLabel}
+                <NewButton
+                  label={createLabel}
                   disabled={creating === createView}
                   onClick={() => setCreating(createView)}
-                >
-                  <Plus />
-                  <span className="hidden sm:inline">{createLabel}</span>
-                </Button>
+                />
               ) : null
             }
           >

@@ -16,9 +16,9 @@ const LivenessTimeout = 30 * time.Second
 
 // DatabaseLivenessTimeout is LivenessTimeout for a database's host. Losing
 // one always costs a replacement, an instance boot beside the 10 to 26 s
-// EC2 takes to free the volume, so it outlasts the silence of one server
-// restart. EC2 keeps reporting a failed machine as running for minutes, so
-// this silence is what bounds the outage of a real hardware failure.
+// EC2 takes to free the volume. EC2 keeps reporting a failed machine as
+// running for minutes, so this silence is what bounds the outage of a real
+// hardware failure.
 const DatabaseLivenessTimeout = 45 * time.Second
 
 const databaseLostGrace = 15 * time.Second
@@ -27,13 +27,13 @@ const TouchInterval = 10 * time.Second
 
 const (
 	ServerHeartbeatInterval = 5 * time.Second
-	serverHeartbeatFresh    = 3 * ServerHeartbeatInterval
+	ServerHeartbeatFresh    = 3 * ServerHeartbeatInterval
 	ReconnectAllowance      = 30 * time.Second
-	hostsReconnected        = LivenessTimeout + ReconnectAllowance
+	HostsReconnected        = LivenessTimeout + ReconnectAllowance
 )
 
 func BeatServer(ctx context.Context, db DBTX, server uuid.UUID) error {
-	if err := New(db).BeatServer(ctx, BeatServerParams{ServerID: server, FreshSeconds: serverHeartbeatFresh.Seconds()}); err != nil {
+	if err := New(db).BeatServer(ctx, BeatServerParams{ServerID: server, FreshSeconds: ServerHeartbeatFresh.Seconds()}); err != nil {
 		return fmt.Errorf("write server heartbeat: %w", err)
 	}
 	return nil
@@ -74,7 +74,7 @@ type StaleHost struct {
 func StaleHosts(ctx context.Context, db DBTX, after *StaleHost, limit int32) ([]StaleHost, error) {
 	params := StaleHostsParams{
 		TimeoutSeconds: LivenessTimeout.Seconds(), DatabaseTimeoutSeconds: DatabaseLivenessTimeout.Seconds(), BatchSize: limit,
-		HeartbeatSeconds: serverHeartbeatFresh.Seconds(), ServingSeconds: hostsReconnected.Seconds(),
+		HeartbeatSeconds: ServerHeartbeatFresh.Seconds(), ServingSeconds: HostsReconnected.Seconds(),
 	}
 	if after != nil {
 		params.AfterSeenAt, params.AfterID = after.LastSeenAt, uuid.UUID(after.ID)
@@ -96,7 +96,7 @@ func StaleHosts(ctx context.Context, db DBTX, after *StaleHost, limit int32) ([]
 func MarkLost(ctx context.Context, tx pgx.Tx, host HostID) (bool, error) {
 	n, err := New(tx).MarkHostLost(ctx, MarkHostLostParams{
 		ID: uuid.UUID(host), TimeoutSeconds: LivenessTimeout.Seconds(), DatabaseTimeoutSeconds: DatabaseLivenessTimeout.Seconds(),
-		HeartbeatSeconds: serverHeartbeatFresh.Seconds(), ServingSeconds: hostsReconnected.Seconds(),
+		HeartbeatSeconds: ServerHeartbeatFresh.Seconds(), ServingSeconds: HostsReconnected.Seconds(),
 	})
 	if err != nil {
 		return false, fmt.Errorf("mark host %s lost: %w", host, err)

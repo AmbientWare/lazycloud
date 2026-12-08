@@ -149,11 +149,6 @@ func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
 	}
 }
 
-// awaitRebuild reports that the engine asks to rebuild until the server's
-// answer to such a report lets it, or directs the node otherwise than ran.
-// An answer counts only when its report was sent after the engine stopped:
-// an earlier one may predate a report that the engine streams, which makes
-// the node promotable again.
 func (n *databaseNode) awaitRebuild(ctx context.Context, drain <-chan struct{}, ran *hostproto.DatabaseNodeDirective) (rebuild, answered bool) {
 	for {
 		n.observe(engineState{rebuild: true}, nil, nil)

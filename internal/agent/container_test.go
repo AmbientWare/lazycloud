@@ -311,8 +311,6 @@ func TestContainerHoldsOneDatabaseNodeCallOpen(t *testing.T) {
 		t.Fatalf("a second call beside the held one returned %v", err)
 	}
 
-	// The node sends its next report as soon as the call it cancelled
-	// returns to it, which is before the agent has finished that call.
 	cancel()
 	if err := <-held; status.Code(err) != codes.Canceled {
 		t.Fatalf("the cancelled call returned %v", err)

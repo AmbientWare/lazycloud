@@ -388,12 +388,8 @@ func AdmitStorage(ctx context.Context, db DBTX, workspace uuid.UUID) error {
 // grow or start.
 type DatabaseRequest struct {
 	Workspace uuid.UUID
-	// Database is the database when it exists already, so its nodes'
-	// volumes are not counted twice.
-	Database *uuid.UUID
-	// VolumeGiB is what its nodes' volumes would declare together when the
-	// request creates or grows one; 0 otherwise.
-	VolumeGiB int64
+	Database  *uuid.UUID
+	VolumeGiB *int64
 }
 
 // AdmitDatabase decides, inside the caller's transaction, whether the
@@ -410,14 +406,14 @@ func AdmitDatabase(ctx context.Context, tx pgx.Tx, req DatabaseRequest) error {
 	if err := s.fundsRefusal(); err != nil {
 		return err
 	}
-	if req.VolumeGiB == 0 {
+	if req.VolumeGiB == nil {
 		return nil
 	}
 	held, err := q.WorkspaceDeclaredStorage(ctx, WorkspaceDeclaredStorageParams{WorkspaceID: req.Workspace, ExceptDatabase: req.Database})
 	if err != nil {
 		return fmt.Errorf("read declared storage: %w", err)
 	}
-	if r := s.diskRefusal(held.DiskBytes + held.VolumeBytes + req.VolumeGiB*bytesPerGiB); r != nil {
+	if r := s.diskRefusal(held.DiskBytes + held.VolumeBytes + *req.VolumeGiB*bytesPerGiB); r != nil {
 		return &apitypes.Error{Code: apitypes.LimitReached, Message: r.sentence()}
 	}
 	return nil

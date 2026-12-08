@@ -11,7 +11,6 @@ import { WebhookSettings } from "./WebhookSettings";
 const workspaceValue = workspace("workspace-1", "acme");
 
 it("creates a webhook with the address, events and apps the form shows", async () => {
-  // The app list scrolls its choice into view.
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     value: () => undefined,

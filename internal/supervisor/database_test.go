@@ -22,8 +22,6 @@ const (
 	standby = hostproto.DatabaseRole_DATABASE_ROLE_STANDBY
 )
 
-// nodeCall is a DatabaseNode call the fake agent holds open until the test
-// answers it or the supervisor cancels it, as the server holds one.
 type nodeCall struct {
 	report *hostproto.DatabaseNodeReport
 	answer chan nodeAnswer
@@ -57,8 +55,6 @@ func (c *nodeCall) fail() {
 	c.answer <- nodeAnswer{err: status.Error(codes.Unavailable, "the server is unreachable")}
 }
 
-// nodeCall returns the next call whose report matches. Calls it passes over
-// stay open.
 func (h *harness) nodeCall(t *testing.T, what string, match func(*hostproto.DatabaseNodeReport) bool) *nodeCall {
 	t.Helper()
 	timeout := time.After(testkit.WaitLimit)
@@ -81,14 +77,6 @@ func holding(epoch int64) func(*hostproto.DatabaseNodeReport) bool {
 	return func(r *hostproto.DatabaseNodeReport) bool { return r.GetHeld().GetEpoch() == epoch }
 }
 
-// fakeEngine is a database engine made of shell commands. Its command
-// prints the directive it starts with and runs as that role until stopped.
-// After cannotFollow a standby exits 77 until it is run with leave to
-// rebuild, which it then does.
-// It answers status once answers is called, with its role and the lines it
-// was given, or the lines answersUnder gave for the directive's epoch. Its
-// apply records the directive and asks for a restart when the directive's
-// role is not the role the command runs as.
 type fakeEngine struct {
 	dir string
 }
@@ -169,8 +157,6 @@ func (e fakeEngine) pid(t *testing.T) int {
 	return pid
 }
 
-// engineStart matches the line the fake engine prints when it starts, and
-// fails the test if the pod's command is reported as exited first.
 func engineStart(t *testing.T) func(*hostproto.SupervisorMessage) bool {
 	return func(m *hostproto.SupervisorMessage) bool {
 		t.Helper()

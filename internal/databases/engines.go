@@ -67,29 +67,22 @@ var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 //
 // A commit in single-user mode waits for the synchronous standby that
 // postgresql.auto.conf names and no single-user server has, so that run
-// names none on its command line. It writes there the name the directive
-// asks for, so the engine never accepts a commit under the other rule.
+// names none on its command line.
 //
-// @MOUNT@/lazycloud-node records what the data directory last ran as, or
-// the copy or rewind that is changing it: a directory marked seeding or
-// rewinding is never served. A directory that is past the point where the
-// primary's timeline left its own holds changes the primary never made, and
-// one whose next write-ahead log the primary has recycled can never catch
-// up. A directory that ran as a standby and may follow starts on what it
-// holds, whether or not the primary answers yet. One that ran as a primary
-// waits for the primary to answer and follows it as it is when its history
-// is a prefix of the primary's; a directory shut down as a primary ends
-// with a checkpoint record that begins at the location pg_controldata
-// prints, so it is a prefix only when the primary left its timeline after
-// that location. Otherwise pg_rewind replaces the blocks the directory
-// changed after the two histories parted, and when it cannot, or the
-// directory can never catch up, the directory is replaced by a copy of the
-// primary once the primary answers, the old one first because the volume
-// has no room for both. A directory is rewound or replaced only when
-// LAZYCLOUD_DATABASE_REBUILD is 1: exit 77 asks for that and changes
-// nothing. The copy's and the rewind's connections must not carry the
-// standby's name, or the primary would count them as its synchronous
-// standby.
+// A directory that is past the point where the primary's timeline left its
+// own holds changes the primary never made, and one whose next write-ahead
+// log the primary has recycled can never catch up. A directory that ran as a
+// standby and may follow starts on what it holds, whether or not the primary
+// answers yet. One that ran as a primary waits for the primary to answer and
+// follows it as it is when its history is a prefix of the primary's; a
+// directory shut down as a primary ends with a checkpoint record that begins
+// at the location pg_controldata prints, so it is a prefix only when the
+// primary left its timeline after that location. Otherwise pg_rewind
+// replaces the blocks the directory changed after the two histories parted,
+// and when it cannot, or the directory can never catch up, the directory is
+// replaced by a copy of the primary once the primary answers. The copy's and
+// the rewind's connections must not carry the standby's name, or the primary
+// would count them as its synchronous standby.
 //
 // pg_rewind needs a directory that was shut down, so a primary's directory
 // that was not first recovers in single-user mode, which Postgres refuses
@@ -105,19 +98,13 @@ var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 //
 // A primary recycles write-ahead log its standby has yet to receive unless a
 // replication slot the standby streams from holds it, and a busy primary
-// writes faster than a standby receives. The primary's apply makes the slot,
-// on a standby it promotes before the promotion so the slot holds the log
-// from before the histories part, and a copy or rewind waits for it so
-// nothing it needs is recycled while it runs. Postgres drops what a slot holds once it lies more than
-// max_slot_wal_keep_size behind and keeps serving; a quarter of the volume
-// leaves the rest for the data and the log every primary keeps. A slot
-// Postgres has emptied that way can never be streamed from again, so the
+// writes faster than a standby receives. Postgres drops what a slot holds
+// once it lies more than max_slot_wal_keep_size behind and keeps serving. A
+// slot Postgres has emptied that way can never be streamed from again, so the
 // standby drops it before it copies and the primary makes a new one.
 //
 // A standby's directory that is to be a primary starts as a standby of
 // nothing and apply promotes it, which also moves it to a new timeline.
-// primary_conninfo is given on the command line like the rest, and its
-// password in a file outside the volume, which backups copy.
 const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
@@ -425,9 +412,6 @@ exec gosu postgres postgres -D "$data" \
 
 const postgresUpstream = `upstream="host=${LAZYCLOUD_DATABASE_PRIMARY_HOST:-} port=${LAZYCLOUD_DATABASE_PRIMARY_PORT:-} "`
 
-// slot_of prints what the slot holds for the standby on the node its
-// argument runs SQL on: none, lost, or the write-ahead log status Postgres
-// gives a slot that still holds it; nothing when that node does not answer.
 const postgresSlot = `slot_of() {
 	"$1" "select coalesce((select wal_status from pg_replication_slots where slot_name = '` + standbySlot + `'), 'none')" 2> /dev/null || true
 }
@@ -520,19 +504,13 @@ const valkeyCache = `	echo "dir /tmp"
 	echo "appendonly no"
 	echo "maxmemory-policy allkeys-lru"`
 
-// postgresStatus, postgresApply, valkeyStatus and valkeyApply are the
-// commands hostproto.DatabaseNode describes. They sign in with the password
-// in the variable @PASSWORD@ names and read the directive from the
-// LAZYCLOUD_DATABASE_* variables.
-//
 // A reload reaches the checkpointer some time after pg_reload_conf returns,
 // and until then a commit does not wait for the standby that
 // synchronous_standby_names now names. A checkpoint asked for after the
 // walsender shows the reload ends only after the checkpointer has taken it
 // too, so every commit confirmed without the standby lies before the
 // position read after that checkpoint, the barrier, and the standby holds
-// them all once it has flushed past it. apply takes the barrier in a later
-// run than the one that reloads.
+// them all once it has flushed past it.
 //
 // A standby whose slot on the primary has lost its log stops streaming and
 // never resumes, so status then asks for apply, apply asks for a restart,
@@ -593,8 +571,6 @@ fi
 printf '%s\n' "$state"
 `
 
-// on_primary gives up well within the time the supervisor gives status, so
-// a primary that does not answer never makes the standby's engine look down.
 const postgresOnPrimary = `on_primary() {
 	PGPASSWORD="${@PASSWORD@}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 "${upstream}user=postgres dbname=postgres connect_timeout=2" -c "$1"
 }
@@ -790,8 +766,6 @@ esac`}
 	return engine{}, apitypes.Invalid("unknown database engine %q", name)
 }
 
-// Runtime is what a host needs to run an engine, tell that it is alive,
-// read its replication state and make it match a directive.
 type Runtime struct {
 	Image      string
 	StopSignal string
@@ -800,8 +774,6 @@ type Runtime struct {
 	Apply      []string
 }
 
-// ErrNoProbePassword means a release names no password secret, or one that
-// is not a shell variable name, which its engine's commands sign in with.
 var ErrNoProbePassword = errors.New("the release names no password secret its engine's commands sign in with")
 
 // RuntimeOf returns how a host runs a database of name made at major, for a
@@ -871,8 +843,6 @@ func (e engine) url(host, password string) string {
 	return fmt.Sprintf("redis://:%s@%s:%d/0", password, host, e.port)
 }
 
-// spec is the release of one node: workload names its pod and database
-// the database whose password the engine and its commands sign in with.
 func (e engine) spec(workload, database string, size compute.DatabaseSize, durable bool) apitypes.WorkloadSpec {
 	command := e.start(PasswordSecret(database), durable)
 	return apitypes.WorkloadSpec{

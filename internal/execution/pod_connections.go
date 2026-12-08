@@ -53,8 +53,6 @@ func podIndex(address netip.Addr) (int32, bool) {
 	return int32(binary.BigEndian.Uint32(at[:]) - binary.BigEndian.Uint32(base[:])), true //nolint:gosec // within a /15
 }
 
-// InternalNetwork is containers of a host in one workspace and the pods of
-// that workspace they reach by name.
 type InternalNetwork struct {
 	Workspace  identity.WorkspaceID
 	Containers []ContainerID
@@ -189,9 +187,6 @@ func pointPodAlias(ctx context.Context, q *Queries, workspace identity.Workspace
 	return nil
 }
 
-// PublishPodAlias runs in the transaction of the alias's owner and returns
-// the id the alias answers under on the TCP edge, which it keeps until it
-// is unpublished.
 func PublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) (uuid.UUID, error) {
 	id, err := New(tx).PublishPodAlias(ctx, PublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -228,18 +223,11 @@ func (e *Execution) PublishedPod(ctx context.Context, id uuid.UUID) (PodRoute, e
 	}, nil
 }
 
-// InternalNetworks lists the host's live containers that may reach pods
-// with the pods each reaches. A workspace's containers reach its pods and
-// its aliases; a database node's container reaches the aliases of its own
-// cluster and nothing else, so it is a network of its own. A pod is left
-// out when its name cannot be a host name or when another pod of the
-// workspace has the same name in lower case; the second result names those.
-func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) ([]InternalNetwork, []string, error) {
+func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (networks []InternalNetwork, unnamed []string, err error) {
 	dialers, err := e.queries.PodDialers(ctx, host.Ref())
 	if err != nil {
 		return nil, nil, fmt.Errorf("list pod dialers: %w", err)
 	}
-	var out []InternalNetwork
 	var clusters []*uuid.UUID
 	var workspaces []uuid.UUID
 	networksOf := map[uuid.UUID][]int{}
@@ -247,18 +235,18 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 		if !row.ReachesPods && row.Cluster == nil {
 			continue
 		}
-		last := len(out) - 1
-		if last < 0 || uuid.UUID(out[last].Workspace) != row.WorkspaceID || !sameCluster(clusters[last], row.Cluster) {
+		last := len(networks) - 1
+		if last < 0 || uuid.UUID(networks[last].Workspace) != row.WorkspaceID || !sameCluster(clusters[last], row.Cluster) {
 			if len(networksOf[row.WorkspaceID]) == 0 {
 				workspaces = append(workspaces, row.WorkspaceID)
 			}
-			out, clusters = append(out, InternalNetwork{Workspace: identity.WorkspaceID(row.WorkspaceID)}), append(clusters, row.Cluster)
+			networks, clusters = append(networks, InternalNetwork{Workspace: identity.WorkspaceID(row.WorkspaceID)}), append(clusters, row.Cluster)
 			last++
 			networksOf[row.WorkspaceID] = append(networksOf[row.WorkspaceID], last)
 		}
-		out[last].Containers = append(out[last].Containers, ContainerID(row.ID))
+		networks[last].Containers = append(networks[last].Containers, ContainerID(row.ID))
 	}
-	if len(out) == 0 {
+	if len(networks) == 0 {
 		return nil, nil, nil
 	}
 	pods, err := e.queries.InternalPods(ctx, workspaces)
@@ -275,7 +263,6 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 			named[key{row.WorkspaceID, name}]++
 		}
 	}
-	var unnamed []string
 	for _, row := range pods {
 		name, ok := InternalName(row.App, row.Name)
 		if !ok || named[key{row.WorkspaceID, name}] > 1 {
@@ -284,11 +271,11 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 		}
 		for _, n := range networksOf[row.WorkspaceID] {
 			if clusters[n] == nil || sameCluster(clusters[n], row.Cluster) {
-				out[n].Pods = append(out[n].Pods, InternalPod{Name: name, Address: podAddress(row.Index)})
+				networks[n].Pods = append(networks[n].Pods, InternalPod{Name: name, Address: podAddress(row.Index)})
 			}
 		}
 	}
-	return out, unnamed, nil
+	return networks, unnamed, nil
 }
 
 func sameCluster(a, b *uuid.UUID) bool {

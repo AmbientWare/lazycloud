@@ -17,6 +17,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/batch"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -133,77 +134,49 @@ func (e *Edge) queueRecord(rec requestRecord) {
 }
 
 func (e *Edge) writeRequests(ctx context.Context) {
-	flush := time.NewTicker(e.requestFlush)
-	defer flush.Stop()
-	prune := time.NewTicker(pruneInterval)
-	defer prune.Stop()
-	batch := make([]requestRecord, 0, requestBatch)
-	soonTimer := time.NewTimer(time.Hour)
-	soonTimer.Stop()
-	defer soonTimer.Stop()
-	var soon <-chan time.Time
+	records := make([]requestRecord, 0, requestBatch)
 	var retryAt time.Time
+	prunedAt := time.Now()
 	tcp := map[periodKey]int64{}
-	write := func(ctx context.Context) {
+	take := func(rec requestRecord) (time.Duration, bool) {
+		records = append(records, rec)
+		if len(records) >= requestBatch {
+			return 0, true
+		}
+		return callbackFlush, rec.callback
+	}
+	write := func(ctx context.Context, final bool) {
+		if final {
+			retryAt = time.Time{}
+		} else if time.Since(prunedAt) >= pruneInterval {
+			e.prune(ctx)
+			prunedAt = time.Now()
+		}
 		period := time.Now().UTC().Truncate(billing.MeteringPeriod)
 		for key, sent := range e.tcpFlows.drain() {
 			tcp[periodKey{key, period}] += sent
 		}
-		if len(batch)+len(tcp) == 0 || time.Now().Before(retryAt) {
+		if len(records)+len(tcp) == 0 || time.Now().Before(retryAt) {
 			return
 		}
-		if err := e.insertRequests(ctx, batch, tcp); err != nil {
+		if err := e.insertRequests(ctx, records, tcp); err != nil {
 			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(batch), "error", err)
+				e.logger.WarnContext(ctx, "write request records; retrying", "records", len(records), "error", err)
 			}
 			retryAt = time.Now().Add(e.requestFlush)
-			if over := len(batch) - requestQueue; over > 0 {
-				batch = append(batch[:0], batch[over:]...)
+			if over := len(records) - requestQueue; over > 0 {
+				records = append(records[:0], records[over:]...)
 				e.droppedRecords.Add(int64(over))
 			}
 			return
 		}
-		batch = batch[:0]
+		records = records[:0]
 		clear(tcp)
 		if dropped := e.droppedRecords.Swap(0); dropped > 0 {
 			e.logger.WarnContext(ctx, "request records dropped", "records", dropped)
 		}
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalFlush)
-			defer cancel()
-			for {
-				select {
-				case rec := <-e.records:
-					batch = append(batch, rec)
-					continue
-				default:
-				}
-				break
-			}
-			retryAt = time.Time{}
-			write(final)
-			return
-		case rec := <-e.records:
-			batch = append(batch, rec)
-			if len(batch) >= requestBatch {
-				write(ctx)
-				soon = nil
-			} else if rec.callback && soon == nil {
-				soonTimer.Reset(callbackFlush)
-				soon = soonTimer.C
-			}
-		case <-soon:
-			soon = nil
-			write(ctx)
-		case <-flush.C:
-			write(ctx)
-		case <-prune.C:
-			e.prune(ctx)
-		}
-	}
+	batch.Run(ctx, e.records, e.requestFlush, finalFlush, take, write)
 }
 
 func (e *Edge) prune(ctx context.Context) {

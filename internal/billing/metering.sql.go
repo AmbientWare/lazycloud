@@ -51,6 +51,7 @@ with report as (
     select r.container_id, r.counter_id, r.bytes, r.bytes
     from report r
     join containers c on c.id = r.container_id and c.host_id = r.host_id and c.billing_owner = 'platform_fleet'
+    order by r.container_id
     on conflict (container_id) do update
     set counter_id = excluded.counter_id, bytes = excluded.bytes,
         added = case when excluded.counter_id = e.counter_id then excluded.bytes - e.bytes else excluded.bytes end
@@ -81,13 +82,6 @@ type AdvanceEgressCountersRow struct {
 	Bytes       int64
 }
 
-// Each report carries a counter's running total, so a counter's row only
-// moves forward: a total it already holds or one from an earlier counter
-// adds nothing, and a later counter starts again from zero. Only a
-// container of the platform's fleet on the host that reported it counts.
-// The upsert serializes reports of one container, so what each adds is
-// read from the row it left. The result is what the advance added per
-// workload.
 func (q *Queries) AdvanceEgressCounters(ctx context.Context, arg AdvanceEgressCountersParams) ([]AdvanceEgressCountersRow, error) {
 	rows, err := q.db.Query(ctx, advanceEgressCounters,
 		arg.ContainerIds,

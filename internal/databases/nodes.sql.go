@@ -11,41 +11,22 @@ import (
 	"github.com/google/uuid"
 )
 
-const adoptPrimary = `-- name: AdoptPrimary :one
-update databases d
-set primary_id = d.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
-where d.id = $1 and d.replica_of is null and d.deleted_at is null and d.primary_id = $2::uuid
-  and d.cluster_epoch = $3
-returning d.cluster_epoch
-`
-
-type AdoptPrimaryParams struct {
-	ID            uuid.UUID
-	FromPrimaryID uuid.UUID
-	Epoch         int64
-}
-
-func (q *Queries) AdoptPrimary(ctx context.Context, arg AdoptPrimaryParams) (int64, error) {
-	row := q.db.QueryRow(ctx, adoptPrimary, arg.ID, arg.FromPrimaryID, arg.Epoch)
-	var cluster_epoch int64
-	err := row.Scan(&cluster_epoch)
-	return cluster_epoch, err
-}
-
 const clusterNodes = `-- name: ClusterNodes :many
 select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, (f.id = root.primary_id)::bool as is_primary,
        f.desired_state, f.size, f.volume_state, f.volume_target_gib, f.region, f.zone,
        (f.replica_of is not null)::bool as replica,
        (n.place_region is not null)::bool as placed,
        exists (select 1 from pod_addresses a
-               where a.workspace_id = root.workspace_id and a.alias = root.name || '-ro'
+               where a.workspace_id = root.workspace_id and a.alias = $1::text
                  and a.workload_id = f.workload_id)::bool as reads_here,
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
-       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $1::float8), false)::bool as host_silent,
-       coalesce(greatest(extract(epoch from h.last_seen_at + make_interval(secs => $1::float8) - now()), 0),
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $2::float8)
+                and host_silence_counts_at($3::float8, $4::float8) < now(), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $2::float8),
+                                                     host_silence_counts_at($3::float8, $4::float8)) - now()), 0),
                 0)::float8 as silent_in_seconds,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
@@ -62,13 +43,16 @@ left join lateral (
 ) serving on true
 left join hosts h on h.id = serving.host_id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = serving.id
-where root.id = $2 and root.replica_of is null and root.deleted_at is null
+where root.id = $5 and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id
 `
 
 type ClusterNodesParams struct {
-	SilentSeconds float64
-	ID            uuid.UUID
+	ReadAlias        string
+	SilentSeconds    float64
+	HeartbeatSeconds float64
+	ServingSeconds   float64
+	ID               uuid.UUID
 }
 
 type ClusterNodesRow struct {
@@ -99,7 +83,13 @@ type ClusterNodesRow struct {
 }
 
 func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
-	rows, err := q.db.Query(ctx, clusterNodes, arg.SilentSeconds, arg.ID)
+	rows, err := q.db.Query(ctx, clusterNodes,
+		arg.ReadAlias,
+		arg.SilentSeconds,
+		arg.HeartbeatSeconds,
+		arg.ServingSeconds,
+		arg.ID,
+	)
 	if err != nil {
 		return nil, err
 	}

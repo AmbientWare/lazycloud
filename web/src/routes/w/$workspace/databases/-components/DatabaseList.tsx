@@ -23,19 +23,10 @@ import {
   databasesQueryOptions,
 } from "@/lib/queries/databases";
 
-import { CreateDatabaseDialog } from "./CreateDatabaseDialog";
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
 import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
 
-export function DatabaseList({
-  workspace,
-  creating,
-  onCreatingChange,
-}: {
-  workspace: string;
-  creating: boolean;
-  onCreatingChange: (open: boolean) => void;
-}) {
+export function DatabaseList({ workspace }: { workspace: string }) {
   const query = useQuery(databasesQueryOptions(workspace));
   const backups = useQuery(databaseBackupsQueryOptions(workspace, null));
   const options = useQuery(databaseOptionsQueryOptions(workspace));
@@ -103,9 +94,6 @@ export function DatabaseList({
           ) : null}
         </>
       )}
-      {creating ? (
-        <CreateDatabaseDialog workspace={workspace} onClose={() => onCreatingChange(false)} />
-      ) : null}
     </ContentTransition>
   );
 }

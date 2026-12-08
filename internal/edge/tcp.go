@@ -220,7 +220,6 @@ type egressKey struct {
 	workspace, app, workload uuid.UUID
 }
 
-// tcpFlow counts what one relayed connection sent its client.
 type tcpFlow struct {
 	key  egressKey
 	sent atomic.Int64
@@ -237,8 +236,6 @@ func (c *countedConn) Write(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.Copy passes the connection's own error on.
 }
 
-// tcpFlows holds the open connections and what closed ones sent since the
-// last drain.
 type tcpFlows struct {
 	mu     sync.Mutex
 	live   map[*tcpFlow]struct{}
@@ -268,7 +265,6 @@ func (f *tcpFlows) close(flow *tcpFlow) {
 	}
 }
 
-// drain takes what every connection sent since the last drain.
 func (f *tcpFlows) drain() map[egressKey]int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

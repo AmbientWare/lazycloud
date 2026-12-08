@@ -74,16 +74,10 @@ type Config struct {
 	// Observability stores container metrics and start stages; nil drops
 	// them.
 	Observability *observability.Observability
-	// Egress records the internet egress hosts count for their containers;
-	// nil drops it.
-	Egress *billing.HostEgress
+	Egress        *billing.HostEgress
 	// SSH holds the keys of pods that serve SSH.
-	SSH *execution.SSHKeys
-	// Databases answers database nodes; nil serves none. With it the
-	// listener must also listen on databases.Channel.
-	Databases *databases.Databases
-	// DatabaseNodeHold is how long a database node's report waits for a
-	// changed directive; DatabaseNodeHold in production.
+	SSH              *execution.SSHKeys
+	Databases        *databases.Databases
 	DatabaseNodeHold time.Duration
 	// Registerer takes the host service's metrics; nil leaves them
 	// unregistered.
@@ -134,8 +128,7 @@ type Server struct {
 }
 
 // NewServer returns the host service. listener must listen on
-// database.ChannelHost, database.ChannelPodNames and database.ChannelClaim,
-// and on databases.Channel when config.Databases is set.
+// database.ChannelHost, database.ChannelPodNames and database.ChannelClaim.
 func NewServer(c *compute.Compute, e *execution.Execution, s *storage.Storage, im *images.Images, listener *database.Listener, config Config, logger *slog.Logger) (*Server, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err

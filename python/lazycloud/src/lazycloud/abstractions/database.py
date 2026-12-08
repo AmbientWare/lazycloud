@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 DEFAULT_DATABASE_SIZE = "small"
 READY_POLL_SECONDS = 2.0
 REPLICA_COUNTS = (0, 1)
-REPLICA_ZONES = ("same", "different")
 
 _GIB = 1024**3
 
@@ -97,7 +96,6 @@ def database_request(
         CreateDatabaseRequest,
         DatabaseEngine,
         DatabaseMode,
-        DatabaseReplicaZone,
     )
 
     request = CreateDatabaseRequest(name=name, size=size)
@@ -105,7 +103,7 @@ def database_request(
         request.volume_gib = volume_gib
     if replicas:
         request.replicas = replicas
-        request.replica_zone = DatabaseReplicaZone(replica_zone)
+        request.replica_zone = _replica_zone(replica_zone)
     if public:
         request.public = True
     if restore_from is not None:
@@ -122,7 +120,7 @@ def database_update_request(
     *, replicas: int | None = None, replica_zone: str | None = None, public: bool | None = None
 ) -> api.UpdateDatabaseRequest:
     """The request that adds or removes a replica, or opens or closes the public address."""
-    from lazycloud.contracts.api import DatabaseReplicaZone, UpdateDatabaseRequest
+    from lazycloud.contracts.api import UpdateDatabaseRequest
 
     if replicas is None and public is None:
         raise ValueError("a database update names replicas, public or both")
@@ -132,7 +130,7 @@ def database_update_request(
     if replicas is not None:
         request.replicas = _replica_count(replicas)
     if replica_zone is not None:
-        request.replica_zone = DatabaseReplicaZone(_replica_zone(replica_zone))
+        request.replica_zone = _replica_zone(replica_zone)
     if public is not None:
         request.public = public
     return request
@@ -546,10 +544,14 @@ def _replica_count(replicas: int) -> int:
     return replicas
 
 
-def _replica_zone(zone: str) -> str:
-    if zone not in REPLICA_ZONES:
-        raise ValueError(f"database replica zone must be same or different, not {zone!r}")
-    return zone
+def _replica_zone(zone: str) -> api.DatabaseReplicaZone:
+    from lazycloud.contracts.api import DatabaseReplicaZone
+
+    try:
+        return DatabaseReplicaZone(zone)
+    except ValueError:
+        choices = " or ".join(choice.value for choice in DatabaseReplicaZone)
+        raise ValueError(f"database replica zone must be {choices}, not {zone!r}") from None
 
 
 @contextmanager

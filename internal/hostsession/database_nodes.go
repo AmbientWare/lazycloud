@@ -13,14 +13,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// DatabaseNodeHold is how long DatabaseNode keeps a report whose node
-// already holds its directive before answering with the same one.
 const DatabaseNodeHold = 20 * time.Second
 
-// DatabaseNode records a database node's report and answers with its
-// directive: at once when the node holds another or its request to rebuild
-// was recorded, otherwise when a databases.Channel notification of the
-// node's database changes it or Config.DatabaseNodeHold ends.
 func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
 	owner := s.config.Databases
 	if owner == nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
@@ -54,6 +55,8 @@ var ErrNameTooLongForReplica error = &apitypes.Error{
 	Message: fmt.Sprintf("a database with a replica has a name of at most %d characters, so its read address fits in a host name", maxReplicatedName),
 }
 
+func readAlias(name string) string { return name + readAliasSuffix }
+
 func aloneSync(engine apitypes.DatabaseEngine) *SyncState {
 	if engine != apitypes.Postgres {
 		return nil
@@ -76,14 +79,12 @@ func replicaZone(zone *ReplicaZone) (ReplicaZone, error) {
 }
 
 type Node struct {
-	ID        ID
-	Name      string
-	Role      Role
-	Workload  control.WorkloadID
-	Container *execution.ContainerID
-	Volume    *Volume
-	// Region and Zone are where the node's volume is, or its launched host
-	// when it has no volume, and nil until one of them has a place.
+	ID           ID
+	Name         string
+	Role         Role
+	Workload     control.WorkloadID
+	Container    *execution.ContainerID
+	Volume       *Volume
 	Region, Zone *string
 	Status       Status
 	Streaming    bool
@@ -140,7 +141,10 @@ type cluster struct {
 }
 
 func (d *Databases) cluster(ctx context.Context, q *Queries, root LockDatabaseRow) (cluster, error) {
-	rows, err := q.ClusterNodes(ctx, ClusterNodesParams{ID: root.ID, SilentSeconds: compute.SilentAfter.Seconds()})
+	rows, err := q.ClusterNodes(ctx, ClusterNodesParams{
+		ID: root.ID, ReadAlias: readAlias(root.Name), SilentSeconds: compute.SilentAfter.Seconds(),
+		HeartbeatSeconds: compute.ServerHeartbeatFresh.Seconds(), ServingSeconds: compute.HostsReconnected.Seconds(),
+	})
 	if err != nil {
 		return cluster{}, fmt.Errorf("read the nodes of database %s: %w", root.ID, err)
 	}
@@ -252,8 +256,7 @@ func (c cluster) silentIn() (time.Duration, bool) {
 
 type ClusterPass struct {
 	Settled int
-	// Again is zero when no failover waits for a host to miss a report.
-	Again time.Time
+	Again   *time.Time
 }
 
 // SettleClusters reads every database with a replica without a lock and
@@ -262,6 +265,7 @@ type ClusterPass struct {
 func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (ClusterPass, error) {
 	var out ClusterPass
 	var after uuid.UUID
+	var again time.Time
 	for ctx.Err() == nil {
 		rows, err := d.queries.Clusters(ctx, ClustersParams{After: after, MaxRows: passBatch})
 		if err != nil {
@@ -280,8 +284,8 @@ func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (Cl
 			if settled {
 				out.Settled++
 			}
-			if at := time.Now().Add(wait); wait > 0 && (out.Again.IsZero() || at.Before(out.Again)) {
-				out.Again = at
+			if wait > 0 {
+				again = pick.EarlierSet(again, time.Now().Add(wait))
 			}
 		}
 		if len(rows) < passBatch {
@@ -289,6 +293,7 @@ func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (Cl
 		}
 		after = rows[len(rows)-1].ID
 	}
+	out.Again = pick.NilIfZero(again)
 	return out, nil
 }
 
@@ -363,7 +368,7 @@ func (d *Databases) promote(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	if err := q.ForgetStreaming(ctx, c.root.ID); err != nil {
 		return fmt.Errorf("forget what the nodes of database %s streamed: %w", c.root.ID, err)
 	}
-	for _, alias := range []string{c.root.Name, c.root.Name + readAliasSuffix} {
+	for _, alias := range []string{c.root.Name, readAlias(c.root.Name)} {
 		if err := execution.RepointPodAlias(ctx, tx, c.workspace(), alias, to.WorkloadID); err != nil {
 			return err
 		}
@@ -376,7 +381,7 @@ func (c cluster) routeReads(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if c.root.Replicas == 0 || to.ReadsHere {
 		return false, nil
 	}
-	return true, execution.RepointPodAlias(ctx, tx, c.workspace(), c.root.Name+readAliasSuffix, to.WorkloadID)
+	return true, execution.RepointPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name), to.WorkloadID)
 }
 
 func (d *Databases) placeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
@@ -420,10 +425,7 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 }
 
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size compute.DatabaseSize) error {
-	e, err := engineAt(apitypes.DatabaseEngine(c.root.Engine), c.root.MajorVersion)
-	if errors.Is(err, ErrNoEngineImage) {
-		return &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(c.root.Engine, c.root.MajorVersion)}
-	}
+	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return err
 	}
@@ -484,7 +486,7 @@ func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, works
 	if err := q.SetReplicas(ctx, SetReplicasParams{ID: r.root, Replicas: 1, ReplicaZone: string(r.zone)}); err != nil {
 		return fmt.Errorf("record the replica of database %s: %w", r.name, err)
 	}
-	alias := r.name + readAliasSuffix
+	alias := readAlias(r.name)
 	read, err := hostOf(alias)
 	if err != nil {
 		return err
@@ -550,7 +552,7 @@ func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c 
 		return err
 	}
 	if !c.primary.ReadsHere {
-		if err := execution.RepointPodAlias(ctx, tx, c.workspace(), c.root.Name+readAliasSuffix, c.primary.WorkloadID); err != nil {
+		if err := execution.RepointPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name), c.primary.WorkloadID); err != nil {
 			return err
 		}
 	}
@@ -577,7 +579,7 @@ func (d *Databases) adoptPrimary(ctx context.Context, tx pgx.Tx, q *Queries, c c
 	if err := compute.ExchangeDatabaseHosts(ctx, tx, root, row); err != nil {
 		return err
 	}
-	_, err := q.AdoptPrimary(ctx, AdoptPrimaryParams{ID: root, FromPrimaryID: row, Epoch: c.root.ClusterEpoch})
+	_, err := q.SetPrimary(ctx, SetPrimaryParams{ID: root, FromPrimaryID: row, PrimaryID: root, Epoch: c.root.ClusterEpoch})
 	if err != nil {
 		return fmt.Errorf("make database %s its own primary: %w", root, err)
 	}

@@ -42,9 +42,8 @@ type DatabaseHostFailure struct {
 	RetryAt  time.Time
 }
 
-// ExchangeDatabaseHosts runs in the transaction that exchanges what database
-// nodes a and b run. hosts_database is a unique index, which Postgres checks
-// row by row, so a's hosts name no database while b's move.
+// hosts_database is a unique index, which Postgres checks row by row, so
+// a's hosts name no database while b's move.
 func ExchangeDatabaseHosts(ctx context.Context, tx pgx.Tx, a, b uuid.UUID) error {
 	q := New(tx)
 	held, err := q.DetachDatabaseHosts(ctx, &a)

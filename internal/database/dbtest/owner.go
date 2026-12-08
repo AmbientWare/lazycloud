@@ -85,9 +85,7 @@ type Database struct {
 	// database's own: its engine, and durable when it has a volume.
 	Spec apitypes.WorkloadSpec
 	// Volume is the block volume of a durable database; nil makes a cache.
-	Volume *BlockVolume
-	// ReplicaOf makes the row a replica node of that database, which has
-	// no name of its own; nil makes a database with its name as its alias.
+	Volume    *BlockVolume
 	ReplicaOf *uuid.UUID
 }
 
@@ -107,9 +105,6 @@ type DatabaseRows struct {
 	ID, App, Workload, Release, Volume uuid.UUID
 }
 
-// NewDatabase inserts a managed database as its owners leave one: a pod
-// workload, a databases row, its alias and, for a durable one, its block
-// volume.
 func NewDatabase(t testing.TB, pool *pgxpool.Pool, d Database) DatabaseRows {
 	t.Helper()
 	var rows DatabaseRows

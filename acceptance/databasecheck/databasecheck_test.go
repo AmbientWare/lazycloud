@@ -3,11 +3,9 @@
 // Package databasecheck checks managed databases on a running platform
 // whose fleet is real EC2: a database reaches ready on its own host and
 // another workload of the workspace reaches it by name, a stop is clean,
-// data outlives its host, a database with a replica keeps every confirmed
-// write through the loss of either node and a resize and answers this
-// machine at its public address throughout, and a backup restores into a new
-// database. It drives the public API only, and ends a database's instance
-// through EC2 as a failed machine would. It creates paid hosts, volumes and
+// data outlives its host, and a backup restores into a new database. It
+// drives the public API only, and ends a database's instance through EC2
+// as a failed machine would. It creates paid hosts, volumes and
 // snapshots and deletes what it made; run it only with the owner's approval.
 //
 // It needs a platform whose presigned upload URLs and TCP edge this machine
@@ -374,9 +372,6 @@ func (c *check) syncedAnd(id uuid.UUID, what string, also func(apitypes.Database
 	return db
 }
 
-// outside connects from this machine to the URL a public secret holds until
-// the database there holds note, which it first stores when store is set,
-// and returns every note stored that way.
 func (c *check) outside(what, secret, note string, store bool) []string {
 	c.t.Helper()
 	var held apitypes.SecretValue
@@ -618,9 +613,6 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 		if before.Host != *db.ReadHost {
 			t.Fatalf("the read secret names %s; the database's read host is %s", before.Host, *db.ReadHost)
 		}
-		// An instance's tag holds its node's id, and the API gives only the
-		// first node's: the database's own. That node is the primary until
-		// the first failover and the standby once it returns.
 		instance, found := c.instance(db)
 		if !found {
 			t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)

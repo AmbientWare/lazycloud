@@ -70,10 +70,9 @@ type Pass struct {
 }
 
 // TakeBackups asks storage for a backup of every serving durable database
-// whose latest is older than Config.BackupEvery, taken from the volume of
-// the node that is primary, then ends each backup a newer ready one of the
-// same database replaces unless the database is failed, whose newer backup
-// may hold what broke it. Each request runs under its database's row
+// whose latest is older than Config.BackupEvery, then ends each backup a
+// newer ready one replaces unless the database is failed, whose newer
+// backup may hold what broke it. Each request runs under its database's row
 // lock and reads again there whether one is still due, which holds two
 // invariants however many schedulers run: a database is asked for one
 // backup per interval, and for none after its deletion. The pass holds no

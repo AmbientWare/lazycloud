@@ -117,13 +117,14 @@ from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
 left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
-left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
-where f.workspace_id = $1 and f.id = $2 and f.replica_of is null
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || $1::text
+where f.workspace_id = $2 and f.id = $3 and f.replica_of is null
 `
 
 type DatabaseFactsParams struct {
-	WorkspaceID uuid.UUID
-	ID          uuid.UUID
+	ReadAliasSuffix string
+	WorkspaceID     uuid.UUID
+	ID              uuid.UUID
 }
 
 type DatabaseFactsRow struct {
@@ -135,7 +136,7 @@ type DatabaseFactsRow struct {
 }
 
 func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (DatabaseFactsRow, error) {
-	row := q.db.QueryRow(ctx, databaseFacts, arg.WorkspaceID, arg.ID)
+	row := q.db.QueryRow(ctx, databaseFacts, arg.ReadAliasSuffix, arg.WorkspaceID, arg.ID)
 	var i DatabaseFactsRow
 	err := row.Scan(
 		&i.DatabaseFact.ID,
@@ -714,18 +715,19 @@ from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
 left join pod_addresses pub on pub.workspace_id = f.workspace_id and pub.alias = f.name
-left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || '-ro'
-where f.workspace_id = $1 and f.name > $2 and f.replica_of is null
-  and ($3::text is null or f.name = $3::text)
+left join pod_addresses ro on ro.workspace_id = f.workspace_id and ro.alias = f.name || $1::text
+where f.workspace_id = $2 and f.name > $3 and f.replica_of is null
+  and ($4::text is null or f.name = $4::text)
 order by f.name
-limit $4
+limit $5
 `
 
 type WorkspaceDatabaseFactsParams struct {
-	WorkspaceID uuid.UUID
-	AfterName   string
-	Name        *string
-	MaxRows     int32
+	ReadAliasSuffix string
+	WorkspaceID     uuid.UUID
+	AfterName       string
+	Name            *string
+	MaxRows         int32
 }
 
 type WorkspaceDatabaseFactsRow struct {
@@ -738,6 +740,7 @@ type WorkspaceDatabaseFactsRow struct {
 
 func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatabaseFactsParams) ([]WorkspaceDatabaseFactsRow, error) {
 	rows, err := q.db.Query(ctx, workspaceDatabaseFacts,
+		arg.ReadAliasSuffix,
 		arg.WorkspaceID,
 		arg.AfterName,
 		arg.Name,

@@ -809,8 +809,6 @@ func (s *hostServer) databaseDirective() *hostproto.DatabaseNodeDirective {
 	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY}
 }
 
-// DatabaseNode answers at once a report that does not hold the directive,
-// and holds one that does until its caller leaves, as the server does.
 func (s *hostServer) DatabaseNode(ctx context.Context, r *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
 	s.view.fold(func() { s.view.nodeReports = append(s.view.nodeReports, r) })
 	if r.GetHeld().GetEpoch() == s.databaseDirective().GetEpoch() {

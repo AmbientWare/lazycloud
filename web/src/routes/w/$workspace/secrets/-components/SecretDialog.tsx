@@ -12,8 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Schemas } from "@/lib/api/client";
-import { setSecret } from "@/lib/queries/storage";
-import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
+import { refreshSecrets, setSecret } from "@/lib/queries/storage";
 
 export function SecretDialog({
   workspace,
@@ -33,9 +32,7 @@ export function SecretDialog({
         ? setSecret(workspace, secret.name, value, true)
         : setSecret(workspace, name.trim(), value, false),
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: workspaceQueryKeys.storage.secrets(workspace),
-      });
+      void refreshSecrets(queryClient, workspace);
       onClose();
     },
   });

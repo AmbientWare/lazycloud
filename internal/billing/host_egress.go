@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/AmbientWare/lazycloud/internal/batch"
 )
 
 const (
@@ -20,9 +22,6 @@ const (
 	hostEgressFinalFlush = 5 * time.Second
 )
 
-// EgressCount is a host's running total of the internet traffic one of its
-// containers sent, as counted by one counter. A host starts a new counter,
-// with a later time-ordered id, whenever its count starts again from zero.
 type EgressCount struct {
 	Host      uuid.UUID
 	Container uuid.UUID
@@ -30,9 +29,6 @@ type EgressCount struct {
 	Bytes     uint64
 }
 
-// HostEgress records the egress hosts count for their containers. Counts
-// are totals, so a report repeated or arriving after a later one adds
-// nothing, and one dropped is covered by the next.
 type HostEgress struct {
 	pool    *pgxpool.Pool
 	reports chan []EgressCount
@@ -43,8 +39,6 @@ func NewHostEgress(pool *pgxpool.Pool, logger *slog.Logger) *HostEgress {
 	return &HostEgress{pool: pool, reports: make(chan []EgressCount, hostEgressQueue), logger: logger}
 }
 
-// Offer queues a host's counts without waiting and reports false when the
-// queue is full and they were dropped.
 func (h *HostEgress) Offer(counts []EgressCount) bool {
 	if len(counts) == 0 {
 		return true
@@ -57,13 +51,9 @@ func (h *HostEgress) Offer(counts []EgressCount) bool {
 	}
 }
 
-// Run records queued counts until ctx ends, one transaction per flush
-// across every host, then records what is still queued.
 func (h *HostEgress) Run(ctx context.Context) error {
-	ticker := time.NewTicker(hostEgressFlush)
-	defer ticker.Stop()
 	pending := map[uuid.UUID]EgressCount{}
-	take := func(counts []EgressCount) {
+	take := func(counts []EgressCount) (time.Duration, bool) {
 		for _, c := range counts {
 			held, ok := pending[c.Container]
 			if !ok && len(pending) >= maxHostEgressPending {
@@ -73,8 +63,9 @@ func (h *HostEgress) Run(ctx context.Context) error {
 				pending[c.Container] = c
 			}
 		}
+		return 0, false
 	}
-	flush := func(ctx context.Context) {
+	flush := func(ctx context.Context, _ bool) {
 		if len(pending) == 0 {
 			return
 		}
@@ -86,28 +77,8 @@ func (h *HostEgress) Run(ctx context.Context) error {
 		}
 		clear(pending)
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			for {
-				select {
-				case counts := <-h.reports:
-					take(counts)
-					continue
-				default:
-				}
-				break
-			}
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostEgressFinalFlush)
-			flush(final)
-			cancel()
-			return nil
-		case counts := <-h.reports:
-			take(counts)
-		case <-ticker.C:
-			flush(ctx)
-		}
-	}
+	batch.Run(ctx, h.reports, hostEgressFlush, hostEgressFinalFlush, take, flush)
+	return nil
 }
 
 func later(c, than EgressCount) bool {
@@ -126,8 +97,6 @@ func (h *HostEgress) record(ctx context.Context, pending map[uuid.UUID]EgressCou
 		p.Bytes = append(p.Bytes, int64(min(c.Bytes, math.MaxInt64)))
 	}
 	now := time.Now()
-	// The counters advance with the egress they add, so a flush written
-	// again after a failure adds nothing twice.
 	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		rows, err := New(tx).AdvanceEgressCounters(ctx, p)
 		if err != nil {

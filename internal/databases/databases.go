@@ -77,11 +77,8 @@ type Config struct {
 	DefaultVolumeGiB             int32
 	VolumeIOPS, VolumeThroughput int32
 	BackupEvery, BackupRetry     time.Duration
-	// SyncLagBytes is how far behind a streaming Postgres standby may be
-	// when its primary is asked to require it for every commit.
-	SyncLagBytes int64
-	// Public is where the TCP edge answers; nil on a server that runs none.
-	Public *edge.TCPAddress
+	SyncLagBytes                 int64
+	Public                       *edge.TCPAddress
 }
 
 // DefaultConfig provisions volumes at the gp3 baseline, which costs nothing
@@ -135,11 +132,9 @@ type Database struct {
 	ReadHost     *string
 	Primary      ID
 	// SyncState is nil for Valkey, whose replication is asynchronous.
-	SyncState    *SyncState
-	ClusterEpoch int64
-	Public       bool
-	// The public hosts and port are nil on a server that runs no TCP edge,
-	// such as the scheduler.
+	SyncState                  *SyncState
+	ClusterEpoch               int64
+	Public                     bool
 	PublicHost, PublicReadHost *string
 	PublicPort                 *int
 }
@@ -155,9 +150,8 @@ type CreateRequest struct {
 	Size   string
 	Mode   Mode
 	// VolumeGiB is nil for Config.DefaultVolumeGiB, and for a cache.
-	VolumeGiB *int32
-	Replicas  int
-	// ReplicaZone is where a replica goes; nil is ReplicaZoneSame.
+	VolumeGiB   *int32
+	Replicas    int
 	ReplicaZone *ReplicaZone
 	Public      bool
 }
@@ -173,11 +167,9 @@ type RestoreRequest struct {
 }
 
 type UpdateRequest struct {
-	Size      *string
-	VolumeGiB *int32
-	Replicas  *int
-	// ReplicaZone is where a replica this update adds goes; nil is
-	// ReplicaZoneSame. A replica's zone is fixed once it exists.
+	Size        *string
+	VolumeGiB   *int32
+	Replicas    *int
 	ReplicaZone *ReplicaZone
 	Public      *bool
 }
@@ -352,9 +344,11 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read database name: %w", err)
 		}
-		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{
-			Workspace: uuid.UUID(workspace), VolumeGiB: int64(p.volumeGiB) * int64(1+p.replicas),
-		}); err != nil {
+		admit := billing.DatabaseRequest{Workspace: uuid.UUID(workspace)}
+		if p.durable {
+			admit.VolumeGiB = new(int64(p.volumeGiB) * int64(1+p.replicas))
+		}
+		if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 			return err
 		}
 		mode, volume := ModeCache, (*uuid.UUID)(nil)
@@ -413,23 +407,17 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	return d.Get(ctx, workspace, ID(id))
 }
 
-type facts struct {
-	root, primary          DatabaseFact
-	resizeTo               *string
-	publicID, publicReadID *uuid.UUID
-}
-
 func (d *Databases) Get(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
-	row, err := d.queries.DatabaseFacts(ctx, DatabaseFactsParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
+	row, err := d.queries.DatabaseFacts(ctx, DatabaseFactsParams{
+		WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id), ReadAliasSuffix: readAliasSuffix,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Database{}, ErrNotFound
 	}
 	if err != nil {
 		return Database{}, fmt.Errorf("read database: %w", err)
 	}
-	views, err := d.views(ctx, []facts{{
-		root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo, publicID: row.PublicID, publicReadID: row.PublicReadID,
-	}})
+	views, err := d.views(ctx, []DatabaseFactsRow{row})
 	if err != nil {
 		return Database{}, err
 	}
@@ -444,31 +432,31 @@ func (d *Databases) List(ctx context.Context, workspace identity.WorkspaceID, na
 		return Page{}, err
 	}
 	size := database.PageSize[int32](limit)
-	rows, err := d.queries.WorkspaceDatabaseFacts(ctx, WorkspaceDatabaseFactsParams{WorkspaceID: uuid.UUID(workspace), Name: name, AfterName: after, MaxRows: size + 1})
+	rows, err := d.queries.WorkspaceDatabaseFacts(ctx, WorkspaceDatabaseFactsParams{
+		WorkspaceID: uuid.UUID(workspace), Name: name, AfterName: after, MaxRows: size + 1, ReadAliasSuffix: readAliasSuffix,
+	})
 	if err != nil {
 		return Page{}, fmt.Errorf("list databases: %w", err)
 	}
 	rows, more := database.Page(rows, size)
-	all := make([]facts, len(rows))
+	all := make([]DatabaseFactsRow, len(rows))
 	for n, row := range rows {
-		all[n] = facts{
-			root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo, publicID: row.PublicID, publicReadID: row.PublicReadID,
-		}
+		all[n] = DatabaseFactsRow(row)
 	}
 	page := Page{}
 	if page.Databases, err = d.views(ctx, all); err != nil {
 		return Page{}, err
 	}
 	if more {
-		page.NextCursor = new(apitypes.EncodeCursor(all[len(all)-1].root.Name))
+		page.NextCursor = new(apitypes.EncodeCursor(all[len(all)-1].DatabaseFact.Name))
 	}
 	return page, nil
 }
 
-func (d *Databases) views(ctx context.Context, all []facts) ([]Database, error) {
+func (d *Databases) views(ctx context.Context, all []DatabaseFactsRow) ([]Database, error) {
 	primaries := make([]DatabaseFact, len(all))
 	for n, f := range all {
-		primaries[n] = f.primary
+		primaries[n] = f.DatabaseFact_2
 	}
 	statuses, err := d.statuses(ctx, primaries)
 	if err != nil {
@@ -483,8 +471,8 @@ func (d *Databases) views(ctx context.Context, all []facts) ([]Database, error) 
 	return out, nil
 }
 
-func (d *Databases) view(f facts, status Status) (Database, error) {
-	root, primary := f.root, f.primary
+func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
+	root, primary := f.DatabaseFact, f.DatabaseFact_2
 	e, err := engineOf(apitypes.DatabaseEngine(root.Engine))
 	if err != nil {
 		return Database{}, err
@@ -500,21 +488,21 @@ func (d *Databases) view(f facts, status Status) (Database, error) {
 		MajorVersion: int(root.MajorVersion), Mode: Mode(root.Mode), Size: primary.Size, Workload: control.WorkloadID(primary.WorkloadID),
 		Container: (*execution.ContainerID)(primary.ContainerID), Status: status, RestoredFrom: root.RestoredFrom, CreatedAt: root.CreatedAt,
 	}
-	if f.resizeTo != nil {
-		out.Size = *f.resizeTo
+	if f.ResizeTo != nil {
+		out.Size = *f.ResizeTo
 	}
 	if root.Replicas > 0 {
-		read, err := hostOf(root.Name + readAliasSuffix)
+		read, err := hostOf(readAlias(root.Name))
 		if err != nil {
 			return Database{}, err
 		}
 		out.ReadHost = &read
 	}
-	out.Public = f.publicID != nil
+	out.Public = f.PublicID != nil
 	if address, port, err := d.tcpEdge(); out.Public && err == nil {
-		out.PublicHost, out.PublicPort = new(address.Host(*f.publicID, e.port)), &port
-		if f.publicReadID != nil {
-			out.PublicReadHost = new(address.Host(*f.publicReadID, e.port))
+		out.PublicHost, out.PublicPort = new(address.Host(*f.PublicID, e.port)), &port
+		if f.PublicReadID != nil {
+			out.PublicReadHost = new(address.Host(*f.PublicReadID, e.port))
 		}
 	}
 	if size, ok := compute.DatabaseSizeNamed(out.Size); ok {
@@ -560,8 +548,6 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 			return Database{}, err
 		}
 	}
-	// The password is read before the transaction, which never waits for a
-	// second connection of the pool it holds one of.
 	password := ""
 	if req.Replicas != nil && *req.Replicas > 0 || req.Public != nil && *req.Public {
 		current, err := d.Get(ctx, workspace, id)
@@ -647,7 +633,7 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 		}
 		admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
 		if c.primary.BlockVolumeID != nil && (grow || add) {
-			admit.VolumeGiB = int64(volume) * int64(1+replicas)
+			admit.VolumeGiB = new(int64(volume) * int64(1+replicas))
 		}
 		if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 			return err
@@ -668,11 +654,15 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 			}
 		}
 		if add {
-			e, err := engineAt(apitypes.DatabaseEngine(row.Engine), row.MajorVersion)
-			if errors.Is(err, ErrNoEngineImage) {
-				return &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(row.Engine, row.MajorVersion)}
-			}
+			e, err := runnableEngine(row.Engine, row.MajorVersion)
 			if err != nil {
+				return err
+			}
+			running, err := sizeNamed(c.primary.Size)
+			if err != nil {
+				return err
+			}
+			if err := d.deployNode(ctx, tx, c, c.primary, running); err != nil {
 				return err
 			}
 			err = d.addReplica(ctx, tx, q, workspace, replica{
@@ -721,9 +711,6 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 	return d.Get(ctx, workspace, id)
 }
 
-// Start runs a stopped database again, primary first, and is the way back
-// for one that stopped starting after failed starts: execution gives it one
-// more start. A replica with no place yet starts when it gets one.
 func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
 	err := d.change(ctx, workspace, id, "start", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
 		c, err := d.cluster(ctx, q, row)
@@ -848,11 +835,8 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 			return Deleted{}, err
 		}
 	}
-	primary, read := outsides(row.Name)
-	for _, a := range []outside{primary, read} {
-		if err := d.closePublic(ctx, tx, workspace, a); err != nil {
-			return Deleted{}, err
-		}
+	if err := d.closeAllPublic(ctx, tx, workspace, row.Name); err != nil {
+		return Deleted{}, err
 	}
 	for _, n := range c.nodes() {
 		err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadDeleted)

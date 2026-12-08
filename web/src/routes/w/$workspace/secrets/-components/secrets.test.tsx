@@ -31,7 +31,7 @@ it("keeps a pending reveal masked during deletion and allows a fresh reveal afte
   vi.stubGlobal("fetch", () => response);
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(workspaceQueryKeys.storage.secrets("workspace"), [secret]);
-  render(<SecretList workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+  render(<SecretList workspace="workspace" />, {
     wrapper: queryClientWrapper(client),
   });
 
@@ -71,7 +71,7 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const queryKey = workspaceQueryKeys.storage.secrets("workspace");
   client.setQueryData(queryKey, [secret]);
-  render(<SecretList workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+  render(<SecretList workspace="workspace" />, {
     wrapper: queryClientWrapper(client),
   });
 
@@ -106,7 +106,7 @@ it("offers reveal on database secrets but not rotate or delete", async () => {
     secret,
     { ...secret, name: "LAZYCLOUD_DB_ORDERS_URL" },
   ]);
-  render(<SecretList workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+  render(<SecretList workspace="workspace" />, {
     wrapper: queryClientWrapper(client),
   });
 

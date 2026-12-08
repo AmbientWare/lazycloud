@@ -48,6 +48,10 @@ export function deleteSecret(workspace: string, name: string) {
   return ok(api.DELETE("/v1/workspaces/{workspace}/secrets/{secret}", secretPath(workspace, name)));
 }
 
+export function refreshSecrets(queryClient: QueryClient, workspace: string) {
+  return queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.storage.secrets(workspace) });
+}
+
 export function disksQueryOptions(workspace: string) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.storage.disks(workspace),

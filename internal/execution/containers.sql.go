@@ -32,10 +32,9 @@ func (q *Queries) ClearServedDatabaseStartFailures(ctx context.Context, arg Clea
 }
 
 const containerDatabase = `-- name: ContainerDatabase :one
-select coalesce(n.replica_of, n.id)::uuid as database_id
+select database_root(c.workload_id)::uuid as database_id
 from containers c
-join databases n on n.workload_id = c.workload_id and n.deleted_at is null
-where c.id = $1
+where c.id = $1 and database_root(c.workload_id) is not null
 `
 
 func (q *Queries) ContainerDatabase(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {

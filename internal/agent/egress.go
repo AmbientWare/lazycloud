@@ -22,9 +22,6 @@ const (
 	maxFinalEgressCounts = 4096
 )
 
-// fleetPrivateRanges are destinations that never leave the fleet's private
-// networks: this network, the private and shared ranges, loopback,
-// link-local (instance metadata), multicast and reserved.
 func fleetPrivateRanges() []netip.Prefix {
 	return []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
@@ -52,9 +49,6 @@ type egressCounters struct {
 	finals   []*hostproto.EgressCounter
 }
 
-// privateDestinations adds the networks of the host's own interfaces, which
-// hold its subnet of the cloud network and its bridges, to the ranges that
-// are always private.
 func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 	out := append([]netip.Prefix{hostproto.PodAddresses()}, fleetPrivateRanges()...)
 	for _, bridge := range bridges {
@@ -77,8 +71,7 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// addEgressCount counts what each workload container sends past the private
-// destinations. Traffic the host routes for a container passes the forward
+// Traffic the host routes for a container passes the forward
 // hook before Docker masquerades it, so its source is still the
 // container's address; what a container sends the host itself, such as pod
 // connections and the edge's tunnels, does not pass it.
@@ -107,8 +100,6 @@ func addEgressCount(conn *nftables.Conn, table *nftables.Table, workloads contai
 	return counted, nil
 }
 
-// count gives each container in sources a counter of its own and removes
-// those of containers no longer there, keeping their last totals to report.
 func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {
 	e := &f.egress
 	e.mu.Lock()
@@ -194,8 +185,6 @@ func jumpTo(id string, address netip.Addr) nftables.SetElement {
 	}
 }
 
-// egressTotals reads every counter's total in one dump and takes the last
-// totals of removed counters.
 func (f *bridgeFilter) egressTotals() ([]*hostproto.EgressCounter, error) {
 	conn, err := nftables.New()
 	if err != nil {

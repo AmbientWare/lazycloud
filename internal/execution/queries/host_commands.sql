@@ -66,8 +66,7 @@ where id = @id and host_id = @host_id and state <> 'stopped' and image_reference
 select c.id, c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
        root.id as cluster
 from containers c
-left join databases node on node.workload_id = c.workload_id and node.deleted_at is null and reaches_pods(c)
-left join databases root on root.id = coalesce(node.replica_of, node.id)
+left join databases root on reaches_pods(c) and root.id = database_root(c.workload_id)
 where c.host_id = @host_id and c.state <> 'stopped'
 order by c.workspace_id, root.id nulls first, c.id;
 
@@ -88,8 +87,7 @@ select a.workspace_id, a.name as app, coalesce(p.alias, w.name)::text as name, p
 from pod_addresses p
 join workloads w on w.id = p.workload_id
 join apps a on a.id = w.app_id
-left join databases node on node.workload_id = p.workload_id and node.deleted_at is null and p.alias is not null
-left join databases root on root.id = coalesce(node.replica_of, node.id)
+left join databases root on p.alias is not null and root.id = database_root(p.workload_id)
 where p.workspace_id = any(@workspaces::uuid[])
   and w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active' and w.active_release_id is not null
   and a.system = (p.alias is not null)

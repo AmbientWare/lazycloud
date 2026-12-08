@@ -38,10 +38,6 @@ type BlockVolumeConfig struct {
 	LostAfter time.Duration
 }
 
-// DefaultBlockVolumeConfig paces EC2 calls for production. BlockedGrace
-// covers compute.DatabaseLivenessTimeout, after which compute ends a
-// database's silent host, and the half minute EC2 then takes to free the
-// volume.
 func DefaultBlockVolumeConfig(fleet compute.Fleet) BlockVolumeConfig {
 	return BlockVolumeConfig{
 		Fleet: fleet.Name, AWS: &fleet.AWS, Endpoint: fleet.Endpoints.EC2, Regions: fleet.Regions,

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
@@ -89,6 +90,13 @@ func (n *node) rebuilds() {
 
 func (n *node) silent() {
 	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() - interval '1 day' where id = $1", uuid.UUID(n.engine.Host))
+}
+
+func (f *fixture) restartedServer() {
+	f.t.Helper()
+	if err := compute.BeatServer(f.t.Context(), f.pool, uuid.New()); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (n *node) heard() {
@@ -301,7 +309,9 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 		{name: "the primary's container stops after the standby rebuilt and streams again", engine: apitypes.Postgres,
 			fail: func(p pair) { p.standby.rebuilds(); p.standby.asStandby(true); stopped(p) }, promoted: true},
 		{name: "the standby cannot reach a primary whose host missed a report", engine: apitypes.Postgres,
-			fail: func(p pair) { p.primary.silent(); unreachable(p) }, promoted: true, stillRuns: true},
+			fail: func(p pair) { dbtest.ServingServer(p.f().t, p.f().pool); p.primary.silent(); unreachable(p) }, promoted: true, stillRuns: true},
+		{name: "the standby cannot reach a primary whose host missed a report while a restarted server waits for hosts to reconnect",
+			engine: apitypes.Postgres, fail: func(p pair) { p.f().restartedServer(); p.primary.silent(); unreachable(p) }, waits: true},
 		{name: "the standby cannot reach a primary whose host still reports", engine: apitypes.Postgres,
 			fail: func(p pair) { p.primary.heard(); unreachable(p) }, waits: true},
 		{name: "the user stops the database", engine: apitypes.Postgres,
@@ -326,7 +336,7 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 			notified := dbtest.Listen(t, f.pool, databases.Channel)
 			pass := f.settle()
 			got := f.get(p.db.ID)
-			if pass.Again.IsZero() == tc.waits {
+			if (pass.Again == nil) == tc.waits {
 				t.Errorf("the pass asks to run again at %v, want that only while it waits for the primary's host to miss a report", pass.Again)
 			}
 			if !tc.promoted {
@@ -444,13 +454,15 @@ func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 	one, none := 1, 0
 	different := databases.ReplicaZoneDifferent
 	for _, tc := range []struct {
-		name     string
-		created  bool
-		zone     databases.ReplicaZone
-		failover bool
+		name        string
+		created     bool
+		zone        databases.ReplicaZone
+		failover    bool
+		earlierSpec bool
 	}{
 		{name: "created with the database", created: true, zone: databases.ReplicaZoneSame},
 		{name: "added to a running database in another zone", zone: databases.ReplicaZoneDifferent},
+		{name: "added to a database whose primary was deployed before replicas existed", zone: databases.ReplicaZoneDifferent, earlierSpec: true},
 		{name: "removed after it became the primary", created: true, zone: databases.ReplicaZoneSame, failover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -462,6 +474,15 @@ func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 				replicas = 1
 			}
 			db := f.create(apitypes.Postgres, replicas, tc.zone)
+			if tc.earlierSpec {
+				dbtest.Exec(t, f.pool, `
+update releases r set spec = jsonb_set(r.spec, '{pod,command}', '["bash", "-c", "exec postgres"]'), spec_digest = sha256('earlier'::bytea)
+from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.Workload))
+			}
+			release := func() uuid.UUID {
+				return dbtest.One[uuid.UUID](t, f.pool, "select active_release_id from workloads where id = $1", uuid.UUID(db.Workload))
+			}
+			deployed := release()
 			alone := holdings{Databases: 1, Volumes: 1, Secrets: 2, Workloads: 1}
 			primary := f.run(f.nodes(db.ID)[0])
 			if !tc.created {
@@ -479,6 +500,15 @@ func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 				t.Fatalf("with a replica the database has nodes %+v and holds %+v, want two nodes, two volumes and a read secret", nodes, got)
 			}
 			replica := nodes[1]
+			started := *f.releasedSpec(databases.Database{Workload: replica.Workload}).Pod.Command
+			if got := *f.releasedSpec(db).Pod.Command; !slices.Equal(got, started) || (release() != deployed) != tc.earlierSpec {
+				t.Fatalf("with a replica the primary starts with %q under a new release %v, want the replica's start command and a new release only when its own was earlier",
+					got, release() != deployed)
+			}
+			if tc.earlierSpec {
+				f.End(primary.engine)
+				primary = f.run(f.nodes(db.ID)[0])
+			}
 			var zone, avoid *string
 			err := f.pool.QueryRow(ctx, "select zone, avoid_zone from database_places where database_id = $1", uuid.UUID(replica.ID)).Scan(&zone, &avoid)
 			if err != nil {

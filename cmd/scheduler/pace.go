@@ -102,7 +102,7 @@ type cadence struct {
 	every time.Duration
 	quiet bool
 	due   func(context.Context) (time.Time, bool, error)
-	rerun func() (time.Time, bool)
+	rerun func() *time.Time
 }
 
 func (p *pace) loop(ctx context.Context, c cadence, wake, alsoWake <-chan struct{}, pass func(context.Context) bool) error {
@@ -124,8 +124,8 @@ func (p *pace) wait(ctx context.Context, c cadence, again bool) (time.Duration, 
 	if c.rerun == nil {
 		return wait, timed
 	}
-	if at, ok := c.rerun(); ok && (!timed || time.Until(at) < wait) {
-		return max(time.Until(at), 0), true
+	if at := c.rerun(); at != nil && (!timed || time.Until(*at) < wait) {
+		return max(time.Until(*at), 0), true
 	}
 	return wait, timed
 }
