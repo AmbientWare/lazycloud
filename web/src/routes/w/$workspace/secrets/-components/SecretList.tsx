@@ -21,9 +21,9 @@ import {
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 import type { Schemas } from "@/lib/api/client";
 import { asError } from "@/lib/utils";
-import { ResourceWorkloadLinks } from "./ResourceWorkloadLinks";
+import { ResourceWorkloadLinks } from "@/components/shared/ResourceWorkloadLinks";
 
-export function SecretsTab({
+export function SecretList({
   workspace,
   creating,
   onCreatingChange,

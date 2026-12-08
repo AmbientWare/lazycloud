@@ -3,6 +3,7 @@ import {
   ChartNoAxesCombined,
   Database,
   HardDrive,
+  KeyRound,
   LayoutGrid,
   Network,
 } from "lucide-react";
@@ -15,6 +16,7 @@ export type NavItem = {
     | "/w/$workspace/tasks"
     | "/w/$workspace/databases"
     | "/w/$workspace/storage"
+    | "/w/$workspace/secrets"
     | "/w/$workspace/usage"
     | "/w/$workspace/map";
   icon: typeof LayoutGrid;
@@ -26,6 +28,7 @@ export const primaryNav: NavItem[] = [
   { label: "Tasks", segment: "tasks", to: "/w/$workspace/tasks", icon: Activity },
   { label: "Databases", segment: "databases", to: "/w/$workspace/databases", icon: Database },
   { label: "Storage", segment: "storage", to: "/w/$workspace/storage", icon: HardDrive },
+  { label: "Secrets", segment: "secrets", to: "/w/$workspace/secrets", icon: KeyRound },
   { label: "Usage", segment: "usage", to: "/w/$workspace/usage", icon: ChartNoAxesCombined },
 ];
 

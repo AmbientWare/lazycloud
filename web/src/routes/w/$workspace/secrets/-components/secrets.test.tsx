@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-import { SecretsTab } from "./SecretsTab";
+import { SecretList } from "./SecretList";
 
 const secret = {
   name: "API_KEY",
@@ -31,7 +31,7 @@ it("keeps a pending reveal masked during deletion and allows a fresh reveal afte
   vi.stubGlobal("fetch", () => response);
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(workspaceQueryKeys.storage.secrets("workspace"), [secret]);
-  render(<SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+  render(<SecretList workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
     wrapper: queryClientWrapper(client),
   });
 
@@ -71,7 +71,7 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const queryKey = workspaceQueryKeys.storage.secrets("workspace");
   client.setQueryData(queryKey, [secret]);
-  render(<SecretsTab workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
+  render(<SecretList workspace="workspace" creating={false} onCreatingChange={() => {}} />, {
     wrapper: queryClientWrapper(client),
   });
 

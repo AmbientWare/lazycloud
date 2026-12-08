@@ -10,12 +10,11 @@ import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Button } from "@/components/ui/button";
 import { CollectionAccordion } from "./-components/CollectionAccordion";
 import { DisksTab } from "./-components/DisksTab";
-import { SecretsTab } from "./-components/SecretsTab";
 import { VolumesTab } from "./-components/VolumesTab";
 import { Artifacts } from "@/components/shared/Artifacts";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { countLabel } from "@/lib/format";
-import { secretsQueryOptions, volumesQueryOptions } from "@/lib/queries/storage";
+import { volumesQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 import { pickOption } from "@/lib/utils";
 
@@ -23,7 +22,6 @@ const STORAGE_TABS = [
   { key: "volumes", title: "Volumes" },
   { key: "disks", title: "Disks" },
   { key: "artifacts", title: "Artifacts" },
-  { key: "secrets", title: "Secrets" },
   { key: "queues", title: "Queues" },
   { key: "maps", title: "Maps" },
 ] as const;
@@ -31,7 +29,7 @@ type StorageTab = (typeof STORAGE_TABS)[number]["key"];
 const COLLECTION_KINDS = ["queues", "maps"] as const;
 
 type StorageSearch = {
-  view: StorageTab | "databases";
+  view: StorageTab | "databases" | "secrets";
 };
 
 export const Route = createFileRoute("/w/$workspace/storage/")({
@@ -39,11 +37,17 @@ export const Route = createFileRoute("/w/$workspace/storage/")({
     if (search.view === "databases") {
       throw redirect({ to: "/w/$workspace/databases", params, replace: true });
     }
+    if (search.view === "secrets") {
+      throw redirect({ to: "/w/$workspace/secrets", params, replace: true });
+    }
   },
   validateSearch: (search: Record<string, unknown>): StorageSearch => ({
     view:
-      pickOption(search.view, [...STORAGE_TABS.map((tab) => tab.key), "databases" as const]) ??
-      "volumes",
+      pickOption(search.view, [
+        ...STORAGE_TABS.map((tab) => tab.key),
+        "databases" as const,
+        "secrets" as const,
+      ]) ?? "volumes",
   }),
   component: StoragePage,
   errorComponent: RouteErrorFallback,
@@ -52,35 +56,24 @@ export const Route = createFileRoute("/w/$workspace/storage/")({
 function StoragePage() {
   const { workspace } = useWorkspace();
   const volumes = useQuery(volumesQueryOptions(workspace.name));
-  const secrets = useQuery(secretsQueryOptions(workspace.name));
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const [creating, setCreating] = useState<Exclude<StorageTab, "artifacts" | "disks"> | null>(null);
   const createView =
-    search.view === "artifacts" || search.view === "disks" || search.view === "databases"
+    search.view === "artifacts" ||
+    search.view === "disks" ||
+    search.view === "databases" ||
+    search.view === "secrets"
       ? null
       : search.view;
   const createLabel =
-    createView === "volumes"
-      ? "New volume"
-      : createView === "secrets"
-        ? "New secret"
-        : createView === "maps"
-          ? "New map"
-          : "New queue";
+    createView === "volumes" ? "New volume" : createView === "maps" ? "New map" : "New queue";
 
   return (
     <WorkspacePage
       title="Storage"
       description={
-        volumes.data || secrets.data ? (
-          <PageFacts
-            items={[
-              volumes.data ? countLabel(volumes.data.length, "volume") : null,
-              secrets.data ? countLabel(secrets.data.length, "secret") : null,
-            ]}
-          />
-        ) : null
+        volumes.data ? <PageFacts items={[countLabel(volumes.data.length, "volume")]} /> : null
       }
     >
       <section className="panel flex h-full min-h-0 flex-col overflow-hidden rounded-md">
@@ -131,16 +124,6 @@ function StoragePage() {
           </TabsContent>
           <TabsContent value="disks" className="min-h-0 flex-1 overflow-hidden">
             <DisksTab key={workspace.name} workspace={workspace.name} />
-          </TabsContent>
-          <TabsContent
-            value="secrets"
-            className="min-h-0 flex-1 overflow-y-auto lg:overflow-hidden"
-          >
-            <SecretsTab
-              workspace={workspace.name}
-              creating={creating === "secrets"}
-              onCreatingChange={(open) => setCreating(open ? "secrets" : null)}
-            />
           </TabsContent>
           {COLLECTION_KINDS.map((kind) => (
             <TabsContent

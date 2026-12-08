@@ -200,7 +200,7 @@ test("a waiting CLI is approved at /activate", async ({ page, baseURL, request }
 test("a secret is created masked, revealed on request and deleted", async ({ page, baseURL }) => {
   await signIn(page, baseURL!);
   const name = `E2E_${Date.now().toString(36).toUpperCase()}`;
-  await page.goto(`/w/${workspace}/storage?view=secrets`);
+  await page.goto(`/w/${workspace}/secrets`);
   await page.getByRole("button", { name: "New secret" }).click();
   await page.getByPlaceholder("SECRET_NAME").fill(name);
   await page.getByLabel("Value", { exact: true }).fill("test-only-value");

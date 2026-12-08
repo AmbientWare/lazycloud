@@ -30,7 +30,7 @@ import {
   volumesQueryOptions,
 } from "@/lib/queries/storage";
 import { asError } from "@/lib/utils";
-import { ResourceWorkloadLinks } from "./ResourceWorkloadLinks";
+import { ResourceWorkloadLinks } from "@/components/shared/ResourceWorkloadLinks";
 
 export function VolumesTab({
   workspace,

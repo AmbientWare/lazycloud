@@ -19,6 +19,7 @@ import { stubResizeObserver } from "@/test/resize-observer";
 import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
 import { Route as StorageRoute } from "../../storage/index";
 import { Route as DatabaseRoute } from "../$databaseId";
+import { Route as SecretsRoute } from "../../secrets/index";
 import { Route as DatabasesRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
@@ -329,12 +330,13 @@ it.each([
 
 it.each([
   { from: "/w/dev/storage?view=databases", to: "/w/dev/databases", heading: "Databases" },
+  { from: "/w/dev/storage?view=secrets", to: "/w/dev/secrets", heading: "Secrets" },
   {
     from: `/w/dev/storage/databases/${databaseId}`,
     to: `/w/dev/databases/${databaseId}`,
     heading: "orders",
   },
-])("an old Storage link $from opens it under Databases", async ({ from, to, heading }) => {
+])("an old Storage link $from opens its own section", async ({ from, to, heading }) => {
   serve(options());
   const router = await renderDatabases(from);
 
@@ -361,6 +363,7 @@ async function renderDatabases(path: string) {
       layout.addChildren([
         child(DatabasesRoute, "/databases/"),
         child(DatabaseRoute, "/databases/$databaseId"),
+        child(SecretsRoute, "/secrets/"),
         child(StorageRoute, "/storage/"),
         child(StorageDatabaseRoute, "/storage/databases/$databaseId"),
       ]),
