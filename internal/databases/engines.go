@@ -69,20 +69,43 @@ var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // names none on its command line. It writes there the name the directive
 // asks for, so the engine never accepts a commit under the other rule.
 //
-// @MOUNT@/lazycloud-node records what the data directory last ran as. A
-// directory that ran as a primary, left recovery or is past the point where
-// the primary's timeline left its own holds changes the primary never made,
-// and one whose next write-ahead log the primary has recycled can never
-// catch up: each is replaced by a copy of the primary once the primary
-// answers, the old directory first because the volume has no room for both.
-// A directory that may follow starts on what it holds, whether or not the
-// primary answers yet. The copy's connections must not carry the standby's
-// name, or the primary would count the copy as its synchronous standby.
-// Postgres refuses single-user mode on a standby's directory, so one that
-// is to be a primary starts as a standby of nothing and apply promotes it,
-// which also moves it to a new timeline. primary_conninfo is given on the
-// command line like the rest, and its password in a file outside the
-// volume, which backups copy.
+// @MOUNT@/lazycloud-node records what the data directory last ran as, or
+// the copy or rewind that is changing it: a directory marked seeding or
+// rewinding is never served. A directory that is past the point where the
+// primary's timeline left its own holds changes the primary never made, and
+// one whose next write-ahead log the primary has recycled can never catch
+// up. A directory that ran as a standby and may follow starts on what it
+// holds, whether or not the primary answers yet. One that ran as a primary
+// waits for the primary to answer and follows it as it is when its history
+// is a prefix of the primary's; a directory shut down as a primary ends
+// with a checkpoint record that begins at the location pg_controldata
+// prints, so it is a prefix only when the primary left its timeline after
+// that location. Otherwise pg_rewind replaces the blocks the directory
+// changed after the two histories parted, and when it cannot, or the
+// directory can never catch up, the directory is replaced by a copy of the
+// primary once the primary answers, the old one first because the volume
+// has no room for both. A directory is rewound or replaced only when
+// LAZYCLOUD_DATABASE_REBUILD is 1: exit 77 asks for that and changes
+// nothing. The copy's and the rewind's connections must not carry the
+// standby's name, or the primary would count them as its synchronous
+// standby.
+//
+// pg_rewind needs a directory that was shut down, so a primary's directory
+// that was not first recovers in single-user mode, which Postgres refuses
+// on a standby's directory. pg_rewind reads the directory's write-ahead log
+// back to the last checkpoint the histories share, and recovery ends with
+// checkpoints that recycle what lies before them, so that run keeps every
+// segment the directory holds. pg_rewind needs every hint bit change in the
+// write-ahead log, which data checksums give, and full pages after each
+// checkpoint, so full_page_writes is fixed on the command line. Recovery
+// after a rewind starts from that shared checkpoint and pg_rewind brings
+// only the write-ahead log the primary still holds, so a rewind that leaves
+// no segment for that checkpoint is replaced by a copy.
+//
+// A standby's directory that is to be a primary starts as a standby of
+// nothing and apply promotes it, which also moves it to a new timeline.
+// primary_conninfo is given on the command line like the rest, and its
+// password in a file outside the volume, which backups copy.
 const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
@@ -147,10 +170,30 @@ identify() {
 	PGPASSFILE=$conf/pgpass psql -XAtqw -F ' ' "$upstream replication=1" -c IDENTIFY_SYSTEM
 }
 
-cannot_follow() {
-	local mine at fork held
+primary_sql() {
+	PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream dbname=postgres" -c "$1"
+}
+
+single() {
+	gosu postgres postgres --single -D "$data" -c synchronous_standby_names= \
+		-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
+		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
+		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
+		-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= "$@" postgres 2>&1
+}
+
+shut_down() {
+	[ "$(control 'Database cluster state')" = 'shut down' ]
+}
+
+judge() {
+	local mine at ends=0 fork held
 	if [ "$(control 'Database system identifier')" != "$1" ]; then
-		echo "the data directory belongs to another database"
+		echo "copy the data directory belongs to another database"
+		return
+	fi
+	if [ ! -e "$data/standby.signal" ] && ! shut_down; then
+		echo "rewind the data directory ran as a primary and was not shut down"
 		return
 	fi
 	mine=$(control "Min recovery ending loc's timeline")
@@ -158,24 +201,64 @@ cannot_follow() {
 	if [ "$mine" = 0 ]; then
 		mine=$(control "Latest checkpoint's TimeLineID")
 		at=$(control "Latest checkpoint's REDO location")
+		if shut_down; then
+			ends=1
+		fi
 	fi
 	if [ "$mine" -gt "$2" ]; then
-		echo "the data directory is on timeline $mine and the primary on $2"
+		echo "rewind the data directory is on timeline $mine and the primary on $2"
 		return
 	fi
 	if [ "$mine" -lt "$2" ]; then
-		fork=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream replication=1" -c "TIMELINE_HISTORY $2" 2> /dev/null |
-			awk -v mine="$mine" '{ sub(/^.*\|/, "") } $1 == mine { print $2 }') || return 0
-		if [ -z "$fork" ] || [ "$(lsn "$at")" -gt "$(lsn "$fork")" ]; then
-			echo "the data directory is past the point the primary left timeline $mine"
+		fork=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream replication=1" -c "TIMELINE_HISTORY $2" |
+			awk -v mine="$mine" '{ sub(/^.*\|/, "") } $1 == mine { print $2 }') || return 1
+		if [ -z "$fork" ] || [ "$(( $(lsn "$at") + ends ))" -gt "$(lsn "$fork")" ]; then
+			echo "rewind the data directory is past the point the primary left timeline $mine"
 			return
 		fi
 	fi
-	held=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream dbname=postgres" \
-		-c "select (pg_stat_file('pg_wal/' || pg_walfile_name('$at'), true)).size is not null" 2> /dev/null) || return 0
+	held=$(primary_sql "select count(*) > 0 from pg_ls_waldir() where name ~ '^[0-9A-F]{24}\$' and substr(name, 9) = substr(pg_walfile_name('$at'), 9)") || return 1
 	if [ "$held" != t ]; then
-		echo "the primary no longer holds the write-ahead log from $at"
+		echo "copy the primary no longer holds the write-ahead log from $at"
 	fi
+}
+
+await_primary() {
+	local tries=0
+	until "$@" 2> "$conf/error"; do
+		if [ $(( tries++ % 30 )) -eq 0 ]; then
+			echo "lazycloud: waiting for the primary: $(tail -n 1 "$conf/error")" >&2
+		fi
+		sleep 1
+	done
+}
+
+judged() {
+	local answer
+	answer=$(identify) && verdict=$(judge $answer)
+}
+
+rewind() {
+	local began=$SECONDS first held
+	echo "lazycloud: rewinding the data directory to the primary: $why" >&2
+	if ! shut_down; then
+		held=$(( $(du -sm "$data/pg_wal" | cut -f1) + $(control 'Bytes per WAL segment') / 1048576 ))
+		single -c wal_keep_size="${held}MB" < /dev/null | grep -F ' LOG:  ' >&2 || true
+		shut_down || return 1
+	fi
+	await_primary identify > /dev/null
+	mark rewinding || return 1
+	gosu postgres env PGPASSFILE="$conf/pgpass" pg_rewind -D "$data" --source-server="$upstream dbname=postgres" \
+		--no-ensure-shutdown >&2 || return 1
+	if [ -e "$data/backup_label" ]; then
+		first=$(sed -n 's/^START WAL LOCATION: .*(file [0-9A-F]\{8\}\([0-9A-F]\{16\}\))$/\1/p' "$data/backup_label")
+		[ -n "$first" ] && [ -n "$(find "$data/pg_wal" -maxdepth 1 -name "????????$first")" ] || return 1
+	fi
+	install -m 0600 -o postgres -g postgres /dev/null "$data/standby.signal" || return 1
+	sync -f "$data"
+	await_primary judged
+	[ -z "$verdict" ] || return 1
+	echo "lazycloud: rewound the data directory in $(( SECONDS - began )) s" >&2
 }
 
 recovery=()
@@ -186,28 +269,39 @@ if [ "$role" = standby ]; then
 	` + postgresUpstream + `
 	upstream="${upstream}user=postgres passfile=$conf/pgpass connect_timeout=5 keepalives_idle=$keep_idle"
 	upstream="$upstream keepalives_interval=$keep_every keepalives_count=$keep_count tcp_user_timeout=$(( silent * 1000 ))"
-	why=
+	verdict=
 	if [ ! -s "$data/PG_VERSION" ]; then
-		why="the data directory is empty"
+		verdict="copy the data directory is empty"
 	elif [ "$last" = seeding ]; then
-		why="an earlier copy did not finish"
-	elif [ "$last" != standby ]; then
-		why="the data directory last ran as a primary"
-	elif [ ! -e "$data/standby.signal" ]; then
-		why="the data directory left recovery"
-	elif answer=$(identify 2> /dev/null); then
-		read -r system timeline _ <<< "$answer"
-		why=$(cannot_follow "$system" "$timeline")
-	fi
-	if [ -n "$why" ]; then
+		verdict="copy an earlier copy did not finish"
+	elif [ "$last" = rewinding ]; then
+		verdict="copy an earlier rewind did not finish"
+	elif [ "$last" = standby ] && [ -e "$data/standby.signal" ]; then
+		judged 2> /dev/null || verdict=
+	else
 		: > ` + postgresSeeding + `
-		tries=0
-		until identify > /dev/null 2> "$conf/error"; do
-			if [ $(( tries++ % 30 )) -eq 0 ]; then
-				echo "lazycloud: waiting for the primary: $(tail -n 1 "$conf/error")" >&2
-			fi
-			sleep 1
-		done
+		await_primary judged
+	fi
+	read -r plan why <<< "$verdict"
+	if [ "$plan" = rewind ] && [ -e "$data/standby.signal" ]; then
+		plan=copy
+	fi
+	if [ -n "$plan" ]; then
+		case "${LAZYCLOUD_DATABASE_REBUILD:-}" in
+		1) ;;
+		0)
+			echo "lazycloud: asking the server before the data directory changes: $why" >&2
+			exit 77
+			;;
+		*) fail "this host's agent is too old to copy or rewind a standby's data" ;;
+		esac
+		: > ` + postgresSeeding + `
+		if [ "$plan" = rewind ] && ! rewind; then
+			plan=copy why="the rewind failed"
+		fi
+	fi
+	if [ "$plan" = copy ]; then
+		await_primary identify > /dev/null
 		echo "lazycloud: copying the database from the primary: $why" >&2
 		began=$SECONDS
 		mark seeding
@@ -223,12 +317,16 @@ if [ "$role" = standby ]; then
 		mv -T "$seed" "$data"
 		sync -f "$data"
 		echo "lazycloud: copied the database from the primary in $(( SECONDS - began )) s" >&2
+	elif [ -z "$plan" ] && [ ! -e "$data/standby.signal" ]; then
+		echo "lazycloud: the data directory ran as a primary and follows the primary as it is" >&2
+		install -m 0600 -o postgres -g postgres /dev/null "$data/standby.signal"
+		sync -f "$data"
 	fi
 	mark standby
 	rm -f ` + postgresSeeding + `
 	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `")
-elif [ "$last" = seeding ]; then
-	fail "the volume holds an unfinished copy of the primary"
+elif [ "$last" = seeding ] || [ "$last" = rewinding ]; then
+	fail "the volume holds an unfinished copy or rewind of the primary"
 elif [ -e "$data/standby.signal" ]; then
 	: > ` + postgresStandby + `
 	recovery=(-c primary_conninfo=)
@@ -257,12 +355,7 @@ if [ "${#recovery[@]}" -eq 0 ]; then
 		names=` + standbyApplicationName + `
 	fi
 	set +e
-	out=$(printf "ALTER ROLE postgres PASSWORD '%s';\nALTER SYSTEM SET synchronous_standby_names = '%s';\n" "$password" "$names" |
-		gosu postgres postgres --single -D "$data" -c synchronous_standby_names= \
-		-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
-		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
-		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
-		-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= postgres 2>&1)
+	out=$(printf "ALTER ROLE postgres PASSWORD '%s';\nALTER SYSTEM SET synchronous_standby_names = '%s';\n" "$password" "$names" | single)
 	status=$?
 	set -e
 	if [ "$status" -ne 0 ] || printf '%s\n' "$out" | grep -Eq '(ERROR|FATAL|PANIC):'; then
@@ -291,7 +384,7 @@ exec gosu postgres postgres -D "$data" \
 	-c password_encryption=scram-sha-256 -c dynamic_shared_memory_type=sysv \
 	-c max_connections=200 -c shared_buffers="$(( mb / 4 ))MB" -c effective_cache_size="$(( mb * 3 / 4 ))MB" \
 	-c maintenance_work_mem="${maintenance}MB" -c work_mem="${work}MB" \
-	-c hot_standby=on -c wal_sender_timeout="${silent}s" -c wal_receiver_timeout="${silent}s" \
+	-c hot_standby=on -c full_page_writes=on -c wal_sender_timeout="${silent}s" -c wal_receiver_timeout="${silent}s" \
 	-c tcp_keepalives_idle="$keep_idle" -c tcp_keepalives_interval="$keep_every" -c tcp_keepalives_count="$keep_count" \
 	"${recovery[@]}"
 `
