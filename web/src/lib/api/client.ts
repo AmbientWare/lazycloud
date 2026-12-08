@@ -9,6 +9,7 @@ export class ApiError extends Error {
   readonly status: number;
   readonly statusText: string;
   readonly body: string;
+  readonly code: Schemas["ErrorCode"] | null;
   readonly requestId: string;
   readonly retryAt: number | null;
 
@@ -18,11 +19,13 @@ export class ApiError extends Error {
     body: string,
     { requestId = "", retryAfter = null }: { requestId?: string; retryAfter?: string | null } = {},
   ) {
-    super(responseErrorMessage(status, statusText, body));
+    const { message, code } = responseErrorFields(status, statusText, body);
+    super(message);
     this.name = "ApiError";
     this.status = status;
     this.statusText = statusText;
     this.body = body;
+    this.code = code;
     this.requestId = requestId;
     this.retryAt = retryAfterAt(retryAfter);
   }
@@ -35,20 +38,26 @@ export class ApiProtocolError extends Error {
   }
 }
 
-function responseErrorMessage(status: number, statusText: string, body: string): string {
+function responseErrorFields(
+  status: number,
+  statusText: string,
+  body: string,
+): { message: string; code: Schemas["ErrorCode"] | null } {
   const fallback = `${status} ${statusText}`;
-  if (!body) return fallback;
+  if (!body) return { message: fallback, code: null };
+  let payload: unknown;
   try {
-    const payload: unknown = JSON.parse(body);
-    if (typeof payload === "object" && payload !== null && "message" in payload) {
-      const { message } = payload as { message: unknown };
-      if (typeof message === "string" && message.trim()) return message.trim();
-    }
-    return fallback;
+    payload = JSON.parse(body);
   } catch {
-    if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(body)) return fallback;
-    return body.trim() || fallback;
+    const html = /^\s*(?:<!doctype\s+html|<html\b)/i.test(body);
+    return { message: html ? fallback : body.trim() || fallback, code: null };
   }
+  if (typeof payload !== "object" || payload === null) return { message: fallback, code: null };
+  const { message, code } = payload as { message?: unknown; code?: unknown };
+  return {
+    message: typeof message === "string" && message.trim() ? message.trim() : fallback,
+    code: typeof code === "string" ? (code as Schemas["ErrorCode"]) : null,
+  };
 }
 
 function retryAfterAt(value: string | null): number | null {

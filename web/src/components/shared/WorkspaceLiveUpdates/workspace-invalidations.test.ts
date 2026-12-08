@@ -108,6 +108,11 @@ const rows: { name: string; change: Change; refreshes: QueryKey[] }[] = [
     change: { topic: "storage.volumes", change: "deleted" },
     refreshes: [keys.storage.volumes("dev"), usage],
   },
+  {
+    name: "a database",
+    change: { topic: "databases", resource_id: "database-1" },
+    refreshes: [keys.databases.root("dev")],
+  },
   { name: "charges", change: { topic: "usage", ...grouped }, refreshes: [usage] },
   { name: "a topic newer than the page", change: { topic: "future" }, refreshes: [] },
 ];

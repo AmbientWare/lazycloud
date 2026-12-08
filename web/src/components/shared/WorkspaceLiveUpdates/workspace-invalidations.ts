@@ -74,6 +74,8 @@ export function workspaceInvalidationTargets(
         { queryKey: keys.storage.volumes(workspace) },
         change.change === "deleted" && { queryKey: accountQueryKeys.usage.root(), expensive: true },
       ]);
+    case "databases":
+      return [{ queryKey: keys.databases.root(workspace) }];
     case "usage":
       return [{ queryKey: accountQueryKeys.usage.root(), expensive: true }];
     default:
