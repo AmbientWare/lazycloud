@@ -333,6 +333,37 @@ insert into egress_quarters (workspace_id, app_id, workload_id, quarter, bytes)
 values (@workspace_id, @app_id, @workload_id, @quarter, @bytes)
 on conflict (workspace_id, app_id, workload_id, quarter) do update set bytes = egress_quarters.bytes + excluded.bytes;
 
+-- name: AdvanceEgressCounters :many
+-- Each report carries a counter's running total, so a counter's row only
+-- moves forward: a total it already holds or one from an earlier counter
+-- adds nothing, and a later counter starts again from zero. Only a
+-- container of the platform's fleet on the host that reported it counts.
+-- The upsert serializes reports of one container, so what each adds is
+-- read from the row it left. The result is what the advance added per
+-- workload.
+with report as (
+    select unnest(@container_ids::uuid[]) as container_id, unnest(@host_ids::uuid[]) as host_id,
+           unnest(@counter_ids::uuid[]) as counter_id, unnest(@bytes::bigint[]) as bytes
+), advanced as (
+    insert into container_egress_counters as e (container_id, counter_id, bytes, added)
+    select r.container_id, r.counter_id, r.bytes, r.bytes
+    from report r
+    join containers c on c.id = r.container_id and c.host_id = r.host_id and c.billing_owner = 'platform_fleet'
+    on conflict (container_id) do update
+    set counter_id = excluded.counter_id, bytes = excluded.bytes,
+        added = case when excluded.counter_id = e.counter_id then excluded.bytes - e.bytes else excluded.bytes end
+    where excluded.counter_id > e.counter_id or (excluded.counter_id = e.counter_id and excluded.bytes > e.bytes)
+    returning e.container_id, e.added
+)
+select c.workspace_id, w.app_id, w.id as workload_id, sum(a.added)::bigint as bytes
+from advanced a
+join containers c on c.id = a.container_id
+join releases r on r.id = c.release_id
+join workloads w on w.id = r.workload_id
+where a.added > 0
+group by c.workspace_id, w.app_id, w.id
+order by c.workspace_id, w.app_id, w.id;
+
 -- name: ClosedEgress :many
 -- Quarters that closed before the edge's lag, locked so one pass prices
 -- them; the pass deletes them with their entries.

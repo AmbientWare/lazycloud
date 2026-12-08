@@ -410,10 +410,11 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	if err != nil {
 		return err
 	}
+	hostEgress := billing.NewHostEgress(pool, logger)
 	hosts, err := hostsession.NewServer(comp, exec, store, im, listener, hostsession.Config{
 		TouchInterval: compute.TouchInterval, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
 		GrantAckWait: hostsession.GrantAckWait, ResizeAckWait: hostsession.ResizeAckWait, PodTicketKey: podTicketKey.Public().(ed25519.PublicKey), Secrets: vault, ContainerAPI: containerAPI, Observability: obs, SSH: sshKeys,
-		Databases: managed, DatabaseNodeHold: hostsession.DatabaseNodeHold,
+		Egress: hostEgress, Databases: managed, DatabaseNodeHold: hostsession.DatabaseNodeHold,
 		Registerer: tel.Registry, Tracer: tel.Tracer(), Traces: hostTraces,
 	}, logger)
 	if err != nil {
@@ -445,6 +446,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	g.Go(func() error { return listener.Run(outlivesServers) })
 	g.Go(func() error { return changes.Run(outlivesServers) })
 	g.Go(func() error { return obs.RunIngest(outlivesServers) })
+	g.Go(func() error { return hostEgress.Run(outlivesServers) })
 	g.Go(func() error { return obs.RunStartedPublisher(outlivesServers) })
 	g.Go(func() error { return tel.ServeMetrics(outlivesServers, logger) })
 	g.Go(func() error { return hostTraces.Run(outlivesServers) })

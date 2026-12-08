@@ -107,8 +107,15 @@ func (a *Agent) sampleUsage(ctx context.Context) {
 		previous = sampled
 		a.metrics.sampling.Observe(time.Since(began).Seconds())
 		a.metrics.samples.Add(float64(len(samples)))
-		if len(samples) > 0 {
-			a.reportIfRoom(&hostproto.HostMessage{Body: &hostproto.HostMessage_Metrics{Metrics: &hostproto.ContainerMetrics{Samples: samples}}})
+		var egress []*hostproto.EgressCounter
+		if filter := a.pods.filter; filter != nil {
+			var err error
+			if egress, err = filter.egressTotals(); err != nil {
+				a.log.Warn("reading the egress counters failed", "error", err)
+			}
+		}
+		if len(samples)+len(egress) > 0 {
+			a.reportIfRoom(&hostproto.HostMessage{Body: &hostproto.HostMessage_Metrics{Metrics: &hostproto.ContainerMetrics{Samples: samples, Egress: egress}}})
 		}
 	}
 }
