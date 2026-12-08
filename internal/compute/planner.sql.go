@@ -89,14 +89,15 @@ func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]Batch
 const databaseHostTargets = `-- name: DatabaseHostTargets :many
 select h.id as host_id,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
-       coalesce(bv.region, '')::text as region,
-       coalesce(bv.zone, '')::text as zone,
+       coalesce(dp.region, '')::text as region,
+       coalesce(dp.zone, '')::text as zone,
+       coalesce(dp.avoid_zone, '')::text as avoid_zone,
        greatest(h.phase_at, ran.stopped_at)::timestamptz as idle_since
 from hosts h
 left join databases d on d.id = h.database_id and d.deleted_at is null
 left join workloads w on w.id = d.workload_id
 left join releases r on r.id = w.active_release_id
-left join block_volumes bv on bv.id = d.block_volume_id
+left join database_places dp on dp.database_id = d.id
 left join lateral (select max(c.stopped_at) as stopped_at from containers c where c.host_id = h.id) ran on true
 where h.provider = 'aws' and h.database_id is not null
   and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready')
@@ -108,6 +109,7 @@ type DatabaseHostTargetsRow struct {
 	Size      string
 	Region    string
 	Zone      string
+	AvoidZone string
 	IdleSince time.Time
 }
 
@@ -125,6 +127,7 @@ func (q *Queries) DatabaseHostTargets(ctx context.Context) ([]DatabaseHostTarget
 			&i.Size,
 			&i.Region,
 			&i.Zone,
+			&i.AvoidZone,
 			&i.IdleSince,
 		); err != nil {
 			return nil, err
@@ -410,8 +413,9 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        coalesce(b.purpose = 'serve' and release_packs(r.spec), false)::bool as packs,
        d.id as database_id,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as database_size,
-       coalesce(bv.region, '')::text as volume_region,
-       coalesce(bv.zone, '')::text as volume_zone,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, '')::text as database_zone,
+       coalesce(dp.avoid_zone, '')::text as database_avoid_zone,
        array_agg(b.id order by b.id)::uuid[] as ids,
        array_agg(coalesce(b.capacity_host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[]
            as bought,
@@ -424,34 +428,35 @@ left join releases r on r.id = b.release_id
 cross join lateral (select volume_read_bytes(b.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = b.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = b.workload_id
-left join block_volumes bv on bv.id = d.block_volume_id
+left join database_places dp on dp.database_id = d.id
 where d.deleted_at is null
-group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 order by 4, 5, 6, 2 desc, 3 desc
 `
 
 type PendingDemandRow struct {
-	ConnectionID *uuid.UUID
-	CpuMillis    int64
-	MemoryBytes  int64
-	Machine      string
-	Region       string
-	Zone         string
-	Preemptible  bool
-	Gpus         []byte
-	GpuCount     int32
-	Disks        int32
-	ReadRegion   *string
-	ReadBytes    int64
-	Packs        bool
-	DatabaseID   *uuid.UUID
-	DatabaseSize string
-	VolumeRegion string
-	VolumeZone   string
-	Ids          []uuid.UUID
-	Bought       []uuid.UUID
-	Traceparents []string
-	Created      []time.Time
+	ConnectionID      *uuid.UUID
+	CpuMillis         int64
+	MemoryBytes       int64
+	Machine           string
+	Region            string
+	Zone              string
+	Preemptible       bool
+	Gpus              []byte
+	GpuCount          int32
+	Disks             int32
+	ReadRegion        *string
+	ReadBytes         int64
+	Packs             bool
+	DatabaseID        *uuid.UUID
+	DatabaseSize      string
+	DatabaseRegion    string
+	DatabaseZone      string
+	DatabaseAvoidZone string
+	Ids               []uuid.UUID
+	Bought            []uuid.UUID
+	Traceparents      []string
+	Created           []time.Time
 }
 
 func (q *Queries) PendingDemand(ctx context.Context, batchSize int32) ([]PendingDemandRow, error) {
@@ -479,8 +484,9 @@ func (q *Queries) PendingDemand(ctx context.Context, batchSize int32) ([]Pending
 			&i.Packs,
 			&i.DatabaseID,
 			&i.DatabaseSize,
-			&i.VolumeRegion,
-			&i.VolumeZone,
+			&i.DatabaseRegion,
+			&i.DatabaseZone,
+			&i.DatabaseAvoidZone,
 			&i.Ids,
 			&i.Bought,
 			&i.Traceparents,

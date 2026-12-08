@@ -9,8 +9,9 @@ where id = @id and action_token = @token and phase = 'requested';
 
 -- name: HostWaiters :many
 select coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
-       coalesce(bv.region, '')::text as volume_region,
-       coalesce(bv.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
+       coalesce(dp.avoid_zone, '')::text as avoid_zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(jsonb_array_length(r.spec -> 'disks'), 0)::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes
@@ -19,7 +20,7 @@ left join releases r on r.id = c.release_id
 cross join lateral (select volume_read_bytes(c.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = c.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = c.workload_id
-left join block_volumes bv on bv.id = d.block_volume_id
+left join database_places dp on dp.database_id = d.id
 where c.state = 'pending' and c.capacity_host_id = @host_id;
 
 -- name: RecordLaunch :execrows

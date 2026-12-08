@@ -263,7 +263,7 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 			for n, id := range r.Ids {
 				databases = append(databases, databaseDemand{
 					connection: r.ConnectionID, container: id, database: *r.DatabaseID, size: r.DatabaseSize, since: r.Created[n],
-					region: r.Region, at: volumePlace{region: r.VolumeRegion, zone: r.VolumeZone},
+					region: r.Region, at: databasePlace{region: r.DatabaseRegion, zone: r.DatabaseZone, avoidZone: r.DatabaseAvoidZone},
 				})
 			}
 			continue

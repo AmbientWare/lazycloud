@@ -276,8 +276,8 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		return slices.DeleteFunc(RankOffers(p, need, reserve, in), func(o FleetOffer) bool {
 			return !samePool(o) || !imaged(o.Region, o.Type.GPUCount > 0) || reserveStepsUp(o) ||
 				slices.ContainsFunc(waiters, func(w HostWaitersRow) bool {
-					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || (w.VolumeRegion != "" && o.Region != w.VolumeRegion) ||
-						(w.Zone != "" && o.Zone != w.Zone && o.ZoneID != w.Zone)
+					at := databasePlace{region: w.DatabaseRegion, zone: w.Zone, avoidZone: w.AvoidZone}
+					return (w.Region != "" && ProductRegion(o.Region) != w.Region) || !at.admits(o.Region, o.Zone, o.ZoneID)
 				})
 		})
 	}
