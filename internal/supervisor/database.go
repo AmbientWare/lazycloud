@@ -21,6 +21,7 @@ const (
 	databaseStatusTimeout  = 5 * time.Second
 	databaseApplyTimeout   = 5 * time.Minute
 	databaseRestartExit    = 75
+	databaseRebuildExit    = 77
 	maxDatabaseOutput      = 64 << 10
 
 	databasePrimary = "primary"
@@ -33,6 +34,7 @@ type engineState struct {
 	peerConnected bool
 	peerSync      bool
 	lagBytes      int64
+	rebuild       bool
 }
 
 func (e engineState) withoutLag() engineState {
@@ -45,6 +47,7 @@ type databaseNode struct {
 	pod      *hostproto.PodProcess
 	client   hostproto.ContainerLinkClient
 	directed chan struct{}
+	answers  chan bool
 
 	mu        sync.Mutex
 	held      *hostproto.DatabaseNodeDirective
@@ -56,7 +59,7 @@ type databaseNode struct {
 }
 
 func newDatabaseNode(s *Supervisor, pod *hostproto.PodProcess, client hostproto.ContainerLinkClient) *databaseNode {
-	return &databaseNode{sup: s, pod: pod, client: client, directed: make(chan struct{}, 1)}
+	return &databaseNode{sup: s, pod: pod, client: client, directed: make(chan struct{}, 1), answers: make(chan bool, 1)}
 }
 
 func (n *databaseNode) current() *hostproto.DatabaseNodeDirective {
@@ -106,6 +109,7 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 	report := &hostproto.DatabaseNodeReport{
 		Sequence: n.sequence, Held: n.held,
 		Role: n.sent.role, EngineUp: n.sent.up, PeerConnected: n.sent.peerConnected, PeerSync: n.sent.peerSync, LagBytes: n.sent.lagBytes,
+		Rebuild: n.sent.rebuild,
 	}
 	n.mu.Unlock()
 	directive, err = n.client.DatabaseNode(callCtx, report, grpc.WaitForReady(true))
@@ -116,6 +120,10 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 }
 
 func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
+	may := directive.GetRebuild()
+	if may {
+		directive.Rebuild = false
+	}
 	n.mu.Lock()
 	n.held = directive
 	changed := directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED && !proto.Equal(directive, n.directive)
@@ -123,7 +131,14 @@ func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
 		n.directive = directive
 		n.state.peerSync = false
 	}
+	answered := n.sent.rebuild && n.state.rebuild
+	if answered {
+		n.state.rebuild = false
+	}
 	n.mu.Unlock()
+	if answered {
+		n.answers <- may
+	}
 	if !changed {
 		return
 	}
@@ -131,6 +146,27 @@ func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
 	select {
 	case n.directed <- struct{}{}:
 	default:
+	}
+}
+
+// awaitRebuild reports that the engine asks to rebuild until the server's
+// answer to such a report lets it, or directs the node otherwise than ran.
+// An answer counts only when its report was sent after the engine stopped:
+// an earlier one may predate a report that the engine streams, which makes
+// the node promotable again.
+func (n *databaseNode) awaitRebuild(ctx context.Context, drain <-chan struct{}, ran *hostproto.DatabaseNodeDirective) (rebuild, answered bool) {
+	for {
+		n.observe(engineState{rebuild: true}, nil, nil)
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-drain:
+			return false, false
+		case may := <-n.answers:
+			if may || !proto.Equal(n.current(), ran) {
+				return may, true
+			}
+		}
 	}
 }
 
@@ -221,7 +257,7 @@ func (n *databaseNode) run(ctx context.Context, command []string, timeout time.D
 	out := &cappedOutput{}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = n.pod.GetWorkingDirectory()
-	cmd.Env = databaseEnvironment(directive)
+	cmd.Env = databaseEnvironment(directive, false)
 	cmd.Stdout = out
 	if withStderr {
 		cmd.Stderr = out
@@ -247,12 +283,17 @@ func (c *cappedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func databaseEnvironment(directive *hostproto.DatabaseNodeDirective) []string {
+func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild bool) []string {
 	sync := "0"
 	if directive.GetSync() {
 		sync = "1"
 	}
+	may := "0"
+	if rebuild {
+		may = "1"
+	}
 	return append(containerEnvironment(),
+		"LAZYCLOUD_DATABASE_REBUILD="+may,
 		"LAZYCLOUD_DATABASE_ROLE="+databaseRoleName(directive.GetRole()),
 		"LAZYCLOUD_DATABASE_EPOCH="+strconv.FormatInt(directive.GetEpoch(), 10),
 		"LAZYCLOUD_DATABASE_SYNC="+sync,

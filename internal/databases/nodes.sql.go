@@ -325,7 +325,8 @@ func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (u
 }
 
 const nodeReport = `-- name: NodeReport :one
-select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync
+select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync,
+       (streamed_from is not null)::bool as streamed
 from database_node_reports where database_id = $1
 `
 
@@ -335,6 +336,7 @@ type NodeReportRow struct {
 	Role          string
 	PeerConnected bool
 	PeerSync      bool
+	Streamed      bool
 }
 
 func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeReportRow, error) {
@@ -346,6 +348,7 @@ func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeRep
 		&i.Role,
 		&i.PeerConnected,
 		&i.PeerSync,
+		&i.Streamed,
 	)
 	return i, err
 }
@@ -430,7 +433,8 @@ values ($1, $2, $3, $4, $5, $6, $7, $8)
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
-    streamed_from = case when r.container_id = excluded.container_id then coalesce(excluded.streamed_from, r.streamed_from)
+    streamed_from = case when r.container_id = excluded.container_id and not $9::bool
+                         then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,
     reported_at = now()
 `
@@ -444,6 +448,7 @@ type StoreNodeReportParams struct {
 	PeerSync      bool
 	LagBytes      int64
 	StreamedFrom  *uuid.UUID
+	Rebuilds      bool
 }
 
 func (q *Queries) StoreNodeReport(ctx context.Context, arg StoreNodeReportParams) error {
@@ -456,6 +461,7 @@ func (q *Queries) StoreNodeReport(ctx context.Context, arg StoreNodeReportParams
 		arg.PeerSync,
 		arg.LagBytes,
 		arg.StreamedFrom,
+		arg.Rebuilds,
 	)
 	return err
 }

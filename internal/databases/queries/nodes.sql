@@ -9,7 +9,8 @@ left join database_node_reports pr on pr.database_id = root.primary_id
 where c.id = @container_id and c.host_id = @host_id and c.state <> 'stopped';
 
 -- name: NodeReport :one
-select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync
+select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync,
+       (streamed_from is not null)::bool as streamed
 from database_node_reports where database_id = @database_id;
 
 -- name: StoreNodeReport :exec
@@ -18,7 +19,8 @@ values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
-    streamed_from = case when r.container_id = excluded.container_id then coalesce(excluded.streamed_from, r.streamed_from)
+    streamed_from = case when r.container_id = excluded.container_id and not @rebuilds::bool
+                         then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,
     reported_at = now();
 
