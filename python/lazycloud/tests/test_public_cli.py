@@ -50,7 +50,15 @@ def test_json_mode_prints_only_the_result_and_exits_2_for_usage_and_1_for_other_
     assert json.loads(err)["error"]["type"] == "invalid_usage"
 
 
-@pytest.mark.parametrize("command", [("volume", "delete", "vol-a"), ("cloud", "forget")])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("volume", "delete", "vol-a"),
+        ("cloud", "forget"),
+        ("database", "delete", "orders"),
+        ("database", "backup", "delete", "0192f0a0-0000-7000-8000-000000000001"),
+    ],
+)
 def test_a_destructive_command_without_a_terminal_does_nothing_unless_given_yes(
     fake_api: FakeApi, capsys: pytest.CaptureFixture[str], command: tuple[str, ...]
 ) -> None:

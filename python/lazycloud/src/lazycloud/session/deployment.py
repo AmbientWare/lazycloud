@@ -56,6 +56,7 @@ from lazycloud.source_sync import (
 from lazycloud.terminal import Terminal, TerminalStep, humanize_bytes
 
 if TYPE_CHECKING:
+    from lazycloud.abstractions.database import ManagedDatabase
     from lazycloud.abstractions.image import Image, ImageBuildResult
 
 MAX_IMAGE_PREPARATIONS = 4
@@ -66,6 +67,7 @@ _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
 class WorkloadDefinition(Protocol):
     _app_slug: str
     image: Image
+    databases: list[ManagedDatabase]
 
     @property
     def terminal(self) -> Terminal | None: ...
@@ -323,8 +325,9 @@ def deploy_functions(
     terminal: Terminal | None = None,
 ) -> list[AppDeployment]:
     terminal = terminal or Terminal(quiet=True)
-    refuse_planned(targets, client=client, workspace=workspace)
     functions = [function for target in targets for function in target.functions]
+    _ensure_databases(functions, client=client, workspace=workspace, terminal=terminal)
+    refuse_planned(targets, client=client, workspace=workspace)
     specs = _workload_specs(
         functions, client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )
@@ -424,6 +427,7 @@ def prepare_release(
     terminal: Terminal | None = None,
 ) -> Release:
     terminal = terminal or Terminal(quiet=True)
+    _ensure_databases([function], client=client, workspace=workspace, terminal=terminal)
     spec = _workload_specs(
         [function], client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )[id(function)]
@@ -447,6 +451,7 @@ def prepare_spec(
     terminal: Terminal | None = None,
 ) -> tuple[WorkloadSpec, tuple[str, ...]]:
     terminal = terminal or Terminal(quiet=True)
+    _ensure_databases([workload], client=client, workspace=workspace, terminal=terminal)
     spec = _workload_specs(
         [workload], client=client, workspace=workspace, source_root=source_root, terminal=terminal
     )[id(workload)]
@@ -481,6 +486,22 @@ def _deployment_named(
     if len(matches) > 1:
         raise AmbiguousDeploymentError(name, sorted(item.app for item in matches))
     return matches[0] if matches else None
+
+
+def _ensure_databases(
+    functions: Sequence[WorkloadDefinition],
+    *,
+    client: ApiClient,
+    workspace: str,
+    terminal: Terminal,
+) -> None:
+    declared = [database for function in functions for database in function.databases]
+    if not declared:
+        return
+    from lazycloud.abstractions.database import ensure_databases
+    from lazycloud.clients.databases import DatabasesClient
+
+    ensure_databases(declared, client=DatabasesClient(client, workspace), terminal=terminal)
 
 
 def _workload_specs(

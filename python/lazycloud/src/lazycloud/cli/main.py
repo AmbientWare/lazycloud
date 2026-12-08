@@ -16,6 +16,7 @@ from lazycloud.cli.components.errors import (
 )
 from lazycloud.cli.components.output import CliContextState
 from lazycloud.cli.components.runner import run_cli
+from lazycloud.cli.databases import database_app
 from lazycloud.cli.devbox import devbox_app
 from lazycloud.cli.development import dev
 from lazycloud.cli.disks import disk_app
@@ -104,6 +105,7 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
     ("requests", requests_app),
     ("volume", volume_app),
     ("disk", disk_app),
+    ("database", database_app),
     ("artifact", artifact_app),
     ("example", example_app),
     ("stack", stack_app),

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from lazycloud._shared.tasks import RetryBackoff, RetryPolicy, TaskPolicy
     from lazycloud.abstractions.app import App
     from lazycloud.abstractions.artifact import Artifact
+    from lazycloud.abstractions.database import Postgres, Valkey
     from lazycloud.abstractions.disk import Disk
     from lazycloud.abstractions.image import Image
     from lazycloud.abstractions.map import Map
@@ -67,6 +68,7 @@ _EXPORTS = {
     "LinuxArchitecture": "lazycloud._shared.image_building.authoring",
     "Map": "lazycloud.abstractions.map",
     "PendingProgressCallback": "lazycloud.progress",
+    "Postgres": "lazycloud.abstractions.database",
     "PythonVersion": "lazycloud._shared.image_building.authoring",
     "Queue": "lazycloud.abstractions.queue",
     "RetryBackoff": "lazycloud._shared.tasks",
@@ -92,6 +94,7 @@ _EXPORTS = {
     "TaskPendingProgress": "lazycloud.contracts.api",
     "TaskPendingReason": "lazycloud.contracts.api",
     "TaskPolicy": "lazycloud._shared.tasks",
+    "Valkey": "lazycloud.abstractions.database",
     "Volume": "lazycloud.abstractions.volume",
     "current_root_task_id": "lazycloud._shared.task_context",
     "current_task_id": "lazycloud._shared.task_context",
@@ -129,6 +132,7 @@ __all__ = [
     "LinuxArchitecture",
     "Map",
     "PendingProgressCallback",
+    "Postgres",
     "PythonVersion",
     "Queue",
     "RetryBackoff",
@@ -154,6 +158,7 @@ __all__ = [
     "TaskPendingProgress",
     "TaskPendingReason",
     "TaskPolicy",
+    "Valkey",
     "Volume",
     "current_root_task_id",
     "current_task_id",

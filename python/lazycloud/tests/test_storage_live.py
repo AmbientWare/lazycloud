@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -17,7 +16,7 @@ from lazycloud.contracts.api import ErrorCode, WorkloadKind
 from lazycloud.control import api_client, resolve_control_client_config
 
 from lazycloud import Artifact, Disk, Map, Queue, Volume
-from tests.cli import invoke_cli
+from tests.cli import invoke_cli, invoke_json
 from tests.live import eventually, until_free
 from tests.project import deploy_project
 
@@ -28,12 +27,6 @@ T = TypeVar("T")
 
 def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
-
-
-def _json(*args: str) -> Any:
-    result = invoke_cli("--json", *args)
-    assert result.exit_code == 0, result.output
-    return json.loads(result.stdout)
 
 
 def _sha256(path: Path) -> str:
@@ -116,17 +109,17 @@ def test_volume_put_sends_large_files_in_parts(volume: Volume, tmp_path: Path) -
 
 def test_volume_cli_commands(tmp_path: Path) -> None:
     name = _unique("cli")
-    created = _json("volume", "create", name)
+    created = invoke_json("volume", "create", name)
     assert created["name"] == name
     try:
-        assert name in [item["name"] for item in _json("volume", "list")]
+        assert name in [item["name"] for item in invoke_json("volume", "list")]
 
         for file_name in ("a.txt", "b.txt", "skip.md"):
             (tmp_path / file_name).write_text(file_name, encoding="utf-8")
-        uploaded = _json("cp", str(tmp_path / "*.txt"), f"{name}/docs")
+        uploaded = invoke_json("cp", str(tmp_path / "*.txt"), f"{name}/docs")
         assert uploaded["copied"] == [f"{name}/docs/a.txt", f"{name}/docs/b.txt"]
 
-        listing = _json("ls", f"lazycloud://{name}/docs")
+        listing = invoke_json("ls", f"lazycloud://{name}/docs")
         assert [(item["path"], item["size"]) for item in listing] == [
             ("docs/a.txt", 5),
             ("docs/b.txt", 5),
@@ -134,24 +127,24 @@ def test_volume_cli_commands(tmp_path: Path) -> None:
 
         target = tmp_path / "download"
         target.mkdir()
-        downloaded = _json("cp", f"lazycloud://{name}/docs/a.txt", f"{target}/")
+        downloaded = invoke_json("cp", f"lazycloud://{name}/docs/a.txt", f"{target}/")
         assert downloaded["destination"] == str((target / "a.txt").resolve())
         assert (target / "a.txt").read_text(encoding="utf-8") == "a.txt"
 
-        assert _json("mv", f"{name}/docs/a.txt", f"{name}/docs/c.txt") == {
+        assert invoke_json("mv", f"{name}/docs/a.txt", f"{name}/docs/c.txt") == {
             "new_path": f"{name}/docs/c.txt"
         }
-        assert _json("rm", f"{name}/docs") == {"deleted": ["docs/b.txt", "docs/c.txt"]}
+        assert invoke_json("rm", f"{name}/docs") == {"deleted": ["docs/b.txt", "docs/c.txt"]}
     finally:
-        assert _json("volume", "delete", name, "-y") == {"name": name, "deleted": True}
-    assert name not in [item["name"] for item in _json("volume", "list")]
+        assert invoke_json("volume", "delete", name, "-y") == {"name": name, "deleted": True}
+    assert name not in [item["name"] for item in invoke_json("volume", "list")]
 
 
 def test_disks_list_and_refuse_deleting_a_missing_disk() -> None:
     missing = _unique("absent")
     disks = Disk.list()
     assert missing not in [disk.name for disk in disks]
-    assert _json("disk", "list") == [disk.model_dump(mode="json") for disk in disks]
+    assert invoke_json("disk", "list") == [disk.model_dump(mode="json") for disk in disks]
 
     with pytest.raises(DiskOperationError, match="not found"):
         Disk(missing).delete()
@@ -256,23 +249,25 @@ def test_artifacts_save_for_a_task(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     large_saved = large.save(task_id=task_id)
     assert large.stat().size == large_saved.stat.size
 
-    listed = _json("artifact", "list", "--task-id", task_id)
+    listed = invoke_json("artifact", "list", "--task-id", task_id)
     assert {item["id"] for item in listed["artifacts"]} == {
         saved.artifact_id,
         zipped.artifact_id,
         large_saved.artifact_id,
     }
-    searched = _json("artifact", "list", "--task-id", task_id, "--search", "PLOTS")
+    searched = invoke_json("artifact", "list", "--task-id", task_id, "--search", "PLOTS")
     assert [item["filename"] for item in searched["artifacts"]] == ["plots.zip"]
-    assert _json("artifact", "usage")["count"] >= 3
+    assert invoke_json("artifact", "usage")["count"] >= 3
 
-    assert _json("artifact", "delete", zipped.artifact_id, "-y") == {"deleted": zipped.artifact_id}
+    assert invoke_json("artifact", "delete", zipped.artifact_id, "-y") == {
+        "deleted": zipped.artifact_id
+    }
     artifact.delete()
     large.delete()
     assert artifact.exists() is False
     with pytest.raises(ArtifactNotFoundError):
         artifact.delete()
-    assert _json("artifact", "list", "--task-id", task_id)["artifacts"] == []
+    assert invoke_json("artifact", "list", "--task-id", task_id)["artifacts"] == []
 
 
 def test_function_writes_into_a_mounted_volume(
@@ -339,7 +334,7 @@ def work(n: int) -> str:
         artifact_id = module.work.remote(7)
         assert Queue(queue).pop() == {"n": 7}
         assert Map(mapping)["seen"] == 7
-        listing = _json("artifact", "list")["artifacts"]
+        listing = invoke_json("artifact", "list")["artifacts"]
         (saved,) = [item for item in listing if item["id"] == artifact_id]
         assert saved["filename"] == "report.txt" and saved["app"] == "storageinside"
         assert saved["task_id"] is not None
