@@ -75,6 +75,7 @@
               "concepts/volumes",
               "concepts/disks",
               "concepts/secrets",
+              "concepts/databases",
               "concepts/queues-maps",
               "concepts/artifacts"
             ]
@@ -104,6 +105,7 @@
           "cli/tasks-and-logs",
           "cli/deployments-and-containers",
           "cli/storage",
+          "cli/databases",
           "cli/compute",
           "cli/webhooks",
           "cli/auth",

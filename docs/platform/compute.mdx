@@ -37,7 +37,8 @@ On the Business plan, one AWS account can back your workspaces. LazyCloud runs
 its fleet there exactly as it runs its own: the same instance types, regions,
 warm hosts and stopped reserves, launched when work arrives and shut down when
 idle. The instances, containers, and an S3 bucket per workspace holding its
-volumes and disks all live in your account. AWS bills the machines and the bucket, and
+volumes and disks all live in your account. So do the EBS volumes and
+snapshots of its [databases](/concepts/databases). AWS bills the machines and the bucket, and
 LazyCloud charges a management fee based on compute rates.
 
 Connect from the dashboard under Settings, then Compute, with Connect AWS. Or
@@ -62,6 +63,12 @@ nothing runs there.
 `cloud status` reports a broken authorization, for example after a role change.
 `cloud reconnect` starts a replacement. Deleting a workspace empties and
 deletes its bucket.
+
+Databases need the permission to keep EBS volumes and snapshots, which a
+connection made before databases existed doesn't have.
+`lazycloud database options` says so, and `cloud reconnect` adds it with a
+new stack. If the account's default EBS encryption key is one you manage,
+the key needs the tag `lazycloud:fleet` set to the stack's `FleetName`.
 
 Disconnecting needs every workspace in the account deleted first. LazyCloud
 then terminates its instances, deletes the networks it made and the stacks it

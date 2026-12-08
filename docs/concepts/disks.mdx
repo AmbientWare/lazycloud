@@ -4,9 +4,11 @@ description: "A named, sized filesystem a pod keeps across restarts, for state t
 ---
 
 A disk fits state that expects a local filesystem: git repositories,
-`node_modules`, databases, package caches. It is ext4 on the machine running
-the pod, so file locks, hard links, and `fsync` behave as they do on any Linux
-host. A [volume](/concepts/volumes) fits files shared between workloads.
+`node_modules`, package caches, a
+[database you run yourself](/concepts/databases#run-your-own-in-a-pod). It is
+ext4 on the machine running the pod, so file locks, hard links, and `fsync`
+behave as they do on any Linux host. A [volume](/concepts/volumes) fits files
+shared between workloads.
 
 ## Declare a disk
 
@@ -75,5 +77,6 @@ GiB-month for as long as it exists, and that can be less than its size. Its
 declared size bills per GiB-month for the time a container holds it.
 
 Disks need a paid plan. The plan caps the total declared size of a workspace's
-disks, and a deploy past the cap fails before anything builds, naming the cap
-and the plan that lifts it. A redeploy counts each disk once.
+disks and [database](/concepts/databases) disks, and a deploy past the cap
+fails before anything builds, naming the cap and the plan that lifts it. A
+redeploy counts each disk once.

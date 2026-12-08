@@ -18,7 +18,9 @@ constraints.
 - Owners are packages under `internal/`: control (apps, releases), execution
   (admission, attempts, container lifecycle, replica counts), scheduling
   (placement), compute (hosts, fleet, agent releases), identity, billing,
-  storage, images, edge, schedules, secrets, observability, notifications.
+  storage, images, edge, schedules, secrets, observability, notifications,
+  databases (managed Postgres and Valkey; composes control, execution,
+  compute, storage, secrets and billing).
   Each package comment names what it owns.
 - PostgreSQL is the single durable authority. A transaction that changes
   state also calls `pg_notify`, and `internal/database` listeners wake the

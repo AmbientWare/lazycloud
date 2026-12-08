@@ -124,6 +124,15 @@ with socket.create_connection((address.hostname, address.port)) as connection:
         print(stream.recv(1024))
 ```
 
+A Postgres client connects to the same address: the hostname as host, the port
+as port, and `sslmode=require` or stricter. The client has to send the
+hostname as SNI, which libpq does from version 14. `sslnegotiation=direct`
+works too.
+
+```bash
+psql "host=<hostname> port=<port> user=postgres sslmode=require"
+```
+
 ## Reach a pod from your other workloads
 
 Inside any container of the same workspace, a deployed pod answers at
