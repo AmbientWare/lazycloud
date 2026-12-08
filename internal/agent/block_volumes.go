@@ -31,7 +31,7 @@ const (
 	blockDevicePrefix = "nvme-Amazon_Elastic_Block_Store_"
 	blockDeviceWait   = 2 * time.Minute
 	blockDevicePoll   = 500 * time.Millisecond
-	blockCallTimeout  = 30 * time.Second
+	blockCallTimeout  = hostproto.BlockVolumeCallTimeout
 	blockFilesystem   = "ext4"
 	blockDataDir      = "data"
 
@@ -133,6 +133,7 @@ func (c *container) acquireBlockVolume(ctx context.Context) (*heldBlockVolume, b
 		}
 		if status.Code(err) == codes.Aborted {
 			c.setWaitingForVolume(true)
+			retry.Reset()
 		}
 		c.log.Info("the block volume is not free yet; waiting", "error", err)
 		if !hostproto.Sleep(ctx, retry.Next()) {

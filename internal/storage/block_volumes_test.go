@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 )
@@ -377,6 +378,16 @@ func TestBlockVolumeHasOneWriter(t *testing.T) {
 				t.Fatalf("the former holder's release = %v, want a stale lease", err)
 			}
 		})
+	}
+}
+
+func TestTheHostABlockVolumeAttachesToIsWoken(t *testing.T) {
+	t.Parallel()
+	f := newBlockFixture(t)
+	host := f.cloudHost(firstInstance)
+	woken := dbtest.Listen(t, f.pool, database.ChannelHost)
+	f.mustAcquire(host, f.containerOn(host))
+	for woken().Payload != host.String() {
 	}
 }
 

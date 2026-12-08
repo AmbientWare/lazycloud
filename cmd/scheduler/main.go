@@ -174,13 +174,15 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	}
 	listener := database.NewListener(session, logger, database.ChannelExecution, database.ChannelImageBuild,
 		notifications.Channel, identity.ChannelWorkspace, compute.ChannelCompute, schedules.Channel, database.ChannelCallback,
-		storage.ChannelBlockVolume, databases.Channel)
+		database.ChannelBlockVolume, databases.Channel)
 	fleetWake, cancelFleetWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelFleetWake()
 	launchWake, cancelLaunchWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelLaunchWake()
 	connectionWake, cancelConnectionWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelConnectionWake()
+	hostWatchWake, cancelHostWatchWake := listener.Subscribe(compute.ChannelCompute, "")
+	defer cancelHostWatchWake()
 	capacityWake, cancelCapacityWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelCapacityWake()
 	capacityFleetWake, cancelCapacityFleetWake := listener.Subscribe(compute.ChannelCompute, "")
@@ -229,7 +231,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	})
 	group.Go(func() error { return p.watch(ctx, exec.HasLiveWork, liveWake, logger) })
 	group.Go(func() error { return tel.ServeMetrics(ctx, logger) })
-	var planRetryAt, fleetRerunAt time.Time
+	var planRetryAt, fleetRerunAt, hostWatchedAt, hostWatchAgainAt time.Time
 	loops := []loop{
 		{name: "metrics_rollup", cadence: cadence{every: t.rollup}, watch: tracked, pass: func(ctx context.Context) bool {
 			result, err := obs.RollUp(ctx)
@@ -288,6 +290,26 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			step{what: "callback purge", do: func(ctx context.Context, _ *slog.Logger) error { return deliverer.Purge(ctx) }})},
 		{name: "host_loss", cadence: cadence{every: t.hostLoss}, watch: tracked,
 			pass: steps(logger, step{what: "host loss pass", do: exec.ReleaseLostHosts})},
+		{
+			name: "host_watch", watch: timedOnly, wake: hostWatchWake,
+			cadence: cadence{every: t.hostLoss, rerun: func() (time.Time, bool) { return hostWatchAgainAt, !hostWatchAgainAt.IsZero() }},
+			pass: func(ctx context.Context) bool {
+				hostWatchAgainAt = time.Time{}
+				if !p.isLeading() {
+					return false
+				}
+				if next := hostWatchedAt.Add(t.tick); time.Now().Before(next) {
+					hostWatchAgainAt = next
+					return false
+				}
+				result, err := comp.WatchHosts(ctx, logger)
+				if err != nil && ctx.Err() == nil {
+					logger.ErrorContext(ctx, "host watch pass", "error", err)
+				}
+				hostWatchedAt, hostWatchAgainAt = time.Now(), result.Again
+				return false
+			},
+		},
 		{
 			name: "fleet_plan", watch: timedOnly, wake: capacityWake, also: capacityFleetWake,
 			cadence: cadence{every: t.fleet, rerun: func() (time.Time, bool) { return fleetRerunAt, !fleetRerunAt.IsZero() }},

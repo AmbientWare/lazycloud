@@ -21,6 +21,8 @@ const DatabaseLivenessTimeout = 2 * time.Minute
 
 const databaseLostGrace = 15 * time.Second
 
+const TouchInterval = 10 * time.Second
+
 const (
 	ServerHeartbeatInterval = 5 * time.Second
 	serverHeartbeatFresh    = 3 * ServerHeartbeatInterval

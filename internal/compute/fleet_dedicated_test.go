@@ -560,84 +560,87 @@ func TestADatabaseHostIsLostOnlyAfterItsLongerSilence(t *testing.T) {
 
 func TestALostDatabaseHostEndsAfterItsOwnWaitUnlessItReopensItsSession(t *testing.T) {
 	t.Parallel()
-	o, emulator, ec2 := reserveFleet(t)
-	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-	size := compute.DatabaseSizes()[0]
-	past := compute.DatabaseLostAfter + (compute.ServiceLostAfter-compute.DatabaseLostAfter)/2
-	inGrace := compute.DatabaseLivenessTimeout + (compute.DatabaseLostAfter-compute.DatabaseLivenessTimeout)/2
-	type row struct {
-		name      string
-		bound     bool
-		silent    time.Duration
-		reopens   bool
-		want      compute.Phase
-		host      compute.HostID
-		db        managedDB
-		container uuid.UUID
-	}
-	rows := []*row{
-		{name: "a database's host silent past its wait", bound: true, silent: past, want: compute.PhaseTerminating},
-		{name: "another host silent as long", silent: past, want: compute.PhaseReady},
-		{name: "a database's host lost within its grace", bound: true, silent: inGrace, want: compute.PhaseReady},
-		{name: "a database's host that reopened its session after reconcile read it", bound: true, silent: past, reopens: true, want: compute.PhaseReady},
-	}
-	for n, r := range rows {
-		instance := "i-0000000000000c00" + string(rune('1'+n))
-		if r.bound {
-			r.db = newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
-			r.host = r.db.host(t, o, size, instance)
-			r.container = r.db.running(t, o, dev, r.host)
-		} else {
-			r.host = cloudHost(t, o, compute.MarketOnDemand, instance)
-		}
-		ec2.Add(ec2fake.Instance{ID: instance, State: "running"}, r.host.String())
-		silentFor(t, o, r.host, compute.HostLost, r.silent)
-	}
-	describe := emulator.Handler("DescribeInstances")
-	emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
-		for _, r := range rows {
-			if !r.reopens {
-				continue
+	for _, pass := range hostPasses() {
+		t.Run(pass.name, func(t *testing.T) {
+			t.Parallel()
+			o, emulator, ec2 := reserveFleet(t)
+			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+			size := compute.DatabaseSizes()[0]
+			past := compute.DatabaseLostAfter + (compute.ServiceLostAfter-compute.DatabaseLostAfter)/2
+			inGrace := compute.DatabaseLivenessTimeout + (compute.DatabaseLostAfter-compute.DatabaseLivenessTimeout)/2
+			type row struct {
+				name      string
+				bound     bool
+				silent    time.Duration
+				reopens   bool
+				want      compute.Phase
+				host      compute.HostID
+				db        managedDB
+				container uuid.UUID
 			}
-			if _, err := o.compute.OpenSession(t.Context(), r.host, compute.SessionOpen{
-				BootID: "boot", Capacity: compute.Capacity{CPUMillis: size.CPUMillis, MemoryBytes: size.MemoryBytes}, DatabaseHost: true,
-			}); err != nil {
-				t.Errorf("%s: reopen its session: %v", r.name, err)
+			rows := []*row{
+				{name: "a database's host silent past its wait", bound: true, silent: past, want: compute.PhaseTerminating},
+				{name: "another host silent as long", silent: past, want: compute.PhaseReady},
+				{name: "a database's host lost within its grace", bound: true, silent: inGrace, want: compute.PhaseReady},
+				{name: "a database's host that reopened its session after reconcile read it", bound: true, silent: past, reopens: true, want: compute.PhaseReady},
 			}
-		}
-		return describe(call)
-	})
+			for n, r := range rows {
+				instance := "i-0000000000000c00" + string(rune('1'+n))
+				if r.bound {
+					r.db = newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
+					r.host = r.db.host(t, o, size, instance)
+					r.container = r.db.running(t, o, dev, r.host)
+				} else {
+					r.host = cloudHost(t, o, compute.MarketOnDemand, instance)
+				}
+				ec2.Add(ec2fake.Instance{ID: instance, State: "running"}, r.host.String())
+				silentFor(t, o, r.host, compute.HostLost, r.silent)
+			}
+			describe := emulator.Handler("DescribeInstances")
+			emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {
+				for _, r := range rows {
+					if !r.reopens {
+						continue
+					}
+					if _, err := o.compute.OpenSession(t.Context(), r.host, compute.SessionOpen{
+						BootID: "boot", Capacity: compute.Capacity{CPUMillis: size.CPUMillis, MemoryBytes: size.MemoryBytes}, DatabaseHost: true,
+					}); err != nil {
+						t.Errorf("%s: reopen its session: %v", r.name, err)
+					}
+				}
+				return describe(call)
+			})
 
-	if err := o.compute.Reconcile(t.Context(), discard()); err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		phase, failure := hostPhase(t, o.pool, r.host)
-		if phase != string(r.want) {
-			t.Errorf("%s is %s, want %s", r.name, phase, r.want)
-		}
-		if r.want == compute.PhaseTerminating && (failure == nil || *failure != string(compute.FailureServiceLost)) {
-			t.Errorf("%s ended as %v, want lost", r.name, failure)
-		}
-		if r.bound && r.want == compute.PhaseReady {
-			if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", r.container); state == "stopped" {
-				t.Errorf("%s: its container was stopped", r.name)
+			pass.run(t, o)
+			for _, r := range rows {
+				phase, failure := hostPhase(t, o.pool, r.host)
+				if phase != string(r.want) {
+					t.Errorf("%s is %s, want %s", r.name, phase, r.want)
+				}
+				if r.want == compute.PhaseTerminating && (failure == nil || *failure != string(compute.FailureServiceLost)) {
+					t.Errorf("%s ended as %v, want lost", r.name, failure)
+				}
+				if r.bound && r.want == compute.PhaseReady {
+					if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", r.container); state == "stopped" {
+						t.Errorf("%s: its container was stopped", r.name)
+					}
+				}
 			}
-		}
-	}
-	db, container := rows[0].db, rows[0].container
-	if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", container); state != "stopped" {
-		t.Errorf("the ended host's container is %s, want stopped", state)
-	}
-	if n := databaseHosts(t, o, db); n != 0 {
-		t.Fatalf("the database still has %d hosts, want room for its replacement", n)
-	}
-	next := db.pending(t, o, dev)
-	if result := planCapacity(t, o); result.Requested != 1 {
-		t.Fatalf("plan %+v, want the replacement requested", result)
-	}
-	if zone := dbtest.One[string](t, o.pool, "select h.availability_zone from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", next); zone != "us-east-2a" {
-		t.Fatalf("the replacement is in %s, want the volume's zone", zone)
+			db, container := rows[0].db, rows[0].container
+			if state := dbtest.One[string](t, o.pool, "select state from containers where id = $1", container); state != "stopped" {
+				t.Errorf("the ended host's container is %s, want stopped", state)
+			}
+			if n := databaseHosts(t, o, db); n != 0 {
+				t.Fatalf("the database still has %d hosts, want room for its replacement", n)
+			}
+			next := db.pending(t, o, dev)
+			if result := planCapacity(t, o); result.Requested != 1 {
+				t.Fatalf("plan %+v, want the replacement requested", result)
+			}
+			if zone := dbtest.One[string](t, o.pool, "select h.availability_zone from containers c join hosts h on h.id = c.capacity_host_id where c.id = $1", next); zone != "us-east-2a" {
+				t.Fatalf("the replacement is in %s, want the volume's zone", zone)
+			}
+		})
 	}
 }
 

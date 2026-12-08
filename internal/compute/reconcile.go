@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -112,15 +113,19 @@ func (c *Compute) hostsThenInstances(ctx context.Context, client *ec2.Client, ac
 		if err != nil {
 			return nil, nil, fmt.Errorf("describe instances: %w", err)
 		}
-		o := observedInstance{state: i.State.Name, started: aws.ToTime(i.LaunchTime)}
-		for _, t := range i.Tags {
-			if aws.ToString(t.Key) == tagHost {
-				o.host = aws.ToString(t.Value)
-			}
-		}
-		observed[aws.ToString(i.InstanceId)] = o
+		observed[aws.ToString(i.InstanceId)] = observe(i)
 	}
 	return hosts, observed, nil
+}
+
+func observe(i ec2types.Instance) observedInstance {
+	o := observedInstance{state: i.State.Name, started: aws.ToTime(i.LaunchTime)}
+	for _, t := range i.Tags {
+		if aws.ToString(t.Key) == tagHost {
+			o.host = aws.ToString(t.Value)
+		}
+	}
+	return o
 }
 
 func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct account, region string) error {
@@ -134,55 +139,10 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 		if h.InstanceID == nil {
 			continue
 		}
-		instance := *h.InstanceID
-		wanted[instance] = true
-		o, seen := observed[instance]
-		var err error
-		if !seen && Phase(h.Phase) != PhaseTerminating && h.LaunchedAt != nil && time.Since(*h.LaunchedAt) < launchGrace {
-			// EC2 lists new instances eventually.
-			continue
-		}
-		gone := !seen || o.state == ec2types.InstanceStateNameTerminated || o.state == ec2types.InstanceStateNameShuttingDown
-		stopped := seen && (o.state == ec2types.InstanceStateNameStopped || o.state == ec2types.InstanceStateNameStopping)
-		updating := h.UpdatingUntil != nil && time.Now().Before(*h.UpdatingUntil)
-		phase := Phase(h.Phase)
-		reserve := phase == PhaseStopping || phase == PhaseStopped || phase == PhaseResuming
-		lostAfter := serviceLostAfter
-		if h.DatabaseID != nil {
-			// EC2 frees a database's volume for its replacement only once
-			// this instance terminates.
-			lostAfter = DatabaseLivenessTimeout + databaseLostGrace
-		}
-		end := func(failure Failure, message string) error {
-			return c.endHost(ctx, h.ID, phase, failure, message)
-		}
-		switch {
-		case phase == PhaseTerminating && gone:
-			err = c.hostGone(ctx, h.ID, phase, Failure(pick.Value(h.Failure)), h.PhaseMessage)
-		case phase == PhaseTerminating:
-		case gone && h.InterruptionAt != nil:
-			err = c.hostGone(ctx, h.ID, phase, "", "")
-		case gone:
-			err = c.hostGone(ctx, h.ID, phase, FailureProviderGone, "The provider terminated the instance")
-		case reserve:
-			if failure, message, stuck := c.reserveStuck(h, o, seen, stopped); stuck {
-				err = end(failure, message)
-			}
-		case stopped:
-			err = end(FailureProviderStopped, "The provider stopped the instance")
-		case (phase == PhaseProvisioning || phase == PhaseBooting) && h.LaunchedAt != nil &&
-			time.Since(*h.LaunchedAt) > c.fleet.BootTimeout:
-			err = end(FailureBootstrapTimedOut, "The instance did not enroll in time")
-		case phase == PhaseJoining && time.Since(h.PhaseAt) > c.fleet.BootTimeout:
-			err = end(FailureEnrollment, "The agent enrolled but never opened a session")
-		case phase == PhaseProvisioning && o.state == ec2types.InstanceStateNameRunning:
-			_, err = changePhase(ctx, c.queries, h.ID, PhaseProvisioning, PhaseBooting)
-		case phase == PhaseReady && HostState(h.State) == HostLost && !updating && h.LastSeenAt != nil &&
-			time.Since(*h.LastSeenAt) > lostAfter:
-			err = c.endLostHost(ctx, h.ID, lostAfter)
-		}
-		if err != nil {
-			logger.ErrorContext(ctx, "reconcile host", "host_id", h.ID, "instance_id", instance, "error", err)
+		wanted[*h.InstanceID] = true
+		o, seen := observed[*h.InstanceID]
+		if err := c.reconcileHost(ctx, h, o, seen); err != nil {
+			logger.ErrorContext(ctx, "reconcile host", "host_id", h.ID, "instance_id", *h.InstanceID, "error", err)
 		}
 	}
 	if err := c.confirmTerminated(ctx, client, acct, region, observed); err != nil {
@@ -222,6 +182,58 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 			continue
 		}
 		logger.WarnContext(ctx, "orphan instance terminated", "instance_id", instance, "region", region)
+	}
+	return nil
+}
+
+func lostAfter(h FleetHostsInRegionRow) time.Duration {
+	if h.DatabaseID != nil {
+		// EC2 frees a database's volume for its replacement only once
+		// this instance terminates.
+		return DatabaseLivenessTimeout + databaseLostGrace
+	}
+	return serviceLostAfter
+}
+
+func (c *Compute) reconcileHost(ctx context.Context, h FleetHostsInRegionRow, o observedInstance, seen bool) error {
+	phase := Phase(h.Phase)
+	if !seen && phase != PhaseTerminating && h.LaunchedAt != nil && time.Since(*h.LaunchedAt) < launchGrace {
+		// EC2 lists new instances eventually.
+		return nil
+	}
+	gone := !seen || o.state == ec2types.InstanceStateNameTerminated || o.state == ec2types.InstanceStateNameShuttingDown
+	stopped := seen && (o.state == ec2types.InstanceStateNameStopped || o.state == ec2types.InstanceStateNameStopping)
+	updating := h.UpdatingUntil != nil && time.Now().Before(*h.UpdatingUntil)
+	reserve := phase == PhaseStopping || phase == PhaseStopped || phase == PhaseResuming
+	silent := lostAfter(h)
+	end := func(failure Failure, message string) error {
+		return c.endHost(ctx, h.ID, phase, failure, message)
+	}
+	switch {
+	case phase == PhaseTerminating && gone:
+		return c.hostGone(ctx, h.ID, phase, Failure(pick.Value(h.Failure)), h.PhaseMessage)
+	case phase == PhaseTerminating:
+	case gone && h.InterruptionAt != nil:
+		return c.hostGone(ctx, h.ID, phase, "", "")
+	case gone:
+		return c.hostGone(ctx, h.ID, phase, FailureProviderGone, "The provider terminated the instance")
+	case reserve:
+		if failure, message, stuck := c.reserveStuck(h, o, seen, stopped); stuck {
+			return end(failure, message)
+		}
+	case stopped:
+		return end(FailureProviderStopped, "The provider stopped the instance")
+	case (phase == PhaseProvisioning || phase == PhaseBooting) && h.LaunchedAt != nil &&
+		time.Since(*h.LaunchedAt) > c.fleet.BootTimeout:
+		return end(FailureBootstrapTimedOut, "The instance did not enroll in time")
+	case phase == PhaseJoining && time.Since(h.PhaseAt) > c.fleet.BootTimeout:
+		return end(FailureEnrollment, "The agent enrolled but never opened a session")
+	case phase == PhaseProvisioning && o.state == ec2types.InstanceStateNameRunning:
+		_, err := changePhase(ctx, c.queries, h.ID, PhaseProvisioning, PhaseBooting)
+		return err
+	case phase == PhaseReady && HostState(h.State) == HostLost && !updating && h.LastSeenAt != nil &&
+		time.Since(*h.LastSeenAt) > silent:
+		return c.endLostHost(ctx, h.ID, silent)
 	}
 	return nil
 }
@@ -362,10 +374,17 @@ func (c *Compute) confirmTerminated(ctx context.Context, client *ec2.Client, acc
 	if len(confirmed) == 0 {
 		return nil
 	}
-	if err := c.queries.MarkInstancesTerminated(ctx, confirmed); err != nil {
-		return fmt.Errorf("mark instances terminated: %w", err)
-	}
-	return nil
+	return inTx(ctx, c, func(tx pgx.Tx) error {
+		marked, err := c.queries.WithTx(tx).MarkInstancesTerminated(ctx, confirmed)
+		if err != nil {
+			return fmt.Errorf("mark instances terminated: %w", err)
+		}
+		holders := make([]string, len(marked))
+		for n, id := range marked {
+			holders[n] = id.String()
+		}
+		return database.NotifyAll(ctx, tx, database.ChannelBlockVolume, holders)
+	})
 }
 
 func InstanceTerminated(ctx context.Context, db DBTX, host HostID) (bool, error) {

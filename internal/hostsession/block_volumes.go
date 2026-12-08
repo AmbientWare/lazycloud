@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
@@ -47,11 +48,30 @@ func (s *Server) AcquireBlockVolume(ctx context.Context, req *hostproto.AcquireB
 	if err != nil {
 		return nil, err
 	}
-	grant, err := s.storage.AcquireBlockVolume(ctx, hostFrom(ctx), uuid.UUID(container))
-	if err != nil {
-		return nil, s.blockVolumeError(ctx, err)
+	host := hostFrom(ctx)
+	changed, unsubscribe := s.listener.Subscribe(database.ChannelHost, host.String())
+	defer unsubscribe()
+	hold := time.NewTimer(hostproto.AcquireBlockVolumeHold)
+	defer hold.Stop()
+	for {
+		grant, err := s.storage.AcquireBlockVolume(ctx, host, uuid.UUID(container))
+		if err == nil {
+			return &hostproto.AcquireBlockVolumeResponse{Ec2VolumeId: grant.EC2VolumeID, Epoch: grant.Epoch, FormatAllowed: grant.FormatAllowed}, nil
+		}
+		var busy *storage.BlockVolumeBusyError
+		if !errors.As(err, &busy) || busy.Reason != storage.BlockVolumeMoving {
+			return nil, s.blockVolumeError(ctx, err)
+		}
+		select {
+		case <-changed:
+		case <-hold.C:
+			return nil, s.blockVolumeError(ctx, err)
+		case <-s.lifetime.Done():
+			return nil, status.Error(codes.Unavailable, "the server is shutting down")
+		case <-ctx.Done():
+			return nil, s.grpcError(ctx, ctx.Err())
+		}
 	}
-	return &hostproto.AcquireBlockVolumeResponse{Ec2VolumeId: grant.EC2VolumeID, Epoch: grant.Epoch, FormatAllowed: grant.FormatAllowed}, nil
 }
 
 // ReportBlockVolumeMounted records that the calling host mounted the volume

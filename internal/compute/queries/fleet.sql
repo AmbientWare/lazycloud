@@ -119,7 +119,7 @@ where cc.id = h.connection_id and cc.phase = 'disconnect_draining' and h.phase =
 
 -- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure, database_id
+       interruption_at, failure, database_id, region, connection_id
 from hosts
 where provider = 'aws' and region = @region
   and connection_id is not distinct from sqlc.narg(connection_id)::uuid
@@ -156,9 +156,37 @@ where h.provider = 'aws' and h.region = @region
   and exists (select 1 from block_volumes v where v.attach_host_id = h.id)
 order by h.id;
 
--- name: MarkInstancesTerminated :exec
+-- name: UnconfirmedRegions :many
+select distinct h.connection_id, h.region
+from block_volumes v
+join hosts h on h.id = v.attach_host_id
+where h.provider = 'aws' and h.region <> ''
+  and h.phase in ('deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null;
+
+-- name: InstancesAwaited :one
+select exists (
+    select 1 from block_volumes v
+    join hosts h on h.id = v.attach_host_id
+    where h.provider = 'aws' and h.region <> ''
+      and h.phase in ('terminating', 'deleted', 'failed') and h.instance_id is not null and h.instance_terminated_at is null
+)::boolean;
+
+-- name: WatchedHosts :many
+select h.id, h.phase, h.phase_message, h.state, h.instance_id, h.launched_at, h.last_seen_at, h.phase_at, h.updating_until,
+       h.stop_requested_at, h.interruption_at, h.failure, h.database_id, h.region, h.connection_id
+from hosts h
+where h.provider = 'aws' and h.region <> '' and h.instance_id is not null
+  and ((h.state in ('online', 'lost') and h.phase not in ('deleted', 'failed', 'requested', 'terminating')
+        and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
+        and not (h.phase = 'resuming' or h.phase in ('stopping', 'stopped') and h.reserve_mode is not null))
+       or (h.phase = 'terminating' and exists (select 1 from block_volumes v where v.attach_host_id = h.id)))
+order by (h.phase = 'terminating') desc, h.last_seen_at, h.id
+limit @batch_size;
+
+-- name: MarkInstancesTerminated :many
 update hosts set instance_terminated_at = now(), updated_at = now()
-where id = any(@ids::uuid[]) and instance_terminated_at is null;
+where id = any(@ids::uuid[]) and instance_terminated_at is null
+returning id;
 
 -- name: HostInstanceTerminated :one
 select (instance_terminated_at is not null)::boolean as terminated from hosts where id = @id;
