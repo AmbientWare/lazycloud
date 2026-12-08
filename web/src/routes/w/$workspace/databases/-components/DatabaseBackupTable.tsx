@@ -52,7 +52,7 @@ export function DatabaseBackupTable({
               <TableHead className="w-24">Status</TableHead>
               <TableHead className="w-24 text-right">Size</TableHead>
               <TableHead className="w-32">Expires</TableHead>
-              <TableHead className="w-32" />
+              <TableHead className="w-40" />
             </TableRow>
           </TableHeader>
           <TableBody>
