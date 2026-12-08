@@ -131,6 +131,7 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		name    string
 		options []option
 		before  func(f *fixture)
+		request func(*databases.CreateRequest)
 		want    apitypes.ErrorCode
 	}{
 		{name: "the name is taken", before: func(f *fixture) { f.postgres() }, want: apitypes.Conflict},
@@ -141,7 +142,12 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		{name: "the owner cannot pay", before: func(f *fixture) {
 			f.cannotPay()
 		}, want: apitypes.PaymentRequired},
-		{name: "a postgres cache", want: apitypes.InvalidRequest},
+		{name: "a postgres cache", request: func(req *databases.CreateRequest) {
+			req.Mode, req.VolumeGiB = databases.ModeCache, nil
+		}, want: apitypes.InvalidRequest},
+		{name: "the name ends as a read address does", request: func(req *databases.CreateRequest) {
+			req.Name = "orders-ro"
+		}, want: apitypes.InvalidRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -151,8 +157,8 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 			}
 			before := f.holdings()
 			req := databases.CreateRequest{Name: "orders", Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20))}
-			if tc.want == apitypes.InvalidRequest {
-				req.Mode, req.VolumeGiB = databases.ModeCache, nil
+			if tc.request != nil {
+				tc.request(&req)
 			}
 			_, err := f.databases.Create(t.Context(), f.ws, req)
 			if apitypes.CodeOf(err) != tc.want {
@@ -797,6 +803,7 @@ func TestADatabasesVolumeAndBackupChangesAreAnnouncedAsItsOwn(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		}, change: func(f *fixture, _ databases.Database) { f.Passes() }},
+		{name: "a replica node of it is added", change: func(f *fixture, db databases.Database) { f.replica(db) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

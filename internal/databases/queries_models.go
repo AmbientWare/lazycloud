@@ -37,4 +37,12 @@ type DatabaseFact struct {
 	VolumeTargetGib      int32
 	VolumeFailureCode    string
 	VolumeFailureMessage string
+	ReplicaOf            *uuid.UUID
+	Replicas             int32
+	ReplicaZone          string
+	PrimaryID            *uuid.UUID
+	SyncState            *string
+	ClusterEpoch         int64
+	Region               *string
+	Zone                 *string
 }

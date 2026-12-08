@@ -1,0 +1,9 @@
+alter table databases validate constraint databases_name_check;
+alter table databases validate constraint databases_replica_of_fkey;
+alter table databases validate constraint databases_primary_id_fkey;
+alter table databases validate constraint databases_replicas_check;
+alter table databases validate constraint databases_replica_zone_check;
+alter table databases validate constraint databases_sync_state_check;
+alter table databases validate constraint databases_root_check;
+alter table databases validate constraint databases_placement_check;
+alter table pod_addresses validate constraint pod_addresses_alias_check;
