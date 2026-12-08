@@ -16,8 +16,10 @@ const LivenessTimeout = 30 * time.Second
 
 // DatabaseLivenessTimeout is LivenessTimeout for a database's host. Losing
 // one always costs a replacement, an instance boot beside the 10 to 26 s
-// EC2 takes to free the volume, so a shorter silence must not.
-const DatabaseLivenessTimeout = 2 * time.Minute
+// EC2 takes to free the volume, so it outlasts the silence of one server
+// restart. EC2 keeps reporting a failed machine as running for minutes, so
+// this silence is what bounds the outage of a real hardware failure.
+const DatabaseLivenessTimeout = 45 * time.Second
 
 const databaseLostGrace = 15 * time.Second
 
