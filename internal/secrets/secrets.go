@@ -24,7 +24,14 @@ import (
 // rotate.
 const CallbackSigningKey = "LAZYCLOUD_CALLBACK_SIGNING_KEY"
 
-const reservedPrefix = "LAZYCLOUD_"
+const (
+	reservedPrefix = "LAZYCLOUD_"
+	DatabasePrefix = reservedPrefix + "DB_"
+)
+
+// ErrDatabaseSecret refuses a user write to a secret the databases owner
+// keeps.
+var ErrDatabaseSecret error = &apitypes.Error{Code: apitypes.Conflict, Message: "secret names starting with " + DatabasePrefix + " are reserved for databases"}
 
 // NotFoundError names a secret the workspace does not have.
 type NotFoundError struct{ Name string }
@@ -128,7 +135,24 @@ func (s *Secrets) open(workspace identity.WorkspaceID, row SealedSecretsRow) (st
 	return string(value), nil
 }
 
+func checkUserOwned(name string) error {
+	if strings.HasPrefix(name, DatabasePrefix) {
+		return ErrDatabaseSecret
+	}
+	return nil
+}
+
+func checkDatabaseOwned(name string) error {
+	if !strings.HasPrefix(name, DatabasePrefix) {
+		return apitypes.Invalid("secret name %s does not start with %s", name, DatabasePrefix)
+	}
+	return nil
+}
+
 func checkName(name string) error {
+	if err := checkUserOwned(name); err != nil {
+		return err
+	}
 	if strings.HasPrefix(name, reservedPrefix) && name != CallbackSigningKey {
 		return apitypes.Invalid("secret name %s is reserved: names starting with %s belong to the platform", name, reservedPrefix)
 	}
@@ -174,9 +198,28 @@ func (s *Secrets) Set(ctx context.Context, workspace identity.WorkspaceID, name,
 	return s.oneWithUsers(ctx, workspace, secretOf(row.Name, row.CreatedAt, row.UpdatedAt))
 }
 
+// SetDatabaseSecret creates or rotates a secret of the databases owner in
+// its transaction. Users read it and cannot change it.
+func (s *Secrets) SetDatabaseSecret(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, name, value string) error {
+	if err := checkDatabaseOwned(name); err != nil {
+		return err
+	}
+	box, err := s.seal(workspace, name, value)
+	if err != nil {
+		return err
+	}
+	if _, err := s.queries.WithTx(tx).UpsertSecret(ctx, UpsertSecretParams(box)); err != nil {
+		return fmt.Errorf("upsert secret: %w", err)
+	}
+	return nil
+}
+
 // Update replaces an existing secret's value. A missing name returns
 // *NotFoundError.
 func (s *Secrets) Update(ctx context.Context, workspace identity.WorkspaceID, name, value string) (Secret, error) {
+	if err := checkUserOwned(name); err != nil {
+		return Secret{}, err
+	}
 	box, err := s.seal(workspace, name, value)
 	if err != nil {
 		return Secret{}, err
@@ -225,7 +268,23 @@ func (s *Secrets) Reveal(ctx context.Context, workspace identity.WorkspaceID, na
 
 // Delete removes a secret. A missing name returns *NotFoundError.
 func (s *Secrets) Delete(ctx context.Context, workspace identity.WorkspaceID, name string) error {
-	n, err := s.queries.DeleteSecret(ctx, DeleteSecretParams{WorkspaceID: uuid.UUID(workspace), Name: name})
+	if err := checkUserOwned(name); err != nil {
+		return err
+	}
+	return remove(ctx, s.queries, workspace, name)
+}
+
+// DeleteDatabaseSecret removes a secret of the databases owner in its
+// transaction. A missing name returns *NotFoundError.
+func (s *Secrets) DeleteDatabaseSecret(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, name string) error {
+	if err := checkDatabaseOwned(name); err != nil {
+		return err
+	}
+	return remove(ctx, s.queries.WithTx(tx), workspace, name)
+}
+
+func remove(ctx context.Context, q *Queries, workspace identity.WorkspaceID, name string) error {
+	n, err := q.DeleteSecret(ctx, DeleteSecretParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if err != nil {
 		return fmt.Errorf("delete secret: %w", err)
 	}

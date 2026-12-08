@@ -15,15 +15,19 @@ where c.id = any(@ids::uuid[]) and c.workspace_id = @workspace_id
 order by c.id desc;
 
 -- name: WorkspaceContainerIDs :many
-select id from containers
-where workspace_id = @workspace_id and release_id is not null and id < @before
-order by id desc
+select c.id from containers c
+where c.workspace_id = @workspace_id and c.release_id is not null and c.id < @before
+  and not exists (select 1 from workloads w join apps a on a.id = w.app_id
+                  where w.id = c.workload_id and a.system)
+order by c.id desc
 limit @max_rows;
 
 -- name: LiveWorkspaceContainerIDs :many
-select id from containers
-where workspace_id = @workspace_id and state <> 'stopped' and release_id is not null and id < @before
-order by id desc
+select c.id from containers c
+where c.workspace_id = @workspace_id and c.state <> 'stopped' and c.release_id is not null and c.id < @before
+  and not exists (select 1 from workloads w join apps a on a.id = w.app_id
+                  where w.id = c.workload_id and a.system)
+order by c.id desc
 limit @max_rows;
 
 -- name: WorkloadContainerIDs :many
@@ -37,6 +41,7 @@ cross join lateral (
     limit @max_rows
 ) k
 where a.workspace_id = @workspace_id
+  and not a.system
   and (sqlc.narg(app)::text is null or a.name = sqlc.narg(app)::text)
   and (sqlc.narg(workload_id)::uuid is null or w.id = sqlc.narg(workload_id)::uuid)
 order by k.id desc
@@ -53,6 +58,7 @@ cross join lateral (
     limit @max_rows
 ) k
 where a.workspace_id = @workspace_id
+  and not a.system
   and (sqlc.narg(app)::text is null or a.name = sqlc.narg(app)::text)
   and (sqlc.narg(workload_id)::uuid is null or w.id = sqlc.narg(workload_id)::uuid)
 order by k.id desc

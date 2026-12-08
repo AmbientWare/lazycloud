@@ -133,7 +133,8 @@ with entry as (
         union all
         select a.id, a.name, null from billed b join apps a on a.id = b.id
         union all
-        select l.id, l.name, l.kind from billed b join workloads l on l.id = b.id
+        select l.id, l.name, (case when database_of(l.id) is null then l.kind else 'database' end)
+        from billed b join workloads l on l.id = b.id
         union all
         select d.id, d.name, null from billed b join disks d on d.id = b.id
         union all
@@ -223,6 +224,45 @@ join workspace_members o on o.workspace_id = d.workspace_id and o.role = 'owner'
 left join usage_cursors u on u.source_kind = 'disk' and u.source_id = d.id
 where not coalesce(u.complete, false);
 
+-- name: MeteredDatabaseStorage :many
+select 'database_volume'::text as kind, v.id, v.workspace_id, (v.size_gib::bigint * 1073741824)::bigint as bytes,
+       null::timestamptz as billed_from,
+       coalesce(v.delete_requested_at, w.deletion_requested_at) as billing_ends_at,
+       d.workload_id, l.app_id, o.user_id as owner_id, u.billed_through,
+       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool as waived
+from block_volumes v
+join workspaces w on w.id = v.workspace_id
+join workspace_members o on o.workspace_id = v.workspace_id and o.role = 'owner'
+left join databases d on d.block_volume_id = v.id
+left join workloads l on l.id = d.workload_id
+left join usage_cursors u on u.source_kind = 'database_volume' and u.source_id = v.id
+where v.ec2_volume_id is not null and v.state <> 'lost' and not coalesce(u.complete, false)
+union all
+select 'database_backup', s.id, s.workspace_id,
+       (case when s.kept = 1 then coalesce(s.bytes, 0) else 0 end)::bigint,
+       s.taken_at, w.deletion_requested_at,
+       d.workload_id, l.app_id, o.user_id, u.billed_through,
+       exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool
+from (
+    select b.id, b.workspace_id, b.block_volume_id, b.database_name, b.bytes, b.taken_at,
+           row_number() over (
+               partition by b.workspace_id, coalesce(b.block_volume_id::text, b.database_name)
+               order by b.taken_at, b.id) as kept
+    from block_volume_snapshots b
+    where b.state = 'ready'
+) s
+join workspaces w on w.id = s.workspace_id
+join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
+left join lateral (
+    select n.workload_id from databases n
+    where n.workspace_id = s.workspace_id and (n.block_volume_id = s.block_volume_id or n.name = s.database_name)
+    order by (n.block_volume_id = s.block_volume_id) desc nulls last, n.created_at desc
+    limit 1
+) d on true
+left join workloads l on l.id = d.workload_id
+left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
+where not coalesce(u.complete, false);
+
 -- name: MeteredArtifacts :many
 select a.workspace_id, a.app_id, coalesce(a.app_id, a.workspace_id)::uuid as source_id,
        sum(a.size_bytes)::bigint as stored_bytes, min(a.stored_at)::timestamptz as first_stored_at,
@@ -256,6 +296,15 @@ select (exists (
     select 1 from artifacts a
     left join usage_cursors u on u.source_kind = 'artifacts' and u.source_id = coalesce(a.app_id, a.workspace_id)
     where a.workspace_id = @workspace_id and a.state = 'stored' and not coalesce(u.complete, false)
+) or exists (
+    select 1 from block_volumes v
+    left join usage_cursors u on u.source_kind = 'database_volume' and u.source_id = v.id
+    where v.workspace_id = @workspace_id and v.ec2_volume_id is not null and v.state <> 'lost'
+      and not coalesce(u.complete, false)
+) or exists (
+    select 1 from block_volume_snapshots s
+    left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
+    where s.workspace_id = @workspace_id and s.state = 'ready' and not coalesce(u.complete, false)
 ) or exists (
     select 1 from egress_quarters q where q.workspace_id = @workspace_id
 ))::bool;

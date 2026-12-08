@@ -13,7 +13,9 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 )
 
-const startFailureLimit = 3
+// StartFailureLimit is how many consecutive failed starts stop background
+// restarts of a release.
+const StartFailureLimit = 3
 
 // ContainerExit describes why a container stopped.
 type ContainerExit struct {
@@ -26,6 +28,9 @@ type ContainerExit struct {
 	// Preempted retries its running attempts as preempted, outside their
 	// policy, as a lost host's are.
 	Preempted bool
+	// Final marks a failed start no retry can pass, so the release stops
+	// starting at once.
+	Final bool
 }
 
 func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container ContainerID, exit ContainerExit) error {
@@ -38,6 +43,9 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 		return e.notifyStopped(ctx, tx, row.HostID, database.ChannelImageBuild, row.ImageBuildID.String())
 	}
 	release := *row.ReleaseID
+	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
+		return err
+	}
 
 	reason := exit.Reason
 	if exitedBeforeReady(ContainerState(row.State), reason) {
@@ -72,14 +80,14 @@ func (e *Execution) containerExited(ctx context.Context, tx pgx.Tx, container Co
 			}
 			break
 		}
-		failures, err := q.CountStartFailure(ctx, release)
+		failures, err := q.CountStartFailure(ctx, CountStartFailureParams{ID: release, Final: exit.Final, StartFailureLimit: StartFailureLimit})
 		if err != nil {
 			return fmt.Errorf("count start failure: %w", err)
 		}
-		if failures >= startFailureLimit {
+		if failures >= StartFailureLimit {
 			failQueued = &Failure{Kind: FailureStartFailed, Message: exit.Message}
 		}
-		if failures == startFailureLimit {
+		if failures == StartFailureLimit {
 			if err := q.EnqueueWorkloadFailedWebhook(ctx, EnqueueWorkloadFailedWebhookParams{
 				ReleaseID: release, Reason: string(StopStartFailed), Message: exit.Message,
 			}); err != nil {

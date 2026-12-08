@@ -65,7 +65,7 @@ func (q *Queries) ContainerReleaseOf(ctx context.Context, id uuid.UUID) (uuid.UU
 
 const containerRoute = `-- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.kind, a.name as app_name, a.state as app_state, w.desired_state, r.spec,
+       w.id as workload_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -87,6 +87,7 @@ type ContainerRouteRow struct {
 	Kind               string
 	AppName            string
 	AppState           string
+	System             bool
 	DesiredState       string
 	Spec               apitypes.WorkloadSpec
 	CreatedByContainer *uuid.UUID
@@ -107,11 +108,32 @@ func (q *Queries) ContainerRoute(ctx context.Context, id uuid.UUID) (ContainerRo
 		&i.Kind,
 		&i.AppName,
 		&i.AppState,
+		&i.System,
 		&i.DesiredState,
 		&i.Spec,
 		&i.CreatedByContainer,
 	)
 	return i, err
+}
+
+const containerSystem = `-- name: ContainerSystem :one
+select a.system
+from containers c
+join workloads w on w.id = c.workload_id
+join apps a on a.id = w.app_id
+where c.id = $1 and c.workspace_id = $2
+`
+
+type ContainerSystemParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) ContainerSystem(ctx context.Context, arg ContainerSystemParams) (bool, error) {
+	row := q.db.QueryRow(ctx, containerSystem, arg.ID, arg.WorkspaceID)
+	var system bool
+	err := row.Scan(&system)
+	return system, err
 }
 
 const deleteOldContainerLeases = `-- name: DeleteOldContainerLeases :exec
@@ -391,7 +413,7 @@ from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
-where r.id = $1 and a.workspace_id = $2
+where r.id = $1 and a.workspace_id = $2 and not a.system
 `
 
 type InstanceReleaseParams struct {
@@ -728,6 +750,9 @@ select a.workspace_id,
        (coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1)::bool as always_on,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
+       (database_of(w.id) is not null)::bool as database,
+       (select count(*) from containers wc
+        where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
        shape.id, shape.cpu_millis, shape.memory_bytes, shape.mounters, shape.gpu_count, shape.gpu_models, shape.preemptible, shape.pinned, shape.machine, shape.start_failures, shape.last_stopped_at,
        coalesce((r.spec -> 'pod' ->> 'block_network')::boolean, false)::bool as block_network,
@@ -781,6 +806,8 @@ type PodReleasesRow struct {
 	AlwaysOn        bool
 	KeepWarmSeconds int32
 	HasDisks        bool
+	Database        bool
+	WorkloadLive    int32
 	MaxContainers   int32
 	ReleaseShape    ReleaseShape
 	BlockNetwork    bool
@@ -813,6 +840,8 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.AlwaysOn,
 			&i.KeepWarmSeconds,
 			&i.HasDisks,
+			&i.Database,
+			&i.WorkloadLive,
 			&i.MaxContainers,
 			&i.ReleaseShape.ID,
 			&i.ReleaseShape.CpuMillis,

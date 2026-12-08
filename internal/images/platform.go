@@ -111,6 +111,25 @@ func (i *Images) PlatformPulls(ctx context.Context, host compute.HostID, referen
 	return out, nil
 }
 
+// PlatformImagePull is how host pulls reference, a platform image the
+// server starts a container from: the managed Python image or a database
+// engine. An image still converting is a PlatformWaitError, and one that
+// cannot be converted a ConversionError.
+func (i *Images) PlatformImagePull(ctx context.Context, host compute.HostID, reference string) (Pull, error) {
+	pulls, err := i.PlatformPulls(ctx, host, []string{reference})
+	if err != nil {
+		return Pull{}, err
+	}
+	switch p := pulls[0]; {
+	case p.Pull != nil:
+		return *p.Pull, nil
+	case p.Failure != "":
+		return Pull{}, &ConversionError{Reason: p.Failure}
+	default:
+		return Pull{}, &PlatformWaitError{Reference: reference, Architecture: p.Architecture, Traceparent: p.Traceparent}
+	}
+}
+
 // PlatformCopies returns the converted platform image copies among
 // mirrors, images the host's containers run, with the reference each
 // copies. Others are left out.

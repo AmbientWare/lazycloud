@@ -165,7 +165,7 @@ func TestEveryWatchedResourcePublishesItsChanges(t *testing.T) {
 
 	_, idle := f.placedContainer(f.release)
 	nextEvent(t, sub)
-	if _, err := f.exec.StopContainer(t.Context(), f.workspace, idle); err != nil {
+	if _, err := f.exec.StopContainer(t.Context(), execution.CallerUser, f.workspace, idle); err != nil {
 		t.Fatal(err)
 	}
 	_, event = nextEvent(t, sub)

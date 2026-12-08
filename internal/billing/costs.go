@@ -57,7 +57,8 @@ func checkWindow(start, end time.Time) error {
 // workload, most expensive first, with the whole window's total. The
 // account pays for every workspace it owns, so rows carry their workspace.
 // Each disk and each volume is its own row, and an app's artifacts are its
-// own row by workload. The account's seats are one row in
+// own row by workload. A database's container, volume and backups are under
+// its workload, whose kind reads database. The account's seats are one row in
 // no workspace, left out when the query names one. Grouping by task splits
 // image builds by build and each workload's container cost among its runs
 // by the time they ran, leaving idle container time on the workload's row.

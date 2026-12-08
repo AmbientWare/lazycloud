@@ -1,0 +1,152 @@
+// Package databasestest stands in for the cloud fleet and the hosts that
+// run database engines, for tests of the databases owner and its callers.
+package databasestest
+
+import (
+	"errors"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/storage"
+)
+
+// Rounds is how many passes settle anything storage does in these tests.
+const Rounds = 12
+
+// BlockVolumes returns the storage configuration of a fleet whose EC2 is
+// the returned fake.
+func BlockVolumes(t testing.TB) (storage.BlockVolumeConfig, *ec2fake.EC2) {
+	t.Helper()
+	emulator := ec2fake.NewEmulator(t)
+	return storage.BlockVolumeConfig{
+		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour,
+		AWS: &aws.Config{
+			Region:      "us-east-2",
+			Credentials: credentials.NewStaticCredentialsProvider("AKIAPLATFORM0000TEST", "platform-secret", ""),
+			Retryer:     func() aws.Retryer { return aws.NopRetryer{} },
+		},
+	}, ec2fake.New(emulator)
+}
+
+// Fleet runs engines on hosts of the fake EC2 that Storage was configured
+// with by BlockVolumes.
+type Fleet struct {
+	T       testing.TB
+	Pool    *pgxpool.Pool
+	Storage *storage.Storage
+	EC2     *ec2fake.EC2
+}
+
+// Engine is a database's container on its host.
+type Engine struct {
+	Host      compute.HostID
+	Instance  string
+	Container uuid.UUID
+	Durable   bool
+	Epoch     int64
+	// Format is whether storage let the host format the volume.
+	Format bool
+}
+
+// Pass runs storage's block volume pass once and lets EC2 finish what it
+// was asked.
+func (f *Fleet) Pass() {
+	f.T.Helper()
+	if _, err := f.Storage.ActuateBlockVolumes(f.T.Context(), f.Pool, slog.New(slog.DiscardHandler)); err != nil {
+		f.T.Fatal(err)
+	}
+	f.EC2.Settle()
+}
+
+func (f *Fleet) Passes() {
+	f.T.Helper()
+	for range Rounds {
+		f.Pass()
+	}
+}
+
+// Run places the database's container and reports it serving.
+func (f *Fleet) Run(db databases.Database) Engine {
+	f.T.Helper()
+	e := f.Place(db)
+	f.Serve(e)
+	return e
+}
+
+// Place puts the database's container on a new host that holds its volume.
+func (f *Fleet) Place(db databases.Database) Engine {
+	f.T.Helper()
+	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
+	host := dbtest.One[uuid.UUID](f.T, f.Pool, `
+insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id)
+values ($1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2', 'us-east-2a', $1::text, 'first boot', 'on_demand', $2) returning id`,
+		e.Instance, uuid.UUID(db.ID))
+	e.Host = compute.HostID(host)
+	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running"}, host.String())
+	e.Container = dbtest.One[uuid.UUID](f.T, f.Pool, `
+insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 30, now()
+from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`,
+		uuid.UUID(db.Workload), host)
+	if db.Volume != nil {
+		var grant storage.BlockVolumeGrant
+		var err error
+		for range Rounds {
+			if grant, err = f.Storage.AcquireBlockVolume(f.T.Context(), e.Host, e.Container); err == nil {
+				break
+			}
+			if _, busy := errors.AsType[*storage.BlockVolumeBusyError](err); !busy {
+				f.T.Fatalf("acquire: %v", err)
+			}
+			f.Pass()
+		}
+		if err != nil {
+			f.T.Fatalf("acquire: %v", err)
+		}
+		e.Epoch, e.Format = grant.Epoch, grant.FormatAllowed
+	}
+	return e
+}
+
+// Serve reports the engine's volume mounted and its container ready.
+func (f *Fleet) Serve(e Engine) {
+	f.T.Helper()
+	if e.Durable {
+		if err := f.Storage.ReportBlockVolumeMounted(f.T.Context(), e.Host, e.Container, e.Epoch); err != nil {
+			f.T.Fatal(err)
+		}
+	}
+	dbtest.Exec(f.T, f.Pool, `update containers set state = 'ready', ready_at = now() where id = $1`, e.Container)
+}
+
+func (f *Fleet) StopContainer(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, e.Container)
+}
+
+// End stops the engine's container, releases its volume and terminates its
+// host.
+func (f *Fleet) End(e Engine) {
+	f.T.Helper()
+	f.StopContainer(e)
+	if e.Durable {
+		if err := f.Storage.ReleaseBlockVolume(f.T.Context(), e.Host, e.Container, e.Epoch); err != nil {
+			f.T.Fatal(err)
+		}
+	}
+	f.Passes()
+	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'retired', phase = 'terminating', instance_terminated_at = now() where id = $1`, uuid.UUID(e.Host))
+	f.EC2.Set(e.Instance, func(i *ec2fake.Instance) { i.State = "terminated" })
+	f.EC2.Settle()
+	f.Passes()
+}

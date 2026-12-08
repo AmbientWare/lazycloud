@@ -41,7 +41,7 @@ from alive
 join buckets on alive.assigned_at < buckets.bucket + $1::interval
             and coalesce(alive.stopped_at, now()) > buckets.bucket
 left join workloads w on w.id = alive.workload_id
-left join apps a on a.id = w.app_id
+left join apps a on a.id = w.app_id and not a.system
 group by 1, 2, 3, 4
 `
 
@@ -107,7 +107,7 @@ select c.workspace_id, a.id as app_id, a.name as app_name,
 from containers c
 left join releases r on r.id = c.release_id
 left join workloads w on w.id = r.workload_id
-left join apps a on a.id = w.app_id
+left join apps a on a.id = w.app_id and not a.system
 where c.workspace_id = any($2::uuid[])
   and c.id >= $3
   and c.id < $4

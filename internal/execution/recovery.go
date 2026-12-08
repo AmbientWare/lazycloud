@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -88,7 +89,11 @@ func (e *Execution) TimeOutAttempts(ctx context.Context, logger *slog.Logger) er
 
 // TimeOutStarts stops as start failures the containers that stayed
 // starting longer than StartTimeout, and the fleet containers no launched
-// host took within the fleet's queue timeout.
+// host took within the fleet's queue timeout. A start's wait for its block
+// volume is outside the timeout while storage can still grant the volume;
+// one that waits for a volume it cannot have stops naming why, and unless
+// storage still checks what the volume waits on, its database starts no
+// more until it is started again.
 func (e *Execution) TimeOutStarts(ctx context.Context, logger *slog.Logger) error {
 	if err := e.timeOutPending(ctx, logger); err != nil {
 		if ctx.Err() != nil {
@@ -105,16 +110,30 @@ func (e *Execution) TimeOutStarts(ctx context.Context, logger *slog.Logger) erro
 			return e.queries.StuckStartingContainers(ctx, params)
 		},
 		func(tx pgx.Tx, container StuckStartingContainersRow) (bool, error) {
-			n, err := e.queries.WithTx(tx).LockStuckStartingContainer(ctx, LockStuckStartingContainerParams{
+			q := e.queries.WithTx(tx)
+			waiting, err := q.LockStuckStartingContainer(ctx, LockStuckStartingContainerParams{
 				ID: container.ID, TimeoutSeconds: StartTimeout.Seconds(),
 			})
-			if err != nil || n != 1 {
-				return false, err
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
 			}
-			return true, e.containerExited(ctx, tx, ContainerID(container.ID), ContainerExit{
-				Reason:  StopStartFailed,
-				Message: fmt.Sprintf("container did not become ready within %s", StartTimeout),
-			})
+			if err != nil {
+				return false, fmt.Errorf("lock stuck starting container: %w", err)
+			}
+			exit := ContainerExit{Reason: StopStartFailed, Message: fmt.Sprintf("container did not become ready within %s", StartTimeout)}
+			if waiting {
+				volumes, err := startingVolumes(ctx, q, []uuid.UUID{container.ID})
+				volume := volumes[container.ID]
+				switch {
+				case err != nil:
+					return false, err
+				case volume.waited():
+					return false, nil
+				case volume.unavailable():
+					exit.Message, exit.Final = volume.failure(), !volume.Blocked
+				}
+			}
+			return true, e.containerExited(ctx, tx, ContainerID(container.ID), exit)
 		},
 		func(container StuckStartingContainersRow) {
 			logger.WarnContext(ctx, "container start timed out", "container_id", container.ID)

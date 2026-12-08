@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
 func TestActivatingAVersionAnnouncesWorkloadDeployed(t *testing.T) {
@@ -24,7 +25,7 @@ values ($1, 'https://example.com/hook', array['workload.deployed'])`, uuid.UUID(
 		t.Fatal(err)
 	}
 	one := 1
-	if _, err := c.StartWorkload(t.Context(), ws, id, &one); err != nil {
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one); err != nil {
 		t.Fatal(err)
 	}
 

@@ -49,10 +49,13 @@ func (e *UnsupportedError) Error() string { return e.Reason }
 
 // CreateSnapshot records a pending snapshot of a ready container and wakes
 // its host, which takes it.
-func (e *Execution) CreateSnapshot(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, id *uuid.UUID) (Snapshot, error) {
+func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, id *uuid.UUID) (Snapshot, error) {
 	var snapshot uuid.UUID
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
+		if err := admitCaller(ctx, q, caller, workspace, container); err != nil {
+			return err
+		}
 		row, err := q.LockSnapshotSource(ctx, LockSnapshotSourceParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -140,7 +143,7 @@ func DockerEnabled(spec apitypes.WorkloadSpec) bool {
 // functions with checkpoints. A shell container and one with a Docker
 // daemon never are.
 func Checkpointable(kind apitypes.WorkloadKind, purpose ContainerPurpose, spec apitypes.WorkloadSpec) bool {
-	if purpose == PurposeShell || DockerEnabled(spec) {
+	if purpose == PurposeShell || DockerEnabled(spec) || (spec.Pod != nil && spec.Pod.Kind == apitypes.PodKindDatabase) {
 		return false
 	}
 	return kind == apitypes.WorkloadKindPod || kind == apitypes.WorkloadKindSandbox || spec.Checkpoint != nil
@@ -360,10 +363,13 @@ type FilesystemImage struct {
 
 // CreateFilesystemImage records a publish of a ready container's
 // filesystem and wakes its host.
-func (e *Execution) CreateFilesystemImage(ctx context.Context, workspace identity.WorkspaceID, container ContainerID) (uuid.UUID, error) {
+func (e *Execution) CreateFilesystemImage(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
+		if err := admitCaller(ctx, q, caller, workspace, container); err != nil {
+			return err
+		}
 		row, err := q.LockSnapshotSource(ctx, LockSnapshotSourceParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound

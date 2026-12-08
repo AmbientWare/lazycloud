@@ -19,7 +19,8 @@ import (
 var ErrTaskNotRunningHere = errors.New("the task is not running on this container")
 
 // ContainerPrincipal resolves the caller of a container API request: the
-// container must be assigned to host and not stopped. When task is set, the
+// container must be assigned to host, not stopped and not a system app's,
+// whose host could otherwise act as its workspace. When task is set, the
 // task's current attempt must run on the container; the principal then
 // carries the attempt and the root of the task's call graph.
 func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID, container ContainerID, task *TaskID) (identity.ContainerPrincipal, error) {
@@ -29,6 +30,9 @@ func (e *Execution) ContainerPrincipal(ctx context.Context, host compute.HostID,
 	}
 	if err != nil {
 		return identity.ContainerPrincipal{}, fmt.Errorf("read container authority: %w", err)
+	}
+	if row.System {
+		return identity.ContainerPrincipal{}, ErrNotAssigned
 	}
 	switch ContainerState(row.State) {
 	case ContainerStarting, ContainerReady, ContainerDraining:

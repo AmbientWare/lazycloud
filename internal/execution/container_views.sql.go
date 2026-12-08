@@ -159,6 +159,7 @@ cross join lateral (
     limit $2
 ) k
 where a.workspace_id = $3
+  and not a.system
   and ($4::text is null or a.name = $4::text)
   and ($5::uuid is null or w.id = $5::uuid)
 order by k.id desc
@@ -200,9 +201,11 @@ func (q *Queries) LiveWorkloadContainerIDs(ctx context.Context, arg LiveWorkload
 }
 
 const liveWorkspaceContainerIDs = `-- name: LiveWorkspaceContainerIDs :many
-select id from containers
-where workspace_id = $1 and state <> 'stopped' and release_id is not null and id < $2
-order by id desc
+select c.id from containers c
+where c.workspace_id = $1 and c.state <> 'stopped' and c.release_id is not null and c.id < $2
+  and not exists (select 1 from workloads w join apps a on a.id = w.app_id
+                  where w.id = c.workload_id and a.system)
+order by c.id desc
 limit $3
 `
 
@@ -273,6 +276,7 @@ cross join lateral (
     limit $2
 ) k
 where a.workspace_id = $3
+  and not a.system
   and ($4::text is null or a.name = $4::text)
   and ($5::uuid is null or w.id = $5::uuid)
 order by k.id desc
@@ -314,9 +318,11 @@ func (q *Queries) WorkloadContainerIDs(ctx context.Context, arg WorkloadContaine
 }
 
 const workspaceContainerIDs = `-- name: WorkspaceContainerIDs :many
-select id from containers
-where workspace_id = $1 and release_id is not null and id < $2
-order by id desc
+select c.id from containers c
+where c.workspace_id = $1 and c.release_id is not null and c.id < $2
+  and not exists (select 1 from workloads w join apps a on a.id = w.app_id
+                  where w.id = c.workload_id and a.system)
+order by c.id desc
 limit $3
 `
 

@@ -193,18 +193,7 @@ func (i *Images) ManagedPull(ctx context.Context, host compute.HostID, python st
 	if err != nil {
 		return Pull{}, err
 	}
-	pulls, err := i.PlatformPulls(ctx, host, []string{source})
-	if err != nil {
-		return Pull{}, err
-	}
-	switch p := pulls[0]; {
-	case p.Pull != nil:
-		return *p.Pull, nil
-	case p.Failure != "":
-		return Pull{}, &ConversionError{Reason: p.Failure}
-	default:
-		return Pull{}, &PlatformWaitError{Reference: source, Architecture: p.Architecture, Traceparent: p.Traceparent}
-	}
+	return i.PlatformImagePull(ctx, host, source)
 }
 
 // ManagedSource is the template's image for python by digest: pinned the

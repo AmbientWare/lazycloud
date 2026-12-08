@@ -98,7 +98,7 @@ type workloadCursor struct {
 
 // FindWorkload resolves a live workload of a live app.
 func (c *Control) FindWorkload(ctx context.Context, workspace identity.WorkspaceID, ref WorkloadRef) (WorkloadID, error) {
-	id, err := c.queries.FindWorkload(ctx, FindWorkloadParams{
+	row, err := c.queries.FindWorkload(ctx, FindWorkloadParams{
 		WorkspaceID: uuid.UUID(workspace), AppName: ref.App, Kind: string(ref.Kind), Name: ref.Name,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -107,7 +107,10 @@ func (c *Control) FindWorkload(ctx context.Context, workspace identity.Workspace
 	if err != nil {
 		return WorkloadID{}, fmt.Errorf("find workload: %w", err)
 	}
-	return WorkloadID(id), nil
+	if row.System {
+		return WorkloadID{}, reserved(ref.App)
+	}
+	return WorkloadID(row.ID), nil
 }
 
 // GetWorkload reads a workload, deleted ones included.
@@ -137,8 +140,8 @@ func (c *Control) Release(ctx context.Context, workspace identity.WorkspaceID, i
 
 // StopWorkload stops admission to the workload. Planning drains its
 // deployed releases and cancels their queued tasks; running tasks finish.
-func (c *Control) StopWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
-	return c.changeWorkload(ctx, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
+func (c *Control) StopWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
+	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
 		return applyWorkloadState(ctx, q, row, WorkloadStopped)
 	})
 }
@@ -158,8 +161,8 @@ func ReleaseOfVersion(ctx context.Context, db DBTX, workload uuid.UUID, version 
 
 // StartWorkload lets the workload admit tasks again. With a version, that
 // deployed version becomes active first, which rolls back or forward.
-func (c *Control) StartWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Workload, error) {
-	return c.changeWorkload(ctx, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
+func (c *Control) StartWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID, version *int) (apitypes.Workload, error) {
+	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, tx pgx.Tx, q *Queries, row LockWorkloadRow) error {
 		if version != nil {
 			if *version < 1 || *version > math.MaxInt32 {
 				return ErrVersionNotFound
@@ -190,37 +193,22 @@ func (c *Control) StartWorkload(ctx context.Context, workspace identity.Workspac
 // DeleteWorkload deletes the workload and every version of it. Planning
 // retires its releases: containers stop and queued and running tasks are
 // cancelled. The name is free for a later deploy.
-func (c *Control) DeleteWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
-	return c.changeWorkload(ctx, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
+func (c *Control) DeleteWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID) (apitypes.Workload, error) {
+	return c.changeWorkload(ctx, caller, workspace, id, func(ctx context.Context, _ pgx.Tx, q *Queries, row LockWorkloadRow) error {
 		return applyWorkloadState(ctx, q, row, WorkloadDeleted)
 	})
 }
 
-func (c *Control) changeWorkload(ctx context.Context, workspace identity.WorkspaceID, id WorkloadID,
+func (c *Control) changeWorkload(ctx context.Context, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID,
 	change func(context.Context, pgx.Tx, *Queries, LockWorkloadRow) error,
 ) (apitypes.Workload, error) {
 	var out apitypes.Workload
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
-		row, err := q.LockWorkload(ctx, LockWorkloadParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("lock workload: %w", err)
-		}
-		if WorkloadState(row.DesiredState) == WorkloadDeleted || AppState(row.AppState) == AppDeleted {
-			return ErrNotFound
-		}
-		if err := change(ctx, tx, q, row); err != nil {
+		if err := changeWorkloadIn(ctx, tx, q, caller, workspace, id, change); err != nil {
 			return err
 		}
-		if err := database.Notify(ctx, tx, database.ChannelExecution, row.ID.String()); err != nil {
-			return err
-		}
-		if err := execution.PodsChanged(ctx, tx, workspace); err != nil {
-			return err
-		}
+		var err error
 		out, err = c.workloadView(ctx, q, workspace, id)
 		return err
 	})
@@ -228,6 +216,34 @@ func (c *Control) changeWorkload(ctx context.Context, workspace identity.Workspa
 		return apitypes.Workload{}, fmt.Errorf("change workload %s: %w", uuid.UUID(id), err)
 	}
 	return out, nil
+}
+
+func changeWorkloadIn(ctx context.Context, tx pgx.Tx, q *Queries, caller execution.Caller, workspace identity.WorkspaceID, id WorkloadID,
+	change func(context.Context, pgx.Tx, *Queries, LockWorkloadRow) error,
+) error {
+	row, err := q.LockWorkload(ctx, LockWorkloadParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock workload: %w", err)
+	}
+	if WorkloadState(row.DesiredState) == WorkloadDeleted || AppState(row.AppState) == AppDeleted {
+		return ErrNotFound
+	}
+	if row.System != (caller == execution.CallerDatabases) {
+		if row.System {
+			return reserved(row.AppName)
+		}
+		return ErrNotFound
+	}
+	if err := change(ctx, tx, q, row); err != nil {
+		return err
+	}
+	if err := database.Notify(ctx, tx, database.ChannelExecution, row.ID.String()); err != nil {
+		return err
+	}
+	return execution.PodsChanged(ctx, tx, workspace)
 }
 
 func applyWorkloadState(ctx context.Context, q *Queries, row LockWorkloadRow, state WorkloadState) error {
@@ -313,11 +329,11 @@ func (c *Control) PlanDeployment(ctx context.Context, workspace identity.Workspa
 	prune := req.Prune != nil && *req.Prune
 	current := map[key]int{}
 	var deployed []PlanWorkloadsRow
-	appID, err := c.queries.AppByName(ctx, AppByNameParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+	appID, err := c.resolveApp(ctx, c.queries, workspace, app)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, ErrNotFound):
 	case err != nil:
-		return apitypes.DeploymentPlan{}, fmt.Errorf("find app: %w", err)
+		return apitypes.DeploymentPlan{}, err
 	default:
 		deployed, err = c.queries.PlanWorkloads(ctx, appID)
 		if err != nil {

@@ -26,6 +26,12 @@ const (
 	ReportReady ReportPhase = "ready"
 	// ReportExited: the container is gone.
 	ReportExited ReportPhase = "exited"
+	// ReportWaitingForVolume: the host waits for storage to grant the
+	// container's block volume.
+	ReportWaitingForVolume ReportPhase = "waiting_for_volume"
+	// ReportUnhealthy: the container's command stopped answering its probe
+	// after it was ready.
+	ReportUnhealthy ReportPhase = "unhealthy"
 )
 
 // ContainerReport is a host's observation of one container.
@@ -55,11 +61,15 @@ func (a *ReportActions) merge(b ReportActions) {
 }
 
 // ApplyReport applies one container report from host. Ready moves a starting
-// container to ready, resets its release's start failures and wakes waiting
-// claims. A ready report lists every attempt the container's slots run, so
+// container to ready, resets its release's start failures unless it is a
+// database's and wakes waiting claims. A ready report lists every attempt the container's slots run, so
 // running attempts it omits that started before it are lost. Exited stops
-// the container. A container the host runs but durable state does not assign
-// to it, or has stopped, must stop.
+// the container. Waiting for a volume is recorded on the container until a
+// later report shows the start going on. Unhealthy drains a database's
+// container, so its host stops it with its grace and releases its volume
+// before planning starts another, and counts as a failed start; other
+// containers have no probe that reports it. A container the host runs but
+// durable state does not assign to it, or has stopped, must stop.
 func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report ContainerReport) (ReportActions, error) {
 	var actions ReportActions
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
@@ -77,8 +87,19 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 			}
 			return nil
 		}
+		waiting := row.VolumeWaitAt != nil && row.VolumeReadyAt == nil
+		switch {
+		case report.Phase == ReportWaitingForVolume && !waiting:
+			if err := q.RecordVolumeWait(ctx, row.ID); err != nil {
+				return fmt.Errorf("record volume wait: %w", err)
+			}
+		case report.Phase != ReportWaitingForVolume && waiting:
+			if err := q.RecordVolumeReady(ctx, row.ID); err != nil {
+				return fmt.Errorf("record volume wait end: %w", err)
+			}
+		}
 		switch report.Phase {
-		case ReportPreparing, ReportStarting:
+		case ReportPreparing, ReportStarting, ReportWaitingForVolume:
 		case ReportReady:
 			if state == ContainerStarting {
 				if err := q.MarkContainerReady(ctx, row.ID); err != nil {
@@ -109,6 +130,8 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 				exit = *report.Exit
 			}
 			return e.containerExited(ctx, tx, report.Container, exit)
+		case ReportUnhealthy:
+			return e.drainUnhealthy(ctx, tx, row)
 		}
 		cancel, err := endedAttempts(ctx, q, report.Container, report.Running)
 		if err != nil {
@@ -121,6 +144,24 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 		return ReportActions{}, fmt.Errorf("apply report of container %s: %w", report.Container, err)
 	}
 	return actions, nil
+}
+
+func (e *Execution) drainUnhealthy(ctx context.Context, tx pgx.Tx, row LockContainerRow) error {
+	q := e.queries.WithTx(tx)
+	host, err := q.DrainUnhealthyDatabaseContainer(ctx, row.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("drain unhealthy container: %w", err)
+	}
+	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
+		return err
+	}
+	if _, err := q.CountStartFailure(ctx, CountStartFailureParams{ID: *row.ReleaseID, StartFailureLimit: StartFailureLimit}); err != nil {
+		return fmt.Errorf("count start failure: %w", err)
+	}
+	return e.notifyStopped(ctx, tx, host, database.ChannelExecution, row.ReleaseID.String())
 }
 
 const claimInFlightGrace = 60 * time.Second

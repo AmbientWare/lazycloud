@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
@@ -99,17 +100,17 @@ func TestDeploymentStopStartVersionsAndDelete(t *testing.T) {
 	}
 	id := WorkloadID(list.Workloads[0].Id)
 
-	stopped, err := c.StopWorkload(t.Context(), ws, id)
+	stopped, err := c.StopWorkload(t.Context(), execution.CallerUser, ws, id)
 	if err != nil || stopped.State != apitypes.WorkloadStateStopped {
 		t.Fatalf("stop %+v %v", stopped, err)
 	}
 	one := 1
-	started, err := c.StartWorkload(t.Context(), ws, id, &one)
+	started, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &one)
 	if err != nil || started.State != apitypes.WorkloadStateActive || *started.ReleaseId != v1.Releases[0].Id {
 		t.Fatalf("start on v1 %+v %v", started, err)
 	}
 	nine := 9
-	if _, err := c.StartWorkload(t.Context(), ws, id, &nine); !errors.Is(err, ErrVersionNotFound) {
+	if _, err := c.StartWorkload(t.Context(), execution.CallerUser, ws, id, &nine); !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("start on a missing version %v", err)
 	}
 
@@ -125,14 +126,14 @@ func TestDeploymentStopStartVersionsAndDelete(t *testing.T) {
 		t.Fatalf("bad version cursor %v", err)
 	}
 
-	deleted, err := c.DeleteWorkload(t.Context(), ws, id)
+	deleted, err := c.DeleteWorkload(t.Context(), execution.CallerUser, ws, id)
 	if err != nil || deleted.State != apitypes.WorkloadStateDeleted {
 		t.Fatalf("delete %+v %v", deleted, err)
 	}
 	if list, err := c.ListWorkloads(t.Context(), ws, WorkloadFilter{}, 10, ""); err != nil || len(list.Workloads) != 0 {
 		t.Fatalf("deployments after delete %+v %v", list, err)
 	}
-	if _, err := c.StopWorkload(t.Context(), ws, id); !errors.Is(err, ErrNotFound) {
+	if _, err := c.StopWorkload(t.Context(), execution.CallerUser, ws, id); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stop of a deleted deployment %v", err)
 	}
 	if _, err := c.GetWorkload(t.Context(), ws, WorkloadID(uuid.New())); !errors.Is(err, ErrNotFound) {
@@ -226,7 +227,7 @@ func TestPrepareReleaseReusesMatchingDefinitions(t *testing.T) {
 
 	for name, hold := range map[string]func(*Control, identity.WorkspaceID, WorkloadID) error{
 		"stopped workload": func(c *Control, ws identity.WorkspaceID, id WorkloadID) error {
-			_, err := c.StopWorkload(t.Context(), ws, id)
+			_, err := c.StopWorkload(t.Context(), execution.CallerUser, ws, id)
 			return err
 		},
 		"paused app": func(c *Control, ws identity.WorkspaceID, _ WorkloadID) error {

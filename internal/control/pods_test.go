@@ -165,7 +165,7 @@ select w.name, p.index from pod_addresses p join workloads w on w.id = p.workloa
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.DeleteWorkload(t.Context(), ws, db); err != nil {
+	if _, err := c.DeleteWorkload(t.Context(), execution.CallerUser, ws, db); err != nil {
 		t.Fatal(err)
 	}
 	deploy(t, c, ws, false, pod("cache", apitypes.PodKindPod))

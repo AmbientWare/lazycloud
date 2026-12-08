@@ -12,27 +12,58 @@ import (
 	"github.com/google/uuid"
 )
 
-const countStartFailure = `-- name: CountStartFailure :one
-update releases set start_failures = start_failures + 1 where id = $1 returning start_failures
+const clearServedDatabaseStartFailures = `-- name: ClearServedDatabaseStartFailures :exec
+update releases r
+set start_failures = 0
+from containers c
+where c.id = $1 and r.id = c.release_id and r.start_failures <> 0
+  and database_of(r.workload_id) is not null
+  and c.ready_at <= now() - make_interval(secs => $2::float8)
 `
 
-func (q *Queries) CountStartFailure(ctx context.Context, id uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, countStartFailure, id)
+type ClearServedDatabaseStartFailuresParams struct {
+	ContainerID   uuid.UUID
+	SteadySeconds float64
+}
+
+func (q *Queries) ClearServedDatabaseStartFailures(ctx context.Context, arg ClearServedDatabaseStartFailuresParams) error {
+	_, err := q.db.Exec(ctx, clearServedDatabaseStartFailures, arg.ContainerID, arg.SteadySeconds)
+	return err
+}
+
+const countStartFailure = `-- name: CountStartFailure :one
+update releases
+set start_failures = case when $1::bool then greatest(start_failures + 1, $2::int) else start_failures + 1 end
+where id = $3
+returning start_failures
+`
+
+type CountStartFailureParams struct {
+	Final             bool
+	StartFailureLimit int32
+	ID                uuid.UUID
+}
+
+func (q *Queries) CountStartFailure(ctx context.Context, arg CountStartFailureParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countStartFailure, arg.Final, arg.StartFailureLimit, arg.ID)
 	var start_failures int32
 	err := row.Scan(&start_failures)
 	return start_failures, err
 }
 
 const lockContainer = `-- name: LockContainer :one
-select id, release_id, image_build_id, state, host_id from containers where id = $1 for update
+select id, release_id, image_build_id, state, host_id, volume_wait_at, volume_ready_at, ready_at from containers where id = $1 for update
 `
 
 type LockContainerRow struct {
-	ID           uuid.UUID
-	ReleaseID    *uuid.UUID
-	ImageBuildID *uuid.UUID
-	State        string
-	HostID       *uuid.UUID
+	ID            uuid.UUID
+	ReleaseID     *uuid.UUID
+	ImageBuildID  *uuid.UUID
+	State         string
+	HostID        *uuid.UUID
+	VolumeWaitAt  *time.Time
+	VolumeReadyAt *time.Time
+	ReadyAt       *time.Time
 }
 
 func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContainerRow, error) {
@@ -44,6 +75,9 @@ func (q *Queries) LockContainer(ctx context.Context, id uuid.UUID) (LockContaine
 		&i.ImageBuildID,
 		&i.State,
 		&i.HostID,
+		&i.VolumeWaitAt,
+		&i.VolumeReadyAt,
+		&i.ReadyAt,
 	)
 	return i, err
 }

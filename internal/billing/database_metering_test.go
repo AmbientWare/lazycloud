@@ -1,0 +1,305 @@
+package billing
+
+import (
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+)
+
+type testDatabase struct {
+	id, app, workload, release, volume uuid.UUID
+}
+
+func (f *fixture) database(workspace uuid.UUID, gib int) testDatabase {
+	f.t.Helper()
+	n := strconv.FormatInt(names.Add(1), 10)
+	rows := dbtest.NewDatabase(f.t, f.pool, dbtest.Database{
+		Workspace: workspace, Name: "main" + n,
+		Volume: &dbtest.BlockVolume{Region: "us-east-1", Zone: "us-east-1a", EC2VolumeID: "vol-" + n, SizeGiB: int32(gib)},
+	})
+	return testDatabase{id: rows.ID, app: rows.App, workload: rows.Workload, release: rows.Release, volume: rows.Volume}
+}
+
+const owed = 2 * time.Hour
+
+func (f *fixture) owes(kind string, id uuid.UUID) time.Time {
+	f.t.Helper()
+	f.meter()
+	return dbtest.One[time.Time](f.t, f.pool, `
+update usage_cursors set billed_through = billed_through - make_interval(secs => $3)
+where source_kind = $1 and source_id = $2 returning billed_through`, kind, id, owed.Seconds())
+}
+
+type billed struct {
+	from, to   time.Time
+	entries    int
+	cost, want int64
+}
+
+func (f *fixture) billed(kind string, id uuid.UUID, bytes int64, rate func(RateCard) int64) billed {
+	f.t.Helper()
+	rows, err := f.pool.Query(f.t.Context(),
+		"select started_at, ended_at, cost_nanos, stored_bytes from ledger_entries where source_kind = $1 and source_id = $2 order by started_at", kind, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out billed
+	for rows.Next() {
+		var start, end time.Time
+		var cost, stored int64
+		if err := rows.Scan(&start, &end, &cost, &stored); err != nil {
+			f.t.Fatal(err)
+		}
+		if out.entries == 0 {
+			out.from = start
+		} else if !start.Equal(out.to) {
+			f.t.Fatalf("%s entries leave %s to %s unbilled", kind, out.to, start)
+		}
+		if stored != bytes {
+			f.t.Fatalf("%s entry at %s holds %d bytes, want %d", kind, start, stored, bytes)
+		}
+		card, err := f.billing.rates.cardAt(start)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		out.to, out.entries, out.cost, out.want = end, out.entries+1, out.cost+cost, out.want+storageCost(rate(card), bytes, end.Sub(start))
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+func attachedRate(c RateCard) int64 { return c.Disk.AttachedGiBMonth }
+
+func volumeRate(c RateCard) int64 { return c.Platform.VolumeGiBMonth }
+
+func TestADatabaseVolumeBillsItsProvisionedSizeWhileNoContainerHoldsIt(t *testing.T) {
+	t.Parallel()
+	const gib = 40
+	for _, c := range []struct {
+		name      string
+		connected bool
+		end       string
+	}{
+		{name: "stopped"},
+		{name: "stopped in a connected account", connected: true},
+		{name: "deletion asked for", end: "update block_volumes set delete_requested_at = $2 where id = $1"},
+		{name: "workspace deletion asked for", end: "update workspaces set state = 'deleting', deletion_requested_at = $2 where id = (select workspace_id from block_volumes where id = $1)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			owner := f.user()
+			ws := f.workspace(owner)
+			d := f.database(ws, gib)
+			if c.connected {
+				dbtest.Exec(t, f.pool, `
+with conn as (insert into cloud_connections (account_id, aws_account_id, phase) values ($1, '123456789012', 'ready') returning id),
+     moved as (update workspaces set connection_id = (select id from conn) where id = $2)
+update block_volumes set connection_id = (select id from conn) where id = $3`, owner, ws, d.volume)
+			}
+			from := f.owes(kindDatabaseVolume, d.volume)
+			end := from.Add(owed / 2)
+			if c.end != "" {
+				dbtest.Exec(t, f.pool, c.end, d.volume, end)
+			}
+			f.meter()
+			got := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate)
+			if !got.from.Equal(from) || got.want == 0 || got.cost != got.want {
+				t.Fatalf("billed %d from %s, want its %d GiB's %d from %s", got.cost, got.from, gib, got.want, from)
+			}
+			if c.end != "" && !got.to.Equal(end) || c.end == "" && got.to.Sub(from) < owed {
+				t.Fatalf("billed through %s, from %s with an end at %s: %q", got.to, from, end, c.end)
+			}
+			f.meter()
+			if again := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate); again != got {
+				t.Fatalf("a repeated pass made %+v into %+v", got, again)
+			}
+		})
+	}
+}
+
+func TestOnlyTheOldestKeptSnapshotOfAVolumeBills(t *testing.T) {
+	t.Parallel()
+	const gib = 40
+	f := newFixture(t)
+	ws := f.workspace(f.user())
+	d := f.database(ws, gib)
+	taken := time.Now().UTC().Truncate(time.Microsecond).Add(-3 * time.Hour)
+	const provisioned = int64(gib << 30)
+	for _, c := range []struct {
+		name   string
+		volume *uuid.UUID
+		of     string
+		after  time.Duration
+		state  string
+		bytes  int64
+		bills  bool
+	}{
+		{name: "the oldest kept", volume: &d.volume, of: "main", state: "ready", bytes: provisioned, bills: true},
+		{name: "a later one", volume: &d.volume, of: "main", after: time.Minute, state: "ready", bytes: 0, bills: true},
+		{name: "one whose volume is gone", of: "gone", state: "ready", bytes: provisioned, bills: true},
+		{name: "one being deleted", of: "going", state: "deleting"},
+	} {
+		id := dbtest.One[uuid.UUID](t, f.pool, `
+insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
+values ($1, 'us-east-1', $2, $7, $3, 'postgres', 17, 'scheduled', $4, $5, $6) returning id`,
+			ws, c.volume, c.of, c.state, taken.Add(c.after), provisioned, d.id)
+		f.meter()
+		f.meter()
+		got := f.billed(kindDatabaseBackup, id, c.bytes, volumeRate)
+		switch {
+		case !c.bills && got.entries != 0:
+			t.Fatalf("%s: billed %+v", c.name, got)
+		case !c.bills:
+		case !got.from.Equal(taken.Add(c.after)) || got.to.Sub(got.from) < owed || got.cost != got.want || (c.bytes > 0) != (got.cost > 0):
+			t.Fatalf("%s: billed %+v for %d bytes taken at %s", c.name, got, c.bytes, taken.Add(c.after))
+		}
+	}
+}
+
+func TestDatabaseStorageIsFreeThroughAnUnfundedPeriod(t *testing.T) {
+	t.Parallel()
+	const gib = 40
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	d := f.database(ws, gib)
+	f.account(owner)
+	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+	if _, err := f.billing.SweepRetention(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", owner); n != 1 {
+		t.Fatalf("%d retention periods for an unfunded account that holds a database volume", n)
+	}
+	f.owes(kindDatabaseVolume, d.volume)
+	f.meter()
+	if got := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate); got.entries == 0 || got.cost != 0 || got.want == 0 {
+		t.Fatalf("through the period the volume billed %+v, want its bytes recorded at no charge", got)
+	}
+}
+
+func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
+	t.Parallel()
+	team, err := PlanFor(PlanTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := int64(team.Entitlements.MaxWorkspaceDiskGiB)
+	if allowed < 4 {
+		t.Skipf("the Team plan allows %d GiB of disks; the rule needs four", allowed)
+	}
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	f.setAccount(owner, "terms_version = $2", string(team.Terms))
+	admit := func(req DatabaseRequest) error {
+		req.Workspace = ws
+		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return AdmitDatabase(t.Context(), tx, req) })
+	}
+	held := f.database(ws, 1)
+	dbtest.Exec(t, f.pool, "insert into disks (workspace_id, name, size_bytes, stored_bytes) values ($1, 'root', $2, 0)", ws, int64(1<<30))
+	for _, c := range []struct {
+		name     string
+		req      DatabaseRequest
+		refused  bool
+		noCredit bool
+	}{
+		{name: "a new volume up to the allowance", req: DatabaseRequest{VolumeGiB: allowed - 2}},
+		{name: "a new volume past the allowance", req: DatabaseRequest{VolumeGiB: allowed - 1}, refused: true},
+		{name: "growing its own volume up to the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed - 1}},
+		{name: "growing its own volume past the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed}, refused: true},
+		{name: "starting with no credit", req: DatabaseRequest{Database: &held.id}, noCredit: true},
+	} {
+		if c.noCredit {
+			dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
+		}
+		switch err := admit(c.req); {
+		case c.noCredit && !paymentRequired(err), !c.noCredit && c.refused != limitReached(err), !c.noCredit && !c.refused && err != nil:
+			t.Fatalf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestAdmitDiskCountsDatabaseVolumes(t *testing.T) {
+	t.Parallel()
+	team, err := PlanFor(PlanTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := team.Entitlements.MaxWorkspaceDiskGiB
+	if allowed < 2 {
+		t.Skipf("the Team plan allows %d GiB of disks; the rule needs two", allowed)
+	}
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	f.setAccount(owner, "terms_version = $2", string(team.Terms))
+	f.database(ws, allowed-1)
+	admit := func(bytes int64) error {
+		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return AdmitDisk(t.Context(), tx, ws, bytes) })
+	}
+	if err := admit(1 << 30); err != nil {
+		t.Fatalf("a disk that fits beside the database's volume: %v", err)
+	}
+	if err := admit(2 << 30); !limitReached(err) {
+		t.Fatalf("a disk that passes the allowance with the database's volume: %v", err)
+	}
+}
+
+func TestADatabasesUsageIsListedUnderItAndSumsToItsCharges(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owner := f.user()
+	ws := f.workspace(owner)
+	d := f.database(ws, 40)
+	stopped := time.Now().UTC().Truncate(time.Microsecond)
+	f.container(containerSpec{
+		workspace: ws, host: f.host(time.Now()), release: &d.release, ready: stopped.Add(-10 * time.Minute), stopped: &stopped,
+		cpuMillis: 1000, memoryBytes: 1 << 30,
+	})
+	dbtest.Exec(t, f.pool, `
+insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
+values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30), d.id)
+	f.owes(kindDatabaseVolume, d.volume)
+	f.meter()
+
+	charged := dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where user_id = $1", owner)
+	kinds := dbtest.One[int](t, f.pool, "select count(distinct source_kind)::int from ledger_entries where user_id = $1 and cost_nanos > 0", owner)
+	if kinds != 3 {
+		t.Fatalf("charged %d over %d kinds of source, want the container, the volume and the backup", charged, kinds)
+	}
+	for _, group := range []apitypes.UsageCostGroup{apitypes.UsageCostGroupApp, apitypes.UsageCostGroupWorkload} {
+		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: stopped.Add(-6 * time.Hour), End: stopped.Add(time.Hour), GroupBy: group, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) != 1 || page.CostNanos != charged {
+			t.Fatalf("by %s: %d rows totalling %d, want one of %d: %+v", group, len(page.Rows), page.CostNanos, charged, page.Rows)
+		}
+		r := page.Rows[0]
+		if r.Category != nil || r.AppId == nil || *r.AppId != d.app {
+			t.Fatalf("by %s: the database's row %+v", group, r)
+		}
+		if group == apitypes.UsageCostGroupWorkload &&
+			(r.WorkloadId == nil || *r.WorkloadId != d.workload || r.WorkloadKind == nil || *r.WorkloadKind != "database") {
+			t.Fatalf("the database's workload row %+v", r)
+		}
+		var components int64
+		for _, c := range r.Components {
+			components += c.CostNanos
+		}
+		if r.CostNanos != charged || components != charged {
+			t.Fatalf("by %s: the row costs %d in components of %d, want %d", group, r.CostNanos, components, charged)
+		}
+	}
+}

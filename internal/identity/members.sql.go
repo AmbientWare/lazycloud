@@ -14,7 +14,7 @@ import (
 
 const appsByName = `-- name: AppsByName :many
 select id, name from apps
-where workspace_id = $1 and state <> 'deleted' and name = any($2::text[])
+where workspace_id = $1 and state <> 'deleted' and not system and name = any($2::text[])
 order by name
 `
 

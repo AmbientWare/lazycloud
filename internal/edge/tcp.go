@@ -1,12 +1,14 @@
 package edge
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,14 @@ const (
 	maxTCPConnections   = 1024
 	maxTCPPerTarget     = 128
 	tcpHandshakeTimeout = 10 * time.Second
+
+	// A Postgres client asks for TLS in plain text before its ClientHello: it
+	// sends an SSLRequest and waits for S, and may first send a GSSENCRequest
+	// that N declines. One set to sslnegotiation=direct sends neither and
+	// requires this ALPN protocol.
+	postgresSSLRequest    = "\x00\x00\x00\x08\x04\xd2\x16\x2f"
+	postgresGSSENCRequest = "\x00\x00\x00\x08\x04\xd2\x16\x30"
+	postgresALPN          = "postgresql"
 )
 
 // TCPConfig is where TCP pods answer.
@@ -63,7 +73,17 @@ func (e *Edge) tcpURL(id uuid.UUID, port int) string {
 
 // ServeTCP relays TLS connections on listener to TCP pods until ctx ends.
 func (e *Edge) ServeTCP(ctx context.Context, listener net.Listener, cfg TCPConfig) error {
-	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cfg.Certificate}, MinVersion: tls.VersionTLS12}
+	plain := &tls.Config{Certificates: []tls.Certificate{cfg.Certificate}, MinVersion: tls.VersionTLS12}
+	postgres := plain.Clone()
+	postgres.NextProtos = []string{postgresALPN}
+	// crypto/tls refuses a client whose ALPN offer shares nothing with
+	// NextProtos, so only a client that offers postgresql gets the list.
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if slices.Contains(hello.SupportedProtos, postgresALPN) {
+			return postgres, nil
+		}
+		return plain, nil
+	}}
 	tracer := cfg.Tracer
 	if tracer == nil {
 		tracer = noop.NewTracerProvider().Tracer("")
@@ -89,19 +109,64 @@ func (e *Edge) ServeTCP(ctx context.Context, listener net.Listener, cfg TCPConfi
 		}
 		conns.Go(func() {
 			defer func() { <-slots }()
-			e.relayTCP(ctx, tls.Server(raw, tlsConfig), tracer)
+			e.relayTCP(ctx, raw, tlsConfig, tracer)
 		})
 	}
 }
 
-func (e *Edge) relayTCP(ctx context.Context, conn *tls.Conn, tracer trace.Tracer) {
-	defer func() { _ = conn.Close() }()
-	handshake, cancel := context.WithTimeout(ctx, tcpHandshakeTimeout)
-	err := conn.HandshakeContext(handshake)
-	cancel()
+type peekedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *peekedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p) //nolint:wrapcheck // crypto/tls compares a connection's read errors by identity.
+}
+
+func handshakeTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config) (*tls.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, tcpHandshakeTimeout)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { _ = raw.Close() })()
+	reader := bufio.NewReaderSize(raw, 2*len(postgresSSLRequest))
+	for declined := false; ; declined = true {
+		head, err := reader.Peek(len(postgresSSLRequest))
+		if err != nil {
+			return nil, fmt.Errorf("read the start of a tcp connection: %w", err)
+		}
+		answer := ""
+		switch {
+		case string(head) == postgresSSLRequest:
+			answer = "S"
+		case string(head) == postgresGSSENCRequest && !declined:
+			answer = "N"
+		}
+		if answer == "" {
+			break
+		}
+		if _, err := reader.Discard(len(head)); err != nil {
+			return nil, fmt.Errorf("read the start of a tcp connection: %w", err)
+		}
+		if _, err := raw.Write([]byte(answer)); err != nil {
+			return nil, fmt.Errorf("answer a postgres tls request: %w", err)
+		}
+		if answer == "S" {
+			break
+		}
+	}
+	conn := tls.Server(&peekedConn{Conn: raw, reader: reader}, tlsConfig)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return nil, fmt.Errorf("tcp tls handshake: %w", err)
+	}
+	return conn, nil
+}
+
+func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config, tracer trace.Tracer) {
+	defer func() { _ = raw.Close() }()
+	conn, err := handshakeTCP(ctx, raw, tlsConfig)
 	if err != nil {
 		return
 	}
+	defer func() { _ = conn.Close() }()
 	sni := strings.ToLower(conn.ConnectionState().ServerName)
 	label, ok := strings.CutSuffix(sni, "."+e.tcp.host)
 	if !ok {

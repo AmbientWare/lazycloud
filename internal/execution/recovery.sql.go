@@ -12,6 +12,107 @@ import (
 	"github.com/google/uuid"
 )
 
+const containersWaitingForVolume = `-- name: ContainersWaitingForVolume :many
+select distinct on (c.workload_id) c.workload_id::uuid as workload_id, c.id, c.volume_wait_at::timestamptz as volume_wait_at
+from containers c
+where c.workload_id = any($1::uuid[]) and c.state = 'starting' and c.volume_wait_at is not null and c.volume_ready_at is null
+order by c.workload_id, c.id desc
+`
+
+type ContainersWaitingForVolumeRow struct {
+	WorkloadID   uuid.UUID
+	ID           uuid.UUID
+	VolumeWaitAt time.Time
+}
+
+func (q *Queries) ContainersWaitingForVolume(ctx context.Context, workloadIds []uuid.UUID) ([]ContainersWaitingForVolumeRow, error) {
+	rows, err := q.db.Query(ctx, containersWaitingForVolume, workloadIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContainersWaitingForVolumeRow
+	for rows.Next() {
+		var i ContainersWaitingForVolumeRow
+		if err := rows.Scan(&i.WorkloadID, &i.ID, &i.VolumeWaitAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const databaseContainersWaitingForHost = `-- name: DatabaseContainersWaitingForHost :many
+select distinct on (c.workload_id) c.workload_id::uuid as workload_id, c.created_at, coalesce(c.capacity_wait, '')::text as wait
+from containers c
+where c.workload_id = any($1::uuid[]) and c.state = 'pending' and c.purpose = 'serve'
+  and database_of(c.workload_id) is not null
+order by c.workload_id, c.id desc
+`
+
+type DatabaseContainersWaitingForHostRow struct {
+	WorkloadID uuid.UUID
+	CreatedAt  time.Time
+	Wait       string
+}
+
+func (q *Queries) DatabaseContainersWaitingForHost(ctx context.Context, workloadIds []uuid.UUID) ([]DatabaseContainersWaitingForHostRow, error) {
+	rows, err := q.db.Query(ctx, databaseContainersWaitingForHost, workloadIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabaseContainersWaitingForHostRow
+	for rows.Next() {
+		var i DatabaseContainersWaitingForHostRow
+		if err := rows.Scan(&i.WorkloadID, &i.CreatedAt, &i.Wait); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const databaseWorkloadsWithNoContainer = `-- name: DatabaseWorkloadsWithNoContainer :many
+select w.id as workload_id, a.workspace_id
+from workloads w
+join apps a on a.id = w.app_id
+where w.id = any($1::uuid[]) and w.desired_state = 'active' and database_of(w.id) is not null
+  and not exists (select 1 from containers c where c.workload_id = w.id and c.state <> 'stopped' and c.purpose = 'serve')
+order by w.id
+`
+
+type DatabaseWorkloadsWithNoContainerRow struct {
+	WorkloadID  uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) DatabaseWorkloadsWithNoContainer(ctx context.Context, workloadIds []uuid.UUID) ([]DatabaseWorkloadsWithNoContainerRow, error) {
+	rows, err := q.db.Query(ctx, databaseWorkloadsWithNoContainer, workloadIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabaseWorkloadsWithNoContainerRow
+	for rows.Next() {
+		var i DatabaseWorkloadsWithNoContainerRow
+		if err := rows.Scan(&i.WorkloadID, &i.WorkspaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockLiveContainersOnHost = `-- name: LockLiveContainersOnHost :many
 select id from containers
 where host_id = $1 and state <> 'stopped'
@@ -44,6 +145,7 @@ select c.id from containers c
 left join hosts h on h.id = c.capacity_host_id
 where c.id = $1 and c.state = 'pending'
   and c.created_at < now() - make_interval(secs => $2::float8)
+  and database_of(c.workload_id) is null
   and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
 for update of c
 `
@@ -61,11 +163,12 @@ func (q *Queries) LockStalePendingContainer(ctx context.Context, arg LockStalePe
 	return result.RowsAffected(), nil
 }
 
-const lockStuckStartingContainer = `-- name: LockStuckStartingContainer :execrows
-select id from containers
-where id = $1
-  and state = 'starting'
-  and assigned_at < now() - make_interval(secs => $2::float8)
+const lockStuckStartingContainer = `-- name: LockStuckStartingContainer :one
+select (c.volume_wait_at is not null and c.volume_ready_at is null)::bool as waiting_for_volume
+from containers c
+where c.id = $1
+  and c.state = 'starting'
+  and coalesce(c.volume_ready_at, c.assigned_at) < now() - make_interval(secs => $2::float8)
 for update
 `
 
@@ -74,12 +177,11 @@ type LockStuckStartingContainerParams struct {
 	TimeoutSeconds float64
 }
 
-func (q *Queries) LockStuckStartingContainer(ctx context.Context, arg LockStuckStartingContainerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, lockStuckStartingContainer, arg.ID, arg.TimeoutSeconds)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) LockStuckStartingContainer(ctx context.Context, arg LockStuckStartingContainerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockStuckStartingContainer, arg.ID, arg.TimeoutSeconds)
+	var waiting_for_volume bool
+	err := row.Scan(&waiting_for_volume)
+	return waiting_for_volume, err
 }
 
 const overdueAttempts = `-- name: OverdueAttempts :many
@@ -125,6 +227,45 @@ func (q *Queries) OverdueAttempts(ctx context.Context, arg OverdueAttemptsParams
 	return items, nil
 }
 
+const overdueDatabaseDrains = `-- name: OverdueDatabaseDrains :many
+select distinct on (c.workload_id) c.workload_id::uuid as workload_id, c.drain_started_at::timestamptz as drain_started_at
+from containers c
+where c.workload_id = any($1::uuid[]) and c.state = 'draining' and c.purpose = 'serve'
+  and database_of(c.workload_id) is not null
+  and c.drain_started_at < now() - make_interval(secs => $2::float8)
+order by c.workload_id, c.drain_started_at
+`
+
+type OverdueDatabaseDrainsParams struct {
+	WorkloadIds  []uuid.UUID
+	DrainSeconds float64
+}
+
+type OverdueDatabaseDrainsRow struct {
+	WorkloadID     uuid.UUID
+	DrainStartedAt time.Time
+}
+
+func (q *Queries) OverdueDatabaseDrains(ctx context.Context, arg OverdueDatabaseDrainsParams) ([]OverdueDatabaseDrainsRow, error) {
+	rows, err := q.db.Query(ctx, overdueDatabaseDrains, arg.WorkloadIds, arg.DrainSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OverdueDatabaseDrainsRow
+	for rows.Next() {
+		var i OverdueDatabaseDrainsRow
+		if err := rows.Scan(&i.WorkloadID, &i.DrainStartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const stalePendingContainers = `-- name: StalePendingContainers :many
 select c.id, c.created_at, coalesce(c.capacity_wait, '')::text as wait,
        (w.connection_id is not null)::bool as connected
@@ -135,6 +276,7 @@ left join hosts h on h.id = c.capacity_host_id
 where c.state = 'pending'
   and c.created_at < now() - make_interval(secs => $1::float8)
   and coalesce(r.spec -> 'placement' ->> 'machine', '') = ''
+  and database_of(c.workload_id) is null
   and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
   and (c.created_at, c.id) > ($2::timestamptz, $3::uuid)
 order by c.created_at, c.id
@@ -174,6 +316,54 @@ func (q *Queries) StalePendingContainers(ctx context.Context, arg StalePendingCo
 			&i.CreatedAt,
 			&i.Wait,
 			&i.Connected,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const startingBlockVolumes = `-- name: StartingBlockVolumes :many
+select c.id as container_id,
+       (v.blocked_at is not null)::bool as blocked,
+       coalesce(v.holder_container_id = c.id and v.released_at is null and v.mounted_at is not null, false)::bool as mounted,
+       (case when v.state = 'lost' then 'lost'
+             when v.state = 'deleting' or v.delete_requested_at is not null then 'deleting'
+             else coalesce(v.failure_code, '') end)::text as unavailable,
+       coalesce(v.failure_message, '')::text as message
+from containers c
+join databases d on d.id = database_of(c.workload_id)
+join block_volumes v on v.id = d.block_volume_id
+where c.id = any($1::uuid[])
+`
+
+type StartingBlockVolumesRow struct {
+	ContainerID uuid.UUID
+	Blocked     bool
+	Mounted     bool
+	Unavailable string
+	Message     string
+}
+
+func (q *Queries) StartingBlockVolumes(ctx context.Context, containerIds []uuid.UUID) ([]StartingBlockVolumesRow, error) {
+	rows, err := q.db.Query(ctx, startingBlockVolumes, containerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StartingBlockVolumesRow
+	for rows.Next() {
+		var i StartingBlockVolumesRow
+		if err := rows.Scan(
+			&i.ContainerID,
+			&i.Blocked,
+			&i.Mounted,
+			&i.Unavailable,
+			&i.Message,
 		); err != nil {
 			return nil, err
 		}

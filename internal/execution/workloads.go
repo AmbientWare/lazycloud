@@ -301,6 +301,34 @@ func (e *Execution) Touch(ctx context.Context, container ContainerID) error {
 	return nil
 }
 
+type Caller string
+
+const (
+	CallerUser      Caller = "user"
+	CallerDatabases Caller = "databases"
+)
+
+func admitCaller(ctx context.Context, q *Queries, caller Caller, workspace identity.WorkspaceID, container ContainerID) error {
+	system, err := q.ContainerSystem(ctx, ContainerSystemParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read container owner: %w", err)
+	}
+	return caller.admits(system)
+}
+
+func (c Caller) admits(system bool) error {
+	switch {
+	case c == CallerDatabases && !system:
+		return ErrNotFound
+	case c != CallerDatabases && system:
+		return ErrSystemContainer
+	}
+	return nil
+}
+
 // TTL is an instance's idle lifetime after a change.
 type TTL struct {
 	Seconds   int
@@ -309,7 +337,10 @@ type TTL struct {
 
 // SetTTL makes ttl seconds from now the instance's idle window; 0 or -1
 // keeps it up until it is stopped.
-func (e *Execution) SetTTL(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
+func (e *Execution) SetTTL(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, ttl int) (TTL, error) {
+	if err := admitCaller(ctx, e.queries, caller, workspace, container); err != nil {
+		return TTL{}, err
+	}
 	var keepWarm *int32
 	if ttl > 0 {
 		keepWarm = new(arith.ClampInt32(ttl))
@@ -364,7 +395,10 @@ func ParseNetworkPolicy(block bool, allow []string) (NetworkPolicy, error) {
 
 // SetNetwork replaces a live container's outbound policy and wakes its
 // host, which applies it.
-func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, container ContainerID, policy NetworkPolicy) (NetworkPolicy, error) {
+func (e *Execution) SetNetwork(ctx context.Context, listener *database.Listener, caller Caller, workspace identity.WorkspaceID, container ContainerID, policy NetworkPolicy) (NetworkPolicy, error) {
+	if err := admitCaller(ctx, e.queries, caller, workspace, container); err != nil {
+		return NetworkPolicy{}, err
+	}
 	var out NetworkPolicy
 	var placed bool
 	var version int32
@@ -460,7 +494,10 @@ func (e *Execution) Network(ctx context.Context, workspace identity.WorkspaceID,
 }
 
 // ExposePort makes a live container answer HTTP on port through the edge.
-func (e *Execution) ExposePort(ctx context.Context, workspace identity.WorkspaceID, container ContainerID, port int) error {
+func (e *Execution) ExposePort(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID, port int) error {
+	if err := admitCaller(ctx, e.queries, caller, workspace, container); err != nil {
+		return err
+	}
 	_, err := e.queries.ExposePort(ctx, ExposePortParams{Port: arith.ClampInt32(port), ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: "the container has stopped or does not exist"}
@@ -488,17 +525,34 @@ type ContainerRoute struct {
 	Spec      apitypes.WorkloadSpec
 	// CreatedBy is the function container that started the instance.
 	CreatedBy *ContainerID
+	System    bool
 }
 
 // Route reads what reaching a container needs, in any workspace; callers
 // authorize the workspace.
 func (e *Execution) Route(ctx context.Context, container ContainerID) (ContainerRoute, error) {
-	row, err := e.queries.ContainerRoute(ctx, uuid.UUID(container))
-	if errors.Is(err, pgx.ErrNoRows) {
+	route, _, err := e.route(ctx, container)
+	return route, err
+}
+
+func (e *Execution) RouteFor(ctx context.Context, caller Caller, workspace identity.WorkspaceID, container ContainerID) (ContainerRoute, error) {
+	route, system, err := e.route(ctx, container)
+	if err != nil {
+		return ContainerRoute{}, err
+	}
+	if route.Workspace != workspace {
 		return ContainerRoute{}, ErrNotFound
 	}
+	return route, caller.admits(system)
+}
+
+func (e *Execution) route(ctx context.Context, container ContainerID) (ContainerRoute, bool, error) {
+	row, err := e.queries.ContainerRoute(ctx, uuid.UUID(container))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ContainerRoute{}, false, ErrNotFound
+	}
 	if err != nil {
-		return ContainerRoute{}, fmt.Errorf("read container route: %w", err)
+		return ContainerRoute{}, false, fmt.Errorf("read container route: %w", err)
 	}
 	out := ContainerRoute{
 		ID: ContainerID(row.ID), Host: row.HostID, State: ContainerState(row.State), Purpose: ContainerPurpose(row.Purpose),
@@ -511,7 +565,7 @@ func (e *Execution) Route(ctx context.Context, container ContainerID) (Container
 	}
 	out.Spec = row.Spec
 	out.Ports = exposedPorts(out.Spec, row.ExposedPorts)
-	return out, nil
+	return out, row.System, nil
 }
 
 // PodRoute is a pod or sandbox release as routing to it sees it.

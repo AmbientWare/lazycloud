@@ -12,7 +12,8 @@ import (
 )
 
 const containerAuthority = `-- name: ContainerAuthority :one
-select c.state, c.workspace_id, w.name as workspace_name, w.state as workspace_state
+select c.state, c.workspace_id, w.name as workspace_name, w.state as workspace_state,
+       in_system_app(c) as system
 from containers c
 join workspaces w on w.id = c.workspace_id
 where c.id = $1 and c.host_id = $2
@@ -28,6 +29,7 @@ type ContainerAuthorityRow struct {
 	WorkspaceID    uuid.UUID
 	WorkspaceName  string
 	WorkspaceState string
+	System         bool
 }
 
 func (q *Queries) ContainerAuthority(ctx context.Context, arg ContainerAuthorityParams) (ContainerAuthorityRow, error) {
@@ -38,6 +40,7 @@ func (q *Queries) ContainerAuthority(ctx context.Context, arg ContainerAuthority
 		&i.WorkspaceID,
 		&i.WorkspaceName,
 		&i.WorkspaceState,
+		&i.System,
 	)
 	return i, err
 }
@@ -97,7 +100,7 @@ select lc_webhook_event(a.workspace_id, a.name, 'workload.failed', jsonb_build_o
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
-where r.id = $3
+where r.id = $3 and not a.system
 `
 
 type EnqueueWorkloadFailedWebhookParams struct {

@@ -171,9 +171,9 @@ func (s standing) diskRefusal(declaredBytes int64) *Refusal {
 	}
 	return &Refusal{
 		Gate: apitypes.DiskAllowance,
-		Message: fmt.Sprintf("this workspace's disks would declare %s GiB, more than its plan allows (%d GiB)",
+		Message: fmt.Sprintf("this workspace's disks and database volumes would declare %s GiB, more than its plan allows (%d GiB)",
 			strings.TrimSuffix(fmt.Sprintf("%.1f", float64(declaredBytes)/float64(bytesPerGiB)), ".0"), s.entitlements.MaxWorkspaceDiskGiB),
-		Remedy: s.lift(allows, "delete disks it no longer needs or declare smaller ones"),
+		Remedy: s.lift(allows, "delete disks or databases it no longer needs or declare smaller ones"),
 	}
 }
 

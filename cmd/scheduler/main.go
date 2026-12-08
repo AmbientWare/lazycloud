@@ -33,6 +33,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -172,7 +173,8 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 		return err
 	}
 	listener := database.NewListener(session, logger, database.ChannelExecution, database.ChannelImageBuild,
-		notifications.Channel, identity.ChannelWorkspace, compute.ChannelCompute, schedules.Channel, database.ChannelCallback)
+		notifications.Channel, identity.ChannelWorkspace, compute.ChannelCompute, schedules.Channel, database.ChannelCallback,
+		storage.ChannelBlockVolume, databases.Channel)
 	fleetWake, cancelFleetWake := listener.Subscribe(compute.ChannelCompute, "")
 	defer cancelFleetWake()
 	launchWake, cancelLaunchWake := listener.Subscribe(compute.ChannelCompute, "")
@@ -186,8 +188,13 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	buildWake, cancelBuildWake := listener.Subscribe(database.ChannelImageBuild, "")
 	defer cancelBuildWake()
 	bill := newBilling(pool, session, logger)
-	accounts, cancelAccounts := newAccountLoops(pool, exec, im, store, bill, listener, logger)
+	managed := databases.NewDatabases(pool, store, comp, exec, vault, databases.DefaultConfig())
+	accounts, cancelAccounts := newAccountLoops(pool, exec, im, store, bill, managed, listener, logger)
 	defer cancelAccounts()
+	blockVolumes, cancelBlockVolumes := newBlockVolumeLoops(store, session, listener, logger)
+	defer cancelBlockVolumes()
+	databaseLoops, cancelDatabaseLoops := newDatabaseLoops(managed, listener, logger)
+	defer cancelDatabaseLoops()
 	planWake, cancelPlanWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelPlanWake()
 	placeWake, cancelPlaceWake := listener.Subscribe(database.ChannelExecution, "")
@@ -329,7 +336,9 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 			pass: steps(logger, step{what: "image build recovery pass", do: im.Recover})},
 	}
 	loops = append(loops, accounts.loops(t)...)
-	loops = append(loops, (&billingLoops{billing: bill, execution: exec, storage: store, logger: logger}).loops(t)...)
+	loops = append(loops, blockVolumes.loops(t)...)
+	loops = append(loops, databaseLoops.loops(t)...)
+	loops = append(loops, (&billingLoops{billing: bill, execution: exec, storage: store, databases: managed, logger: logger}).loops(t)...)
 	for _, l := range loops {
 		pass := l.pass
 		switch l.watch {

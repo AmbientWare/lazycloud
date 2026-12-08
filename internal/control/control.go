@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -147,6 +148,22 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 // admit refuses functions a deploy may not hold, then returns their app,
 // created when missing, once every source is registered.
 func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, functions []resolvedFunction) (UpsertAppRow, error) {
+	for _, f := range functions {
+		if f.spec.Pod != nil && f.spec.Pod.Kind == apitypes.PodKindDatabase {
+			return UpsertAppRow{}, invalidSpec(f.spec.Name, "a database is created as a database, not deployed")
+		}
+	}
+	appRow, err := ensureApp(ctx, tx, q, workspace, app, false, functions)
+	if errors.Is(err, errAppOfOtherKind) {
+		return UpsertAppRow{}, reserved(app)
+	}
+	if err != nil {
+		return UpsertAppRow{}, err
+	}
+	return appRow, requireSources(ctx, q, workspace, functions)
+}
+
+func ensureApp(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, system bool, functions []resolvedFunction) (UpsertAppRow, error) {
 	specs := make([]apitypes.WorkloadSpec, len(functions))
 	for n, f := range functions {
 		specs[n] = f.spec
@@ -154,11 +171,14 @@ func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.Worksp
 	if err := checkDeploy(ctx, tx, uuid.UUID(workspace), specs); err != nil {
 		return UpsertAppRow{}, err
 	}
-	appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app})
+	appRow, err := q.UpsertApp(ctx, UpsertAppParams{WorkspaceID: uuid.UUID(workspace), Name: app, System: system})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return UpsertAppRow{}, errAppOfOtherKind
+	}
 	if err != nil {
 		return UpsertAppRow{}, fmt.Errorf("upsert app: %w", err)
 	}
-	return appRow, requireSources(ctx, q, workspace, functions)
+	return appRow, nil
 }
 
 func requireSources(ctx context.Context, q *Queries, workspace identity.WorkspaceID, functions []resolvedFunction) error {
@@ -217,7 +237,7 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 
 		releases := make([]apitypes.Release, len(functions))
 		for _, n := range lockOrder(functions) {
-			release, err := c.deployFunction(ctx, tx, q, uuid.UUID(workspace), appRow.ID, appRow.Name, functions[n])
+			release, _, err := deployFunction(ctx, tx, q, uuid.UUID(workspace), appRow, functions[n], true)
 			if err != nil {
 				return err
 			}
@@ -282,50 +302,52 @@ func lockOrder(functions []resolvedFunction) []int {
 	return order
 }
 
-func (c *Control) deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace, app uuid.UUID, appName string, f resolvedFunction) (apitypes.Release, error) {
+func deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace uuid.UUID, app UpsertAppRow, f resolvedFunction, announce bool) (apitypes.Release, uuid.UUID, error) {
 	workload, err := q.UpsertWorkload(ctx, UpsertWorkloadParams{
-		AppID: app, Kind: string(f.spec.Kind), Name: f.spec.Name, State: string(WorkloadActive), Activate: true,
+		AppID: app.ID, Kind: string(f.spec.Kind), Name: f.spec.Name, State: string(WorkloadActive), Activate: true,
 	})
 	if err != nil {
-		return apitypes.Release{}, fmt.Errorf("upsert workload %s: %w", f.spec.Name, err)
+		return apitypes.Release{}, uuid.Nil, fmt.Errorf("upsert workload %s: %w", f.spec.Name, err)
 	}
-	if err := claimWorkloadRoute(ctx, tx, q, workspace, workload.ID, appName, f.spec); err != nil {
-		return apitypes.Release{}, err
+	if err := claimWorkloadRoute(ctx, tx, q, workspace, workload.ID, app.Name, f.spec); err != nil {
+		return apitypes.Release{}, uuid.Nil, err
 	}
 	if err := schedules.Apply(ctx, tx, workload.ID, f.spec.Cron); err != nil {
-		return apitypes.Release{}, fmt.Errorf("schedule %s: %w", f.spec.Name, err)
+		return apitypes.Release{}, uuid.Nil, fmt.Errorf("schedule %s: %w", f.spec.Name, err)
 	}
 	if workload.ActiveReleaseID != nil {
 		active, err := q.ActiveRelease(ctx, *workload.ActiveReleaseID)
 		if err != nil {
-			return apitypes.Release{}, fmt.Errorf("read active release of %s: %w", f.spec.Name, err)
+			return apitypes.Release{}, uuid.Nil, fmt.Errorf("read active release of %s: %w", f.spec.Name, err)
 		}
 		if err := database.Notify(ctx, tx, database.ChannelExecution, active.ID.String()); err != nil {
-			return apitypes.Release{}, err
+			return apitypes.Release{}, uuid.Nil, err
 		}
 		if bytes.Equal(active.SpecDigest, f.digest) {
 			if _, err := execution.RetryStarts(ctx, tx, []uuid.UUID{active.ID}); err != nil {
-				return apitypes.Release{}, err
+				return apitypes.Release{}, uuid.Nil, err
 			}
 			return apitypes.Release{
 				Id: active.ID, Name: f.spec.Name, Version: database.IntOf(active.Version), CreatedAt: active.CreatedAt, Spec: f.spec,
-			}, nil
+			}, workload.ID, nil
 		}
 	}
 	inserted, err := addRelease(ctx, q, workload.ID, f, &workload.NextVersion, false)
 	if err != nil {
-		return apitypes.Release{}, err
+		return apitypes.Release{}, uuid.Nil, err
 	}
 	if err := q.ActivateRelease(ctx, ActivateReleaseParams{ReleaseID: inserted.ID, ID: workload.ID}); err != nil {
-		return apitypes.Release{}, fmt.Errorf("activate release of %s: %w", f.spec.Name, err)
+		return apitypes.Release{}, uuid.Nil, fmt.Errorf("activate release of %s: %w", f.spec.Name, err)
 	}
-	if err := q.EnqueueDeployedWebhook(ctx, EnqueueDeployedWebhookParams{ReleaseID: inserted.ID, PreviousReleaseID: workload.ActiveReleaseID}); err != nil {
-		return apitypes.Release{}, fmt.Errorf("enqueue workload.deployed webhooks of %s: %w", f.spec.Name, err)
+	if announce {
+		if err := q.EnqueueDeployedWebhook(ctx, EnqueueDeployedWebhookParams{ReleaseID: inserted.ID, PreviousReleaseID: workload.ActiveReleaseID}); err != nil {
+			return apitypes.Release{}, uuid.Nil, fmt.Errorf("enqueue workload.deployed webhooks of %s: %w", f.spec.Name, err)
+		}
 	}
 	if err := database.Notify(ctx, tx, database.ChannelExecution, inserted.ID.String()); err != nil {
-		return apitypes.Release{}, err
+		return apitypes.Release{}, uuid.Nil, err
 	}
 	return apitypes.Release{
 		Id: inserted.ID, Name: f.spec.Name, Version: database.IntOf(inserted.Version), CreatedAt: inserted.CreatedAt, Spec: f.spec,
-	}, nil
+	}, workload.ID, nil
 }

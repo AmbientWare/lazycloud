@@ -25,12 +25,17 @@ import (
 //     a container of it is still warm.
 //   - A replaced release keeps its containers until the active release has
 //     a ready one.
+//   - A database has one writer, so it runs at most one container, its
+//     replaced release stops at once and its active release starts a
+//     container only when the database has no other.
+//   - A release at the start failure limit runs none until RetryStarts
+//     retries it, so a database that cannot start gives up its host.
 //
 // Containers above the count drain, idle ones first.
 func (e *Execution) PlanPods(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PodReleasesRow, error) {
-			return q.PodReleases(ctx, PodReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: startFailureLimit})
+			return q.PodReleases(ctx, PodReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
 		},
 		func(r PodReleasesRow) ReleaseShape { return r.ReleaseShape }, e.planPod)
 }
@@ -43,7 +48,13 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 	active := int(row.Pending + row.Starting + row.Ready)
 	desired := podDesired(row, active)
 	if active < desired {
+		if row.Database && int(row.WorkloadLive) > active {
+			return nil
+		}
 		create := shape.create(row.WorkspaceID, 1)
+		if row.Database {
+			create.RateClass = string(billing.ClassNonPreemptible)
+		}
 		if !row.AlwaysOn {
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)
 		}
@@ -58,16 +69,19 @@ func podDesired(row PodReleasesRow, active int) int {
 		return 0
 	}
 	limit := int(row.MaxContainers)
-	if row.HasDisks {
+	if row.HasDisks || row.Database {
 		limit = 1
 	}
 	if replaced := !row.Active; replaced {
-		if replacementReady := row.ActiveReady; replacementReady {
+		if replacementReady := row.ActiveReady; replacementReady || row.Database {
 			return 0
 		}
 		return active
 	}
 	if row.Replicas != nil {
+		if row.Database {
+			return min(int(*row.Replicas), limit)
+		}
 		return int(*row.Replicas)
 	}
 	want := 0

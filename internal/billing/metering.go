@@ -35,11 +35,13 @@ const (
 	// platform carries it. Measured use above this still bills.
 	buildBilledMemoryBytes = 2 << 30
 
-	kindContainer = "container"
-	kindVolume    = "volume"
-	kindArtifacts = "artifacts"
-	kindDisk      = "disk"
-	kindSeats     = "seats"
+	kindContainer      = "container"
+	kindVolume         = "volume"
+	kindArtifacts      = "artifacts"
+	kindDisk           = "disk"
+	kindSeats          = "seats"
+	kindDatabaseVolume = "database_volume"
+	kindDatabaseBackup = "database_backup"
 )
 
 // MeterResult counts one metering pass.
@@ -453,16 +455,20 @@ func (b *Billing) planOpen(src source, start, horizon time.Time, billed []span, 
 }
 
 // storageSource is a stored source with where its billing starts and ends.
+// One with no from bills from the quarter-hour a pass first sees it.
 type storageSource struct {
 	src         source
-	from        time.Time
+	from        *time.Time
 	cursor      *time.Time
 	billingEnds *time.Time
 }
 
-// storageSources reads every volume, disk and app's artifacts with their
-// size now. Sizes are sampled when a quarter-hour closes: volumes are
-// measured by storage's sweep, artifacts and disks are recorded exactly.
+// storageSources reads every volume, disk, app's artifacts, database volume
+// and database snapshot with their size now. Sizes are sampled when a
+// quarter-hour closes: volumes are measured by storage's sweep, artifacts
+// and disks are recorded exactly. A database volume bills its provisioned
+// size at the disk's attached rate whether or not a container holds it,
+// and a snapshot its bytes at the volume rate.
 // A source whose owner is in an unfunded retention period stores free.
 func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 	var out []storageSource
@@ -475,7 +481,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		out = append(out, storageSource{
 			src: source{kind: kindVolume, id: v.ID, owner: v.OwnerID, workspace: &v.WorkspaceID, category: kindVolume,
 				price: volumePrice(bytes, waived)},
-			from: v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt,
+			from: &v.CreatedAt, cursor: v.BilledThrough, billingEnds: v.BillingEndsAt,
 		})
 	}
 	artifacts, err := b.queries.MeteredArtifacts(ctx)
@@ -486,7 +492,7 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 		out = append(out, storageSource{
 			src: source{kind: kindArtifacts, id: a.SourceID, owner: a.OwnerID, workspace: &a.WorkspaceID, app: a.AppID,
 				category: kindArtifacts, price: volumePrice(a.StoredBytes, a.Waived)},
-			from: a.FirstStoredAt, cursor: a.BilledThrough, billingEnds: a.BillingEndsAt,
+			from: &a.FirstStoredAt, cursor: a.BilledThrough, billingEnds: a.BillingEndsAt,
 		})
 	}
 	disks, err := b.queries.MeteredDisks(ctx)
@@ -511,7 +517,36 @@ func (b *Billing) storageSources(ctx context.Context) ([]storageSource, error) {
 					}
 					return c, nil
 				}},
-			from: d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
+			from: &d.CreatedAt, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
+		})
+	}
+	databases, err := b.queries.MeteredDatabaseStorage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read database storage: %w", err)
+	}
+	for _, d := range databases {
+		bytes, waived := d.Bytes, d.Waived
+		var price func(RateCard, time.Duration) (Charge, error)
+		switch d.Kind {
+		case kindDatabaseBackup:
+			price = volumePrice(bytes, waived)
+		case kindDatabaseVolume:
+			price = func(card RateCard, dur time.Duration) (Charge, error) {
+				if card.Disk == nil {
+					return Charge{}, errors.New("no disk rate was published then")
+				}
+				c := Charge{Version: card.Version, StoredBytes: bytes}
+				if !waived {
+					c.StorageNanos = storageCost(card.Disk.AttachedGiBMonth, bytes, dur)
+				}
+				return c, nil
+			}
+		default:
+			return nil, fmt.Errorf("database storage %s has unknown kind %q", d.ID, d.Kind)
+		}
+		out = append(out, storageSource{
+			src:  source{kind: d.Kind, id: d.ID, owner: d.OwnerID, workspace: &d.WorkspaceID, app: d.AppID, workload: d.WorkloadID, price: price},
+			from: d.BilledFrom, cursor: d.BilledThrough, billingEnds: d.BillingEndsAt,
 		})
 	}
 	return out, nil
@@ -528,11 +563,16 @@ func volumePrice(bytes int64, waived bool) func(RateCard, time.Duration) (Charge
 }
 
 func (b *Billing) planStorage(s storageSource, now time.Time) (sourcePlan, error) {
-	start := s.from
-	if s.cursor != nil && s.cursor.After(start) {
-		start = *s.cursor
-	}
 	end, complete := now.Truncate(MeteringPeriod), false
+	var start time.Time
+	switch {
+	case s.cursor != nil && (s.from == nil || s.cursor.After(*s.from)):
+		start = *s.cursor
+	case s.from != nil:
+		start = *s.from
+	default:
+		return sourcePlan{src: s.src, through: end, complete: s.billingEnds != nil, advance: true}, nil
+	}
 	if s.billingEnds != nil {
 		end, complete = *s.billingEnds, true
 	}

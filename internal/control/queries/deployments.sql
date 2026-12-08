@@ -12,6 +12,7 @@ join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id
 where a.workspace_id = @workspace_id
   and a.state <> 'deleted'
+  and not a.system
   and w.desired_state <> 'deleted'
   and (sqlc.narg(app)::text is null or a.name = sqlc.narg(app)::text)
   and (sqlc.narg(kind)::text is null or w.kind = sqlc.narg(kind)::text)
@@ -27,7 +28,7 @@ limit sqlc.arg(max_rows)::bigint;
 -- name: FindWorkload :one
 -- The deployed live workload an app, kind and name address; a workload only
 -- working-tree calls created has no active release and is not addressable.
-select w.id
+select w.id, a.system
 from workloads w
 join apps a on a.id = w.app_id
 where a.workspace_id = @workspace_id and a.name = @app_name and a.state <> 'deleted'
@@ -55,7 +56,7 @@ join releases r on r.id = coalesce(
 where a.workspace_id = @workspace_id and w.id = @id;
 
 -- name: LockWorkload :one
-select w.id, w.desired_state, w.active_release_id, a.state as app_state
+select w.id, w.desired_state, w.active_release_id, a.state as app_state, a.name as app_name, a.system
 from workloads w
 join apps a on a.id = w.app_id
 where a.workspace_id = @workspace_id and w.id = @id

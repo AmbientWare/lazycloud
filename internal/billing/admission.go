@@ -352,17 +352,22 @@ func AdmitMember(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, who Candid
 
 // AdmitDisk applies the plan's disk allowance inside the transaction that
 // creates or grows a disk. declaredBytes is what the workspace's live disks
-// would declare in total; Free allows none. The account must be able to pay
-// for the disk.
+// would declare in total; its database volumes count beside them. Free
+// allows none. The account must be able to pay for the disk.
 func AdmitDisk(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, declaredBytes int64) error {
-	s, err := workspaceStanding(ctx, New(tx), workspace)
+	q := New(tx)
+	s, err := workspaceStanding(ctx, q, workspace)
 	if err != nil {
 		return err
 	}
 	if err := s.fundsRefusal(); err != nil {
 		return err
 	}
-	if r := s.diskRefusal(declaredBytes); r != nil {
+	held, err := q.WorkspaceDeclaredStorage(ctx, WorkspaceDeclaredStorageParams{WorkspaceID: workspace})
+	if err != nil {
+		return fmt.Errorf("read declared storage: %w", err)
+	}
+	if r := s.diskRefusal(declaredBytes + held.VolumeBytes); r != nil {
 		return &apitypes.Error{Code: apitypes.LimitReached, Message: r.sentence()}
 	}
 	return nil
@@ -377,6 +382,45 @@ func AdmitStorage(ctx context.Context, db DBTX, workspace uuid.UUID) error {
 		return err
 	}
 	return s.fundsRefusal()
+}
+
+// DatabaseRequest is a managed database a workspace wants to create, resize,
+// grow or start.
+type DatabaseRequest struct {
+	Workspace uuid.UUID
+	// Database is the database when it exists already, so its volume is not
+	// counted twice.
+	Database *uuid.UUID
+	// VolumeGiB is what its volume would declare when the request creates
+	// or grows it; 0 otherwise.
+	VolumeGiB int64
+}
+
+// AdmitDatabase decides, inside the caller's transaction, whether the
+// workspace may take on req. It refuses one the owner cannot pay for as
+// PaymentRequired, and a volume that would take the workspace's disks and
+// database volumes past the plan's disk allowance as LimitReached. Its
+// container is held to the account's concurrency when execution starts it.
+func AdmitDatabase(ctx context.Context, tx pgx.Tx, req DatabaseRequest) error {
+	q := New(tx)
+	s, err := workspaceStanding(ctx, q, req.Workspace)
+	if err != nil {
+		return err
+	}
+	if err := s.fundsRefusal(); err != nil {
+		return err
+	}
+	if req.VolumeGiB == 0 {
+		return nil
+	}
+	held, err := q.WorkspaceDeclaredStorage(ctx, WorkspaceDeclaredStorageParams{WorkspaceID: req.Workspace, ExceptDatabase: req.Database})
+	if err != nil {
+		return fmt.Errorf("read declared storage: %w", err)
+	}
+	if r := s.diskRefusal(held.DiskBytes + held.VolumeBytes + req.VolumeGiB*bytesPerGiB); r != nil {
+		return &apitypes.Error{Code: apitypes.LimitReached, Message: r.sentence()}
+	}
+	return nil
 }
 
 func workspaceStanding(ctx context.Context, q *Queries, workspace uuid.UUID) (standing, error) {

@@ -215,6 +215,33 @@ func (q *Queries) OwnerOpenInvitations(ctx context.Context, ownerID uuid.UUID) (
 	return column_1, err
 }
 
+const workspaceDeclaredStorage = `-- name: WorkspaceDeclaredStorage :one
+select (select coalesce(sum(k.size_bytes), 0) from disks k
+        where k.workspace_id = $1 and k.state = 'active')::bigint as disk_bytes,
+       (select coalesce(sum(v.target_gib::bigint * 1073741824), 0)
+        from block_volumes v
+        left join databases d on d.block_volume_id = v.id
+        where v.workspace_id = $1 and v.delete_requested_at is null
+          and ($2::uuid is null or d.id is distinct from $2::uuid))::bigint as volume_bytes
+`
+
+type WorkspaceDeclaredStorageParams struct {
+	WorkspaceID    uuid.UUID
+	ExceptDatabase *uuid.UUID
+}
+
+type WorkspaceDeclaredStorageRow struct {
+	DiskBytes   int64
+	VolumeBytes int64
+}
+
+func (q *Queries) WorkspaceDeclaredStorage(ctx context.Context, arg WorkspaceDeclaredStorageParams) (WorkspaceDeclaredStorageRow, error) {
+	row := q.db.QueryRow(ctx, workspaceDeclaredStorage, arg.WorkspaceID, arg.ExceptDatabase)
+	var i WorkspaceDeclaredStorageRow
+	err := row.Scan(&i.DiskBytes, &i.VolumeBytes)
+	return i, err
+}
+
 const workspaceOwner = `-- name: WorkspaceOwner :one
 select user_id from workspace_members where workspace_id = $1 and role = 'owner'
 `
