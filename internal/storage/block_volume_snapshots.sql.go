@@ -211,10 +211,11 @@ func (q *Queries) FinishBlockVolumeSnapshot(ctx context.Context, arg FinishBlock
 const insertBlockVolumeSnapshot = `-- name: InsertBlockVolumeSnapshot :one
 insert into block_volume_snapshots (workspace_id, connection_id, region, block_volume_id, database_id, database_name, engine,
                                     major_version, kind, expires_at)
-select v.workspace_id, v.connection_id, v.region, v.id, d.id, d.name, d.engine, d.major_version,
+select v.workspace_id, v.connection_id, v.region, v.id, root.id, root.name, root.engine, root.major_version,
        $1::text, $2::timestamptz
 from block_volumes v
-join databases d on d.block_volume_id = v.id
+join databases node on node.block_volume_id = v.id
+join databases root on root.id = coalesce(node.replica_of, node.id)
 where v.id = $3 and v.ec2_volume_id is not null and v.region is not null
   and v.formatted_at is not null
   and v.state not in ('creating', 'deleting', 'lost')

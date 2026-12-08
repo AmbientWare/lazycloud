@@ -591,7 +591,8 @@ from (
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
 left join lateral (
-    select n.workload_id from databases n
+    select root.workload_id from databases n
+    join databases root on root.id = coalesce(n.replica_of, n.id)
     where n.workspace_id = s.workspace_id and (n.block_volume_id = s.block_volume_id or n.name = s.database_name)
     order by (n.block_volume_id = s.block_volume_id) desc nulls last, n.created_at desc
     limit 1
