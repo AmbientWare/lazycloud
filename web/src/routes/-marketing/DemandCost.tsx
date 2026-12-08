@@ -175,10 +175,10 @@ function DemandCostSection({ rates }: { rates: Rates }) {
         <SectionHeading
           title={
             <>
-              Pay for what <em>runs</em>
+              Only pay for what <em>runs</em>
             </>
           }
-          body="Rented servers bill around the clock, even when nothing is running. LazyCloud bills by the second, only while your code runs. Here is the same day of work billed both ways."
+          body="Rented servers bill around the clock, even when nothing is running. LazyCloud bills by the second while your code runs. Here is the same day of work billed both ways."
         />
         <MarketingReveal delay={80}>
           <MarketingCard surface="frame" asChild>
