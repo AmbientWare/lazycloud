@@ -16,6 +16,10 @@ service ContainerLink {
   // to HostService.ContainerAPI. The agent sets head.container_id and
   // bounds body size and concurrent calls per container.
   rpc API(stream APIRequest) returns (stream APIResponse);
+  // DatabaseNode forwards a database node's report to
+  // HostService.DatabaseNode and returns its directive. The agent sets
+  // container_id.
+  rpc DatabaseNode(DatabaseNodeReport) returns (DatabaseNodeDirective);
 }
 
 message SupervisorMessage {
@@ -127,6 +131,10 @@ message PodProcess {
   repeated int32 ports = 6;
   string stop_signal = 7;
   int32 stop_grace_seconds = 8;
+  // Set for a database engine: the supervisor asks the server for the
+  // node's directive before it runs the command, and keeps the engine
+  // matching it.
+  DatabaseNode database_node = 9;
 }
 
 message RunAttempt {

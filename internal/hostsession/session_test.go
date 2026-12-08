@@ -30,6 +30,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/hostsession"
@@ -127,7 +128,7 @@ func grantsLasting(d time.Duration) func(*hostsession.Config) {
 func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure ...func(*hostsession.Config)) *harness {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelPodNames)...)
+	listener := database.NewListener(pool, logger, append(api.Channels(), database.ChannelHost, database.ChannelPodNames, databases.Channel)...)
 	e := execution.NewExecution(pool)
 	c := compute.NewCompute(pool, e, compute.Config{})
 	store := storage.NewStorage(pool, cfg, c)
@@ -161,6 +162,9 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 		Secrets:        vault,
 		ContainerAPI:   containerAPI,
 		Observability:  obs,
+		Databases:      databases.NewDatabases(pool, store, c, e, vault, databases.DefaultConfig()),
+
+		DatabaseNodeHold: hostsession.DatabaseNodeHold,
 	}
 	for _, c := range configure {
 		c(&config)

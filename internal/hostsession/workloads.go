@@ -53,6 +53,7 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 			return nil, err
 		}
 		out.Database = true
+		out.DatabaseNode = &hostproto.DatabaseNode{Status: engine.Status, Apply: engine.Apply}
 		out.StopSignal = engine.StopSignal
 		out.StopGraceSeconds = int32(execution.DatabaseStopGrace.Seconds())
 		out.Health = &hostproto.HealthCheck{

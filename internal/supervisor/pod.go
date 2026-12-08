@@ -35,9 +35,8 @@ func (e *CommandExitedError) Error() string {
 	return fmt.Sprintf("the pod command exited with code %d", e.Code)
 }
 
-func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) error {
-	command := pod.GetCommand()
-	if len(command) == 0 {
+func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess, client hostproto.ContainerLinkClient) error {
+	if len(pod.GetCommand()) == 0 {
 		s.podReady()
 		select {
 		case <-ctx.Done():
@@ -53,6 +52,46 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 	if health := pod.GetHealth(); health.GetFailures() > 0 && health.GetIntervalSeconds() <= 0 {
 		return s.podStartFailed(errors.New("a health check that counts failures needs an interval"))
 	}
+	var node *databaseNode
+	if commands := pod.GetDatabaseNode(); commands != nil {
+		if len(commands.GetStatus()) == 0 || len(commands.GetApply()) == 0 {
+			return s.podStartFailed(errors.New("a database node needs a status and an apply command"))
+		}
+		node = newDatabaseNode(s, pod, client)
+		pollCtx, stopPoll := context.WithCancel(ctx)
+		var polling sync.WaitGroup
+		polling.Go(func() { node.poll(pollCtx) })
+		defer func() {
+			stopPoll()
+			polling.Wait()
+		}()
+		for node.current() == nil {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("wait for the database node's directive: %w", ctx.Err())
+			case <-s.drain:
+				return nil
+			case <-node.directed:
+			}
+		}
+	}
+	for {
+		restart, err := s.runPodCommand(ctx, pod, stop, node)
+		if !restart {
+			return err
+		}
+	}
+}
+
+type podCommand struct {
+	leader    *groupLeader
+	exited    chan uint8
+	stopWatch context.CancelFunc
+	finish    func()
+}
+
+func (s *Supervisor) startPodCommand(ctx context.Context, pod *hostproto.PodProcess, env []string) (*podCommand, error) {
+	command := pod.GetCommand()
 	out := &slot{sup: s, buf: make([]byte, readChunk)}
 	var pipes []*outputPipe
 	var writers []*os.File
@@ -68,30 +107,30 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		r, w, err := os.Pipe()
 		if err != nil {
 			closeAll()
-			return s.podStartFailed(fmt.Errorf("create output pipe: %w", err))
+			return nil, s.podStartFailed(fmt.Errorf("create output pipe: %w", err))
 		}
 		writers = append(writers, w)
 		pipe, err := newOutputPipe(r, stream)
 		if err != nil {
 			_ = r.Close()
 			closeAll()
-			return s.podStartFailed(err)
+			return nil, s.podStartFailed(err)
 		}
 		pipes = append(pipes, pipe)
 	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = pod.GetWorkingDirectory()
-	cmd.Env = containerEnvironment()
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = s.children.start(cmd)
+	err := s.children.start(cmd)
 	for _, w := range writers {
 		_ = w.Close()
 	}
 	writers = nil
 	if err != nil {
 		closeAll()
-		return s.podStartFailed(fmt.Errorf("start %q: %w", command[0], err))
+		return nil, s.podStartFailed(fmt.Errorf("start %q: %w", command[0], err))
 	}
 	s.log.Info("pod command started", "command", command[0], "pid", cmd.Process.Pid)
 	leader := &groupLeader{pid: cmd.Process.Pid}
@@ -107,39 +146,84 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	var watch sync.WaitGroup
 	watch.Go(func() { s.watchPod(watchCtx, pod) })
-	finish := func() {
+	return &podCommand{leader: leader, exited: exited, stopWatch: stopWatch, finish: func() {
 		stopWatch()
 		watch.Wait()
 		waiter.Wait()
 		s.finishPodOutput(out, pipes, &readers)
+	}}, nil
+}
+
+func (c *podCommand) stopWithin(stop unix.Signal, grace time.Duration) uint8 {
+	c.leader.signalGroup(stop)
+	kill := time.AfterFunc(grace, func() { c.leader.signalGroup(unix.SIGKILL) })
+	defer kill.Stop()
+	return <-c.exited
+}
+
+func podStopGrace(pod *hostproto.PodProcess) time.Duration {
+	if seconds := pod.GetStopGraceSeconds(); seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return killGrace
+}
+
+func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProcess, stop unix.Signal, node *databaseNode) (restart bool, err error) {
+	env := containerEnvironment()
+	var directive *hostproto.DatabaseNodeDirective
+	if node != nil {
+		directive = node.current()
+		env = databaseEnvironment(directive)
+	}
+	run, err := s.startPodCommand(ctx, pod, env)
+	if err != nil {
+		return false, err
+	}
+	manageCtx, stopManage := context.WithCancel(ctx)
+	restarts := make(chan struct{}, 1)
+	var managing sync.WaitGroup
+	if node != nil {
+		managing.Go(func() { node.manage(manageCtx, directive, restarts) })
+	}
+	finish := func() {
+		stopManage()
+		managing.Wait()
+		run.finish()
 	}
 
 	select {
-	case code := <-exited:
+	case code := <-run.exited:
 		finish()
 		s.log.Info("pod command exited", "code", code)
 		s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_CommandExited{
 			CommandExited: &hostproto.CommandExited{ExitCode: int32(code)},
 		}})
-		return &CommandExitedError{Code: int(code)}
+		return false, &CommandExitedError{Code: int(code)}
+	case <-restarts:
+		run.stopWatch()
+		node.observe(engineState{})
+		code := run.stopWithin(stop, podStopGrace(pod))
+		finish()
+		s.log.Info("pod command stopped to run again as its directive asks", "code", code)
+		switch {
+		case ctx.Err() != nil:
+			return false, fmt.Errorf("pod command: %w", ctx.Err())
+		case s.isDraining():
+			return false, nil
+		}
+		return true, nil
 	case <-s.drain:
-		stopWatch()
-		leader.signalGroup(stop)
-		code := <-exited
+		run.stopWatch()
+		stopManage()
+		run.leader.signalGroup(stop)
+		code := <-run.exited
 		finish()
 		s.log.Info("pod command stopped", "code", code)
-		return nil
+		return false, nil
 	case <-ctx.Done():
-		leader.signalGroup(stop)
-		grace := killGrace
-		if seconds := pod.GetStopGraceSeconds(); seconds > 0 {
-			grace = time.Duration(seconds) * time.Second
-		}
-		kill := time.AfterFunc(grace, func() { leader.signalGroup(unix.SIGKILL) })
-		<-exited
-		kill.Stop()
+		run.stopWithin(stop, podStopGrace(pod))
 		finish()
-		return fmt.Errorf("pod command: %w", ctx.Err())
+		return false, fmt.Errorf("pod command: %w", ctx.Err())
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -74,6 +75,12 @@ type Config struct {
 	Observability *observability.Observability
 	// SSH holds the keys of pods that serve SSH.
 	SSH *execution.SSHKeys
+	// Databases answers database nodes; nil serves none. With it the
+	// listener must also listen on databases.Channel.
+	Databases *databases.Databases
+	// DatabaseNodeHold is how long a database node's report waits for a
+	// changed directive; DatabaseNodeHold in production.
+	DatabaseNodeHold time.Duration
 	// Registerer takes the host service's metrics; nil leaves them
 	// unregistered.
 	Registerer prometheus.Registerer
@@ -91,6 +98,9 @@ func (c Config) Validate() error {
 	}
 	if c.ResizeAckWait <= 0 {
 		return fmt.Errorf("hostsession: the resize acknowledgement wait must be positive, not %s", c.ResizeAckWait)
+	}
+	if c.Databases != nil && c.DatabaseNodeHold <= 0 {
+		return fmt.Errorf("hostsession: the database node hold must be positive, not %s", c.DatabaseNodeHold)
 	}
 	if len(c.PodTicketKey) != ed25519.PublicKeySize {
 		return errors.New("hostsession: the pod ticket key must be an Ed25519 public key")
@@ -120,7 +130,8 @@ type Server struct {
 }
 
 // NewServer returns the host service. listener must listen on
-// database.ChannelHost, database.ChannelPodNames and database.ChannelClaim.
+// database.ChannelHost, database.ChannelPodNames and database.ChannelClaim,
+// and on databases.Channel when config.Databases is set.
 func NewServer(c *compute.Compute, e *execution.Execution, s *storage.Storage, im *images.Images, listener *database.Listener, config Config, logger *slog.Logger) (*Server, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err

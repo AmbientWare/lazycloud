@@ -35,6 +35,7 @@ const (
 	HostService_ReleaseBlockVolume_FullMethodName           = "/lazycloud.host.v1.HostService/ReleaseBlockVolume"
 	HostService_RecordBlockVolumeGrowFailure_FullMethodName = "/lazycloud.host.v1.HostService/RecordBlockVolumeGrowFailure"
 	HostService_ContainerAPI_FullMethodName                 = "/lazycloud.host.v1.HostService/ContainerAPI"
+	HostService_DatabaseNode_FullMethodName                 = "/lazycloud.host.v1.HostService/DatabaseNode"
 	HostService_CompleteImageBuild_FullMethodName           = "/lazycloud.host.v1.HostService/CompleteImageBuild"
 	HostService_AppendImageBuildLogs_FullMethodName         = "/lazycloud.host.v1.HostService/AppendImageBuildLogs"
 	HostService_CompleteSnapshot_FullMethodName             = "/lazycloud.host.v1.HostService/CompleteSnapshot"
@@ -99,6 +100,12 @@ type HostServiceClient interface {
 	// the host half-closes after the body. The server answers with the head,
 	// then body chunks, and ends the stream after the last one.
 	ContainerAPI(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error)
+	// DatabaseNode records what a database node's supervisor reports and
+	// answers with the node's directive: at once when it differs from the one
+	// the report holds, otherwise when it changes or the server's hold ends.
+	// The agent sets container_id; a container that is not the calling host's
+	// live database container returns PERMISSION_DENIED.
+	DatabaseNode(ctx context.Context, in *DatabaseNodeReport, opts ...grpc.CallOption) (*DatabaseNodeDirective, error)
 	// CompleteImageBuild records the outcome of a build container's attempt.
 	// A container that no longer runs the build returns FAILED_PRECONDITION.
 	// A pushed image publishes once every layer is converted; until then the
@@ -288,6 +295,16 @@ func (c *hostServiceClient) ContainerAPI(ctx context.Context, opts ...grpc.CallO
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type HostService_ContainerAPIClient = grpc.BidiStreamingClient[APIRequest, APIResponse]
 
+func (c *hostServiceClient) DatabaseNode(ctx context.Context, in *DatabaseNodeReport, opts ...grpc.CallOption) (*DatabaseNodeDirective, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DatabaseNodeDirective)
+	err := c.cc.Invoke(ctx, HostService_DatabaseNode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *hostServiceClient) CompleteImageBuild(ctx context.Context, in *CompleteImageBuildRequest, opts ...grpc.CallOption) (*CompleteImageBuildResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CompleteImageBuildResponse)
@@ -386,6 +403,12 @@ type HostServiceServer interface {
 	// the host half-closes after the body. The server answers with the head,
 	// then body chunks, and ends the stream after the last one.
 	ContainerAPI(grpc.BidiStreamingServer[APIRequest, APIResponse]) error
+	// DatabaseNode records what a database node's supervisor reports and
+	// answers with the node's directive: at once when it differs from the one
+	// the report holds, otherwise when it changes or the server's hold ends.
+	// The agent sets container_id; a container that is not the calling host's
+	// live database container returns PERMISSION_DENIED.
+	DatabaseNode(context.Context, *DatabaseNodeReport) (*DatabaseNodeDirective, error)
 	// CompleteImageBuild records the outcome of a build container's attempt.
 	// A container that no longer runs the build returns FAILED_PRECONDITION.
 	// A pushed image publishes once every layer is converted; until then the
@@ -456,6 +479,9 @@ func (UnimplementedHostServiceServer) RecordBlockVolumeGrowFailure(context.Conte
 }
 func (UnimplementedHostServiceServer) ContainerAPI(grpc.BidiStreamingServer[APIRequest, APIResponse]) error {
 	return status.Error(codes.Unimplemented, "method ContainerAPI not implemented")
+}
+func (UnimplementedHostServiceServer) DatabaseNode(context.Context, *DatabaseNodeReport) (*DatabaseNodeDirective, error) {
+	return nil, status.Error(codes.Unimplemented, "method DatabaseNode not implemented")
 }
 func (UnimplementedHostServiceServer) CompleteImageBuild(context.Context, *CompleteImageBuildRequest) (*CompleteImageBuildResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompleteImageBuild not implemented")
@@ -756,6 +782,24 @@ func _HostService_ContainerAPI_Handler(srv interface{}, stream grpc.ServerStream
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type HostService_ContainerAPIServer = grpc.BidiStreamingServer[APIRequest, APIResponse]
 
+func _HostService_DatabaseNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DatabaseNodeReport)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).DatabaseNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostService_DatabaseNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).DatabaseNode(ctx, req.(*DatabaseNodeReport))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _HostService_CompleteImageBuild_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CompleteImageBuildRequest)
 	if err := dec(in); err != nil {
@@ -890,6 +934,10 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RecordBlockVolumeGrowFailure",
 			Handler:    _HostService_RecordBlockVolumeGrowFailure_Handler,
+		},
+		{
+			MethodName: "DatabaseNode",
+			Handler:    _HostService_DatabaseNode_Handler,
 		},
 		{
 			MethodName: "CompleteImageBuild",

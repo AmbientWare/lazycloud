@@ -1,0 +1,256 @@
+package supervisor
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
+)
+
+const (
+	primary = hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY
+	standby = hostproto.DatabaseRole_DATABASE_ROLE_STANDBY
+)
+
+// nodeCall is a DatabaseNode call the fake agent holds open until the test
+// answers it or the supervisor cancels it, as the server holds one.
+type nodeCall struct {
+	report *hostproto.DatabaseNodeReport
+	answer chan nodeAnswer
+}
+
+type nodeAnswer struct {
+	directive *hostproto.DatabaseNodeDirective
+	err       error
+}
+
+func (l *linkServer) DatabaseNode(ctx context.Context, report *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
+	call := &nodeCall{report: report, answer: make(chan nodeAnswer, 1)}
+	select {
+	case l.nodeCalls <- call:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case a := <-call.answer:
+		return a.directive, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *nodeCall) direct(directive *hostproto.DatabaseNodeDirective) {
+	c.answer <- nodeAnswer{directive: directive}
+}
+
+func (c *nodeCall) fail() {
+	c.answer <- nodeAnswer{err: status.Error(codes.Unavailable, "the server is unreachable")}
+}
+
+// nodeCall returns the next call whose report matches. Calls it passes over
+// stay open.
+func (h *harness) nodeCall(t *testing.T, what string, match func(*hostproto.DatabaseNodeReport) bool) *nodeCall {
+	t.Helper()
+	timeout := time.After(testkit.WaitLimit)
+	for {
+		select {
+		case call := <-h.server.nodeCalls:
+			if match(call.report) {
+				return call
+			}
+		case <-timeout:
+			t.Fatalf("the database node did not report %s", what)
+			return nil
+		}
+	}
+}
+
+func anyReport(*hostproto.DatabaseNodeReport) bool { return true }
+
+func holding(epoch int64) func(*hostproto.DatabaseNodeReport) bool {
+	return func(r *hostproto.DatabaseNodeReport) bool { return r.GetHeld().GetEpoch() == epoch }
+}
+
+// fakeEngine is a database engine made of shell commands. Its command
+// prints the directive it starts with and runs as that role until stopped.
+// It answers status once answers is called, with its role and the lines it
+// was given. Its apply records the directive and asks for a restart when the
+// directive's role is not the role the command runs as.
+type fakeEngine struct {
+	dir string
+}
+
+func (e fakeEngine) pod() *hostproto.PodProcess {
+	return &hostproto.PodProcess{
+		Command: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE" > "$0/role"; echo $$ > "$0/pid"
+echo "engine $LAZYCLOUD_DATABASE_ROLE epoch=$LAZYCLOUD_DATABASE_EPOCH sync=$LAZYCLOUD_DATABASE_SYNC primary=$LAZYCLOUD_DATABASE_PRIMARY_HOST:$LAZYCLOUD_DATABASE_PRIMARY_PORT"
+exec sleep 1000`, e.dir},
+		DatabaseNode: &hostproto.DatabaseNode{
+			Status: []string{"sh", "-c", `cat "$0/status" && echo "role=$(cat "$0/role")"`, e.dir},
+			Apply: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE $LAZYCLOUD_DATABASE_EPOCH" >> "$0/applied"
+[ "$LAZYCLOUD_DATABASE_ROLE" = "$(cat "$0/role")" ] || exit 75`, e.dir},
+		},
+	}
+}
+
+func (e fakeEngine) answers(t *testing.T, lines ...string) {
+	t.Helper()
+	next := filepath.Join(e.dir, "status.next")
+	if err := os.WriteFile(next, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, filepath.Join(e.dir, "status")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e fakeEngine) stopsAnswering(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(e.dir, "status")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e fakeEngine) awaitApplied(t *testing.T, directive string) {
+	t.Helper()
+	testkit.Eventually(t, "the engine applies "+directive, func() bool {
+		applied, _ := os.ReadFile(filepath.Join(e.dir, "applied"))
+		return strings.Contains(string(applied), directive+"\n")
+	})
+}
+
+func (e fakeEngine) pid(t *testing.T) int {
+	t.Helper()
+	recorded, err := os.ReadFile(filepath.Join(e.dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(recorded)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+// engineStart matches the line the fake engine prints when it starts, and
+// fails the test if the pod's command is reported as exited first.
+func engineStart(t *testing.T) func(*hostproto.SupervisorMessage) bool {
+	return func(m *hostproto.SupervisorMessage) bool {
+		t.Helper()
+		if m.GetCommandExited() != nil {
+			t.Fatalf("the pod's command was reported as exited: %v", m)
+		}
+		return said("", "engine ")(m)
+	}
+}
+
+func startPrimary(t *testing.T) (*harness, *linkConn, fakeEngine) {
+	t.Helper()
+	engine := fakeEngine{dir: t.TempDir()}
+	h := startSupervisor(t)
+	c := h.accept()
+	c.configurePod(t, engine.pod(), "")
+	h.nodeCall(t, "before it starts", anyReport).direct(&hostproto.DatabaseNodeDirective{Epoch: 1, Role: primary})
+	c.until(t, engineStart(t))
+	return h, c, engine
+}
+
+func TestDatabaseEngineStartsOnlyAsTheServerDirects(t *testing.T) {
+	engine := fakeEngine{dir: t.TempDir()}
+	h := startSupervisor(t)
+	c := h.accept()
+	c.configurePod(t, engine.pod(), "")
+	first := h.nodeCall(t, "before it starts", anyReport)
+	if first.report.GetHeld() != nil || first.report.GetEngineUp() {
+		t.Fatalf("the first report %v", first.report)
+	}
+	first.fail()
+	retry := h.nodeCall(t, "again after a refused report", anyReport)
+	if retry.report.GetSequence() <= first.report.GetSequence() {
+		t.Fatalf("report %d followed report %d", retry.report.GetSequence(), first.report.GetSequence())
+	}
+	retry.direct(&hostproto.DatabaseNodeDirective{Epoch: 7, Role: standby, PrimaryHost: "10.0.0.5", PrimaryPort: 5432})
+	m, _ := c.until(t, engineStart(t))
+	if got, want := m.GetOutput().GetData(), "engine standby epoch=7 sync=0 primary=10.0.0.5:5432"; got != want {
+		t.Fatalf("the engine started as %q, not %q", got, want)
+	}
+}
+
+func TestDatabaseEngineFollowsAChangedDirective(t *testing.T) {
+	h, c, engine := startPrimary(t)
+	engine.answers(t)
+	up := h.nodeCall(t, "an engine that answers", func(r *hostproto.DatabaseNodeReport) bool { return r.GetEngineUp() })
+	up.direct(&hostproto.DatabaseNodeDirective{Epoch: 2, Role: primary, Sync: true})
+	engine.awaitApplied(t, "primary 2")
+
+	h.nodeCall(t, "the directive of epoch 2", holding(2)).direct(&hostproto.DatabaseNodeDirective{Epoch: 3, Role: standby, PrimaryHost: "10.0.0.5", PrimaryPort: 5432})
+	m, _ := c.until(t, engineStart(t))
+	if got, want := m.GetOutput().GetData(), "engine standby epoch=3 sync=0 primary=10.0.0.5:5432"; got != want {
+		t.Fatalf("the engine started again as %q, not %q", got, want)
+	}
+	h.nodeCall(t, "a standby under the directive of epoch 3", func(r *hostproto.DatabaseNodeReport) bool {
+		return r.GetRole() == standby && r.GetHeld().GetEpoch() == 3
+	})
+	c.drain(t)
+	if err := h.exitResult(t); err != nil {
+		t.Fatalf("drained database node returned %v", err)
+	}
+}
+
+func TestDatabaseNodeReportsAChangedEngineWhileItsCallIsHeld(t *testing.T) {
+	h, _, engine := startPrimary(t)
+	down := h.nodeCall(t, "the directive it started with", holding(1))
+	if down.report.GetEngineUp() || down.report.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED {
+		t.Fatalf("the report of an engine that does not answer: %v", down.report)
+	}
+
+	engine.answers(t, "peer_connected=1", "peer_sync=1", "lag_bytes=42", "wal_level=replica")
+	synced := h.nodeCall(t, "a connected peer", func(r *hostproto.DatabaseNodeReport) bool { return r.GetPeerConnected() })
+	if r := synced.report; !r.GetEngineUp() || r.GetRole() != primary || !r.GetPeerSync() || r.GetLagBytes() != 42 ||
+		r.GetHeld().GetEpoch() != 1 || r.GetSequence() <= down.report.GetSequence() {
+		t.Fatalf("the report of a primary with a synchronous standby, after report %d: %v", down.report.GetSequence(), r)
+	}
+
+	engine.answers(t, "peer_connected=0", "peer_sync=0")
+	alone := h.nodeCall(t, "a lost peer", func(r *hostproto.DatabaseNodeReport) bool { return r.GetEngineUp() && !r.GetPeerConnected() })
+	if r := alone.report; r.GetPeerSync() || r.GetSequence() <= synced.report.GetSequence() {
+		t.Fatalf("the report of a primary that lost its standby, after report %d: %v", synced.report.GetSequence(), r)
+	}
+
+	engine.stopsAnswering(t)
+	h.nodeCall(t, "an engine that stopped answering", func(r *hostproto.DatabaseNodeReport) bool {
+		return !r.GetEngineUp() && r.GetRole() == hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED && r.GetSequence() > alone.report.GetSequence()
+	})
+}
+
+func TestDatabaseEngineKeepsRunningWhileTheServerIsUnreachable(t *testing.T) {
+	h, c, engine := startPrimary(t)
+	engine.answers(t)
+	pid := engine.pid(t)
+	h.nodeCall(t, "an engine that answers", func(r *hostproto.DatabaseNodeReport) bool { return r.GetEngineUp() }).fail()
+	for range 2 {
+		h.nodeCall(t, "again during the outage", anyReport).fail()
+	}
+	h.nodeCall(t, "once the server is back", anyReport).direct(&hostproto.DatabaseNodeDirective{Epoch: 2, Role: primary})
+	engine.awaitApplied(t, "primary 2")
+	if now := engine.pid(t); now != pid {
+		t.Fatalf("the engine was started again as process %d after the outage", now)
+	}
+	if err := unix.Kill(pid, 0); err != nil {
+		t.Fatalf("the engine after the outage: %v", err)
+	}
+	c.drain(t)
+	if err := h.exitResult(t); err != nil {
+		t.Fatalf("drained database node returned %v", err)
+	}
+}

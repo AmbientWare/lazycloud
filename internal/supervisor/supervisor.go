@@ -2,7 +2,8 @@
 // process per slot over the local runner protocol, or a pod's command,
 // captures output, kills a slot's process group on cancellation and reports
 // to the agent over the container's ContainerLink socket. It serves the
-// control API: processes, files, shells, SSH and port tunnels.
+// control API: processes, files, shells, SSH and port tunnels. It keeps a
+// database pod's engine in the role the server directs.
 package supervisor
 
 import (
@@ -125,7 +126,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	var result error
 	wg.Go(func() {
-		result = s.work(runCtx)
+		result = s.work(runCtx, client)
 		s.finishOnce.Do(func() { close(s.finishing) })
 		select {
 		case <-time.After(flushTimeout):
@@ -143,7 +144,7 @@ func Run(ctx context.Context, cfg Config) error {
 	return result
 }
 
-func (s *Supervisor) work(ctx context.Context) error {
+func (s *Supervisor) work(ctx context.Context, client hostproto.ContainerLinkClient) error {
 	select {
 	case <-ctx.Done():
 		return fmt.Errorf("wait for configure: %w", ctx.Err())
@@ -188,7 +189,7 @@ func (s *Supervisor) work(ctx context.Context) error {
 		defer docker.stop()
 	}
 	if cfg.GetPod() != nil {
-		return s.runPod(ctx, cfg.GetPod())
+		return s.runPod(ctx, cfg.GetPod(), client)
 	}
 	s.log.Info("starting runners", "slots", len(slots), "handler", cfg.GetHandler(), "http", cfg.GetHttp() != nil)
 	var front *httpFront

@@ -63,6 +63,12 @@ service HostService {
   // the host half-closes after the body. The server answers with the head,
   // then body chunks, and ends the stream after the last one.
   rpc ContainerAPI(stream APIRequest) returns (stream APIResponse);
+  // DatabaseNode records what a database node's supervisor reports and
+  // answers with the node's directive: at once when it differs from the one
+  // the report holds, otherwise when it changes or the server's hold ends.
+  // The agent sets container_id; a container that is not the calling host's
+  // live database container returns PERMISSION_DENIED.
+  rpc DatabaseNode(DatabaseNodeReport) returns (DatabaseNodeDirective);
   // CompleteImageBuild records the outcome of a build container's attempt.
   // A container that no longer runs the build returns FAILED_PRECONDITION.
   // A pushed image publishes once every layer is converted; until then the
@@ -618,6 +624,63 @@ message PodWorkload {
   string stop_signal = 8;
   int32 stop_grace_seconds = 9;
   bool database = 11;
+  // Set with database: the supervisor manages the engine's role.
+  DatabaseNode database_node = 12;
+}
+
+// DatabaseNode is how a supervisor manages a database engine. It runs the
+// pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
+// standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
+// LAZYCLOUD_DATABASE_PRIMARY_HOST and LAZYCLOUD_DATABASE_PRIMARY_PORT, and
+// gives apply the same variables.
+message DatabaseNode {
+  // Prints the engine's state as key=value lines and exits 0 while the
+  // engine answers: role (primary or standby), peer_connected, peer_sync and
+  // apply (each 1 or 0) and lag_bytes. apply=1 asks for apply to run.
+  repeated string status = 1;
+  // Makes the running engine match the directive. Exit status 75 means the
+  // engine must stop and the pod's command run again to match it.
+  repeated string apply = 2;
+}
+
+enum DatabaseRole {
+  DATABASE_ROLE_UNSPECIFIED = 0;
+  DATABASE_ROLE_PRIMARY = 1;
+  DATABASE_ROLE_STANDBY = 2;
+}
+
+// DatabaseNodeDirective is what the server wants of a database node.
+message DatabaseNodeDirective {
+  // The cluster epoch the directive was read at.
+  int64 epoch = 1;
+  DatabaseRole role = 2;
+  // A primary requires its standby for every commit.
+  bool sync = 3;
+  // Where a standby reaches the primary.
+  string primary_host = 4;
+  int32 primary_port = 5;
+}
+
+message DatabaseNodeReport {
+  // Set by the agent.
+  string container_id = 1;
+  // Grows with every report of one container, so the server drops a report
+  // that arrives after a later one.
+  uint64 sequence = 2;
+  // The directive the node last received; unset before the first.
+  DatabaseNodeDirective held = 3;
+  // The role the engine runs as; unspecified while it does not answer.
+  DatabaseRole role = 4;
+  bool engine_up = 5;
+  // A primary: its standby has caught up and streams. A standby: it streams
+  // from the primary.
+  bool peer_connected = 6;
+  // A primary: the standby is its synchronous standby and holds every
+  // commit confirmed before it became one.
+  bool peer_sync = 7;
+  // A primary: bytes its standby has yet to replay. A standby: bytes it
+  // received and has yet to replay.
+  int64 lag_bytes = 8;
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a

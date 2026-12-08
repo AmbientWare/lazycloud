@@ -263,3 +263,61 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	}
 	receive(reconnects * each)
 }
+
+func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.ContainerLinkClient) {
+	t.Helper()
+	server := newHostServer()
+	c := newTestContainer(t, server)
+	c.link.serve()
+	conn, err := grpc.NewClient("unix:"+c.link.path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return server.view, c, hostproto.NewContainerLinkClient(conn)
+}
+
+func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {
+	t.Parallel()
+	view, c, client := newDatabaseNodeLink(t)
+	directive, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{ContainerId: uuid.NewString(), Sequence: 1, EngineUp: true})
+	if err != nil || directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY {
+		t.Fatalf("the directive %v, %v", directive, err)
+	}
+	view.mu.Lock()
+	reports := slices.Clone(view.nodeReports)
+	view.mu.Unlock()
+	if len(reports) != 1 || reports[0].GetContainerId() != c.id || !reports[0].GetEngineUp() {
+		t.Fatalf("the server received %v for container %s", reports, c.id)
+	}
+}
+
+func TestContainerHoldsOneDatabaseNodeCallOpen(t *testing.T) {
+	t.Parallel()
+	view, _, client := newDatabaseNodeLink(t)
+	directive, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{Sequence: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	held := make(chan error, 1)
+	go func() {
+		_, err := client.DatabaseNode(ctx, &hostproto.DatabaseNodeReport{Sequence: 2, Held: directive})
+		held <- err
+	}()
+	view.await(t, "the held report reaches the server", func() bool { return len(view.nodeReports) == 2 })
+	if _, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{Sequence: 3}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("a second call beside the held one returned %v", err)
+	}
+
+	// The node sends its next report as soon as the call it cancelled
+	// returns to it, which is before the agent has finished that call.
+	cancel()
+	if err := <-held; status.Code(err) != codes.Canceled {
+		t.Fatalf("the cancelled call returned %v", err)
+	}
+	if _, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{Sequence: 4}); err != nil {
+		t.Fatalf("the report that follows a cancelled one returned %v", err)
+	}
+}

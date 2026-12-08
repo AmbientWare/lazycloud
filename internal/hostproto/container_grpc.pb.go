@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ContainerLink_Connect_FullMethodName = "/lazycloud.host.v1.ContainerLink/Connect"
-	ContainerLink_API_FullMethodName     = "/lazycloud.host.v1.ContainerLink/API"
+	ContainerLink_Connect_FullMethodName      = "/lazycloud.host.v1.ContainerLink/Connect"
+	ContainerLink_API_FullMethodName          = "/lazycloud.host.v1.ContainerLink/API"
+	ContainerLink_DatabaseNode_FullMethodName = "/lazycloud.host.v1.ContainerLink/DatabaseNode"
 )
 
 // ContainerLinkClient is the client API for ContainerLink service.
@@ -36,6 +37,10 @@ type ContainerLinkClient interface {
 	// to HostService.ContainerAPI. The agent sets head.container_id and
 	// bounds body size and concurrent calls per container.
 	API(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error)
+	// DatabaseNode forwards a database node's report to
+	// HostService.DatabaseNode and returns its directive. The agent sets
+	// container_id.
+	DatabaseNode(ctx context.Context, in *DatabaseNodeReport, opts ...grpc.CallOption) (*DatabaseNodeDirective, error)
 }
 
 type containerLinkClient struct {
@@ -72,6 +77,16 @@ func (c *containerLinkClient) API(ctx context.Context, opts ...grpc.CallOption) 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ContainerLink_APIClient = grpc.BidiStreamingClient[APIRequest, APIResponse]
 
+func (c *containerLinkClient) DatabaseNode(ctx context.Context, in *DatabaseNodeReport, opts ...grpc.CallOption) (*DatabaseNodeDirective, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DatabaseNodeDirective)
+	err := c.cc.Invoke(ctx, ContainerLink_DatabaseNode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ContainerLinkServer is the server API for ContainerLink service.
 // All implementations must embed UnimplementedContainerLinkServer
 // for forward compatibility.
@@ -85,6 +100,10 @@ type ContainerLinkServer interface {
 	// to HostService.ContainerAPI. The agent sets head.container_id and
 	// bounds body size and concurrent calls per container.
 	API(grpc.BidiStreamingServer[APIRequest, APIResponse]) error
+	// DatabaseNode forwards a database node's report to
+	// HostService.DatabaseNode and returns its directive. The agent sets
+	// container_id.
+	DatabaseNode(context.Context, *DatabaseNodeReport) (*DatabaseNodeDirective, error)
 	mustEmbedUnimplementedContainerLinkServer()
 }
 
@@ -100,6 +119,9 @@ func (UnimplementedContainerLinkServer) Connect(grpc.BidiStreamingServer[Supervi
 }
 func (UnimplementedContainerLinkServer) API(grpc.BidiStreamingServer[APIRequest, APIResponse]) error {
 	return status.Error(codes.Unimplemented, "method API not implemented")
+}
+func (UnimplementedContainerLinkServer) DatabaseNode(context.Context, *DatabaseNodeReport) (*DatabaseNodeDirective, error) {
+	return nil, status.Error(codes.Unimplemented, "method DatabaseNode not implemented")
 }
 func (UnimplementedContainerLinkServer) mustEmbedUnimplementedContainerLinkServer() {}
 func (UnimplementedContainerLinkServer) testEmbeddedByValue()                       {}
@@ -136,13 +158,36 @@ func _ContainerLink_API_Handler(srv interface{}, stream grpc.ServerStream) error
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ContainerLink_APIServer = grpc.BidiStreamingServer[APIRequest, APIResponse]
 
+func _ContainerLink_DatabaseNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DatabaseNodeReport)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ContainerLinkServer).DatabaseNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ContainerLink_DatabaseNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ContainerLinkServer).DatabaseNode(ctx, req.(*DatabaseNodeReport))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ContainerLink_ServiceDesc is the grpc.ServiceDesc for ContainerLink service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var ContainerLink_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "lazycloud.host.v1.ContainerLink",
 	HandlerType: (*ContainerLinkServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "DatabaseNode",
+			Handler:    _ContainerLink_DatabaseNode_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Connect",

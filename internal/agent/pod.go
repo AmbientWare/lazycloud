@@ -34,6 +34,7 @@ func (a *Agent) podProcess(ctx context.Context, spec *hostproto.StartContainer) 
 		Ports:            pod.GetPorts(),
 		StopSignal:       pod.GetStopSignal(),
 		StopGraceSeconds: pod.GetStopGraceSeconds(),
+		DatabaseNode:     pod.GetDatabaseNode(),
 	}
 	if pod.GetDevbox() {
 		process.WorkingDirectory = devboxWorkingDir

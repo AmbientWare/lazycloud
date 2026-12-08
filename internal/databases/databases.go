@@ -268,10 +268,11 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		return Database{}, err
 	}
 	password := rand.Text()
-	url, err := p.engine.url(p.name, password)
+	host, err := hostOf(p.name)
 	if err != nil {
 		return Database{}, err
 	}
+	url := p.engine.url(host, password)
 	var id uuid.UUID
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
@@ -299,7 +300,7 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		if err := d.secrets.SetDatabaseSecret(ctx, tx, workspace, URLSecret(p.name), url); err != nil {
 			return err
 		}
-		release, err := control.DeployDatabase(ctx, tx, workspace, p.engine.spec(p.name, p.size, p.durable))
+		release, err := control.DeployDatabase(ctx, tx, workspace, p.engine.spec(p.name, p.name, p.size, p.durable))
 		if err != nil {
 			return err
 		}
@@ -474,7 +475,7 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 		if err != nil {
 			return err
 		}
-		release, err := control.DeployDatabase(ctx, tx, workspace, e.spec(row.Name, size, Mode(row.Mode) == ModeDurable))
+		release, err := control.DeployDatabase(ctx, tx, workspace, e.spec(row.Name, row.Name, size, Mode(row.Mode) == ModeDurable))
 		if err != nil {
 			return err
 		}

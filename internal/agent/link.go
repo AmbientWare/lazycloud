@@ -39,11 +39,12 @@ type link struct {
 	server   *grpc.Server
 	apiCalls chan struct{}
 
-	mu     sync.Mutex
-	queue  []*hostproto.SupervisorCommand
-	stream *linkStream
-	served bool
-	closed bool
+	mu       sync.Mutex
+	queue    []*hostproto.SupervisorCommand
+	stream   *linkStream
+	nodeCall *databaseNodeCall
+	served   bool
+	closed   bool
 
 	goroutines sync.WaitGroup
 }
