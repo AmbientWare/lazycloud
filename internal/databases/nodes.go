@@ -1,15 +1,18 @@
 package databases
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 )
 
@@ -47,24 +50,20 @@ type NodeOrders struct {
 	Directive NodeDirective
 }
 
-// ReportNode takes the report of the database node that container is on
-// host and returns the node's directive. A database has one node, which is
-// its primary and waits for no standby, so nothing of the report decides
-// anything yet and none of it is kept.
-func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, container execution.ContainerID, _ NodeReport) (NodeOrders, error) {
-	return d.NodeDirective(ctx, host, container)
-}
-
-// NodeDirective reads the directive of the database node that container is
-// on host: ErrNotNode when the host runs no such live container.
-func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (NodeOrders, error) {
-	row, err := d.queries.ContainerNode(ctx, ContainerNodeParams{ContainerID: uuid.UUID(container), HostID: host.Ref()})
+func (d *Databases) containerNode(ctx context.Context, q *Queries, host compute.HostID, container execution.ContainerID) (ContainerNodeRow, error) {
+	row, err := q.ContainerNode(ctx, ContainerNodeParams{
+		ContainerID: uuid.UUID(container), HostID: host.Ref(), SyncLagBytes: d.config.SyncLagBytes,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return NodeOrders{}, ErrNotNode
+		return ContainerNodeRow{}, ErrNotNode
 	}
 	if err != nil {
-		return NodeOrders{}, fmt.Errorf("read database node: %w", err)
+		return ContainerNodeRow{}, fmt.Errorf("read database node: %w", err)
 	}
+	return row, nil
+}
+
+func orders(row ContainerNodeRow) (NodeOrders, error) {
 	e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 	if err != nil {
 		return NodeOrders{}, err
@@ -73,5 +72,150 @@ func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, cont
 	if err != nil {
 		return NodeOrders{}, err
 	}
-	return NodeOrders{Database: ID(row.ID), Directive: NodeDirective{Role: RolePrimary, PrimaryHost: primary, PrimaryPort: e.port}}, nil
+	directive := NodeDirective{Epoch: row.ClusterEpoch, Role: RoleStandby, PrimaryHost: primary, PrimaryPort: e.port}
+	if row.ID == row.PrimaryID {
+		directive.Role = RolePrimary
+		directive.Sync = row.Replicas > 0 && row.SyncState != nil &&
+			(SyncState(*row.SyncState) == SyncSync || row.StandbyCaughtUp)
+	}
+	return NodeOrders{Database: ID(row.RootID), Directive: directive}, nil
+}
+
+// NodeDirective reads the directive of the database node that container is
+// on host: ErrNotNode when the host runs no such live container.
+func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (NodeOrders, error) {
+	row, err := d.containerNode(ctx, d.queries, host, container)
+	if err != nil {
+		return NodeOrders{}, err
+	}
+	return orders(row)
+}
+
+// ReportNode's transaction holds the database's row lock, so a report, a
+// failover and a change by the user each see the cluster the one before
+// left. Under it the report alone may move the cluster between committing
+// alone and requiring the standby, and only when it comes from the node
+// that is primary and holds the directive of the current epoch.
+func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, container execution.ContainerID, report NodeReport) (NodeOrders, error) {
+	var out NodeOrders
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		q := d.queries.WithTx(tx)
+		at, err := d.containerNode(ctx, q, host, container)
+		if err != nil {
+			return err
+		}
+		root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: at.WorkspaceID, ID: at.RootID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotNode
+		}
+		if err != nil {
+			return fmt.Errorf("lock database: %w", err)
+		}
+		before, err := d.containerNode(ctx, q, host, container)
+		if err != nil {
+			return err
+		}
+		noted, changed, err := d.keepReport(ctx, q, before, container, report)
+		if err != nil {
+			return err
+		}
+		if noted && root.Replicas > 0 {
+			judged, err := d.judgeReport(ctx, tx, q, root, before, report)
+			if err != nil {
+				return err
+			}
+			changed = changed || judged
+		}
+		after, err := d.containerNode(ctx, q, host, container)
+		if err != nil {
+			return err
+		}
+		if out, err = orders(after); err != nil {
+			return err
+		}
+		if changed || after.StandbyCaughtUp != before.StandbyCaughtUp {
+			return database.Notify(ctx, tx, Channel, root.ID.String())
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotNode) {
+			return NodeOrders{}, ErrNotNode
+		}
+		return NodeOrders{}, fmt.Errorf("report database node %s: %w", uuid.UUID(container), err)
+	}
+	return out, nil
+}
+
+func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNodeRow, container execution.ContainerID, report NodeReport) (noted, turned bool, err error) {
+	sequence := int64(min(report.Sequence, math.MaxInt64))
+	role := ""
+	if report.Role != nil {
+		role = string(*report.Role)
+	}
+	kept, err := q.NodeReport(ctx, node.ID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		turned = true
+	case err != nil:
+		return false, false, fmt.Errorf("read the node's last report: %w", err)
+	case kept.ContainerID == uuid.UUID(container) && kept.Sequence >= sequence:
+		return false, false, nil
+	case bytes.Compare(kept.ContainerID[:], container[:]) > 0:
+		return false, false, nil
+	default:
+		turned = kept.ContainerID != uuid.UUID(container) || kept.Role != role || kept.PeerConnected != report.PeerConnected
+	}
+	params := StoreNodeReportParams{
+		DatabaseID: node.ID, ContainerID: uuid.UUID(container), Sequence: sequence, Role: (*string)(report.Role),
+		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes,
+	}
+	if node.ID != node.PrimaryID && report.Role != nil && *report.Role == RoleStandby && report.PeerConnected {
+		params.StreamedFrom = &node.PrimaryID
+	}
+	if err := q.StoreNodeReport(ctx, params); err != nil {
+		return false, false, fmt.Errorf("store the node's report: %w", err)
+	}
+	return true, turned, nil
+}
+
+func (d *Databases) judgeReport(ctx context.Context, tx pgx.Tx, q *Queries, root LockDatabaseRow, node ContainerNodeRow, report NodeReport) (bool, error) {
+	changed := false
+	held := report.Held
+	primary := node.ID == root.PrimaryID && report.Role != nil && *report.Role == RolePrimary &&
+		held != nil && held.Role == RolePrimary && held.Epoch == root.ClusterEpoch
+	if primary && root.SyncState != nil {
+		var to SyncState
+		switch state := SyncState(*root.SyncState); {
+		case state == SyncSync && !report.PeerConnected:
+			to = SyncSolo
+		case state == SyncSolo && held.Sync && report.PeerSync:
+			to = SyncSync
+		}
+		if to != "" {
+			if err := commitSync(ctx, q, root, to); err != nil {
+				return false, err
+			}
+			changed = true
+		}
+	}
+	c, err := d.cluster(ctx, q, root)
+	if err != nil {
+		return false, err
+	}
+	moved, err := c.routeReads(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	return changed || moved, nil
+}
+
+// commitSync is fenced on the node that is primary and on the epoch root
+// was read at, so a change decided on an older cluster is refused.
+func commitSync(ctx context.Context, q *Queries, root LockDatabaseRow, to SyncState) error {
+	_, err := q.SetSyncState(ctx, SetSyncStateParams{ID: root.ID, PrimaryID: root.PrimaryID, Epoch: root.ClusterEpoch, SyncState: string(to)})
+	if err != nil {
+		return fmt.Errorf("set database %s to %s: %w", root.ID, to, err)
+	}
+	return nil
 }

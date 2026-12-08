@@ -14,14 +14,14 @@ returning id;
 
 -- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null
@@ -33,12 +33,20 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select f.* from database_facts f where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
+select sqlc.embed(f), sqlc.embed(p), d.resize_to
+from database_facts f
+join databases d on d.id = f.id
+join database_facts p on p.id = f.primary_id
+where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
 
 -- name: DatabaseNodeFacts :many
-select sqlc.embed(f), (f.id = root.primary_id)::bool as is_primary
+select sqlc.embed(f), (f.id = root.primary_id)::bool as is_primary,
+       coalesce(rep.role, '')::text as reported_role,
+       coalesce(rep.peer_connected, false)::bool as peer_connected,
+       coalesce(rep.lag_bytes, 0)::bigint as lag_bytes
 from databases root
 join database_facts f on coalesce(f.replica_of, f.id) = root.id
+left join database_node_reports rep on rep.database_id = f.id and rep.container_id = f.container_id
 where root.workspace_id = @workspace_id and root.id = @id and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id;
 
@@ -53,23 +61,29 @@ update databases d
 set primary_id = n.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
 from databases n
 where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary_id = @from_primary_id::uuid
-  and n.id = @primary_id::uuid and n.id <> d.primary_id and coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
+  and d.cluster_epoch = @epoch and n.id = @primary_id::uuid and n.id <> d.primary_id and coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
 returning d.cluster_epoch;
 
 -- name: SetSyncState :one
 update databases d
 set sync_state = @sync_state::text, cluster_epoch = d.cluster_epoch + 1
 where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary_id = @primary_id::uuid
-  and d.sync_state is not null and d.sync_state <> @sync_state::text
+  and d.cluster_epoch = @epoch and d.sync_state is not null and d.sync_state <> @sync_state::text
 returning d.cluster_epoch;
 
 -- name: DatabaseRelease :one
-select w.active_release_id::uuid from databases d join workloads w on w.id = d.workload_id
+select w.active_release_id::uuid
+from databases d
+join databases p on p.id = d.primary_id
+join workloads w on w.id = p.workload_id
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
   and w.active_release_id is not null;
 
 -- name: WorkspaceDatabaseFacts :many
-select f.* from database_facts f
+select sqlc.embed(f), sqlc.embed(p), d.resize_to
+from database_facts f
+join databases d on d.id = f.id
+join database_facts p on p.id = f.primary_id
 where f.workspace_id = @workspace_id and f.name > @after_name and f.replica_of is null
   and (sqlc.narg(name)::text is null or f.name = sqlc.narg(name)::text)
 order by f.name
@@ -88,36 +102,38 @@ where id = @id and deleted_at is null and (announced_phase <> @phase or announce
 -- name: BackupInProgress :one
 select exists (
     select 1 from block_volume_snapshots s
-    where s.block_volume_id = @block_volume_id and s.kind <> 'final' and s.state = 'creating'
+    where s.database_id = @database_id and s.kind <> 'final' and s.state = 'creating'
 )::bool;
 
 -- name: DatabasesDueForBackup :many
-select f.id, f.workspace_id
-from database_facts f
+select root.id, root.workspace_id
+from databases root
+join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where f.container_state = 'ready' and f.replica_of is null
+where root.replica_of is null and root.deleted_at is null and f.container_state = 'ready'
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
-  and f.id > @after and (sqlc.narg(only_id)::uuid is null or f.id = sqlc.narg(only_id)::uuid)
+  and root.id > @after and (sqlc.narg(only_id)::uuid is null or root.id = sqlc.narg(only_id)::uuid)
   and not exists (
       select 1 from block_volume_snapshots s
-      where s.block_volume_id = v.id and s.kind <> 'final'
+      where s.database_id = root.id and s.kind <> 'final'
         and (s.state = 'creating'
              or (s.state = 'ready' and s.taken_at > now() - make_interval(secs => @every_seconds::float8))
              or (s.state = 'failed' and s.taken_at > now() - make_interval(secs => @retry_seconds::float8))))
-order by f.id
+order by root.id
 limit @max_rows;
 
--- name: VolumesWithSupersededBackups :many
-select v.id
-from database_facts f
+-- name: DatabasesWithSupersededBackups :many
+select root.id
+from databases root
+join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where v.state <> 'lost' and v.failure_code is null and f.start_failures < @start_failure_limit::integer
+where root.replica_of is null and root.deleted_at is null
+  and v.state <> 'lost' and v.failure_code is null and f.start_failures < @start_failure_limit::integer
   and exists (
       select 1 from block_volume_snapshots s
-      join block_volume_snapshots newer on newer.block_volume_id = s.block_volume_id and newer.id > s.id
-      where s.block_volume_id = v.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
+      join block_volume_snapshots newer on newer.database_id = s.database_id and newer.id > s.id
+      where s.database_id = root.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
         and newer.kind <> 'final' and newer.state = 'ready')
-order by v.id
+order by root.id
 limit @max_rows;
-

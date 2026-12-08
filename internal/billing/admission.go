@@ -388,11 +388,11 @@ func AdmitStorage(ctx context.Context, db DBTX, workspace uuid.UUID) error {
 // grow or start.
 type DatabaseRequest struct {
 	Workspace uuid.UUID
-	// Database is the database when it exists already, so its volume is not
-	// counted twice.
+	// Database is the database when it exists already, so its nodes'
+	// volumes are not counted twice.
 	Database *uuid.UUID
-	// VolumeGiB is what its volume would declare when the request creates
-	// or grows it; 0 otherwise.
+	// VolumeGiB is what its nodes' volumes would declare together when the
+	// request creates or grows one; 0 otherwise.
 	VolumeGiB int64
 }
 

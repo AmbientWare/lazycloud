@@ -246,8 +246,8 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 	}{
 		{name: "a new volume up to the allowance", req: DatabaseRequest{VolumeGiB: allowed - 3}},
 		{name: "a new volume past the allowance", req: DatabaseRequest{VolumeGiB: allowed - 2}, refused: true},
-		{name: "growing its own volume up to the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed - 2}},
-		{name: "growing its own volume past the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed - 1}, refused: true},
+		{name: "growing its nodes' volumes up to the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed - 1}},
+		{name: "growing its nodes' volumes past the allowance", req: DatabaseRequest{Database: &held.id, VolumeGiB: allowed}, refused: true},
 		{name: "starting with no credit", req: DatabaseRequest{Database: &held.id}, noCredit: true},
 	} {
 		if c.noCredit {

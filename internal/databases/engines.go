@@ -645,6 +645,8 @@ func secretStem(name string) string {
 
 func URLSecret(name string) string { return secretStem(name) + "_URL" }
 
+func ReadURLSecret(name string) string { return secretStem(name) + "_RO_URL" }
+
 func PasswordSecret(name string) string { return secretStem(name) + passwordSuffix }
 
 func passwordSecretIn(names []string) (string, bool) {

@@ -195,7 +195,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	defer cancelAccounts()
 	blockVolumes, cancelBlockVolumes := newBlockVolumeLoops(store, session, listener, logger)
 	defer cancelBlockVolumes()
-	databaseLoops, cancelDatabaseLoops := newDatabaseLoops(managed, listener, logger)
+	databaseLoops, cancelDatabaseLoops := newDatabaseLoops(managed, listener, p.isLeading, logger)
 	defer cancelDatabaseLoops()
 	planWake, cancelPlanWake := listener.Subscribe(database.ChannelExecution, "")
 	defer cancelPlanWake()

@@ -37,12 +37,15 @@ type Options struct {
 	MinVolumeGiB     int
 	MaxVolumeGiB     int
 	DefaultVolumeGiB int
+	MaxReplicas      int
+	ReplicaZones     []ReplicaZone
 }
 
 func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID) (Options, error) {
 	out := Options{
 		Sizes:        compute.DatabaseSizes(),
 		MinVolumeGiB: int(d.config.MinVolumeGiB), MaxVolumeGiB: int(d.config.MaxVolumeGiB), DefaultVolumeGiB: int(d.config.DefaultVolumeGiB),
+		MaxReplicas: MaxReplicas, ReplicaZones: replicaZones(),
 	}
 	for _, name := range engineNames() {
 		e, err := engineOf(name)

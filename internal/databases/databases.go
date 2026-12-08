@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ import (
 )
 
 // Channel's payload is always a database id.
-const Channel database.Channel = "lc_database"
+const Channel = database.ChannelDatabase
 
 type ID uuid.UUID
 
@@ -73,6 +74,9 @@ type Config struct {
 	DefaultVolumeGiB             int32
 	VolumeIOPS, VolumeThroughput int32
 	BackupEvery, BackupRetry     time.Duration
+	// SyncLagBytes is how far behind a streaming Postgres standby may be
+	// when its primary is asked to require it for every commit.
+	SyncLagBytes int64
 }
 
 // DefaultConfig provisions volumes at the gp3 baseline, which costs nothing
@@ -80,7 +84,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		MinVolumeGiB: 10, MaxVolumeGiB: 16384, DefaultVolumeGiB: 20, VolumeIOPS: 3000, VolumeThroughput: 125,
-		BackupEvery: 24 * time.Hour, BackupRetry: time.Hour,
+		BackupEvery: 24 * time.Hour, BackupRetry: time.Hour, SyncLagBytes: 16 << 20,
 	}
 }
 
@@ -123,6 +127,7 @@ type Database struct {
 	CreatedAt    time.Time
 	Replicas     int
 	ReplicaZone  ReplicaZone
+	ReadHost     *string
 	Primary      ID
 	// SyncState is nil for Valkey, whose replication is asynchronous.
 	SyncState    *SyncState
@@ -141,18 +146,27 @@ type CreateRequest struct {
 	Mode   Mode
 	// VolumeGiB is nil for Config.DefaultVolumeGiB, and for a cache.
 	VolumeGiB *int32
+	Replicas  int
+	// ReplicaZone is where a replica goes; nil is ReplicaZoneSame.
+	ReplicaZone *ReplicaZone
 }
 
 type RestoreRequest struct {
-	Backup    uuid.UUID
-	Name      string
-	Size      string
-	VolumeGiB int32
+	Backup      uuid.UUID
+	Name        string
+	Size        string
+	VolumeGiB   int32
+	Replicas    int
+	ReplicaZone *ReplicaZone
 }
 
 type UpdateRequest struct {
 	Size      *string
 	VolumeGiB *int32
+	Replicas  *int
+	// ReplicaZone is where a replica this update adds goes; nil is
+	// ReplicaZoneSame. A replica's zone is fixed once it exists.
+	ReplicaZone *ReplicaZone
 }
 
 type Deleted struct {
@@ -167,6 +181,17 @@ type plan struct {
 	durable   bool
 	volumeGiB int32
 	restore   *uuid.UUID
+	replicas  int
+	zone      *ReplicaZone
+}
+
+const MaxReplicas = 1
+
+func checkReplicas(replicas int) error {
+	if replicas < 0 || replicas > MaxReplicas {
+		return apitypes.Invalid("a database has at most %d replica", MaxReplicas)
+	}
+	return nil
 }
 
 func nameTaken(name string) error {
@@ -197,7 +222,7 @@ func (d *Databases) Create(ctx context.Context, workspace identity.WorkspaceID, 
 	if err != nil {
 		return Database{}, err
 	}
-	p := plan{name: req.Name, engine: e, size: size, durable: req.Mode == ModeDurable}
+	p := plan{name: req.Name, engine: e, size: size, durable: req.Mode == ModeDurable, replicas: req.Replicas, zone: req.ReplicaZone}
 	switch {
 	case req.Mode != ModeDurable && req.Mode != ModeCache:
 		return Database{}, apitypes.Invalid("unknown database mode %q", req.Mode)
@@ -243,7 +268,10 @@ func (d *Databases) Restore(ctx context.Context, workspace identity.WorkspaceID,
 	if volume > int64(d.config.MaxVolumeGiB) {
 		return Database{}, apitypes.Invalid("a database volume is at most %d GiB", d.config.MaxVolumeGiB)
 	}
-	return d.create(ctx, workspace, plan{name: req.Name, engine: e, size: size, durable: true, volumeGiB: arith.ClampInt32(volume), restore: &req.Backup})
+	return d.create(ctx, workspace, plan{
+		name: req.Name, engine: e, size: size, durable: true, volumeGiB: arith.ClampInt32(volume), restore: &req.Backup,
+		replicas: req.Replicas, zone: req.ReplicaZone,
+	})
 }
 
 func (d *Databases) supported(ctx context.Context, workspace identity.WorkspaceID) error {
@@ -277,6 +305,16 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	if strings.HasSuffix(p.name, readAliasSuffix) {
 		return Database{}, apitypes.Invalid("a database name cannot end in %s, which names a database's read address", readAliasSuffix)
 	}
+	if err := checkReplicas(p.replicas); err != nil {
+		return Database{}, err
+	}
+	zone, err := replicaZone(p.zone)
+	if err != nil {
+		return Database{}, err
+	}
+	if p.replicas > 0 && len(p.name) > maxReplicatedName {
+		return Database{}, ErrNameTooLongForReplica
+	}
 	if err := d.supported(ctx, workspace); err != nil {
 		return Database{}, err
 	}
@@ -294,7 +332,9 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read database name: %w", err)
 		}
-		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: uuid.UUID(workspace), VolumeGiB: int64(p.volumeGiB)}); err != nil {
+		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{
+			Workspace: uuid.UUID(workspace), VolumeGiB: int64(p.volumeGiB) * int64(1+p.replicas),
+		}); err != nil {
 			return err
 		}
 		mode, volume := ModeCache, (*uuid.UUID)(nil)
@@ -331,6 +371,15 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		if err := execution.AllocatePodAlias(ctx, tx, workspace, p.name, uuid.UUID(release.Workload)); err != nil {
 			return err
 		}
+		if p.replicas > 0 {
+			err := d.addReplica(ctx, tx, q, workspace, replica{
+				root: id, name: p.name, engine: p.engine, size: p.size, durable: p.durable, volumeGiB: p.volumeGiB, zone: zone,
+				primaryWorkload: uuid.UUID(release.Workload), primaryWorkloadName: p.name, password: password,
+			})
+			if err != nil {
+				return err
+			}
+		}
 		return database.Notify(ctx, tx, Channel, id.String())
 	})
 	if err != nil {
@@ -339,15 +388,20 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	return d.Get(ctx, workspace, ID(id))
 }
 
+type facts struct {
+	root, primary DatabaseFact
+	resizeTo      *string
+}
+
 func (d *Databases) Get(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
-	facts, err := d.queries.DatabaseFacts(ctx, DatabaseFactsParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
+	row, err := d.queries.DatabaseFacts(ctx, DatabaseFactsParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Database{}, ErrNotFound
 	}
 	if err != nil {
 		return Database{}, fmt.Errorf("read database: %w", err)
 	}
-	views, err := d.views(ctx, []DatabaseFact{facts})
+	views, err := d.views(ctx, []facts{{root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo}})
 	if err != nil {
 		return Database{}, err
 	}
@@ -367,23 +421,31 @@ func (d *Databases) List(ctx context.Context, workspace identity.WorkspaceID, na
 		return Page{}, fmt.Errorf("list databases: %w", err)
 	}
 	rows, more := database.Page(rows, size)
+	all := make([]facts, len(rows))
+	for n, row := range rows {
+		all[n] = facts{root: row.DatabaseFact, primary: row.DatabaseFact_2, resizeTo: row.ResizeTo}
+	}
 	page := Page{}
-	if page.Databases, err = d.views(ctx, rows); err != nil {
+	if page.Databases, err = d.views(ctx, all); err != nil {
 		return Page{}, err
 	}
 	if more {
-		page.NextCursor = new(apitypes.EncodeCursor(rows[len(rows)-1].Name))
+		page.NextCursor = new(apitypes.EncodeCursor(all[len(all)-1].root.Name))
 	}
 	return page, nil
 }
 
-func (d *Databases) views(ctx context.Context, facts []DatabaseFact) ([]Database, error) {
-	statuses, err := d.statuses(ctx, facts)
+func (d *Databases) views(ctx context.Context, all []facts) ([]Database, error) {
+	primaries := make([]DatabaseFact, len(all))
+	for n, f := range all {
+		primaries[n] = f.primary
+	}
+	statuses, err := d.statuses(ctx, primaries)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Database, len(facts))
-	for n, f := range facts {
+	out := make([]Database, len(all))
+	for n, f := range all {
 		if out[n], err = view(f, statuses[n]); err != nil {
 			return nil, err
 		}
@@ -391,30 +453,38 @@ func (d *Databases) views(ctx context.Context, facts []DatabaseFact) ([]Database
 	return out, nil
 }
 
-func view(f DatabaseFact, status Status) (Database, error) {
-	e, err := engineOf(apitypes.DatabaseEngine(f.Engine))
+func view(f facts, status Status) (Database, error) {
+	root, primary := f.root, f.primary
+	e, err := engineOf(apitypes.DatabaseEngine(root.Engine))
 	if err != nil {
 		return Database{}, err
 	}
-	host, err := hostOf(f.Name)
+	host, err := hostOf(root.Name)
 	if err != nil {
 		return Database{}, err
-	}
-	if f.PrimaryID == nil {
-		return Database{}, fmt.Errorf("database %s is a replica of another, not a database of its own", f.ID)
 	}
 	out := Database{
-		Replicas: int(f.Replicas), ReplicaZone: ReplicaZone(f.ReplicaZone), Primary: ID(*f.PrimaryID),
-		SyncState: (*SyncState)(f.SyncState), ClusterEpoch: f.ClusterEpoch,
-		ID: ID(f.ID), Workspace: identity.WorkspaceID(f.WorkspaceID), Name: f.Name, Engine: e.name, Host: host, Port: e.port,
-		MajorVersion: int(f.MajorVersion), Mode: Mode(f.Mode), Size: f.Size, Workload: control.WorkloadID(f.WorkloadID),
-		Container: (*execution.ContainerID)(f.ContainerID), Status: status, RestoredFrom: f.RestoredFrom, CreatedAt: f.CreatedAt,
+		Replicas: int(root.Replicas), ReplicaZone: ReplicaZone(root.ReplicaZone), Primary: ID(primary.ID),
+		SyncState: (*SyncState)(root.SyncState), ClusterEpoch: root.ClusterEpoch,
+		ID: ID(root.ID), Workspace: identity.WorkspaceID(root.WorkspaceID), Name: root.Name, Engine: e.name, Host: host, Port: e.port,
+		MajorVersion: int(root.MajorVersion), Mode: Mode(root.Mode), Size: primary.Size, Workload: control.WorkloadID(primary.WorkloadID),
+		Container: (*execution.ContainerID)(primary.ContainerID), Status: status, RestoredFrom: root.RestoredFrom, CreatedAt: root.CreatedAt,
 	}
-	if size, ok := compute.DatabaseSizeNamed(f.Size); ok {
+	if f.resizeTo != nil {
+		out.Size = *f.resizeTo
+	}
+	if root.Replicas > 0 {
+		read, err := hostOf(root.Name + readAliasSuffix)
+		if err != nil {
+			return Database{}, err
+		}
+		out.ReadHost = &read
+	}
+	if size, ok := compute.DatabaseSizeNamed(out.Size); ok {
 		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.InstanceMemoryBytes
 	}
-	if f.BlockVolumeID != nil {
-		out.Volume = &Volume{SizeGiB: int(f.VolumeGib), TargetGiB: int(f.VolumeTargetGib)}
+	if primary.BlockVolumeID != nil {
+		out.Volume = &Volume{SizeGiB: int(primary.VolumeGib), TargetGiB: int(primary.VolumeTargetGib)}
 	}
 	return out, nil
 }
@@ -444,65 +514,158 @@ func (d *Databases) change(ctx context.Context, workspace identity.WorkspaceID, 
 	return nil
 }
 
-// Update's transaction keeps the release's size and the volume's target
-// from changing unless billing admits the result, and leaves a stopped
-// database stopped.
+// Update's transaction keeps the nodes' sizes, volumes and number from
+// changing unless billing admits the result, and leaves a stopped database
+// stopped.
 func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, id ID, req UpdateRequest) (Database, error) {
-	err := d.change(ctx, workspace, id, "update", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		facts, err := q.DatabaseFacts(ctx, DatabaseFactsParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
-		if err != nil {
-			return fmt.Errorf("read database: %w", err)
+	if req.Replicas != nil {
+		if err := checkReplicas(*req.Replicas); err != nil {
+			return Database{}, err
 		}
-		if storage.BlockVolumeState(facts.VolumeState) == storage.BlockVolumeLost {
+	}
+	// The password is read before the transaction, which never waits for a
+	// second connection of the pool it holds one of.
+	password := ""
+	if req.Replicas != nil && *req.Replicas > 0 {
+		current, err := d.Get(ctx, workspace, id)
+		if err != nil {
+			return Database{}, err
+		}
+		if _, password, err = d.secrets.Reveal(ctx, workspace, PasswordSecret(current.Name)); err != nil {
+			return Database{}, fmt.Errorf("read the password of database %s: %w", id, err)
+		}
+	}
+	err := d.change(ctx, workspace, id, "update", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
+		c, err := d.cluster(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		reread := func() error {
+			if row, err = q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
+				return fmt.Errorf("lock database: %w", err)
+			}
+			c, err = d.cluster(ctx, q, row)
+			return err
+		}
+		if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
 			return ErrVolumeLost
 		}
-		resize := req.Size != nil && *req.Size != facts.Size
-		var size compute.DatabaseSize
+		running := c.primary.Size
+		if row.ResizeTo != nil {
+			running = *row.ResizeTo
+		}
+		size, err := sizeNamed(running)
+		if err != nil {
+			return err
+		}
+		resize := req.Size != nil && *req.Size != running
 		if resize {
 			if size, err = sizeNamed(*req.Size); err != nil {
 				return err
 			}
 		}
-		var grow int32
-		if req.VolumeGiB != nil && *req.VolumeGiB != facts.VolumeTargetGib {
+		volume := c.primary.VolumeTargetGib
+		grow := req.VolumeGiB != nil && *req.VolumeGiB != volume
+		if grow {
 			switch {
-			case row.BlockVolumeID == nil:
+			case c.primary.BlockVolumeID == nil:
 				return apitypes.Invalid("a cache keeps no data and has no volume")
-			case *req.VolumeGiB < facts.VolumeTargetGib:
-				return apitypes.Invalid("a database volume only grows; it is %d GiB", facts.VolumeTargetGib)
+			case *req.VolumeGiB < volume:
+				return apitypes.Invalid("a database volume only grows; it is %d GiB", volume)
 			}
 			if err := d.checkVolume(*req.VolumeGiB); err != nil {
 				return err
 			}
-			grow = *req.VolumeGiB
+			volume = *req.VolumeGiB
 		}
-		if !resize && grow == 0 {
+		replicas := int(row.Replicas)
+		if req.Replicas != nil {
+			replicas = *req.Replicas
+		}
+		add, drop := replicas > int(row.Replicas), replicas < int(row.Replicas)
+		zone := ReplicaZone(row.ReplicaZone)
+		if req.ReplicaZone != nil {
+			asked, err := replicaZone(req.ReplicaZone)
+			if err != nil {
+				return err
+			}
+			if !add && asked != zone {
+				return apitypes.Invalid("a replica's zone is chosen when the replica is added")
+			}
+			zone = asked
+		} else if add {
+			zone = ReplicaZoneSame
+		}
+		if !resize && !grow && !add && !drop {
 			return nil
 		}
-		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID, VolumeGiB: int64(grow)}); err != nil {
+		admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
+		if c.primary.BlockVolumeID != nil && (grow || add) {
+			admit.VolumeGiB = int64(volume) * int64(1+replicas)
+		}
+		if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 			return err
 		}
-		if grow > 0 {
-			if err := d.storage.GrowBlockVolume(ctx, tx, *row.BlockVolumeID, grow); err != nil {
+		if drop {
+			if err := d.removeReplica(ctx, tx, q, c); err != nil {
+				return err
+			}
+			if err := reread(); err != nil {
+				return err
+			}
+		}
+		if grow {
+			for _, n := range c.nodes() {
+				if err := d.storage.GrowBlockVolume(ctx, tx, *n.BlockVolumeID, volume); err != nil {
+					return err
+				}
+			}
+		}
+		if add {
+			e, err := engineAt(apitypes.DatabaseEngine(row.Engine), row.MajorVersion)
+			if errors.Is(err, ErrNoEngineImage) {
+				return &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(row.Engine, row.MajorVersion)}
+			}
+			if err != nil {
+				return err
+			}
+			err = d.addReplica(ctx, tx, q, workspace, replica{
+				root: row.ID, name: row.Name, engine: e, size: size, durable: Mode(row.Mode) == ModeDurable, volumeGiB: volume, zone: zone,
+				primaryWorkload: c.primary.WorkloadID, primaryWorkloadName: c.primary.WorkloadName, password: password,
+			})
+			if err != nil {
+				return err
+			}
+			if err := reread(); err != nil {
+				return err
+			}
+			if _, err := d.placeReplica(ctx, tx, q, c); err != nil {
+				return err
+			}
+			if err := reread(); err != nil {
 				return err
 			}
 		}
 		if !resize {
 			return nil
 		}
-		e, err := engineAt(apitypes.DatabaseEngine(row.Engine), row.MajorVersion)
-		if errors.Is(err, ErrNoEngineImage) {
-			return &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(row.Engine, row.MajorVersion)}
-		}
-		if err != nil {
+		if c.standby != nil && c.primary.active() {
+			if err := q.SetResize(ctx, SetResizeParams{ID: row.ID, ResizeTo: req.Size}); err != nil {
+				return fmt.Errorf("record the resize: %w", err)
+			}
+			if err := reread(); err != nil {
+				return err
+			}
+			_, err := d.resize(ctx, tx, q, c)
 			return err
 		}
-		release, err := control.DeployDatabase(ctx, tx, workspace, e.spec(row.Name, row.Name, size, Mode(row.Mode) == ModeDurable))
-		if err != nil {
-			return err
+		for _, n := range c.nodes() {
+			if err := d.deployNode(ctx, tx, c, n, size); err != nil {
+				return err
+			}
 		}
-		if control.WorkloadState(facts.DesiredState) == control.WorkloadStopped {
-			return control.SetDatabaseWorkload(ctx, tx, workspace, release.Workload, control.WorkloadStopped)
+		if err := q.SetResize(ctx, SetResizeParams{ID: row.ID}); err != nil {
+			return fmt.Errorf("end the resize: %w", err)
 		}
 		return nil
 	})
@@ -512,21 +675,30 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 	return d.Get(ctx, workspace, id)
 }
 
-// Start runs a stopped database again, and is the way back for one that
-// stopped starting after failed starts: execution gives it one more start.
+// Start runs a stopped database again, primary first, and is the way back
+// for one that stopped starting after failed starts: execution gives it one
+// more start. A replica with no place yet starts when it gets one.
 func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
 	err := d.change(ctx, workspace, id, "start", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		facts, err := q.DatabaseFacts(ctx, DatabaseFactsParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
+		c, err := d.cluster(ctx, q, row)
 		if err != nil {
-			return fmt.Errorf("read database: %w", err)
+			return err
 		}
-		if storage.BlockVolumeState(facts.VolumeState) == storage.BlockVolumeLost {
+		if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
 			return ErrVolumeLost
 		}
 		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}); err != nil {
 			return err
 		}
-		return control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(row.WorkloadID), control.WorkloadActive)
+		for _, n := range c.nodes() {
+			if n.Replica && !n.Placed {
+				continue
+			}
+			if err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadActive); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return Database{}, err
@@ -534,9 +706,26 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 	return d.Get(ctx, workspace, id)
 }
 
+// Stop's transaction leaves the database committing alone, so the
+// primary's last commits wait for no stopped standby and the standby is
+// promoted only after it has caught up again.
 func (d *Databases) Stop(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
-	err := d.change(ctx, workspace, id, "stop", func(tx pgx.Tx, _ *Queries, row LockDatabaseRow) error {
-		return control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(row.WorkloadID), control.WorkloadStopped)
+	err := d.change(ctx, workspace, id, "stop", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
+		c, err := d.cluster(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		if c.sync() {
+			if err := commitSync(ctx, q, row, SyncSolo); err != nil {
+				return err
+			}
+		}
+		for _, n := range slices.Backward(c.nodes()) {
+			if err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadStopped); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return Database{}, err
@@ -555,28 +744,39 @@ func (d *Databases) Delete(ctx context.Context, workspace identity.WorkspaceID, 
 }
 
 // remove holds two invariants in the caller's transaction. Once a database
-// is marked deleted its workload is deleted, its secrets are gone and its
-// volume is asked to go, so nothing of it keeps running or billing by
-// accident. And a delete that asks for a final backup never leaves the
-// database without one: its earlier backups go only when storage finishes
-// the final one, and the latest stays when storage cannot take it.
+// is marked deleted every node's workload is deleted, its secrets are gone
+// and every node's volume is asked to go, so nothing of it keeps running or
+// billing by accident. And a delete that asks for a final backup, which is
+// of the primary's volume, never leaves the database without one: its
+// earlier backups go only when storage finishes the final one, and the
+// latest stays when storage cannot take it.
 func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockDatabaseRow, finalBackup bool) (Deleted, error) {
 	var out Deleted
 	workspace := identity.WorkspaceID(row.WorkspaceID)
-	if err := q.MarkDatabaseDeleted(ctx, row.ID); err != nil {
-		return Deleted{}, fmt.Errorf("mark database deleted: %w", err)
+	c, err := d.cluster(ctx, q, row)
+	if err != nil {
+		return Deleted{}, err
 	}
-	if row.BlockVolumeID != nil {
-		volume := *row.BlockVolumeID
+	for _, n := range c.nodes() {
+		if err := q.MarkDatabaseDeleted(ctx, n.ID); err != nil {
+			return Deleted{}, fmt.Errorf("mark database deleted: %w", err)
+		}
+	}
+	if err := q.DeleteNodeReports(ctx, row.ID); err != nil {
+		return Deleted{}, fmt.Errorf("delete the database's node reports: %w", err)
+	}
+	if c.primary.BlockVolumeID != nil {
 		if !finalBackup {
-			if err := d.storage.ExpireBlockVolumeBackups(ctx, tx, volume); err != nil {
+			if err := d.storage.ExpireDatabaseBackups(ctx, tx, row.ID); err != nil {
 				return Deleted{}, err
 			}
 		} else {
-			backup, err := d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{Volume: volume, Kind: storage.BlockVolumeSnapshotFinal})
+			backup, err := d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
+				Volume: *c.primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotFinal,
+			})
 			switch {
 			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable):
-				if out.KeptBackup, err = d.storage.KeepLatestBlockVolumeBackup(ctx, tx, volume); err != nil {
+				if out.KeptBackup, err = d.storage.KeepLatestDatabaseBackup(ctx, tx, row.ID); err != nil {
 					return Deleted{}, err
 				}
 			case err != nil:
@@ -585,21 +785,34 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 				out.FinalBackup = &backup
 			}
 		}
-		if err := d.storage.DeleteBlockVolume(ctx, tx, volume); err != nil {
+	}
+	for _, n := range c.nodes() {
+		if n.BlockVolumeID != nil {
+			if err := d.storage.DeleteBlockVolume(ctx, tx, *n.BlockVolumeID); err != nil {
+				return Deleted{}, err
+			}
+		}
+	}
+	for _, name := range []string{PasswordSecret(row.Name), URLSecret(row.Name), ReadURLSecret(row.Name)} {
+		if err := d.deleteSecret(ctx, tx, workspace, name); err != nil {
 			return Deleted{}, err
 		}
 	}
-	for _, name := range []string{PasswordSecret(row.Name), URLSecret(row.Name)} {
-		err := d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, name)
-		if _, gone := errors.AsType[*secrets.NotFoundError](err); err != nil && !gone {
+	for _, n := range c.nodes() {
+		err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadDeleted)
+		if err != nil && !errors.Is(err, control.ErrNotFound) {
 			return Deleted{}, err
 		}
-	}
-	err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(row.WorkloadID), control.WorkloadDeleted)
-	if err != nil && !errors.Is(err, control.ErrNotFound) {
-		return Deleted{}, err
 	}
 	return out, nil
+}
+
+func (d *Databases) deleteSecret(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, name string) error {
+	err := d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, name)
+	if _, gone := errors.AsType[*secrets.NotFoundError](err); err != nil && !gone {
+		return err
+	}
+	return nil
 }
 
 // DeleteWorkspaceDatabases runs before storage deletes a deleted

@@ -803,7 +803,11 @@ func TestADatabasesVolumeAndBackupChangesAreAnnouncedAsItsOwn(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		}, change: func(f *fixture, _ databases.Database) { f.Passes() }},
-		{name: "a replica node of it is added", change: func(f *fixture, db databases.Database) { f.replica(db) }},
+		{name: "a replica node of it is added", change: func(f *fixture, db databases.Database) {
+			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Replicas: new(1)}); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -100,19 +100,23 @@ func (q *Queries) AnnounceStatus(ctx context.Context, arg AnnounceStatusParams) 
 const backupInProgress = `-- name: BackupInProgress :one
 select exists (
     select 1 from block_volume_snapshots s
-    where s.block_volume_id = $1 and s.kind <> 'final' and s.state = 'creating'
+    where s.database_id = $1 and s.kind <> 'final' and s.state = 'creating'
 )::bool
 `
 
-func (q *Queries) BackupInProgress(ctx context.Context, blockVolumeID *uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, backupInProgress, blockVolumeID)
+func (q *Queries) BackupInProgress(ctx context.Context, databaseID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, backupInProgress, databaseID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const databaseFacts = `-- name: DatabaseFacts :one
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone from database_facts f where f.workspace_id = $1 and f.id = $2 and f.replica_of is null
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.replicas, p.replica_zone, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to
+from database_facts f
+join databases d on d.id = f.id
+join database_facts p on p.id = f.primary_id
+where f.workspace_id = $1 and f.id = $2 and f.replica_of is null
 `
 
 type DatabaseFactsParams struct {
@@ -120,52 +124,97 @@ type DatabaseFactsParams struct {
 	ID          uuid.UUID
 }
 
-func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (DatabaseFact, error) {
+type DatabaseFactsRow struct {
+	DatabaseFact   DatabaseFact
+	DatabaseFact_2 DatabaseFact
+	ResizeTo       *string
+}
+
+func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (DatabaseFactsRow, error) {
 	row := q.db.QueryRow(ctx, databaseFacts, arg.WorkspaceID, arg.ID)
-	var i DatabaseFact
+	var i DatabaseFactsRow
 	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.Name,
-		&i.WorkloadID,
-		&i.BlockVolumeID,
-		&i.Engine,
-		&i.MajorVersion,
-		&i.Mode,
-		&i.RestoredFrom,
-		&i.CreatedAt,
-		&i.AnnouncedPhase,
-		&i.AnnouncedReason,
-		&i.DesiredState,
-		&i.Size,
-		&i.StartFailures,
-		&i.ContainerID,
-		&i.ContainerState,
-		&i.Superseded,
-		&i.Draining,
-		&i.Served,
-		&i.StartFailure,
-		&i.VolumeState,
-		&i.VolumeGib,
-		&i.VolumeTargetGib,
-		&i.VolumeFailureCode,
-		&i.VolumeFailureMessage,
-		&i.ReplicaOf,
-		&i.Replicas,
-		&i.ReplicaZone,
-		&i.PrimaryID,
-		&i.SyncState,
-		&i.ClusterEpoch,
-		&i.Region,
-		&i.Zone,
+		&i.DatabaseFact.ID,
+		&i.DatabaseFact.WorkspaceID,
+		&i.DatabaseFact.Name,
+		&i.DatabaseFact.WorkloadID,
+		&i.DatabaseFact.BlockVolumeID,
+		&i.DatabaseFact.Engine,
+		&i.DatabaseFact.MajorVersion,
+		&i.DatabaseFact.Mode,
+		&i.DatabaseFact.RestoredFrom,
+		&i.DatabaseFact.CreatedAt,
+		&i.DatabaseFact.AnnouncedPhase,
+		&i.DatabaseFact.AnnouncedReason,
+		&i.DatabaseFact.DesiredState,
+		&i.DatabaseFact.Size,
+		&i.DatabaseFact.StartFailures,
+		&i.DatabaseFact.ContainerID,
+		&i.DatabaseFact.ContainerState,
+		&i.DatabaseFact.Superseded,
+		&i.DatabaseFact.Draining,
+		&i.DatabaseFact.Served,
+		&i.DatabaseFact.StartFailure,
+		&i.DatabaseFact.VolumeState,
+		&i.DatabaseFact.VolumeGib,
+		&i.DatabaseFact.VolumeTargetGib,
+		&i.DatabaseFact.VolumeFailureCode,
+		&i.DatabaseFact.VolumeFailureMessage,
+		&i.DatabaseFact.ReplicaOf,
+		&i.DatabaseFact.Replicas,
+		&i.DatabaseFact.ReplicaZone,
+		&i.DatabaseFact.PrimaryID,
+		&i.DatabaseFact.SyncState,
+		&i.DatabaseFact.ClusterEpoch,
+		&i.DatabaseFact.Region,
+		&i.DatabaseFact.Zone,
+		&i.DatabaseFact_2.ID,
+		&i.DatabaseFact_2.WorkspaceID,
+		&i.DatabaseFact_2.Name,
+		&i.DatabaseFact_2.WorkloadID,
+		&i.DatabaseFact_2.BlockVolumeID,
+		&i.DatabaseFact_2.Engine,
+		&i.DatabaseFact_2.MajorVersion,
+		&i.DatabaseFact_2.Mode,
+		&i.DatabaseFact_2.RestoredFrom,
+		&i.DatabaseFact_2.CreatedAt,
+		&i.DatabaseFact_2.AnnouncedPhase,
+		&i.DatabaseFact_2.AnnouncedReason,
+		&i.DatabaseFact_2.DesiredState,
+		&i.DatabaseFact_2.Size,
+		&i.DatabaseFact_2.StartFailures,
+		&i.DatabaseFact_2.ContainerID,
+		&i.DatabaseFact_2.ContainerState,
+		&i.DatabaseFact_2.Superseded,
+		&i.DatabaseFact_2.Draining,
+		&i.DatabaseFact_2.Served,
+		&i.DatabaseFact_2.StartFailure,
+		&i.DatabaseFact_2.VolumeState,
+		&i.DatabaseFact_2.VolumeGib,
+		&i.DatabaseFact_2.VolumeTargetGib,
+		&i.DatabaseFact_2.VolumeFailureCode,
+		&i.DatabaseFact_2.VolumeFailureMessage,
+		&i.DatabaseFact_2.ReplicaOf,
+		&i.DatabaseFact_2.Replicas,
+		&i.DatabaseFact_2.ReplicaZone,
+		&i.DatabaseFact_2.PrimaryID,
+		&i.DatabaseFact_2.SyncState,
+		&i.DatabaseFact_2.ClusterEpoch,
+		&i.DatabaseFact_2.Region,
+		&i.DatabaseFact_2.Zone,
+		&i.ResizeTo,
 	)
 	return i, err
 }
 
 const databaseNodeFacts = `-- name: DatabaseNodeFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, (f.id = root.primary_id)::bool as is_primary
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, (f.id = root.primary_id)::bool as is_primary,
+       coalesce(rep.role, '')::text as reported_role,
+       coalesce(rep.peer_connected, false)::bool as peer_connected,
+       coalesce(rep.lag_bytes, 0)::bigint as lag_bytes
 from databases root
 join database_facts f on coalesce(f.replica_of, f.id) = root.id
+left join database_node_reports rep on rep.database_id = f.id and rep.container_id = f.container_id
 where root.workspace_id = $1 and root.id = $2 and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id
 `
@@ -176,8 +225,11 @@ type DatabaseNodeFactsParams struct {
 }
 
 type DatabaseNodeFactsRow struct {
-	DatabaseFact DatabaseFact
-	IsPrimary    bool
+	DatabaseFact  DatabaseFact
+	IsPrimary     bool
+	ReportedRole  string
+	PeerConnected bool
+	LagBytes      int64
 }
 
 func (q *Queries) DatabaseNodeFacts(ctx context.Context, arg DatabaseNodeFactsParams) ([]DatabaseNodeFactsRow, error) {
@@ -225,6 +277,9 @@ func (q *Queries) DatabaseNodeFacts(ctx context.Context, arg DatabaseNodeFactsPa
 			&i.DatabaseFact.Region,
 			&i.DatabaseFact.Zone,
 			&i.IsPrimary,
+			&i.ReportedRole,
+			&i.PeerConnected,
+			&i.LagBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -263,7 +318,10 @@ func (q *Queries) DatabasePrimary(ctx context.Context, id uuid.UUID) (DatabasePr
 }
 
 const databaseRelease = `-- name: DatabaseRelease :one
-select w.active_release_id::uuid from databases d join workloads w on w.id = d.workload_id
+select w.active_release_id::uuid
+from databases d
+join databases p on p.id = d.primary_id
+join workloads w on w.id = p.workload_id
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
   and w.active_release_id is not null
 `
@@ -281,20 +339,21 @@ func (q *Queries) DatabaseRelease(ctx context.Context, arg DatabaseReleaseParams
 }
 
 const databasesDueForBackup = `-- name: DatabasesDueForBackup :many
-select f.id, f.workspace_id
-from database_facts f
+select root.id, root.workspace_id
+from databases root
+join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where f.container_state = 'ready' and f.replica_of is null
+where root.replica_of is null and root.deleted_at is null and f.container_state = 'ready'
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
-  and f.id > $1 and ($2::uuid is null or f.id = $2::uuid)
+  and root.id > $1 and ($2::uuid is null or root.id = $2::uuid)
   and not exists (
       select 1 from block_volume_snapshots s
-      where s.block_volume_id = v.id and s.kind <> 'final'
+      where s.database_id = root.id and s.kind <> 'final'
         and (s.state = 'creating'
              or (s.state = 'ready' and s.taken_at > now() - make_interval(secs => $3::float8))
              or (s.state = 'failed' and s.taken_at > now() - make_interval(secs => $4::float8))))
-order by f.id
+order by root.id
 limit $5
 `
 
@@ -330,6 +389,47 @@ func (q *Queries) DatabasesDueForBackup(ctx context.Context, arg DatabasesDueFor
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const databasesWithSupersededBackups = `-- name: DatabasesWithSupersededBackups :many
+select root.id
+from databases root
+join database_facts f on f.id = root.primary_id
+join block_volumes v on v.id = f.block_volume_id
+where root.replica_of is null and root.deleted_at is null
+  and v.state <> 'lost' and v.failure_code is null and f.start_failures < $1::integer
+  and exists (
+      select 1 from block_volume_snapshots s
+      join block_volume_snapshots newer on newer.database_id = s.database_id and newer.id > s.id
+      where s.database_id = root.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
+        and newer.kind <> 'final' and newer.state = 'ready')
+order by root.id
+limit $2
+`
+
+type DatabasesWithSupersededBackupsParams struct {
+	StartFailureLimit int32
+	MaxRows           int32
+}
+
+func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg DatabasesWithSupersededBackupsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, databasesWithSupersededBackups, arg.StartFailureLimit, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -393,7 +493,7 @@ func (q *Queries) LiveDatabaseNamed(ctx context.Context, arg LiveDatabaseNamedPa
 
 const lockDatabase = `-- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
 for update
@@ -418,6 +518,7 @@ type LockDatabaseRow struct {
 	PrimaryID     uuid.UUID
 	SyncState     *string
 	ClusterEpoch  int64
+	ResizeTo      *string
 }
 
 func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (LockDatabaseRow, error) {
@@ -437,13 +538,14 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 		&i.PrimaryID,
 		&i.SyncState,
 		&i.ClusterEpoch,
+		&i.ResizeTo,
 	)
 	return i, err
 }
 
 const lockWorkspaceDatabases = `-- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = $1 and d.deleted_at is null and d.replica_of is null
@@ -471,6 +573,7 @@ type LockWorkspaceDatabasesRow struct {
 	PrimaryID     uuid.UUID
 	SyncState     *string
 	ClusterEpoch  int64
+	ResizeTo      *string
 }
 
 func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceDatabasesParams) ([]LockWorkspaceDatabasesRow, error) {
@@ -496,6 +599,7 @@ func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceD
 			&i.PrimaryID,
 			&i.SyncState,
 			&i.ClusterEpoch,
+			&i.ResizeTo,
 		); err != nil {
 			return nil, err
 		}
@@ -521,18 +625,24 @@ update databases d
 set primary_id = n.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
 from databases n
 where d.id = $1 and d.replica_of is null and d.deleted_at is null and d.primary_id = $2::uuid
-  and n.id = $3::uuid and n.id <> d.primary_id and coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
+  and d.cluster_epoch = $3 and n.id = $4::uuid and n.id <> d.primary_id and coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
 returning d.cluster_epoch
 `
 
 type SetPrimaryParams struct {
 	ID            uuid.UUID
 	FromPrimaryID uuid.UUID
+	Epoch         int64
 	PrimaryID     uuid.UUID
 }
 
 func (q *Queries) SetPrimary(ctx context.Context, arg SetPrimaryParams) (int64, error) {
-	row := q.db.QueryRow(ctx, setPrimary, arg.ID, arg.FromPrimaryID, arg.PrimaryID)
+	row := q.db.QueryRow(ctx, setPrimary,
+		arg.ID,
+		arg.FromPrimaryID,
+		arg.Epoch,
+		arg.PrimaryID,
+	)
 	var cluster_epoch int64
 	err := row.Scan(&cluster_epoch)
 	return cluster_epoch, err
@@ -542,7 +652,7 @@ const setSyncState = `-- name: SetSyncState :one
 update databases d
 set sync_state = $1::text, cluster_epoch = d.cluster_epoch + 1
 where d.id = $2 and d.replica_of is null and d.deleted_at is null and d.primary_id = $3::uuid
-  and d.sync_state is not null and d.sync_state <> $1::text
+  and d.cluster_epoch = $4 and d.sync_state is not null and d.sync_state <> $1::text
 returning d.cluster_epoch
 `
 
@@ -550,52 +660,19 @@ type SetSyncStateParams struct {
 	SyncState string
 	ID        uuid.UUID
 	PrimaryID uuid.UUID
+	Epoch     int64
 }
 
 func (q *Queries) SetSyncState(ctx context.Context, arg SetSyncStateParams) (int64, error) {
-	row := q.db.QueryRow(ctx, setSyncState, arg.SyncState, arg.ID, arg.PrimaryID)
+	row := q.db.QueryRow(ctx, setSyncState,
+		arg.SyncState,
+		arg.ID,
+		arg.PrimaryID,
+		arg.Epoch,
+	)
 	var cluster_epoch int64
 	err := row.Scan(&cluster_epoch)
 	return cluster_epoch, err
-}
-
-const volumesWithSupersededBackups = `-- name: VolumesWithSupersededBackups :many
-select v.id
-from database_facts f
-join block_volumes v on v.id = f.block_volume_id
-where v.state <> 'lost' and v.failure_code is null and f.start_failures < $1::integer
-  and exists (
-      select 1 from block_volume_snapshots s
-      join block_volume_snapshots newer on newer.block_volume_id = s.block_volume_id and newer.id > s.id
-      where s.block_volume_id = v.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
-        and newer.kind <> 'final' and newer.state = 'ready')
-order by v.id
-limit $2
-`
-
-type VolumesWithSupersededBackupsParams struct {
-	StartFailureLimit int32
-	MaxRows           int32
-}
-
-func (q *Queries) VolumesWithSupersededBackups(ctx context.Context, arg VolumesWithSupersededBackupsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, volumesWithSupersededBackups, arg.StartFailureLimit, arg.MaxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const workspaceConnection = `-- name: WorkspaceConnection :one
@@ -610,7 +687,10 @@ func (q *Queries) WorkspaceConnection(ctx context.Context, id uuid.UUID) (*uuid.
 }
 
 const workspaceDatabaseFacts = `-- name: WorkspaceDatabaseFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone from database_facts f
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.replicas, p.replica_zone, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to
+from database_facts f
+join databases d on d.id = f.id
+join database_facts p on p.id = f.primary_id
 where f.workspace_id = $1 and f.name > $2 and f.replica_of is null
   and ($3::text is null or f.name = $3::text)
 order by f.name
@@ -624,7 +704,13 @@ type WorkspaceDatabaseFactsParams struct {
 	MaxRows     int32
 }
 
-func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatabaseFactsParams) ([]DatabaseFact, error) {
+type WorkspaceDatabaseFactsRow struct {
+	DatabaseFact   DatabaseFact
+	DatabaseFact_2 DatabaseFact
+	ResizeTo       *string
+}
+
+func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatabaseFactsParams) ([]WorkspaceDatabaseFactsRow, error) {
 	rows, err := q.db.Query(ctx, workspaceDatabaseFacts,
 		arg.WorkspaceID,
 		arg.AfterName,
@@ -635,44 +721,79 @@ func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatab
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DatabaseFact
+	var items []WorkspaceDatabaseFactsRow
 	for rows.Next() {
-		var i DatabaseFact
+		var i WorkspaceDatabaseFactsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.Name,
-			&i.WorkloadID,
-			&i.BlockVolumeID,
-			&i.Engine,
-			&i.MajorVersion,
-			&i.Mode,
-			&i.RestoredFrom,
-			&i.CreatedAt,
-			&i.AnnouncedPhase,
-			&i.AnnouncedReason,
-			&i.DesiredState,
-			&i.Size,
-			&i.StartFailures,
-			&i.ContainerID,
-			&i.ContainerState,
-			&i.Superseded,
-			&i.Draining,
-			&i.Served,
-			&i.StartFailure,
-			&i.VolumeState,
-			&i.VolumeGib,
-			&i.VolumeTargetGib,
-			&i.VolumeFailureCode,
-			&i.VolumeFailureMessage,
-			&i.ReplicaOf,
-			&i.Replicas,
-			&i.ReplicaZone,
-			&i.PrimaryID,
-			&i.SyncState,
-			&i.ClusterEpoch,
-			&i.Region,
-			&i.Zone,
+			&i.DatabaseFact.ID,
+			&i.DatabaseFact.WorkspaceID,
+			&i.DatabaseFact.Name,
+			&i.DatabaseFact.WorkloadID,
+			&i.DatabaseFact.BlockVolumeID,
+			&i.DatabaseFact.Engine,
+			&i.DatabaseFact.MajorVersion,
+			&i.DatabaseFact.Mode,
+			&i.DatabaseFact.RestoredFrom,
+			&i.DatabaseFact.CreatedAt,
+			&i.DatabaseFact.AnnouncedPhase,
+			&i.DatabaseFact.AnnouncedReason,
+			&i.DatabaseFact.DesiredState,
+			&i.DatabaseFact.Size,
+			&i.DatabaseFact.StartFailures,
+			&i.DatabaseFact.ContainerID,
+			&i.DatabaseFact.ContainerState,
+			&i.DatabaseFact.Superseded,
+			&i.DatabaseFact.Draining,
+			&i.DatabaseFact.Served,
+			&i.DatabaseFact.StartFailure,
+			&i.DatabaseFact.VolumeState,
+			&i.DatabaseFact.VolumeGib,
+			&i.DatabaseFact.VolumeTargetGib,
+			&i.DatabaseFact.VolumeFailureCode,
+			&i.DatabaseFact.VolumeFailureMessage,
+			&i.DatabaseFact.ReplicaOf,
+			&i.DatabaseFact.Replicas,
+			&i.DatabaseFact.ReplicaZone,
+			&i.DatabaseFact.PrimaryID,
+			&i.DatabaseFact.SyncState,
+			&i.DatabaseFact.ClusterEpoch,
+			&i.DatabaseFact.Region,
+			&i.DatabaseFact.Zone,
+			&i.DatabaseFact_2.ID,
+			&i.DatabaseFact_2.WorkspaceID,
+			&i.DatabaseFact_2.Name,
+			&i.DatabaseFact_2.WorkloadID,
+			&i.DatabaseFact_2.BlockVolumeID,
+			&i.DatabaseFact_2.Engine,
+			&i.DatabaseFact_2.MajorVersion,
+			&i.DatabaseFact_2.Mode,
+			&i.DatabaseFact_2.RestoredFrom,
+			&i.DatabaseFact_2.CreatedAt,
+			&i.DatabaseFact_2.AnnouncedPhase,
+			&i.DatabaseFact_2.AnnouncedReason,
+			&i.DatabaseFact_2.DesiredState,
+			&i.DatabaseFact_2.Size,
+			&i.DatabaseFact_2.StartFailures,
+			&i.DatabaseFact_2.ContainerID,
+			&i.DatabaseFact_2.ContainerState,
+			&i.DatabaseFact_2.Superseded,
+			&i.DatabaseFact_2.Draining,
+			&i.DatabaseFact_2.Served,
+			&i.DatabaseFact_2.StartFailure,
+			&i.DatabaseFact_2.VolumeState,
+			&i.DatabaseFact_2.VolumeGib,
+			&i.DatabaseFact_2.VolumeTargetGib,
+			&i.DatabaseFact_2.VolumeFailureCode,
+			&i.DatabaseFact_2.VolumeFailureMessage,
+			&i.DatabaseFact_2.ReplicaOf,
+			&i.DatabaseFact_2.Replicas,
+			&i.DatabaseFact_2.ReplicaZone,
+			&i.DatabaseFact_2.PrimaryID,
+			&i.DatabaseFact_2.SyncState,
+			&i.DatabaseFact_2.ClusterEpoch,
+			&i.DatabaseFact_2.Region,
+			&i.DatabaseFact_2.Zone,
+			&i.ResizeTo,
 		); err != nil {
 			return nil, err
 		}

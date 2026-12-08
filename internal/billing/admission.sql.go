@@ -222,7 +222,8 @@ select (select coalesce(sum(k.size_bytes), 0) from disks k
         from block_volumes v
         left join databases d on d.block_volume_id = v.id
         where v.workspace_id = $1 and v.delete_requested_at is null
-          and ($2::uuid is null or d.id is distinct from $2::uuid))::bigint as volume_bytes
+          and ($2::uuid is null
+               or coalesce(d.replica_of, d.id) is distinct from $2::uuid))::bigint as volume_bytes
 `
 
 type WorkspaceDeclaredStorageParams struct {

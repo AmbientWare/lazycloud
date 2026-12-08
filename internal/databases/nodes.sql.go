@@ -11,27 +11,451 @@ import (
 	"github.com/google/uuid"
 )
 
+const adoptPrimary = `-- name: AdoptPrimary :one
+update databases d
+set primary_id = d.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
+where d.id = $1 and d.replica_of is null and d.deleted_at is null and d.primary_id = $2::uuid
+  and d.cluster_epoch = $3
+returning d.cluster_epoch
+`
+
+type AdoptPrimaryParams struct {
+	ID            uuid.UUID
+	FromPrimaryID uuid.UUID
+	Epoch         int64
+}
+
+func (q *Queries) AdoptPrimary(ctx context.Context, arg AdoptPrimaryParams) (int64, error) {
+	row := q.db.QueryRow(ctx, adoptPrimary, arg.ID, arg.FromPrimaryID, arg.Epoch)
+	var cluster_epoch int64
+	err := row.Scan(&cluster_epoch)
+	return cluster_epoch, err
+}
+
+const clusterNodes = `-- name: ClusterNodes :many
+select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, (f.id = root.primary_id)::bool as is_primary,
+       f.desired_state, f.size, f.volume_state, f.volume_target_gib, f.region, f.zone,
+       (f.replica_of is not null)::bool as replica,
+       (n.place_region is not null)::bool as placed,
+       exists (select 1 from pod_addresses a
+               where a.workspace_id = root.workspace_id and a.alias = root.name || '-ro'
+                 and a.workload_id = f.workload_id)::bool as reads_here,
+       exists (select 1 from containers c
+               where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
+       (serving.id is not null)::bool as serving,
+       (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $1::float8), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from h.last_seen_at + make_interval(secs => $1::float8) - now()), 0),
+                0)::float8 as silent_in_seconds,
+       coalesce(rep.role, '')::text as reported_role,
+       coalesce(rep.peer_connected, false)::bool as peer_connected,
+       coalesce(rep.lag_bytes, 0)::bigint as lag_bytes,
+       coalesce(rep.streamed_from = root.primary_id, false)::bool as streamed
+from databases root
+join database_facts f on coalesce(f.replica_of, f.id) = root.id
+join databases n on n.id = f.id
+join workloads w on w.id = f.workload_id
+left join lateral (
+    select c.id, c.host_id, c.release_id from containers c
+    where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
+    order by c.id desc limit 1
+) serving on true
+left join hosts h on h.id = serving.host_id
+left join database_node_reports rep on rep.database_id = f.id and rep.container_id = serving.id
+where root.id = $2 and root.replica_of is null and root.deleted_at is null
+order by f.replica_of nulls first, f.id
+`
+
+type ClusterNodesParams struct {
+	SilentSeconds float64
+	ID            uuid.UUID
+}
+
+type ClusterNodesRow struct {
+	ID              uuid.UUID
+	Name            string
+	WorkloadID      uuid.UUID
+	WorkloadName    string
+	BlockVolumeID   *uuid.UUID
+	IsPrimary       bool
+	DesiredState    string
+	Size            string
+	VolumeState     string
+	VolumeTargetGib int32
+	Region          *string
+	Zone            *string
+	Replica         bool
+	Placed          bool
+	ReadsHere       bool
+	Running         bool
+	Serving         bool
+	Current         bool
+	HostSilent      bool
+	SilentInSeconds float64
+	ReportedRole    string
+	PeerConnected   bool
+	LagBytes        int64
+	Streamed        bool
+}
+
+func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
+	rows, err := q.db.Query(ctx, clusterNodes, arg.SilentSeconds, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClusterNodesRow
+	for rows.Next() {
+		var i ClusterNodesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.WorkloadID,
+			&i.WorkloadName,
+			&i.BlockVolumeID,
+			&i.IsPrimary,
+			&i.DesiredState,
+			&i.Size,
+			&i.VolumeState,
+			&i.VolumeTargetGib,
+			&i.Region,
+			&i.Zone,
+			&i.Replica,
+			&i.Placed,
+			&i.ReadsHere,
+			&i.Running,
+			&i.Serving,
+			&i.Current,
+			&i.HostSilent,
+			&i.SilentInSeconds,
+			&i.ReportedRole,
+			&i.PeerConnected,
+			&i.LagBytes,
+			&i.Streamed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clusters = `-- name: Clusters :many
+select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+from databases d
+where d.replica_of is null and d.deleted_at is null and d.id > $1
+  and (d.replicas > 0 or d.resize_to is not null)
+order by d.id
+limit $2
+`
+
+type ClustersParams struct {
+	After   uuid.UUID
+	MaxRows int32
+}
+
+type ClustersRow struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	Name          string
+	WorkloadID    uuid.UUID
+	BlockVolumeID *uuid.UUID
+	Engine        string
+	MajorVersion  int32
+	Mode          string
+	Replicas      int32
+	ReplicaZone   string
+	PrimaryID     uuid.UUID
+	SyncState     *string
+	ClusterEpoch  int64
+	ResizeTo      *string
+}
+
+func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersRow, error) {
+	rows, err := q.db.Query(ctx, clusters, arg.After, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClustersRow
+	for rows.Next() {
+		var i ClustersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.WorkloadID,
+			&i.BlockVolumeID,
+			&i.Engine,
+			&i.MajorVersion,
+			&i.Mode,
+			&i.Replicas,
+			&i.ReplicaZone,
+			&i.PrimaryID,
+			&i.SyncState,
+			&i.ClusterEpoch,
+			&i.ResizeTo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const containerNode = `-- name: ContainerNode :one
-select d.id, d.name, d.engine
+select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
+       root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch,
+       coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= $1::bigint, false)::bool as standby_caught_up
 from containers c
-join databases d on d.workload_id = c.workload_id and d.deleted_at is null
-where c.id = $1 and c.host_id = $2 and c.state <> 'stopped'
+join databases node on node.workload_id = c.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id) and root.deleted_at is null
+left join database_node_reports pr on pr.database_id = root.primary_id
+where c.id = $2 and c.host_id = $3 and c.state <> 'stopped'
 `
 
 type ContainerNodeParams struct {
-	ContainerID uuid.UUID
-	HostID      *uuid.UUID
+	SyncLagBytes int64
+	ContainerID  uuid.UUID
+	HostID       *uuid.UUID
 }
 
 type ContainerNodeRow struct {
-	ID     uuid.UUID
-	Name   string
-	Engine string
+	ID              uuid.UUID
+	RootID          uuid.UUID
+	WorkspaceID     uuid.UUID
+	Name            string
+	Engine          string
+	Replicas        int32
+	PrimaryID       uuid.UUID
+	SyncState       *string
+	ClusterEpoch    int64
+	StandbyCaughtUp bool
 }
 
 func (q *Queries) ContainerNode(ctx context.Context, arg ContainerNodeParams) (ContainerNodeRow, error) {
-	row := q.db.QueryRow(ctx, containerNode, arg.ContainerID, arg.HostID)
+	row := q.db.QueryRow(ctx, containerNode, arg.SyncLagBytes, arg.ContainerID, arg.HostID)
 	var i ContainerNodeRow
-	err := row.Scan(&i.ID, &i.Name, &i.Engine)
+	err := row.Scan(
+		&i.ID,
+		&i.RootID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Engine,
+		&i.Replicas,
+		&i.PrimaryID,
+		&i.SyncState,
+		&i.ClusterEpoch,
+		&i.StandbyCaughtUp,
+	)
 	return i, err
+}
+
+const deleteNodeReports = `-- name: DeleteNodeReports :exec
+delete from database_node_reports r
+using databases n
+where n.id = r.database_id and coalesce(n.replica_of, n.id) = $1::uuid
+`
+
+func (q *Queries) DeleteNodeReports(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteNodeReports, id)
+	return err
+}
+
+const exchangeWorkloads = `-- name: ExchangeWorkloads :exec
+update databases d
+set workload_id = o.workload_id
+from databases o
+where (d.id = $1 and o.id = $2) or (d.id = $2 and o.id = $1)
+`
+
+type ExchangeWorkloadsParams struct {
+	Root    uuid.UUID
+	Replica uuid.UUID
+}
+
+func (q *Queries) ExchangeWorkloads(ctx context.Context, arg ExchangeWorkloadsParams) error {
+	_, err := q.db.Exec(ctx, exchangeWorkloads, arg.Root, arg.Replica)
+	return err
+}
+
+const forgetStreaming = `-- name: ForgetStreaming :exec
+update database_node_reports r set streamed_from = null
+from databases n
+where n.id = r.database_id and coalesce(n.replica_of, n.id) = $1::uuid
+`
+
+func (q *Queries) ForgetStreaming(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, forgetStreaming, id)
+	return err
+}
+
+const insertReplica = `-- name: InsertReplica :one
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
+select root.workspace_id, $1, $2, $3, root.engine, root.major_version, root.mode, root.id
+from databases root
+where root.id = $4 and root.replica_of is null and root.deleted_at is null
+returning id
+`
+
+type InsertReplicaParams struct {
+	Name          string
+	WorkloadID    uuid.UUID
+	BlockVolumeID *uuid.UUID
+	ReplicaOf     uuid.UUID
+}
+
+func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertReplica,
+		arg.Name,
+		arg.WorkloadID,
+		arg.BlockVolumeID,
+		arg.ReplicaOf,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const nodeReport = `-- name: NodeReport :one
+select container_id, sequence, coalesce(role, '')::text as role, peer_connected, peer_sync
+from database_node_reports where database_id = $1
+`
+
+type NodeReportRow struct {
+	ContainerID   uuid.UUID
+	Sequence      int64
+	Role          string
+	PeerConnected bool
+	PeerSync      bool
+}
+
+func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeReportRow, error) {
+	row := q.db.QueryRow(ctx, nodeReport, databaseID)
+	var i NodeReportRow
+	err := row.Scan(
+		&i.ContainerID,
+		&i.Sequence,
+		&i.Role,
+		&i.PeerConnected,
+		&i.PeerSync,
+	)
+	return i, err
+}
+
+const placeNode = `-- name: PlaceNode :exec
+update databases set place_region = $1::text, place_zone = $2, avoid_zone = $3
+where id = $4 and replica_of is not null
+`
+
+type PlaceNodeParams struct {
+	Region    string
+	Zone      *string
+	AvoidZone *string
+	ID        uuid.UUID
+}
+
+func (q *Queries) PlaceNode(ctx context.Context, arg PlaceNodeParams) error {
+	_, err := q.db.Exec(ctx, placeNode,
+		arg.Region,
+		arg.Zone,
+		arg.AvoidZone,
+		arg.ID,
+	)
+	return err
+}
+
+const releaseDeletedNodeVolume = `-- name: ReleaseDeletedNodeVolume :exec
+update databases set block_volume_id = null where id = $1 and deleted_at is not null
+`
+
+func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, releaseDeletedNodeVolume, id)
+	return err
+}
+
+const setNodeVolume = `-- name: SetNodeVolume :exec
+update databases set block_volume_id = $1 where id = $2
+`
+
+type SetNodeVolumeParams struct {
+	BlockVolumeID *uuid.UUID
+	ID            uuid.UUID
+}
+
+func (q *Queries) SetNodeVolume(ctx context.Context, arg SetNodeVolumeParams) error {
+	_, err := q.db.Exec(ctx, setNodeVolume, arg.BlockVolumeID, arg.ID)
+	return err
+}
+
+const setReplicas = `-- name: SetReplicas :exec
+update databases set replicas = $1, replica_zone = $2 where id = $3 and replica_of is null
+`
+
+type SetReplicasParams struct {
+	Replicas    int32
+	ReplicaZone string
+	ID          uuid.UUID
+}
+
+func (q *Queries) SetReplicas(ctx context.Context, arg SetReplicasParams) error {
+	_, err := q.db.Exec(ctx, setReplicas, arg.Replicas, arg.ReplicaZone, arg.ID)
+	return err
+}
+
+const setResize = `-- name: SetResize :exec
+update databases set resize_to = $1 where id = $2 and replica_of is null
+`
+
+type SetResizeParams struct {
+	ResizeTo *string
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetResize(ctx context.Context, arg SetResizeParams) error {
+	_, err := q.db.Exec(ctx, setResize, arg.ResizeTo, arg.ID)
+	return err
+}
+
+const storeNodeReport = `-- name: StoreNodeReport :exec
+insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
+on conflict (database_id) do update
+set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
+    peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
+    streamed_from = case when r.container_id = excluded.container_id then coalesce(excluded.streamed_from, r.streamed_from)
+                         else excluded.streamed_from end,
+    reported_at = now()
+`
+
+type StoreNodeReportParams struct {
+	DatabaseID    uuid.UUID
+	ContainerID   uuid.UUID
+	Sequence      int64
+	Role          *string
+	PeerConnected bool
+	PeerSync      bool
+	LagBytes      int64
+	StreamedFrom  *uuid.UUID
+}
+
+func (q *Queries) StoreNodeReport(ctx context.Context, arg StoreNodeReportParams) error {
+	_, err := q.db.Exec(ctx, storeNodeReport,
+		arg.DatabaseID,
+		arg.ContainerID,
+		arg.Sequence,
+		arg.Role,
+		arg.PeerConnected,
+		arg.PeerSync,
+		arg.LagBytes,
+		arg.StreamedFrom,
+	)
+	return err
 }
