@@ -67,6 +67,26 @@ func (n *node) asStandby(streams bool) databases.NodeDirective {
 	return n.report(databases.RoleStandby, streams, false)
 }
 
+func (n *node) asksToRebuild() databases.NodeOrders {
+	n.f.t.Helper()
+	n.seq++
+	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container),
+		databases.NodeReport{Sequence: n.seq, Held: n.held, Rebuild: true})
+	if err != nil {
+		n.f.t.Fatal(err)
+	}
+	n.held = &orders.Directive
+	return orders
+}
+
+func (n *node) rebuilds() {
+	n.f.t.Helper()
+	n.asStandby(true)
+	if orders := n.asksToRebuild(); !orders.Rebuild || orders.Directive.Role != databases.RoleStandby {
+		n.f.t.Fatalf("a standby that asks to rebuild under the directive it was just given is answered %+v, want that it may", orders)
+	}
+}
+
 func (n *node) silent() {
 	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() - interval '1 day' where id = $1", uuid.UUID(n.engine.Host))
 }
@@ -274,6 +294,12 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 				p.standby.asStandby(false)
 				stopped(p)
 			}},
+		{name: "the primary's container stops after the standby was let rebuild", engine: apitypes.Postgres,
+			fail: func(p pair) { p.standby.rebuilds(); p.standby.asStandby(false); stopped(p) }},
+		{name: "a Valkey primary's container stops after the standby was let rebuild", engine: apitypes.Valkey,
+			fail: func(p pair) { p.standby.rebuilds(); p.standby.asStandby(false); stopped(p) }},
+		{name: "the primary's container stops after the standby rebuilt and streams again", engine: apitypes.Postgres,
+			fail: func(p pair) { p.standby.rebuilds(); p.standby.asStandby(true); stopped(p) }, promoted: true},
 		{name: "the standby cannot reach a primary whose host missed a report", engine: apitypes.Postgres,
 			fail: func(p pair) { p.primary.silent(); unreachable(p) }, promoted: true, stillRuns: true},
 		{name: "the standby cannot reach a primary whose host still reports", engine: apitypes.Postgres,
@@ -341,6 +367,28 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 }
 
 func (p pair) f() *fixture { return p.primary.f }
+
+func TestAStandbyIsLetRebuildOnlyUnderTheDirectiveOfTheCurrentEpoch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	p := f.streaming(apitypes.Postgres)
+	epoch := f.get(p.db.ID).ClusterEpoch
+	if p.standby.held.Epoch == epoch {
+		t.Fatalf("the standby holds the directive of epoch %d, want an older one than the database's", epoch)
+	}
+	if orders := p.standby.asksToRebuild(); orders.Rebuild || orders.Directive.Role != databases.RoleStandby || orders.Directive.Epoch != epoch {
+		t.Fatalf("a standby that asks to rebuild under an older epoch is answered %+v, want only the directive of epoch %d", orders, epoch)
+	}
+	p.standby.asStandby(true)
+	f.StopContainer(p.primary.engine)
+	f.settle()
+	if got := f.get(p.db.ID); got.Primary != p.standby.id {
+		t.Fatalf("the database's primary is %s, want the standby %s that still ran on its data promoted", got.Primary, p.standby.id)
+	}
+	if orders := p.standby.asksToRebuild(); orders.Rebuild || orders.Directive.Role != databases.RolePrimary {
+		t.Fatalf("a node that asks to rebuild under the directive it held before its promotion is answered %+v, want only that it is primary", orders)
+	}
+}
 
 func TestReadsGoToTheStandbyOnlyWhileItStreams(t *testing.T) {
 	t.Parallel()

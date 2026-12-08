@@ -75,13 +75,37 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess, clie
 			}
 		}
 	}
+	rebuild := false
 	for {
-		restart, err := s.runPodCommand(ctx, pod, stop, node)
-		if !restart {
+		var directive *hostproto.DatabaseNodeDirective
+		if node != nil {
+			directive = node.current()
+		}
+		next, err := s.runPodCommand(ctx, pod, stop, node, directive, rebuild)
+		switch next {
+		case podEnded:
 			return err
+		case podRunsAgain:
+			rebuild = false
+		case podAsksToRebuild:
+			answered := false
+			if rebuild, answered = node.awaitRebuild(ctx, s.drain, directive); !answered {
+				if ctx.Err() != nil {
+					return fmt.Errorf("wait for the server to let the database node rebuild: %w", ctx.Err())
+				}
+				return nil
+			}
 		}
 	}
 }
+
+type podNext int
+
+const (
+	podEnded podNext = iota
+	podRunsAgain
+	podAsksToRebuild
+)
 
 type podCommand struct {
 	leader    *groupLeader
@@ -168,16 +192,14 @@ func podStopGrace(pod *hostproto.PodProcess) time.Duration {
 	return killGrace
 }
 
-func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProcess, stop unix.Signal, node *databaseNode) (restart bool, err error) {
+func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProcess, stop unix.Signal, node *databaseNode, directive *hostproto.DatabaseNodeDirective, rebuild bool) (podNext, error) {
 	env := containerEnvironment()
-	var directive *hostproto.DatabaseNodeDirective
 	if node != nil {
-		directive = node.current()
-		env = databaseEnvironment(directive)
+		env = databaseEnvironment(directive, rebuild)
 	}
 	run, err := s.startPodCommand(ctx, pod, env)
 	if err != nil {
-		return false, err
+		return podEnded, err
 	}
 	manageCtx, stopManage := context.WithCancel(ctx)
 	restarts := make(chan struct{}, 1)
@@ -194,11 +216,15 @@ func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProces
 	select {
 	case code := <-run.exited:
 		finish()
+		if node != nil && !rebuild && code == databaseRebuildExit && ctx.Err() == nil && !s.isDraining() {
+			s.log.Info("pod command asks to rebuild its data")
+			return podAsksToRebuild, nil
+		}
 		s.log.Info("pod command exited", "code", code)
 		s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_CommandExited{
 			CommandExited: &hostproto.CommandExited{ExitCode: int32(code)},
 		}})
-		return false, &CommandExitedError{Code: int(code)}
+		return podEnded, &CommandExitedError{Code: int(code)}
 	case <-restarts:
 		run.stopWatch()
 		node.observe(engineState{}, nil, nil)
@@ -207,11 +233,11 @@ func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProces
 		s.log.Info("pod command stopped to run again as its directive asks", "code", code)
 		switch {
 		case ctx.Err() != nil:
-			return false, fmt.Errorf("pod command: %w", ctx.Err())
+			return podEnded, fmt.Errorf("pod command: %w", ctx.Err())
 		case s.isDraining():
-			return false, nil
+			return podEnded, nil
 		}
-		return true, nil
+		return podRunsAgain, nil
 	case <-s.drain:
 		run.stopWatch()
 		stopManage()
@@ -219,11 +245,11 @@ func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProces
 		code := <-run.exited
 		finish()
 		s.log.Info("pod command stopped", "code", code)
-		return false, nil
+		return podEnded, nil
 	case <-ctx.Done():
 		run.stopWithin(stop, podStopGrace(pod))
 		finish()
-		return false, fmt.Errorf("pod command: %w", ctx.Err())
+		return podEnded, fmt.Errorf("pod command: %w", ctx.Err())
 	}
 }
 

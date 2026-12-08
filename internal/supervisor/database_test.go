@@ -83,6 +83,8 @@ func holding(epoch int64) func(*hostproto.DatabaseNodeReport) bool {
 
 // fakeEngine is a database engine made of shell commands. Its command
 // prints the directive it starts with and runs as that role until stopped.
+// After cannotFollow a standby exits 77 until it is run with leave to
+// rebuild, which it then does.
 // It answers status once answers is called, with its role and the lines it
 // was given, or the lines answersUnder gave for the directive's epoch. Its
 // apply records the directive and asks for a restart when the directive's
@@ -93,7 +95,11 @@ type fakeEngine struct {
 
 func (e fakeEngine) pod() *hostproto.PodProcess {
 	return &hostproto.PodProcess{
-		Command: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE" > "$0/role"; echo $$ > "$0/pid"
+		Command: []string{"sh", "-c", `if [ "$LAZYCLOUD_DATABASE_ROLE" = standby ] && [ -e "$0/diverged" ]; then
+	[ "$LAZYCLOUD_DATABASE_REBUILD" = 1 ] || exit 77
+	mv "$0/diverged" "$0/rebuilt"
+fi
+echo "$LAZYCLOUD_DATABASE_ROLE" > "$0/role"; echo $$ > "$0/pid"
 echo "engine $LAZYCLOUD_DATABASE_ROLE epoch=$LAZYCLOUD_DATABASE_EPOCH sync=$LAZYCLOUD_DATABASE_SYNC primary=$LAZYCLOUD_DATABASE_PRIMARY_HOST:$LAZYCLOUD_DATABASE_PRIMARY_PORT"
 exec sleep 1000`, e.dir},
 		DatabaseNode: &hostproto.DatabaseNode{
@@ -123,6 +129,16 @@ func (e fakeEngine) write(t *testing.T, name string, lines []string) {
 	if err := os.Rename(next, filepath.Join(e.dir, name)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (e fakeEngine) cannotFollow(t *testing.T) {
+	t.Helper()
+	e.write(t, "diverged", nil)
+}
+
+func (e fakeEngine) rebuilt() bool {
+	_, err := os.Stat(filepath.Join(e.dir, "rebuilt"))
+	return err == nil
 }
 
 func (e fakeEngine) stopsAnswering(t *testing.T) {
@@ -274,5 +290,50 @@ func TestDatabaseEngineKeepsRunningWhileTheServerIsUnreachable(t *testing.T) {
 	c.drain(t)
 	if err := h.exitResult(t); err != nil {
 		t.Fatalf("drained database node returned %v", err)
+	}
+}
+
+func TestDatabaseEngineRebuildsOnlyAfterTheServerAnswersItsRequestThatItMay(t *testing.T) {
+	asks := func(r *hostproto.DatabaseNodeReport) bool { return r.GetRebuild() }
+	follows := func(rebuild bool) *hostproto.DatabaseNodeDirective {
+		return &hostproto.DatabaseNodeDirective{Epoch: 3, Role: standby, PrimaryHost: "10.0.0.5", PrimaryPort: 5432, Rebuild: rebuild}
+	}
+	for _, tc := range []struct {
+		name    string
+		answer  *hostproto.DatabaseNodeDirective
+		starts  string
+		rebuilt bool
+	}{
+		{name: "the server answers that it may", answer: follows(true),
+			starts: "engine standby epoch=3 sync=0 primary=10.0.0.5:5432", rebuilt: true},
+		{name: "the server makes the node primary instead", answer: &hostproto.DatabaseNodeDirective{Epoch: 4, Role: primary},
+			starts: "engine primary epoch=4 sync=0 primary=:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := fakeEngine{dir: t.TempDir()}
+			engine.cannotFollow(t)
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configurePod(t, engine.pod(), "")
+			h.nodeCall(t, "before it starts", anyReport).direct(follows(true))
+			first := h.nodeCall(t, "that its engine asks to rebuild", asks)
+			if r := first.report; r.GetEngineUp() || r.GetHeld().GetEpoch() != 3 || r.GetHeld().GetRebuild() {
+				t.Fatalf("the report that asks to rebuild: %v", r)
+			}
+			first.fail()
+			h.nodeCall(t, "the request again after a report that failed", asks).direct(follows(false))
+			last := h.nodeCall(t, "the request again after an answer that does not let it", asks)
+			if engine.rebuilt() {
+				t.Fatal("the engine rebuilt before the server answered its request that it may")
+			}
+			last.direct(tc.answer)
+			m, _ := c.until(t, engineStart(t))
+			if got := m.GetOutput().GetData(); got != tc.starts {
+				t.Fatalf("the engine started as %q, not %q", got, tc.starts)
+			}
+			if engine.rebuilt() != tc.rebuilt {
+				t.Fatalf("the engine rebuilt: %t, want %t", engine.rebuilt(), tc.rebuilt)
+			}
+		})
 	}
 }

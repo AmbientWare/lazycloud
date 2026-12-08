@@ -41,6 +41,9 @@ type NodeReport struct {
 	PeerConnected bool
 	PeerSync      bool
 	LagBytes      int64
+	// Rebuild asks to replace or rewrite the data of a node whose engine is
+	// stopped.
+	Rebuild bool
 }
 
 // NodeOrders is a node's directive and the database whose Channel
@@ -48,6 +51,10 @@ type NodeReport struct {
 type NodeOrders struct {
 	Database  ID
 	Directive NodeDirective
+	// Rebuild answers a report that asked to rebuild: the node is recorded
+	// as not having streamed from the primary, so no failover promotes it
+	// until it reports that it streams again, and it may rebuild.
+	Rebuild bool
 }
 
 func (d *Databases) containerNode(ctx context.Context, q *Queries, host compute.HostID, container execution.ContainerID) (ContainerNodeRow, error) {
@@ -95,7 +102,11 @@ func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, cont
 // failover and a change by the user each see the cluster the one before
 // left. Under it the report alone may move the cluster between committing
 // alone and requiring the standby, and only when it comes from the node
-// that is primary and holds the directive of the current epoch.
+// that is primary and holds the directive of the current epoch. A standby's
+// request to rebuild counts under the same lock and only while it holds the
+// directive of the current epoch: either a failover made the node primary
+// first and the request is refused, or the failover that follows finds a
+// node that has not streamed.
 func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, container execution.ContainerID, report NodeReport) (NodeOrders, error) {
 	var out NodeOrders
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
@@ -115,7 +126,7 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 		if err != nil {
 			return err
 		}
-		noted, changed, err := d.keepReport(ctx, q, before, container, report)
+		noted, changed, rebuilds, err := d.keepReport(ctx, q, before, container, report)
 		if err != nil {
 			return err
 		}
@@ -133,6 +144,7 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 		if out, err = orders(after); err != nil {
 			return err
 		}
+		out.Rebuild = rebuilds
 		if changed || after.StandbyCaughtUp != before.StandbyCaughtUp {
 			return database.Notify(ctx, tx, Channel, root.ID.String())
 		}
@@ -147,36 +159,40 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 	return out, nil
 }
 
-func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNodeRow, container execution.ContainerID, report NodeReport) (noted, turned bool, err error) {
+func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNodeRow, container execution.ContainerID, report NodeReport) (noted, turned, rebuilds bool, err error) {
 	sequence := int64(min(report.Sequence, math.MaxInt64))
 	role := ""
 	if report.Role != nil {
 		role = string(*report.Role)
 	}
+	standby := node.ID != node.PrimaryID
+	held := report.Held
+	rebuilds = report.Rebuild && standby && held != nil && held.Role == RoleStandby && held.Epoch == node.ClusterEpoch
 	kept, err := q.NodeReport(ctx, node.ID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		turned = true
 	case err != nil:
-		return false, false, fmt.Errorf("read the node's last report: %w", err)
+		return false, false, false, fmt.Errorf("read the node's last report: %w", err)
 	case kept.ContainerID == uuid.UUID(container) && kept.Sequence >= sequence:
-		return false, false, nil
+		return false, false, false, nil
 	case bytes.Compare(kept.ContainerID[:], container[:]) > 0:
-		return false, false, nil
+		return false, false, false, nil
 	default:
-		turned = kept.ContainerID != uuid.UUID(container) || kept.Role != role || kept.PeerConnected != report.PeerConnected
+		turned = kept.ContainerID != uuid.UUID(container) || kept.Role != role || kept.PeerConnected != report.PeerConnected ||
+			(rebuilds && kept.Streamed)
 	}
 	params := StoreNodeReportParams{
 		DatabaseID: node.ID, ContainerID: uuid.UUID(container), Sequence: sequence, Role: (*string)(report.Role),
-		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes,
+		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes, Rebuilds: rebuilds,
 	}
-	if node.ID != node.PrimaryID && report.Role != nil && *report.Role == RoleStandby && report.PeerConnected {
+	if standby && !rebuilds && report.Role != nil && *report.Role == RoleStandby && report.PeerConnected {
 		params.StreamedFrom = &node.PrimaryID
 	}
 	if err := q.StoreNodeReport(ctx, params); err != nil {
-		return false, false, fmt.Errorf("store the node's report: %w", err)
+		return false, false, false, fmt.Errorf("store the node's report: %w", err)
 	}
-	return true, turned, nil
+	return true, turned, rebuilds, nil
 }
 
 func (d *Databases) judgeReport(ctx context.Context, tx pgx.Tx, q *Queries, root LockDatabaseRow, node ContainerNodeRow, report NodeReport) (bool, error) {

@@ -18,9 +18,9 @@ import (
 const DatabaseNodeHold = 20 * time.Second
 
 // DatabaseNode records a database node's report and answers with its
-// directive: at once when the node holds another, otherwise when a
-// databases.Channel notification of the node's database changes it or
-// Config.DatabaseNodeHold ends.
+// directive: at once when the node holds another or its request to rebuild
+// was recorded, otherwise when a databases.Channel notification of the
+// node's database changes it or Config.DatabaseNodeHold ends.
 func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
 	owner := s.config.Databases
 	if owner == nil {
@@ -36,6 +36,7 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 	report := databases.NodeReport{
 		Sequence: req.GetSequence(), Held: heldDirective(req.GetHeld()),
 		PeerConnected: req.GetPeerConnected(), PeerSync: req.GetPeerSync(), LagBytes: req.GetLagBytes(),
+		Rebuild: req.GetRebuild(),
 	}
 	if role, known := nodeRole(req.GetRole()); known && req.GetEngineUp() {
 		report.Role = &role
@@ -43,6 +44,11 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 	node, err := owner.ReportNode(ctx, host, container, report)
 	if err != nil {
 		return nil, s.nodeError(ctx, err)
+	}
+	if node.Rebuild {
+		answer := directiveMessage(node.Directive)
+		answer.Rebuild = true
+		return answer, nil
 	}
 	if report.Held == nil || *report.Held != node.Directive {
 		return directiveMessage(node.Directive), nil

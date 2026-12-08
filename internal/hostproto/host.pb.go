@@ -3930,8 +3930,13 @@ func (x *PodWorkload) GetDatabaseNode() *DatabaseNode {
 // DatabaseNode is how a supervisor manages a database engine. It runs the
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
-// LAZYCLOUD_DATABASE_PRIMARY_HOST and LAZYCLOUD_DATABASE_PRIMARY_PORT, and
-// gives apply the same variables.
+// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT and
+// LAZYCLOUD_DATABASE_REBUILD (1 or 0), and gives apply the same variables.
+// A command that exits 77 has changed nothing and cannot run as the
+// directive asks without replacing or rewriting its data. The supervisor
+// then reports rebuild and runs the command again: with
+// LAZYCLOUD_DATABASE_REBUILD=1 once the server's answer has rebuild set, as
+// before under a directive that changed instead.
 type DatabaseNode struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Prints the engine's state as key=value lines and exits 0 while the
@@ -3998,8 +4003,13 @@ type DatabaseNodeDirective struct {
 	// A primary requires its standby for every commit.
 	Sync bool `protobuf:"varint,3,opt,name=sync,proto3" json:"sync,omitempty"`
 	// Where a standby reaches the primary.
-	PrimaryHost   string `protobuf:"bytes,4,opt,name=primary_host,json=primaryHost,proto3" json:"primary_host,omitempty"`
-	PrimaryPort   int32  `protobuf:"varint,5,opt,name=primary_port,json=primaryPort,proto3" json:"primary_port,omitempty"`
+	PrimaryHost string `protobuf:"bytes,4,opt,name=primary_host,json=primaryHost,proto3" json:"primary_host,omitempty"`
+	PrimaryPort int32  `protobuf:"varint,5,opt,name=primary_port,json=primaryPort,proto3" json:"primary_port,omitempty"`
+	// Set only in the answer to a report that asks to rebuild: the server has
+	// recorded that this standby cannot be promoted until it streams from the
+	// primary again, so the next run of its command may replace or rewrite
+	// its data.
+	Rebuild       bool `protobuf:"varint,6,opt,name=rebuild,proto3" json:"rebuild,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4069,6 +4079,13 @@ func (x *DatabaseNodeDirective) GetPrimaryPort() int32 {
 	return 0
 }
 
+func (x *DatabaseNodeDirective) GetRebuild() bool {
+	if x != nil {
+		return x.Rebuild
+	}
+	return false
+}
+
 type DatabaseNodeReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Set by the agent.
@@ -4089,7 +4106,10 @@ type DatabaseNodeReport struct {
 	PeerSync bool `protobuf:"varint,7,opt,name=peer_sync,json=peerSync,proto3" json:"peer_sync,omitempty"`
 	// A primary: bytes its standby has yet to replay. A standby: bytes it
 	// received and has yet to replay.
-	LagBytes      int64 `protobuf:"varint,8,opt,name=lag_bytes,json=lagBytes,proto3" json:"lag_bytes,omitempty"`
+	LagBytes int64 `protobuf:"varint,8,opt,name=lag_bytes,json=lagBytes,proto3" json:"lag_bytes,omitempty"`
+	// The node's command exited 77: it asks to replace or rewrite its data,
+	// which it does only once an answer to such a report has rebuild set.
+	Rebuild       bool `protobuf:"varint,9,opt,name=rebuild,proto3" json:"rebuild,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4178,6 +4198,13 @@ func (x *DatabaseNodeReport) GetLagBytes() int64 {
 		return x.LagBytes
 	}
 	return 0
+}
+
+func (x *DatabaseNodeReport) GetRebuild() bool {
+	if x != nil {
+		return x.Rebuild
+	}
+	return false
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a
@@ -8681,13 +8708,14 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\rdatabase_node\x18\f \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"<\n" +
 	"\fDatabaseNode\x12\x16\n" +
 	"\x06status\x18\x01 \x03(\tR\x06status\x12\x14\n" +
-	"\x05apply\x18\x02 \x03(\tR\x05apply\"\xbc\x01\n" +
+	"\x05apply\x18\x02 \x03(\tR\x05apply\"\xd6\x01\n" +
 	"\x15DatabaseNodeDirective\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x123\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x1f.lazycloud.host.v1.DatabaseRoleR\x04role\x12\x12\n" +
 	"\x04sync\x18\x03 \x01(\bR\x04sync\x12!\n" +
 	"\fprimary_host\x18\x04 \x01(\tR\vprimaryHost\x12!\n" +
-	"\fprimary_port\x18\x05 \x01(\x05R\vprimaryPort\"\xc4\x02\n" +
+	"\fprimary_port\x18\x05 \x01(\x05R\vprimaryPort\x12\x18\n" +
+	"\arebuild\x18\x06 \x01(\bR\arebuild\"\xde\x02\n" +
 	"\x12DatabaseNodeReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12<\n" +
@@ -8696,7 +8724,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\tengine_up\x18\x05 \x01(\bR\bengineUp\x12%\n" +
 	"\x0epeer_connected\x18\x06 \x01(\bR\rpeerConnected\x12\x1b\n" +
 	"\tpeer_sync\x18\a \x01(\bR\bpeerSync\x12\x1b\n" +
-	"\tlag_bytes\x18\b \x01(\x03R\blagBytes\"\x96\x01\n" +
+	"\tlag_bytes\x18\b \x01(\x03R\blagBytes\x12\x18\n" +
+	"\arebuild\x18\t \x01(\bR\arebuild\"\x96\x01\n" +
 	"\vHealthCheck\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x18\n" +

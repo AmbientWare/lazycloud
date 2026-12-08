@@ -631,8 +631,13 @@ message PodWorkload {
 // DatabaseNode is how a supervisor manages a database engine. It runs the
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
-// LAZYCLOUD_DATABASE_PRIMARY_HOST and LAZYCLOUD_DATABASE_PRIMARY_PORT, and
-// gives apply the same variables.
+// LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT and
+// LAZYCLOUD_DATABASE_REBUILD (1 or 0), and gives apply the same variables.
+// A command that exits 77 has changed nothing and cannot run as the
+// directive asks without replacing or rewriting its data. The supervisor
+// then reports rebuild and runs the command again: with
+// LAZYCLOUD_DATABASE_REBUILD=1 once the server's answer has rebuild set, as
+// before under a directive that changed instead.
 message DatabaseNode {
   // Prints the engine's state as key=value lines and exits 0 while the
   // engine answers: role (primary or standby), peer_connected, peer_sync and
@@ -659,6 +664,11 @@ message DatabaseNodeDirective {
   // Where a standby reaches the primary.
   string primary_host = 4;
   int32 primary_port = 5;
+  // Set only in the answer to a report that asks to rebuild: the server has
+  // recorded that this standby cannot be promoted until it streams from the
+  // primary again, so the next run of its command may replace or rewrite
+  // its data.
+  bool rebuild = 6;
 }
 
 message DatabaseNodeReport {
@@ -681,6 +691,9 @@ message DatabaseNodeReport {
   // A primary: bytes its standby has yet to replay. A standby: bytes it
   // received and has yet to replay.
   int64 lag_bytes = 8;
+  // The node's command exited 77: it asks to replace or rewrite its data,
+  // which it does only once an answer to such a report has rebuild set.
+  bool rebuild = 9;
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a
