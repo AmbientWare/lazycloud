@@ -70,14 +70,24 @@
             ]
           },
           {
-            "group": "Storage and secrets",
+            "group": "Databases",
+            "pages": [
+              "concepts/databases"
+            ]
+          },
+          {
+            "group": "Storage",
             "pages": [
               "concepts/volumes",
               "concepts/disks",
-              "concepts/secrets",
-              "concepts/databases",
               "concepts/queues-maps",
               "concepts/artifacts"
+            ]
+          },
+          {
+            "group": "Secrets",
+            "pages": [
+              "concepts/secrets"
             ]
           },
           {
@@ -106,6 +116,7 @@
           "cli/deployments-and-containers",
           "cli/storage",
           "cli/databases",
+          "cli/secrets",
           "cli/compute",
           "cli/webhooks",
           "cli/auth",
