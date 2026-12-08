@@ -42,8 +42,12 @@ delete it.
 ## Manage secrets
 
 Secrets lists each [secret](/concepts/secrets) in the workspace with the
-workloads that use it, and New secret creates one. A secret's value stays
-masked until you reveal it. Its controls copy, rotate, and delete it.
+workloads that use it and when it last changed, and search finds one by its
+name or a workload's name. New secret creates one. A value stays hidden until
+you reveal it, and then you can copy it. Rotate sets a new value and Delete
+removes the secret. Database secrets, named `LAZYCLOUD_DB_*`, have their own
+group: you can reveal and copy them, and LazyCloud deletes them with their
+database.
 
 ## Edit queues and maps
 

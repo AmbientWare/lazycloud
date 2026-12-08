@@ -43,7 +43,7 @@ function SecretsPage() {
         </Button>
       }
     >
-      <section className="panel flex h-full min-h-0 flex-col overflow-y-auto rounded-md lg:overflow-hidden">
+      <section className="panel h-full min-h-0 overflow-y-auto rounded-md">
         <SecretList
           key={workspace.name}
           workspace={workspace.name}
