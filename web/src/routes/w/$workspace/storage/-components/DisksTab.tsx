@@ -61,7 +61,7 @@ export function DisksTab({ workspace }: { workspace: string }) {
                 <TableHead className="w-20 text-right">Size</TableHead>
                 <TableHead className="w-24 text-right">Stored</TableHead>
                 <TableHead className="w-24">Status</TableHead>
-                <TableHead className="w-14" />
+                <TableHead className="w-24" />
               </TableRow>
             </TableHeader>
             <TableBody>

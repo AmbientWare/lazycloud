@@ -141,7 +141,7 @@ export function FileTable<T extends FileEntry>({
   className?: string;
 }) {
   const columns = onDelete
-    ? "grid-cols-[minmax(0,1fr)_4.5rem_6rem] sm:grid-cols-[minmax(0,1fr)_4.5rem_7rem_6rem]"
+    ? "grid-cols-[minmax(0,1fr)_4.5rem_6.25rem] sm:grid-cols-[minmax(0,1fr)_4.5rem_7rem_6.25rem]"
     : "grid-cols-[minmax(0,1fr)_4.5rem_1.75rem] sm:grid-cols-[minmax(0,1fr)_4.5rem_7rem_1.75rem]";
   return (
     <>
