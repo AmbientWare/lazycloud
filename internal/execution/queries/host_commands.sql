@@ -139,6 +139,22 @@ where p.workspace_id = @workspace_id and p.alias = @alias::text
   and w.id = @workload_id and a.workspace_id = p.workspace_id and a.system and w.kind = 'pod' and w.desired_state <> 'deleted'
   and a.id = (select held.app_id from workloads held where held.id = p.workload_id);
 
+-- name: PublishPodAlias :one
+update pod_addresses set public_id = coalesce(public_id, gen_random_uuid())
+where workspace_id = @workspace_id and alias = @alias::text
+returning public_id::uuid;
+
+-- name: UnpublishPodAlias :exec
+update pod_addresses set public_id = null where workspace_id = @workspace_id and alias = @alias::text;
+
+-- name: PublishedPod :one
+select p.workspace_id, r.workload_id, r.id as release_id, r.spec
+from pod_addresses p
+join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active' and a.system
+join releases r on r.id = w.active_release_id
+where p.public_id = @public_id::uuid and p.alias is not null;
+
 -- name: HostsOfWorkspace :many
 select distinct host_id::uuid as host_id from containers
 where workspace_id = @workspace_id and state <> 'stopped' and host_id is not null;

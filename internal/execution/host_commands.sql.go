@@ -507,6 +507,52 @@ func (q *Queries) PodEndpoint(ctx context.Context, arg PodEndpointParams) (PodEn
 	return i, err
 }
 
+const publishPodAlias = `-- name: PublishPodAlias :one
+update pod_addresses set public_id = coalesce(public_id, gen_random_uuid())
+where workspace_id = $1 and alias = $2::text
+returning public_id::uuid
+`
+
+type PublishPodAliasParams struct {
+	WorkspaceID uuid.UUID
+	Alias       string
+}
+
+func (q *Queries) PublishPodAlias(ctx context.Context, arg PublishPodAliasParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, publishPodAlias, arg.WorkspaceID, arg.Alias)
+	var public_id uuid.UUID
+	err := row.Scan(&public_id)
+	return public_id, err
+}
+
+const publishedPod = `-- name: PublishedPod :one
+select p.workspace_id, r.workload_id, r.id as release_id, r.spec
+from pod_addresses p
+join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active' and a.system
+join releases r on r.id = w.active_release_id
+where p.public_id = $1::uuid and p.alias is not null
+`
+
+type PublishedPodRow struct {
+	WorkspaceID uuid.UUID
+	WorkloadID  uuid.UUID
+	ReleaseID   uuid.UUID
+	Spec        apitypes.WorkloadSpec
+}
+
+func (q *Queries) PublishedPod(ctx context.Context, publicID uuid.UUID) (PublishedPodRow, error) {
+	row := q.db.QueryRow(ctx, publishedPod, publicID)
+	var i PublishedPodRow
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.WorkloadID,
+		&i.ReleaseID,
+		&i.Spec,
+	)
+	return i, err
+}
+
 const recordImageReference = `-- name: RecordImageReference :execrows
 update containers set image_reference = $1
 where id = $2 and host_id = $3 and state = 'starting'
@@ -609,6 +655,20 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const unpublishPodAlias = `-- name: UnpublishPodAlias :exec
+update pod_addresses set public_id = null where workspace_id = $1 and alias = $2::text
+`
+
+type UnpublishPodAliasParams struct {
+	WorkspaceID uuid.UUID
+	Alias       string
+}
+
+func (q *Queries) UnpublishPodAlias(ctx context.Context, arg UnpublishPodAliasParams) error {
+	_, err := q.db.Exec(ctx, unpublishPodAlias, arg.WorkspaceID, arg.Alias)
+	return err
 }
 
 const volumePeers = `-- name: VolumePeers :many

@@ -189,6 +189,47 @@ func pointPodAlias(ctx context.Context, q *Queries, workspace identity.Workspace
 	return nil
 }
 
+// PublishPodAlias runs in the transaction of the alias's owner and gives
+// the alias an address outside the workspace: the id it answers under on
+// the TCP edge, which a published alias keeps.
+func PublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) (uuid.UUID, error) {
+	id, err := New(tx).PublishPodAlias(ctx, PublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("publish pod alias %s: %w", alias, ErrNotFound)
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("publish pod alias %s: %w", alias, err)
+	}
+	return id, nil
+}
+
+// UnpublishPodAlias runs in the transaction of the alias's owner. The id
+// the alias answered under reaches nothing again: publishing the alias
+// later gives it another.
+func UnpublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) error {
+	if err := New(tx).UnpublishPodAlias(ctx, UnpublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias}); err != nil {
+		return fmt.Errorf("unpublish pod alias %s: %w", alias, err)
+	}
+	return nil
+}
+
+// PublishedPod returns the active release of the pod that the alias
+// published under id routes to now: ErrNotFound when no alias is published
+// under it or its pod takes no connections.
+func (e *Execution) PublishedPod(ctx context.Context, id uuid.UUID) (PodRoute, error) {
+	row, err := e.queries.PublishedPod(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PodRoute{}, ErrNotFound
+	}
+	if err != nil {
+		return PodRoute{}, fmt.Errorf("read published pod: %w", err)
+	}
+	return PodRoute{
+		Release: row.ReleaseID, Workload: row.WorkloadID,
+		Workspace: identity.WorkspaceID(row.WorkspaceID), Accepting: true, Spec: row.Spec,
+	}, nil
+}
+
 // InternalNetworks lists the host's live containers that may reach pods
 // with the pods each reaches. A workspace's containers reach its pods and
 // its aliases; a database node's container reaches the aliases of its own

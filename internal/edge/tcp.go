@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -47,24 +48,37 @@ type TCPConfig struct {
 	Tracer trace.Tracer
 }
 
-type tcpURLs struct {
+// TCPAddress is the host and port the TCP edge answers under.
+type TCPAddress struct {
 	host string
 	port string
 }
 
-func parseTCPURL(raw string) (tcpURLs, error) {
+func ParseTCPAddress(raw string) (TCPAddress, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "tls" || u.Hostname() == "" {
-		return tcpURLs{}, fmt.Errorf("tcp URL %q must be tls://host[:port]", raw)
+		return TCPAddress{}, fmt.Errorf("tcp URL %q must be tls://host[:port]", raw)
 	}
-	return tcpURLs{host: strings.ToLower(u.Hostname()), port: u.Port()}, nil
+	return TCPAddress{host: strings.ToLower(u.Hostname()), port: u.Port()}, nil
+}
+
+// Host names what answers on port: a pod's release or container, or a
+// published alias, by its id.
+func (a TCPAddress) Host(id uuid.UUID, port int) string {
+	return id.String() + "-" + strconv.Itoa(port) + "." + a.host
+}
+
+// Port is false when the address names none.
+func (a TCPAddress) Port() (int, bool) {
+	port, err := strconv.Atoi(a.port)
+	return port, err == nil
 }
 
 func (e *Edge) tcpURL(id uuid.UUID, port int) string {
 	if e.tcp.host == "" {
 		return ""
 	}
-	host := id.String() + "-" + strconv.Itoa(port) + "." + e.tcp.host
+	host := e.tcp.Host(id, port)
 	if e.tcp.port != "" {
 		host = net.JoinHostPort(host, e.tcp.port)
 	}
@@ -182,8 +196,8 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	defer e.tcpTargets.give(id)
 	ctx, span := telemetry.StartIn(ctx, tracer, "", "edge.tcp", trace.WithAttributes(attribute.Int("lazycloud.port", port)))
 	defer span.End()
-	t, err := e.resolvePod(ctx, id, port)
-	if err != nil || t.authorized() || t.spec.Pod == nil || t.spec.Pod.Tcp == nil || !*t.spec.Pod.Tcp {
+	t, err := e.resolveTCP(ctx, id, port)
+	if err != nil {
 		return
 	}
 	connCtx, cancelConn := context.WithCancel(ctx)
@@ -199,6 +213,29 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 		return
 	}
 	pipe(conn, conn, tunnel)
+}
+
+func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {
+	t, err := e.resolvePod(ctx, id, port)
+	switch {
+	case err == nil:
+		if t.authorized() || t.spec.Pod == nil || t.spec.Pod.Tcp == nil || !*t.spec.Pod.Tcp {
+			return podTarget{}, errNoRoute
+		}
+		return t, nil
+	case !errors.Is(err, errNoRoute):
+		return podTarget{}, err
+	}
+	pod, err := e.execution.PublishedPod(ctx, id)
+	if errors.Is(err, execution.ErrNotFound) {
+		return podTarget{}, errNoRoute
+	}
+	if err != nil {
+		return podTarget{}, err
+	}
+	return podTarget{
+		workspace: pod.Workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, accepting: pod.Accepting,
+	}.exposing(execution.PodPorts(pod.Spec))
 }
 
 // TunnelProtocol is the Upgrade token the supervisor answers with a raw
