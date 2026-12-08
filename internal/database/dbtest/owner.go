@@ -1,10 +1,14 @@
 package dbtest
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 )
 
 // Waive gives users billing accounts with their usage charges waived, so
@@ -65,4 +69,113 @@ values ('h', sha256(gen_random_uuid()::text::bytea), 'online', $1, $2, now()) re
 		t.Fatalf("insert host: %v", err)
 	}
 	return id
+}
+
+// Database describes the rows NewDatabase inserts.
+type Database struct {
+	Workspace uuid.UUID
+	Name      string
+	// Engine is postgres when empty.
+	Engine apitypes.DatabaseEngine
+	// Workload is the engine's workload when a test already has one; nil
+	// inserts the workload in the workspace's system app, with an active
+	// release of Spec.
+	Workload *uuid.UUID
+	// Spec is the inserted release's spec. One with no pod becomes the
+	// database's own: its engine, and durable when it has a volume.
+	Spec apitypes.WorkloadSpec
+	// Volume is the block volume of a durable database; nil makes a cache.
+	Volume *BlockVolume
+}
+
+// BlockVolume describes a database's volume.
+type BlockVolume struct {
+	// ID is a volume storage already made; nil inserts one from the rest.
+	ID *uuid.UUID
+	// Zone is empty for a volume EC2 does not hold yet.
+	Region, Zone string
+	EC2VolumeID  string
+	SizeGiB      int32
+	// AttachHost is the host a released volume stays attached to.
+	AttachHost *uuid.UUID
+}
+
+type DatabaseRows struct {
+	ID, App, Workload, Release, Volume uuid.UUID
+}
+
+// NewDatabase inserts a managed database as its owners leave one: a pod
+// workload, a databases row and, for a durable one, its block volume.
+func NewDatabase(t testing.TB, pool *pgxpool.Pool, d Database) DatabaseRows {
+	t.Helper()
+	var rows DatabaseRows
+	engine, mode := d.Engine, "cache"
+	if engine == "" {
+		engine = apitypes.Postgres
+	}
+	if d.Workload != nil {
+		rows.Workload = *d.Workload
+		Exec(t, pool, "update workloads set kind = 'pod' where id = $1", rows.Workload)
+	} else {
+		spec := d.Spec
+		if spec.Pod == nil {
+			spec.Kind, spec.Name = apitypes.WorkloadKindPod, d.Name
+			spec.Pod = &apitypes.PodSpec{
+				Kind:     apitypes.PodKindDatabase,
+				Database: &apitypes.PodDatabase{Engine: engine, Durable: d.Volume != nil},
+			}
+		}
+		encoded, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatalf("encode the spec of database %s: %v", d.Name, err)
+		}
+		if err := pool.QueryRow(t.Context(), `
+with made as (insert into apps (workspace_id, name, state, system) values ($1, 'db', 'active', true)
+              on conflict (workspace_id, name) where state <> 'deleted' do nothing returning id),
+     app as (select id from made union all
+             select id from apps where workspace_id = $1 and name = 'db' and state <> 'deleted' limit 1),
+     wl as (insert into workloads (app_id, kind, name, desired_state, next_version)
+            select id, 'pod', $2, 'active', 2 from app returning id, app_id),
+     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+             select id, 1, $3::jsonb, sha256('spec'), sha256('src') from wl returning id)
+select wl.app_id, wl.id, rel.id from wl, rel`, d.Workspace, d.Name, string(encoded)).Scan(&rows.App, &rows.Workload, &rows.Release); err != nil {
+			t.Fatalf("insert the workload of database %s: %v", d.Name, err)
+		}
+		Exec(t, pool, "update workloads set active_release_id = $2 where id = $1", rows.Workload, rows.Release)
+	}
+	major := platformimages.Major(platformimages.Postgres)
+	if engine == apitypes.Valkey {
+		major = platformimages.Major(platformimages.Valkey)
+	}
+	var volume *uuid.UUID
+	if v := d.Volume; v != nil {
+		mode = "durable"
+		if v.ID != nil {
+			rows.Volume = *v.ID
+		} else {
+			state := "pending"
+			switch {
+			case v.AttachHost != nil:
+				state = "released"
+			case v.Zone != "":
+				state = "available"
+			}
+			rows.Volume = One[uuid.UUID](t, pool, `
+insert into block_volumes (workspace_id, region, zone, ec2_volume_id, size_gib, target_gib, iops, throughput, state, attach_host_id)
+values ($1, nullif($2, ''), nullif($3, ''), nullif($4, ''), $5, $5, 3000, 125, $6, $7) returning id`,
+				d.Workspace, v.Region, v.Zone, v.EC2VolumeID, v.SizeGiB, state, v.AttachHost)
+		}
+		volume = &rows.Volume
+	}
+	rows.ID = One[uuid.UUID](t, pool, `
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode)
+values ($1, $2, $3, $4, $5, $7, $6) returning id`, d.Workspace, d.Name, rows.Workload, volume, string(engine), mode, major)
+	return rows
+}
+
+func ServingServer(t testing.TB, pool *pgxpool.Pool) {
+	t.Helper()
+	Exec(t, pool, `
+insert into server_heartbeats (server_id, serving_since, seen_at)
+values (uuidv7(), now() - interval '1 hour', now() + interval '1 hour')`)
 }

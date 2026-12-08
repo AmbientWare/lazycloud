@@ -120,6 +120,16 @@ func (e *Execution) NewestContainer(ctx context.Context, release uuid.UUID) (Rel
 	return ReleaseContainer{ID: ContainerID(row.ID), State: ContainerState(row.State), Host: row.HostID}, true, nil
 }
 
+// ReleaseLogTail returns the cursor that StreamReleaseLogs reads the last
+// tail lines of the release's containers from.
+func (e *Execution) ReleaseLogTail(ctx context.Context, release uuid.UUID, tail int) (int64, error) {
+	first, err := e.queries.ReleaseLogTail(ctx, ReleaseLogTailParams{ReleaseID: release, Tail: arith.ClampInt32(min(tail, database.MaxPage))})
+	if err != nil {
+		return 0, fmt.Errorf("read release log tail: %w", err)
+	}
+	return max(first-1, 0), nil
+}
+
 // StreamReleaseLogs passes the output of the release's containers after the
 // cursor to emit in batches. With follow it waits for more until done
 // reports true or ctx ends, and emits an empty batch whenever heartbeat
@@ -139,13 +149,9 @@ func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Li
 // after the cursor to emit in batches. With follow it waits for more until
 // the container has stopped and its output is drained, or ctx ends, and
 // emits an empty batch whenever heartbeat passes without one.
-func (e *Execution) StreamContainerOutput(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, container ContainerID, after int64, follow bool, heartbeat time.Duration, emit func([]ContainerLogEntry) error) error {
-	route, err := e.Route(ctx, container)
-	if err != nil {
+func (e *Execution) StreamContainerOutput(ctx context.Context, listener *database.Listener, caller Caller, workspace identity.WorkspaceID, container ContainerID, after int64, follow bool, heartbeat time.Duration, emit func([]ContainerLogEntry) error) error {
+	if _, err := e.RouteFor(ctx, caller, workspace, container); err != nil {
 		return err
-	}
-	if route.Workspace != workspace {
-		return ErrNotFound
 	}
 	release, err := e.queries.ContainerReleaseOf(ctx, uuid.UUID(container))
 	if err != nil {

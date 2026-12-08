@@ -159,7 +159,7 @@ func (s *server) StartDevbox(ctx context.Context, req StartDevboxRequestObject) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.owners.Control.StartWorkload(ctx, ws.ID, id, nil); err != nil {
+	if _, err := s.owners.Control.StartWorkload(ctx, execution.CallerUser, ws.ID, id, nil); err != nil {
 		return nil, err
 	}
 	if _, err := s.owners.Execution.WakePod(ctx, ws.ID, uuid.UUID(id)); err != nil {
@@ -242,7 +242,7 @@ func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerReque
 		if err != nil {
 			return nil, err
 		}
-		if err := s.ownsContainer(ctx, i.ID); err != nil {
+		if _, err := s.userContainer(ctx, i.ID); err != nil {
 			return nil, err
 		}
 		switch i.State {
@@ -316,7 +316,7 @@ func (s *server) ListSshHosts(ctx context.Context, req ListSshHostsRequestObject
 
 func (s *server) SetContainerTtl(ctx context.Context, req SetContainerTtlRequestObject) (SetContainerTtlResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	ttl, err := s.owners.Execution.SetTTL(ctx, ws.ID, execution.ContainerID(req.Container), req.Body.Ttl)
+	ttl, err := s.owners.Execution.SetTTL(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), req.Body.Ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +338,7 @@ func (s *server) SetContainerNetwork(ctx context.Context, req SetContainerNetwor
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.owners.Execution.SetNetwork(ctx, s.owners.Listener, ws.ID, execution.ContainerID(req.Container), policy)
+	p, err := s.owners.Execution.SetNetwork(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), policy)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +351,7 @@ func (s *server) ListContainerPorts(ctx context.Context, req ListContainerPortsR
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ownsContainer(ctx, i.ID); err != nil {
+	if _, err := s.userContainer(ctx, i.ID); err != nil {
 		return nil, err
 	}
 	out := ListContainerPorts200JSONResponse{Ports: make([]apitypes.ContainerPort, len(i.Ports))}
@@ -364,10 +364,10 @@ func (s *server) ListContainerPorts(ctx context.Context, req ListContainerPortsR
 func (s *server) ExposeContainerPort(ctx context.Context, req ExposeContainerPortRequestObject) (ExposeContainerPortResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	container := execution.ContainerID(req.Container)
-	if err := s.ownsContainer(ctx, container); err != nil {
+	if _, err := s.userContainer(ctx, container); err != nil {
 		return nil, err
 	}
-	if err := s.owners.Execution.ExposePort(ctx, ws.ID, container, req.Body.Port); err != nil {
+	if err := s.owners.Execution.ExposePort(ctx, execution.CallerUser, ws.ID, container, req.Body.Port); err != nil {
 		return nil, err
 	}
 	if err := s.owners.Execution.Touch(ctx, container); err != nil {
@@ -382,7 +382,7 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 	if req.Body != nil {
 		id = req.Body.SnapshotId
 	}
-	snap, err := s.owners.Execution.CreateSnapshot(ctx, ws.ID, execution.ContainerID(req.Container), id)
+	snap, err := s.owners.Execution.CreateSnapshot(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), id)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +402,7 @@ func (s *server) SnapshotContainer(ctx context.Context, req SnapshotContainerReq
 
 func (s *server) CreateFilesystemImage(ctx context.Context, req CreateFilesystemImageRequestObject) (CreateFilesystemImageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	id, err := s.owners.Execution.CreateFilesystemImage(ctx, ws.ID, execution.ContainerID(req.Container))
+	id, err := s.owners.Execution.CreateFilesystemImage(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container))
 	if err != nil {
 		return nil, err
 	}
@@ -433,15 +433,4 @@ func ownsInstance(ctx context.Context, created *execution.ContainerID) error {
 		return errFromContainer
 	}
 	return nil
-}
-
-func (s *server) ownsContainer(ctx context.Context, container execution.ContainerID) error {
-	if _, ok := containerFrom(ctx); !ok {
-		return nil
-	}
-	route, err := s.owners.Execution.Route(ctx, container)
-	if err != nil {
-		return err
-	}
-	return ownsInstance(ctx, route.CreatedBy)
 }

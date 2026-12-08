@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -31,6 +32,8 @@ func (a *Agent) podProcess(ctx context.Context, spec *hostproto.StartContainer) 
 		Health:           pod.GetHealth(),
 		Ssh:              pod.GetSsh(),
 		Ports:            pod.GetPorts(),
+		StopSignal:       pod.GetStopSignal(),
+		StopGraceSeconds: pod.GetStopGraceSeconds(),
 	}
 	if pod.GetDevbox() {
 		process.WorkingDirectory = devboxWorkingDir
@@ -106,6 +109,7 @@ func (c *container) podFromLabels(labels map[string]string) error {
 		process.Ssh.HostKey = key
 	}
 	c.pod = process
+	c.stopGrace = time.Duration(process.GetStopGraceSeconds()) * time.Second
 	return nil
 }
 

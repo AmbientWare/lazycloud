@@ -66,6 +66,10 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	open := compute.SessionOpen{
 		BootID: hello.GetBootId(), Capacity: capacityIn(hello.GetCapacity()), AgentVersion: hello.GetAgentVersion(),
 		AgentUpdatable: hello.GetUpdatable(), SleptSeconds: hello.GetSleptSeconds(), PeerAddress: hello.GetPeerAddress(),
+		DatabaseHost: hello.GetDatabaseHost(),
+	}
+	if open.DatabaseHost {
+		open.PeerAddress = ""
 	}
 	if address, err := netip.ParseAddrPort(hello.GetPodAddress()); err == nil && address.Addr().IsPrivate() && address.Port() != 0 &&
 		len(hello.GetPodCertificate()) <= compute.MaxPodCertificate {

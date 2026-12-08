@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,8 +20,9 @@ import (
 )
 
 const (
-	readinessInterval = 100 * time.Millisecond
-	readinessTimeout  = 2 * time.Second
+	readinessInterval       = 100 * time.Millisecond
+	readinessTimeout        = 2 * time.Second
+	minCommandProbeInterval = time.Second
 )
 
 // CommandExitedError reports that a pod's command ended on its own. The
@@ -43,6 +45,13 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		case <-s.drain:
 			return nil
 		}
+	}
+	stop, err := podStopSignal(pod.GetStopSignal())
+	if err != nil {
+		return s.podStartFailed(err)
+	}
+	if health := pod.GetHealth(); health.GetFailures() > 0 && health.GetIntervalSeconds() <= 0 {
+		return s.podStartFailed(errors.New("a health check that counts failures needs an interval"))
 	}
 	out := &slot{sup: s, buf: make([]byte, readChunk)}
 	var pipes []*outputPipe
@@ -75,7 +84,7 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 	cmd.Env = containerEnvironment()
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err := s.children.start(cmd)
+	err = s.children.start(cmd)
 	for _, w := range writers {
 		_ = w.Close()
 	}
@@ -95,16 +104,12 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 	var waiter sync.WaitGroup
 	waiter.Go(func() { exited <- exitCode(s.children.wait(cmd, leader.markExited)) })
 
-	readyCtx, stopReady := context.WithCancel(ctx)
-	var readiness sync.WaitGroup
-	readiness.Go(func() {
-		if waitReady(readyCtx, pod) {
-			s.podReady()
-		}
-	})
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	var watch sync.WaitGroup
+	watch.Go(func() { s.watchPod(watchCtx, pod) })
 	finish := func() {
-		stopReady()
-		readiness.Wait()
+		stopWatch()
+		watch.Wait()
 		waiter.Wait()
 		s.finishPodOutput(out, pipes, &readers)
 	}
@@ -118,18 +123,42 @@ func (s *Supervisor) runPod(ctx context.Context, pod *hostproto.PodProcess) erro
 		}})
 		return &CommandExitedError{Code: int(code)}
 	case <-s.drain:
-		leader.signalGroup(unix.SIGTERM)
+		stopWatch()
+		leader.signalGroup(stop)
 		code := <-exited
 		finish()
 		s.log.Info("pod command stopped", "code", code)
 		return nil
 	case <-ctx.Done():
-		leader.signalGroup(unix.SIGTERM)
-		kill := time.AfterFunc(killGrace, func() { leader.signalGroup(unix.SIGKILL) })
+		leader.signalGroup(stop)
+		grace := killGrace
+		if seconds := pod.GetStopGraceSeconds(); seconds > 0 {
+			grace = time.Duration(seconds) * time.Second
+		}
+		kill := time.AfterFunc(grace, func() { leader.signalGroup(unix.SIGKILL) })
 		<-exited
 		kill.Stop()
 		finish()
 		return fmt.Errorf("pod command: %w", ctx.Err())
+	}
+}
+
+func podStopSignal(name string) (unix.Signal, error) {
+	switch name {
+	case "", "TERM":
+		return unix.SIGTERM, nil
+	case "INT":
+		return unix.SIGINT, nil
+	case "QUIT":
+		return unix.SIGQUIT, nil
+	case "HUP":
+		return unix.SIGHUP, nil
+	case "USR1":
+		return unix.SIGUSR1, nil
+	case "USR2":
+		return unix.SIGUSR2, nil
+	default:
+		return 0, fmt.Errorf("stop signal %q is not one of TERM, INT, QUIT, HUP, USR1 and USR2", name)
 	}
 }
 
@@ -173,9 +202,84 @@ func (s *Supervisor) podReady() {
 	s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}})
 }
 
-func waitReady(ctx context.Context, pod *hostproto.PodProcess) bool {
-	var check func(context.Context) bool
+func (s *Supervisor) watchPod(ctx context.Context, pod *hostproto.PodProcess) {
+	check := s.podCheck(pod)
+	if check == nil {
+		if ctx.Err() == nil {
+			s.podReady()
+		}
+		return
+	}
+	health := pod.GetHealth()
+	passes := func(timeout time.Duration) bool {
+		attempt, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return check(attempt)
+	}
+	interval := time.Duration(health.GetIntervalSeconds()) * time.Second
+	starting := readinessInterval
+	if len(health.GetCommand()) > 0 {
+		starting = max(interval, minCommandProbeInterval)
+	}
+	ticker := time.NewTicker(starting)
+	defer ticker.Stop()
+	for !passes(readinessTimeout) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	s.podReady()
+	limit := health.GetFailures()
+	if limit <= 0 {
+		return
+	}
+	ticker.Reset(interval)
+	failed := int32(0)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		switch ok := passes(max(interval, readinessTimeout)); {
+		case ctx.Err() != nil:
+			return
+		case ok:
+			failed = 0
+		default:
+			failed++
+			if failed == limit {
+				s.log.Error("pod health check failed", "failures", failed)
+				s.out.push(&hostproto.SupervisorMessage{Body: &hostproto.SupervisorMessage_Unhealthy{Unhealthy: &hostproto.Unhealthy{
+					Message: fmt.Sprintf("the health check failed %d times in a row", failed),
+				}}})
+			}
+		}
+	}
+}
+
+func (s *Supervisor) podCheck(pod *hostproto.PodProcess) func(context.Context) bool {
 	switch health, ports := pod.GetHealth(), pod.GetPorts(); {
+	case len(health.GetCommand()) > 0:
+		command := health.GetCommand()
+		return func(ctx context.Context) bool {
+			cmd := exec.Command(command[0], command[1:]...)
+			cmd.Dir = pod.GetWorkingDirectory()
+			cmd.Env = containerEnvironment()
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := s.children.start(cmd); err != nil {
+				return false
+			}
+			leader := &groupLeader{pid: cmd.Process.Pid}
+			release := context.AfterFunc(ctx, func() { leader.signalGroup(unix.SIGKILL) })
+			defer release()
+			return s.children.wait(cmd, leader.markExited) == nil
+		}
 	case health != nil:
 		path := health.GetPath()
 		if !strings.HasPrefix(path, "/") {
@@ -186,8 +290,7 @@ func waitReady(ctx context.Context, pod *hostproto.PodProcess) bool {
 			Transport:     &http.Transport{DisableKeepAlives: true},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
-		defer client.CloseIdleConnections()
-		check = func(ctx context.Context) bool {
+		return func(ctx context.Context) bool {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 			if err != nil {
 				return false
@@ -201,7 +304,7 @@ func waitReady(ctx context.Context, pod *hostproto.PodProcess) bool {
 		}
 	case len(ports) > 0:
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(ports[0])))
-		check = func(ctx context.Context) bool {
+		return func(ctx context.Context) bool {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 			if err != nil {
 				return false
@@ -210,21 +313,6 @@ func waitReady(ctx context.Context, pod *hostproto.PodProcess) bool {
 			return true
 		}
 	default:
-		return ctx.Err() == nil
-	}
-	ticker := time.NewTicker(readinessInterval)
-	defer ticker.Stop()
-	for {
-		attempt, cancel := context.WithTimeout(ctx, readinessTimeout)
-		ok := check(attempt)
-		cancel()
-		if ok {
-			return ctx.Err() == nil
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+		return nil
 	}
 }

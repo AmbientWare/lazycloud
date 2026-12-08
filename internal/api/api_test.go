@@ -31,6 +31,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -39,6 +41,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -61,6 +64,8 @@ type env struct {
 	outsider     string
 	distDir      string
 	containerAPI http.Handler
+	secrets      *secrets.Secrets
+	engines      *databasestest.Fleet
 }
 
 var document *openapi3.T
@@ -73,7 +78,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvIn(t, false) }
+
+func newFleetEnv(t *testing.T) *env { return newEnvIn(t, true) }
+
+func newEnvIn(t *testing.T, fleet bool) *env {
 	t.Helper()
 	ctx := t.Context()
 	pool := dbtest.New(t)
@@ -115,7 +124,16 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := storage.NewStorage(pool, storagetest.Config(t), comp)
+	storeConfig := storagetest.Config(t)
+	var engines *databasestest.Fleet
+	if fleet {
+		engines = &databasestest.Fleet{T: t, Pool: pool}
+		storeConfig.BlockVolumes, engines.EC2 = databasestest.BlockVolumes(t)
+	}
+	store := storage.NewStorage(pool, storeConfig, comp)
+	if fleet {
+		engines.Storage = store
+	}
 	secretStore := secretstest.New(t, pool)
 	im, err := images.NewImages(pool, e, secretStore, store, images.Config{
 		Registry: "registry.example.com", Repository: "lazycloud", PlatformTransferBackoff: images.PlatformTransferBackoff,
@@ -129,6 +147,7 @@ func newEnv(t *testing.T) *env {
 		Images:        im,
 		Observability: observability.NewObservability(pool, nil, logger), Changes: changes,
 		Compute: comp, Schedules: schedules.NewSchedules(pool, e), Edge: edges, Webhooks: callbacks.NewWebhooks(pool), Secrets: secretStore,
+		Databases: databases.NewDatabases(pool, store, comp, e, secretStore, databases.DefaultConfig()),
 	}
 	cfg := api.Config{PublicURL: dashboardURL, ResendWebhookSecret: webhookSecret, ClientReleaseVersion: "9.9.9", AgentDistDir: dist}
 	handler, err := api.NewHandler(document, owners, cfg, logger)
@@ -164,7 +183,7 @@ func newEnv(t *testing.T) *env {
 	}
 	return &env{
 		t: t, pool: pool, url: server.URL, execution: e, compute: comp, identity: id, workos: wos, owner: owner, outsider: outsider,
-		distDir: dist, containerAPI: containerAPI,
+		distDir: dist, containerAPI: containerAPI, secrets: secretStore, engines: engines,
 	}
 }
 
@@ -380,6 +399,7 @@ returning workspace_id, id`).Scan(&workspace, &container); err != nil {
 		"/v1/workspaces/other/apps/reports/workloads/function/summarize_sales/logs": http.StatusForbidden,
 		"/v1/workspaces/acme/sandboxes":                                             http.StatusForbidden,
 		"/v1/workspaces/other/sandboxes":                                            http.StatusForbidden,
+		"/v1/workspaces/acme/databases":                                             http.StatusForbidden,
 	} {
 		req := httptest.NewRequestWithContext(api.WithContainer(ctx, principal), "GET", path, nil)
 		rec := httptest.NewRecorder()

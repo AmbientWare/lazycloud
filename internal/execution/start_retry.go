@@ -24,13 +24,13 @@ import (
 func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid.UUID]*Failure, error) {
 	held := map[uuid.UUID]*Failure{}
 	q := New(tx)
-	rows, err := q.LockStoppedReleases(ctx, LockStoppedReleasesParams{Ids: releases, StartFailureLimit: startFailureLimit})
+	rows, err := q.LockStoppedReleases(ctx, LockStoppedReleasesParams{Ids: releases, StartFailureLimit: StartFailureLimit})
 	if err != nil {
 		return nil, fmt.Errorf("lock stopped releases: %w", err)
 	}
 	var retried []uuid.UUID
 	for _, row := range rows {
-		window := startBackoff(max(row.StartFailures, startFailureLimit))
+		window := startBackoff(max(row.StartFailures, StartFailureLimit))
 		if row.StoppedAt == nil || time.Since(*row.StoppedAt) >= window {
 			retried = append(retried, row.ID)
 			continue
@@ -43,7 +43,7 @@ func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid
 	if len(retried) == 0 {
 		return held, nil
 	}
-	if err := q.RetryReleaseStarts(ctx, RetryReleaseStartsParams{StartFailures: startFailureLimit - 1, Ids: retried}); err != nil {
+	if err := q.RetryReleaseStarts(ctx, RetryReleaseStartsParams{StartFailures: StartFailureLimit - 1, Ids: retried}); err != nil {
 		return nil, fmt.Errorf("retry release starts: %w", err)
 	}
 	if err := database.NotifyAll(ctx, tx, database.ChannelExecution, uuidStrings(retried)); err != nil {

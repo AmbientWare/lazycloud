@@ -121,12 +121,12 @@ func TestInstancesStopOnceIdleAndConnectionsKeepThemUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyOnHost(t, pool, e, other.ID)
-	ttl, err := e.SetTTL(t.Context(), f.workspace, other.ID, 0)
+	ttl, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 0)
 	if err != nil || ttl.Seconds != -1 || ttl.ExpiresAt != nil {
 		t.Fatalf("ttl = %+v, %v", ttl, err)
 	}
 	stopIdle(other.ID, ContainerReady, "stop idle without a limit")
-	if _, err := e.SetTTL(t.Context(), f.workspace, other.ID, 120); err != nil {
+	if _, err := e.SetTTL(t.Context(), CallerUser, f.workspace, other.ID, 120); err != nil {
 		t.Fatal(err)
 	}
 	age(t, pool, other.ID, 100*time.Second)
@@ -327,16 +327,16 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.CreateSnapshot(t.Context(), f.workspace, inst.ID, nil); err == nil {
+	if _, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil); err == nil {
 		t.Fatal("a pending container was snapshotted")
 	}
 	fn := deployedFunction(t, pool, `{}`)
 	plain := readyContainer(t, pool, fn, newHost(t, pool), time.Minute)
-	if _, err := e.CreateSnapshot(t.Context(), fn.workspace, ContainerID(plain), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if _, err := e.CreateSnapshot(t.Context(), CallerUser, fn.workspace, ContainerID(plain), nil); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("snapshot of a plain function: %v", err)
 	}
 	host := readyOnHost(t, pool, e, inst.ID)
-	snap, err := e.CreateSnapshot(t.Context(), f.workspace, inst.ID, nil)
+	snap, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil)
 	if err != nil || snap.State != apitypes.MemorySnapshotStatePending {
 		t.Fatalf("snapshot = %+v, %v", snap, err)
 	}
@@ -364,7 +364,7 @@ func TestSnapshotsAreReportedOnceByTheirHost(t *testing.T) {
 		t.Fatal("a finished snapshot was completed again")
 	}
 
-	stored, err := e.CreateSnapshot(t.Context(), f.workspace, inst.ID, nil)
+	stored, err := e.CreateSnapshot(t.Context(), CallerUser, f.workspace, inst.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

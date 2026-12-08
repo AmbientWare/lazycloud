@@ -181,15 +181,17 @@ func (q *Queries) RegisteredSources(ctx context.Context, arg RegisteredSourcesPa
 }
 
 const upsertApp = `-- name: UpsertApp :one
-insert into apps (workspace_id, name, state)
-values ($1, $2, 'active')
+insert into apps (workspace_id, name, state, system)
+values ($1, $2, 'active', $3)
 on conflict (workspace_id, name) where state <> 'deleted' do update set name = excluded.name
+where apps.system = excluded.system
 returning id, name, state, created_at
 `
 
 type UpsertAppParams struct {
 	WorkspaceID uuid.UUID
 	Name        string
+	System      bool
 }
 
 type UpsertAppRow struct {
@@ -201,7 +203,7 @@ type UpsertAppRow struct {
 
 // The update locks the live app row, so deploys of one app run one at a time.
 func (q *Queries) UpsertApp(ctx context.Context, arg UpsertAppParams) (UpsertAppRow, error) {
-	row := q.db.QueryRow(ctx, upsertApp, arg.WorkspaceID, arg.Name)
+	row := q.db.QueryRow(ctx, upsertApp, arg.WorkspaceID, arg.Name, arg.System)
 	var i UpsertAppRow
 	err := row.Scan(
 		&i.ID,

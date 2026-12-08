@@ -39,22 +39,6 @@ func (q *Queries) ActiveReleasesOfApp(ctx context.Context, appID uuid.UUID) ([]u
 	return items, nil
 }
 
-const appByName = `-- name: AppByName :one
-select id from apps where workspace_id = $1 and name = $2 and state <> 'deleted'
-`
-
-type AppByNameParams struct {
-	WorkspaceID uuid.UUID
-	Name        string
-}
-
-func (q *Queries) AppByName(ctx context.Context, arg AppByNameParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, appByName, arg.WorkspaceID, arg.Name)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const appView = `-- name: AppView :one
 select a.id, a.name, a.state, a.created_at,
        (select count(*) from workloads w
@@ -106,6 +90,7 @@ select a.id, a.name, a.state, a.created_at,
 from apps a
 where a.workspace_id = $1
   and a.state <> 'deleted'
+  and not a.system
   and ($2::text is null or a.state = $2::text)
   and ($3::text is null or strpos(a.name, $3::text) > 0)
   and (not $4::bool or a.name = any($5::text[]))
@@ -201,6 +186,31 @@ func (q *Queries) LockApp(ctx context.Context, arg LockAppParams) (LockAppRow, e
 		&i.State,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const resolveApp = `-- name: ResolveApp :one
+select id, name, system from apps
+where workspace_id = $1
+  and (id = $2::uuid or (name = $3::text and state <> 'deleted'))
+`
+
+type ResolveAppParams struct {
+	WorkspaceID uuid.UUID
+	ID          *uuid.UUID
+	Name        *string
+}
+
+type ResolveAppRow struct {
+	ID     uuid.UUID
+	Name   string
+	System bool
+}
+
+func (q *Queries) ResolveApp(ctx context.Context, arg ResolveAppParams) (ResolveAppRow, error) {
+	row := q.db.QueryRow(ctx, resolveApp, arg.WorkspaceID, arg.ID, arg.Name)
+	var i ResolveAppRow
+	err := row.Scan(&i.ID, &i.Name, &i.System)
 	return i, err
 }
 

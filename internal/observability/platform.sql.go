@@ -158,7 +158,7 @@ func (q *Queries) PlatformBuckets(ctx context.Context, arg PlatformBucketsParams
 const platformTotals = `-- name: PlatformTotals :one
 select (select count(*) from users where status = 'active')::int as users,
        (select count(*) from workspaces)::int as workspaces,
-       (select count(*) from apps where state <> 'deleted')::int as apps,
+       (select count(*) from apps where state <> 'deleted' and not system)::int as apps,
        (select count(*) from containers where state <> 'stopped')::int as live_containers,
        (select count(distinct user_id) from sign_ins where at >= $1 and at < $2)::int as signed_in
 `

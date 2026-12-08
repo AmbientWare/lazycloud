@@ -21,6 +21,7 @@ import (
 //	LAZYCLOUD_OBJECT_STORE_REGION     region of the registry and object store hosts read
 //	LAZYCLOUD_FLEET_IMAGES            {"cpu": {"us-east-2": "ami-..."}, "gpu": {...}}; unset uses stock Amazon Linux
 //	LAZYCLOUD_FLEET_MAX_HOSTS         running cloud hosts per account, and its reserves (20)
+//	LAZYCLOUD_FLEET_MAX_DATABASE_HOSTS managed database hosts per account (20)
 //	LAZYCLOUD_AWS_PRINCIPAL_ARN       principal connection roles trust
 //	LAZYCLOUD_WORKSPACE_BUCKET_PREFIX workspace bucket names' prefix (lazycloud-ws)
 //	LAZYCLOUD_AWS_TEMPLATE_BUCKET     public-read bucket the server publishes the connection template to
@@ -56,6 +57,9 @@ func LoadFleet(ctx context.Context, getenv func(string) string) (Fleet, error) {
 	}
 	var err error
 	if f.MaxHosts, err = intEnv(getenv, "LAZYCLOUD_FLEET_MAX_HOSTS"); err != nil {
+		return Fleet{}, err
+	}
+	if f.MaxDatabaseHosts, err = intEnv(getenv, "LAZYCLOUD_FLEET_MAX_DATABASE_HOSTS"); err != nil {
 		return Fleet{}, err
 	}
 	if len(f.Regions) == 0 && f.PrincipalARN == "" {

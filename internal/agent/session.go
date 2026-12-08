@@ -195,6 +195,7 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		PeerAddress:           a.peerAddress,
 		PodAddress:            a.pods.advertised(),
 		PodCertificate:        a.pods.certificate.Certificate[0],
+		DatabaseHost:          a.cfg.DatabaseHost,
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
 	}}}, exited
@@ -252,6 +253,9 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 		a.snapshot(body.Snapshot)
 	case *hostproto.ServerMessage_PublishFilesystem:
 		a.publishFilesystem(body.PublishFilesystem)
+	case *hostproto.ServerMessage_ResizeBlockVolume:
+		a.resizeBlockVolume(command.GetCommandId(), body.ResizeBlockVolume)
+		return false
 	case *hostproto.ServerMessage_LayerGrants:
 		a.layers.refresh(body.LayerGrants.GetLayers())
 	case *hostproto.ServerMessage_PlatformImages:
@@ -261,6 +265,10 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 		a.platform.update(body.PlatformImages.GetImages())
 	case *hostproto.ServerMessage_StorageGrant:
 		workspace := body.StorageGrant.GetWorkspaceId()
+		if a.cfg.DatabaseHost {
+			a.log.Error("refusing a storage grant: a database host holds no workspace's storage credentials", "workspace_id", workspace)
+			return false
+		}
 		if err := a.volumes.grant(body.StorageGrant); err != nil {
 			a.log.Error("storing a storage grant failed", "workspace_id", workspace, "error", err)
 			return false
@@ -296,6 +304,7 @@ func (a *Agent) start(spec *hostproto.StartContainer) {
 		c.runtime = runtimeOf(spec)
 		c.docker = spec.GetDocker()
 		c.checkpointable = spec.GetCheckpointable()
+		c.stopGrace = time.Duration(spec.GetPod().GetStopGraceSeconds()) * time.Second
 		a.containers[id] = c
 	}
 	a.mu.Unlock()

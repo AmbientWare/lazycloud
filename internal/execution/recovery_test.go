@@ -53,6 +53,7 @@ func TestLostHostStopsItsContainersAndRetriesAttempts(t *testing.T) {
 	alive := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
 	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(lost.host))
 	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(alive.host))
+	dbtest.ServingServer(t, pool)
 
 	if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
@@ -73,6 +74,57 @@ where a.id = $1`, uuid.UUID(lost.attempt)).Scan(&hostState, &ctrState, &stopReas
 	}
 	if s := status(t, pool, alive.task); s != TaskRunning {
 		t.Fatalf("task on a live host is %s, want running", s)
+	}
+}
+
+func TestNoHostIsLostUnlessAServerHasServedLongEnoughForHostsToReconnect(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	silent := runningAttempt(t, pool, `{"retry_policy": {"max_attempts": 2}}`, 2)
+	dbtest.Exec(t, pool, "update hosts set last_seen_at = now() - interval '1 hour' where id = $1", uuid.UUID(silent.host))
+	server := uuid.New()
+	sweep := func() string {
+		t.Helper()
+		if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		return dbtest.One[string](t, pool, "select state from hosts where id = $1", uuid.UUID(silent.host))
+	}
+	beat := func() {
+		t.Helper()
+		if err := compute.BeatServer(t.Context(), pool, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serving := func(ago string) {
+		t.Helper()
+		dbtest.Exec(t, pool, "update server_heartbeats set serving_since = now() - $2::interval where server_id = $1", server, ago)
+	}
+
+	if state := sweep(); state != "online" {
+		t.Fatalf("with no server up the silent host is %s, want online", state)
+	}
+	beat()
+	if state := sweep(); state != "online" {
+		t.Fatalf("with a server that just started the silent host is %s, want online", state)
+	}
+	serving("1 hour")
+	dbtest.Exec(t, pool, "update server_heartbeats set seen_at = now() - interval '10 minutes' where server_id = $1", server)
+	if state := sweep(); state != "online" {
+		t.Fatalf("with a server that stopped beating the silent host is %s, want online", state)
+	}
+	if s := status(t, pool, silent.task); s != TaskRunning {
+		t.Fatalf("task on the silent host is %s, want running", s)
+	}
+	beat()
+	if state := sweep(); state != "online" {
+		t.Fatalf("with a server whose heartbeat just returned after a gap the silent host is %s, want online", state)
+	}
+	serving("1 hour")
+	beat()
+	if state := sweep(); state != "lost" {
+		t.Fatalf("with a server serving for an hour the silent host is %s, want lost", state)
 	}
 }
 

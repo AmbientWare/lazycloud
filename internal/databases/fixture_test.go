@@ -1,0 +1,122 @@
+package databases_test
+
+import (
+	"log/slog"
+	"net/http"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
+	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
+	"github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+)
+
+type fixture struct {
+	*databasestest.Fleet
+	t         *testing.T
+	pool      *pgxpool.Pool
+	ws        identity.WorkspaceID
+	storage   *storage.Storage
+	secrets   *secrets.Secrets
+	databases *databases.Databases
+	ec2       *ec2fake.EC2
+	logger    *slog.Logger
+}
+
+type option func(*storage.Config, *databases.Config)
+
+func withoutFleet(store *storage.Config, _ *databases.Config) {
+	store.BlockVolumes = storage.BlockVolumeConfig{}
+}
+
+func newFixture(t *testing.T, options ...option) *fixture {
+	t.Helper()
+	f := &fixture{t: t, pool: dbtest.New(t), logger: slog.New(slog.DiscardHandler)}
+	store := storagetest.Config(t)
+	store.BlockVolumes, f.ec2 = databasestest.BlockVolumes(t)
+	config := databases.DefaultConfig()
+	for _, o := range options {
+		o(&store, &config)
+	}
+	exec := execution.NewExecution(f.pool)
+	comp := compute.NewCompute(f.pool, exec, compute.Config{})
+	f.storage = storage.NewStorage(f.pool, store, comp)
+	f.Fleet = &databasestest.Fleet{T: t, Pool: f.pool, Storage: f.storage, EC2: f.ec2}
+	f.secrets = secretstest.New(t, f.pool)
+	f.databases = databases.NewDatabases(f.pool, f.storage, comp, exec, f.secrets, config)
+	f.ws = identity.WorkspaceID(dbtest.NewWorkspace(t, f.pool, "acme"))
+	dbtest.OwnWorkspaces(t, f.pool)
+	return f
+}
+
+func smallest() string { return compute.DatabaseSizes()[0].Name }
+
+func largest() string {
+	sizes := compute.DatabaseSizes()
+	return sizes[len(sizes)-1].Name
+}
+
+func (f *fixture) postgres() databases.Database {
+	f.t.Helper()
+	db, err := f.databases.Create(f.t.Context(), f.ws, databases.CreateRequest{
+		Name: "orders", Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)),
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return db
+}
+
+func (f *fixture) get(id databases.ID) databases.Database {
+	f.t.Helper()
+	db, err := f.databases.Get(f.t.Context(), f.ws, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return db
+}
+
+func retryBackupsAtOnce(_ *storage.Config, config *databases.Config) { config.BackupRetry = 0 }
+
+func (f *fixture) connect() {
+	f.t.Helper()
+	dbtest.Exec(f.t, f.pool, `
+with conn as (insert into cloud_connections (account_id, aws_account_id, phase)
+              select user_id, '123456789012', 'ready' from workspace_members where workspace_id = $1 and role = 'owner' returning id),
+     moved as (update workspaces set connection_id = (select id from conn) where id = $1),
+     backups as (update block_volume_snapshots set connection_id = (select id from conn) where workspace_id = $1)
+update block_volumes set connection_id = (select id from conn) where workspace_id = $1`, uuid.UUID(f.ws))
+}
+
+func (f *fixture) cannotPay() {
+	f.t.Helper()
+	dbtest.Exec(f.t, f.pool, `update billing_accounts set complimentary_since = null`)
+}
+
+func (f *fixture) refuseSnapshots() {
+	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+		return ec2fake.Error(http.StatusBadRequest, "IncorrectState", "refused"), call.Action == "CreateSnapshot"
+	}
+}
+
+func (f *fixture) count(table, where string, args ...any) int {
+	f.t.Helper()
+	return dbtest.One[int](f.t, f.pool, "select count(*)::int from "+table+" where "+where, args...)
+}
+
+func (f *fixture) workloadState(db databases.Database) control.WorkloadState {
+	f.t.Helper()
+	return control.WorkloadState(dbtest.One[string](f.t, f.pool, `select desired_state from workloads where id = $1`, uuid.UUID(db.Workload)))
+}

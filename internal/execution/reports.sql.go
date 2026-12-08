@@ -42,6 +42,20 @@ func (q *Queries) AttemptStates(ctx context.Context, ids []uuid.UUID) ([]Attempt
 	return items, nil
 }
 
+const drainUnhealthyDatabaseContainer = `-- name: DrainUnhealthyDatabaseContainer :one
+update containers
+set state = 'draining', drain_started_at = now()
+where id = $1 and state in ('starting', 'ready') and database_of(workload_id) is not null
+returning host_id
+`
+
+func (q *Queries) DrainUnhealthyDatabaseContainer(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, drainUnhealthyDatabaseContainer, id)
+	var host_id *uuid.UUID
+	err := row.Scan(&host_id)
+	return host_id, err
+}
+
 const liveContainersOnHost = `-- name: LiveContainersOnHost :many
 select id, state from containers where host_id = $1 and state <> 'stopped' order by id
 `
@@ -125,9 +139,27 @@ func (q *Queries) OmittedRunningAttempts(ctx context.Context, arg OmittedRunning
 	return items, nil
 }
 
+const recordVolumeReady = `-- name: RecordVolumeReady :exec
+update containers set volume_ready_at = now() where id = $1 and volume_wait_at is not null and volume_ready_at is null
+`
+
+func (q *Queries) RecordVolumeReady(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, recordVolumeReady, id)
+	return err
+}
+
+const recordVolumeWait = `-- name: RecordVolumeWait :exec
+update containers set volume_wait_at = now(), volume_ready_at = null where id = $1 and state = 'starting'
+`
+
+func (q *Queries) RecordVolumeWait(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, recordVolumeWait, id)
+	return err
+}
+
 const resetStartFailures = `-- name: ResetStartFailures :exec
 update releases set start_failures = 0, load_error = null
-where id = $1 and (start_failures <> 0 or load_error is not null)
+where id = $1 and (start_failures <> 0 or load_error is not null) and database_of(workload_id) is null
 `
 
 func (q *Queries) ResetStartFailures(ctx context.Context, id uuid.UUID) error {

@@ -157,7 +157,7 @@ func TestATaskRetriesAReleaseThatStoppedStarting(t *testing.T) {
 		_, failed := placedContainer(t, pool, f, ContainerStopped, 1)
 		dbtest.Exec(t, pool, `update containers set stop_reason = 'start_failed', exit_message = 'pull image: not found',
 stopped_at = now() - interval '1 hour' where id = $1`, uuid.UUID(failed))
-		dbtest.Exec(t, pool, "update releases set start_failures = $2 where id = $1", f.release, startFailureLimit)
+		dbtest.Exec(t, pool, "update releases set start_failures = $2 where id = $1", f.release, StartFailureLimit)
 
 		first := submit(t, e, f, 1)[0]
 		if first.Status != TaskQueued {
@@ -214,7 +214,7 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 		if _, n := wake(); n != 1 {
 			t.Fatalf("a woken pod has %d pending containers", n)
 		}
-		failAll(time.Hour, startFailureLimit)
+		failAll(time.Hour, StartFailureLimit)
 		dbtest.Exec(t, pool, "update pod_states set woken_at = now() - interval '1 hour'")
 		view, err := e.PodView(t.Context(), f.workspace, f.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
 		if err != nil || view.Phase != apitypes.DevboxPhaseFailed || !strings.Contains(view.Reason, reason) || view.Failed == nil {
@@ -223,7 +223,7 @@ update releases set start_failures = $2 where id = $1`, f.release, failures, ago
 		if held, n := wake(); held != nil || n != 1 {
 			t.Fatalf("a wake of a stopped release: held on %+v with %d pending, want one fresh start", held, n)
 		}
-		failAll(0, startFailureLimit)
+		failAll(0, StartFailureLimit)
 		if held, n := wake(); held == nil || held.Message != reason || n != 0 {
 			t.Fatalf("a wake right after the fresh start failed: held on %+v with %d pending, want held", held, n)
 		}

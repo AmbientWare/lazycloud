@@ -12,6 +12,7 @@ from lazycloud.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from lazycloud.clients.api import ApiClient
+    from lazycloud.clients.databases import DatabasesClient
     from lazycloud.clients.storage import StorageClient
     from lazycloud.clients.workloads import WorkloadsClient
 
@@ -139,6 +140,12 @@ def storage_client(config: ControlClientConfig) -> StorageClient:
     return StorageClient(api_client(config), require_workspace(config))
 
 
+def databases_client(config: ControlClientConfig) -> DatabasesClient:
+    from lazycloud.clients.databases import DatabasesClient
+
+    return DatabasesClient(api_client(config), require_workspace(config))
+
+
 def workloads_client(config: ControlClientConfig) -> WorkloadsClient:
     from lazycloud.clients.workloads import WorkloadsClient
 
@@ -176,6 +183,7 @@ __all__ = [
     "StorageControlBinding",
     "api_client",
     "control_workspace_scope",
+    "databases_client",
     "endpoint_url",
     "require_workspace",
     "resolve_control_client_config",

@@ -133,6 +133,7 @@ const (
 	ReasonUnclaimed   ActionReason = "unclaimed"
 	ReasonSpotHosts   ActionReason = "spot_hosts"
 	ReasonSpotRefuses ActionReason = "spot_refuses"
+	ReasonUnneeded    ActionReason = "unneeded"
 )
 
 func (r ActionReason) Message() string {
@@ -161,6 +162,8 @@ func (r ActionReason) Message() string {
 		return "nothing waits for it"
 	case ReasonSpotHosts:
 		return "Spot can host its work"
+	case ReasonUnneeded:
+		return "its database no longer needs it"
 	case ReasonSpotRefuses:
 	}
 	return "Spot cannot host its work"

@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -148,11 +149,13 @@ func newDeletion(t *testing.T) (*pgxpool.Pool, *identity.Identity, *execution.Ex
 	logger := slog.New(slog.DiscardHandler)
 	ident := identity.NewIdentity(pool, identity.Config{})
 	exec := execution.NewExecution(pool)
-	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
+	comp := compute.NewCompute(pool, nil, compute.Config{})
+	store := storage.NewStorage(pool, storagetest.Config(t), comp)
 	bill := billing.NewBilling(pool, billing.Config{SessionPool: pool}, logger)
 	loops := &accountLoops{
 		identity: ident, notifications: notifications.NewNotifications(pool, nil, logger),
 		execution: exec, images: testImages(t, pool, exec, store), storage: store, billing: bill, logger: logger,
+		databases: databases.NewDatabases(pool, store, comp, exec, secretstest.New(t, pool), databases.DefaultConfig()),
 	}
 	adminUser, err := ident.CreateUser(ctx, "admin@example.com", true)
 	if err != nil {

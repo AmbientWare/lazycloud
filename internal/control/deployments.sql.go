@@ -14,7 +14,7 @@ import (
 )
 
 const findWorkload = `-- name: FindWorkload :one
-select w.id
+select w.id, a.system
 from workloads w
 join apps a on a.id = w.app_id
 where a.workspace_id = $1 and a.name = $2 and a.state <> 'deleted'
@@ -29,18 +29,23 @@ type FindWorkloadParams struct {
 	Name        string
 }
 
+type FindWorkloadRow struct {
+	ID     uuid.UUID
+	System bool
+}
+
 // The deployed live workload an app, kind and name address; a workload only
 // working-tree calls created has no active release and is not addressable.
-func (q *Queries) FindWorkload(ctx context.Context, arg FindWorkloadParams) (uuid.UUID, error) {
+func (q *Queries) FindWorkload(ctx context.Context, arg FindWorkloadParams) (FindWorkloadRow, error) {
 	row := q.db.QueryRow(ctx, findWorkload,
 		arg.WorkspaceID,
 		arg.AppName,
 		arg.Kind,
 		arg.Name,
 	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i FindWorkloadRow
+	err := row.Scan(&i.ID, &i.System)
+	return i, err
 }
 
 const listVersions = `-- name: ListVersions :many
@@ -101,6 +106,7 @@ join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id
 where a.workspace_id = $1
   and a.state <> 'deleted'
+  and not a.system
   and w.desired_state <> 'deleted'
   and ($2::text is null or a.name = $2::text)
   and ($3::text is null or w.kind = $3::text)
@@ -192,7 +198,7 @@ func (q *Queries) ListWorkloads(ctx context.Context, arg ListWorkloadsParams) ([
 }
 
 const lockWorkload = `-- name: LockWorkload :one
-select w.id, w.desired_state, w.active_release_id, a.state as app_state
+select w.id, w.desired_state, w.active_release_id, a.state as app_state, a.name as app_name, a.system
 from workloads w
 join apps a on a.id = w.app_id
 where a.workspace_id = $1 and w.id = $2
@@ -209,6 +215,8 @@ type LockWorkloadRow struct {
 	DesiredState    string
 	ActiveReleaseID *uuid.UUID
 	AppState        string
+	AppName         string
+	System          bool
 }
 
 func (q *Queries) LockWorkload(ctx context.Context, arg LockWorkloadParams) (LockWorkloadRow, error) {
@@ -219,6 +227,8 @@ func (q *Queries) LockWorkload(ctx context.Context, arg LockWorkloadParams) (Loc
 		&i.DesiredState,
 		&i.ActiveReleaseID,
 		&i.AppState,
+		&i.AppName,
+		&i.System,
 	)
 	return i, err
 }

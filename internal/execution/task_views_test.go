@@ -145,7 +145,7 @@ func TestStopContainerLosesItsAttemptsForRetry(t *testing.T) {
 	if claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0); err != nil || len(claimed) != 1 {
 		t.Fatalf("claim %v %v", claimed, err)
 	}
-	stopped, err := e.StopContainer(t.Context(), f.workspace, container)
+	stopped, err := e.StopContainer(t.Context(), CallerUser, f.workspace, container)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestStopContainerLosesItsAttemptsForRetry(t *testing.T) {
 	if err != nil || len(commands.Stop) != 1 || commands.Stop[0].Container != container {
 		t.Fatalf("host commands %+v %v, want a stop", commands, err)
 	}
-	if _, err := e.StopContainer(t.Context(), f.workspace, ContainerID(uuid.New())); !errors.Is(err, ErrNotFound) {
+	if _, err := e.StopContainer(t.Context(), CallerUser, f.workspace, ContainerID(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stop of unknown container %v", err)
 	}
 }

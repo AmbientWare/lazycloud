@@ -32,7 +32,7 @@ select id, name, created_at from workspaces where id = @id and state = 'active' 
 
 -- name: AppsByName :many
 select id, name from apps
-where workspace_id = @workspace_id and state <> 'deleted' and name = any(@names::text[])
+where workspace_id = @workspace_id and state <> 'deleted' and not system and name = any(@names::text[])
 order by name;
 
 -- name: ViewerApps :one

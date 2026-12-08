@@ -1,11 +1,15 @@
-import { api, ok, type Schemas } from "@/lib/api/client";
+import { api, ApiError, ok, type Schemas } from "@/lib/api/client";
 import { readNdjson } from "@/lib/api/ndjson";
 import { taskFinished } from "@/lib/queries/tasks";
 
 export type LogLine = Schemas["ContainerLogEntry"];
 
 export type LogSource =
-  { task: string } | { container: string } | { output: string } | { request: string };
+  | { task: string }
+  | { container: string }
+  | { output: string }
+  | { request: string }
+  | { database: string };
 
 type StreamSource = Exclude<LogSource, { request: string }>;
 
@@ -36,10 +40,18 @@ function openStream(
               query: { after: query.after, follow: query.follow },
             },
           })
-        : api.GET("/v1/workspaces/{workspace}/containers/{container}/logs", {
-            ...options,
-            params: { path: { workspace, container: source.container }, query },
-          }),
+        : "database" in source
+          ? api.GET("/v1/workspaces/{workspace}/databases/{database}/logs", {
+              ...options,
+              params: {
+                path: { workspace, database: source.database },
+                query,
+              },
+            })
+          : api.GET("/v1/workspaces/{workspace}/containers/{container}/logs", {
+              ...options,
+              params: { path: { workspace, container: source.container }, query },
+            }),
     // An empty body sent with Content-Length 0 arrives without a stream.
   ).then((body) => (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream());
 }
@@ -101,6 +113,20 @@ async function sourceFinished(
       }),
     );
     return taskFinished(task.status);
+  }
+  if ("database" in source) {
+    return ok(
+      api.GET("/v1/workspaces/{workspace}/databases/{database}", {
+        params: { path: { workspace, database: source.database } },
+        signal,
+      }),
+    ).then(
+      () => false,
+      (error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return true;
+        throw error;
+      },
+    );
   }
   const container = await ok(
     api.GET("/v1/workspaces/{workspace}/containers/{container}", {

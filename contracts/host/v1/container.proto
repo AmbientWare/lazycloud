@@ -28,7 +28,12 @@ message SupervisorMessage {
     CommandExited command_exited = 90;
     // The supervisor closed its sockets for a Detach.
     Detached detached = 91;
+    Unhealthy unhealthy = 92;
   }
+}
+
+message Unhealthy {
+  string message = 1;
 }
 
 message CommandExited {
@@ -120,6 +125,8 @@ message PodProcess {
   // Ports the command listens on, which readiness waits for when there is no
   // health check.
   repeated int32 ports = 6;
+  string stop_signal = 7;
+  int32 stop_grace_seconds = 8;
 }
 
 message RunAttempt {

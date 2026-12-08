@@ -73,7 +73,8 @@ type Config struct {
 	// previews go from the browser to the store, not through the API.
 	BrowserOrigin string
 	// Links serves download URLs that outlive the server's credentials.
-	Links Links
+	Links        Links
+	BlockVolumes BlockVolumeConfig
 	// DeleteChunk is the most objects one step of the sweep or of a
 	// workspace's deletion removes under a prefix: from 1 to
 	// DefaultDeleteChunk, the most one S3 listing returns.
@@ -95,6 +96,7 @@ type Storage struct {
 	mu          sync.Mutex
 	clients     map[string]bucketClient
 	credentials map[uuid.UUID]aws.CredentialsProvider
+	blockPauses map[string]blockPause
 	orphanAge   time.Duration
 }
 
@@ -132,6 +134,7 @@ func NewStorage(pool *pgxpool.Pool, cfg Config, connections *compute.Compute) *S
 		pool: pool, queries: New(pool), platform: platform, layers: layers, replicas: replicas, config: cfg,
 		buckets: newBucketProvider(cfg), connections: connections, clients: map[string]bucketClient{},
 		credentials: map[uuid.UUID]aws.CredentialsProvider{}, orphanAge: orphanAge,
+		blockPauses: map[string]blockPause{},
 	}
 }
 

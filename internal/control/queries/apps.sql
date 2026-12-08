@@ -12,6 +12,7 @@ select a.id, a.name, a.state, a.created_at,
 from apps a
 where a.workspace_id = @workspace_id
   and a.state <> 'deleted'
+  and not a.system
   and (sqlc.narg(state)::text is null or a.state = sqlc.narg(state)::text)
   and (sqlc.narg(search)::text is null or strpos(a.name, sqlc.narg(search)::text) > 0)
   and (not @limited::bool or a.name = any(@reach::text[]))
@@ -21,8 +22,10 @@ where a.workspace_id = @workspace_id
 order by a.name
 limit sqlc.arg(max_rows)::bigint;
 
--- name: AppByName :one
-select id from apps where workspace_id = @workspace_id and name = @name and state <> 'deleted';
+-- name: ResolveApp :one
+select id, name, system from apps
+where workspace_id = @workspace_id
+  and (id = sqlc.narg(id)::uuid or (name = sqlc.narg(name)::text and state <> 'deleted'));
 
 -- name: LockApp :one
 select id, name, state, created_at

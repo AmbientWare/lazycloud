@@ -6,7 +6,7 @@ from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = a.workspace_id
-where r.id = @release_id and a.workspace_id = @workspace_id;
+where r.id = @release_id and a.workspace_id = @workspace_id and not a.system;
 
 -- name: InsertInstance :one
 insert into containers (
@@ -114,6 +114,9 @@ select a.workspace_id,
        (coalesce((r.spec ->> 'keep_warm_seconds')::int, 0) = -1)::bool as always_on,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
+       (database_of(w.id) is not null)::bool as database,
+       (select count(*) from containers wc
+        where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
        sqlc.embed(shape),
        coalesce((r.spec -> 'pod' ->> 'block_network')::boolean, false)::bool as block_network,
@@ -206,7 +209,7 @@ returning id;
 
 -- name: ContainerRoute :one
 select c.id, c.host_id, c.state, c.purpose, c.exposed_ports, c.workspace_id, ws.name as workspace_name,
-       w.id as workload_id, w.kind, a.name as app_name, a.state as app_state, w.desired_state, r.spec,
+       w.id as workload_id, w.kind, a.name as app_name, a.state as app_state, a.system, w.desired_state, r.spec,
        c.created_by_container
 from containers c
 join releases r on r.id = c.release_id
@@ -214,6 +217,13 @@ join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
 join workspaces ws on ws.id = c.workspace_id
 where c.id = @id;
+
+-- name: ContainerSystem :one
+select a.system
+from containers c
+join workloads w on w.id = c.workload_id
+join apps a on a.id = w.app_id
+where c.id = @id and c.workspace_id = @workspace_id;
 
 -- name: PodRelease :one
 select r.id, r.workload_id, w.kind, a.name as app_name, a.workspace_id, ws.name as workspace_name, r.spec,

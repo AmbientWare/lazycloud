@@ -87,7 +87,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		return PodView{}, fmt.Errorf("read pod state: %w", err)
 	}
 	woken := err == nil && !state.Parked && state.WokenAt != nil && time.Since(*state.WokenAt) < podWakeWindow
-	exhausted := row.StartFailures >= startFailureLimit
+	exhausted := row.StartFailures >= StartFailureLimit
 	var failureShownSince *time.Time
 	if stoppedStarting := exhausted || row.LoadFailed; !stoppedStarting {
 		failureShownSince = new(time.Now().Add(-podWakeWindow))

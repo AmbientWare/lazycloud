@@ -65,6 +65,7 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 const pidsLimit = 4096
 
 const (
+	runtimeRunc        = "runc"
 	runtimeRunsc       = "runsc"
 	runtimeRunscDocker = "runsc-docker"
 )
@@ -318,6 +319,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 			if len(disks) > 0 {
 				a.goOwned(func(context.Context) { c.publishLoop(c.work) }) //nolint:contextcheck // Publishing lasts as long as the container's work.
 			}
+			c.adoptBlockVolume()
 			l.serve()
 			c.resumeNetwork()
 			adopted = append(adopted, c)
@@ -332,6 +334,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 			continue
 		}
 		c := a.newContainer(id, summary.Labels[labelHandler], slots, httpFromLabels(summary.Labels), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+		c.holdExitForBlockVolume()
 		c.checkpointable = summary.Labels[labelCheckpointable] == "true"
 		c.exitedAt = time.Now()
 		c.exit = &hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_CRASHED, Message: "exited while the agent was away"}

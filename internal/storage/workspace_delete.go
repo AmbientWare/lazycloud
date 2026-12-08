@@ -13,19 +13,29 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
-// DeleteWorkspaceStorage deletes up to Config.DeleteChunk of the workspace's
+// DeleteWorkspaceStorage asks for the workspace's block volumes, their
+// snapshots to be deleted, and reports not empty until EC2 confirmed each
+// and its row is gone. It then
+// deletes up to Config.DeleteChunk of the workspace's
 // objects, with their multipart uploads: first those under its prefix of
 // the platform bucket, then those in its workspace bucket, in the platform
 // store or its connected account. Once that bucket is empty it deletes the
 // bucket and its row. It reports whether everything is gone; the caller
 // repeats until it is, then removes the workspace's rows. When
 // the platform can no longer act in a connected account, because it has
-// no active authorization or refuses the role, the bucket stays for the
-// customer to delete and only its row goes.
+// no active authorization or refuses the role, the bucket, block volumes
+// and snapshots there stay for the customer to delete and only their rows
+// go.
 func (s *Storage) DeleteWorkspaceStorage(ctx context.Context, logger *slog.Logger, workspace identity.WorkspaceID) (bool, error) {
+	remaining, err := s.deleteWorkspaceBlockStorage(ctx, logger, workspace)
+	if err != nil || remaining {
+		return false, err
+	}
 	empty, err := s.deletePrefixChunk(ctx, s.platform, fmt.Sprintf("workspaces/%s/", workspace))
 	if err != nil {
 		return false, fmt.Errorf("delete workspace objects: %w", err)
@@ -51,6 +61,93 @@ func (s *Storage) DeleteWorkspaceStorage(ctx context.Context, logger *slog.Logge
 		return false, fmt.Errorf("forget workspace bucket: %w", err)
 	}
 	return true, nil
+}
+
+func (s *Storage) deleteWorkspaceBlockStorage(ctx context.Context, logger *slog.Logger, workspace identity.WorkspaceID) (remaining bool, err error) {
+	id := uuid.UUID(workspace)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		rows, err := q.WorkspaceBlockStorage(ctx, id)
+		if err != nil || rows == 0 {
+			return err
+		}
+		remaining = true
+		if _, err := q.RequestWorkspaceBlockVolumeDeletes(ctx, RequestWorkspaceBlockVolumeDeletesParams{WorkspaceID: id}); err != nil {
+			return err
+		}
+		if _, err := q.MarkWorkspaceBlockVolumeSnapshotsDeleting(ctx, MarkWorkspaceBlockVolumeSnapshotsDeletingParams{WorkspaceID: id}); err != nil {
+			return err
+		}
+		return database.Notify(ctx, tx, ChannelBlockVolume, id.String())
+	})
+	if err != nil {
+		return false, fmt.Errorf("delete workspace block storage: %w", err)
+	}
+	if !remaining {
+		return false, nil
+	}
+	if err := s.abandonUnreachableBlockStorage(ctx, logger, workspace); err != nil {
+		return false, err
+	}
+	used, err := s.queries.WorkspaceBlockVolumesInUse(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read workspace block volumes in use: %w", err)
+	}
+	for _, v := range used {
+		logger.WarnContext(ctx, "a block volume holds the workspace's deletion until its database is marked deleted",
+			"workspace", workspace.String(), "volume", v.ID.String(), "database", v.DatabaseID.String())
+	}
+	stuck, err := s.queries.WorkspaceBlockVolumeFailures(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read workspace block volume failures: %w", err)
+	}
+	for _, v := range stuck {
+		logger.WarnContext(ctx, "a block volume holds the workspace's deletion", "workspace", workspace.String(),
+			"volume", v.ID.String(), "state", v.State, "code", pick.Value(v.FailureCode), "reason", pick.Value(v.FailureMessage))
+	}
+	return true, nil
+}
+
+func (s *Storage) abandonUnreachableBlockStorage(ctx context.Context, logger *slog.Logger, workspace identity.WorkspaceID) error {
+	id := uuid.UUID(workspace)
+	connections, err := s.queries.WorkspaceBlockStorageConnections(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read the workspace's block storage accounts: %w", err)
+	}
+	for _, connection := range connections {
+		_, refusal := s.connectedAccount(ctx, connection)
+		if apitypes.CodeOf(refusal) != apitypes.Conflict {
+			if refusal != nil {
+				return refusal
+			}
+			continue
+		}
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			q := s.queries.WithTx(tx)
+			volumes, err := q.AbandonWorkspaceBlockVolumes(ctx, AbandonWorkspaceBlockVolumesParams{WorkspaceID: id, ConnectionID: connection})
+			if err != nil {
+				return fmt.Errorf("forget block volumes: %w", err)
+			}
+			snapshots, err := q.AbandonWorkspaceBlockVolumeSnapshots(ctx, AbandonWorkspaceBlockVolumeSnapshotsParams{WorkspaceID: id, ConnectionID: connection})
+			if err != nil {
+				return fmt.Errorf("forget block volume snapshots: %w", err)
+			}
+			const stays = " stays in the connected AWS account, which no longer authorizes the platform"
+			for _, v := range volumes {
+				logger.WarnContext(ctx, "the workspace's block volume"+stays, "workspace", workspace.String(), "volume", v.ID.String(),
+					"ec2_volume", pick.Value(v.Ec2VolumeID), "region", pick.Value(v.Region), "connection", connection.String(), "error", refusal)
+			}
+			for _, b := range snapshots {
+				logger.WarnContext(ctx, "the workspace's block volume snapshot"+stays, "workspace", workspace.String(), "snapshot", b.ID.String(),
+					"ec2_snapshot", pick.Value(b.Ec2SnapshotID), "region", b.Region, "connection", connection.String(), "error", refusal)
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("abandon block storage of connection %s: %w", connection, err)
+		}
+	}
+	return nil
 }
 
 func (s *Storage) deleteWorkspaceBucket(ctx context.Context, bucket, region string, connection *uuid.UUID) (bool, error) {

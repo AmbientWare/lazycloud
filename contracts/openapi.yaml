@@ -1630,6 +1630,248 @@ paths:
         "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
 
+  # Managed databases and their backups.
+
+  /v1/workspaces/{workspace}/databases:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+    get:
+      operationId: listDatabases
+      tags: [databases]
+      summary: Databases in the workspace, by name
+      parameters:
+        - name: name
+          in: query
+          description: Only the database of exactly this name.
+          schema: { $ref: "#/components/schemas/DatabaseName" }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of databases
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabasePage" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDatabase
+      tags: [databases]
+      summary: Create a database, empty or from a backup
+      description: >-
+        The database starts at once and its status follows the start. Its two
+        secrets exist when the call returns. Refused with `unsupported` on a
+        server with no cloud fleet or when the workspace's connected AWS
+        account lacks the volume permissions, with `conflict` when the name
+        is taken or the workspace has an app named `db`, and with
+        `payment_required` or `limit_reached` by billing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDatabaseRequest" }
+      responses:
+        "201":
+          description: The database
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Database" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/options:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+    get:
+      operationId: getDatabaseOptions
+      tags: [databases]
+      summary: Whether the workspace can have databases, and what a database can be
+      responses:
+        "200":
+          description: The options
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseOptions" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    get:
+      operationId: getDatabase
+      tags: [databases]
+      responses:
+        "200":
+          description: The database
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Database" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateDatabase
+      tags: [databases]
+      summary: Change the database's size or grow its volume
+      description: >-
+        A new size restarts the engine on a host of that size; a stopped
+        database stays stopped. A volume grows while the database runs and
+        never shrinks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateDatabaseRequest" }
+      responses:
+        "200":
+          description: The database after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Database" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDatabase
+      tags: [databases]
+      summary: Delete the database, its secrets and its volume
+      description: >-
+        With a final backup the volume is kept until that backup is ready,
+        and the database's earlier backups go only then. When no final backup
+        can be taken, because the volume was never mounted or is lost, the
+        latest backup is kept instead. Without one, every backup of the
+        database expires.
+      parameters:
+        - name: final_backup
+          in: query
+          description: Take a backup of a durable database before its volume goes.
+          schema: { type: boolean, default: true }
+      responses:
+        "200":
+          description: What the delete kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseDeletion" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/start:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    post:
+      operationId: startDatabase
+      tags: [databases]
+      summary: Run a stopped database again
+      responses:
+        "200":
+          description: The database after the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Database" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/stop:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    post:
+      operationId: stopDatabase
+      tags: [databases]
+      summary: Stop the engine and keep the database, its volume and its backups
+      responses:
+        "200":
+          description: The database after the request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Database" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/logs:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    get:
+      operationId: streamDatabaseLogs
+      tags: [databases]
+      summary: What the database's engine wrote, one JSON ContainerLogEntry per line
+      description: >-
+        The lines of every container that ran the database at its current
+        size. A followed stream ends when the database is deleted or changes
+        size, and writes a blank line after 15 seconds without output.
+      parameters:
+        - $ref: "#/components/parameters/LogAfter"
+        - $ref: "#/components/parameters/LogTail"
+        - name: follow
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Newline-delimited ContainerLogEntry objects
+          content:
+            application/x-ndjson:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/backups:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    post:
+      operationId: createDatabaseBackup
+      tags: [databases]
+      summary: Take a backup of a durable database now
+      description: >-
+        Once ready it replaces the database's earlier backup. Refused with
+        `conflict` while another backup of the database is being taken or
+        before the volume was first mounted.
+      responses:
+        "201":
+          description: The backup, being taken
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseBackup" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/database-backups:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+    get:
+      operationId: listDatabaseBackups
+      tags: [databases]
+      summary: Backups in the workspace, newest first, those of deleted databases included
+      parameters:
+        - name: database_id
+          in: query
+          description: Only the backups of this database.
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of backups
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseBackupPage" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/database-backups/{backup}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabaseBackupPath"
+    get:
+      operationId: getDatabaseBackup
+      tags: [databases]
+      responses:
+        "200":
+          description: The backup
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseBackup" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDatabaseBackup
+      tags: [databases]
+      summary: Delete a backup
+      description: Refused with `conflict` while a database is being restored from it.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/workspaces/{workspace}/artifacts:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
@@ -3983,6 +4225,16 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+    DatabasePath:
+      name: database
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DatabaseBackupPath:
+      name: backup
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     LogAfter:
       name: after
       in: query
@@ -5709,6 +5961,290 @@ components:
           items: { $ref: "#/components/schemas/Disk" }
         next_cursor: { type: string }
 
+    DatabaseName:
+      type: string
+      pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+
+    DatabaseEngine:
+      type: string
+      enum: [postgres, valkey]
+
+    DatabaseMode:
+      description: A durable database keeps its data on a volume; a cache keeps none.
+      type: string
+      enum: [durable, cache]
+
+    DatabasePhase:
+      description: >-
+        creating: the database has not served yet. starting: it served before
+        and its engine is starting again. failed: it will not serve without a
+        change; the status says why.
+      type: string
+      enum: [creating, starting, ready, stopping, stopped, failed]
+
+    DatabaseStatusReason:
+      type: string
+      enum:
+        - waiting_for_host
+        - host_failed
+        - waiting_for_volume
+        - previous_container_not_stopping
+        - volume_lost
+        - volume_failed
+        - start_failed
+        - restoring
+        - payment_required
+        - container_limit
+        - resizing
+        - engine_unsupported
+      x-enum-varnames:
+        - DatabaseWaitingForHost
+        - DatabaseHostFailed
+        - DatabaseWaitingForVolume
+        - DatabasePreviousContainerNotStopping
+        - DatabaseVolumeLost
+        - DatabaseVolumeFailed
+        - DatabaseStartFailed
+        - DatabaseRestoring
+        - DatabasePaymentRequired
+        - DatabaseContainerLimit
+        - DatabaseResizing
+        - DatabaseEngineUnsupported
+
+    DatabaseStatus:
+      type: object
+      required: [phase]
+      properties:
+        phase: { $ref: "#/components/schemas/DatabasePhase" }
+        reason:
+          allOf: [{ $ref: "#/components/schemas/DatabaseStatusReason" }]
+          description: Why it is not serving, or what is wrong with a ready one's volume.
+        message:
+          description: The reason in words, for people.
+          type: string
+        since:
+          description: When the wait or failure the reason names began.
+          type: string
+          format: date-time
+        retry_at:
+          description: When a failed host launch is tried again.
+          type: string
+          format: date-time
+
+    DatabaseVolume:
+      type: object
+      required: [size_gib, target_gib]
+      properties:
+        size_gib: { type: integer }
+        target_gib:
+          description: Larger than size_gib while the volume is growing.
+          type: integer
+
+    DatabaseConnection:
+      description: >-
+        How a workload of the workspace reaches the database. The host
+        resolves only inside the workspace's containers.
+      type: object
+      required: [host, port, url_secret, password_secret]
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        url_secret:
+          description: The workspace secret that holds the connection URL, password included.
+          type: string
+        password_secret:
+          description: The workspace secret that holds the password.
+          type: string
+
+    Database:
+      type: object
+      required:
+        [id, name, engine, major_version, mode, size, cpu_millis, memory_bytes, status, connection, workload_id, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { $ref: "#/components/schemas/DatabaseName" }
+        engine: { $ref: "#/components/schemas/DatabaseEngine" }
+        major_version: { type: integer }
+        mode: { $ref: "#/components/schemas/DatabaseMode" }
+        size:
+          description: The name of a DatabaseSize.
+          type: string
+        cpu_millis: { type: integer }
+        memory_bytes: { type: integer, format: int64 }
+        volume:
+          allOf: [{ $ref: "#/components/schemas/DatabaseVolume" }]
+          description: Absent for a cache.
+        status: { $ref: "#/components/schemas/DatabaseStatus" }
+        connection: { $ref: "#/components/schemas/DatabaseConnection" }
+        restored_from:
+          description: The backup the database was created from.
+          type: string
+          format: uuid
+        workload_id:
+          description: The workload that runs the engine.
+          type: string
+          format: uuid
+        container_id:
+          description: The container that runs the engine now, for getContainerMetrics.
+          type: string
+          format: uuid
+        created_at: { type: string, format: date-time }
+
+    CreateDatabaseRequest:
+      description: >-
+        An empty database names its engine. A database restored from a backup
+        names the backup instead and takes its engine from it; it is durable,
+        and its volume is at least the backup's size.
+      type: object
+      required: [name, size]
+      properties:
+        name: { $ref: "#/components/schemas/DatabaseName" }
+        size:
+          description: The name of a DatabaseSize.
+          type: string
+        engine: { $ref: "#/components/schemas/DatabaseEngine" }
+        mode:
+          allOf: [{ $ref: "#/components/schemas/DatabaseMode" }]
+          description: Durable when absent. Only Valkey runs as a cache.
+        volume_gib:
+          description: The options' default when absent; refused for a cache.
+          type: integer
+          format: int32
+        restore_from:
+          description: The id of a ready backup of the workspace.
+          type: string
+          format: uuid
+
+    UpdateDatabaseRequest:
+      type: object
+      minProperties: 1
+      properties:
+        size:
+          description: The name of a DatabaseSize.
+          type: string
+        volume_gib:
+          description: At least the volume's current size.
+          type: integer
+          format: int32
+
+    DatabaseDeletion:
+      type: object
+      properties:
+        final_backup_id:
+          description: The backup being taken of the deleted database.
+          type: string
+          format: uuid
+        kept_backup_id:
+          description: The earlier backup kept because no final backup could be taken.
+          type: string
+          format: uuid
+
+    DatabaseSize:
+      type: object
+      required: [name, cpu_millis, memory_bytes]
+      properties:
+        name: { type: string }
+        cpu_millis: { type: integer }
+        memory_bytes: { type: integer, format: int64 }
+
+    DatabaseEngineOption:
+      type: object
+      required: [engine, major_version, port]
+      properties:
+        engine: { $ref: "#/components/schemas/DatabaseEngine" }
+        major_version:
+          description: The version a new database of the engine runs.
+          type: integer
+        port: { type: integer }
+
+    DatabaseVolumeOptions:
+      type: object
+      required: [min_gib, max_gib, default_gib]
+      properties:
+        min_gib: { type: integer }
+        max_gib: { type: integer }
+        default_gib:
+          description: The volume of a durable database created without one.
+          type: integer
+
+    DatabaseUnavailableReason:
+      description: >-
+        no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes:
+        the workspace's connected AWS account does not let LazyCloud keep
+        database volumes. account_not_authorized: that account's connection
+        has no working authorization.
+      type: string
+      enum: [no_cloud_fleet, account_lacks_volumes, account_not_authorized]
+      x-enum-varnames: [DatabasesNoCloudFleet, DatabasesAccountLacksVolumes, DatabasesAccountNotAuthorized]
+
+    DatabaseOptions:
+      type: object
+      required: [available, sizes, engines, volume]
+      properties:
+        available:
+          description: Whether the workspace can create a database.
+          type: boolean
+        unavailable_reason:
+          allOf: [{ $ref: "#/components/schemas/DatabaseUnavailableReason" }]
+          description: Present when not available.
+        unavailable_message:
+          description: The reason in words, for people.
+          type: string
+        sizes:
+          description: Smallest first.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseSize" }
+        engines:
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseEngineOption" }
+        volume: { $ref: "#/components/schemas/DatabaseVolumeOptions" }
+
+    DatabasePage:
+      type: object
+      required: [databases]
+      properties:
+        databases:
+          type: array
+          items: { $ref: "#/components/schemas/Database" }
+        next_cursor: { type: string }
+
+    DatabaseBackupKind:
+      description: "final: taken when its database was deleted."
+      type: string
+      enum: [scheduled, manual, final]
+
+    DatabaseBackupState:
+      type: string
+      enum: [creating, ready, failed]
+
+    DatabaseBackup:
+      description: A backup outlives its database until it expires or is deleted.
+      type: object
+      required: [id, database_id, database_name, engine, major_version, kind, state, taken_at]
+      properties:
+        id: { type: string, format: uuid }
+        database_id: { type: string, format: uuid }
+        database_name: { $ref: "#/components/schemas/DatabaseName" }
+        engine: { $ref: "#/components/schemas/DatabaseEngine" }
+        major_version: { type: integer }
+        kind: { $ref: "#/components/schemas/DatabaseBackupKind" }
+        state: { $ref: "#/components/schemas/DatabaseBackupState" }
+        taken_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        bytes:
+          description: Present once the backup is ready.
+          type: integer
+          format: int64
+
+    DatabaseBackupPage:
+      type: object
+      required: [backups]
+      properties:
+        backups:
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseBackup" }
+        next_cursor: { type: string }
+
     Artifact:
       type: object
       required: [id, filename, content_type, size_bytes, state, created_at]
@@ -6672,7 +7208,7 @@ components:
       description: >-
         requests: endpoint or ASGI requests were recorded. A requests change
         counts one deployment's requests and names no resource.
-      enum: [apps, deployments, tasks, requests, containers, storage.secrets, storage.volumes, storage.disks, usage]
+      enum: [apps, deployments, tasks, requests, containers, storage.secrets, storage.volumes, storage.disks, usage, databases]
 
     ChangeKind:
       type: string
@@ -8334,9 +8870,11 @@ components:
     # Workloads: pods, devboxes, sandboxes, shells and SSH.
 
     PodKind:
-      description: A devbox is a pod reached over SSH whose root filesystem is a disk.
+      description: >-
+        A devbox is a pod reached over SSH whose root filesystem is a disk. A
+        database is the engine of a managed database; a deploy cannot name it.
       type: string
-      enum: [pod, devbox, sandbox]
+      enum: [pod, devbox, sandbox, database]
 
     PodRole:
       type: string
@@ -8382,6 +8920,24 @@ components:
           type: array
           maxItems: 10
           items: { type: string, maxLength: 64 }
+        database: { $ref: "#/components/schemas/PodDatabase" }
+
+    PodDatabase:
+      description: >-
+        What a managed database's engine runs as; the server sets it on a pod
+        of kind database, and a deploy cannot carry it.
+      type: object
+      required: [engine, size, durable]
+      properties:
+        engine: { $ref: "#/components/schemas/DatabaseEngine" }
+        size:
+          description: The name of a DatabaseSize.
+          type: string
+          minLength: 1
+          maxLength: 64
+        durable:
+          description: A durable database keeps its data on a block volume; a cache has none.
+          type: boolean
 
     HealthCheck:
       description: An HTTP GET that must answer 2xx or 3xx before the container takes traffic.

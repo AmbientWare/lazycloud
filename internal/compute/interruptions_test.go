@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -20,7 +21,7 @@ func TestInterruptedHostDrainsAtOnceAndIsPreemptedBeforeReclaim(t *testing.T) {
 	later := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib})
 	soon := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Market: compute.MarketSpot, Region: "us-east-2", CPU: 16000, Memory: 32 * gib,
 		InstanceID: "i-soon"})
-	ec2.add(fakeInstance{ID: "i-soon", State: "running"}, soon.String())
+	ec2.Add(ec2fake.Instance{ID: "i-soon", State: "running"}, soon.String())
 	running := runningAttempt(t, o.pool, dev, release, later)
 	starting := dbtest.One[uuid.UUID](t, o.pool, `insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3, 1, 1000, 1 << 28, now()) returning id`, dev, release, uuid.UUID(later))
@@ -83,7 +84,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'starting', $3
 	dbtest.Exec(t, o.pool, "update hosts set interruption_at = now() - make_interval(secs => $2) where id = $1",
 		uuid.UUID(soon), (compute.ReclaimGrace + time.Second).Seconds())
 	actuate(t, o)
-	if phase, _ := hostPhase(t, o.pool, soon); phase != string(compute.PhaseTerminating) || ec2.get("i-soon").State != "shutting-down" {
-		t.Fatalf("host the provider did not reclaim in time is %s with its instance %s, want terminating", phase, ec2.get("i-soon").State)
+	if phase, _ := hostPhase(t, o.pool, soon); phase != string(compute.PhaseTerminating) || ec2.Get("i-soon").State != "shutting-down" {
+		t.Fatalf("host the provider did not reclaim in time is %s with its instance %s, want terminating", phase, ec2.Get("i-soon").State)
 	}
 }

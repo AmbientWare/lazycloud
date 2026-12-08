@@ -25,7 +25,8 @@ import (
 var (
 	// ErrNotFound means the function or task does not exist in the
 	// workspace.
-	ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
+	ErrNotFound        error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
+	ErrSystemContainer error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
 	// ErrNotAccepting means the function is stopped or its app paused, so
 	// it admits no tasks.
 	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped or its app is paused"}

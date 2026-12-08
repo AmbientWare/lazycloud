@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/images"
@@ -27,13 +28,14 @@ type accountLoops struct {
 	images        *images.Images
 	storage       *storage.Storage
 	billing       *billing.Billing
+	databases     *databases.Databases
 	deliver       bool
 	emailWake     <-chan struct{}
 	deletionWake  <-chan struct{}
 	logger        *slog.Logger
 }
 
-func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.Images, store *storage.Storage, bill *billing.Billing, listener *database.Listener, logger *slog.Logger) (*accountLoops, func()) {
+func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.Images, store *storage.Storage, bill *billing.Billing, managed *databases.Databases, listener *database.Listener, logger *slog.Logger) (*accountLoops, func()) {
 	var sender *notifications.Resend
 	if key := os.Getenv("LAZYCLOUD_RESEND_API_KEY"); key != "" {
 		from := os.Getenv("LAZYCLOUD_RESEND_FROM")
@@ -53,6 +55,7 @@ func newAccountLoops(pool *pgxpool.Pool, exec *execution.Execution, im *images.I
 		images:        im,
 		storage:       store,
 		billing:       bill,
+		databases:     managed,
 		deliver:       sender != nil,
 		emailWake:     emailWake,
 		deletionWake:  deletionWake,
@@ -90,6 +93,10 @@ func (a *accountLoops) deleteWorkspaces(ctx context.Context) (more bool) {
 		progressed(ctx)
 		if err := a.images.ReleaseWorkspace(ctx, ws.ID); err != nil {
 			a.logger.ErrorContext(ctx, "release workspace builds", "workspace", ws.Name, "error", err)
+			continue
+		}
+		if _, err := a.databases.DeleteWorkspaceDatabases(ctx, ws.ID); err != nil {
+			a.logger.ErrorContext(ctx, "delete workspace databases", "workspace", ws.Name, "error", err)
 			continue
 		}
 		live, err := a.execution.StopWorkspace(ctx, ws.ID)

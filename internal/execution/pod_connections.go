@@ -68,7 +68,9 @@ type InternalPod struct {
 
 var internalLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$`)
 
-func internalName(app, pod string) (string, bool) {
+// InternalName is the name the containers of a workspace reach an app's pod
+// by, or false when either label cannot be part of a name.
+func InternalName(app, pod string) (string, bool) {
 	app, pod = strings.ToLower(app), strings.ToLower(pod)
 	if !internalLabel.MatchString(app) || !internalLabel.MatchString(pod) {
 		return "", false
@@ -142,7 +144,7 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 	}
 	named := map[key]int{}
 	for _, row := range pods {
-		if name, ok := internalName(row.App, row.Name); ok {
+		if name, ok := InternalName(row.App, row.Name); ok {
 			named[key{row.WorkspaceID, name}]++
 		}
 	}
@@ -152,7 +154,7 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 		for uuid.UUID(out[at].Workspace) != row.WorkspaceID {
 			at++
 		}
-		name, ok := internalName(row.App, row.Name)
+		name, ok := InternalName(row.App, row.Name)
 		if !ok || named[key{row.WorkspaceID, name}] > 1 {
 			unnamed = append(unnamed, row.Name+"."+row.App)
 			continue

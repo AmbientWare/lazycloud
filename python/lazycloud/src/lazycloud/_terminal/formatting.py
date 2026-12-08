@@ -72,6 +72,11 @@ def timestamp(value: datetime) -> str:
     return localized.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def cpus(cpu_millis: int) -> str:
+    count = cpu_millis / 1000
+    return f"{int(count) if count.is_integer() else count} CPU"
+
+
 def duration(seconds: float) -> str:
     total = max(0, int(seconds))
     if total < 60:

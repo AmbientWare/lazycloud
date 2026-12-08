@@ -107,6 +107,11 @@ type Config struct {
 	// OCIRuntime is the Docker runtime name, runc locally and runsc in
 	// production.
 	OCIRuntime string
+	// DatabaseHost makes this the host of one managed database: it runs
+	// database containers only, under runc whatever OCIRuntime says, because
+	// the machine is the tenant boundary there and a database's fsync
+	// failures must reach its engine.
+	DatabaseHost bool
 	// AllowPrivilegedDocker lets docker_enabled containers run privileged
 	// under a runtime other than runsc. They hold the host kernel's full
 	// privilege there, so no tenant rule holds for them: they can remove
@@ -151,8 +156,9 @@ type Config struct {
 	// CommitAfter is how long a session must stay open before a release on
 	// trial counts as working and is committed; DefaultCommitAfter in
 	// production.
-	CommitAfter time.Duration
-	clock       sleepClock
+	CommitAfter  time.Duration
+	clock        sleepClock
+	blockDevices string
 }
 
 // Agent owns one host's connection and containers.
@@ -223,6 +229,9 @@ type Agent struct {
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.DatabaseHost {
+		cfg.OCIRuntime = runtimeRunc
 	}
 	for _, dir := range []string{cfg.StateDir, filepath.Join(cfg.StateDir, "containers"), filepath.Join(cfg.StateDir, "sources")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -646,7 +655,7 @@ var (
 )
 
 func peerAddress(cfg Config, route string) string {
-	if cfg.GeeseFSPath == "" || route == "" {
+	if cfg.GeeseFSPath == "" || route == "" || cfg.DatabaseHost {
 		return ""
 	}
 	return net.JoinHostPort(route, strconv.Itoa(hostproto.VolumePeerPort))

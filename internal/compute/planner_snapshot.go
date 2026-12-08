@@ -78,12 +78,14 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 
 type fleetRead struct {
 	offerRead
-	atLossSpent int64
-	pending     []PendingDemandRow
-	markets     map[string]storedMarket
-	accounts    []account
-	batchWaits  map[string]time.Duration
-	unreadable  []error
+	atLossSpent    int64
+	pending        []PendingDemandRow
+	targets        map[uuid.UUID]DatabaseHostTargetsRow
+	launchFailures map[uuid.UUID]launchFailures
+	markets        map[string]storedMarket
+	accounts       []account
+	batchWaits     map[string]time.Duration
+	unreadable     []error
 }
 
 func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.Time) (fleetRead, error) {
@@ -108,6 +110,22 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 	}
 	if r.pending, err = q.PendingDemand(ctx, demandBatch); err != nil {
 		return r, fmt.Errorf("read pending demand: %w", err)
+	}
+	targets, err := q.DatabaseHostTargets(ctx)
+	if err != nil {
+		return r, fmt.Errorf("read what databases ask of their hosts: %w", err)
+	}
+	r.targets = make(map[uuid.UUID]DatabaseHostTargetsRow, len(targets))
+	for _, t := range targets {
+		r.targets[t.HostID] = t
+	}
+	failures, err := q.DatabaseLaunchFailures(ctx, DatabaseLaunchFailuresParams{WindowSeconds: launchMemory.Seconds()})
+	if err != nil {
+		return r, fmt.Errorf("read database host launch failures: %w", err)
+	}
+	r.launchFailures = make(map[uuid.UUID]launchFailures, len(failures))
+	for _, f := range failures {
+		r.launchFailures[f.DatabaseID] = launchFailures{count: int(f.Failures), last: f.FailedAt}
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
 		SampleSize: demandBatch, QuietSeconds: p.Batch.Quiet.Seconds(), MaxSeconds: p.Batch.Max.Seconds(),
@@ -237,15 +255,25 @@ type pendingGroup struct {
 	group      DemandGroup
 }
 
-func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, error) {
+func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, error) {
 	var out []pendingGroup
+	var databases []databaseDemand
 	for _, r := range rows {
+		if r.DatabaseID != nil {
+			for n, id := range r.Ids {
+				databases = append(databases, databaseDemand{
+					connection: r.ConnectionID, container: id, database: *r.DatabaseID, size: r.DatabaseSize, since: r.Created[n],
+					region: r.Region, at: volumePlace{region: r.VolumeRegion, zone: r.VolumeZone},
+				})
+			}
+			continue
+		}
 		if r.Machine != "" {
 			continue
 		}
 		var gpus []string
 		if err := json.Unmarshal(r.Gpus, &gpus); err != nil {
-			return nil, fmt.Errorf("decode the GPUs pending containers ask for: %w", err)
+			return nil, nil, fmt.Errorf("decode the GPUs pending containers ask for: %w", err)
 		}
 		g := pendingGroup{connection: r.ConnectionID, group: DemandGroup{Need: Requirement{
 			Region: r.Region, Zone: r.Zone, Preemptible: r.Preemptible, GPUs: gpus, GPUCount: int(r.GpuCount),
@@ -261,7 +289,7 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, error) {
 		}
 		out = append(out, g)
 	}
-	return out, nil
+	return out, databases, nil
 }
 
 func recentShapesParams(p Policy) RecentShapesParams {

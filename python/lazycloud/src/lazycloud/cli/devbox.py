@@ -11,6 +11,7 @@ from typer.main import get_group
 
 from lazycloud._shared.ssh import SSH_HOST_LIST_LIMIT
 from lazycloud._terminal.cards import notice_card, result_card
+from lazycloud._terminal.formatting import cpus
 from lazycloud.agent_harness import AGENT_INSTALLATIONS, AgentHarness
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.output import (
@@ -24,7 +25,7 @@ from lazycloud.cli.control import workloads
 from lazycloud.cli.disks import disk_failure
 from lazycloud.cli.ssh import AppOption, WorkspaceOption, cancel_devbox_start, ssh_connection
 from lazycloud.clients.workloads import WorkloadsClient
-from lazycloud.contracts.api import Devbox, DevboxPhase, DevboxState, PodRole, Resources, SshHost
+from lazycloud.contracts.api import Devbox, DevboxPhase, DevboxState, PodRole, SshHost
 from lazycloud.session.agent_login import LoginOutcome, login_agent
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.session.ssh import run_ssh
@@ -226,7 +227,7 @@ def status(
         view=result_card(
             {
                 "phase": box.phase.value,
-                "cpu": _cpus(resources),
+                "cpu": cpus(resources.cpu_millis),
                 "memory": _mebibytes(resources.memory_mib),
                 "disk": (
                     humanize_bytes(box.disk.size_bytes)
@@ -318,11 +319,6 @@ def _wait_running(client: WorkloadsClient, host: SshHost, box: Devbox) -> Devbox
             time.sleep(CONNECTING_POLL_SECONDS)
             box = client.devbox(host.app, host.pod)
     return box
-
-
-def _cpus(resources: Resources) -> str:
-    cpus = resources.cpu_millis / 1000
-    return f"{int(cpus) if cpus.is_integer() else cpus} CPU"
 
 
 def _mebibytes(value: int) -> str:

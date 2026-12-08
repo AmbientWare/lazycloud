@@ -150,7 +150,9 @@ where b.balance_nanos - b.accrued_nanos <= 0 and a.complimentary_since is null
       where o.user_id = b.user_id and o.role = 'owner'
         and (exists (select 1 from volumes v where v.workspace_id = o.workspace_id and v.state = 'active')
              or exists (select 1 from disks d where d.workspace_id = o.workspace_id and d.state = 'active')
-             or exists (select 1 from artifacts r where r.workspace_id = o.workspace_id))
+             or exists (select 1 from artifacts r where r.workspace_id = o.workspace_id)
+             or exists (select 1 from block_volumes k where k.workspace_id = o.workspace_id and k.delete_requested_at is null)
+             or exists (select 1 from block_volume_snapshots k where k.workspace_id = o.workspace_id and k.state = 'ready'))
   )
 limit $1
 on conflict do nothing

@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -131,6 +132,14 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 			port, pass := failingHealthCheck(t)
 			return &hostproto.PodProcess{Health: &hostproto.HealthCheck{Path: "healthz", Port: int32(port)}}, pass
 		},
+		"health command": func(t *testing.T) (*hostproto.PodProcess, func()) {
+			passing := filepath.Join(t.TempDir(), "passing")
+			return &hostproto.PodProcess{Health: &hostproto.HealthCheck{Command: []string{"test", "-e", passing}}}, func() {
+				if err := os.WriteFile(passing, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
 	}
 	for name, gate := range gates {
 		t.Run(name, func(t *testing.T) {
@@ -155,6 +164,57 @@ func TestPodIsReadyOnceItsPortAnswersAndDrainStopsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPodCommandGetsItsStopSignalOnEveryStop(t *testing.T) {
+	stops := map[string]func(*testing.T, *harness, *linkConn){
+		"drain": func(t *testing.T, h *harness, c *linkConn) {
+			c.drain(t)
+			if err := h.exitResult(t); err != nil {
+				t.Fatalf("drained pod returned %v", err)
+			}
+		},
+		"supervisor stop": func(t *testing.T, h *harness, _ *linkConn) {
+			h.cancel()
+			if err := h.exitResult(t); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stopped supervisor returned %v", err)
+			}
+		},
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			clean := filepath.Join(t.TempDir(), "clean")
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configurePod(t, &hostproto.PodProcess{
+				Command:    []string{"sh", "-c", `trap "" TERM; trap 'sleep 3; : > "$0"; exit 0' INT; echo started; sleep 100`, clean},
+				StopSignal: "INT", StopGraceSeconds: int32(testkit.WaitLimit.Seconds()),
+			}, "")
+			c.until(t, said("", "started"))
+			stop(t, h, c)
+			if _, err := os.Stat(clean); err != nil {
+				t.Fatalf("the command did not shut down cleanly: %v", err)
+			}
+		})
+	}
+}
+
+func TestPodThatFailsItsHealthCommandAfterReadyIsReportedUnhealthy(t *testing.T) {
+	answering := filepath.Join(t.TempDir(), "answering")
+	if err := os.WriteFile(answering, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startSupervisor(t)
+	c := h.accept()
+	c.configurePod(t, &hostproto.PodProcess{
+		Command: []string{"sleep", "100"},
+		Health:  &hostproto.HealthCheck{Command: []string{"test", "-e", answering}, IntervalSeconds: 1, Failures: 2},
+	}, "")
+	c.until(t, isReady)
+	if err := os.Remove(answering); err != nil {
+		t.Fatal(err)
+	}
+	c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetUnhealthy() != nil })
 }
 
 func TestIdlePodServesTheControlAPIUntilDrained(t *testing.T) {

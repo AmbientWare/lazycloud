@@ -59,6 +59,9 @@ type Config struct {
 	// GrantAckWait is how long a host may take to confirm a storage grant
 	// before it is sent again; GrantAckWait in production.
 	GrantAckWait time.Duration
+	// ResizeAckWait is how long a host may take to grow a block volume's
+	// filesystem before it is asked again; ResizeAckWait in production.
+	ResizeAckWait time.Duration
 	// PodTicketKey verifies the tickets the edge signs for pod connections
 	// between hosts; every session hands it to its host.
 	PodTicketKey ed25519.PublicKey
@@ -85,6 +88,9 @@ type Config struct {
 func (c Config) Validate() error {
 	if c.GrantAckWait <= 0 {
 		return fmt.Errorf("hostsession: the grant acknowledgement wait must be positive, not %s", c.GrantAckWait)
+	}
+	if c.ResizeAckWait <= 0 {
+		return fmt.Errorf("hostsession: the resize acknowledgement wait must be positive, not %s", c.ResizeAckWait)
 	}
 	if len(c.PodTicketKey) != ed25519.PublicKeySize {
 		return errors.New("hostsession: the pod ticket key must be an Ed25519 public key")
@@ -236,6 +242,8 @@ func (s *Server) grpcError(ctx context.Context, err error) error {
 		return status.Error(codes.PermissionDenied, "the join token is invalid, used or expired")
 	case errors.As(err, &refused):
 		return status.Error(codes.PermissionDenied, refused.Error())
+	case errors.Is(err, compute.ErrHostRole):
+		return status.Error(codes.PermissionDenied, "the agent's database host setting does not match what the host was launched for")
 	case errors.Is(err, execution.ErrStaleAttempt):
 		return status.Error(codes.FailedPrecondition, "the attempt is no longer running on this container")
 	case errors.Is(err, execution.ErrNotAssigned):

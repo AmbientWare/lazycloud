@@ -62,7 +62,7 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	srv, err := hostsession.NewServer(compute.NewCompute(pool, e, compute.Config{}), e, store, im,
 		database.NewListener(pool, logger, database.ChannelImageBuild), hostsession.Config{
 			TouchInterval: time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
-			GrantAckWait: hostsession.GrantAckWait, PodTicketKey: podTickets,
+			GrantAckWait: hostsession.GrantAckWait, ResizeAckWait: hostsession.ResizeAckWait, PodTicketKey: podTickets,
 		}, logger)
 	if err != nil {
 		t.Fatal(err)

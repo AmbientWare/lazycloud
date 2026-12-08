@@ -46,7 +46,7 @@ from apps a
 join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id
 cross join lateral jsonb_array_elements_text(coalesce(r.spec -> 'secrets', '[]'::jsonb)) as s(name)
-where a.workspace_id = @workspace_id and a.state <> 'deleted' and w.desired_state = 'active'
+where a.workspace_id = @workspace_id and a.state <> 'deleted' and not a.system and w.desired_state = 'active'
   and s.name = any(@names::text[])
 order by a.name, w.kind, w.name;
 

@@ -1,0 +1,277 @@
+---
+title: "Databases"
+description: "Managed Postgres and Valkey on their own machines, reached by name from your workloads."
+---
+
+A managed database is Postgres or Valkey, which speaks the Redis protocol, on
+a machine of its own. LazyCloud runs the engine, keeps it up, backs it up once
+a day, and hands your workloads its connection URL as a secret. It fits app
+data, queues, sessions, and caches. For data you can't lose, see
+[an outside service](#use-an-outside-service-for-data-you-cant-lose).
+
+## Postgres
+
+Save this as `shop.py`:
+
+```python
+import os
+
+from lazycloud import App, Image, Postgres
+
+app = App("shop")
+db = Postgres("shop")
+
+
+@app.function(
+    image=Image().add_python_packages(["psycopg[binary]"]),
+    databases=[db],
+)
+def add_note(body: str) -> int:
+    import psycopg
+
+    with psycopg.connect(os.environ[db.url_secret], connect_timeout=10) as connection:
+        connection.execute("create table if not exists notes (body text)")
+        connection.execute("insert into notes values (%s)", (body,))
+        return connection.execute("select count(*) from notes").fetchone()[0]
+```
+
+Create the database and call the function. `--wait` returns once the database
+is ready:
+
+```bash
+uv run lazycloud database create shop --engine postgres --wait
+uv run lazycloud run shop:add_note "first note"
+```
+
+The call prints the number of notes. `Postgres("shop")` only names the
+database. A deploy or a run creates a declared database the workspace doesn't
+have yet, so `database create` is optional. The workload connects once the
+database is ready, and `db.wait()` blocks until then. An existing database
+keeps the size and disk it has.
+
+`Postgres("shop", size="medium", disk="50Gi")` picks a [size](#sizes) and a
+disk. Left out, the size is `small` and the disk is the platform's default.
+
+## Valkey
+
+`Valkey` takes the same arguments. With `cache=True` it has no disk and starts
+empty after a restart, which fits data you can rebuild. Save this as
+`hits.py`:
+
+```python
+import os
+
+from lazycloud import App, Image, Valkey
+
+app = App("hits")
+cache = Valkey("hits", cache=True)
+
+
+@app.function(image=Image().add_python_packages(["valkey"]), databases=[cache])
+def count_hit(page: str) -> int:
+    import valkey
+
+    client = valkey.Valkey.from_url(os.environ[cache.url_secret], socket_timeout=5)
+    return client.incr(f"hits:{page}")
+```
+
+```bash
+uv run lazycloud database create hits --engine valkey --cache --wait
+uv run lazycloud run hits:count_hit home
+```
+
+Without `cache=True`, Valkey keeps its data on a disk like Postgres does. A
+[map](/concepts/queues-maps#map) covers simple shared keys and values without
+a database at all.
+
+## Connect from a workload
+
+`databases=[db]` on a function, endpoint, pod, devbox, or sandbox gives that
+workload two [secrets](/concepts/secrets) as environment variables. For a
+database named `shop` they are `LAZYCLOUD_DB_SHOP_URL`, the connection URL
+with the password in it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen in the
+name becomes an underscore. `db.url_secret` and `db.password_secret` return
+the two names.
+
+The URL points at `shop.db.internal` and the engine's port, which
+`lazycloud database get shop` shows. That name resolves only inside the
+workspace's containers, and the connection stays inside the platform. A
+database has no public address, so your own machine reaches it through a
+workload, such as a [devbox](/concepts/dev-machines) that lists it.
+
+A workload with `block_network=True` or an `allow_list` can't reach a
+database by name in this version.
+
+Each container opens its own connections. With an
+[autoscaler](/concepts/scaling#more-containers), a small pool in each
+container keeps the total under the database's limit.
+
+## Sizes
+
+| Size | CPU | Memory |
+| --- | --- | --- |
+| `small` | 1 | 8 GiB |
+| `medium` | 2 | 16 GiB |
+| `large` | 4 | 32 GiB |
+
+These are the sizes today, and one CPU is one physical core.
+`uv run lazycloud database options` prints the current sizes, the engine
+versions and ports, and the smallest, largest, and default disk. It also says
+whether your workspace can have a database, and why not when it can't.
+
+`db.resize("medium")` or `lazycloud database resize` moves a database to
+another size, which restarts its engine. `db.grow("50Gi")` or
+`lazycloud database grow` enlarges the disk while the database runs. A disk
+never shrinks.
+
+## What you get
+
+- A dedicated machine that isn't preempted. The database runs until you stop
+  it, and `stop` keeps its disk and backups.
+- A backup every day and one whenever you ask. See
+  [Backups and restore](#backups-and-restore).
+- The engine's output through `lazycloud database logs`.
+- Capacity in LazyCloud's AWS or in your
+  [connected AWS account](/platform/compute#your-own-aws-account), where the
+  database's disk and backups are EBS volumes and snapshots in that account.
+  Joined machines don't run databases.
+
+Not offered: replicas and failover, point-in-time recovery, a public address,
+and sleeping when idle. While a failed machine is replaced, the database is
+unreachable.
+
+A database whose engine fails to start three times in a row, or whose disk
+can't be attached, shows `failed` with the reason and gives up its machine.
+`lazycloud database start` tries again.
+
+A workspace with an app named `db` can't create a database, because both
+would claim the `db.internal` names.
+
+## Backups and restore
+
+LazyCloud takes one backup of each durable database a day and keeps the
+latest. A manual backup replaces it once ready:
+
+```bash
+uv run lazycloud database backup create shop
+uv run lazycloud database backup list shop
+```
+
+A restore always makes a new database, so the original keeps running while
+you check the copy:
+
+```bash
+uv run lazycloud database backup restore BACKUP_ID shop-restored
+```
+
+The new database has its own name and its own two secrets, and a workload
+moves to it by listing it in `databases=`.
+
+Deleting a database takes a final backup first. `backup list` shows it after
+the database is gone, and it stays, and bills, until you delete it with
+`backup delete`. `--no-final-backup` skips it and removes the database's
+earlier backups too. A cache has nothing to back
+up.
+
+The same operations exist in Python:
+
+```python
+from lazycloud import Postgres
+
+db = Postgres("shop")
+latest = db.backups()[0]
+restored = Postgres("shop-restored").restore(latest.id)
+print(restored.status.phase)
+```
+
+This runs on your machine against the selected workspace, and it needs a
+backup whose state is `ready`. `db.backup()` takes one. `get`, `wait`,
+`start`, `stop`, `resize`, `grow`, `delete`, and `logs` work the same way, and the
+[CLI reference](/cli/databases) lists the matching commands.
+
+## Pricing
+
+A database bills like an always-on pod with the same CPU and memory, plus its
+disk and its backup storage, and
+[Plans and pricing](/platform/plans#compute-pricing) has the rates.
+
+A database's disk counts toward the plan's cap on
+[disks](/concepts/disks#pricing), so a database with a disk needs a paid
+plan. A cache has no disk and runs on any plan.
+
+## Use an outside service for data you can't lose
+
+A managed database here has one machine, one disk, and a daily backup. If the
+disk is lost, the latest backup is what remains, and it can be a day old.
+PlanetScale runs Postgres and Redis Cloud runs Redis with replicas and
+point-in-time recovery. The connection URL they give
+you goes in a secret, and each workload that lists the secret reads it from
+its environment:
+
+```python
+import os
+
+from lazycloud import App, Image, Secret
+
+app = App("shop")
+database_url = Secret("DATABASE_URL")
+
+
+@app.function(
+    image=Image().add_python_packages(["psycopg[binary]"]),
+    secrets=[database_url.name],
+)
+def count_orders() -> int:
+    import psycopg
+
+    with psycopg.connect(os.environ[database_url.name], connect_timeout=10) as connection:
+        return connection.execute("select count(*) from orders").fetchone()[0]
+```
+
+```bash
+uv run lazycloud secret create DATABASE_URL "$DATABASE_URL"
+```
+
+The [weekly reports example](/examples/weekly-reports) reads Postgres this way.
+A few things hold from the LazyCloud side:
+
+- The connection crosses the public internet, so it needs TLS. That is
+  `sslmode=require` or stricter in a Postgres URL, and a `rediss://` URL for
+  Redis.
+- LazyCloud's own capacity is in the United States today, so a provider region
+  there keeps queries short.
+- A container's outbound address changes with the machine it runs on. An IP
+  allow-list on the provider side can't match it, so access rests on TLS and
+  the credentials in the URL.
+
+## Run your own in a pod
+
+A [pod](/concepts/pods) with a [disk](/concepts/disks) runs any database
+image, which fits an engine or an extension the managed databases don't have:
+
+```python
+from lazycloud import App, Disk, Image, Secret
+
+app = App("shop")
+password = Secret("POSTGRES_PASSWORD")
+
+db = app.pod(
+    name="db",
+    image=Image.from_registry("postgres:17"),
+    ports={"postgres": 5432},
+    env={"PGDATA": "/var/lib/postgresql/data/pgdata"},
+    secrets=[password.name],
+    disks=[Disk("shop-db", size="20Gi", mount_path="/var/lib/postgresql/data")],
+    memory="1Gi",
+    keep_warm=-1,
+    preemptible=False,
+    authorized=True,
+)
+```
+
+Other workloads reach it at `db.shop.internal:5432`, the name a deployed pod
+has [inside its workspace](/concepts/pods#reach-a-pod-from-your-other-workloads).
+You run the backups and upgrades yourself. LazyCloud copies the disk's changes
+to your workspace's storage every two minutes, so a machine failure can lose
+up to the last two minutes of writes. [Disks](/concepts/disks) covers how the
+disk persists and bills.

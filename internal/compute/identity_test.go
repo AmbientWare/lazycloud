@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
 
@@ -44,14 +45,14 @@ func TestCloudHostEnrollsOnceWithItsInstanceIdentity(t *testing.T) {
 		"ASIAOTHER":    {"111122223333", "arn:aws:sts::111122223333:assumed-role/lazycloud-node/i-0fff0000aaaa11112"},
 		"ASIAACCOUNT":  {"444455556666", "arn:aws:sts::444455556666:assumed-role/lazycloud-node/" + enrollingInstance},
 	}
-	emulator.on("GetCallerIdentity", func(call awsCall) awsReply {
+	emulator.On("GetCallerIdentity", func(call ec2fake.Call) ec2fake.Reply {
 		key, _, _ := strings.Cut(call.Form.Get("X-Amz-Credential"), "/")
 		if call.Host != "sts.us-east-2.amazonaws.com" || call.Header.Get(compute.HostIDHeader) == "" {
-			return queryError(http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match")
+			return ec2fake.QueryError(http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match")
 		}
 		signer, ok := signers[key]
 		if !ok {
-			return queryError(http.StatusForbidden, "InvalidClientTokenId", "The security token included in the request is invalid")
+			return ec2fake.QueryError(http.StatusForbidden, "InvalidClientTokenId", "The security token included in the request is invalid")
 		}
 		session := signer[1][strings.LastIndex(signer[1], "/")+1:]
 		return callerIdentityReply(signer[0], signer[1], "AROA3XFRBF535EXAMPLE:"+session)
@@ -61,12 +62,12 @@ func TestCloudHostEnrollsOnceWithItsInstanceIdentity(t *testing.T) {
 
 	refuse := func(name string, proof compute.IdentityProof, sent bool) {
 		t.Helper()
-		before := len(emulator.calls("GetCallerIdentity"))
+		before := len(emulator.Calls("GetCallerIdentity"))
 		var refused *compute.IdentityError
 		if _, _, err := o.compute.EnrollCloud(ctx, host, proof, report); !errors.As(err, &refused) {
 			t.Errorf("%s: %v, want IdentityError", name, err)
 		}
-		if after := len(emulator.calls("GetCallerIdentity")); (after > before) != sent {
+		if after := len(emulator.Calls("GetCallerIdentity")); (after > before) != sent {
 			t.Errorf("%s: sent to STS %v, want %v", name, after > before, sent)
 		}
 	}

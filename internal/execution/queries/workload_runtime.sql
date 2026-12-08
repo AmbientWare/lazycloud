@@ -1,5 +1,6 @@
 -- name: ContainerAuthority :one
-select c.state, c.workspace_id, w.name as workspace_name, w.state as workspace_state
+select c.state, c.workspace_id, w.name as workspace_name, w.state as workspace_state,
+       in_system_app(c) as system
 from containers c
 join workspaces w on w.id = c.workspace_id
 where c.id = @id and c.host_id = @host_id;
@@ -42,4 +43,4 @@ select lc_webhook_event(a.workspace_id, a.name, 'workload.failed', jsonb_build_o
 from releases r
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
-where r.id = @release_id;
+where r.id = @release_id and not a.system;

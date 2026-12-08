@@ -50,3 +50,13 @@ from container_logs l
 where l.container_id = @container_id and l.id > @after
 order by l.id
 limit @max_entries;
+
+-- name: ReleaseLogTail :one
+select coalesce(min(t.id), 0)::bigint as first
+from (
+    select l.id from containers c
+    join container_logs l on l.container_id = c.id
+    where c.release_id = @release_id::uuid
+    order by l.id desc
+    limit @tail
+) t;

@@ -77,3 +77,12 @@ where o.user_id = @owner_id and o.role = 'owner' and i.expires_at > now()
       join users u on u.id = m.user_id
       where o2.user_id = @owner_id and o2.role = 'owner' and lower(u.email) = i.email
   );
+
+-- name: WorkspaceDeclaredStorage :one
+select (select coalesce(sum(k.size_bytes), 0) from disks k
+        where k.workspace_id = @workspace_id and k.state = 'active')::bigint as disk_bytes,
+       (select coalesce(sum(v.target_gib::bigint * 1073741824), 0)
+        from block_volumes v
+        left join databases d on d.block_volume_id = v.id
+        where v.workspace_id = @workspace_id and v.delete_requested_at is null
+          and (sqlc.narg(except_database)::uuid is null or d.id is distinct from sqlc.narg(except_database)::uuid))::bigint as volume_bytes;

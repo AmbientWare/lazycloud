@@ -204,7 +204,7 @@ func imagesConfig() images.Config {
 // instrumentation, which makes conversion many times slower.
 func convertImages(ctx context.Context, pool *pgxpool.Pool) error {
 	started := time.Now()
-	spec, err := json.Marshal(convert.Spec{Database: pool.Config().ConnString(), Store: objectStore, Images: imagesConfig(), Python: pythonVersion}) //nolint:staticcheck // imagesConfig leaves ECR nil, the one field JSON cannot hold.
+	spec, err := json.Marshal(convert.Spec{Database: pool.Config().ConnString(), Store: objectStore, Images: imagesConfig(), Python: pythonVersion}) //nolint:staticcheck // objectStore and imagesConfig leave their AWS configs nil, the fields JSON cannot hold.
 	if err != nil {
 		return err
 	}
@@ -304,7 +304,7 @@ func startServer(t *testing.T, opts serverOptions) *platform {
 	}
 	hosts, err := hostsession.NewServer(p.compute, p.execution, p.storage, p.images, listener, hostsession.Config{
 		TouchInterval: 5 * time.Second, LayerLifetime: hostsession.LayerLifetime, ReplicaRecheck: hostsession.ReplicaRecheck,
-		GrantAckWait: hostsession.GrantAckWait, PodTicketKey: podTickets, Secrets: vault, ContainerAPI: containerAPI, Tracer: tel.Tracer(), SSH: sshKeys,
+		GrantAckWait: hostsession.GrantAckWait, ResizeAckWait: hostsession.ResizeAckWait, PodTicketKey: podTickets, Secrets: vault, ContainerAPI: containerAPI, Tracer: tel.Tracer(), SSH: sshKeys,
 	}, logger)
 	if err != nil {
 		t.Fatal(err)

@@ -22,6 +22,9 @@ var (
 	// ErrUnknownHost means the host credential matches no enrolled host, or
 	// the host is retired.
 	ErrUnknownHost = errors.New("unknown host")
+	// ErrHostRole means an agent's database host setting differs from what
+	// its host was launched for.
+	ErrHostRole = errors.New("host role mismatch")
 	// ErrNotFound means the requested compute resource does not exist.
 	ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 )

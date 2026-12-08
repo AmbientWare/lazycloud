@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/edge"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -48,6 +49,7 @@ type Owners struct {
 	Schedules     *schedules.Schedules
 	Billing       *billing.Billing
 	Compute       *compute.Compute
+	Databases     *databases.Databases
 	Observability *observability.Observability
 	Changes       *observability.Changes
 	// Listener must listen on Channels.

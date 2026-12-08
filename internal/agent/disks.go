@@ -474,6 +474,7 @@ func (a *Agent) releaseLoop(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		a.releaseLeases(ctx)
+		a.releaseBlockVolumes(ctx)
 		select {
 		case <-ctx.Done():
 			return

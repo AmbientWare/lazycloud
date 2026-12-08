@@ -18,7 +18,9 @@ repository applies `platform-core`, `github` and `platform-deployment`
 first. A change to `deploy/ami` runs Node images from main and lands a PR
 updating `LAZYCLOUD_FLEET_IMAGES`. A host on an image without the
 `runsc-docker` runtime refuses `docker_enabled` containers and says so in its
-preflight checks.
+preflight checks. Database volumes and snapshots use the fleet account's
+default EBS key. A customer managed default key carries the tag
+`lazycloud:fleet` with the fleet name, or the scheduler cannot use it.
 
 ## Settings and secrets
 
@@ -43,9 +45,10 @@ the operator writes and Terraform only reads. All variables carry the
 | `TCP_DNS_API_TOKEN` (DNS edit on the zone) | operator document | cert-manager |
 | Listen addresses, `PUBLIC_URL`, `EDGE_URL`, `EDGE_TCP_URL`, `EDGE_TCP_CERT`/`_KEY`, `AGENT_SERVER_ADDR`, `INSTALL_URL`, `CLIENT_RELEASE_VERSION`, `IMAGE_TEMPLATE`, `DRAIN_DELAY`, telemetry | chart | server; the scheduler takes `AGENT_SERVER_ADDR` and `INSTALL_URL` for user data |
 | Object store, workspace buckets, ECR registry and host role, Cloudflare zone, fleet account, networks, node role and instance profile, `AWS_REGION` | values | server, scheduler |
-| `FLEET_IMAGES`, `FLEET_MAX_HOSTS`, `LOG_FORMAT` | env file | server, scheduler |
+| `FLEET_IMAGES`, `FLEET_MAX_HOSTS`, `FLEET_MAX_DATABASE_HOSTS` (20 when unset), `LOG_FORMAT` | env file | server, scheduler |
 | `AGENT_DIST_DIR` | server image | server |
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |
+| `DATABASE_HOST=1` (agent `--database-host`) | launcher user data, on a database's host only | agent on fleet hosts |
 | `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes | node image | agent on fleet hosts |
 
 AWS credentials come from Pod Identity, ECR logins included. `deploy/check.sh`
@@ -94,3 +97,8 @@ document in us-east-1 and the account's GitHub OIDC provider.
   It launches paid instances. `TestRealSTSVerifiesASignedHostHeader` runs
   under the same tag with `LAZYCLOUD_STS_ACCEPTANCE_PROFILE`. `default-test`
   serves only the connected-account checks.
+- Managed database acceptance runs under the same tag against a deployed
+  stack whose fleet launches database hosts, from a machine that reaches the
+  stack's upload URLs:
+  `LAZYCLOUD_TEST_ENDPOINT=<api url> LAZYCLOUD_TEST_TOKEN=<token> LAZYCLOUD_TEST_WORKSPACE=<id> LAZYCLOUD_EC2_ACCEPTANCE_FLEET=<fleet name> LAZYCLOUD_EC2_ACCEPTANCE_REGION=<region> go test -tags cloudaccount -timeout 30m ./acceptance/databasecheck`.
+  It creates paid database hosts and terminates one of them.

@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable, Iterator
 from functools import partial
 from itertools import islice
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import typer
 
@@ -18,9 +18,11 @@ from lazycloud.cli.components.output import (
     write_stream,
 )
 from lazycloud.cli.control import api_session
-from lazycloud.contracts.api import LogEntry
+from lazycloud.contracts.api import ContainerLogEntry, LogEntry
 from lazycloud.session.deployment import resolve_deployment
 from lazycloud.session.task import follow_log_stream
+
+EntryT = TypeVar("EntryT", LogEntry, ContainerLogEntry)
 
 
 def logs(
@@ -70,6 +72,25 @@ def logs(
             selected_workspace,
             parse_id(container_id, "--container-id"),
         )
+    print_logs(
+        ctx,
+        open_stream,
+        lines=lines,
+        show_timestamp=show_timestamp,
+        follow=follow,
+        max_events=max_events,
+    )
+
+
+def print_logs(
+    ctx: typer.Context,
+    open_stream: Callable[..., Iterator[EntryT]],
+    *,
+    lines: int,
+    show_timestamp: bool,
+    follow: bool,
+    max_events: int,
+) -> None:
     if follow:
         entries = follow_log_stream(
             lambda after: open_stream(after=after, tail=None if after else lines, follow=True)
@@ -91,9 +112,9 @@ def logs(
         _write_entry(entry, show_timestamp=show_timestamp)
 
 
-def _write_entry(entry: LogEntry, *, show_timestamp: bool) -> None:
+def _write_entry(entry: LogEntry | ContainerLogEntry, *, show_timestamp: bool) -> None:
     line = f"[{entry.time.isoformat()}] {entry.data}" if show_timestamp else entry.data
     write_stream(line if line.endswith("\n") else f"{line}\n")
 
 
-__all__ = ["logs"]
+__all__ = ["logs", "print_logs"]

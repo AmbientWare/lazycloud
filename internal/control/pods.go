@@ -37,6 +37,10 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	switch {
 	case !p.Kind.Valid():
 		return invalid(fmt.Sprintf("unknown pod kind %q", p.Kind))
+	case (p.Database != nil) != (p.Kind == apitypes.PodKindDatabase):
+		return invalid("pod.database describes a managed database's engine, which a pod of kind database has and no other")
+	case p.Database != nil && !p.Database.Engine.Valid():
+		return invalid(fmt.Sprintf("unknown database engine %q", p.Database.Engine))
 	case spec.Handler != nil:
 		return invalid("a pod runs its command, not a handler")
 	case spec.Http != nil:
@@ -104,13 +108,16 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 			return invalid("a devbox is reached over SSH, not raw TCP")
 		}
 		if out.Placement == nil || out.Placement.Preemptible == nil {
-			placement := apitypes.Placement{}
-			if out.Placement != nil {
-				placement = *out.Placement
-			}
-			placement.Preemptible = new(false)
-			out.Placement = &placement
+			onDemand(out)
 		}
+	case apitypes.PodKindDatabase:
+		if len(pick.Value(spec.Volumes)) > 0 || len(pick.Value(spec.Disks)) > 0 {
+			return invalid("a database keeps its data on its own volume and mounts no volumes or disks")
+		}
+		p.Ssh, p.Tcp = new(false), new(false)
+		out.Authorized = new(true)
+		out.Autoscaler.MaxContainers = new(1)
+		onDemand(out)
 	case apitypes.PodKindSandbox:
 		if *p.Tcp || *p.Ssh {
 			return invalid("a sandbox serves its ports over HTTP; tcp and ssh apply to pods")
@@ -132,6 +139,15 @@ func resolvePod(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	}
 	out.Pod = &p
 	return nil
+}
+
+func onDemand(out *apitypes.WorkloadSpec) {
+	placement := apitypes.Placement{}
+	if out.Placement != nil {
+		placement = *out.Placement
+	}
+	placement.Preemptible = new(false)
+	out.Placement = &placement
 }
 
 func resolveDisks(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {

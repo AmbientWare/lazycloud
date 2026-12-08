@@ -1,8 +1,9 @@
 -- name: UpsertApp :one
 -- The update locks the live app row, so deploys of one app run one at a time.
-insert into apps (workspace_id, name, state)
-values (@workspace_id, @name, 'active')
+insert into apps (workspace_id, name, state, system)
+values (@workspace_id, @name, 'active', @system)
 on conflict (workspace_id, name) where state <> 'deleted' do update set name = excluded.name
+where apps.system = excluded.system
 returning id, name, state, created_at;
 
 -- name: RegisteredSources :many

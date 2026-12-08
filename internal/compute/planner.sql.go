@@ -18,6 +18,7 @@ with sample as (
     select c.created_at, c.workspace_id, c.release_id, c.image_build_id, c.state, c.capacity_host_id, c.billing_owner
     from containers c
     where c.id > (select uuidv7(- make_interval(secs => $4::float8)))
+      and not exists (select 1 from databases d where d.workload_id = c.workload_id)
     order by c.id desc
     limit $3
 ), recent as (
@@ -85,6 +86,112 @@ func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]Batch
 	return items, nil
 }
 
+const databaseHostTargets = `-- name: DatabaseHostTargets :many
+select h.id as host_id,
+       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
+       coalesce(bv.region, '')::text as region,
+       coalesce(bv.zone, '')::text as zone,
+       greatest(h.phase_at, ran.stopped_at)::timestamptz as idle_since
+from hosts h
+left join databases d on d.id = h.database_id and d.deleted_at is null
+left join workloads w on w.id = d.workload_id
+left join releases r on r.id = w.active_release_id
+left join block_volumes bv on bv.id = d.block_volume_id
+left join lateral (select max(c.stopped_at) as stopped_at from containers c where c.host_id = h.id) ran on true
+where h.provider = 'aws' and h.database_id is not null
+  and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready')
+order by h.id
+`
+
+type DatabaseHostTargetsRow struct {
+	HostID    uuid.UUID
+	Size      string
+	Region    string
+	Zone      string
+	IdleSince time.Time
+}
+
+func (q *Queries) DatabaseHostTargets(ctx context.Context) ([]DatabaseHostTargetsRow, error) {
+	rows, err := q.db.Query(ctx, databaseHostTargets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabaseHostTargetsRow
+	for rows.Next() {
+		var i DatabaseHostTargetsRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Size,
+			&i.Region,
+			&i.Zone,
+			&i.IdleSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const databaseLaunchFailures = `-- name: DatabaseLaunchFailures :many
+select h.database_id::uuid as database_id, count(*)::int as failures, max(h.phase_at)::timestamptz as failed_at,
+       (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,
+       (array_agg(h.phase_message order by h.phase_at desc))[1]::text as message
+from hosts h
+where h.database_id is not null and h.failure is not null and h.phase in ('terminating', 'failed')
+  and ($1::uuid[] is null or h.database_id = any($1::uuid[]))
+  and h.phase_at > now() - make_interval(secs => $2::float8)
+  and not exists (select 1 from containers c where c.host_id = h.id)
+  and not exists (
+      select 1 from hosts g
+      where g.database_id = h.database_id and g.id > h.id and exists (select 1 from containers c where c.host_id = g.id)
+  )
+group by h.database_id
+`
+
+type DatabaseLaunchFailuresParams struct {
+	DatabaseIds   []uuid.UUID
+	WindowSeconds float64
+}
+
+type DatabaseLaunchFailuresRow struct {
+	DatabaseID uuid.UUID
+	Failures   int32
+	FailedAt   time.Time
+	Failure    string
+	Message    string
+}
+
+func (q *Queries) DatabaseLaunchFailures(ctx context.Context, arg DatabaseLaunchFailuresParams) ([]DatabaseLaunchFailuresRow, error) {
+	rows, err := q.db.Query(ctx, databaseLaunchFailures, arg.DatabaseIds, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabaseLaunchFailuresRow
+	for rows.Next() {
+		var i DatabaseLaunchFailuresRow
+		if err := rows.Scan(
+			&i.DatabaseID,
+			&i.Failures,
+			&i.FailedAt,
+			&i.Failure,
+			&i.Message,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const drainHosts = `-- name: DrainHosts :many
 update hosts h
 set phase = 'draining', capacity_state = 'draining', capacity_reason = $1, reserve_mode = null,
@@ -103,6 +210,40 @@ type DrainHostsParams struct {
 
 func (q *Queries) DrainHosts(ctx context.Context, arg DrainHostsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, drainHosts, arg.Reason, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endUnplacedHosts = `-- name: EndUnplacedHosts :many
+update hosts h
+set phase = 'terminating', failure = 'unknown', phase_message = $1, phase_at = now(), state = 'retired',
+    token_hash = null, updated_at = now()
+where h.id = any($2::uuid[]) and h.phase = 'ready'
+  and not exists (select 1 from containers c where c.host_id = h.id and c.state <> 'stopped')
+returning h.id
+`
+
+type EndUnplacedHostsParams struct {
+	Message string
+	Ids     []uuid.UUID
+}
+
+func (q *Queries) EndUnplacedHosts(ctx context.Context, arg EndUnplacedHostsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, endUnplacedHosts, arg.Message, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -213,16 +354,17 @@ func (q *Queries) HostWaitTrace(ctx context.Context, hostID *uuid.UUID) (string,
 const insertRequestedHosts = `-- name: InsertRequestedHosts :exec
 insert into hosts (id, name, state, kind, provider, connection_id, phase, phase_message, cpu_millis, memory_bytes,
                    gpu_type, gpu_count, region, availability_zone, availability_zone_id, instance_type, market,
-                   hourly_micros, reserve_mode, replaces, holds_cpu_millis, holds_memory_bytes, holds_disks, margin_waived)
+                   hourly_micros, reserve_mode, replaces, holds_cpu_millis, holds_memory_bytes, holds_disks, margin_waived,
+                   database_id)
 select v.id, 'lazycloud-' || split_part(v.id::text, '-', 5), 'offline', v.kind, 'aws', v.connection_id, 'requested',
        'Waiting for the machine to be launched', v.cpu_millis, v.memory_bytes, v.gpu_type, v.gpu_count, v.region,
        v.availability_zone, v.availability_zone_id, v.instance_type, v.market, v.hourly_micros, v.reserve_mode,
-       v.replaces, v.holds_cpu_millis, v.holds_memory_bytes, v.holds_disks, v.margin_waived
+       v.replaces, v.holds_cpu_millis, v.holds_memory_bytes, v.holds_disks, v.margin_waived, v.database_id
 from jsonb_to_recordset($1::jsonb) as v(
     id uuid, kind text, connection_id uuid, cpu_millis bigint, memory_bytes bigint, gpu_type text, gpu_count integer,
     region text, availability_zone text, availability_zone_id text, instance_type text, market text,
     hourly_micros bigint, reserve_mode text, replaces uuid, holds_cpu_millis bigint,
-    holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean)
+    holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean, database_id uuid)
 `
 
 func (q *Queries) InsertRequestedHosts(ctx context.Context, hosts []byte) error {
@@ -249,8 +391,8 @@ func (q *Queries) LockFleet(ctx context.Context) (LockFleetRow, error) {
 
 const pendingDemand = `-- name: PendingDemand :many
 with batch as (
-    select c.id, c.workspace_id, c.release_id, c.image_build_id, c.cpu_millis, c.memory_bytes, c.capacity_host_id, c.traceparent,
-           c.purpose, c.created_at
+    select c.id, c.workspace_id, c.release_id, c.workload_id, c.image_build_id, c.cpu_millis, c.memory_bytes, c.capacity_host_id,
+           c.traceparent, c.purpose, c.created_at
     from containers c
     where c.state = 'pending'
     order by c.created_at
@@ -266,6 +408,10 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes,
        coalesce(b.purpose = 'serve' and release_packs(r.spec), false)::bool as packs,
+       d.id as database_id,
+       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as database_size,
+       coalesce(bv.region, '')::text as volume_region,
+       coalesce(bv.zone, '')::text as volume_zone,
        array_agg(b.id order by b.id)::uuid[] as ids,
        array_agg(coalesce(b.capacity_host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[]
            as bought,
@@ -277,7 +423,10 @@ left join workspaces ws on ws.id = b.workspace_id and ib.mirror is not true
 left join releases r on r.id = b.release_id
 cross join lateral (select volume_read_bytes(b.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = b.workspace_id and vb.bytes is not null
-group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+left join databases d on d.workload_id = b.workload_id
+left join block_volumes bv on bv.id = d.block_volume_id
+where d.deleted_at is null
+group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
 order by 4, 5, 6, 2 desc, 3 desc
 `
 
@@ -295,6 +444,10 @@ type PendingDemandRow struct {
 	ReadRegion   *string
 	ReadBytes    int64
 	Packs        bool
+	DatabaseID   *uuid.UUID
+	DatabaseSize string
+	VolumeRegion string
+	VolumeZone   string
 	Ids          []uuid.UUID
 	Bought       []uuid.UUID
 	Traceparents []string
@@ -324,6 +477,10 @@ func (q *Queries) PendingDemand(ctx context.Context, batchSize int32) ([]Pending
 			&i.ReadRegion,
 			&i.ReadBytes,
 			&i.Packs,
+			&i.DatabaseID,
+			&i.DatabaseSize,
+			&i.VolumeRegion,
+			&i.VolumeZone,
 			&i.Ids,
 			&i.Bought,
 			&i.Traceparents,
@@ -388,7 +545,7 @@ select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_s
        h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.hourly_micros,
        h.interruption_at, h.reserve_mode, h.hibernation_configured, h.spot_request_id, h.image_evidence,
        h.prepared_agent_version, h.rollout_bucket, h.updating_until, h.replaces,
-       h.rightsize_refused_at, h.hands_back_at, h.stopped_at,
+       h.rightsize_refused_at, h.hands_back_at, h.stopped_at, h.database_id,
        coalesce(h.start_refused_at > now() - make_interval(secs => $1::float8), false)::bool as start_refused,
        coalesce(used.cpu, 0)::bigint as used_cpu, coalesce(used.memory, 0)::bigint as used_memory,
        coalesce(used.gpus, 0)::int as used_gpus, coalesce(used.containers, 0)::int as containers,
@@ -456,6 +613,7 @@ type PlannerHostsRow struct {
 	RightsizeRefusedAt    *time.Time
 	HandsBackAt           *time.Time
 	StoppedAt             *time.Time
+	DatabaseID            *uuid.UUID
 	StartRefused          bool
 	UsedCpu               int64
 	UsedMemory            int64
@@ -514,6 +672,7 @@ func (q *Queries) PlannerHosts(ctx context.Context, cooldownSeconds float64) ([]
 			&i.RightsizeRefusedAt,
 			&i.HandsBackAt,
 			&i.StoppedAt,
+			&i.DatabaseID,
 			&i.StartRefused,
 			&i.UsedCpu,
 			&i.UsedMemory,
@@ -551,6 +710,7 @@ with recent as (
                c.release_id, c.workspace_id
         from containers c
         where c.id > (select uuidv7(- make_interval(secs => $1::float8)))
+          and not exists (select 1 from databases d where d.workload_id = c.workload_id)
         order by c.id desc
         limit $2
     ) c

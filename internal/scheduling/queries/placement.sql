@@ -14,7 +14,7 @@ select pg_try_advisory_xact_lock(hashtextextended('placement', 0))::bool;
 -- and the host whose frame cache likely holds one of its disks. GPU work
 -- may take room it evicts, so only CPU work must fit the largest free host.
 select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.connection_id,
-       q.machine,
+       q.machine, q.database_id,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
        coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
@@ -33,18 +33,20 @@ select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.conne
        coalesce(q.purpose = 'serve' and release_packs(r.spec), false)::bool as packs
 from (
     select p.id, p.workspace_id, p.release_id, p.image_build_id, p.purpose, p.cpu_millis, p.memory_bytes, p.connection_id,
-           p.machine, p.bought, p.turn, p.created_at
+           p.machine, p.database_id, p.bought, p.turn, p.created_at
     from (
         select c.id, c.workspace_id, c.release_id, c.image_build_id, c.purpose, c.cpu_millis, c.memory_bytes, c.created_at,
-               cw.connection_id, c.capacity_host_id as bought,
+               cw.connection_id, c.capacity_host_id as bought, db.id as database_id,
                coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
                row_number() over (partition by c.workspace_id order by c.created_at, c.id) as turn
         from containers c
         left join releases r on r.id = c.release_id
         left join image_builds b on b.id = c.image_build_id
         left join workspaces cw on cw.id = c.workspace_id and b.mirror is not true
+        left join databases db on db.id = database_of(c.workload_id)
         where c.state = 'pending'
-          and (c.gpu_count > 0 or c.cpu_millis <= @max_free_cpu_millis and c.memory_bytes <= @max_free_memory_bytes)
+          and (c.gpu_count > 0 or db.id is not null
+               or c.cpu_millis <= @max_free_cpu_millis and c.memory_bytes <= @max_free_memory_bytes)
     ) p
     where (case
                when p.machine <> '' then 'machine:' || p.workspace_id::text || ':' || p.machine
@@ -76,10 +78,13 @@ order by c.host_id, run.started_at is not null, run.started_at desc, c.id;
 -- The state check loses to a planner that stopped the container meanwhile.
 -- Hosts are locked FOR SHARE and must still take work, so an assignment
 -- either commits before host loss, a drain or a removal touches the host's
--- containers, or skips a host that one of them changed meanwhile. The host
--- decides what billing prices: its GPU model and whose machine it is.
+-- containers, or skips a host that one of them changed meanwhile. A host
+-- bound to a database takes only that database's container, and such a
+-- container goes nowhere else: every check that a container is assigned to
+-- the calling host then means that one database. The host decides what
+-- billing prices: its GPU model and whose machine it is.
 with online as (
-    select h.id, h.kind, h.gpu_type from hosts h
+    select h.id, h.kind, h.gpu_type, h.database_id from hosts h
     where h.id = any(@host_ids::uuid[]) and h.state = 'online' and h.phase = 'ready'
       and h.capacity_state = 'available'
     for share of h
@@ -95,4 +100,5 @@ set state = 'starting', host_id = a.host_id, assigned_at = now(), capacity_wait 
 from (select unnest(@ids::uuid[]) as id, unnest(@host_ids::uuid[]) as host_id) a
 join online on online.id = a.host_id
 where c.id = a.id and c.state = 'pending'
+  and online.database_id is not distinct from database_of(c.workload_id)
 returning c.id, c.host_id, c.release_id, c.created_at, c.traceparent;

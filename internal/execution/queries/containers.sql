@@ -1,5 +1,5 @@
 -- name: LockContainer :one
-select id, release_id, image_build_id, state, host_id from containers where id = @id for update;
+select id, release_id, image_build_id, state, host_id, volume_wait_at, volume_ready_at, ready_at from containers where id = @id for update;
 
 -- name: StopContainer :exec
 update containers
@@ -22,7 +22,18 @@ select exists (
 )::bool;
 
 -- name: CountStartFailure :one
-update releases set start_failures = start_failures + 1 where id = @id returning start_failures;
+update releases
+set start_failures = case when @final::bool then greatest(start_failures + 1, @start_failure_limit::int) else start_failures + 1 end
+where id = @id
+returning start_failures;
+
+-- name: ClearServedDatabaseStartFailures :exec
+update releases r
+set start_failures = 0
+from containers c
+where c.id = @container_id and r.id = c.release_id and r.start_failures <> 0
+  and database_of(r.workload_id) is not null
+  and c.ready_at <= now() - make_interval(secs => @steady_seconds::float8);
 
 -- name: LockStoppedReleases :many
 select r.id, r.start_failures, r.load_error, last_stop.stopped_at, coalesce(last_stop.reason, '')::text as reason

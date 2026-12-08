@@ -173,6 +173,15 @@ export const workspaceQueryKeys = {
         ...(path ? [path] : []),
       ] as const,
   },
+  databases: {
+    root: (workspace: string) => [...workspaceRoot(workspace), "databases"] as const,
+    options: (workspace: string) => [...workspaceRoot(workspace), "databases", "options"] as const,
+    list: (workspace: string) => [...workspaceRoot(workspace), "databases", "list"] as const,
+    detail: (workspace: string, databaseId: string) =>
+      [...workspaceRoot(workspace), "databases", "detail", databaseId] as const,
+    backups: (workspace: string, databaseId: string | null) =>
+      [...workspaceRoot(workspace), "databases", "backups", databaseId] as const,
+  },
   collections: {
     list: (workspace: string, kind: CollectionKind) =>
       [...workspaceRoot(workspace), "collections", kind] as const,

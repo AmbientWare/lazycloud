@@ -74,7 +74,7 @@ func TestFilesystemImagesMustLandInTheWorkspaceRepository(t *testing.T) {
 		{"docker.io/library/busybox@sha256:" + digest, false},
 		{"127.0.0.1:1/lazycloud/filesystems/" + uuid.UUID(ws).String() + "@sha256:" + digest, true},
 	} {
-		request, err := h.execution.CreateFilesystemImage(t.Context(), ws, container)
+		request, err := h.execution.CreateFilesystemImage(t.Context(), execution.CallerUser, ws, container)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +112,7 @@ func TestNetworkChangesWaitForTheHost(t *testing.T) {
 			select workspace_id, release_id, workload_id, 'starting', host_id, 1, 1000, 1 << 28, now() from containers where id = $1 returning id`, uuid.UUID(container))
 		done := make(chan error, 1)
 		go func() {
-			_, err := h.execution.SetNetwork(t.Context(), h.listener, ws, container, execution.NetworkPolicy{Block: true, Allow: []string{}})
+			_, err := h.execution.SetNetwork(t.Context(), h.listener, execution.CallerUser, ws, container, execution.NetworkPolicy{Block: true, Allow: []string{}})
 			done <- err
 		}()
 		var update *hostproto.UpdateNetwork

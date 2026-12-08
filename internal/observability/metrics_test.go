@@ -151,7 +151,7 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	if err := f.obs.RecordStartup(t.Context(), host, container, restated); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.exec.StopContainer(t.Context(), f.workspace, container); err != nil {
+	if _, err := f.exec.StopContainer(t.Context(), execution.CallerUser, f.workspace, container); err != nil {
 		t.Fatal(err)
 	}
 

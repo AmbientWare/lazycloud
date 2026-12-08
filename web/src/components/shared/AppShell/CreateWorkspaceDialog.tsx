@@ -3,13 +3,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 
 import { ActionError } from "@/components/shared/ActionError";
+import { RadioOption } from "@/components/shared/RadioOption";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { currentSessionQueryOptions } from "@/lib/queries/auth";
 import { awsConnectionQueryOptions } from "@/lib/queries/compute";
 import { createWorkspace } from "@/lib/queries/workspace";
-import { cn } from "@/lib/utils";
 
 const CREATE_WORKSPACE_MUTATION_KEY = ["workspaces", "create"];
 
@@ -69,13 +69,12 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
           {readyConnection ? (
             <fieldset className="flex flex-col gap-1.5" disabled={create.isPending}>
               <legend className="text-xs font-medium text-muted-foreground">Location</legend>
-              <LocationOption
+              <RadioOption
                 selected={location === "lazycloud"}
                 onSelect={() => setLocation("lazycloud")}
                 title="LazyCloud"
-                detail=""
               />
-              <LocationOption
+              <RadioOption
                 selected={location === "aws"}
                 onSelect={() => setLocation("aws")}
                 title={`AWS account ${readyConnection.account_id}`}
@@ -101,33 +100,5 @@ export function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
         </form>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function LocationOption({
-  selected,
-  onSelect,
-  title,
-  detail,
-}: {
-  selected: boolean;
-  onSelect: () => void;
-  title: string;
-  detail: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
-      className={cn(
-        "rounded-md border px-3 py-2 text-left text-xs transition-colors",
-        selected ? "border-foreground/40 bg-muted" : "border-border hover:bg-muted/50",
-      )}
-    >
-      <span className="block font-medium">{title}</span>
-      {detail ? <span className="block text-muted-foreground">{detail}</span> : null}
-    </button>
   );
 }

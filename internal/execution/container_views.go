@@ -153,8 +153,11 @@ func containerFrom(row ContainerViewsRow) Container {
 // starting, ready or draining one drains, and its running attempts end as
 // lost and retry by policy, so its host stops it without waiting for them.
 // Planning starts a replacement when the release still has work.
-func (e *Execution) StopContainer(ctx context.Context, workspace identity.WorkspaceID, id ContainerID) (Container, error) {
+func (e *Execution) StopContainer(ctx context.Context, caller Caller, workspace identity.WorkspaceID, id ContainerID) (Container, error) {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		if err := admitCaller(ctx, e.queries.WithTx(tx), caller, workspace, id); err != nil {
+			return err
+		}
 		return e.stopContainer(ctx, tx, workspace, id, stopCause{exit: "stopped by request", lost: "the container was stopped by request"})
 	})
 	if err != nil {

@@ -123,6 +123,7 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 		t.Fatalf("a 50%% rollout reached %d of 40 hosts", reached)
 	}
 	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(updating))
+	dbtest.ServingServer(t, o.pool)
 	stale, err := compute.StaleHosts(ctx, o.pool, nil, 100)
 	if err != nil {
 		t.Fatal(err)

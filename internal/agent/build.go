@@ -113,6 +113,10 @@ func (a *Agent) startBuild(spec *hostproto.StartContainer) {
 	}
 	a.mu.Unlock()
 	c.report()
+	if !known && a.cfg.DatabaseHost {
+		c.exited(&hostproto.ContainerExit{Reason: hostproto.ExitReason_EXIT_REASON_START_FAILED, Message: errWorkloadOnDatabaseHost.Error()})
+		return
+	}
 	if !known {
 		a.goOwned(func(ctx context.Context) {
 			c.runBuild(ctx, spec)

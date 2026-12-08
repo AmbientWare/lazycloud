@@ -113,7 +113,7 @@ func (e *Execution) ReadyContainers(ctx context.Context, workload uuid.UUID) ([]
 func (e *Execution) PlanServing(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]ServingReleasesRow, error) {
-			return q.ServingReleases(ctx, ServingReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: startFailureLimit})
+			return q.ServingReleases(ctx, ServingReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
 		},
 		func(r ServingReleasesRow) ReleaseShape { return r.ReleaseShape }, e.planServing)
 }

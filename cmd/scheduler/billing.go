@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/storage"
@@ -16,6 +17,7 @@ type billingLoops struct {
 	billing   *billing.Billing
 	execution *execution.Execution
 	storage   *storage.Storage
+	databases *databases.Databases
 	logger    *slog.Logger
 }
 
@@ -49,7 +51,14 @@ func (b *billingLoops) retain(ctx context.Context) {
 	for _, account := range expired {
 		remaining := false
 		for _, ws := range account.Workspaces {
+			engines, err := b.databases.DeleteUnfundedDatabases(ctx, identity.WorkspaceID(ws))
+			if err != nil {
+				b.logger.ErrorContext(ctx, "delete unfunded databases", "workspace_id", ws, "error", err)
+				remaining = true
+				continue
+			}
 			deleted, err := b.storage.DeleteUnfunded(ctx, identity.WorkspaceID(ws))
+			deleted += engines
 			if err != nil {
 				b.logger.ErrorContext(ctx, "delete unfunded data", "workspace_id", ws, "error", err)
 				remaining = true

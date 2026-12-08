@@ -19,6 +19,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -56,6 +57,8 @@ type session struct {
 	region       string
 	again        chan struct{}
 	starts       map[execution.ContainerID]*pendingStart
+	databaseHost bool
+	resizes      map[string]*volumeResize
 }
 
 const anyPayload = ""
@@ -142,7 +145,8 @@ func (s *Server) Session(stream grpc.BidiStreamingServer[hostproto.HostMessage, 
 			running: slices.Compact(slices.Sorted(slices.Values(hello.GetRunningPlatformImages()))),
 			granted: map[string]layerGrant{}, failed: map[string]platformFailure{},
 		},
-		starts: map[execution.ContainerID]*pendingStart{}, namesStale: true}
+		starts: map[execution.ContainerID]*pendingStart{}, namesStale: true,
+		databaseHost: hello.GetDatabaseHost(), resizes: map[string]*volumeResize{}}
 	defer sess.builds.set(s.listener)
 	defer sess.replicas.set(s.listener)
 	defer func() {
@@ -300,6 +304,7 @@ func (sess *session) handle(ctx context.Context, msg *hostproto.HostMessage) err
 		return nil
 	case *hostproto.HostMessage_Ack:
 		sess.grantAcked(body.Ack.GetCommandId())
+		sess.resizeAcked(body.Ack.GetCommandId())
 		return nil
 	case *hostproto.HostMessage_Hello:
 		return status.Error(codes.InvalidArgument, "Hello is only the first message")
@@ -338,7 +343,7 @@ func (sess *session) syncCommands(ctx context.Context) error {
 	var references []string
 	for _, start := range commands.Start {
 		if !sess.sent["start:"+start.Container.String()] {
-			if pull, err := sess.imagePull(sess.startContext(ctx, start), cache, start.Workspace, start.Spec.Image); err == nil {
+			if pull, err := sess.imagePull(sess.startContext(ctx, start), cache, start); err == nil {
 				references = append(references, pull.Reference)
 			}
 		}
@@ -404,6 +409,9 @@ func (sess *session) syncCommands(ctx context.Context) error {
 		return err
 	}
 	if err := sess.refreshGrants(ctx); err != nil {
+		return err
+	}
+	if err := sess.syncBlockVolumes(ctx); err != nil {
 		return err
 	}
 	if err := sess.refreshLayers(ctx, cache); err != nil {
@@ -518,7 +526,10 @@ func (sess *session) send(msg *hostproto.ServerMessage) error {
 
 func (sess *session) startMessage(ctx context.Context, cache *syncCache, id string, start execution.StartCommand) (*hostproto.ServerMessage, layerGrant, error) {
 	s := sess.server
-	image, err := sess.imagePull(ctx, cache, start.Workspace, start.Spec.Image)
+	if err := databaseStartRefusal(start); err != nil {
+		return nil, layerGrant{}, err
+	}
+	image, err := sess.imagePull(ctx, cache, start)
 	if err != nil {
 		return nil, layerGrant{}, err
 	}
@@ -526,11 +537,21 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	if err != nil {
 		return nil, layerGrant{}, err
 	}
-	url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)
-	if err != nil {
-		return nil, layerGrant{}, err
-	}
+	var source *hostproto.Source
+	var blockVolume *hostproto.BlockVolumeMount
 	version := string(start.Spec.Image.PythonVersion)
+	if isDatabase(start.Spec) {
+		version = ""
+		if d := start.Spec.Pod.Database; d != nil && d.Durable {
+			blockVolume = &hostproto.BlockVolumeMount{MountPath: databases.VolumeMount}
+		}
+	} else {
+		url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)
+		if err != nil {
+			return nil, layerGrant{}, err
+		}
+		source = &hostproto.Source{Sha256: start.Source.String(), Url: url}
+	}
 	env := map[string]string{}
 	if start.Spec.Environment != nil {
 		env = *start.Spec.Environment
@@ -585,7 +606,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		ImageAuth:     registryAuthOut(image.Auth),
 		ImagePlatform: image.Platform,
 		PythonVersion: version,
-		Source:        &hostproto.Source{Sha256: start.Source.String(), Url: url},
+		Source:        source,
 		Resources: &hostproto.Resources{
 			CpuMillis: int64(start.CPUMillis), MemoryBytes: start.MemoryBytes, MountReserveBytes: start.MountReserveBytes,
 			CpuLimitMillis: int64(start.CPULimitMillis), MemoryLimitBytes: start.MemoryLimitBytes,
@@ -598,6 +619,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		Restore:        restore,
 		Checkpointable: checkpointable,
 		Disks:          disksOut(start.Spec),
+		BlockVolume:    blockVolume,
 		Http:           http,
 		Environment:    env,
 		Volumes:        volumes,
@@ -679,6 +701,10 @@ func reportIn(c *hostproto.ContainerReport) (execution.ContainerReport, error) {
 		report.Phase = execution.ReportExited
 		exit := exitIn(c.GetExit())
 		report.Exit = &exit
+	case hostproto.ContainerPhase_CONTAINER_PHASE_WAITING_FOR_VOLUME:
+		report.Phase = execution.ReportWaitingForVolume
+	case hostproto.ContainerPhase_CONTAINER_PHASE_UNHEALTHY:
+		report.Phase = execution.ReportUnhealthy
 	case hostproto.ContainerPhase_CONTAINER_PHASE_UNSPECIFIED:
 		return execution.ContainerReport{}, status.Error(codes.InvalidArgument, "a container report needs a phase")
 	}
@@ -740,6 +766,7 @@ func startFailure(err error) (string, bool) {
 	var unreadable *secrets.UnreadableError
 	var unconvertible *images.ConversionError
 	var refused *storageRefusal
+	var unrunnable *databaseSpecError
 	switch {
 	case err == nil:
 		return "", false
@@ -753,6 +780,8 @@ func startFailure(err error) (string, bool) {
 		return unconvertible.Error(), true
 	case errors.As(err, &refused):
 		return refused.reason, true
+	case errors.As(err, &unrunnable):
+		return unrunnable.Error(), true
 	}
 	return "", false
 }

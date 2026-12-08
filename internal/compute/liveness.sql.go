@@ -12,23 +12,70 @@ import (
 	"github.com/google/uuid"
 )
 
+const beatServer = `-- name: BeatServer :exec
+with expired as (
+    delete from server_heartbeats where seen_at < now() - interval '1 day'
+)
+insert into server_heartbeats (server_id, serving_since, seen_at)
+values ($1, now(), now())
+on conflict (server_id) do update
+set seen_at = now(),
+    serving_since = case
+        when server_heartbeats.seen_at > now() - make_interval(secs => $2::float8) then server_heartbeats.serving_since
+        else now()
+    end
+`
+
+type BeatServerParams struct {
+	ServerID     uuid.UUID
+	FreshSeconds float64
+}
+
+func (q *Queries) BeatServer(ctx context.Context, arg BeatServerParams) error {
+	_, err := q.db.Exec(ctx, beatServer, arg.ServerID, arg.FreshSeconds)
+	return err
+}
+
+const deleteServerHeartbeat = `-- name: DeleteServerHeartbeat :exec
+delete from server_heartbeats where server_id = $1
+`
+
+func (q *Queries) DeleteServerHeartbeat(ctx context.Context, serverID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteServerHeartbeat, serverID)
+	return err
+}
+
 const markHostLost = `-- name: MarkHostLost :execrows
 update hosts
 set state = 'lost'
 where id = $1
   and state = 'online'
-  and last_seen_at < now() - make_interval(secs => $2::float8)
+  and last_seen_at < now() - make_interval(secs => case when database_id is null then $2::float8 else $3::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
+  and exists (
+      select 1 from server_heartbeats s
+      where s.seen_at > now() - make_interval(secs => $4::float8)
+        and s.serving_since < now() - make_interval(secs => $5::float8)
+  )
 `
 
 type MarkHostLostParams struct {
-	ID             uuid.UUID
-	TimeoutSeconds float64
+	ID                     uuid.UUID
+	TimeoutSeconds         float64
+	DatabaseTimeoutSeconds float64
+	HeartbeatSeconds       float64
+	ServingSeconds         float64
 }
 
 func (q *Queries) MarkHostLost(ctx context.Context, arg MarkHostLostParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markHostLost, arg.ID, arg.TimeoutSeconds)
+	result, err := q.db.Exec(ctx, markHostLost,
+		arg.ID,
+		arg.TimeoutSeconds,
+		arg.DatabaseTimeoutSeconds,
+		arg.HeartbeatSeconds,
+		arg.ServingSeconds,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -39,19 +86,27 @@ const staleHosts = `-- name: StaleHosts :many
 select id, last_seen_at
 from hosts
 where state = 'online'
-  and last_seen_at < now() - make_interval(secs => $1::float8)
+  and last_seen_at < now() - make_interval(secs => case when database_id is null then $1::float8 else $2::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
-  and (last_seen_at, id) > ($2::timestamptz, $3::uuid)
+  and exists (
+      select 1 from server_heartbeats s
+      where s.seen_at > now() - make_interval(secs => $3::float8)
+        and s.serving_since < now() - make_interval(secs => $4::float8)
+  )
+  and (last_seen_at, id) > ($5::timestamptz, $6::uuid)
 order by last_seen_at, id
-limit $4
+limit $7
 `
 
 type StaleHostsParams struct {
-	TimeoutSeconds float64
-	AfterSeenAt    time.Time
-	AfterID        uuid.UUID
-	BatchSize      int32
+	TimeoutSeconds         float64
+	DatabaseTimeoutSeconds float64
+	HeartbeatSeconds       float64
+	ServingSeconds         float64
+	AfterSeenAt            time.Time
+	AfterID                uuid.UUID
+	BatchSize              int32
 }
 
 type StaleHostsRow struct {
@@ -62,6 +117,9 @@ type StaleHostsRow struct {
 func (q *Queries) StaleHosts(ctx context.Context, arg StaleHostsParams) ([]StaleHostsRow, error) {
 	rows, err := q.db.Query(ctx, staleHosts,
 		arg.TimeoutSeconds,
+		arg.DatabaseTimeoutSeconds,
+		arg.HeartbeatSeconds,
+		arg.ServingSeconds,
 		arg.AfterSeenAt,
 		arg.AfterID,
 		arg.BatchSize,

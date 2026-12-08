@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -45,6 +47,18 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 	if h := p.HealthCheck; h != nil && h.Port != nil {
 		out.Health = &hostproto.HealthCheck{Path: h.Path, Port: arith.ClampInt32(*h.Port)}
 	}
+	if isDatabase(spec) {
+		engine, err := databaseRuntimeOf(start)
+		if err != nil {
+			return nil, err
+		}
+		out.Database = true
+		out.StopSignal = engine.StopSignal
+		out.StopGraceSeconds = int32(execution.DatabaseStopGrace.Seconds())
+		out.Health = &hostproto.HealthCheck{
+			Command: engine.Probe, IntervalSeconds: int32(databaseProbeInterval.Seconds()), Failures: databaseProbeFailures,
+		}
+	}
 	if execution.ServesSSH(spec) {
 		if s.config.SSH == nil {
 			return nil, errors.New("this server holds no SSH keys")
@@ -60,6 +74,63 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 		out.Ssh = &hostproto.SshServer{HostKey: hostKey, UserAuthority: authority}
 	}
 	return out, nil
+}
+
+const (
+	databaseProbeInterval = 2 * time.Second
+	databaseProbeFailures = 15
+)
+
+type databaseSpecError struct{ reason string }
+
+func (e *databaseSpecError) Error() string { return e.reason }
+
+func isDatabase(spec apitypes.WorkloadSpec) bool {
+	return spec.Pod != nil && spec.Pod.Kind == apitypes.PodKindDatabase
+}
+
+func databaseStartRefusal(start execution.StartCommand) error {
+	row := start.Database
+	switch {
+	case row == nil && !isDatabase(start.Spec):
+		return nil
+	case row == nil:
+		return &databaseSpecError{reason: "the release runs a database engine and its workload belongs to no database"}
+	case !isDatabase(start.Spec) || start.Spec.Pod.Database == nil:
+		return &databaseSpecError{reason: "the workload belongs to a database and its release names no engine"}
+	}
+	spec := start.Spec.Pod.Database
+	switch {
+	case spec.Engine != row.Engine:
+		return &databaseSpecError{reason: fmt.Sprintf("the database's release names the engine %q and the database is %q", spec.Engine, row.Engine)}
+	case spec.Durable && !row.HasVolume:
+		return &databaseSpecError{reason: "the database's release is durable and the database has no volume"}
+	case !spec.Durable && row.HasVolume:
+		return &databaseSpecError{reason: "the database's release keeps no data and the database has a volume"}
+	}
+	return nil
+}
+
+func databaseRuntimeOf(start execution.StartCommand) (databases.Runtime, error) {
+	if err := databaseStartRefusal(start); err != nil {
+		return databases.Runtime{}, err
+	}
+	spec := start.Spec
+	ports := execution.PodPorts(spec)
+	if len(ports) == 0 {
+		return databases.Runtime{}, &databaseSpecError{reason: "the database's release names no port its engine listens on"}
+	}
+	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0], pick.Value(spec.Secrets))
+	switch {
+	case errors.Is(err, databases.ErrNoProbePassword):
+		return databases.Runtime{}, &databaseSpecError{reason: "the database's release names no password secret its probe signs in with"}
+	case errors.Is(err, databases.ErrNoEngineImage):
+		return databases.Runtime{}, &databaseSpecError{reason: fmt.Sprintf(
+			"the platform no longer runs %s %d, so the database cannot start", spec.Pod.Database.Engine, start.Database.MajorVersion)}
+	case err != nil:
+		return databases.Runtime{}, &databaseSpecError{reason: fmt.Sprintf("the database's release names the engine %q, which the platform does not run", spec.Pod.Database.Engine)}
+	}
+	return runtime, nil
 }
 
 func readinessPorts(kind apitypes.PodKind, spec apitypes.WorkloadSpec) []int32 {

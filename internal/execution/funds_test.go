@@ -33,6 +33,21 @@ func noCardContainerLimit(t *testing.T, pool *pgxpool.Pool) int {
 	return catalog.NoPaymentMethod.MaxConcurrentCpuContainers
 }
 
+func busyAccount(t *testing.T, pool *pgxpool.Pool, workspace identity.WorkspaceID, n int) {
+	t.Helper()
+	dbtest.Exec(t, pool, `
+with ws as (insert into workspaces (id, name) values ($1, 'other') returning id),
+     m as (insert into workspace_members (workspace_id, user_id, role)
+           select ws.id, o.user_id, 'owner' from ws, workspace_members o where o.workspace_id = $2 and o.role = 'owner'),
+     app as (insert into apps (workspace_id, name, state) select id, 'busy', 'active' from ws returning id),
+     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
+     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+             select id, 1, '{}'::jsonb, sha256('busy'), sha256('src') from wl returning id, workload_id)
+insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
+select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, $3)`,
+		uuid.New(), uuid.UUID(workspace), n)
+}
+
 func TestPlanningStartsWhatTheAccountMayRun(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -98,18 +113,7 @@ func TestSubmitNeedsCreditAndRoomForColdWork(t *testing.T) {
 		t.Fatalf("submit without credit: %v", err)
 	}
 	unwaive(t, pool, f, billing.NanosPerUSD)
-	other := identity.WorkspaceID(uuid.New())
-	dbtest.Exec(t, pool, `
-with ws as (insert into workspaces (id, name) values ($1, 'other') returning id),
-     m as (insert into workspace_members (workspace_id, user_id, role)
-           select ws.id, o.user_id, 'owner' from ws, workspace_members o where o.workspace_id = $2 and o.role = 'owner'),
-     app as (insert into apps (workspace_id, name, state) select id, 'busy', 'active' from ws returning id),
-     wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'f', 'active' from app returning id),
-     rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-             select id, 1, '{}'::jsonb, sha256('busy'), sha256('src') from wl returning id, workload_id)
-insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes)
-select ws.id, rel.id, rel.workload_id, 'pending', 1, 1000, 1 << 29 from ws, rel, generate_series(1, $3)`,
-		uuid.UUID(other), uuid.UUID(f.workspace), noCardContainerLimit(t, pool))
+	busyAccount(t, pool, f.workspace, noCardContainerLimit(t, pool))
 	if err := submit(); apitypes.CodeOf(err) != apitypes.LimitReached {
 		t.Fatalf("cold submit at the limit: %v", err)
 	}

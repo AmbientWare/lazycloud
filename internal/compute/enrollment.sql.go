@@ -281,6 +281,23 @@ func (q *Queries) OpenHostSession(ctx context.Context, arg OpenHostSessionParams
 	return session_epoch, err
 }
 
+const sessionHost = `-- name: SessionHost :one
+select phase, provider, (database_id is not null)::bool as database_host from hosts where id = $1 and state <> 'retired'
+`
+
+type SessionHostRow struct {
+	Phase        string
+	Provider     string
+	DatabaseHost bool
+}
+
+func (q *Queries) SessionHost(ctx context.Context, id uuid.UUID) (SessionHostRow, error) {
+	row := q.db.QueryRow(ctx, sessionHost, id)
+	var i SessionHostRow
+	err := row.Scan(&i.Phase, &i.Provider, &i.DatabaseHost)
+	return i, err
+}
+
 const touchHost = `-- name: TouchHost :execrows
 update hosts set last_seen_at = now()
 where id = $1 and session_epoch = $2 and state = 'online'

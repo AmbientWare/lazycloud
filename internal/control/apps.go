@@ -153,17 +153,23 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 }
 
 func (c *Control) resolveApp(ctx context.Context, q *Queries, workspace identity.WorkspaceID, ref string) (uuid.UUID, error) {
+	params := ResolveAppParams{WorkspaceID: uuid.UUID(workspace)}
 	if id, err := uuid.Parse(ref); err == nil {
-		return id, nil
+		params.ID = &id
+	} else {
+		params.Name = &ref
 	}
-	id, err := q.AppByName(ctx, AppByNameParams{WorkspaceID: uuid.UUID(workspace), Name: ref})
+	row, err := q.ResolveApp(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, ErrNotFound
 	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("find app %s: %w", ref, err)
 	}
-	return id, nil
+	if row.System {
+		return uuid.Nil, reserved(row.Name)
+	}
+	return row.ID, nil
 }
 
 func (c *Control) appView(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.App, error) {

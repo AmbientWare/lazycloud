@@ -19,7 +19,7 @@ func TestAReleaseThatStopsStartingAnnouncesItOnce(t *testing.T) {
 values ($1, array['reports'], 'https://example.com/hook', array['task.failed', 'workload.failed'])`, uuid.UUID(f.workspace))
 	task := submit(t, e, f, 1)[0]
 
-	for range startFailureLimit + 1 {
+	for range StartFailureLimit + 1 {
 		host, container := placedContainer(t, pool, f, ContainerStarting, 1)
 		exited(t, e, uuid.UUID(host), container, ContainerExit{Reason: StopCrashed, Message: "exit code 1"})
 	}

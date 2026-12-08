@@ -188,21 +188,28 @@ func (q *Queries) HostsOfWorkspace(ctx context.Context, workspaceID uuid.UUID) (
 
 const idleDrainingContainersOnHost = `-- name: IdleDrainingContainersOnHost :many
 select c.id,
-       (case when coalesce(r.spec ? 'http', false) then coalesce((r.spec ->> 'timeout_seconds')::int, 0) else 0 end)::int as grace_seconds
+       (case when coalesce(r.spec ? 'http', false) then coalesce((r.spec ->> 'timeout_seconds')::int, 0)
+             when database_of(c.workload_id) is not null then $1::int
+             else 0 end)::int as grace_seconds
 from containers c
 left join releases r on r.id = c.release_id
-where c.host_id = $1 and c.state = 'draining'
+where c.host_id = $2 and c.state = 'draining'
   and not exists (select 1 from attempts a where a.container_id = c.id and a.state = 'running')
 order by c.id
 `
+
+type IdleDrainingContainersOnHostParams struct {
+	DatabaseGraceSeconds int32
+	HostID               *uuid.UUID
+}
 
 type IdleDrainingContainersOnHostRow struct {
 	ID           uuid.UUID
 	GraceSeconds int32
 }
 
-func (q *Queries) IdleDrainingContainersOnHost(ctx context.Context, hostID *uuid.UUID) ([]IdleDrainingContainersOnHostRow, error) {
-	rows, err := q.db.Query(ctx, idleDrainingContainersOnHost, hostID)
+func (q *Queries) IdleDrainingContainersOnHost(ctx context.Context, arg IdleDrainingContainersOnHostParams) ([]IdleDrainingContainersOnHostRow, error) {
+	rows, err := q.db.Query(ctx, idleDrainingContainersOnHost, arg.DatabaseGraceSeconds, arg.HostID)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +307,8 @@ func (q *Queries) LockPodAddresses(ctx context.Context, workspaceID uuid.UUID) e
 }
 
 const podConnection = `-- name: PodConnection :one
-select c.workspace_id, reaches_pods(c) as reaches_pods, r.workload_id, r.id as release_id, r.spec
+select c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
+       r.workload_id, r.id as release_id, r.spec
 from containers c
 join pod_addresses p on p.workspace_id = c.workspace_id and p.index = $1
 join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
@@ -337,7 +345,7 @@ func (q *Queries) PodConnection(ctx context.Context, arg PodConnectionParams) (P
 }
 
 const podDialers = `-- name: PodDialers :many
-select id, workspace_id, reaches_pods(c) as reaches_pods
+select id, workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods
 from containers c
 where host_id = $1 and state <> 'stopped'
 order by workspace_id, id
@@ -418,33 +426,43 @@ func (q *Queries) RecordImageReference(ctx context.Context, arg RecordImageRefer
 const startingContainersOnHost = `-- name: StartingContainersOnHost :many
 select c.id, c.workspace_id, w.name as workspace_name, c.slots, c.cpu_millis, c.memory_bytes,
        r.spec, release_mounters(r.spec) as mounters, r.source_sha256, c.purpose, c.command, c.block_network, c.allow_list,
-       r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at
+       r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at,
+       (d.id is not null)::bool as database, coalesce(d.engine, '')::text as database_engine,
+       coalesce(d.major_version, 0)::integer as database_major_version,
+       (d.block_volume_id is not null)::bool as database_volume, h.memory_bytes as host_memory_bytes
 from containers c
+join hosts h on h.id = c.host_id
 join releases r on r.id = c.release_id
 join workloads wl on wl.id = r.workload_id
 join workspaces w on w.id = c.workspace_id
+left join databases d on d.workload_id = r.workload_id
 where c.host_id = $1 and c.state = 'starting'
 order by c.id
 `
 
 type StartingContainersOnHostRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	WorkspaceName string
-	Slots         int32
-	CpuMillis     cpu.Millis
-	MemoryBytes   int64
-	Spec          apitypes.WorkloadSpec
-	Mounters      int32
-	SourceSha256  []byte
-	Purpose       string
-	Command       []string
-	BlockNetwork  bool
-	AllowList     []string
-	WorkloadID    uuid.UUID
-	WorkloadKind  string
-	Traceparent   *string
-	AssignedAt    *time.Time
+	ID                   uuid.UUID
+	WorkspaceID          uuid.UUID
+	WorkspaceName        string
+	Slots                int32
+	CpuMillis            cpu.Millis
+	MemoryBytes          int64
+	Spec                 apitypes.WorkloadSpec
+	Mounters             int32
+	SourceSha256         []byte
+	Purpose              string
+	Command              []string
+	BlockNetwork         bool
+	AllowList            []string
+	WorkloadID           uuid.UUID
+	WorkloadKind         string
+	Traceparent          *string
+	AssignedAt           *time.Time
+	Database             bool
+	DatabaseEngine       string
+	DatabaseMajorVersion int32
+	DatabaseVolume       bool
+	HostMemoryBytes      int64
 }
 
 func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUID) ([]StartingContainersOnHostRow, error) {
@@ -474,6 +492,11 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 			&i.WorkloadKind,
 			&i.Traceparent,
 			&i.AssignedAt,
+			&i.Database,
+			&i.DatabaseEngine,
+			&i.DatabaseMajorVersion,
+			&i.DatabaseVolume,
+			&i.HostMemoryBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -488,7 +511,7 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 const volumePeers = `-- name: VolumePeers :many
 select h.peer_address
 from containers c
-join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> ''
+join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and h.database_id is null
   and h.region = (select me.region from hosts me where me.id = $1)
 where c.workspace_id = $2 and c.state <> 'stopped' and c.host_id <> $1
 group by h.id

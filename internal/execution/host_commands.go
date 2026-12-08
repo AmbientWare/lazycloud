@@ -47,6 +47,13 @@ type StartCommand struct {
 	Traceparent string
 	// AssignedAt is when placement gave the container this host.
 	AssignedAt *time.Time
+	Database   *DatabaseStart
+}
+
+type DatabaseStart struct {
+	Engine       apitypes.DatabaseEngine
+	MajorVersion int32
+	HasVolume    bool
 }
 
 // StopCommand asks a host to stop a container.
@@ -90,18 +97,31 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		spec := row.Spec
 		var source storage.Digest
 		copy(source[:], row.SourceSha256)
+		memory, memoryLimit := row.MemoryBytes, memoryLimitMiB(spec.Resources)<<20
+		if row.Database {
+			memory = min(memory, row.HostMemoryBytes)
+			memoryLimit = memory
+		}
+		var db *DatabaseStart
+		if row.Database {
+			db = &DatabaseStart{
+				Engine: apitypes.DatabaseEngine(row.DatabaseEngine), MajorVersion: row.DatabaseMajorVersion, HasVolume: row.DatabaseVolume,
+			}
+		}
 		out.Start = append(out.Start, StartCommand{
 			Container: ContainerID(row.ID), Workspace: identity.WorkspaceID(row.WorkspaceID), WorkspaceName: row.WorkspaceName,
 			Source: source, Spec: spec, Slots: int(row.Slots),
-			CPUMillis: row.CpuMillis, MemoryBytes: row.MemoryBytes, MountReserveBytes: mountReserve(row.Mounters),
+			CPUMillis: row.CpuMillis, MemoryBytes: memory, MountReserveBytes: mountReserve(row.Mounters),
 			CPULimitMillis:   cpuLimitMillis(spec.Resources),
-			MemoryLimitBytes: memoryLimitMiB(spec.Resources) << 20,
+			MemoryLimitBytes: memoryLimit,
 			Purpose:          ContainerPurpose(row.Purpose), Workload: row.WorkloadID, Kind: apitypes.WorkloadKind(row.WorkloadKind),
 			Command: row.Command, Network: NetworkPolicy{Block: row.BlockNetwork, Allow: row.AllowList},
-			Traceparent: pick.Value(row.Traceparent), AssignedAt: row.AssignedAt,
+			Traceparent: pick.Value(row.Traceparent), AssignedAt: row.AssignedAt, Database: db,
 		})
 	}
-	idle, err := e.queries.IdleDrainingContainersOnHost(ctx, host.Ref())
+	idle, err := e.queries.IdleDrainingContainersOnHost(ctx, IdleDrainingContainersOnHostParams{
+		HostID: host.Ref(), DatabaseGraceSeconds: int32(DatabaseStopGrace.Seconds()),
+	})
 	if err != nil {
 		return out, fmt.Errorf("list idle draining containers: %w", err)
 	}

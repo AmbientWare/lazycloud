@@ -1,0 +1,209 @@
+package api
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/pick"
+)
+
+func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsRequestObject) (GetDatabaseOptionsResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	options, err := s.owners.Databases.Options(ctx, ws.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := GetDatabaseOptions200JSONResponse{
+		Available: options.Unavailable == nil,
+		Sizes:     make([]apitypes.DatabaseSize, len(options.Sizes)),
+		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
+		Volume: apitypes.DatabaseVolumeOptions{
+			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
+		},
+	}
+	if u := options.Unavailable; u != nil {
+		out.UnavailableReason, out.UnavailableMessage = new(apitypes.DatabaseUnavailableReason(u.Reason)), &u.Message
+	}
+	for n, size := range options.Sizes {
+		out.Sizes[n] = apitypes.DatabaseSize{Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.InstanceMemoryBytes}
+	}
+	for n, e := range options.Engines {
+		out.Engines[n] = apitypes.DatabaseEngineOption{Engine: e.Engine, MajorVersion: e.MajorVersion, Port: e.Port}
+	}
+	return out, nil
+}
+
+func (s *server) ListDatabases(ctx context.Context, req ListDatabasesRequestObject) (ListDatabasesResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	page, err := s.owners.Databases.List(ctx, ws.ID, req.Params.Name, pick.Value(req.Params.Cursor), pick.Or(req.Params.Limit, defaultLimit))
+	if err != nil {
+		return nil, err
+	}
+	out := ListDatabases200JSONResponse{Databases: make([]apitypes.Database, len(page.Databases)), NextCursor: page.NextCursor}
+	for n, db := range page.Databases {
+		out.Databases[n] = databaseOut(db)
+	}
+	return out, nil
+}
+
+func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestObject) (CreateDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	body := req.Body
+	var db databases.Database
+	var err error
+	switch {
+	case body.RestoreFrom != nil && (body.Engine != nil || body.Mode != nil):
+		return nil, fmt.Errorf("%w: a restore takes its engine from the backup and is durable; name neither", errInvalidRequest)
+	case body.RestoreFrom != nil:
+		db, err = s.owners.Databases.Restore(ctx, ws.ID, databases.RestoreRequest{
+			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.VolumeGib),
+		})
+	case body.Engine == nil:
+		return nil, fmt.Errorf("%w: name the engine of a new database, or the backup to restore from", errInvalidRequest)
+	default:
+		db, err = s.owners.Databases.Create(ctx, ws.ID, databases.CreateRequest{
+			Name: body.Name, Engine: *body.Engine, Size: body.Size,
+			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.VolumeGib,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return CreateDatabase201JSONResponse(databaseOut(db)), nil
+}
+
+func (s *server) GetDatabase(ctx context.Context, req GetDatabaseRequestObject) (GetDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	db, err := s.owners.Databases.Get(ctx, ws.ID, databases.ID(req.Database))
+	if err != nil {
+		return nil, err
+	}
+	return GetDatabase200JSONResponse(databaseOut(db)), nil
+}
+
+func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestObject) (UpdateDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
+		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return UpdateDatabase200JSONResponse(databaseOut(db)), nil
+}
+
+func (s *server) DeleteDatabase(ctx context.Context, req DeleteDatabaseRequestObject) (DeleteDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	deleted, err := s.owners.Databases.Delete(ctx, ws.ID, databases.ID(req.Database), pick.Or(req.Params.FinalBackup, true))
+	if err != nil {
+		return nil, err
+	}
+	return DeleteDatabase200JSONResponse{FinalBackupId: deleted.FinalBackup, KeptBackupId: deleted.KeptBackup}, nil
+}
+
+func (s *server) StartDatabase(ctx context.Context, req StartDatabaseRequestObject) (StartDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	db, err := s.owners.Databases.Start(ctx, ws.ID, databases.ID(req.Database))
+	if err != nil {
+		return nil, err
+	}
+	return StartDatabase200JSONResponse(databaseOut(db)), nil
+}
+
+func (s *server) StopDatabase(ctx context.Context, req StopDatabaseRequestObject) (StopDatabaseResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	db, err := s.owners.Databases.Stop(ctx, ws.ID, databases.ID(req.Database))
+	if err != nil {
+		return nil, err
+	}
+	return StopDatabase200JSONResponse(databaseOut(db)), nil
+}
+
+func (s *server) StreamDatabaseLogs(ctx context.Context, req StreamDatabaseLogsRequestObject) (StreamDatabaseLogsResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	source, err := s.owners.Databases.LogSource(ctx, ws.ID, databases.ID(req.Database))
+	if err != nil {
+		return nil, err
+	}
+	p := req.Params
+	query := databases.LogQuery{After: pick.Value(p.After), Tail: pick.Value(p.Tail), Follow: pick.Value(p.Follow), Heartbeat: logHeartbeat}
+	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
+		return s.owners.Databases.StreamLogs(ctx, s.owners.Listener, source, query, emit)
+	}, "database log stream", "database", req.Database.String()), nil
+}
+
+func (s *server) CreateDatabaseBackup(ctx context.Context, req CreateDatabaseBackupRequestObject) (CreateDatabaseBackupResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	backup, err := s.owners.Databases.CreateBackup(ctx, ws.ID, databases.ID(req.Database))
+	if err != nil {
+		return nil, err
+	}
+	return CreateDatabaseBackup201JSONResponse(backupOut(backup)), nil
+}
+
+func (s *server) ListDatabaseBackups(ctx context.Context, req ListDatabaseBackupsRequestObject) (ListDatabaseBackupsResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	p := req.Params
+	page, err := s.owners.Databases.ListBackups(ctx, ws.ID, (*databases.ID)(p.DatabaseId), pick.Value(p.Cursor), pick.Or(p.Limit, defaultLimit))
+	if err != nil {
+		return nil, err
+	}
+	out := ListDatabaseBackups200JSONResponse{Backups: make([]apitypes.DatabaseBackup, len(page.Snapshots)), NextCursor: page.NextCursor}
+	for n, backup := range page.Snapshots {
+		out.Backups[n] = backupOut(backup)
+	}
+	return out, nil
+}
+
+func (s *server) GetDatabaseBackup(ctx context.Context, req GetDatabaseBackupRequestObject) (GetDatabaseBackupResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	backup, err := s.owners.Databases.GetBackup(ctx, ws.ID, req.Backup)
+	if err != nil {
+		return nil, err
+	}
+	return GetDatabaseBackup200JSONResponse(backupOut(backup)), nil
+}
+
+func (s *server) DeleteDatabaseBackup(ctx context.Context, req DeleteDatabaseBackupRequestObject) (DeleteDatabaseBackupResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	if err := s.owners.Databases.DeleteBackup(ctx, ws.ID, req.Backup); err != nil {
+		return nil, err
+	}
+	return DeleteDatabaseBackup204Response{}, nil
+}
+
+func databaseOut(db databases.Database) apitypes.Database {
+	out := apitypes.Database{
+		Id: uuid.UUID(db.ID), Name: db.Name, Engine: db.Engine, MajorVersion: db.MajorVersion, Mode: apitypes.DatabaseMode(db.Mode),
+		Size: db.Size, CpuMillis: int(db.CPUMillis), MemoryBytes: db.MemoryBytes,
+		Status: apitypes.DatabaseStatus{
+			Phase: apitypes.DatabasePhase(db.Status.Phase), Message: pick.NilIfZero(db.Status.Message),
+			Since: db.Status.Since, RetryAt: db.Status.RetryAt,
+		},
+		Connection: apitypes.DatabaseConnection{
+			Host: db.Host, Port: db.Port,
+			UrlSecret: databases.URLSecret(db.Name), PasswordSecret: databases.PasswordSecret(db.Name),
+		},
+		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
+	}
+	if db.Status.Reason != databases.ReasonNone {
+		out.Status.Reason = new(apitypes.DatabaseStatusReason(db.Status.Reason))
+	}
+	if db.Volume != nil {
+		out.Volume = &apitypes.DatabaseVolume{SizeGib: db.Volume.SizeGiB, TargetGib: db.Volume.TargetGiB}
+	}
+	return out
+}
+
+func backupOut(b databases.Backup) apitypes.DatabaseBackup {
+	return apitypes.DatabaseBackup{
+		Id: b.ID, DatabaseId: b.Database, DatabaseName: b.DatabaseName, Engine: apitypes.DatabaseEngine(b.Engine),
+		MajorVersion: int(b.MajorVersion), Kind: apitypes.DatabaseBackupKind(b.Kind), State: apitypes.DatabaseBackupState(b.State),
+		TakenAt: b.TakenAt, ExpiresAt: b.ExpiresAt, Bytes: b.Bytes,
+	}
+}

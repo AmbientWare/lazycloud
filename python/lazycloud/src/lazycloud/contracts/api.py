@@ -802,6 +802,205 @@ class DiskFailure(APIModel):
     failed_at: AwareDatetime
 
 
+class DatabaseEngine(StrEnum):
+    postgres = "postgres"
+    valkey = "valkey"
+
+
+class DatabaseMode(StrEnum):
+    durable = "durable"
+    cache = "cache"
+
+
+class DatabasePhase(StrEnum):
+    creating = "creating"
+    starting = "starting"
+    ready = "ready"
+    stopping = "stopping"
+    stopped = "stopped"
+    failed = "failed"
+
+
+class DatabaseStatusReason(StrEnum):
+    DatabaseWaitingForHost = "waiting_for_host"
+    DatabaseHostFailed = "host_failed"
+    DatabaseWaitingForVolume = "waiting_for_volume"
+    DatabasePreviousContainerNotStopping = "previous_container_not_stopping"
+    DatabaseVolumeLost = "volume_lost"
+    DatabaseVolumeFailed = "volume_failed"
+    DatabaseStartFailed = "start_failed"
+    DatabaseRestoring = "restoring"
+    DatabasePaymentRequired = "payment_required"
+    DatabaseContainerLimit = "container_limit"
+    DatabaseResizing = "resizing"
+    DatabaseEngineUnsupported = "engine_unsupported"
+
+
+class DatabaseStatus(APIModel):
+    phase: DatabasePhase
+    reason: Annotated[
+        DatabaseStatusReason | None,
+        Field(description="Why it is not serving, or what is wrong with a ready one's volume."),
+    ] = None
+    message: Annotated[str | None, Field(description="The reason in words, for people.")] = None
+    since: Annotated[
+        AwareDatetime | None, Field(description="When the wait or failure the reason names began.")
+    ] = None
+    retry_at: Annotated[
+        AwareDatetime | None, Field(description="When a failed host launch is tried again.")
+    ] = None
+
+
+class DatabaseVolume(APIModel):
+    size_gib: int
+    target_gib: Annotated[
+        int, Field(description="Larger than size_gib while the volume is growing.")
+    ]
+
+
+class DatabaseConnection(APIModel):
+    host: str
+    port: int
+    url_secret: Annotated[
+        str,
+        Field(description="The workspace secret that holds the connection URL, password included."),
+    ]
+    password_secret: Annotated[
+        str, Field(description="The workspace secret that holds the password.")
+    ]
+
+
+class Database(APIModel):
+    id: UUID
+    name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
+    engine: DatabaseEngine
+    major_version: int
+    mode: DatabaseMode
+    size: Annotated[str, Field(description="The name of a DatabaseSize.")]
+    cpu_millis: int
+    memory_bytes: int
+    volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
+    status: DatabaseStatus
+    connection: DatabaseConnection
+    restored_from: Annotated[
+        UUID | None, Field(description="The backup the database was created from.")
+    ] = None
+    workload_id: Annotated[UUID, Field(description="The workload that runs the engine.")]
+    container_id: Annotated[
+        UUID | None,
+        Field(description="The container that runs the engine now, for getContainerMetrics."),
+    ] = None
+    created_at: AwareDatetime
+
+
+class CreateDatabaseRequest(APIModel):
+    name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
+    size: Annotated[str, Field(description="The name of a DatabaseSize.")]
+    engine: DatabaseEngine | None = None
+    mode: Annotated[
+        DatabaseMode | None, Field(description="Durable when absent. Only Valkey runs as a cache.")
+    ] = None
+    volume_gib: Annotated[
+        int | None, Field(description="The options' default when absent; refused for a cache.")
+    ] = None
+    restore_from: Annotated[
+        UUID | None, Field(description="The id of a ready backup of the workspace.")
+    ] = None
+
+
+class UpdateDatabaseRequest(APIModel):
+    size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
+    volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
+        None
+    )
+
+
+class DatabaseDeletion(APIModel):
+    final_backup_id: Annotated[
+        UUID | None, Field(description="The backup being taken of the deleted database.")
+    ] = None
+    kept_backup_id: Annotated[
+        UUID | None,
+        Field(description="The earlier backup kept because no final backup could be taken."),
+    ] = None
+
+
+class DatabaseSize(APIModel):
+    name: str
+    cpu_millis: int
+    memory_bytes: int
+
+
+class DatabaseEngineOption(APIModel):
+    engine: DatabaseEngine
+    major_version: Annotated[
+        int, Field(description="The version a new database of the engine runs.")
+    ]
+    port: int
+
+
+class DatabaseVolumeOptions(APIModel):
+    min_gib: int
+    max_gib: int
+    default_gib: Annotated[
+        int, Field(description="The volume of a durable database created without one.")
+    ]
+
+
+class DatabaseUnavailableReason(StrEnum):
+    DatabasesNoCloudFleet = "no_cloud_fleet"
+    DatabasesAccountLacksVolumes = "account_lacks_volumes"
+    DatabasesAccountNotAuthorized = "account_not_authorized"
+
+
+class DatabaseOptions(APIModel):
+    available: Annotated[bool, Field(description="Whether the workspace can create a database.")]
+    unavailable_reason: Annotated[
+        DatabaseUnavailableReason | None, Field(description="Present when not available.")
+    ] = None
+    unavailable_message: Annotated[
+        str | None, Field(description="The reason in words, for people.")
+    ] = None
+    sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
+    engines: list[DatabaseEngineOption]
+    volume: DatabaseVolumeOptions
+
+
+class DatabasePage(APIModel):
+    databases: list[Database]
+    next_cursor: str | None = None
+
+
+class DatabaseBackupKind(StrEnum):
+    scheduled = "scheduled"
+    manual = "manual"
+    final = "final"
+
+
+class DatabaseBackupState(StrEnum):
+    creating = "creating"
+    ready = "ready"
+    failed = "failed"
+
+
+class DatabaseBackup(APIModel):
+    id: UUID
+    database_id: UUID
+    database_name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
+    engine: DatabaseEngine
+    major_version: int
+    kind: DatabaseBackupKind
+    state: DatabaseBackupState
+    taken_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
+    bytes: Annotated[int | None, Field(description="Present once the backup is ready.")] = None
+
+
+class DatabaseBackupPage(APIModel):
+    backups: list[DatabaseBackup]
+    next_cursor: str | None = None
+
+
 class State(StrEnum):
     uploading = "uploading"
     stored = "stored"
@@ -1345,6 +1544,7 @@ class ChangeTopic(StrEnum):
     storage_volumes = "storage.volumes"
     storage_disks = "storage.disks"
     usage = "usage"
+    databases = "databases"
 
 
 class ChangeKind(StrEnum):
@@ -2547,6 +2747,7 @@ class PodKind(StrEnum):
     pod = "pod"
     devbox = "devbox"
     sandbox = "sandbox"
+    database = "database"
 
 
 class PodRole(StrEnum):
@@ -2565,6 +2766,17 @@ PortsAdditionalProperty = TypeAliasType(
 
 class AllowListItem(RootModel[str]):
     root: Annotated[str, Field(max_length=64)]
+
+
+class PodDatabase(APIModel):
+    engine: DatabaseEngine
+    size: Annotated[
+        str, Field(description="The name of a DatabaseSize.", max_length=64, min_length=1)
+    ]
+    durable: Annotated[
+        bool,
+        Field(description="A durable database keeps its data on a block volume; a cache has none."),
+    ]
 
 
 class HealthCheck(APIModel):
@@ -3478,6 +3690,7 @@ class PodSpec(APIModel):
             max_length=10,
         ),
     ] = None
+    database: PodDatabase | None = None
 
 
 class Devbox(APIModel):

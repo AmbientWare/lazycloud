@@ -67,6 +67,10 @@ uv run lazycloud secret show NAME [--reveal]   # metadata; --reveal prints the v
 uv run lazycloud secret delete NAME
 ```
 
+`secret list` includes the two secrets of each
+[database](/concepts/databases), whose names start with `LAZYCLOUD_DB_`.
+LazyCloud keeps those, so `modify` and `delete` refuse them.
+
 <Warning>
   A value typed on the command line lands in your shell history. Reading it
   from a variable or a file avoids that: `uv run lazycloud secret create OPENAI_API_KEY "$OPENAI_API_KEY"`.

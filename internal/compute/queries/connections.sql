@@ -18,11 +18,11 @@ returning *;
 -- name: InsertAuthorization :one
 insert into cloud_authorizations (connection_id, generation, mode, slot, phase, role_arn, external_id, region,
                                   stack_name, template_version, template_sha256, node_role_arn,
-                                  node_instance_profile, expires_at, setup_step)
+                                  node_instance_profile, expires_at, setup_step, capabilities)
 values (@connection_id, @generation, @mode, 'pending', 'awaiting_authorization', @role_arn, @external_id, @region,
         sqlc.narg(stack_name), sqlc.narg(template_version), sqlc.narg(template_sha256), sqlc.narg(node_role_arn),
         sqlc.narg(node_instance_profile), now() + interval '1 day',
-        case when @mode::text = 'managed_stack' then 'waiting_for_stack' end)
+        case when @mode::text = 'managed_stack' then 'waiting_for_stack' end, @capabilities::text[])
 returning *;
 
 -- name: NextGeneration :one
@@ -117,7 +117,7 @@ with ended as (
 select id from ended union all select id from drained;
 
 -- name: ConnectionAccess :one
-select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message
+select cc.aws_account_id, a.region, a.role_arn, a.external_id, a.phase, a.error_code, a.error_message, a.capabilities
 from cloud_connections cc
 join cloud_authorizations a on a.connection_id = cc.id and a.slot = 'active'
 where cc.id = @id;

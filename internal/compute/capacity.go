@@ -46,6 +46,9 @@ type Requirement struct {
 	// Packs is set on work that may fill a fleet GPU host's spare room as
 	// CPU work (release_packs).
 	Packs bool
+	// Database is the managed database the container runs; nil for every
+	// other container.
+	Database *uuid.UUID
 }
 
 // VolumeRead is a start's read of its platform volumes from its
@@ -104,11 +107,18 @@ type HostCapacity struct {
 	// Packed is what CPU work reserves on a fleet GPU host; GPU work placed
 	// there evicts it for the room it lacks.
 	Packed FleetCapacity
+	// Database is the managed database the host was launched for; nil for
+	// every other host.
+	Database *uuid.UUID
 }
 
 // Accepts reports whether the host may run a container with r, ignoring
-// free resources.
+// free resources. A host launched for a database runs that database's
+// container and nothing else, and that container runs nowhere else.
 func (h HostCapacity) Accepts(r Requirement) bool {
+	if !sameOwner(h.Database, r.Database) {
+		return false
+	}
 	switch {
 	case r.Machine != "":
 		if h.Kind != KindMachine || h.Name != r.Machine || !slices.Contains(h.Workspaces, r.Workspace) {
@@ -142,9 +152,14 @@ func (h HostCapacity) packs(r Requirement) bool {
 }
 
 // Fits reports whether the host accepts r and has room for it now, GPU
-// work counting the room packed CPU work holds.
+// work counting the room packed CPU work holds. A database's container
+// takes its own host whole, so what a host of the size's type reported
+// short of the size still fits it.
 func (h HostCapacity) Fits(r Requirement) bool {
 	room := h.room(r)
+	if r.Database != nil {
+		r.CPUMillis, r.MemoryBytes = min(r.CPUMillis, h.CPUMillis), min(r.MemoryBytes, h.MemoryBytes)
+	}
 	return h.Accepts(r) && room.CPUMillis >= r.CPUMillis && room.MemoryBytes >= r.MemoryBytes &&
 		h.FreeGPUs >= r.GPUsNeeded() && h.FreeDiskSlots >= r.Disks
 }
@@ -312,6 +327,7 @@ func AvailableCapacity(ctx context.Context, tx pgx.Tx) ([]HostCapacity, error) {
 			FreeGPUs:        int(row.FreeGpus),
 			FreeDiskSlots:   int(row.FreeDiskSlots),
 			HandsBack:       row.HandsBack,
+			Database:        row.DatabaseID,
 			Packed:          FleetCapacity{CPUMillis: cpu.Millis(row.PackedCpuMillis), MemoryBytes: row.PackedMemoryBytes},
 		})
 	}

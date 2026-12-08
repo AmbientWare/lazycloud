@@ -1,0 +1,73 @@
+---
+title: "database"
+description: "Create, inspect, resize, back up, and restore managed databases from a terminal."
+---
+
+import WorkspaceFlag from '/snippets/workspace-flag.mdx';
+
+A [database](/concepts/databases) belongs to the selected workspace and is
+addressed by its name. A deploy creates the databases its workloads declare
+in Python, so these commands suit one-off work, inspection, and backups.
+
+## lazycloud database
+
+```bash
+uv run lazycloud database list
+uv run lazycloud database options
+uv run lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--wait]
+uv run lazycloud database get NAME
+uv run lazycloud database start NAME [--wait]
+uv run lazycloud database stop NAME
+uv run lazycloud database resize NAME SIZE
+uv run lazycloud database grow NAME DISK
+uv run lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
+uv run lazycloud database delete NAME [-y] [--no-final-backup]
+```
+
+`options` prints the sizes, the engine versions and ports, and the disk range
+and default. It also says whether the workspace can have a database, and
+`create` stops with that reason when it can't.
+
+`create` returns while the database starts, and `get` shows its status, its
+address, and the names of its two secrets. With `--wait`, `create` and `start`
+return once the database is ready, or fail with the reason it isn't. `--size`
+is a name from `options` and defaults to `small`. `--disk` is a size in whole
+Gi such as `50Gi`. `--cache` makes a Valkey database with no disk.
+
+```bash
+uv run lazycloud database create shop --engine postgres --size medium --disk 50Gi --wait
+uv run lazycloud database get shop
+uv run lazycloud database grow shop 100Gi
+```
+
+`logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
+`-f` follows new ones. `--max-events` stops a follow after that many.
+
+`resize` restarts the engine on a machine of the new size. `grow` enlarges the
+disk while the database runs. `stop` keeps the disk and the backups, and
+`start` runs the database again.
+
+`delete` removes the database, its secrets, and its disk after a prompt that
+`-y` skips. It takes a final backup first. `--no-final-backup` skips that
+backup and removes the database's earlier backups too.
+
+## lazycloud database backup
+
+```bash
+uv run lazycloud database backup list [NAME]
+uv run lazycloud database backup create NAME
+uv run lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE]
+uv run lazycloud database backup delete BACKUP_ID [-y]
+```
+
+`backup list` without a name includes the backups of deleted databases.
+`backup restore` creates a new database from a backup whose state is `ready`.
+Its disk is at least as large as the backup's data.
+
+```bash
+uv run lazycloud database backup create shop
+uv run lazycloud database backup list shop
+uv run lazycloud database backup restore BACKUP_ID shop-restored
+```
+
+<WorkspaceFlag />

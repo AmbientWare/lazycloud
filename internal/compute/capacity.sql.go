@@ -31,6 +31,7 @@ select h.id,
        (h.gpu_count - coalesce(used.gpus, 0))::int as free_gpus,
        (h.disk_slots - coalesce(used.disks, 0))::int as free_disk_slots,
        (h.hands_back_at is not null)::bool as hands_back,
+       h.database_id,
        coalesce(used.packed_cpu, 0)::bigint as packed_cpu_millis, coalesce(used.packed_memory, 0)::bigint as packed_memory_bytes,
        array(select hw.workspace_id from host_workspaces hw where hw.host_id = h.id order by hw.workspace_id)::uuid[] as workspaces
 from hosts h
@@ -70,6 +71,7 @@ type AvailableCapacityRow struct {
 	FreeGpus          int32
 	FreeDiskSlots     int32
 	HandsBack         bool
+	DatabaseID        *uuid.UUID
 	PackedCpuMillis   int64
 	PackedMemoryBytes int64
 	Workspaces        []uuid.UUID
@@ -103,6 +105,7 @@ func (q *Queries) AvailableCapacity(ctx context.Context, timeoutSeconds float64)
 			&i.FreeGpus,
 			&i.FreeDiskSlots,
 			&i.HandsBack,
+			&i.DatabaseID,
 			&i.PackedCpuMillis,
 			&i.PackedMemoryBytes,
 			&i.Workspaces,
