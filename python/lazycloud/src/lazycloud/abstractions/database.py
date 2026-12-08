@@ -4,7 +4,7 @@ import builtins
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID
 
@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
 DEFAULT_DATABASE_SIZE = "small"
 READY_POLL_SECONDS = 2.0
+REPLICA_COUNTS = (0, 1)
+REPLICA_ZONES = ("same", "different")
 
 _GIB = 1024**3
 
@@ -86,13 +88,26 @@ def database_request(
     mode: str | None = None,
     volume_gib: int | None = None,
     restore_from: UUID | None = None,
+    replicas: int = 0,
+    replica_zone: str = "same",
+    public: bool = False,
 ) -> api.CreateDatabaseRequest:
     """The request that creates a database; one restored from a backup takes its engine."""
-    from lazycloud.contracts.api import CreateDatabaseRequest, DatabaseEngine, DatabaseMode
+    from lazycloud.contracts.api import (
+        CreateDatabaseRequest,
+        DatabaseEngine,
+        DatabaseMode,
+        DatabaseReplicaZone,
+    )
 
     request = CreateDatabaseRequest(name=name, size=size)
     if volume_gib is not None:
         request.volume_gib = volume_gib
+    if replicas:
+        request.replicas = replicas
+        request.replica_zone = DatabaseReplicaZone(replica_zone)
+    if public:
+        request.public = True
     if restore_from is not None:
         request.restore_from = restore_from
         return request
@@ -100,6 +115,26 @@ def database_request(
         request.engine = DatabaseEngine(engine)
     if mode is not None:
         request.mode = DatabaseMode(mode)
+    return request
+
+
+def database_update_request(
+    *, replicas: int | None = None, replica_zone: str | None = None, public: bool | None = None
+) -> api.UpdateDatabaseRequest:
+    """The request that adds or removes a replica, or opens or closes the public address."""
+    from lazycloud.contracts.api import DatabaseReplicaZone, UpdateDatabaseRequest
+
+    if replicas is None and public is None:
+        raise ValueError("a database update names replicas, public or both")
+    if replica_zone is not None and not replicas:
+        raise ValueError("a replica zone applies only when a replica is added")
+    request = UpdateDatabaseRequest()
+    if replicas is not None:
+        request.replicas = _replica_count(replicas)
+    if replica_zone is not None:
+        request.replica_zone = DatabaseReplicaZone(_replica_zone(replica_zone))
+    if public is not None:
+        request.public = public
     return request
 
 
@@ -118,16 +153,27 @@ class ManagedDatabase:
     A workload that lists it in ``databases=`` receives the secrets
     `url_secret` and `password_secret` as environment variables, and a deploy
     creates the database when the workspace has none of that name. An existing
-    database keeps its size and disk; `resize` and `grow` change them.
+    database keeps its size, disk, replica and public address; `resize`, `grow`
+    and `update` change them.
 
     `size` names one of `options().sizes`. `disk` is the disk's size in whole
     gibibytes, such as ``"50Gi"``; unset, the server's default applies.
+
+    ``replicas=1`` adds a standby on a second machine that takes over when the
+    primary fails and serves reads; the workload also receives
+    `read_url_secret`. `replica_zone` puts the standby in the primary's
+    availability zone (``"same"``) or another one (``"different"``).
+    ``public=True`` gives the database an address on the internet, over TLS
+    and behind its password, whose URL is in `public_url_secret`.
     """
 
     engine: ClassVar[Literal["postgres", "valkey"]]
 
     name: str
     size: str = DEFAULT_DATABASE_SIZE
+    replicas: int = field(default=0, kw_only=True)
+    replica_zone: Literal["same", "different"] = field(default="same", kw_only=True)
+    public: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not DISK_NAME_PATTERN.fullmatch(self.name):
@@ -135,6 +181,10 @@ class ManagedDatabase:
                 "database name must be 1-63 lowercase letters, digits, or hyphens, "
                 "starting and ending with a letter or digit"
             )
+        if self.name.endswith("-ro"):
+            raise ValueError("database name cannot end in -ro, which names a read address")
+        _replica_count(self.replicas)
+        _replica_zone(self.replica_zone)
         self._disk_gib()
 
     @property
@@ -148,7 +198,25 @@ class ManagedDatabase:
         return f"{self._secret_stem()}_PASSWORD"
 
     @property
-    def secrets(self) -> tuple[str, str]:
+    def read_url_secret(self) -> str:
+        """The secret that holds the read address's URL; it exists with a replica."""
+        return f"{self._secret_stem()}_RO_URL"
+
+    @property
+    def public_url_secret(self) -> str:
+        """The secret that holds the public address's URL; it exists when public."""
+        return f"{self._secret_stem()}_PUBLIC_URL"
+
+    @property
+    def public_read_url_secret(self) -> str:
+        """The secret that holds the public read address's URL."""
+        return f"{self._secret_stem()}_RO_PUBLIC_URL"
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """The secrets a workload that lists the database receives."""
+        if self.replicas:
+            return self.url_secret, self.password_secret, self.read_url_secret
         return self.url_secret, self.password_secret
 
     @classmethod
@@ -257,6 +325,25 @@ class ManagedDatabase:
                 self._found(client).id, UpdateDatabaseRequest(volume_gib=volume_gib)
             )
 
+    def update(
+        self,
+        *,
+        replicas: int | None = None,
+        replica_zone: Literal["same", "different"] | None = None,
+        public: bool | None = None,
+        workspace: str | None = None,
+    ) -> api.Database:
+        """Add or remove the replica, or open or close the public address.
+
+        `replica_zone` says where an added replica runs.
+        """
+        request = database_update_request(
+            replicas=replicas, replica_zone=replica_zone, public=public
+        )
+        with _operation(f"update database {self.name}"):
+            client = _client(workspace)
+            return client.update_database(self._found(client).id, request)
+
     def delete(
         self, *, final_backup: bool = True, workspace: str | None = None
     ) -> api.DatabaseDeletion:
@@ -331,6 +418,9 @@ class ManagedDatabase:
             mode=self._mode(),
             volume_gib=self._disk_gib(),
             restore_from=restore_from,
+            replicas=self.replicas,
+            replica_zone=self.replica_zone,
+            public=self.public,
         )
 
     def _found(self, client: DatabasesClient) -> api.Database:
@@ -388,6 +478,12 @@ def ensure_databases(
             found = client.find_database(database.name)
         if found is not None:
             database._checked(found)
+            if database.replicas and not found.replicas:
+                raise DatabaseOperationError(
+                    f"database {database.name} has no replica, so the secret "
+                    f"{database.read_url_secret} does not exist; `lazycloud database update "
+                    f"{database.name} --replicas {database.replicas}` adds one"
+                )
             continue
         with (
             terminal.step("Database", database.name) as step,
@@ -440,6 +536,18 @@ def workload_secrets(
     return builtins.list(dict.fromkeys(names))
 
 
+def _replica_count(replicas: int) -> int:
+    if replicas not in REPLICA_COUNTS:
+        raise ValueError(f"database replicas must be 0 or 1, not {replicas!r}")
+    return replicas
+
+
+def _replica_zone(zone: str) -> str:
+    if zone not in REPLICA_ZONES:
+        raise ValueError(f"database replica zone must be same or different, not {zone!r}")
+    return zone
+
+
 @contextmanager
 def _operation(action: str) -> Iterator[None]:
     from lazycloud.clients.api import ApiConnectionError, ApiError
@@ -466,6 +574,7 @@ __all__ = [
     "create_database",
     "database_disk_gib",
     "database_request",
+    "database_update_request",
     "database_volume_gib",
     "ensure_databases",
     "status_text",

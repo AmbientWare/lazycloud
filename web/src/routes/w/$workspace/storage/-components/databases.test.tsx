@@ -7,19 +7,21 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { WorkspaceContext } from "@/lib/workspace-context";
 import { openStreamResponse, stubFetch } from "@/test/fetch";
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
+import { stubResizeObserver } from "@/test/resize-observer";
 
 import { Route as DatabaseRoute } from "../databases.$databaseId";
 import { Route as StorageRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
 const fetchMock = stubFetch();
+beforeEach(stubResizeObserver);
 
 const gib = 1024 ** 3;
 
@@ -38,6 +40,8 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
       { engine: "valkey", major_version: 8, port: 6379 },
     ],
     volume: { min_gib: 10, max_gib: 1000, default_gib: 25 },
+    replica_counts: [0, 1],
+    replica_zones: ["same", "different"],
     ...overrides,
   };
 }
@@ -66,6 +70,28 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
   };
 }
 
+function replicated(): Schemas["Database"] {
+  const { connection } = database();
+  return database({
+    connection: {
+      ...connection,
+      read_url_secret: "ORDERS_RO_URL",
+      public_url_secret: "ORDERS_PUBLIC_URL",
+    },
+    replicas: 1,
+    replica_zone: "different",
+    sync_state: "sync",
+    read_host: "orders-ro.db.internal",
+    nodes: [
+      { role: "primary", phase: "ready", zone: "us-east-1a" },
+      { role: "standby", phase: "starting", zone: "us-east-1b", streaming: true, lag_bytes: 0 },
+    ],
+    public: true,
+    public_host: "orders.db.example.test",
+    public_port: 6432,
+  });
+}
+
 function addressedByName(url: URL): boolean {
   const address = /\/databases\/([^/]+)/.exec(url.pathname)?.[1];
   return address !== undefined && address !== "options" && address !== databaseId;
@@ -74,6 +100,7 @@ function addressedByName(url: URL): boolean {
 function serve(
   offered: Schemas["DatabaseOptions"],
   answer: () => Response = () => Response.json({}),
+  shown: Schemas["Database"] = database(),
 ) {
   const reads: string[] = [];
   const writes: { method: string; url: URL; body: unknown }[] = [];
@@ -101,7 +128,7 @@ function serve(
         ? openStreamResponse("application/x-ndjson").response
         : new Response("", { headers: { "Content-Type": "application/x-ndjson" } });
     }
-    if (url.pathname === databasePath) return Response.json(database());
+    if (url.pathname === databasePath) return Response.json(shown);
     return Response.json({ databases: [], backups: [], volumes: [], secrets: [] });
   });
   return { reads, writes };
@@ -129,6 +156,23 @@ it.each([
       fireEvent.click(screen.getByRole("radio", { name: /medium/ }));
     },
     body: { name: "orders", size: "medium", engine: "valkey", mode: "cache" },
+  },
+  {
+    name: "a Postgres with a standby in another zone and a public address",
+    fill: () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Different zone" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
+    },
+    body: {
+      name: "orders",
+      size: "small",
+      engine: "postgres",
+      mode: "durable",
+      volume_gib: 25,
+      replicas: 1,
+      replica_zone: "different",
+      public: true,
+    },
   },
 ])("creates $name and opens it", async ({ fill, body }) => {
   const { writes } = serve(options(), () => Response.json(database(), { status: 201 }));
@@ -194,6 +238,62 @@ it("a database page reads, follows and changes the database by its id", async ()
   expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
     `POST ${databasePath}/stop`,
     `POST ${databasePath}/backups`,
+  ]);
+});
+
+it("a database page shows each node and the read and public addresses", async () => {
+  serve(options(), undefined, replicated());
+  await renderStorage(`/w/dev/storage/databases/${databaseId}`);
+
+  const nodes = (await screen.findByRole("heading", { name: "Nodes" })).closest("section");
+  expect(nodes).toHaveTextContent(/Primary.*us-east-1a.*ready/);
+  expect(nodes).toHaveTextContent(/Standby.*us-east-1b.*starting/);
+  expect(screen.getByText("orders-ro.db.internal:5432")).toBeVisible();
+  expect(screen.getByText("ORDERS_RO_URL")).toBeVisible();
+
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect from the internet" }));
+
+  expect(await screen.findByText("orders.db.example.test:6432")).toBeVisible();
+  expect(screen.getByText("ORDERS_PUBLIC_URL")).toBeVisible();
+});
+
+it.each([
+  {
+    name: "adds a replica in the chosen zone",
+    shown: () => database({ replicas: 0, public: false }),
+    action: "Add replica",
+    choose: "Different zone",
+    body: { replicas: 1, replica_zone: "different" },
+  },
+  {
+    name: "opens a public address",
+    shown: () => database({ replicas: 0, public: false }),
+    action: "Make public",
+    body: { public: true },
+  },
+  {
+    name: "removes the replica",
+    shown: replicated,
+    action: "Remove replica",
+    body: { replicas: 0 },
+  },
+  {
+    name: "closes the public address",
+    shown: replicated,
+    action: "Make private",
+    body: { public: false },
+  },
+])("a database page $name once confirmed", async ({ shown, action, choose, body }) => {
+  const { writes } = serve(options(), () => Response.json(shown()), shown());
+  await renderStorage(`/w/dev/storage/databases/${databaseId}`);
+
+  fireEvent.click(await screen.findByRole("button", { name: action }));
+  if (choose) fireEvent.click(await screen.findByRole("radio", { name: choose }));
+  expect(writes).toEqual([]);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: action })));
+
+  expect(writes.map((request) => [request.method, request.url.pathname, request.body])).toEqual([
+    ["PATCH", databasePath, body],
   ]);
 });
 

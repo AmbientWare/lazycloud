@@ -9,6 +9,7 @@ import type { Schemas } from "@/lib/api/client";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
+import { DatabaseReplicaOptions } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -40,8 +41,8 @@ export function DeleteDatabaseDialog({
       title={`Delete ${database.name}?`}
       description={
         durable
-          ? `This deletes the database, its disk and its two secrets. Workloads that connect to ${database.name} will fail.`
-          : `This deletes the cache and its two secrets. Workloads that connect to ${database.name} will fail.`
+          ? `This deletes the database, its disk and its secrets. Workloads that connect to ${database.name} will fail.`
+          : `This deletes the cache and its secrets. Workloads that connect to ${database.name} will fail.`
       }
       confirmLabel="Delete database"
       icon={<Trash2 />}
@@ -163,5 +164,80 @@ export function GrowDiskDialog({
         />
       </label>
     </ConfirmDialog>
+  );
+}
+
+export function AddReplicaDialog({
+  zones,
+  ...props
+}: DialogProps & { zones: Schemas["DatabaseReplicaZone"][] }) {
+  const { database, onClose } = props;
+  const [zone, setZone] = useState<Schemas["DatabaseReplicaZone"] | null>(zones[0] ?? null);
+  const update = useUpdate(props);
+
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Add a replica to ${database.name}`}
+      description="The standby copies the primary while the database runs. Connections stay open."
+      confirmLabel="Add replica"
+      destructive={false}
+      pending={update.isPending}
+      disabled={zone === null}
+      error={update.error}
+      onConfirm={() => (zone ? update.mutate({ replicas: 1, replica_zone: zone }) : undefined)}
+    >
+      <DatabaseReplicaOptions zones={zones} value={zone} onChange={setZone} />
+    </ConfirmDialog>
+  );
+}
+
+export function RemoveReplicaDialog(props: DialogProps) {
+  const { database, onClose } = props;
+  const update = useUpdate(props);
+
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Remove the replica of ${database.name}?`}
+      description={`This deletes the standby and its disk. ${database.name} keeps running on the primary, and nothing takes over if that machine fails. Move workloads off the read address first.`}
+      confirmLabel="Remove replica"
+      icon={<Trash2 />}
+      pending={update.isPending}
+      error={update.error}
+      onConfirm={() => update.mutate({ replicas: 0 })}
+    />
+  );
+}
+
+export function PublicAddressDialog(props: DialogProps) {
+  const { database, onClose } = props;
+  const update = useUpdate(props);
+
+  return database.public ? (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Close the public address of ${database.name}?`}
+      description="Connections from outside the workspace stop working. Workloads in the workspace keep their address."
+      confirmLabel="Make private"
+      pending={update.isPending}
+      error={update.error}
+      onConfirm={() => update.mutate({ public: false })}
+    />
+  ) : (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Give ${database.name} a public address?`}
+      description="Anyone on the internet who has the password can then connect, over TLS only. There is no IP allow list. Workloads in the workspace keep their address."
+      confirmLabel="Make public"
+      destructive={false}
+      pending={update.isPending}
+      error={update.error}
+      onConfirm={() => update.mutate({ public: true })}
+    />
   );
 }

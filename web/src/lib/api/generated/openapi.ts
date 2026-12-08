@@ -1487,7 +1487,7 @@ export interface paths {
         put?: never;
         /**
          * Create a database, empty or from a backup
-         * @description The database starts at once and its status follows the start. Its two secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet or when the workspace's connected AWS account lacks the volume permissions, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
+         * @description The database starts at once and its status follows the start. Its secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet or when the workspace's connected AWS account lacks the volume permissions, with `invalid_request` when the name ends in `-ro`, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
          */
         post: operations["createDatabase"];
         delete?: never;
@@ -1536,8 +1536,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the database's size or grow its volume
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks.
+         * Change the database's size, volume, replica or public address
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. A replica is added or removed, and the public address opened or closed, while the database runs.
          */
         patch: operations["updateDatabase"];
         trace?: never;
@@ -4684,7 +4684,33 @@ export interface components {
             /** @description Larger than size_gib while the volume is growing. */
             target_gib: number;
         };
-        /** @description How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers. */
+        /**
+         * @description Where a replica runs: in the primary's availability zone or in another zone of the same region.
+         * @enum {string}
+         */
+        DatabaseReplicaZone: "same" | "different";
+        /**
+         * @description sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
+         * @enum {string}
+         */
+        DatabaseSyncState: "solo" | "sync";
+        /** @enum {string} */
+        DatabaseNodeRole: "primary" | "standby";
+        /** @description One machine of the database, with its own engine and volume. */
+        DatabaseNode: {
+            role: components["schemas"]["DatabaseNodeRole"];
+            phase: components["schemas"]["DatabasePhase"];
+            /** @description The availability zone of the node's volume, once it has one. */
+            zone?: string;
+            /** @description Whether a standby is receiving the primary's changes. */
+            streaming?: boolean;
+            /**
+             * Format: int64
+             * @description How far a streaming standby is behind the primary.
+             */
+            lag_bytes?: number;
+        };
+        /** @description How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port. */
         DatabaseConnection: {
             host: string;
             port: number;
@@ -4692,6 +4718,12 @@ export interface components {
             url_secret: string;
             /** @description The workspace secret that holds the password. */
             password_secret: string;
+            /** @description The secret that holds the URL of the read address; present with a replica. */
+            read_url_secret?: string;
+            /** @description The secret that holds the URL of the public address; present when public. */
+            public_url_secret?: string;
+            /** @description The secret that holds the public read address's URL; needs both. */
+            public_read_url_secret?: string;
         };
         Database: {
             /** Format: uuid */
@@ -4709,6 +4741,23 @@ export interface components {
             volume?: components["schemas"]["DatabaseVolume"];
             status: components["schemas"]["DatabaseStatus"];
             connection: components["schemas"]["DatabaseConnection"];
+            /** @description How many standbys the database keeps. */
+            replicas?: number;
+            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            /** @description Present for Postgres with a replica. */
+            sync_state?: components["schemas"]["DatabaseSyncState"];
+            /** @description Present with a replica; the standby while it streams, else the primary. */
+            read_host?: string;
+            /** @description The primary first. */
+            nodes?: components["schemas"]["DatabaseNode"][];
+            /** @description Whether the database has an address outside the workspace. */
+            public?: boolean;
+            /** @description Present when public. Reaches the primary from the internet, over TLS only. */
+            public_host?: string;
+            /** @description Present when public; the port of both public hosts. */
+            public_port?: number;
+            /** @description Present when public with a replica; the read address from the internet. */
+            public_read_host?: string;
             /**
              * Format: uuid
              * @description The backup the database was created from.
@@ -4745,6 +4794,18 @@ export interface components {
              * @description The id of a ready backup of the workspace.
              */
             restore_from?: string;
+            /**
+             * @description Standbys that take over when the primary fails and serve reads.
+             * @default 0
+             */
+            replicas?: number;
+            /** @default same */
+            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            /**
+             * @description An address on the internet, over TLS and behind the password.
+             * @default false
+             */
+            public?: boolean;
         };
         UpdateDatabaseRequest: {
             /** @description The name of a DatabaseSize. */
@@ -4754,6 +4815,12 @@ export interface components {
              * @description At least the volume's current size.
              */
             volume_gib?: number;
+            /** @description One adds a standby; zero removes it. */
+            replicas?: number;
+            /** @description Where an added replica runs; a replica that exists stays where it is. */
+            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            /** @description Open or close the address on the internet. */
+            public?: boolean;
         };
         DatabaseDeletion: {
             /**
@@ -4801,6 +4868,10 @@ export interface components {
             sizes: components["schemas"]["DatabaseSize"][];
             engines: components["schemas"]["DatabaseEngineOption"][];
             volume: components["schemas"]["DatabaseVolumeOptions"];
+            /** @description The replica counts a database can have, fewest first. */
+            replica_counts?: number[];
+            /** @description Where a replica can run. */
+            replica_zones?: components["schemas"]["DatabaseReplicaZone"][];
         };
         DatabasePage: {
             databases: components["schemas"]["Database"][];

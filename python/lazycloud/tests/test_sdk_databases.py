@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from lazycloud.abstractions.database import (
@@ -86,7 +86,49 @@ def _database(index: int, body: dict[str, Any]) -> dict[str, Any]:
         record["volume"] = {"size_gib": gib, "target_gib": gib}
     if "restore_from" in body:
         record["restored_from"] = body["restore_from"]
+    _replicate(record, body.get("replicas", 0), body.get("replica_zone", "same"))
+    _publish(record, body.get("public", False))
     return record
+
+
+def _replicate(record: dict[str, Any], replicas: int, zone: str) -> None:
+    name: str = record["name"]
+    record["replicas"] = replicas
+    nodes: list[dict[str, Any]] = [{"role": "primary", "phase": "ready", "zone": "us-east-1a"}]
+    record["nodes"] = nodes
+    for key in ("replica_zone", "sync_state", "read_host"):
+        record.pop(key, None)
+    record["connection"].pop("read_url_secret", None)
+    if replicas:
+        record["replica_zone"] = zone
+        record["read_host"] = f"{name}-ro.db.internal"
+        record["connection"]["read_url_secret"] = record["connection"]["url_secret"].replace(
+            "_URL", "_RO_URL"
+        )
+        nodes.append(
+            {
+                "role": "standby",
+                "phase": "ready",
+                "zone": "us-east-1a" if zone == "same" else "us-east-1b",
+                "streaming": True,
+                "lag_bytes": 2048,
+            }
+        )
+        if record["engine"] == "postgres":
+            record["sync_state"] = "sync"
+
+
+def _publish(record: dict[str, Any], public: bool) -> None:
+    record["public"] = public
+    for key in ("public_host", "public_port"):
+        record.pop(key, None)
+    record["connection"].pop("public_url_secret", None)
+    if public:
+        record["public_host"] = f"{record['name']}.db.example.test"
+        record["public_port"] = 5432
+        record["connection"]["public_url_secret"] = record["connection"]["url_secret"].replace(
+            "_URL", "_PUBLIC_URL"
+        )
 
 
 def _backup(index: int, database: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -166,6 +208,10 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
             record["cpu_millis"], record["memory_bytes"] = SIZES[body["size"]]
         if "volume_gib" in body:
             record["volume"]["target_gib"] = body["volume_gib"]
+        if "replicas" in body:
+            _replicate(record, body["replicas"], body.get("replica_zone", "same"))
+        if "public" in body:
+            _publish(record, body["public"])
         return json_reply(record)
 
     @api.route("DELETE", ONE)
@@ -235,7 +281,7 @@ import lazycloud
 
 app = lazycloud.App("shop")
 orders = lazycloud.Postgres("orders", size="medium", disk="50Gi")
-sessions = lazycloud.Valkey("web-sessions", cache=True)
+sessions = lazycloud.Valkey("web-sessions", cache=True, replicas=1)
 
 
 @app.function(databases=[orders, sessions], secrets=["STRIPE_KEY"])
@@ -258,7 +304,14 @@ def test_a_deploy_creates_missing_databases_before_it_plans_and_adds_their_secre
 
     created = [request.json() for request in databases_api.calls("POST", DATABASES)]
     assert created[1:] == [
-        {"name": "web-sessions", "size": "small", "engine": "valkey", "mode": "cache"}
+        {
+            "name": "web-sessions",
+            "size": "small",
+            "engine": "valkey",
+            "mode": "cache",
+            "replicas": 1,
+            "replica_zone": "same",
+        }
     ]
     calls = [(request.method, request.path) for request in databases_api.requests]
     plan = calls.index(("POST", f"{TEAM}/apps/shop/deployment-plan"))
@@ -272,9 +325,23 @@ def test_a_deploy_creates_missing_databases_before_it_plans_and_adds_their_secre
             *orders,
             "LAZYCLOUD_DB_WEB_SESSIONS_URL",
             "LAZYCLOUD_DB_WEB_SESSIONS_PASSWORD",
+            "LAZYCLOUD_DB_WEB_SESSIONS_RO_URL",
         ],
         "worker": orders,
     }
+
+
+@pytest.mark.usefixtures("isolated_imports")
+def test_a_deploy_that_declares_a_replica_its_database_lacks_stops_before_it_plans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, databases_api: FakeApi
+) -> None:
+    serve_deployment(databases_api, set())
+    Valkey("web-sessions", cache=True).create()
+
+    with pytest.raises(DatabaseOperationError, match="LAZYCLOUD_DB_WEB_SESSIONS_RO_URL"):
+        deploy_project(tmp_path, monkeypatch, SHOP)
+
+    assert databases_api.calls("POST", f"{TEAM}/apps/shop/deployment-plan") == []
 
 
 def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_defines(
@@ -310,10 +377,18 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
     assert orders.resize("large").cpu_millis == 4000
     grown = orders.grow("80Gi").volume
     assert grown is not None and (grown.size_gib, grown.target_gib) == (50, 80)
+    assert orders.update(replicas=1, replica_zone="different").read_host == "orders-ro.db.internal"
+    assert orders.update(public=True, replicas=0).public_host is not None
     assert [request.json() for request in databases_api.calls("PATCH", one)] == [
         {"size": "large"},
         {"volume_gib": 80},
+        {"replicas": 1, "replica_zone": "different"},
+        {"replicas": 0, "public": True},
     ]
+    with pytest.raises(ValueError):
+        orders.update()
+    with pytest.raises(ValueError):
+        orders.update(replica_zone="different")
     assert orders.stop().status.phase.value == "stopping"
     assert orders.start().status.phase.value == "starting"
     assert [entry.data for entry in orders.logs(tail=5)] == ["ready to accept connections"]
@@ -328,6 +403,20 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
         "size": "medium",
         "restore_from": str(taken.id),
     }
+    ledger = Postgres("ledger", replicas=1, replica_zone="different", public=True)
+    served = ledger.create()
+    assert databases_api.calls("POST", DATABASES)[-1].json() == {
+        "name": "ledger",
+        "size": "small",
+        "engine": "postgres",
+        "mode": "durable",
+        "replicas": 1,
+        "replica_zone": "different",
+        "public": True,
+    }
+    assert served.connection.read_url_secret == ledger.read_url_secret
+    assert served.connection.public_url_secret == ledger.public_url_secret
+    assert [node.role.value for node in served.nodes or []] == ["primary", "standby"]
     with pytest.raises(DatabaseOperationError):
         Valkey("orders-cache").restore(taken.id)
 
@@ -412,6 +501,9 @@ def test_wait_returns_the_ready_database_or_raises_with_the_status_the_server_ga
         lambda: Postgres("orders", disk="512Mi"),
         lambda: Postgres("orders", disk="big"),
         lambda: Valkey("cache", cache=True, disk="20Gi"),
+        lambda: Postgres("orders-ro"),
+        lambda: Postgres("orders", replicas=2),
+        lambda: Valkey("cache", replicas=1, replica_zone=cast(Any, "elsewhere")),
     ],
 )
 def test_a_declaration_no_database_can_have_is_refused_where_it_is_written(declare: Any) -> None:
@@ -432,13 +524,29 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "engine": "postgres",
         "volume_gib": 50,
     }
-    waited = invoke_json("database", "create", "cache", "--engine", "valkey", "--cache", "--wait")
+    waited = invoke_json(
+        "database",
+        "create",
+        "cache",
+        "--engine",
+        "valkey",
+        "--cache",
+        "--replicas",
+        "1",
+        "--replica-zone",
+        "different",
+        "--public",
+        "--wait",
+    )
     assert waited["status"]["phase"] == "ready"
     assert databases_api.calls("POST", DATABASES)[-1].json() == {
         "name": "cache",
         "size": "small",
         "engine": "valkey",
         "mode": "cache",
+        "replicas": 1,
+        "replica_zone": "different",
+        "public": True,
     }
     assert invoke_cli("database", "create", "orders", "--engine", "postgres").exit_code != 0
     both = invoke_cli("database", "create", "c", "--engine", "valkey", "--cache", "--disk", "5Gi")
@@ -451,6 +559,35 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert "orders.db.internal:5432" in shown and "LAZYCLOUD_DB_ORDERS_URL" in shown
     assert "2 CPU" in shown
     assert invoke_json("database", "options")["volume"] == _options()["volume"]
+    replicated = invoke_json(
+        "database", "update", "orders", "--replicas", "1", "--replica-zone", "different", "--public"
+    )
+    assert replicated["read_host"] == "orders-ro.db.internal"
+    assert databases_api.calls("PATCH", ONE)[-1].json() == {
+        "replicas": 1,
+        "replica_zone": "different",
+        "public": True,
+    }
+    shown = invoke_cli("database", "get", "orders").stdout
+    for part in (
+        "orders-ro.db.internal:5432",
+        "orders.db.example.test:5432",
+        "us-east-1b",
+        "streaming",
+        "2.0 KiB behind",
+        "LAZYCLOUD_DB_ORDERS_RO_URL",
+        "LAZYCLOUD_DB_ORDERS_PUBLIC_URL",
+    ):
+        assert part in shown
+    assert invoke_json("database", "update", "orders", "--replicas", "0", "--no-public") == {
+        **created,
+        "status": replicated["status"],
+        "replicas": 0,
+        "public": False,
+    }
+    for refused in (["--replica-zone", "different"], ["--replicas", "2"], []):
+        assert invoke_cli("database", "update", "orders", *refused).exit_code == 2
+    assert len(databases_api.calls("PATCH", ONE)) == 2
     assert invoke_json("database", "resize", "orders", "large")["size"] == "large"
     assert invoke_json("database", "grow", "orders", "80Gi")["volume"]["target_gib"] == 80
     assert invoke_json("database", "stop", "orders")["status"]["phase"] == "stopping"
