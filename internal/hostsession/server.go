@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/databases"
@@ -73,6 +74,9 @@ type Config struct {
 	// Observability stores container metrics and start stages; nil drops
 	// them.
 	Observability *observability.Observability
+	// Egress records the internet egress hosts count for their containers;
+	// nil drops it.
+	Egress *billing.HostEgress
 	// SSH holds the keys of pods that serve SSH.
 	SSH *execution.SSHKeys
 	// Databases answers database nodes; nil serves none. With it the

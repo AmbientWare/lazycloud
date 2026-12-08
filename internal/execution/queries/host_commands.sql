@@ -149,7 +149,7 @@ update pod_addresses set public_id = null
 where workspace_id = @workspace_id and alias = @alias::text and public_id is not null;
 
 -- name: PublishedPod :one
-select p.workspace_id, r.workload_id, r.id as release_id, r.spec
+select p.workspace_id, w.app_id, r.workload_id, r.id as release_id, r.spec
 from pod_addresses p
 join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
 join apps a on a.id = w.app_id and a.state = 'active' and a.system

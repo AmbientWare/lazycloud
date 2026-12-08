@@ -42,6 +42,82 @@ func (q *Queries) AdvanceCursors(ctx context.Context, arg AdvanceCursorsParams) 
 	return err
 }
 
+const advanceEgressCounters = `-- name: AdvanceEgressCounters :many
+with report as (
+    select unnest($1::uuid[]) as container_id, unnest($2::uuid[]) as host_id,
+           unnest($3::uuid[]) as counter_id, unnest($4::bigint[]) as bytes
+), advanced as (
+    insert into container_egress_counters as e (container_id, counter_id, bytes, added)
+    select r.container_id, r.counter_id, r.bytes, r.bytes
+    from report r
+    join containers c on c.id = r.container_id and c.host_id = r.host_id and c.billing_owner = 'platform_fleet'
+    on conflict (container_id) do update
+    set counter_id = excluded.counter_id, bytes = excluded.bytes,
+        added = case when excluded.counter_id = e.counter_id then excluded.bytes - e.bytes else excluded.bytes end
+    where excluded.counter_id > e.counter_id or (excluded.counter_id = e.counter_id and excluded.bytes > e.bytes)
+    returning e.container_id, e.added
+)
+select c.workspace_id, w.app_id, w.id as workload_id, sum(a.added)::bigint as bytes
+from advanced a
+join containers c on c.id = a.container_id
+join releases r on r.id = c.release_id
+join workloads w on w.id = r.workload_id
+where a.added > 0
+group by c.workspace_id, w.app_id, w.id
+order by c.workspace_id, w.app_id, w.id
+`
+
+type AdvanceEgressCountersParams struct {
+	ContainerIds []uuid.UUID
+	HostIds      []uuid.UUID
+	CounterIds   []uuid.UUID
+	Bytes        []int64
+}
+
+type AdvanceEgressCountersRow struct {
+	WorkspaceID uuid.UUID
+	AppID       uuid.UUID
+	WorkloadID  uuid.UUID
+	Bytes       int64
+}
+
+// Each report carries a counter's running total, so a counter's row only
+// moves forward: a total it already holds or one from an earlier counter
+// adds nothing, and a later counter starts again from zero. Only a
+// container of the platform's fleet on the host that reported it counts.
+// The upsert serializes reports of one container, so what each adds is
+// read from the row it left. The result is what the advance added per
+// workload.
+func (q *Queries) AdvanceEgressCounters(ctx context.Context, arg AdvanceEgressCountersParams) ([]AdvanceEgressCountersRow, error) {
+	rows, err := q.db.Query(ctx, advanceEgressCounters,
+		arg.ContainerIds,
+		arg.HostIds,
+		arg.CounterIds,
+		arg.Bytes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdvanceEgressCountersRow
+	for rows.Next() {
+		var i AdvanceEgressCountersRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.AppID,
+			&i.WorkloadID,
+			&i.Bytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closedEgress = `-- name: ClosedEgress :many
 with sends_no_more as (
     select w.id from workspaces w

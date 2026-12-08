@@ -31,6 +31,7 @@ type bridgeFilter struct {
 	table      *nftables.Table
 	containers *nftables.Set
 	held       map[netip.Addr]*podNetwork
+	egress     egressCounters
 }
 
 func installBridgeFilter(workloads containerBridge, builds []containerBridge, port uint16, fleet bool) (*bridgeFilter, error) {
@@ -51,35 +52,13 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 	if err := conn.AddSet(containers, nil); err != nil {
 		return nil, fmt.Errorf("add the container address set: %w", err)
 	}
-	from := func(bridge string) []expr.Any {
-		device := make([]byte, unix.IFNAMSIZ)
-		copy(device, bridge)
-		return []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: device},
-		}
-	}
-	in := func(offset uint32, subnet netip.Prefix) []expr.Any {
-		base := subnet.Addr().As4()
-		mask := netip.PrefixFrom(netip.AddrFrom4([4]byte{255, 255, 255, 255}), subnet.Bits()).Masked().Addr().As4()
-		return []expr.Any{
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 4},
-			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: mask[:], Xor: make([]byte, 4)},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: base[:]},
-		}
-	}
+	from := func(bridge string) []expr.Any { return inputDevice(expr.CmpOpEq, bridge) }
 	toPods := in(ipv4DestinationOffset, hostproto.PodAddresses())
 	tcp := []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
 	}
-	rule := func(chain *nftables.Chain, parts ...[]expr.Any) {
-		var exprs []expr.Any
-		for _, part := range parts {
-			exprs = append(exprs, part...)
-		}
-		conn.AddRule(&nftables.Rule{Table: chain.Table, Chain: chain, Exprs: exprs})
-	}
+	rule := func(chain *nftables.Chain, parts ...[]expr.Any) { addRule(conn, chain, parts...) }
 	redirect := conn.AddChain(&nftables.Chain{
 		Name: "redirect", Table: table, Type: nftables.ChainTypeNAT,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest,
@@ -131,6 +110,14 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 			rule(routed, ipv4, in(ipv4SourceOffset, source.subnet), notTheHost, in(ipv4DestinationOffset, destination.subnet), dropped)
 		}
 	}
+	private, err := privateDestinations(bridges)
+	if err != nil {
+		return nil, err
+	}
+	egress, err := addEgressCount(conn, table, workloads, private)
+	if err != nil {
+		return nil, err
+	}
 	if err := conn.Flush(); err != nil {
 		return nil, fmt.Errorf("install the bridge table: %w", err)
 	}
@@ -160,7 +147,37 @@ func installBridgeFilter(workloads containerBridge, builds []containerBridge, po
 			return nil, fmt.Errorf("remove the bridge tables of agents that are gone: %w", err)
 		}
 	}
-	return &bridgeFilter{table: table, containers: containers, held: map[netip.Addr]*podNetwork{}}, nil
+	return &bridgeFilter{
+		table: table, containers: containers, held: map[netip.Addr]*podNetwork{},
+		egress: egressCounters{set: egress, counting: map[string]egressCounter{}},
+	}, nil
+}
+
+func addRule(conn *nftables.Conn, chain *nftables.Chain, parts ...[]expr.Any) {
+	var exprs []expr.Any
+	for _, part := range parts {
+		exprs = append(exprs, part...)
+	}
+	conn.AddRule(&nftables.Rule{Table: chain.Table, Chain: chain, Exprs: exprs})
+}
+
+func inputDevice(op expr.CmpOp, name string) []expr.Any {
+	device := make([]byte, unix.IFNAMSIZ)
+	copy(device, name)
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+		&expr.Cmp{Op: op, Register: 1, Data: device},
+	}
+}
+
+func in(offset uint32, subnet netip.Prefix) []expr.Any {
+	base := subnet.Masked().Addr().As4()
+	mask := netip.PrefixFrom(netip.AddrFrom4([4]byte{255, 255, 255, 255}), subnet.Bits()).Masked().Addr().As4()
+	return []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 4},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: mask[:], Xor: make([]byte, 4)},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: base[:]},
+	}
 }
 
 func (f *bridgeFilter) redirect(containers map[netip.Addr]*podNetwork) error {

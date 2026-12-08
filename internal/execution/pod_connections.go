@@ -223,7 +223,7 @@ func (e *Execution) PublishedPod(ctx context.Context, id uuid.UUID) (PodRoute, e
 		return PodRoute{}, fmt.Errorf("read published pod: %w", err)
 	}
 	return PodRoute{
-		Release: row.ReleaseID, Workload: row.WorkloadID,
+		Release: row.ReleaseID, AppID: row.AppID, Workload: row.WorkloadID,
 		Workspace: identity.WorkspaceID(row.WorkspaceID), Accepting: true, Spec: row.Spec,
 	}, nil
 }

@@ -38,8 +38,9 @@ its fleet there exactly as it runs its own: the same instance types, regions,
 warm hosts and stopped reserves, launched when work arrives and shut down when
 idle. The instances, containers, and an S3 bucket per workspace holding its
 volumes and disks all live in your account. So do the EBS volumes and
-snapshots of its [databases](/concepts/databases). AWS bills the machines and the bucket, and
-LazyCloud charges a management fee based on compute rates.
+snapshots of its [databases](/concepts/databases). AWS bills the machines, the bucket and
+what containers send to the internet, and LazyCloud charges a management fee
+based on compute rates.
 
 Connect from the dashboard under Settings, then Compute, with Connect AWS. Or
 from the CLI:
@@ -80,7 +81,8 @@ stayed in AWS, each with a Console link, for you to delete.
 ## Your own machines
 
 Any Linux server you own can join your account and run workloads for the
-workspaces you choose, with no compute charge. Volumes and egress still bill.
+workspaces you choose, with no compute charge. Volumes and egress through
+LazyCloud's edge still bill.
 
 The host needs Linux on amd64 or arm64 with systemd and root access, a rootful
 Docker 25 or later on the system containerd, and outbound DNS and TCP 443. No

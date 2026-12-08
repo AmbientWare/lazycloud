@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -43,6 +44,27 @@ func (s *Server) offerMetrics(host compute.HostID, m *hostproto.ContainerMetrics
 	}
 	if !s.config.Observability.OfferSamples(samples) {
 		s.logger.Debug("dropped container metrics; ingest is behind", "host_id", host.String(), "samples", len(samples))
+	}
+}
+
+func (s *Server) offerEgress(host compute.HostID, counters []*hostproto.EgressCounter) {
+	if s.config.Egress == nil || len(counters) == 0 {
+		return
+	}
+	counts := make([]billing.EgressCount, 0, len(counters))
+	for _, c := range counters {
+		container, err := uuid.Parse(c.GetContainerId())
+		if err != nil {
+			continue
+		}
+		counter, err := uuid.Parse(c.GetCounterId())
+		if err != nil || counter.Version() != 7 {
+			continue
+		}
+		counts = append(counts, billing.EgressCount{Host: uuid.UUID(host), Container: container, Counter: counter, Bytes: c.GetBytes()})
+	}
+	if !s.config.Egress.Offer(counts) {
+		s.logger.Warn("dropped host egress counts; recording is behind", "host_id", host.String(), "containers", len(counts))
 	}
 }
 

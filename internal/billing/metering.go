@@ -773,7 +773,8 @@ func writeLedger(ctx context.Context, q *Queries, users []uuid.UUID, p InsertLed
 	return nil
 }
 
-// Egress is internet traffic the edge sent for a workload.
+// Egress is internet traffic a workload sent, through the edge or from
+// its containers.
 type Egress struct {
 	Workspace uuid.UUID
 	App       *uuid.UUID
@@ -782,12 +783,12 @@ type Egress struct {
 	At        time.Time
 }
 
-// egressLag is how long after a quarter-hour closes the edge may still add
+// egressLag is how long after a quarter-hour closes a writer may still add
 // to it.
 const egressLag = 5 * time.Minute
 
-// RecordEgress adds traffic to its workload's quarter-hour. The edge calls
-// it with what it counted since its last flush.
+// RecordEgress adds traffic to its workload's quarter-hour. Its writers
+// call it with what they counted since their last flush.
 func RecordEgress(ctx context.Context, db DBTX, e Egress) error {
 	if e.Bytes <= 0 {
 		return nil

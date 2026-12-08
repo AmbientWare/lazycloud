@@ -281,6 +281,7 @@ func (sess *session) handle(ctx context.Context, msg *hostproto.HostMessage) err
 		return nil
 	case *hostproto.HostMessage_Metrics:
 		sess.server.offerMetrics(sess.host, body.Metrics)
+		sess.server.offerEgress(sess.host, body.Metrics.GetEgress())
 		return nil
 	case *hostproto.HostMessage_Interruption:
 		at := time.Now()

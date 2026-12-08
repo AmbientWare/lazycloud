@@ -526,7 +526,7 @@ func (q *Queries) PublishPodAlias(ctx context.Context, arg PublishPodAliasParams
 }
 
 const publishedPod = `-- name: PublishedPod :one
-select p.workspace_id, r.workload_id, r.id as release_id, r.spec
+select p.workspace_id, w.app_id, r.workload_id, r.id as release_id, r.spec
 from pod_addresses p
 join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
 join apps a on a.id = w.app_id and a.state = 'active' and a.system
@@ -536,6 +536,7 @@ where p.public_id = $1::uuid and p.alias is not null
 
 type PublishedPodRow struct {
 	WorkspaceID uuid.UUID
+	AppID       uuid.UUID
 	WorkloadID  uuid.UUID
 	ReleaseID   uuid.UUID
 	Spec        apitypes.WorkloadSpec
@@ -546,6 +547,7 @@ func (q *Queries) PublishedPod(ctx context.Context, publicID uuid.UUID) (Publish
 	var i PublishedPodRow
 	err := row.Scan(
 		&i.WorkspaceID,
+		&i.AppID,
 		&i.WorkloadID,
 		&i.ReleaseID,
 		&i.Spec,

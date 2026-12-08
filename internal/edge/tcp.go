@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -210,7 +211,78 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	if err != nil {
 		return
 	}
-	pipe(conn, conn, tunnel)
+	flow := e.tcpFlows.open(egressKey{workspace: uuid.UUID(t.workspace), app: t.appID, workload: t.workload})
+	defer e.tcpFlows.close(flow)
+	pipe(&countedConn{Conn: conn, flow: flow}, conn, tunnel)
+}
+
+type egressKey struct {
+	workspace, app, workload uuid.UUID
+}
+
+// tcpFlow counts what one relayed connection sent its client.
+type tcpFlow struct {
+	key  egressKey
+	sent atomic.Int64
+}
+
+type countedConn struct {
+	net.Conn
+	flow *tcpFlow
+}
+
+func (c *countedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.flow.sent.Add(int64(n))
+	return n, err //nolint:wrapcheck // io.Copy passes the connection's own error on.
+}
+
+// tcpFlows holds the open connections and what closed ones sent since the
+// last drain.
+type tcpFlows struct {
+	mu     sync.Mutex
+	live   map[*tcpFlow]struct{}
+	closed map[egressKey]int64
+}
+
+func (f *tcpFlows) open(key egressKey) *tcpFlow {
+	flow := &tcpFlow{key: key}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.live == nil {
+		f.live = map[*tcpFlow]struct{}{}
+	}
+	f.live[flow] = struct{}{}
+	return flow
+}
+
+func (f *tcpFlows) close(flow *tcpFlow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.live, flow)
+	if sent := flow.sent.Swap(0); sent > 0 {
+		if f.closed == nil {
+			f.closed = map[egressKey]int64{}
+		}
+		f.closed[flow.key] += sent
+	}
+}
+
+// drain takes what every connection sent since the last drain.
+func (f *tcpFlows) drain() map[egressKey]int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.closed
+	f.closed = nil
+	if out == nil {
+		out = map[egressKey]int64{}
+	}
+	for flow := range f.live {
+		if sent := flow.sent.Swap(0); sent > 0 {
+			out[flow.key] += sent
+		}
+	}
+	return out
 }
 
 func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {
@@ -232,7 +304,7 @@ func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarge
 		return podTarget{}, err
 	}
 	return podTarget{
-		workspace: pod.Workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, accepting: pod.Accepting,
+		workspace: pod.Workspace, appID: pod.AppID, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, accepting: pod.Accepting,
 	}.exposing(execution.PodPorts(pod.Spec))
 }
 

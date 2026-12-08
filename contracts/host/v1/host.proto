@@ -325,6 +325,17 @@ message StartupStage {
 
 message ContainerMetrics {
   repeated ContainerSample samples = 1;
+  repeated EgressCounter egress = 2;
+}
+
+// EgressCounter is the running total of bytes a container sent to
+// addresses outside the fleet's private networks, as one counter counted
+// them. The host starts a new counter, with a later UUIDv7 id, whenever a
+// count starts again from zero, such as after the agent restarts.
+message EgressCounter {
+  string container_id = 1;
+  string counter_id = 2;
+  uint64 bytes = 3;
 }
 
 // ContainerSample is one container's use since its previous sample. The
