@@ -51,6 +51,17 @@ func (db managedDB) resize(t *testing.T, o owners, size string) {
 	dbtest.Exec(t, o.pool, "update releases set spec = jsonb_set(spec, '{pod,database,size}', to_jsonb($2::text)) where id = $1", db.release, size)
 }
 
+type nodePlacement struct {
+	region, zone, avoidZone string
+}
+
+func (db managedDB) place(t *testing.T, o owners, at nodePlacement) {
+	t.Helper()
+	dbtest.Exec(t, o.pool, `
+update databases set place_region = nullif($2, ''), place_zone = nullif($3, ''), avoid_zone = nullif($4, '') where id = $1`,
+		db.id, at.region, at.zone, at.avoidZone)
+}
+
 func (db managedDB) running(t *testing.T, o owners, workspace uuid.UUID, host compute.HostID) uuid.UUID {
 	t.Helper()
 	return dbtest.One[uuid.UUID](t, o.pool, `
@@ -148,6 +159,55 @@ where c.id = $1 and h.database_id = $2 and h.reserve_mode is null`, container, d
 		for _, w := range wants {
 			if n := databaseHosts(t, o, w.db); n != 1 {
 				t.Errorf("%s database has %d hosts, want one", w.size.Name, n)
+			}
+		}
+	})
+
+	t.Run("where its node's placement says until its volume has a place", func(t *testing.T) {
+		t.Parallel()
+		o := newOwners(t, fleetConfig(compute.Fleet{}))
+		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+		size := compute.DatabaseSizes()[0]
+		type row struct {
+			name         string
+			volume, at   nodePlacement
+			region, zone string
+			wait         compute.CapacityWait
+			db           managedDB
+			container    uuid.UUID
+		}
+		rows := []*row{
+			{name: "in the same zone", at: nodePlacement{region: "us-east-2", zone: "us-east-2b"}, region: "us-east-2", zone: "us-east-2b"},
+			{name: "in a different zone than the first", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, region: "us-east-2", zone: "us-east-2b"},
+			{name: "in a different zone than the second", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2b"}, region: "us-east-2", zone: "us-east-2a"},
+			{name: "in the region alone", at: nodePlacement{region: "us-west-1"}, region: "us-west-1", zone: "us-west-1b"},
+			{name: "in a different zone of a region that has one", at: nodePlacement{region: "us-west-1", avoidZone: "us-west-1b"}, wait: compute.WaitNoOffer},
+			{name: "whose volume is in the zone to avoid", volume: nodePlacement{region: "us-east-2", zone: "us-east-2a"},
+				at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, region: "us-east-2", zone: "us-east-2a"},
+		}
+		met := 0
+		for _, r := range rows {
+			r.db = newDatabase(t, o, dev, size.Name, r.volume.region, r.volume.zone)
+			r.db.place(t, o, r.at)
+			r.container = r.db.pending(t, o, dev)
+			if r.wait == "" {
+				met++
+			}
+		}
+
+		if result := planCapacity(t, o); result.Requested != met {
+			t.Fatalf("plan %+v, want a host for each of the %d databases whose placement a zone can meet", result, met)
+		}
+		for _, r := range rows {
+			if r.wait != "" {
+				if got := capacityWait(t, o, r.container); got != string(r.wait) || databaseHosts(t, o, r.db) != 0 {
+					t.Errorf("a database placed %s waits %q with %d hosts, want %q and none", r.name, got, databaseHosts(t, o, r.db), r.wait)
+				}
+				continue
+			}
+			_, _, _, region, zone, _ := bought(t, o, r.db, r.container)
+			if region != r.region || zone != r.zone {
+				t.Errorf("a database placed %s got a host in %s %s, want %s %s", r.name, region, zone, r.region, r.zone)
 			}
 		}
 	})
@@ -401,9 +461,10 @@ func TestADatabaseHostLaunchesAsADatabaseHostInItsPool(t *testing.T) {
 		}
 		return string(data)
 	}
-	requestedFor := func(t *testing.T, o owners, workspace uuid.UUID, region, zone string) (managedDB, compute.HostID) {
+	requestedFor := func(t *testing.T, o owners, workspace uuid.UUID, region, zone string, at nodePlacement) (managedDB, compute.HostID) {
 		t.Helper()
 		db := newDatabase(t, o, workspace, size.Name, region, zone)
+		db.place(t, o, at)
 		db.pending(t, o, workspace)
 		if result := planCapacity(t, o); result.Requested != 1 {
 			t.Fatalf("plan %+v, want one host", result)
@@ -416,7 +477,7 @@ func TestADatabaseHostLaunchesAsADatabaseHostInItsPool(t *testing.T) {
 		o, emulator, _ := launchFleet(t, compute.Fleet{})
 		emulator.On("RunInstances", launched(t))
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-		db, bound := requestedFor(t, o, dev, "us-east-2", "us-east-2a")
+		db, bound := requestedFor(t, o, dev, "us-east-2", "us-east-2a", nodePlacement{})
 		other := requestedHost(t, o, dev, `{"placement": {"preemptible": false}}`)
 		if n := launch(t, o); n != 2 {
 			t.Fatalf("launched %d, want 2", n)
@@ -442,18 +503,26 @@ func TestADatabaseHostLaunchesAsADatabaseHostInItsPool(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		region, zone string
+		at           nodePlacement
 		launched     int
+		onlySubnets  []string
 	}{
-		{"a refused launch stays in the volume's zone and fails", "us-east-2", "us-east-2a", 0},
-		{"a refused launch stays in the region of the backup its volume restores from and fails", "us-west-1", "", 0},
-		{"a refused launch with no volume yet moves to another zone of the same type", "", "", 1},
+		{name: "a refused launch stays in the volume's zone and fails", region: "us-east-2", zone: "us-east-2a"},
+		{name: "a refused launch stays in the region of the backup its volume restores from and fails", region: "us-west-1"},
+		{name: "a refused launch with no volume yet moves to another zone of the same type", launched: 1},
+		{name: "a refused launch of a node placed in a zone stays there and fails", at: nodePlacement{region: "us-east-2", zone: "us-east-2b"},
+			onlySubnets: []string{"subnet-east-b"}},
+		{name: "a refused launch of a node kept out of a zone does not move into it and fails",
+			at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, onlySubnets: []string{"subnet-east-b"}},
+		{name: "a refused launch of a node placed in a region moves to the region's other zone", at: nodePlacement{region: "us-east-2"},
+			launched: 1, onlySubnets: []string{"subnet-east-a", "subnet-east-b"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			o, emulator, _ := launchFleet(t, compute.Fleet{})
 			emulator.On("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-			db, host := requestedFor(t, o, dev, c.region, c.zone)
+			db, host := requestedFor(t, o, dev, c.region, c.zone, c.at)
 			if n := launch(t, o); n != c.launched {
 				t.Fatalf("launched %d, want %d", n, c.launched)
 			}
@@ -464,6 +533,9 @@ func TestADatabaseHostLaunchesAsADatabaseHostInItsPool(t *testing.T) {
 			for _, call := range calls {
 				if call.Form.Get("InstanceType") != size.InstanceType || call.Form.Get("InstanceMarketOptions.MarketType") != "" {
 					t.Errorf("launch %s, want an on-demand %s", pool(call), size.InstanceType)
+				}
+				if c.onlySubnets != nil && !slices.Contains(c.onlySubnets, call.Form.Get("SubnetId")) {
+					t.Errorf("launch %s, want it in one of %v", pool(call), c.onlySubnets)
 				}
 			}
 			if c.launched == 1 && calls[0].Form.Get("SubnetId") == calls[1].Form.Get("SubnetId") {

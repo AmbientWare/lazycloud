@@ -63,28 +63,36 @@ select workspace_id, image_reference::text as reference from containers
 where id = @id and host_id = @host_id and state <> 'stopped' and image_reference is not null;
 
 -- name: PodDialers :many
-select id, workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods
+select c.id, c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
+       root.id as cluster
 from containers c
-where host_id = @host_id and state <> 'stopped'
-order by workspace_id, id;
+left join databases node on node.workload_id = c.workload_id and node.deleted_at is null and reaches_pods(c)
+left join databases root on root.id = coalesce(node.replica_of, node.id)
+where c.host_id = @host_id and c.state <> 'stopped'
+order by c.workspace_id, root.id nulls first, c.id;
 
 -- name: PodConnection :one
-select c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
+select c.workspace_id,
+       (reaches_pods(c) and (not in_system_app(c)
+            or (p.alias is not null and database_root(c.workload_id) = database_root(p.workload_id))))::bool as reaches_pods,
        r.workload_id, r.id as release_id, r.spec
 from containers c
 join pod_addresses p on p.workspace_id = c.workspace_id and p.index = @index
 join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
-join apps a on a.id = w.app_id and a.state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active' and a.system = (p.alias is not null)
 join releases r on r.id = w.active_release_id
 where c.id = @id and c.host_id = @host_id and c.state <> 'stopped';
 
 -- name: InternalPods :many
-select a.workspace_id, a.name as app, w.name, p.index
+select a.workspace_id, a.name as app, coalesce(p.alias, w.name)::text as name, p.index, root.id as cluster
 from pod_addresses p
 join workloads w on w.id = p.workload_id
 join apps a on a.id = w.app_id
+left join databases node on node.workload_id = p.workload_id and node.deleted_at is null and p.alias is not null
+left join databases root on root.id = coalesce(node.replica_of, node.id)
 where p.workspace_id = any(@workspaces::uuid[])
   and w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active' and w.active_release_id is not null
+  and a.system = (p.alias is not null)
 order by a.workspace_id, p.index;
 
 -- name: LockPodAddresses :exec
@@ -97,14 +105,39 @@ with wanted as (
                + row_number() over (order by w.id) as index
     from workloads w
     join apps a on a.id = w.app_id
-    where a.workspace_id = @workspace_id and a.state = 'active' and w.kind = 'pod' and w.desired_state = 'active'
-      and not exists (select 1 from pod_addresses p where p.workload_id = w.id)
+    where a.workspace_id = @workspace_id and a.state = 'active' and not a.system
+      and w.kind = 'pod' and w.desired_state = 'active'
+      and not exists (select 1 from pod_addresses p where p.workload_id = w.id and p.alias is null)
 ), assigned as (
     insert into pod_addresses (workspace_id, index, workload_id)
     select @workspace_id, wanted.index, wanted.id from wanted where wanted.index <= @last_index::int
     returning 1
 )
 select ((select count(*) from wanted) - (select count(*) from assigned))::int as unassigned;
+
+-- name: PodAlias :one
+select p.workload_id, (w.desired_state <> 'deleted')::bool as live
+from pod_addresses p
+join workloads w on w.id = p.workload_id
+where p.workspace_id = @workspace_id and p.alias = @alias::text;
+
+-- name: NextPodIndex :one
+select (coalesce(max(index), 0) + 1)::int from pod_addresses where workspace_id = @workspace_id;
+
+-- name: InsertPodAlias :execrows
+insert into pod_addresses (workspace_id, index, workload_id, alias)
+select a.workspace_id, @index, w.id, @alias::text
+from workloads w
+join apps a on a.id = w.app_id
+where w.id = @workload_id and a.workspace_id = @workspace_id and a.system and w.kind = 'pod' and w.desired_state <> 'deleted';
+
+-- name: MovePodAlias :execrows
+update pod_addresses p set workload_id = w.id
+from workloads w
+join apps a on a.id = w.app_id
+where p.workspace_id = @workspace_id and p.alias = @alias::text
+  and w.id = @workload_id and a.workspace_id = p.workspace_id and a.system and w.kind = 'pod' and w.desired_state <> 'deleted'
+  and a.id = (select held.app_id from workloads held where held.id = p.workload_id);
 
 -- name: HostsOfWorkspace :many
 select distinct host_id::uuid as host_id from containers

@@ -29,6 +29,8 @@ var ErrNetworkLimited error = &apitypes.Error{
 	Code: apitypes.Forbidden, Message: "a container with a limited network reaches no pods by name",
 }
 
+var ErrPodAliasTaken error = &apitypes.Error{Code: apitypes.Conflict, Message: "the internal name belongs to another pod of the workspace"}
+
 // ErrPodAddressesExhausted refuses a deploy or resume that would give a
 // pod an address after its workspace has used every one. Addresses are
 // never reused, so the count is of pods the workspace ever had.
@@ -51,8 +53,8 @@ func podIndex(address netip.Addr) (int32, bool) {
 	return int32(binary.BigEndian.Uint32(at[:]) - binary.BigEndian.Uint32(base[:])), true //nolint:gosec // within a /15
 }
 
-// InternalNetwork is the pods of one workspace and the containers of a host
-// that reach them by name.
+// InternalNetwork is containers of a host in one workspace and the pods of
+// that workspace they reach by name.
 type InternalNetwork struct {
 	Workspace  identity.WorkspaceID
 	Containers []ContainerID
@@ -96,6 +98,10 @@ func PodsChanged(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID)
 	if unassigned > 0 {
 		return ErrPodAddressesExhausted
 	}
+	return notifyPodNames(ctx, tx, q, workspace)
+}
+
+func notifyPodNames(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID) error {
 	hosts, err := q.HostsOfWorkspace(ctx, uuid.UUID(workspace))
 	if err != nil {
 		return fmt.Errorf("list the workspace's hosts: %w", err)
@@ -108,28 +114,110 @@ func PodsChanged(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID)
 	return nil
 }
 
-// InternalNetworks lists, by workspace, the host's live containers that may
-// reach pods and the pods of their workspace that take connections. A pod
-// is left out when its name cannot be a host name or when another pod of
-// the workspace has the same name in lower case; the second result names
-// those.
+// AllocatePodAlias runs in the transaction that creates workload's owner
+// row. An alias whose pod was deleted goes to workload at the address it
+// had, so an address is still never given to another name.
+func AllocatePodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string, workload uuid.UUID) error {
+	if !internalLabel.MatchString(alias) {
+		return apitypes.Invalid("%q cannot be part of an internal name", alias)
+	}
+	q := New(tx)
+	// The lock makes an alias and the pods deployed beside it in one
+	// workspace take different indexes, and makes two allocations of one
+	// alias see each other.
+	if err := q.LockPodAddresses(ctx, uuid.UUID(workspace)); err != nil {
+		return fmt.Errorf("lock pod addresses: %w", err)
+	}
+	held, err := q.PodAlias(ctx, PodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		index, err := q.NextPodIndex(ctx, uuid.UUID(workspace))
+		if err != nil {
+			return fmt.Errorf("read the next pod index: %w", err)
+		}
+		if index > lastPodIndex {
+			return ErrPodAddressesExhausted
+		}
+		n, err := q.InsertPodAlias(ctx, InsertPodAliasParams{WorkspaceID: uuid.UUID(workspace), Index: index, Alias: alias, WorkloadID: workload})
+		if err != nil {
+			return fmt.Errorf("insert pod alias %s: %w", alias, err)
+		}
+		if n == 0 {
+			return fmt.Errorf("allocate pod alias %s: workload %s is not a pod of a system app of the workspace", alias, workload)
+		}
+	case err != nil:
+		return fmt.Errorf("read pod alias %s: %w", alias, err)
+	case held.WorkloadID == workload:
+	case held.Live:
+		return ErrPodAliasTaken
+	default:
+		if err := pointPodAlias(ctx, q, workspace, alias, workload); err != nil {
+			return err
+		}
+	}
+	return notifyPodNames(ctx, tx, q, workspace)
+}
+
+// RepointPodAlias runs in the transaction that changes which pod the
+// alias's owner routes to: a connection opened after it commits reaches
+// workload, and open ones stay where they are.
+func RepointPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string, workload uuid.UUID) error {
+	q := New(tx)
+	// The lock orders a repoint after the allocation of its alias.
+	if err := q.LockPodAddresses(ctx, uuid.UUID(workspace)); err != nil {
+		return fmt.Errorf("lock pod addresses: %w", err)
+	}
+	if _, err := q.PodAlias(ctx, PodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias}); errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("repoint pod alias %s: %w", alias, ErrNotFound)
+	} else if err != nil {
+		return fmt.Errorf("read pod alias %s: %w", alias, err)
+	}
+	if err := pointPodAlias(ctx, q, workspace, alias, workload); err != nil {
+		return err
+	}
+	return notifyPodNames(ctx, tx, q, workspace)
+}
+
+func pointPodAlias(ctx context.Context, q *Queries, workspace identity.WorkspaceID, alias string, workload uuid.UUID) error {
+	n, err := q.MovePodAlias(ctx, MovePodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias, WorkloadID: workload})
+	if err != nil {
+		return fmt.Errorf("point pod alias %s: %w", alias, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("point pod alias %s: workload %s is not a pod of the alias's system app in the workspace", alias, workload)
+	}
+	return nil
+}
+
+// InternalNetworks lists the host's live containers that may reach pods
+// with the pods each reaches. A workspace's containers reach its pods and
+// its aliases; a database node's container reaches the aliases of its own
+// cluster and nothing else, so it is a network of its own. A pod is left
+// out when its name cannot be a host name or when another pod of the
+// workspace has the same name in lower case; the second result names those.
 func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) ([]InternalNetwork, []string, error) {
 	dialers, err := e.queries.PodDialers(ctx, host.Ref())
 	if err != nil {
 		return nil, nil, fmt.Errorf("list pod dialers: %w", err)
 	}
 	var out []InternalNetwork
+	var clusters []*uuid.UUID
 	var workspaces []uuid.UUID
+	networksOf := map[uuid.UUID][]int{}
 	for _, row := range dialers {
-		if !row.ReachesPods {
+		if !row.ReachesPods && row.Cluster == nil {
 			continue
 		}
-		if len(out) == 0 || uuid.UUID(out[len(out)-1].Workspace) != row.WorkspaceID {
-			out = append(out, InternalNetwork{Workspace: identity.WorkspaceID(row.WorkspaceID)})
-			workspaces = append(workspaces, row.WorkspaceID)
+		last := len(out) - 1
+		if last < 0 || uuid.UUID(out[last].Workspace) != row.WorkspaceID || !sameCluster(clusters[last], row.Cluster) {
+			if len(networksOf[row.WorkspaceID]) == 0 {
+				workspaces = append(workspaces, row.WorkspaceID)
+			}
+			out, clusters = append(out, InternalNetwork{Workspace: identity.WorkspaceID(row.WorkspaceID)}), append(clusters, row.Cluster)
+			last++
+			networksOf[row.WorkspaceID] = append(networksOf[row.WorkspaceID], last)
 		}
-		last := &out[len(out)-1]
-		last.Containers = append(last.Containers, ContainerID(row.ID))
+		out[last].Containers = append(out[last].Containers, ContainerID(row.ID))
 	}
 	if len(out) == 0 {
 		return nil, nil, nil
@@ -149,27 +237,31 @@ func (e *Execution) InternalNetworks(ctx context.Context, host compute.HostID) (
 		}
 	}
 	var unnamed []string
-	at := 0
 	for _, row := range pods {
-		for uuid.UUID(out[at].Workspace) != row.WorkspaceID {
-			at++
-		}
 		name, ok := InternalName(row.App, row.Name)
 		if !ok || named[key{row.WorkspaceID, name}] > 1 {
 			unnamed = append(unnamed, row.Name+"."+row.App)
 			continue
 		}
-		out[at].Pods = append(out[at].Pods, InternalPod{Name: name, Address: podAddress(row.Index)})
+		for _, n := range networksOf[row.WorkspaceID] {
+			if clusters[n] == nil || sameCluster(clusters[n], row.Cluster) {
+				out[n].Pods = append(out[n].Pods, InternalPod{Name: name, Address: podAddress(row.Index)})
+			}
+		}
 	}
 	return out, unnamed, nil
 }
 
+func sameCluster(a, b *uuid.UUID) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
 // PodConnection authorizes a connection from a live container of host to
 // the pod that has address in the container's workspace and returns that
-// pod's active release: ErrNotFound when the host runs no such container
-// or the workspace has no pod there that takes connections, another
-// workspace's pod included, and ErrNetworkLimited when the container may
-// reach no pods.
+// pod's active release, which for an alias is the pod it routes to now:
+// ErrNotFound when the host runs no such container or the workspace has no
+// pod there that takes connections, another workspace's pod included, and
+// ErrNetworkLimited when the container may not reach that pod.
 func (e *Execution) PodConnection(ctx context.Context, host compute.HostID, container ContainerID, address netip.Addr) (PodRoute, error) {
 	index, ok := podIndex(address)
 	if !ok {

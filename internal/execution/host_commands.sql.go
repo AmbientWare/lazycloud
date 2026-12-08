@@ -21,8 +21,9 @@ with wanted as (
                + row_number() over (order by w.id) as index
     from workloads w
     join apps a on a.id = w.app_id
-    where a.workspace_id = $1 and a.state = 'active' and w.kind = 'pod' and w.desired_state = 'active'
-      and not exists (select 1 from pod_addresses p where p.workload_id = w.id)
+    where a.workspace_id = $1 and a.state = 'active' and not a.system
+      and w.kind = 'pod' and w.desired_state = 'active'
+      and not exists (select 1 from pod_addresses p where p.workload_id = w.id and p.alias is null)
 ), assigned as (
     insert into pod_addresses (workspace_id, index, workload_id)
     select $1, wanted.index, wanted.id from wanted where wanted.index <= $2::int
@@ -228,13 +229,44 @@ func (q *Queries) IdleDrainingContainersOnHost(ctx context.Context, arg IdleDrai
 	return items, nil
 }
 
+const insertPodAlias = `-- name: InsertPodAlias :execrows
+insert into pod_addresses (workspace_id, index, workload_id, alias)
+select a.workspace_id, $1, w.id, $2::text
+from workloads w
+join apps a on a.id = w.app_id
+where w.id = $3 and a.workspace_id = $4 and a.system and w.kind = 'pod' and w.desired_state <> 'deleted'
+`
+
+type InsertPodAliasParams struct {
+	Index       int32
+	Alias       string
+	WorkloadID  uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) InsertPodAlias(ctx context.Context, arg InsertPodAliasParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPodAlias,
+		arg.Index,
+		arg.Alias,
+		arg.WorkloadID,
+		arg.WorkspaceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const internalPods = `-- name: InternalPods :many
-select a.workspace_id, a.name as app, w.name, p.index
+select a.workspace_id, a.name as app, coalesce(p.alias, w.name)::text as name, p.index, root.id as cluster
 from pod_addresses p
 join workloads w on w.id = p.workload_id
 join apps a on a.id = w.app_id
+left join databases node on node.workload_id = p.workload_id and node.deleted_at is null and p.alias is not null
+left join databases root on root.id = coalesce(node.replica_of, node.id)
 where p.workspace_id = any($1::uuid[])
   and w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active' and w.active_release_id is not null
+  and a.system = (p.alias is not null)
 order by a.workspace_id, p.index
 `
 
@@ -243,6 +275,7 @@ type InternalPodsRow struct {
 	App         string
 	Name        string
 	Index       int32
+	Cluster     *uuid.UUID
 }
 
 func (q *Queries) InternalPods(ctx context.Context, workspaces []uuid.UUID) ([]InternalPodsRow, error) {
@@ -259,6 +292,7 @@ func (q *Queries) InternalPods(ctx context.Context, workspaces []uuid.UUID) ([]I
 			&i.App,
 			&i.Name,
 			&i.Index,
+			&i.Cluster,
 		); err != nil {
 			return nil, err
 		}
@@ -306,13 +340,73 @@ func (q *Queries) LockPodAddresses(ctx context.Context, workspaceID uuid.UUID) e
 	return err
 }
 
+const movePodAlias = `-- name: MovePodAlias :execrows
+update pod_addresses p set workload_id = w.id
+from workloads w
+join apps a on a.id = w.app_id
+where p.workspace_id = $1 and p.alias = $2::text
+  and w.id = $3 and a.workspace_id = p.workspace_id and a.system and w.kind = 'pod' and w.desired_state <> 'deleted'
+  and a.id = (select held.app_id from workloads held where held.id = p.workload_id)
+`
+
+type MovePodAliasParams struct {
+	WorkspaceID uuid.UUID
+	Alias       string
+	WorkloadID  uuid.UUID
+}
+
+func (q *Queries) MovePodAlias(ctx context.Context, arg MovePodAliasParams) (int64, error) {
+	result, err := q.db.Exec(ctx, movePodAlias, arg.WorkspaceID, arg.Alias, arg.WorkloadID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const nextPodIndex = `-- name: NextPodIndex :one
+select (coalesce(max(index), 0) + 1)::int from pod_addresses where workspace_id = $1
+`
+
+func (q *Queries) NextPodIndex(ctx context.Context, workspaceID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextPodIndex, workspaceID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const podAlias = `-- name: PodAlias :one
+select p.workload_id, (w.desired_state <> 'deleted')::bool as live
+from pod_addresses p
+join workloads w on w.id = p.workload_id
+where p.workspace_id = $1 and p.alias = $2::text
+`
+
+type PodAliasParams struct {
+	WorkspaceID uuid.UUID
+	Alias       string
+}
+
+type PodAliasRow struct {
+	WorkloadID uuid.UUID
+	Live       bool
+}
+
+func (q *Queries) PodAlias(ctx context.Context, arg PodAliasParams) (PodAliasRow, error) {
+	row := q.db.QueryRow(ctx, podAlias, arg.WorkspaceID, arg.Alias)
+	var i PodAliasRow
+	err := row.Scan(&i.WorkloadID, &i.Live)
+	return i, err
+}
+
 const podConnection = `-- name: PodConnection :one
-select c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
+select c.workspace_id,
+       (reaches_pods(c) and (not in_system_app(c)
+            or (p.alias is not null and database_root(c.workload_id) = database_root(p.workload_id))))::bool as reaches_pods,
        r.workload_id, r.id as release_id, r.spec
 from containers c
 join pod_addresses p on p.workspace_id = c.workspace_id and p.index = $1
 join workloads w on w.id = p.workload_id and w.kind = 'pod' and w.desired_state = 'active'
-join apps a on a.id = w.app_id and a.state = 'active'
+join apps a on a.id = w.app_id and a.state = 'active' and a.system = (p.alias is not null)
 join releases r on r.id = w.active_release_id
 where c.id = $2 and c.host_id = $3 and c.state <> 'stopped'
 `
@@ -345,16 +439,20 @@ func (q *Queries) PodConnection(ctx context.Context, arg PodConnectionParams) (P
 }
 
 const podDialers = `-- name: PodDialers :many
-select id, workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods
+select c.id, c.workspace_id, (reaches_pods(c) and not in_system_app(c))::bool as reaches_pods,
+       root.id as cluster
 from containers c
-where host_id = $1 and state <> 'stopped'
-order by workspace_id, id
+left join databases node on node.workload_id = c.workload_id and node.deleted_at is null and reaches_pods(c)
+left join databases root on root.id = coalesce(node.replica_of, node.id)
+where c.host_id = $1 and c.state <> 'stopped'
+order by c.workspace_id, root.id nulls first, c.id
 `
 
 type PodDialersRow struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
 	ReachesPods bool
+	Cluster     *uuid.UUID
 }
 
 func (q *Queries) PodDialers(ctx context.Context, hostID *uuid.UUID) ([]PodDialersRow, error) {
@@ -366,7 +464,12 @@ func (q *Queries) PodDialers(ctx context.Context, hostID *uuid.UUID) ([]PodDiale
 	var items []PodDialersRow
 	for rows.Next() {
 		var i PodDialersRow
-		if err := rows.Scan(&i.ID, &i.WorkspaceID, &i.ReachesPods); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ReachesPods,
+			&i.Cluster,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

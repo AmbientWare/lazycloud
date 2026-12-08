@@ -86,6 +86,9 @@ type Database struct {
 	Spec apitypes.WorkloadSpec
 	// Volume is the block volume of a durable database; nil makes a cache.
 	Volume *BlockVolume
+	// ReplicaOf makes the row a replica node of that database, which has
+	// no name of its own; nil makes a database with its name as its alias.
+	ReplicaOf *uuid.UUID
 }
 
 // BlockVolume describes a database's volume.
@@ -105,7 +108,8 @@ type DatabaseRows struct {
 }
 
 // NewDatabase inserts a managed database as its owners leave one: a pod
-// workload, a databases row and, for a durable one, its block volume.
+// workload, a databases row, its alias and, for a durable one, its block
+// volume.
 func NewDatabase(t testing.TB, pool *pgxpool.Pool, d Database) DatabaseRows {
 	t.Helper()
 	var rows DatabaseRows
@@ -168,8 +172,21 @@ values ($1, nullif($2, ''), nullif($3, ''), nullif($4, ''), $5, $5, 3000, 125, $
 		volume = &rows.Volume
 	}
 	rows.ID = One[uuid.UUID](t, pool, `
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode)
-values ($1, $2, $3, $4, $5, $7, $6) returning id`, d.Workspace, d.Name, rows.Workload, volume, string(engine), mode, major)
+with made as (
+    insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of,
+                           primary_id, sync_state)
+    select fresh.id, $1, $2, $3, $4, $5, $7, $6, $8::uuid,
+           case when $8::uuid is null then fresh.id end,
+           case when $8::uuid is null and $5 = 'postgres' then 'solo' end
+    from (select uuidv7() as id) fresh
+    returning id
+), named as (
+    insert into pod_addresses (workspace_id, index, workload_id, alias)
+    select $1, coalesce((select max(index) from pod_addresses where workspace_id = $1), 0) + 1, $3, $2
+    where $8::uuid is null
+    on conflict (workspace_id, alias) where alias is not null do update set workload_id = excluded.workload_id
+)
+select id from made`, d.Workspace, d.Name, rows.Workload, volume, string(engine), mode, major, d.ReplicaOf)
 	return rows
 }
 

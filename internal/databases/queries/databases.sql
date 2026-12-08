@@ -2,24 +2,29 @@
 select connection_id from workspaces where id = @id;
 
 -- name: LiveDatabaseNamed :one
-select id from databases where workspace_id = @workspace_id and name = @name and deleted_at is null;
+select id from databases where workspace_id = @workspace_id and name = @name and deleted_at is null and replica_of is null;
 
 -- name: InsertDatabase :one
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, restored_from)
-values (@workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), @engine, @major_version, @mode, sqlc.narg(restored_from))
+insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, restored_from,
+                       primary_id, sync_state)
+select fresh.id, @workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), @engine, @major_version, @mode,
+       sqlc.narg(restored_from), fresh.id, sqlc.narg(sync_state)
+from (select uuidv7() as id) fresh
 returning id;
 
 -- name: LockDatabase :one
-select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode
+select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
 from databases d
-where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null
+where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
-select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode
+select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
+       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch
 from databases d
 join workspaces w on w.id = d.workspace_id
-where d.workspace_id = @workspace_id and d.deleted_at is null
+where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null
   and (not @platform_only::bool or w.connection_id is null)
 order by d.id
 for update of d;
@@ -28,15 +33,44 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select f.* from database_facts f where f.workspace_id = @workspace_id and f.id = @id;
+select f.* from database_facts f where f.workspace_id = @workspace_id and f.id = @id and f.replica_of is null;
+
+-- name: DatabaseNodeFacts :many
+select sqlc.embed(f), (f.id = root.primary_id)::bool as is_primary
+from databases root
+join database_facts f on coalesce(f.replica_of, f.id) = root.id
+where root.workspace_id = @workspace_id and root.id = @id and root.replica_of is null and root.deleted_at is null
+order by f.replica_of nulls first, f.id;
+
+-- name: DatabasePrimary :one
+select n.id, n.name, n.workload_id, n.block_volume_id
+from databases d
+join databases n on n.id = d.primary_id and n.deleted_at is null
+where d.id = @id and d.replica_of is null and d.deleted_at is null;
+
+-- name: SetPrimary :one
+update databases d
+set primary_id = n.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
+from databases n
+where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary_id = @from_primary_id::uuid
+  and n.id = @primary_id::uuid and n.id <> d.primary_id and coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
+returning d.cluster_epoch;
+
+-- name: SetSyncState :one
+update databases d
+set sync_state = @sync_state::text, cluster_epoch = d.cluster_epoch + 1
+where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary_id = @primary_id::uuid
+  and d.sync_state is not null and d.sync_state <> @sync_state::text
+returning d.cluster_epoch;
 
 -- name: DatabaseRelease :one
 select w.active_release_id::uuid from databases d join workloads w on w.id = d.workload_id
-where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and w.active_release_id is not null;
+where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
+  and w.active_release_id is not null;
 
 -- name: WorkspaceDatabaseFacts :many
 select f.* from database_facts f
-where f.workspace_id = @workspace_id and f.name > @after_name
+where f.workspace_id = @workspace_id and f.name > @after_name and f.replica_of is null
   and (sqlc.narg(name)::text is null or f.name = sqlc.narg(name)::text)
 order by f.name
 limit @max_rows;
@@ -61,7 +95,7 @@ select exists (
 select f.id, f.workspace_id
 from database_facts f
 join block_volumes v on v.id = f.block_volume_id
-where f.container_state = 'ready'
+where f.container_state = 'ready' and f.replica_of is null
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
   and f.id > @after and (sqlc.narg(only_id)::uuid is null or f.id = sqlc.narg(only_id)::uuid)

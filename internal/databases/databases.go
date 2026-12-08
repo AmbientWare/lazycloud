@@ -1,10 +1,13 @@
 // Package databases owns managed databases: the databases table, what a
 // database is made of, its backups and the status a user sees. A database is
 // a row here, a workload in the system app that runs its engine, two
-// workspace secrets and, when durable, one block volume. Control owns the
-// release, execution the container, compute the host, storage the volume and
-// its snapshots, secrets the credentials and billing the admission; this
-// package composes them and writes none of their tables.
+// workspace secrets and, when durable, one block volume. Its name is a pod
+// alias that routes to the workload of its primary node; a replica is a
+// second row that names the database's row and has a workload and a volume
+// of its own. Control owns the release, execution the container and the
+// alias, compute the host, storage the volume and its snapshots, secrets the
+// credentials and billing the admission; this package composes them and
+// writes none of their tables.
 package databases
 
 import (
@@ -13,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,6 +121,12 @@ type Database struct {
 	Status       Status
 	RestoredFrom *uuid.UUID
 	CreatedAt    time.Time
+	Replicas     int
+	ReplicaZone  ReplicaZone
+	Primary      ID
+	// SyncState is nil for Valkey, whose replication is asynchronous.
+	SyncState    *SyncState
+	ClusterEpoch int64
 }
 
 type Page struct {
@@ -264,6 +274,9 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	if !namePattern.MatchString(p.name) {
 		return Database{}, apitypes.Invalid("a database name is 1 to 63 lower-case letters, digits and hyphens, and starts and ends with a letter or digit")
 	}
+	if strings.HasSuffix(p.name, readAliasSuffix) {
+		return Database{}, apitypes.Invalid("a database name cannot end in %s, which names a database's read address", readAliasSuffix)
+	}
 	if err := d.supported(ctx, workspace); err != nil {
 		return Database{}, err
 	}
@@ -307,12 +320,16 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		id, err = q.InsertDatabase(ctx, InsertDatabaseParams{
 			WorkspaceID: uuid.UUID(workspace), Name: p.name, WorkloadID: uuid.UUID(release.Workload), BlockVolumeID: volume,
 			Engine: string(p.engine.name), MajorVersion: p.engine.major, Mode: string(mode), RestoredFrom: p.restore,
+			SyncState: (*string)(aloneSync(p.engine.name)),
 		})
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && database.IsUniqueViolation(err) && pgErr.TableName == "databases" {
 			return nameTaken(p.name)
 		}
 		if err != nil {
 			return fmt.Errorf("insert database: %w", err)
+		}
+		if err := execution.AllocatePodAlias(ctx, tx, workspace, p.name, uuid.UUID(release.Workload)); err != nil {
+			return err
 		}
 		return database.Notify(ctx, tx, Channel, id.String())
 	})
@@ -383,7 +400,12 @@ func view(f DatabaseFact, status Status) (Database, error) {
 	if err != nil {
 		return Database{}, err
 	}
+	if f.PrimaryID == nil {
+		return Database{}, fmt.Errorf("database %s is a replica of another, not a database of its own", f.ID)
+	}
 	out := Database{
+		Replicas: int(f.Replicas), ReplicaZone: ReplicaZone(f.ReplicaZone), Primary: ID(*f.PrimaryID),
+		SyncState: (*SyncState)(f.SyncState), ClusterEpoch: f.ClusterEpoch,
 		ID: ID(f.ID), Workspace: identity.WorkspaceID(f.WorkspaceID), Name: f.Name, Engine: e.name, Host: host, Port: e.port,
 		MajorVersion: int(f.MajorVersion), Mode: Mode(f.Mode), Size: f.Size, Workload: control.WorkloadID(f.WorkloadID),
 		Container: (*execution.ContainerID)(f.ContainerID), Status: status, RestoredFrom: f.RestoredFrom, CreatedAt: f.CreatedAt,
