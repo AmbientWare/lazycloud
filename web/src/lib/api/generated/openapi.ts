@@ -1473,6 +1473,203 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{workspace}/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        /** Databases in the workspace, by name */
+        get: operations["listDatabases"];
+        put?: never;
+        /**
+         * Create a database, empty or from a backup
+         * @description The database starts at once and its status follows the start. Its two secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet or when the workspace's connected AWS account lacks the volume permissions, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
+         */
+        post: operations["createDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        /** Whether the workspace can have databases, and what a database can be */
+        get: operations["getDatabaseOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        get: operations["getDatabase"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete the database, its secrets and its volume
+         * @description With a final backup the volume is kept until that backup is ready, and the database's earlier backups go only then. When no final backup can be taken, because the volume was never mounted or is lost, the latest backup is kept instead. Without one, every backup of the database expires.
+         */
+        delete: operations["deleteDatabase"];
+        options?: never;
+        head?: never;
+        /**
+         * Change the database's size or grow its volume
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks.
+         */
+        patch: operations["updateDatabase"];
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run a stopped database again */
+        post: operations["startDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop the engine and keep the database, its volume and its backups */
+        post: operations["stopDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the database's engine wrote, one JSON ContainerLogEntry per line
+         * @description The lines of every container that ran the database at its current size. A followed stream ends when the database is deleted or changes size, and writes a blank line after 15 seconds without output.
+         */
+        get: operations["streamDatabaseLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a backup of a durable database now
+         * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken or before the volume was first mounted.
+         */
+        post: operations["createDatabaseBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/database-backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        /** Backups in the workspace, newest first, those of deleted databases included */
+        get: operations["listDatabaseBackups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/database-backups/{backup}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                backup: components["parameters"]["DatabaseBackupPath"];
+            };
+            cookie?: never;
+        };
+        get: operations["getDatabaseBackup"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a backup
+         * @description Refused with `conflict` while a database is being restored from it.
+         */
+        delete: operations["deleteDatabaseBackup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace}/artifacts": {
         parameters: {
             query?: never;
@@ -4450,6 +4647,197 @@ export interface components {
             disks: components["schemas"]["Disk"][];
             next_cursor?: string;
         };
+        DatabaseName: string;
+        /** @enum {string} */
+        DatabaseEngine: "postgres" | "valkey";
+        /**
+         * @description A durable database keeps its data on a volume; a cache keeps none.
+         * @enum {string}
+         */
+        DatabaseMode: "durable" | "cache";
+        /**
+         * @description creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
+         * @enum {string}
+         */
+        DatabasePhase: "creating" | "starting" | "ready" | "stopping" | "stopped" | "failed";
+        /** @enum {string} */
+        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_volume" | "previous_container_not_stopping" | "volume_lost" | "volume_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
+        DatabaseStatus: {
+            phase: components["schemas"]["DatabasePhase"];
+            /** @description Why it is not serving, or what is wrong with a ready one's volume. */
+            reason?: components["schemas"]["DatabaseStatusReason"];
+            /** @description The reason in words, for people. */
+            message?: string;
+            /**
+             * Format: date-time
+             * @description When the wait or failure the reason names began.
+             */
+            since?: string;
+            /**
+             * Format: date-time
+             * @description When a failed host launch is tried again.
+             */
+            retry_at?: string;
+        };
+        DatabaseVolume: {
+            size_gib: number;
+            /** @description Larger than size_gib while the volume is growing. */
+            target_gib: number;
+        };
+        /** @description How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers. */
+        DatabaseConnection: {
+            host: string;
+            port: number;
+            /** @description The workspace secret that holds the connection URL, password included. */
+            url_secret: string;
+            /** @description The workspace secret that holds the password. */
+            password_secret: string;
+        };
+        Database: {
+            /** Format: uuid */
+            id: string;
+            name: components["schemas"]["DatabaseName"];
+            engine: components["schemas"]["DatabaseEngine"];
+            major_version: number;
+            mode: components["schemas"]["DatabaseMode"];
+            /** @description The name of a DatabaseSize. */
+            size: string;
+            cpu_millis: number;
+            /** Format: int64 */
+            memory_bytes: number;
+            /** @description Absent for a cache. */
+            volume?: components["schemas"]["DatabaseVolume"];
+            status: components["schemas"]["DatabaseStatus"];
+            connection: components["schemas"]["DatabaseConnection"];
+            /**
+             * Format: uuid
+             * @description The backup the database was created from.
+             */
+            restored_from?: string;
+            /**
+             * Format: uuid
+             * @description The workload that runs the engine.
+             */
+            workload_id: string;
+            /**
+             * Format: uuid
+             * @description The container that runs the engine now, for getContainerMetrics.
+             */
+            container_id?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size. */
+        CreateDatabaseRequest: {
+            name: components["schemas"]["DatabaseName"];
+            /** @description The name of a DatabaseSize. */
+            size: string;
+            engine?: components["schemas"]["DatabaseEngine"];
+            /** @description Durable when absent. Only Valkey runs as a cache. */
+            mode?: components["schemas"]["DatabaseMode"];
+            /**
+             * Format: int32
+             * @description The options' default when absent; refused for a cache.
+             */
+            volume_gib?: number;
+            /**
+             * Format: uuid
+             * @description The id of a ready backup of the workspace.
+             */
+            restore_from?: string;
+        };
+        UpdateDatabaseRequest: {
+            /** @description The name of a DatabaseSize. */
+            size?: string;
+            /**
+             * Format: int32
+             * @description At least the volume's current size.
+             */
+            volume_gib?: number;
+        };
+        DatabaseDeletion: {
+            /**
+             * Format: uuid
+             * @description The backup being taken of the deleted database.
+             */
+            final_backup_id?: string;
+            /**
+             * Format: uuid
+             * @description The earlier backup kept because no final backup could be taken.
+             */
+            kept_backup_id?: string;
+        };
+        DatabaseSize: {
+            name: string;
+            cpu_millis: number;
+            /** Format: int64 */
+            memory_bytes: number;
+        };
+        DatabaseEngineOption: {
+            engine: components["schemas"]["DatabaseEngine"];
+            /** @description The version a new database of the engine runs. */
+            major_version: number;
+            port: number;
+        };
+        DatabaseVolumeOptions: {
+            min_gib: number;
+            max_gib: number;
+            /** @description The volume of a durable database created without one. */
+            default_gib: number;
+        };
+        /**
+         * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+         * @enum {string}
+         */
+        DatabaseUnavailableReason: "no_cloud_fleet" | "account_lacks_volumes" | "account_not_authorized";
+        DatabaseOptions: {
+            /** @description Whether the workspace can create a database. */
+            available: boolean;
+            /** @description Present when not available. */
+            unavailable_reason?: components["schemas"]["DatabaseUnavailableReason"];
+            /** @description The reason in words, for people. */
+            unavailable_message?: string;
+            /** @description Smallest first. */
+            sizes: components["schemas"]["DatabaseSize"][];
+            engines: components["schemas"]["DatabaseEngineOption"][];
+            volume: components["schemas"]["DatabaseVolumeOptions"];
+        };
+        DatabasePage: {
+            databases: components["schemas"]["Database"][];
+            next_cursor?: string;
+        };
+        /**
+         * @description final: taken when its database was deleted.
+         * @enum {string}
+         */
+        DatabaseBackupKind: "scheduled" | "manual" | "final";
+        /** @enum {string} */
+        DatabaseBackupState: "creating" | "ready" | "failed";
+        /** @description A backup outlives its database until it expires or is deleted. */
+        DatabaseBackup: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            database_id: string;
+            database_name: components["schemas"]["DatabaseName"];
+            engine: components["schemas"]["DatabaseEngine"];
+            major_version: number;
+            kind: components["schemas"]["DatabaseBackupKind"];
+            state: components["schemas"]["DatabaseBackupState"];
+            /** Format: date-time */
+            taken_at: string;
+            /** Format: date-time */
+            expires_at?: string;
+            /**
+             * Format: int64
+             * @description Present once the backup is ready.
+             */
+            bytes?: number;
+        };
+        DatabaseBackupPage: {
+            backups: components["schemas"]["DatabaseBackup"][];
+            next_cursor?: string;
+        };
         Artifact: {
             /** Format: uuid */
             id: string;
@@ -5060,7 +5448,7 @@ export interface components {
          * @description requests: endpoint or ASGI requests were recorded. A requests change counts one deployment's requests and names no resource.
          * @enum {string}
          */
-        ChangeTopic: "apps" | "deployments" | "tasks" | "requests" | "containers" | "storage.secrets" | "storage.volumes" | "storage.disks" | "usage";
+        ChangeTopic: "apps" | "deployments" | "tasks" | "requests" | "containers" | "storage.secrets" | "storage.volumes" | "storage.disks" | "usage" | "databases";
         /** @enum {string} */
         ChangeKind: "created" | "updated" | "deleted";
         /** @description The changes one statement committed in the workspace. A statement that changed many resources sends them grouped, with a count and no resource_id. */
@@ -6300,10 +6688,10 @@ export interface components {
             intervals: components["schemas"]["UsageCostInterval"][];
         };
         /**
-         * @description A devbox is a pod reached over SSH whose root filesystem is a disk.
+         * @description A devbox is a pod reached over SSH whose root filesystem is a disk. A database is the engine of a managed database; a deploy cannot name it.
          * @enum {string}
          */
-        PodKind: "pod" | "devbox" | "sandbox";
+        PodKind: "pod" | "devbox" | "sandbox" | "database";
         /** @enum {string} */
         PodRole: "pod" | "devbox";
         /** @description Makes the workload run a command instead of a handler: a pod, a devbox or a sandbox. keep_warm_seconds is the idle time before a container stops; deploy fills 600 for pods and sandboxes and 1800 for devboxes. */
@@ -6327,6 +6715,15 @@ export interface components {
             block_network?: boolean;
             /** @description The only outbound destinations, as CIDR ranges; wins over block_network. */
             allow_list?: string[];
+            database?: components["schemas"]["PodDatabase"];
+        };
+        /** @description What a managed database's engine runs as; the server sets it on a pod of kind database, and a deploy cannot carry it. */
+        PodDatabase: {
+            engine: components["schemas"]["DatabaseEngine"];
+            /** @description The name of a DatabaseSize. */
+            size: string;
+            /** @description A durable database keeps its data on a block volume; a cache has none. */
+            durable: boolean;
         };
         /** @description An HTTP GET that must answer 2xx or 3xx before the container takes traffic. */
         HealthCheck: {
@@ -6699,6 +7096,8 @@ export interface components {
         AppRefPath: components["schemas"]["AppRef"];
         ContainerPath: string;
         PageLimit: number;
+        DatabasePath: string;
+        DatabaseBackupPath: string;
         /** @description Return entries with an id greater than this. */
         LogAfter: number;
         /** @description Start with only the last this many stored entries. */
@@ -8953,6 +9352,341 @@ export interface operations {
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
                 disk: components["parameters"]["DiskPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listDatabases: {
+        parameters: {
+            query?: {
+                /** @description Only the database of exactly this name. */
+                name?: components["schemas"]["DatabaseName"];
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of databases */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabasePage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Database"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDatabaseOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The options */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseOptions"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Database"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteDatabase: {
+        parameters: {
+            query?: {
+                /** @description Take a backup of a durable database before its volume goes. */
+                final_backup?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the delete kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseDeletion"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Database"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    startDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database after the request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Database"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    stopDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database after the request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Database"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    streamDatabaseLogs: {
+        parameters: {
+            query?: {
+                /** @description Return entries with an id greater than this. */
+                after?: components["parameters"]["LogAfter"];
+                /** @description Start with only the last this many stored entries. */
+                tail?: components["parameters"]["LogTail"];
+                follow?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newline-delimited ContainerLogEntry objects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup, being taken */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listDatabaseBackups: {
+        parameters: {
+            query?: {
+                /** @description Only the backups of this database. */
+                database_id?: string;
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of backups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackupPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                backup: components["parameters"]["DatabaseBackupPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                backup: components["parameters"]["DatabaseBackupPath"];
             };
             cookie?: never;
         };

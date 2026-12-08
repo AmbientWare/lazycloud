@@ -44,15 +44,17 @@ func requestFrom(ctx context.Context) *http.Request {
 	return r
 }
 
-func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execution.ContainerRoute, error) {
-	route, err := s.owners.Execution.Route(ctx, execution.ContainerID(container))
+func (s *server) userContainer(ctx context.Context, container execution.ContainerID) (execution.ContainerRoute, error) {
+	route, err := s.owners.Execution.RouteFor(ctx, execution.CallerUser, workspaceFrom(ctx).ID, container)
 	if err != nil {
 		return execution.ContainerRoute{}, err
 	}
-	if route.Workspace != workspaceFrom(ctx).ID {
-		return execution.ContainerRoute{}, execution.ErrNotFound
-	}
-	if err := ownsInstance(ctx, route.CreatedBy); err != nil {
+	return route, ownsInstance(ctx, route.CreatedBy)
+}
+
+func (s *server) liveContainer(ctx context.Context, container uuid.UUID) (execution.ContainerRoute, error) {
+	route, err := s.userContainer(ctx, execution.ContainerID(container))
+	if err != nil {
 		return execution.ContainerRoute{}, err
 	}
 	if route.State != execution.ContainerReady || route.Host == nil {
@@ -180,15 +182,12 @@ func (s *server) DeleteContainerDirectory(ctx context.Context, req DeleteContain
 
 func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerOutputRequestObject) (StreamContainerOutputResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if _, err := s.owners.Execution.Instance(ctx, ws.ID, execution.ContainerID(req.Container)); err != nil {
-		return nil, err
-	}
-	if err := s.ownsContainer(ctx, execution.ContainerID(req.Container)); err != nil {
+	if _, err := s.userContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
 	after, follow := pick.Value(req.Params.After), pick.Value(req.Params.Follow)
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
-		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, ws.ID, execution.ContainerID(req.Container), after, follow, logHeartbeat, emit)
+		return s.owners.Execution.StreamContainerOutput(ctx, s.owners.Listener, execution.CallerUser, ws.ID, execution.ContainerID(req.Container), after, follow, logHeartbeat, emit)
 	}, "container output stream", "container", req.Container.String()), nil
 }
 
@@ -237,8 +236,7 @@ func (s *server) holdWhile(ctx context.Context, container execution.ContainerID)
 }
 
 func (s *server) OpenContainerShell(ctx context.Context, req OpenContainerShellRequestObject) (OpenContainerShellResponseObject, error) {
-	ws := workspaceFrom(ctx)
-	if _, err := s.owners.Execution.Instance(ctx, ws.ID, execution.ContainerID(req.Container)); err != nil {
+	if _, err := s.userContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
 	return shellSocket{ctx: ctx, server: s, container: execution.ContainerID(req.Container)}, nil

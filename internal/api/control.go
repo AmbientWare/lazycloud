@@ -160,7 +160,7 @@ func (s *server) StopWorkload(ctx context.Context, req StopWorkloadRequestObject
 	if err != nil {
 		return nil, err
 	}
-	w, err := s.owners.Control.StopWorkload(ctx, ws.ID, id)
+	w, err := s.owners.Control.StopWorkload(ctx, execution.CallerUser, ws.ID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func (s *server) StartWorkload(ctx context.Context, req StartWorkloadRequestObje
 	if req.Body != nil {
 		version = req.Body.Version
 	}
-	w, err := s.owners.Control.StartWorkload(ctx, ws.ID, id, version)
+	w, err := s.owners.Control.StartWorkload(ctx, execution.CallerUser, ws.ID, id, version)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func (s *server) DeleteWorkload(ctx context.Context, req DeleteWorkloadRequestOb
 	if err != nil {
 		return nil, err
 	}
-	w, err := s.owners.Control.DeleteWorkload(ctx, ws.ID, id)
+	w, err := s.owners.Control.DeleteWorkload(ctx, execution.CallerUser, ws.ID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -281,10 +281,10 @@ func (s *server) GetContainer(ctx context.Context, req GetContainerRequestObject
 
 func (s *server) StopContainer(ctx context.Context, req StopContainerRequestObject) (StopContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	if err := s.ownsContainer(ctx, execution.ContainerID(req.Container)); err != nil {
+	if _, err := s.userContainer(ctx, execution.ContainerID(req.Container)); err != nil {
 		return nil, err
 	}
-	c, err := s.owners.Execution.StopContainer(ctx, ws.ID, execution.ContainerID(req.Container))
+	c, err := s.owners.Execution.StopContainer(ctx, execution.CallerUser, ws.ID, execution.ContainerID(req.Container))
 	if err != nil {
 		return nil, err
 	}

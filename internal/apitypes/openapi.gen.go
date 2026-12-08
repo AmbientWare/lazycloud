@@ -506,6 +506,7 @@ func (e ChangeResetReason) Valid() bool {
 const (
 	ChangeTopicApps           ChangeTopic = "apps"
 	ChangeTopicContainers     ChangeTopic = "containers"
+	ChangeTopicDatabases      ChangeTopic = "databases"
 	ChangeTopicDeployments    ChangeTopic = "deployments"
 	ChangeTopicRequests       ChangeTopic = "requests"
 	ChangeTopicStorageDisks   ChangeTopic = "storage.disks"
@@ -521,6 +522,8 @@ func (e ChangeTopic) Valid() bool {
 	case ChangeTopicApps:
 		return true
 	case ChangeTopicContainers:
+		return true
+	case ChangeTopicDatabases:
 		return true
 	case ChangeTopicDeployments:
 		return true
@@ -687,16 +690,193 @@ func (e CreditPaymentStatus) Valid() bool {
 
 // Defines values for CreditPurchaseKind.
 const (
-	Automatic CreditPurchaseKind = "automatic"
-	Manual    CreditPurchaseKind = "manual"
+	CreditPurchaseKindAutomatic CreditPurchaseKind = "automatic"
+	CreditPurchaseKindManual    CreditPurchaseKind = "manual"
 )
 
 // Valid indicates whether the value is a known member of the CreditPurchaseKind enum.
 func (e CreditPurchaseKind) Valid() bool {
 	switch e {
-	case Automatic:
+	case CreditPurchaseKindAutomatic:
 		return true
-	case Manual:
+	case CreditPurchaseKindManual:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseBackupKind.
+const (
+	DatabaseBackupKindFinal     DatabaseBackupKind = "final"
+	DatabaseBackupKindManual    DatabaseBackupKind = "manual"
+	DatabaseBackupKindScheduled DatabaseBackupKind = "scheduled"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseBackupKind enum.
+func (e DatabaseBackupKind) Valid() bool {
+	switch e {
+	case DatabaseBackupKindFinal:
+		return true
+	case DatabaseBackupKindManual:
+		return true
+	case DatabaseBackupKindScheduled:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseBackupState.
+const (
+	DatabaseBackupStateCreating DatabaseBackupState = "creating"
+	DatabaseBackupStateFailed   DatabaseBackupState = "failed"
+	DatabaseBackupStateReady    DatabaseBackupState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseBackupState enum.
+func (e DatabaseBackupState) Valid() bool {
+	switch e {
+	case DatabaseBackupStateCreating:
+		return true
+	case DatabaseBackupStateFailed:
+		return true
+	case DatabaseBackupStateReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseEngine.
+const (
+	Postgres DatabaseEngine = "postgres"
+	Valkey   DatabaseEngine = "valkey"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseEngine enum.
+func (e DatabaseEngine) Valid() bool {
+	switch e {
+	case Postgres:
+		return true
+	case Valkey:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseMode.
+const (
+	Cache   DatabaseMode = "cache"
+	Durable DatabaseMode = "durable"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseMode enum.
+func (e DatabaseMode) Valid() bool {
+	switch e {
+	case Cache:
+		return true
+	case Durable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabasePhase.
+const (
+	DatabasePhaseCreating DatabasePhase = "creating"
+	DatabasePhaseFailed   DatabasePhase = "failed"
+	DatabasePhaseReady    DatabasePhase = "ready"
+	DatabasePhaseStarting DatabasePhase = "starting"
+	DatabasePhaseStopped  DatabasePhase = "stopped"
+	DatabasePhaseStopping DatabasePhase = "stopping"
+)
+
+// Valid indicates whether the value is a known member of the DatabasePhase enum.
+func (e DatabasePhase) Valid() bool {
+	switch e {
+	case DatabasePhaseCreating:
+		return true
+	case DatabasePhaseFailed:
+		return true
+	case DatabasePhaseReady:
+		return true
+	case DatabasePhaseStarting:
+		return true
+	case DatabasePhaseStopped:
+		return true
+	case DatabasePhaseStopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseStatusReason.
+const (
+	DatabaseContainerLimit               DatabaseStatusReason = "container_limit"
+	DatabaseEngineUnsupported            DatabaseStatusReason = "engine_unsupported"
+	DatabaseHostFailed                   DatabaseStatusReason = "host_failed"
+	DatabasePaymentRequired              DatabaseStatusReason = "payment_required"
+	DatabasePreviousContainerNotStopping DatabaseStatusReason = "previous_container_not_stopping"
+	DatabaseResizing                     DatabaseStatusReason = "resizing"
+	DatabaseRestoring                    DatabaseStatusReason = "restoring"
+	DatabaseStartFailed                  DatabaseStatusReason = "start_failed"
+	DatabaseVolumeFailed                 DatabaseStatusReason = "volume_failed"
+	DatabaseVolumeLost                   DatabaseStatusReason = "volume_lost"
+	DatabaseWaitingForHost               DatabaseStatusReason = "waiting_for_host"
+	DatabaseWaitingForVolume             DatabaseStatusReason = "waiting_for_volume"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseStatusReason enum.
+func (e DatabaseStatusReason) Valid() bool {
+	switch e {
+	case DatabaseContainerLimit:
+		return true
+	case DatabaseEngineUnsupported:
+		return true
+	case DatabaseHostFailed:
+		return true
+	case DatabasePaymentRequired:
+		return true
+	case DatabasePreviousContainerNotStopping:
+		return true
+	case DatabaseResizing:
+		return true
+	case DatabaseRestoring:
+		return true
+	case DatabaseStartFailed:
+		return true
+	case DatabaseVolumeFailed:
+		return true
+	case DatabaseVolumeLost:
+		return true
+	case DatabaseWaitingForHost:
+		return true
+	case DatabaseWaitingForVolume:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseUnavailableReason.
+const (
+	DatabasesAccountLacksVolumes  DatabaseUnavailableReason = "account_lacks_volumes"
+	DatabasesAccountNotAuthorized DatabaseUnavailableReason = "account_not_authorized"
+	DatabasesNoCloudFleet         DatabaseUnavailableReason = "no_cloud_fleet"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseUnavailableReason enum.
+func (e DatabaseUnavailableReason) Valid() bool {
+	switch e {
+	case DatabasesAccountLacksVolumes:
+		return true
+	case DatabasesAccountNotAuthorized:
+		return true
+	case DatabasesNoCloudFleet:
 		return true
 	default:
 		return false
@@ -1728,14 +1908,17 @@ func (e PlatformRole) Valid() bool {
 
 // Defines values for PodKind.
 const (
-	PodKindDevbox  PodKind = "devbox"
-	PodKindPod     PodKind = "pod"
-	PodKindSandbox PodKind = "sandbox"
+	PodKindDatabase PodKind = "database"
+	PodKindDevbox   PodKind = "devbox"
+	PodKindPod      PodKind = "pod"
+	PodKindSandbox  PodKind = "sandbox"
 )
 
 // Valid indicates whether the value is a known member of the PodKind enum.
 func (e PodKind) Valid() bool {
 	switch e {
+	case PodKindDatabase:
+		return true
 	case PodKindDevbox:
 		return true
 	case PodKindPod:
@@ -3429,6 +3612,24 @@ type CreateArtifactRequest struct {
 	TaskId    openapi_types.UUID `json:"task_id"`
 }
 
+// CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size.
+type CreateDatabaseRequest struct {
+	Engine *DatabaseEngine `json:"engine,omitempty"`
+
+	// Mode Durable when absent. Only Valkey runs as a cache.
+	Mode *DatabaseMode `json:"mode,omitempty"`
+	Name DatabaseName  `json:"name"`
+
+	// RestoreFrom The id of a ready backup of the workspace.
+	RestoreFrom *openapi_types.UUID `json:"restore_from,omitempty"`
+
+	// Size The name of a DatabaseSize.
+	Size string `json:"size"`
+
+	// VolumeGib The options' default when absent; refused for a cache.
+	VolumeGib *int32 `json:"volume_gib,omitempty"`
+}
+
 // CreateInstanceRequest Names a release, or a memory snapshot whose release the instance runs.
 type CreateInstanceRequest struct {
 	// Command Run this instead of the pod's command.
@@ -3499,6 +3700,179 @@ type CreditPurchaseRequest struct {
 type CreditPurchaseTerms struct {
 	MaximumCents int `json:"maximum_cents"`
 	MinimumCents int `json:"minimum_cents"`
+}
+
+// Database defines model for Database.
+type Database struct {
+	// Connection How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers.
+	Connection DatabaseConnection `json:"connection"`
+
+	// ContainerId The container that runs the engine now, for getContainerMetrics.
+	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
+	CpuMillis    int                 `json:"cpu_millis"`
+	CreatedAt    time.Time           `json:"created_at"`
+	Engine       DatabaseEngine      `json:"engine"`
+	Id           openapi_types.UUID  `json:"id"`
+	MajorVersion int                 `json:"major_version"`
+	MemoryBytes  int64               `json:"memory_bytes"`
+
+	// Mode A durable database keeps its data on a volume; a cache keeps none.
+	Mode DatabaseMode `json:"mode"`
+	Name DatabaseName `json:"name"`
+
+	// RestoredFrom The backup the database was created from.
+	RestoredFrom *openapi_types.UUID `json:"restored_from,omitempty"`
+
+	// Size The name of a DatabaseSize.
+	Size   string         `json:"size"`
+	Status DatabaseStatus `json:"status"`
+
+	// Volume Absent for a cache.
+	Volume *DatabaseVolume `json:"volume,omitempty"`
+
+	// WorkloadId The workload that runs the engine.
+	WorkloadId openapi_types.UUID `json:"workload_id"`
+}
+
+// DatabaseBackup A backup outlives its database until it expires or is deleted.
+type DatabaseBackup struct {
+	// Bytes Present once the backup is ready.
+	Bytes        *int64             `json:"bytes,omitempty"`
+	DatabaseId   openapi_types.UUID `json:"database_id"`
+	DatabaseName DatabaseName       `json:"database_name"`
+	Engine       DatabaseEngine     `json:"engine"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	Id           openapi_types.UUID `json:"id"`
+
+	// Kind final: taken when its database was deleted.
+	Kind         DatabaseBackupKind  `json:"kind"`
+	MajorVersion int                 `json:"major_version"`
+	State        DatabaseBackupState `json:"state"`
+	TakenAt      time.Time           `json:"taken_at"`
+}
+
+// DatabaseBackupKind final: taken when its database was deleted.
+type DatabaseBackupKind string
+
+// DatabaseBackupPage defines model for DatabaseBackupPage.
+type DatabaseBackupPage struct {
+	Backups    []DatabaseBackup `json:"backups"`
+	NextCursor *string          `json:"next_cursor,omitempty"`
+}
+
+// DatabaseBackupState defines model for DatabaseBackupState.
+type DatabaseBackupState string
+
+// DatabaseConnection How a workload of the workspace reaches the database. The host resolves only inside the workspace's containers.
+type DatabaseConnection struct {
+	Host string `json:"host"`
+
+	// PasswordSecret The workspace secret that holds the password.
+	PasswordSecret string `json:"password_secret"`
+	Port           int    `json:"port"`
+
+	// UrlSecret The workspace secret that holds the connection URL, password included.
+	UrlSecret string `json:"url_secret"`
+}
+
+// DatabaseDeletion defines model for DatabaseDeletion.
+type DatabaseDeletion struct {
+	// FinalBackupId The backup being taken of the deleted database.
+	FinalBackupId *openapi_types.UUID `json:"final_backup_id,omitempty"`
+
+	// KeptBackupId The earlier backup kept because no final backup could be taken.
+	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
+}
+
+// DatabaseEngine defines model for DatabaseEngine.
+type DatabaseEngine string
+
+// DatabaseEngineOption defines model for DatabaseEngineOption.
+type DatabaseEngineOption struct {
+	Engine DatabaseEngine `json:"engine"`
+
+	// MajorVersion The version a new database of the engine runs.
+	MajorVersion int `json:"major_version"`
+	Port         int `json:"port"`
+}
+
+// DatabaseMode A durable database keeps its data on a volume; a cache keeps none.
+type DatabaseMode string
+
+// DatabaseName defines model for DatabaseName.
+type DatabaseName = string
+
+// DatabaseOptions defines model for DatabaseOptions.
+type DatabaseOptions struct {
+	// Available Whether the workspace can create a database.
+	Available bool                   `json:"available"`
+	Engines   []DatabaseEngineOption `json:"engines"`
+
+	// Sizes Smallest first.
+	Sizes []DatabaseSize `json:"sizes"`
+
+	// UnavailableMessage The reason in words, for people.
+	UnavailableMessage *string `json:"unavailable_message,omitempty"`
+
+	// UnavailableReason Present when not available.
+	UnavailableReason *DatabaseUnavailableReason `json:"unavailable_reason,omitempty"`
+	Volume            DatabaseVolumeOptions      `json:"volume"`
+}
+
+// DatabasePage defines model for DatabasePage.
+type DatabasePage struct {
+	Databases  []Database `json:"databases"`
+	NextCursor *string    `json:"next_cursor,omitempty"`
+}
+
+// DatabasePhase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
+type DatabasePhase string
+
+// DatabaseSize defines model for DatabaseSize.
+type DatabaseSize struct {
+	CpuMillis   int    `json:"cpu_millis"`
+	MemoryBytes int64  `json:"memory_bytes"`
+	Name        string `json:"name"`
+}
+
+// DatabaseStatus defines model for DatabaseStatus.
+type DatabaseStatus struct {
+	// Message The reason in words, for people.
+	Message *string `json:"message,omitempty"`
+
+	// Phase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
+	Phase DatabasePhase `json:"phase"`
+
+	// Reason Why it is not serving, or what is wrong with a ready one's volume.
+	Reason *DatabaseStatusReason `json:"reason,omitempty"`
+
+	// RetryAt When a failed host launch is tried again.
+	RetryAt *time.Time `json:"retry_at,omitempty"`
+
+	// Since When the wait or failure the reason names began.
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// DatabaseStatusReason defines model for DatabaseStatusReason.
+type DatabaseStatusReason string
+
+// DatabaseUnavailableReason no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
+type DatabaseUnavailableReason string
+
+// DatabaseVolume defines model for DatabaseVolume.
+type DatabaseVolume struct {
+	SizeGib int `json:"size_gib"`
+
+	// TargetGib Larger than size_gib while the volume is growing.
+	TargetGib int `json:"target_gib"`
+}
+
+// DatabaseVolumeOptions defines model for DatabaseVolumeOptions.
+type DatabaseVolumeOptions struct {
+	// DefaultGib The volume of a durable database created without one.
+	DefaultGib int `json:"default_gib"`
+	MaxGib     int `json:"max_gib"`
+	MinGib     int `json:"min_gib"`
 }
 
 // DeleteArtifactsRequest defines model for DeleteArtifactsRequest.
@@ -3575,7 +3949,7 @@ type DeploymentPlanWorkload struct {
 	// Placement Where a workload's containers may run.
 	Placement *Placement `json:"placement,omitempty"`
 
-	// PodKind A devbox is a pod reached over SSH whose root filesystem is a disk.
+	// PodKind A devbox is a pod reached over SSH whose root filesystem is a disk. A database is the engine of a managed database; a deploy cannot name it.
 	PodKind *PodKind `json:"pod_kind,omitempty"`
 
 	// Resources Reservations the container always keeps. CPU counts physical cores, two hardware threads (vCPUs) each on LazyCloud hosts. CPU above the reservation is shared up to `cpu_limit_millis`, by default the reservation plus 8 CPUs. Memory above the reservation is allowed up to `memory_limit_mib`, by default four times the reservation, at least 1 GiB and at most 8 GiB above it; the container is killed beyond it.
@@ -4715,7 +5089,17 @@ type PlatformRate struct {
 // PlatformRole An account's standing on the platform; administrators reach every workspace.
 type PlatformRole string
 
-// PodKind A devbox is a pod reached over SSH whose root filesystem is a disk.
+// PodDatabase What a managed database's engine runs as; the server sets it on a pod of kind database, and a deploy cannot carry it.
+type PodDatabase struct {
+	// Durable A durable database keeps its data on a block volume; a cache has none.
+	Durable bool           `json:"durable"`
+	Engine  DatabaseEngine `json:"engine"`
+
+	// Size The name of a DatabaseSize.
+	Size string `json:"size"`
+}
+
+// PodKind A devbox is a pod reached over SSH whose root filesystem is a disk. A database is the engine of a managed database; a deploy cannot name it.
 type PodKind string
 
 // PodRole defines model for PodRole.
@@ -4730,10 +5114,13 @@ type PodSpec struct {
 	// Command What the container runs.
 	Command *[]string `json:"command,omitempty"`
 
+	// Database What a managed database's engine runs as; the server sets it on a pod of kind database, and a deploy cannot carry it.
+	Database *PodDatabase `json:"database,omitempty"`
+
 	// HealthCheck An HTTP GET that must answer 2xx or 3xx before the container takes traffic.
 	HealthCheck *HealthCheck `json:"health_check,omitempty"`
 
-	// Kind A devbox is a pod reached over SSH whose root filesystem is a disk.
+	// Kind A devbox is a pod reached over SSH whose root filesystem is a disk. A database is the engine of a managed database; a deploy cannot name it.
 	Kind PodKind `json:"kind"`
 
 	// Ports Ports the command listens on, by name. A sandbox exposes them at start.
@@ -5544,6 +5931,15 @@ type TtlRequest struct {
 	Ttl int `json:"ttl"`
 }
 
+// UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
+type UpdateDatabaseRequest struct {
+	// Size The name of a DatabaseSize.
+	Size *string `json:"size,omitempty"`
+
+	// VolumeGib At least the volume's current size.
+	VolumeGib *int32 `json:"volume_gib,omitempty"`
+}
+
 // Upload Where to send bytes. With `upload_id` it is a multipart upload whose part ETags complete it; without, `parts` holds one plain PUT.
 type Upload struct {
 	ExpiresAt     time.Time    `json:"expires_at"`
@@ -6110,6 +6506,12 @@ type CostStart = time.Time
 // Cursor defines model for Cursor.
 type Cursor = string
 
+// DatabaseBackupPath defines model for DatabaseBackupPath.
+type DatabaseBackupPath = openapi_types.UUID
+
+// DatabasePath defines model for DatabasePath.
+type DatabasePath = openapi_types.UUID
+
 // DiskPath defines model for DiskPath.
 type DiskPath = DiskName
 
@@ -6535,6 +6937,42 @@ type OpenContainerShellParams struct {
 	Term *string `form:"term,omitempty" json:"term,omitempty"`
 }
 
+// ListDatabaseBackupsParams defines parameters for ListDatabaseBackups.
+type ListDatabaseBackupsParams struct {
+	// DatabaseId Only the backups of this database.
+	DatabaseId *openapi_types.UUID `form:"database_id,omitempty" json:"database_id,omitempty"`
+
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListDatabasesParams defines parameters for ListDatabases.
+type ListDatabasesParams struct {
+	// Name Only the database of exactly this name.
+	Name *DatabaseName `form:"name,omitempty" json:"name,omitempty"`
+
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// DeleteDatabaseParams defines parameters for DeleteDatabase.
+type DeleteDatabaseParams struct {
+	// FinalBackup Take a backup of a durable database before its volume goes.
+	FinalBackup *bool `form:"final_backup,omitempty" json:"final_backup,omitempty"`
+}
+
+// StreamDatabaseLogsParams defines parameters for StreamDatabaseLogs.
+type StreamDatabaseLogsParams struct {
+	// After Return entries with an id greater than this.
+	After *LogAfter `form:"after,omitempty" json:"after,omitempty"`
+
+	// Tail Start with only the last this many stored entries.
+	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
+	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
 // ListDisksParams defines parameters for ListDisks.
 type ListDisksParams struct {
 	// Cursor The next_cursor of the previous page.
@@ -6918,6 +7356,12 @@ type SnapshotContainerJSONRequestBody = SnapshotRequest
 
 // SetContainerTtlJSONRequestBody defines body for SetContainerTtl for application/json ContentType.
 type SetContainerTtlJSONRequestBody = TtlRequest
+
+// CreateDatabaseJSONRequestBody defines body for CreateDatabase for application/json ContentType.
+type CreateDatabaseJSONRequestBody = CreateDatabaseRequest
+
+// UpdateDatabaseJSONRequestBody defines body for UpdateDatabase for application/json ContentType.
+type UpdateDatabaseJSONRequestBody = UpdateDatabaseRequest
 
 // BuildImageJSONRequestBody defines body for BuildImage for application/json ContentType.
 type BuildImageJSONRequestBody = ImageDefinition

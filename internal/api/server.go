@@ -32,7 +32,9 @@ func refusedToContainers(operationID string) bool {
 	switch operationID {
 	case "ScaleWorkload", "GetDevbox", "StartDevbox", "StopDevbox", "ListSandboxes", "GetSandboxStats",
 		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
-		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel":
+		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
+		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
+		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup":
 		return true
 	}
 	return false
@@ -330,6 +332,7 @@ func (f written) VisitStreamContainerOutputResponse(w http.ResponseWriter) error
 	return f(w)
 }
 func (f written) VisitStreamPreviewOutputResponse(w http.ResponseWriter) error { return f(w) }
+func (f written) VisitStreamDatabaseLogsResponse(w http.ResponseWriter) error  { return f(w) }
 func (f written) VisitListProcessesResponse(w http.ResponseWriter) error       { return f(w) }
 func (f written) VisitStartProcessResponse(w http.ResponseWriter) error        { return f(w) }
 func (f written) VisitGetProcessResponse(w http.ResponseWriter) error          { return f(w) }
