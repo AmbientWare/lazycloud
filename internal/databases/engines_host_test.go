@@ -120,6 +120,14 @@ func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(dir, "tools"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"psql", "valkey-cli"} {
+		if err := os.WriteFile(filepath.Join(dir, "tools", tool), []byte(toolRecorder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b.credentials = []testCredential{{name: b.e.username(DefaultCredential), password: rand.Text(), id: uuid.NewString(), access: AccessAdmin}}
 	return b
 }
@@ -214,6 +222,7 @@ func (n *engineNode) run() {
 	command := n.b.e.start(n.durable)
 	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
 		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
+		"-v", filepath.Join(n.b.dir, "tools") + ":" + toolsDir + ":ro",
 		"--read-only", "--tmpfs", fmt.Sprintf("/tmp:size=%d,mode=1777", hostproto.DatabaseTmpBytes),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	for _, capability := range hostproto.DatabaseCapabilities() {
@@ -276,7 +285,43 @@ func (n *engineNode) platform(command []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(n.b.t.Context()), 3*time.Minute)
 	defer cancel()
 	args := append(append([]string{"exec", "-i", "-u", strconv.Itoa(int(PlatformUID))}, envFlags(n.env())...), n.name)
-	return dockerRun(ctx, n.secrets(), append(args, command...)...)
+	recorded := []string{command[0], command[1], "PATH=" + toolsDir + ":$PATH\n" + command[2]}
+	return dockerRun(ctx, n.secrets(), append(args, recorded...)...)
+}
+
+// Status and apply find psql and valkey-cli in toolsDir, where each call
+// writes the tool's environment and arguments to toolCalls before running
+// the real tool, so a password a call carries there shows.
+const (
+	toolsDir     = "/lazycloud-test-tools"
+	toolCalls    = "/tmp/tool-calls"
+	toolRecorder = `#!/bin/sh
+{ tr '\0' '\n' < /proc/$$/environ; printf '%s\n' "$*"; } >> ` + toolCalls + `
+PATH=${PATH#` + toolsDir + `:} exec "${0##*/}" "$@"
+`
+)
+
+// checkToolCalls fails the test unless status and apply ran tools and none
+// of their calls carried a password in its environment or arguments.
+func (n *engineNode) checkToolCalls() {
+	t := n.b.t
+	t.Helper()
+	calls, err := n.root("cat " + toolCalls)
+	if err != nil || calls == "" {
+		t.Fatalf("%s: no tool call was recorded: %v: %s", n.name, err, calls)
+	}
+	secrets := map[string]string{"the engine password": n.b.password, "the replication password": n.b.replication}
+	for _, c := range n.b.credentials {
+		secrets[c.name+"'s password"] = c.password
+	}
+	for what, secret := range secrets {
+		if strings.Contains(calls, secret) {
+			t.Errorf("%s: a tool call of status or apply carried %s", n.name, what)
+		}
+	}
+	if left, err := n.root("find /tmp -type f -user lazycloud ! -path " + toolCalls + " -exec grep -lF -e '" + n.b.password + "' -e '" + n.b.replication + "' {} + || true"); err != nil || left != "" {
+		t.Errorf("%s: a file in /tmp holds a password after status and apply exited: %v: %s", n.name, err, left)
+	}
 }
 
 func (n *engineNode) status() (map[string]string, error) {
@@ -626,6 +671,8 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		second.mustAs("postgres", "app", "revoke steward_group from app_owner; drop role steward_group")
 		second.mustAs("keeper", "app", "drop database steward_db")
 	})
+	first.checkToolCalls()
+	second.checkToolCalls()
 }
 
 func phase(t *testing.T, name string, run func()) {
@@ -796,6 +843,8 @@ func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) 
 			}
 		}
 	})
+	first.checkToolCalls()
+	second.checkToolCalls()
 }
 
 // A cache keeps its files in a small /tmp, so a replica that already holds

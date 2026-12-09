@@ -512,6 +512,21 @@ CREATE ROLE ` + managedRole + ` NOLOGIN;`
 const postgresRewindGrants = `GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_dir(text, boolean, boolean), pg_catalog.pg_stat_file(text, boolean), ` +
 	`pg_catalog.pg_read_binary_file(text), pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO ` + replicationUser + `;`
 
+// psql reads the passwords of status and apply from a file only their uid
+// reads, gone when they exit, and never from its environment, which /proc
+// shows for as long as it runs.
+const postgresPassfile = `PGPASSFILE=$(mktemp)
+export PGPASSFILE
+trap 'rm -f "$PGPASSFILE"' EXIT
+pgpass() {
+	local escaped=${2//\\/\\\\}
+	printf '*:*:*:%s:%s\n' "$1" "${escaped//:/\\:}"
+}
+{
+	pgpass ` + engineUser + ` "$password"
+	pgpass ` + replicationUser + ` "$replication"
+} > "$PGPASSFILE"`
+
 const postgresUpstream = `upstream="host=${LAZYCLOUD_DATABASE_PRIMARY_HOST:-} port=${LAZYCLOUD_DATABASE_PRIMARY_PORT:-} "`
 
 const postgresSlot = `slot_of() {
@@ -649,6 +664,7 @@ const valkeyCache = `	echo "dir /tmp"
 // never resumes, so status then asks for apply, apply asks for a restart,
 // and the start asks the server to copy the primary.
 const postgresStatus = `set -euo pipefail
+` + postgresPassfile + `
 export PGOPTIONS='` + postgresOptions + `'
 barrier=0/0
 held=0
@@ -670,7 +686,7 @@ if [ "$primary" = 1 ] && [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
 fi
 ` + postgresUpstream + `
 ` + postgresSlot + postgresOnPrimary + `
-state=$(PGPASSWORD="$password" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
+state=$(psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
 	-v primary="$primary" -v names="$names" -v upstream="$upstream" -v holds="$holds" ` + postgresLocal + ` <<'SQL'
 with engine as (
 	select pg_catalog.pg_is_in_recovery() as recovering,
@@ -706,12 +722,13 @@ printf '%s\n' "$state"
 `
 
 const postgresOnPrimary = `on_primary() {
-	PGPASSWORD="$replication" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 \
+	timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 \
 		"${upstream}user=` + replicationUser + ` dbname=` + platformDatabase + ` connect_timeout=2" -c "$1"
 }
 `
 
 const postgresApply = `set -euo pipefail
+` + postgresPassfile + `
 export PGOPTIONS='` + postgresOptions + `'
 mount=@MOUNT@
 marker=$mount/platform/node
@@ -724,7 +741,7 @@ fi
 
 ` + postgresMark + `
 sql() {
-	PGPASSWORD="$password" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
+	psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
 }
 
 ` + postgresCredentials + `
@@ -793,7 +810,7 @@ fi
 const postgresCredentials = `admin() {
 	local db=$1
 	shift
-	PGPASSWORD="$password" PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
+	PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
 		psql -XAtqw -v ON_ERROR_STOP=1 -h ` + postgresSocket + ` -p @PORT@ -U ` + engineUser + ` "$@"
 }
 
@@ -874,7 +891,15 @@ SQL
 }
 `
 
-const valkeyStatus = `VALKEYCLI_AUTH="$password" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
+// valkey-cli reads the password of status and apply from its standard
+// input, never from its environment, which /proc shows for as long as it
+// runs.
+const valkeyCLI = `cli() {
+	printf '%s\n' "$password" | valkey-cli --askpass -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ "$@"
+}
+`
+
+const valkeyStatus = valkeyCLI + `cli info replication | tr -d '\r' |
 	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
 $1 == "role" { role = $2 == "master" ? "primary" : "standby" }
 $1 == "master_link_status" { connected = $2 == "up" }
@@ -898,17 +923,18 @@ END {
 // sessions of a user it changes and ACL DELUSER ends them.
 const valkeyApply = `set -eu
 : "${password:?the password the node signs in with is not set}"
-cli() {
-	VALKEYCLI_AUTH="$password" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ "$@"
-}
-` + valkeyPermissions + `
+` + valkeyCLI + valkeyPermissions + `
 case "${LAZYCLOUD_DATABASE_ROLE:?the database role is not set}" in
 primary) cli replicaof no one > /dev/null ;;
 standby)
 	primary_host="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set}"
 	primary_port="${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
 	cli config set masteruser ` + replicationUser + ` > /dev/null
-	printf '%s' "${replication:?the replication password is not set}" | cli -x config set masterauth > /dev/null
+	set_masterauth="config set masterauth ${replication:?the replication password is not set}"
+	if [ "$(printf '%s\n' "$password" "$set_masterauth" | valkey-cli --askpass --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@)" != OK ]; then
+		echo "lazycloud: the engine refused the replication password" >&2
+		exit 1
+	fi
 	cli replicaof "$primary_host" "$primary_port" > /dev/null
 	;;
 esac
