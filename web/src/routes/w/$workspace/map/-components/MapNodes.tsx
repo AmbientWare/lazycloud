@@ -10,7 +10,7 @@ import {
   Disc,
   HardDrive,
   KeyRound,
-  Layers,
+  Shapes,
   LayoutGrid,
   ListOrdered,
   type LucideIcon,
@@ -19,8 +19,7 @@ import {
 import { statusTextClass } from "@/components/shared/StatusChip/tone";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
 import type { Schemas } from "@/lib/api/client";
-import { engineLabel } from "@/lib/database-labels";
-import { countLabel, humanize, shortId, workloadKindLabel } from "@/lib/format";
+import { countLabel, diskStatusLabel, humanize, shortId, workloadKindLabel } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
 
@@ -101,8 +100,9 @@ function DataMapNode({ id, data }: NodeProps<DataNode>) {
     <>
       <In />
       <button type="button" onClick={() => frame(id)} className={card}>
-        <Icon icon={Layers} label="Data" />
+        <Icon icon={Shapes} label="Data" />
         <Title text="Data" />
+        <Linked count={data.linked} />
         <Detail>{countLabel(data.resources, "resource")}</Detail>
       </button>
       <Stack />
@@ -319,7 +319,6 @@ function ResourceDetail({ resource }: { resource: Resource }) {
       const { database } = resource;
       return (
         <>
-          <span className="sr-only">{engineLabel(database)}</span>
           <span className={cn("shrink-0 text-2xs", statusTextClass(database.status.phase))}>
             {humanize(database.status.phase)}
           </span>
@@ -327,13 +326,13 @@ function ResourceDetail({ resource }: { resource: Resource }) {
       );
     }
     case "volume":
-      return <Detail>{usersLabel(resource.usedBy, "Not mounted")}</Detail>;
+      return <Detail>{usersLabel(resource.volume.used_by, "Not mounted")}</Detail>;
     case "secret":
-      return <Detail>{usersLabel(resource.usedBy, "Not used")}</Detail>;
+      return <Detail>{usersLabel(resource.secret.used_by, "Not used")}</Detail>;
     case "disk":
       return (
         <Detail>
-          {resource.disk.holder ? resource.disk.holder.name : humanize(resource.disk.status)}
+          {resource.disk.holder ? resource.disk.holder.name : diskStatusLabel(resource.disk.status)}
         </Detail>
       );
     case "map":
@@ -394,7 +393,7 @@ function FramedCard({
 function Icon({ icon: Glyph, label }: { icon: LucideIcon; label: string }) {
   return (
     <span title={label} className="flex shrink-0 text-muted-foreground">
-      <Glyph className="size-3.5" aria-label={label} />
+      <Glyph className="size-3.5" aria-hidden="true" />
     </span>
   );
 }

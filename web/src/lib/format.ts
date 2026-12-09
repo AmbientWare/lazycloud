@@ -167,3 +167,13 @@ export function resourceAllocation(
   if (!limit) return `${request}${suffix}`;
   return `${request}${suffix} (limit ${limit}${suffix})`;
 }
+
+const DISK_STATUS_LABELS: Record<Schemas["DiskStatus"], string> = {
+  attached: "In use",
+  saving: "Saving",
+  detached: "Idle",
+};
+
+export function diskStatusLabel(status: Schemas["DiskStatus"]): string {
+  return DISK_STATUS_LABELS[status];
+}

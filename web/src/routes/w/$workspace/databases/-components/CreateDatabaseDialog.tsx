@@ -28,7 +28,7 @@ import {
 
 import { DatabaseReplicaOptions, replicaZonesOffered } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
-import { engineLabel } from "@/lib/database-labels";
+import { engineLabel } from "./database-labels";
 
 type Options = Schemas["DatabaseOptions"];
 

@@ -145,6 +145,11 @@ function MeasuredMap({
   }, [contents, depth, flow, frame, graph]);
 
   const [pointed, setPointed] = useState<string | null>(null);
+  const [pointedGraph, setPointedGraph] = useState(graph);
+  if (pointedGraph !== graph) {
+    setPointedGraph(graph);
+    if (pointed !== null && !graph.nodes.some((node) => node.id === pointed)) setPointed(null);
+  }
   const shown = useMemo(() => {
     const dim = dimOutside !== null && dimOutside !== workspaceId ? dimOutside : null;
     const lit = new Set<string>();
@@ -178,7 +183,10 @@ function MeasuredMap({
           dim !== null && !within(node.id, dim) && "map-dim",
         );
         const linked = linkedResources.get(node.id)?.size;
-        if ((node.type === "kind" || node.type === "more") && linked) {
+        if (linked && node.type === "data") {
+          return { ...node, className, data: { ...node.data, linked } };
+        }
+        if (linked && (node.type === "kind" || node.type === "more")) {
           return { ...node, className, data: { ...node.data, linked } };
         }
         return className ? { ...node, className } : node;
@@ -314,6 +322,11 @@ function MeasuredMap({
         onPointerLeave={() => {
           pointer.current = null;
         }}
+        onFocus={(event) => {
+          const node = event.target.closest(".react-flow__node");
+          setPointed(node?.getAttribute("data-id") ?? null);
+        }}
+        onBlur={() => setPointed(null)}
       >
         <ReactFlow
           className="workspace-map"

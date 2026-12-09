@@ -59,7 +59,8 @@
   transform-origin: 0 0;
 }
 
-.workspace-map .map-node[data-state="stopped"] {
+.workspace-map .map-node[data-state="stopped"],
+.workspace-map .map-node[data-unused] {
   opacity: 0.45;
   transition: opacity 200ms ease;
 }
@@ -92,8 +93,4 @@
 
 .workspace-map .react-flow__node.map-lit .map-node {
   border-color: var(--brand);
-}
-
-.workspace-map .map-node[data-unused] {
-  opacity: 0.5;
 }

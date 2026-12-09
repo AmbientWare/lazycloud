@@ -49,7 +49,7 @@ import {
   engineLabel,
   replicaZoneLabel,
   statusReasonLabel,
-} from "@/lib/database-labels";
+} from "./-components/database-labels";
 
 type Database = Schemas["Database"];
 

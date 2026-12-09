@@ -11,15 +11,15 @@ export type WorkspaceContents = {
   resources: Resource[];
 };
 
-export type ResourceKind = "database" | "volume" | "disk" | "secret" | "map" | "queue";
-
 export type Resource =
   | { kind: "database"; name: string; database: Schemas["Database"] }
-  | { kind: "volume"; name: string; usedBy: Schemas["WorkloadRef"][] }
+  | { kind: "volume"; name: string; volume: Schemas["Volume"] }
   | { kind: "disk"; name: string; disk: Schemas["Disk"] }
-  | { kind: "secret"; name: string; usedBy: Schemas["WorkloadRef"][] }
+  | { kind: "secret"; name: string; secret: Schemas["Secret"] }
   | { kind: "map"; name: string; map: Schemas["MapInfo"] }
   | { kind: "queue"; name: string; queue: Schemas["QueueInfo"] };
+
+export type ResourceKind = Resource["kind"];
 
 const RESOURCE_ORDER: ResourceKind[] = ["database", "volume", "disk", "secret", "map", "queue"];
 
@@ -49,19 +49,15 @@ export type GroupNode = Node<
 
 export type IdleNode = Node<{ workspace: string; app: string; count: number }, "idle">;
 
-export type DataNode = Node<{ resources: number }, "data">;
+export type DataNode = Node<{ resources: number; linked?: number }, "data">;
 
-export type KindNode = Node<
-  { workspace: string; kind: ResourceKind; count: number; linked?: number },
-  "kind"
->;
+type KindData = { workspace: string; kind: ResourceKind; count: number; linked?: number };
+
+export type KindNode = Node<KindData, "kind">;
 
 export type ResourceNode = Node<{ workspace: string; resource: Resource }, "resource">;
 
-export type MoreNode = Node<
-  { workspace: string; kind: ResourceKind; count: number; linked?: number },
-  "more"
->;
+export type MoreNode = Node<KindData, "more">;
 
 export type MapNode =
   | WorkspaceNode
@@ -156,7 +152,19 @@ export function buildMapGraph(
   return { nodes, edges };
 }
 
-export function dataNodeId(workspace: Schemas["Workspace"]): string {
+function appNodeId(workspace: Schemas["Workspace"], app: string): string {
+  return `${workspaceNodeId(workspace)}/app:${app}`;
+}
+
+function workloadNodeId(appId: string, workload: Schemas["Workload"]): string {
+  return `${appId}/workload:${workload.id}`;
+}
+
+function idleNodeId(appId: string): string {
+  return `${appId}/idle`;
+}
+
+function dataNodeId(workspace: Schemas["Workspace"]): string {
   return `${workspaceNodeId(workspace)}/data`;
 }
 
@@ -177,8 +185,9 @@ export type LinkData = { resources: string[] };
 function usersOf(resource: Resource): Schemas["WorkloadRef"][] {
   switch (resource.kind) {
     case "volume":
+      return resource.volume.used_by;
     case "secret":
-      return resource.usedBy;
+      return resource.secret.used_by;
     case "disk":
       return resource.disk.holder ? [resource.disk.holder] : [];
     default:
@@ -196,12 +205,7 @@ export function resourceUnused(resource: Resource): boolean {
 function links(contents: WorkspaceContents, nodes: MapNode[]): Edge[] {
   const { workspace } = contents;
   const shown = new Set(nodes.map((node) => node.id));
-  const byRef = new Map(
-    contents.workloads.map((workload) => [
-      workloadKey(workload.app, workload.name, workload.kind),
-      workload,
-    ]),
-  );
+  const byRef = new Map(contents.workloads.map((workload) => [workloadKey(workload), workload]));
   const edges = new Map<string, Edge<LinkData>>();
   for (const resource of contents.resources) {
     const target = [
@@ -212,17 +216,18 @@ function links(contents: WorkspaceContents, nodes: MapNode[]): Edge[] {
     ].find((id) => shown.has(id));
     if (!target) continue;
     for (const ref of usersOf(resource)) {
-      const workload = byRef.get(workloadKey(ref.app, ref.name, ref.kind));
+      const workload = byRef.get(workloadKey(ref));
       if (!workload) continue;
-      const appId = `${workspaceNodeId(workspace)}/app:${workload.app}`;
-      const source = [`${appId}/workload:${workload.id}`, `${appId}/idle`, appId].find((id) =>
+      const appId = appNodeId(workspace, workload.app);
+      const source = [workloadNodeId(appId, workload), idleNodeId(appId), appId].find((id) =>
         shown.has(id),
       );
       if (!source) continue;
       const id = `${source}~${target}`;
+      const key = `${resource.kind}:${resource.name}`;
       const existing = edges.get(id);
       if (existing?.data) {
-        existing.data.resources.push(resource.name);
+        existing.data.resources.push(key);
         continue;
       }
       edges.set(id, {
@@ -233,7 +238,7 @@ function links(contents: WorkspaceContents, nodes: MapNode[]): Edge[] {
         targetHandle: LINK_HANDLE,
         type: LINK_EDGE,
         className: "map-link",
-        data: { resources: [resource.name] },
+        data: { resources: [key] },
       });
     }
   }
@@ -262,7 +267,7 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
   const apps = [...byApp.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, appWorkloads]): Tree => {
-      const appId = `${id}/app:${name}`;
+      const appId = appNodeId(workspace, name);
       return {
         id: appId,
         size: SIZES.app,
@@ -365,7 +370,7 @@ function appChildren(
       (container) => container.kind === undefined || container.kind === workload.kind,
     );
     if (own.length === 0 && workload.running_containers === 0) continue;
-    const id = `${appId}/workload:${workload.id}`;
+    const id = workloadNodeId(appId, workload);
     live.push({
       id,
       size: SIZES.workload,
@@ -376,7 +381,7 @@ function appChildren(
   }
   if (live.length < workloads.length) {
     live.push({
-      id: `${appId}/idle`,
+      id: idleNodeId(appId),
       size: SIZES.idle,
       type: "idle",
       data: { workspace, app, count: workloads.length - live.length },
@@ -412,7 +417,7 @@ function containerTrees(
   return trees;
 }
 
-function workloadKey(app: string, name: string, kind: string): string {
+function workloadKey({ app, kind, name }: Schemas["WorkloadRef"]): string {
   return `${app}/${kind}/${name}`;
 }
 

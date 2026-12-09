@@ -1,7 +1,7 @@
 import { RadioOption } from "@/components/shared/RadioOption";
 import type { Schemas } from "@/lib/api/client";
 
-import { computeLabel } from "@/lib/database-labels";
+import { computeLabel } from "./database-labels";
 
 export function DatabaseSizeOptions({
   sizes,

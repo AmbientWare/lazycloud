@@ -1,7 +1,7 @@
 import { RadioOption } from "@/components/shared/RadioOption";
 import type { Schemas } from "@/lib/api/client";
 
-import { replicaZoneLabel } from "@/lib/database-labels";
+import { replicaZoneLabel } from "./database-labels";
 
 type Zone = Schemas["DatabaseReplicaZone"];
 
