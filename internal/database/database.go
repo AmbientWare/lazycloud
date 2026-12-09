@@ -13,12 +13,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// preparedStatements bounds the statements each connection keeps prepared
+// on the server, least recently used out first. A prepared statement holds
+// about 30 KB of server memory before its plan, and the control plane has
+// over 900 queries, so pgx's default of 512 lets every connection grow to
+// tens of megabytes and starve a small database of memory.
+const preparedStatements = 100
+
 // Open connects a pool and checks the server is reachable.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
+	config.ConnConfig.StatementCacheCapacity = preparedStatements
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open database pool: %w", err)
