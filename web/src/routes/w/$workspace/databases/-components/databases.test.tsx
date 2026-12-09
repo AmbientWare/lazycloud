@@ -82,6 +82,28 @@ function replicated(): Schemas["Database"] {
   });
 }
 
+function credential(
+  overrides: Partial<Schemas["DatabaseCredential"]> = {},
+): Schemas["DatabaseCredential"] {
+  return {
+    name: "orders",
+    access: "admin",
+    default: true,
+    username: "orders",
+    state: "ready",
+    created_at: "2026-09-07T00:00:00Z",
+    rotated_at: "2026-09-07T00:00:00Z",
+    ...overrides,
+  };
+}
+
+const reporting = credential({
+  name: "reporting",
+  access: "read_only",
+  default: false,
+  username: "reporting",
+});
+
 function addressedByName(url: URL): boolean {
   const address = /\/databases\/([^/]+)/.exec(url.pathname)?.[1];
   return address !== undefined && address !== "options" && address !== databaseId;
@@ -91,6 +113,7 @@ function serve(
   offered: Schemas["DatabaseOptions"],
   answer: () => Response = () => Response.json({}),
   shown: Schemas["Database"] = database(),
+  credentials: Schemas["DatabaseCredential"][] = [],
 ) {
   const reads: string[] = [];
   const writes: { method: string; url: URL; body: unknown }[] = [];
@@ -119,6 +142,10 @@ function serve(
         : new Response("", { headers: { "Content-Type": "application/x-ndjson" } });
     }
     if (url.pathname === databasePath) return Response.json(shown);
+    if (url.pathname === `${databasePath}/credentials`) return Response.json({ credentials });
+    if (url.pathname.endsWith("/value")) {
+      return Response.json({ value: `postgres://${url.pathname.split("/").at(-2)}` });
+    }
     return Response.json({ databases: [], backups: [], volumes: [], secrets: [] });
   });
   return { reads, writes };
@@ -231,17 +258,102 @@ it("a database page reads, follows and changes the database by its id", async ()
   ]);
 });
 
-it("a database page shows each node and the public address", async () => {
+it("a database page shows each node", async () => {
   serve(options(), undefined, replicated());
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const nodes = (await screen.findByRole("heading", { name: "Nodes" })).closest("section");
   expect(nodes).toHaveTextContent(/Primary.*us-east-1a.*ready/);
   expect(nodes).toHaveTextContent(/Standby.*us-east-1b.*starting/);
+});
 
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect from the internet" }));
+it.each([
+  {
+    name: "a public database reveals each credential's internet URL and read URL",
+    shown: replicated,
+    credentials: [
+      credential({ url_secret: "ORDERS_URL", read_url_secret: "ORDERS_READ_URL" }),
+      reporting,
+    ],
+    reveals: ["Reveal url of orders", "Reveal read url of orders"],
+    text: ["postgres://ORDERS_URL", "postgres://ORDERS_READ_URL"],
+  },
+  {
+    name: "a private database says only listing workloads reach the credential",
+    shown: () => database({ public: false }),
+    credentials: [credential(), reporting],
+    select: "reporting",
+    reveals: [],
+    text: [
+      'databases=[orders.credential("reporting")]',
+      "Only workloads that list the database can reach reporting.",
+    ],
+  },
+])("$name", async ({ shown, credentials, select, reveals, text }) => {
+  serve(options(), undefined, shown(), credentials);
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
 
-  expect(await screen.findByText("orders.db.example.test:6432")).toBeVisible();
+  const list = await screen.findByRole("list", { name: "Credentials" });
+  expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
+  expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
+  if (select) fireEvent.click(screen.getByRole("button", { name: select }));
+  for (const label of reveals) {
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
+  }
+
+  const panel = list.closest("section");
+  for (const line of text) await waitFor(() => expect(panel).toHaveTextContent(line));
+  expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
+  expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
+    shown().public === true,
+  );
+});
+
+it("rotating a credential says which workloads restarted", async () => {
+  const { writes } = serve(
+    options(),
+    () =>
+      Response.json({
+        credential: reporting,
+        restarted_workloads: [{ app: "shop", kind: "function", name: "nightly_report" }],
+      }),
+    database(),
+    [credential(), reporting],
+  );
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Rotate credential reporting" }));
+  expect(screen.getByText(/old one stops signing in now/)).toBeVisible();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Rotate credential" })));
+
+  expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
+    `POST ${databasePath}/credentials/reporting/rotate`,
+  ]);
+  const restarted = await screen.findByRole("list", { name: "Restarted workloads" });
+  expect(restarted).toHaveTextContent("nightly_report");
+});
+
+it("only a credential other than the default can be deleted, and a refusal says why", async () => {
+  const refusal = "reporting is in use by shop/nightly_report";
+  const { writes } = serve(
+    options(),
+    () => Response.json({ code: "conflict", message: refusal }, { status: 409 }),
+    database(),
+    [credential(), reporting],
+  );
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+
+  await screen.findByRole("list", { name: "Credentials" });
+  expect(screen.queryByRole("group", { name: "Delete credential orders" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Delete credential reporting" }));
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Confirm: Delete credential reporting" })),
+  );
+
+  expect(writes.map((request) => `${request.method} ${request.url.pathname}`)).toEqual([
+    `DELETE ${databasePath}/credentials/reporting`,
+  ]);
+  expect(await screen.findByText(refusal)).toBeVisible();
 });
 
 it.each([

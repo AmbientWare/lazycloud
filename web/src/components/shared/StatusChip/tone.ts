@@ -28,6 +28,7 @@ const TONES: Record<string, BadgeTone> = {
   "not ok": "danger",
   "waiting for stack": "warning",
   creating: "warning",
+  applying: "warning",
   "stack failed": "danger",
 };
 

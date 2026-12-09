@@ -181,6 +181,8 @@ export const workspaceQueryKeys = {
       [...workspaceRoot(workspace), "databases", "detail", databaseId] as const,
     backups: (workspace: string, databaseId: string | null) =>
       [...workspaceRoot(workspace), "databases", "backups", databaseId] as const,
+    credentials: (workspace: string, databaseId: string) =>
+      [...workspaceRoot(workspace), "databases", "credentials", databaseId] as const,
   },
   collections: {
     list: (workspace: string, kind: CollectionKind) =>

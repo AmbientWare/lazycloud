@@ -4,7 +4,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight, Play, Square, Trash2 } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
-import { ConnectRow } from "@/components/shared/ConnectRow";
 import { PanelErrorBoundary, RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
@@ -18,7 +17,6 @@ import { LogViewer } from "@/components/shared/TaskDrawer/LogViewer";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CodeBlock } from "@/components/ui/code-block";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
@@ -35,6 +33,7 @@ import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { DatabaseBackupTable } from "./-components/DatabaseBackupTable";
+import { DatabaseCredentials } from "./-components/DatabaseCredentials";
 import {
   AddReplicaDialog,
   DeleteDatabaseDialog,
@@ -96,7 +95,7 @@ function DatabasePage() {
       <div className="flex min-h-full flex-col gap-3 lg:h-full lg:min-h-0">
         <StatusReason status={database.status} />
         <div className="grid shrink-0 gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
-          <DatabaseConnect database={database} />
+          <DatabaseCredentials workspace={workspace.name} database={database} />
           <div className="flex min-w-0 flex-col gap-3">
             <Panel title="Database" className="flex-1" contentClassName="px-4 py-3">
               <DatabaseFacts workspace={workspace.name} database={database} />
@@ -203,74 +202,6 @@ function DatabaseActions({ workspace, database }: { workspace: string; database:
           onDeleted={() => void navigate({ to: "/w/$workspace/databases", params: { workspace } })}
         />
       ) : null}
-    </div>
-  );
-}
-
-function DatabaseConnect({ database }: { database: Database }) {
-  const [view, setView] = useState("workload");
-  if (!database.public_host) {
-    return (
-      <Panel title="Connect from a workload" contentClassName="p-4">
-        <WorkloadConnect database={database} />
-      </Panel>
-    );
-  }
-  return (
-    <Tabs
-      value={view}
-      onValueChange={setView}
-      className="panel flex min-h-0 flex-col overflow-hidden rounded-md"
-    >
-      <LinearTabsList ariaLabel="Where to connect from" className="min-h-10 shrink-0 bg-card px-2">
-        <LinearTab value="workload">Connect from a workload</LinearTab>
-        <LinearTab value="internet">Connect from the internet</LinearTab>
-      </LinearTabsList>
-      <TabsContent value="workload" className="m-0 p-4">
-        <WorkloadConnect database={database} />
-      </TabsContent>
-      <TabsContent value="internet" className="m-0 p-4">
-        <InternetConnect database={database} host={database.public_host} />
-      </TabsContent>
-    </Tabs>
-  );
-}
-
-function WorkloadConnect({ database }: { database: Database }) {
-  const handle = database.name.replaceAll("-", "_");
-  const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
-  return (
-    <div className="min-w-0 space-y-2">
-      <CodeBlock bodyClassName="p-3">
-        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${handle}])\ndef query():\n    url = os.environ[${handle}.url_secret]`}
-      </CodeBlock>
-      <p className="text-xs leading-5 text-muted-foreground">
-        Listing the database in <code>databases=</code> gives the workload its connection URL,
-        password included, at an address that resolves only inside this workspace's containers.
-      </p>
-    </div>
-  );
-}
-
-function InternetConnect({ database, host }: { database: Database; host: string }) {
-  const { public_port: port, public_read_host: readHost } = database;
-  const address = (name: string) => (port === undefined ? name : `${name}:${port}`);
-  return (
-    <div className="grid min-w-0 gap-4 2xl:grid-cols-2">
-      <div className="min-w-0 space-y-2">
-        <ConnectRow label="Address" value={address(host)} copyLabel="public address" />
-        {readHost ? (
-          <ConnectRow
-            label="Read address"
-            value={address(readHost)}
-            copyLabel="public read address"
-          />
-        ) : null}
-      </div>
-      <p className="text-xs leading-5 text-muted-foreground">
-        Anyone on the internet who has the password can connect to these addresses, over TLS only.
-        Each credential's URL secret holds its full connection URL.
-      </p>
     </div>
   );
 }
