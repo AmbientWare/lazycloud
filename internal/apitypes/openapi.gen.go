@@ -3937,7 +3937,7 @@ type DatabaseCredentialRotation struct {
 	// Credential A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet.
 	Credential DatabaseCredential `json:"credential"`
 
-	// RestartedWorkloads Workloads whose containers are replaced to start with the new password.
+	// RestartedWorkloads Workloads that restart with the new password once the nodes take it.
 	RestartedWorkloads []WorkloadRef `json:"restarted_workloads"`
 }
 
