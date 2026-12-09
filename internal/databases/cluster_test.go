@@ -816,7 +816,7 @@ func TestEveryNodeOfADatabaseRunsItsEngineAsAUidNoOtherDatabaseHolds(t *testing.
 	}
 }
 
-func TestADeletedDatabasesEngineUidGoesToTheNextDatabaseAndConcurrentCreatesTakeDistinctOnes(t *testing.T) {
+func TestADeletedDatabasesEngineUidWaitsForItsContainersToStopAndConcurrentCreatesTakeDistinctOnes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	create := func(name string) (databases.ID, error) {
@@ -848,14 +848,24 @@ func TestADeletedDatabasesEngineUidGoesToTheNextDatabaseAndConcurrentCreatesTake
 		}
 	}
 	freed := uid(ids[1])
+	running := f.nodes(ids[1])[0]
+	engine := f.Place(databases.Database{ID: running.ID, Workload: running.Workload, Volume: running.Volume})
 	if _, err := f.databases.Delete(t.Context(), f.ws, ids[1], false); err != nil {
 		t.Fatal(err)
 	}
+	while, err := create("while")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uid(while); got == freed {
+		t.Errorf("a database created while the deleted one's container has not stopped runs as its uid %d", got)
+	}
+	dbtest.Exec(t, f.pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where id = $1", engine.Container)
 	next, err := create("later")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := uid(next); got != freed {
-		t.Errorf("the database created after a delete runs as %d, want the deleted database's %d", got, freed)
+		t.Errorf("the database created once the deleted one's container stopped runs as %d, want its %d", got, freed)
 	}
 }
