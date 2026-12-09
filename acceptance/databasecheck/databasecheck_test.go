@@ -241,12 +241,15 @@ func (c *check) release(functions ...function) (app string) {
 	}
 	var specs []apitypes.WorkloadSpec
 	for _, f := range functions {
-		specs = append(specs, apitypes.WorkloadSpec{
+		spec := apitypes.WorkloadSpec{
 			Kind: apitypes.WorkloadKindFunction, Name: f.name, Handler: new("client:" + f.handler),
 			Source: apitypes.SourceRef{Sha256: digest}, Image: apitypes.ImageSpec{PythonVersion: apitypes.N312},
-			Resources: apitypes.Resources{CpuMillis: 250, MemoryMib: 256},
-			Secrets:   &f.secrets, TimeoutSeconds: new(int(f.timeout.Seconds())),
-		})
+			Resources: apitypes.Resources{CpuMillis: 250, MemoryMib: 256}, TimeoutSeconds: new(int(f.timeout.Seconds())),
+		}
+		if f.secrets != nil {
+			spec.Secrets = &f.secrets
+		}
+		specs = append(specs, spec)
 	}
 	c.must(http.MethodPost, "/apps/"+app+"/deployments", apitypes.DeploymentRequest{Workloads: specs}, nil)
 	return app
