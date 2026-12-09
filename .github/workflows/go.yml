@@ -201,11 +201,18 @@ jobs:
       # Docker then keeps its containers elsewhere, so the object store
       # starts again.
       - name: Docker set up as on a database pool host
+        id: database-host
         run: |
           docker compose -f compose.test.yaml down
           sudo systemctl stop lazycloud-snapshotter
           deploy/local/install-snapshotter.sh --database-host
           docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
+      - name: Docker's log
+        if: failure() && steps.database-host.outcome == 'failure'
+        run: |
+          dpkg -l | grep -E 'docker|moby|containerd' || true
+          sudo cat /etc/docker/daemon.json /etc/subuid /etc/subgid
+          sudo journalctl -u docker -u containerd --no-pager -n 300
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run "$DATABASE_HOST_TESTS" -v ./internal/agent
       - run: go test -tags hostruntime -run 'TestPostgresCredentials|TestValkeyCredentials|TestAValkeyCache' -v ./internal/databases
 
