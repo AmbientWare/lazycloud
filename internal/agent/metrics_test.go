@@ -50,11 +50,7 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	e.metricsInterval = 200 * time.Millisecond
 	e.startAgent()
 	s := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
-	id := start.GetStart().GetContainerId()
-	s.send(t, start)
-	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	counted := func() (*hostproto.EgressCounter, bool) {
+	counted := func(id string) (*hostproto.EgressCounter, bool) {
 		var last *hostproto.EgressCounter
 		for _, m := range s.messages() {
 			for _, c := range m.GetMetrics().GetEgress() {
@@ -65,7 +61,17 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 		}
 		return last, last != nil
 	}
-	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(); return ok })
+	exited := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}})
+	exitedID := exited.GetStart().GetContainerId()
+	s.send(t, exited)
+	testkit.Eventually(t, "the agent reports a counter for "+exitedID, func() bool { _, ok := counted(exitedID); return ok })
+	s.send(t, stopCommand(exitedID, 0))
+	s.phase(t, exitedID, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", egressSender}})
+	id := start.GetStart().GetContainerId()
+	s.send(t, start)
+	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(id); return ok })
 	sender := net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000))
 	testkit.Eventually(t, "the container's sender listens on "+sender, func() bool {
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", sender)
@@ -76,13 +82,13 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 	})
 	waitLog(t, e.server, id, "sent")
 	testkit.Eventually(t, "the counter of "+id+" holds what it sent past the private networks", func() bool {
-		c, _ := counted()
+		c, _ := counted(id)
 		if c.GetBytes() > publicEgressBytes {
 			t.Fatalf("the container's counter holds %d bytes; it sent %d past the private networks", c.GetBytes(), publicEgressBytes)
 		}
 		return c.GetBytes() == publicEgressBytes
 	})
-	if c, _ := counted(); uuid.MustParse(c.GetCounterId()).Version() != 7 {
+	if c, _ := counted(id); uuid.MustParse(c.GetCounterId()).Version() != 7 {
 		t.Fatalf("the counter id %s is not time-ordered", c.GetCounterId())
 	}
 }
