@@ -137,7 +137,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	exec := execution.NewExecution(pool)
 	sched := scheduling.NewScheduling(pool, exec, logger)
 	computeConfig := compute.Config{
-		InstallURL: strings.TrimRight(os.Getenv("LAZYCLOUD_INSTALL_URL"), "/"), ServerAddress: os.Getenv("LAZYCLOUD_AGENT_SERVER_ADDR"), Fleet: fleet,
+		InstallURL: strings.TrimRight(os.Getenv("LAZYCLOUD_INSTALL_URL"), "/"), ServerAddress: os.Getenv("LAZYCLOUD_AGENT_SERVER_ADDR"), Fleet: fleet, SessionPool: session,
 		ServerPlaintext: false,
 	}
 	if version != "dev" {

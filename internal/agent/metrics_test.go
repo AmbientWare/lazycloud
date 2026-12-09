@@ -66,11 +66,14 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 		return last, last != nil
 	}
 	testkit.Eventually(t, "the agent reports a counter for "+id, func() bool { _, ok := counted(); return ok })
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.Close()
+	sender := net.JoinHostPort(e.bridgeAddress(t, id).String(), strconv.Itoa(8000))
+	testkit.Eventually(t, "the container's sender listens on "+sender, func() bool {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", sender)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err == nil
+	})
 	waitLog(t, e.server, id, "sent")
 	testkit.Eventually(t, "the counter of "+id+" holds what it sent past the private networks", func() bool {
 		c, _ := counted()

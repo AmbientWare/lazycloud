@@ -30,6 +30,7 @@ type owners struct {
 func newOwners(t *testing.T, config compute.Config) owners {
 	t.Helper()
 	pool := dbtest.New(t)
+	config.SessionPool = pool
 	e := execution.NewExecution(pool)
 	o := owners{
 		pool: pool, compute: compute.NewCompute(pool, e, config), execution: e,

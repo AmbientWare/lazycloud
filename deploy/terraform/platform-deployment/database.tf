@@ -33,18 +33,23 @@ resource "planetscale_postgres_branch_role" "platform" {
 }
 
 locals {
-  # Both URLs name the direct port 5432, not PgBouncer on 6432: pgx caches
-  # prepared statements per connection, which transaction pooling breaks,
-  # and LISTEN, the migration, metering and leader locks keep state in their
-  # session. Budget at pool_max_conns 4: a server holds 11 (two pools and
-  # three hijacked), a scheduler 10, so two of each hold 42. A rollout's
-  # surge server and an operator psql peak at 54 of 60.
-  database_url = format(
-    "postgres://%s:%s@%s:5432/%s?sslmode=verify-full&pool_max_conns=%d",
+  # Queries go through the branch's PgBouncer on 6432, which runs them on at
+  # most its default_pool_size backends in transaction mode and carries
+  # pgx's prepared statements (max_prepared_statements). LISTEN, the
+  # migration, metering and leader locks keep state in their session, so
+  # the session URL names Postgres directly on 5432. Budget at
+  # pool_max_conns 4: PgBouncer's 20, plus a server's session pool and three
+  # hijacked connections and a scheduler's, two of each, hold 34; a
+  # rollout's surge server and an operator psql peak at 42 of 60.
+  database_url         = local.database_url_on_port["6432"]
+  database_session_url = local.database_url_on_port["5432"]
+  database_url_on_port = { for port in ["5432", "6432"] : port => format(
+    "postgres://%s:%s@%s:%s/%s?sslmode=verify-full&pool_max_conns=%d",
     urlencode(planetscale_postgres_branch_role.platform.username),
     urlencode(planetscale_postgres_branch_role.platform.password),
     planetscale_postgres_branch_role.platform.access_host_url,
+    port,
     planetscale_postgres_branch_role.platform.database_name,
     var.database_pool_max_connections,
-  )
+  ) }
 }

@@ -198,7 +198,7 @@ func (c *Compute) ensureAccountNetwork(ctx context.Context, a account, region st
 }
 
 func (c *Compute) networksLock(ctx context.Context) (release func() error, locked bool, err error) {
-	conn, err := c.pool.Acquire(ctx)
+	conn, err := c.config.SessionPool.Acquire(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("acquire a connection: %w", err)
 	}
