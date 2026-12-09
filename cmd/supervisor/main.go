@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
@@ -52,6 +53,7 @@ func run() int {
 	defer stop()
 	err := supervisor.Run(ctx, supervisor.Config{
 		Socket: socket, APISocket: os.Getenv(supervisor.APISocketEnv), Reap: os.Getpid() == 1, Logger: logger,
+		RefusedCredentialRetry: 30 * time.Second,
 	})
 	var exited *supervisor.CommandExitedError
 	switch {

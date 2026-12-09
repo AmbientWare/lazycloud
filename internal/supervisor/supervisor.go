@@ -49,8 +49,9 @@ type Config struct {
 	// APISocket is where the container API is served; empty serves none.
 	APISocket string
 	// Reap waits for orphaned processes, which PID 1 must do.
-	Reap   bool
-	Logger *slog.Logger
+	Reap                   bool
+	RefusedCredentialRetry time.Duration
+	Logger                 *slog.Logger
 }
 
 // Supervisor owns the runner slots of one container.

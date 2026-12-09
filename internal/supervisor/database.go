@@ -191,6 +191,7 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 	exits := make(chan applyExit, 1)
 	var pending *hostproto.DatabaseNodeDirective
 	failed, took, refused := false, false, false
+	var refusedAt time.Time
 	ticker := time.NewTicker(databaseStatusInterval)
 	defer ticker.Stop()
 	for {
@@ -204,7 +205,7 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 			case code == 0:
 				applied, failed, took = pending, false, true
 				if exit.credentials {
-					refused = len(exit.refused) > 0
+					refused, refusedAt = len(exit.refused) > 0, time.Now()
 					n.tookCredentials(pending.GetCredentialsVersion(), exit.refused)
 				}
 			case code == databaseRestartExit:
@@ -224,7 +225,7 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 			return
 		}
 		n.observe(state, directive, pending)
-		if !state.up || pending != nil || (!asksApply && !failed && !refused && took && proto.Equal(directive, applied)) {
+		if !state.up || pending != nil || (!asksApply && !failed && took && proto.Equal(directive, applied) && (!refused || time.Since(refusedAt) < n.sup.cfg.RefusedCredentialRetry)) {
 			continue
 		}
 		pending = directive
