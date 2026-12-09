@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,7 +58,7 @@ func TestUploadStoresTheIndexAfterEveryPart(t *testing.T) {
 		etags, err := convertedFile(t, data, "index").Upload(t.Context(), server.Client(), urls, partBytes, server.URL+"/index", once)
 		mu.Lock()
 		defer mu.Unlock()
-		return etags, stored, err
+		return etags, maps.Clone(stored), err
 	}
 
 	etags, stored, err := upload(t, "")
