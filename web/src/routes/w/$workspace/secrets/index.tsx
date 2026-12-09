@@ -25,7 +25,7 @@ function SecretsPage() {
         <NewButton label="New secret" disabled={creating} onClick={() => setCreating(true)} />
       }
     >
-      <section className="panel max-h-full min-h-0 overflow-y-auto rounded-md">
+      <section className="panel h-full min-h-0 overflow-y-auto rounded-md">
         <SecretList key={workspace.name} workspace={workspace.name} />
       </section>
       {creating ? (
