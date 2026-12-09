@@ -1,7 +1,7 @@
 //go:build cloudaccount
 
 // Package databasecheck checks managed databases on a running platform
-// whose fleet is real EC2: a database reaches ready on its own host and
+// whose fleet is real EC2: a database reaches ready on a pool host and
 // another workload of the workspace reaches it by name, a stop is clean,
 // data outlives its host, a resize moves the volume off a host that still
 // runs, and a backup restores into a new database. It drives the public
@@ -333,11 +333,29 @@ func (c *check) engineOutput(db apitypes.Database) string {
 	return out.String()
 }
 
+// instance is the running instance the database's volume is attached to.
+// Pool hosts carry no tag of the databases they run.
 func (c *check) instance(db apitypes.Database) (ec2types.Instance, bool) {
 	c.t.Helper()
-	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{Filters: []ec2types.Filter{
+	volumes, err := c.ec2.DescribeVolumes(c.t.Context(), &ec2.DescribeVolumesInput{Filters: []ec2types.Filter{
 		{Name: aws.String("tag:lazycloud:fleet"), Values: []string{c.fleet}},
 		{Name: aws.String("tag:lazycloud:database"), Values: []string{db.Id.String()}},
+	}})
+	if err != nil {
+		c.t.Fatalf("describe the volume of %s: %v", db.Name, err)
+	}
+	var ids []string
+	for _, v := range volumes.Volumes {
+		for _, a := range v.Attachments {
+			if a.State == ec2types.VolumeAttachmentStateAttached || a.State == ec2types.VolumeAttachmentStateAttaching {
+				ids = append(ids, aws.ToString(a.InstanceId))
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return ec2types.Instance{}, false
+	}
+	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: ids, Filters: []ec2types.Filter{
 		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running"}},
 	}})
 	if err != nil {
@@ -562,7 +580,7 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 	c.mustCall(app, functions[0], db, "kept")
 	lost, found := c.instance(db)
 	if !found {
-		t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 	}
 	ended := time.Now()
 	if _, err := c.ec2.TerminateInstances(t.Context(), &ec2.TerminateInstancesInput{InstanceIds: []string{aws.ToString(lost.InstanceId)}}); err != nil {
@@ -626,7 +644,7 @@ func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOld
 	c.mustCall(app, functions[0], db, "kept")
 	old, found := c.instance(db)
 	if !found {
-		t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+		t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 	}
 	oldID := aws.ToString(old.InstanceId)
 	moving := time.Now()
@@ -699,7 +717,7 @@ func TestADatabaseWithHighAvailabilityKeepsConfirmedWritesThroughLosingEitherNod
 		}
 		instance, found := c.instance(db)
 		if !found {
-			t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+			t.Fatalf("no running instance of fleet %s holds the volume of database %s", c.fleet, db.Id)
 		}
 		killed := c.terminate(instance)
 		mark := c.read("the database answers without its "+role+"'s instance", app, writes, anyStored).highest()
