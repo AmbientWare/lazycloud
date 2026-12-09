@@ -285,11 +285,12 @@ Before turning it on, it helps to know what it exposes:
 
 | Size | CPU | Memory |
 | --- | --- | --- |
-| `small` | 1 | 8 GiB |
-| `medium` | 2 | 16 GiB |
-| `large` | 4 | 32 GiB |
+| `small` | 1 | 6.5 GiB |
+| `medium` | 2 | 13.5 GiB |
+| `large` | 4 | 27 GiB |
 
-These are the sizes today, and one CPU is one physical core.
+These are the sizes today. One CPU is one physical core, and memory is a hard
+limit without swap.
 `uv run lazycloud database options` prints the current sizes, the engine
 versions and ports, and the smallest, largest, and default disk. It also says
 whether your workspace can have a database, and why not when it can't.

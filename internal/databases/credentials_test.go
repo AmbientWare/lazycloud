@@ -374,6 +374,9 @@ where d.id = $1 or d.replica_of = $1`, uuid.UUID(db.ID))
 		}
 	}
 	dbtest.Exec(t, f.pool, `update hosts set agent_features = array[$2::text] where id = $1`, uuid.UUID(hosts[1]), string(compute.AgentDatabaseCredentials))
+	elsewhere := dbtest.NewHost(t, f.pool, 2000, 8<<30)
+	dbtest.Exec(t, f.pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true, agent_features = '{}'
+where id = $1`, elsewhere)
 	for pass, want := range []int{1, 0} {
 		taken, err := f.databases.TakeUpCredentials(t.Context(), f.logger)
 		if err != nil || taken != want {

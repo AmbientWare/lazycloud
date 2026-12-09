@@ -54,6 +54,10 @@ type DatabaseStart struct {
 	Engine       apitypes.DatabaseEngine
 	MajorVersion int32
 	HasVolume    bool
+	// HostType is the host's instance type and Volume the IO its volume is
+	// provisioned for, which bound the node's io.max.
+	HostType string
+	Volume   compute.IOLimit
 }
 
 // StopCommand asks a host to stop a container.
@@ -98,14 +102,12 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		var source storage.Digest
 		copy(source[:], row.SourceSha256)
 		memory, memoryLimit := row.MemoryBytes, memoryLimitMiB(spec.Resources)<<20
-		if row.Database {
-			memory = min(memory, row.HostMemoryBytes)
-			memoryLimit = memory
-		}
 		var db *DatabaseStart
 		if row.Database {
+			memoryLimit = memory
 			db = &DatabaseStart{
 				Engine: apitypes.DatabaseEngine(row.DatabaseEngine), MajorVersion: row.DatabaseMajorVersion, HasVolume: row.DatabaseVolume,
+				HostType: row.HostInstanceType, Volume: compute.IOLimit{IOPS: row.VolumeIops, BytesPerSecond: row.VolumeThroughput << 20},
 			}
 		}
 		out.Start = append(out.Start, StartCommand{

@@ -81,6 +81,8 @@ type fleetRead struct {
 	atLossSpent int64
 	pending     []PendingDemandRow
 	poolStopped map[uuid.UUID]time.Time
+	poolHeld    map[uuid.UUID][]PoolHostsHeldRow
+	poolFailed  map[poolKey]poolFailures
 	markets     map[string]storedMarket
 	accounts    []account
 	batchWaits  map[string]time.Duration
@@ -117,6 +119,17 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 	r.poolStopped = make(map[uuid.UUID]time.Time, len(stopped))
 	for _, s := range stopped {
 		r.poolStopped[s.HostID] = s.StoppedAt
+	}
+	held, err := q.PoolHostsHeld(ctx)
+	if err != nil {
+		return r, fmt.Errorf("read the containers packed onto database pool hosts: %w", err)
+	}
+	r.poolHeld = map[uuid.UUID][]PoolHostsHeldRow{}
+	for _, h := range held {
+		r.poolHeld[h.HostID] = append(r.poolHeld[h.HostID], h)
+	}
+	if r.poolFailed, err = readPoolFailures(ctx, q); err != nil {
+		return r, err
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
 		SampleSize: demandBatch, QuietSeconds: p.Batch.Quiet.Seconds(), MaxSeconds: p.Batch.Max.Seconds(),
@@ -258,6 +271,9 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 				}
 				if r.Bought[n] != uuid.Nil {
 					d.bought = &r.Bought[n]
+				}
+				if r.RanOn[n] != uuid.Nil {
+					d.ranOn = &r.RanOn[n]
 				}
 				databases = append(databases, d)
 			}

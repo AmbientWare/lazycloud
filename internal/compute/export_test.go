@@ -72,6 +72,8 @@ func BilledPhases() []string { return billedPhases() }
 
 const (
 	PoolIdle          = poolIdle
+	DemandBatch       = demandBatch
+	LaunchBackoffMax  = launchBackoffMax
 	ServiceLostAfter  = serviceLostAfter
 	DatabaseLostAfter = DatabaseLivenessTimeout + databaseLostGrace
 )

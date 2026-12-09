@@ -22,7 +22,8 @@ type CatalogType struct {
 	// DatabasePool types are bought only for database pool hosts, and pool
 	// hosts only of them.
 	DatabasePool bool
-	// EBS is the type's baseline EBS performance.
+	// EBS is the type's baseline EBS performance, set on the types database
+	// hosts run on.
 	EBS    IOLimit
 	prices [4]int64
 }
@@ -31,20 +32,6 @@ type CatalogType struct {
 type IOLimit struct {
 	IOPS           int64
 	BytesPerSecond int64
-}
-
-func (l IOLimit) Plus(o IOLimit) IOLimit {
-	return IOLimit{IOPS: l.IOPS + o.IOPS, BytesPerSecond: l.BytesPerSecond + o.BytesPerSecond}
-}
-
-func (l IOLimit) Covers(o IOLimit) bool {
-	return l.IOPS >= o.IOPS && l.BytesPerSecond >= o.BytesPerSecond
-}
-
-// IOBudget is the IO the database containers of a pool host of the type
-// are promised together: its EBS baseline times ratio.
-func (t CatalogType) IOBudget(ratio int64) IOLimit {
-	return IOLimit{IOPS: t.EBS.IOPS * ratio, BytesPerSecond: t.EBS.BytesPerSecond * ratio}
 }
 
 // nitroAttachments is how many EBS volumes and network interfaces a Nitro
@@ -219,6 +206,12 @@ func FleetCatalog() []CatalogType {
 			InstanceStore: true, prices: prices,
 		}
 	}
+	// Hosts of these m7i types ran one database each before the pool and
+	// still run them.
+	ebs := func(t CatalogType, baseline IOLimit) CatalogType {
+		t.EBS = baseline
+		return t
+	}
 	// User images are amd64, so arm64 types sell only to the database pool,
 	// whose engine images are multi-arch.
 	pool := func(name string, vcpus int, memGiB int64, ebs IOLimit, prices [4]int64) CatalogType {
@@ -231,12 +224,12 @@ func FleetCatalog() []CatalogType {
 		pool("r7g.xlarge", 4, 32, IOLimit{IOPS: 6000, BytesPerSecond: 156_250_000}, [4]int64{214200, 0, 214200, 214200}),
 		pool("r7g.2xlarge", 8, 64, IOLimit{IOPS: 12000, BytesPerSecond: 312_500_000}, [4]int64{428400, 0, 428400, 428400}),
 		pool("r7g.4xlarge", 16, 128, IOLimit{IOPS: 20000, BytesPerSecond: 625_000_000}, [4]int64{856800, 0, 856800, 856800}),
-		cpuType("m7i.large", 2, 8, true, [4]int64{100800, 117600, 100800, 100800}),
-		cpuType("m7i.xlarge", 4, 16, true, [4]int64{201600, 235200, 201600, 201600}),
+		ebs(cpuType("m7i.large", 2, 8, true, [4]int64{100800, 117600, 100800, 100800}), IOLimit{IOPS: 3600, BytesPerSecond: 81_250_000}),
+		ebs(cpuType("m7i.xlarge", 4, 16, true, [4]int64{201600, 235200, 201600, 201600}), IOLimit{IOPS: 6000, BytesPerSecond: 156_250_000}),
 		cpuType("c6a.2xlarge", 8, 16, true, [4]int64{306000, 381600, 306000, 306000}),
 		cpuType("c7i.2xlarge", 8, 16, true, [4]int64{357000, 445200, 357000, 357000}),
 		cpuType("m6a.2xlarge", 8, 32, true, [4]int64{345600, 403200, 345600, 345600}),
-		cpuType("m7i.2xlarge", 8, 32, true, [4]int64{403200, 470400, 403200, 403200}),
+		ebs(cpuType("m7i.2xlarge", 8, 32, true, [4]int64{403200, 470400, 403200, 403200}), IOLimit{IOPS: 12000, BytesPerSecond: 312_500_000}),
 		cpuType("r6a.2xlarge", 8, 64, true, [4]int64{453600, 504000, 453600, 453600}),
 		cpuType("r7i.2xlarge", 8, 64, true, [4]int64{529200, 588000, 529200, 529200}),
 		cpuType("c6a.4xlarge", 16, 32, true, [4]int64{612000, 763200, 612000, 612000}),

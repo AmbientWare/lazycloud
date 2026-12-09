@@ -46,11 +46,11 @@ type Fleet struct {
 	// MaxDatabaseHosts bounds the database pool hosts of each account,
 	// which MaxHosts does not count.
 	MaxDatabaseHosts int
-	// DatabasePlaceTimeout is how long a ready, empty pool host may wait
+	// DatabasePlaceTimeout is how long a booted, empty pool host may wait
 	// for a database container packed onto it before it ends as failed.
 	DatabasePlaceTimeout time.Duration
-	// DatabaseIOOversubscription multiplies a pool host's EBS baseline into
-	// the IO budget its database containers' io.max limits share.
+	// DatabaseIOOversubscription is how many times its share of its host's
+	// EBS baseline, by memory, a database node's io.max allows.
 	DatabaseIOOversubscription int64
 	// BootTimeout is how long a launched instance may take to enroll.
 	BootTimeout time.Duration

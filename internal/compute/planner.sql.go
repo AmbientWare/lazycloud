@@ -86,6 +86,47 @@ func (q *Queries) BatchWaits(ctx context.Context, arg BatchWaitsParams) ([]Batch
 	return items, nil
 }
 
+const databasesCoolingHosts = `-- name: DatabasesCoolingHosts :many
+select d.id as database_id, h.instance_type, h.region, h.availability_zone
+from databases d
+join containers c on c.workload_id = d.workload_id and c.state = 'pending' and c.capacity_wait = 'cooldown'
+join hosts h on h.id = c.capacity_host_id and h.database_pool
+where d.id = any($1::uuid[])
+`
+
+type DatabasesCoolingHostsRow struct {
+	DatabaseID       uuid.UUID
+	InstanceType     string
+	Region           string
+	AvailabilityZone string
+}
+
+// The failed pool host each database's pending container waits out.
+func (q *Queries) DatabasesCoolingHosts(ctx context.Context, databaseIds []uuid.UUID) ([]DatabasesCoolingHostsRow, error) {
+	rows, err := q.db.Query(ctx, databasesCoolingHosts, databaseIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabasesCoolingHostsRow
+	for rows.Next() {
+		var i DatabasesCoolingHostsRow
+		if err := rows.Scan(
+			&i.DatabaseID,
+			&i.InstanceType,
+			&i.Region,
+			&i.AvailabilityZone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const drainHosts = `-- name: DrainHosts :many
 update hosts h
 set phase = 'draining', capacity_state = 'draining', capacity_reason = $1, reserve_mode = null,
@@ -310,6 +351,7 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        array_agg(b.id order by b.id)::uuid[] as ids,
        array_agg(coalesce(b.capacity_host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[]
            as bought,
+       array_agg(coalesce(ran.host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[] as ran_on,
        array_agg(coalesce(b.traceparent, '') order by b.id)::text[] as traceparents,
        array_agg(b.created_at order by b.id)::timestamptz[] as created
 from batch b
@@ -320,6 +362,11 @@ cross join lateral (select volume_read_bytes(b.workspace_id, r.spec -> 'volumes'
 left join workspace_buckets sb on sb.workspace_id = b.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = b.workload_id
 left join database_places dp on dp.database_id = d.id
+left join lateral (
+    select c.host_id from containers c
+    where d.id is not null and c.workload_id = b.workload_id and c.id <> b.id and c.host_id is not null
+    order by c.id desc limit 1
+) ran on true
 where d.deleted_at is null
 group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 order by 4, 5, 6, 2 desc, 3 desc
@@ -346,6 +393,7 @@ type PendingDemandRow struct {
 	DatabaseAvoidZone string
 	Ids               []uuid.UUID
 	Bought            []uuid.UUID
+	RanOn             []uuid.UUID
 	Traceparents      []string
 	Created           []time.Time
 }
@@ -380,6 +428,7 @@ func (q *Queries) PendingDemand(ctx context.Context, batchSize int32) ([]Pending
 			&i.DatabaseAvoidZone,
 			&i.Ids,
 			&i.Bought,
+			&i.RanOn,
 			&i.Traceparents,
 			&i.Created,
 		); err != nil {
@@ -600,6 +649,41 @@ func (q *Queries) PlannerHosts(ctx context.Context, cooldownSeconds float64) ([]
 	return items, nil
 }
 
+const poolHostsHeld = `-- name: PoolHostsHeld :many
+select c.capacity_host_id::uuid as host_id, c.id, coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size
+from containers c
+join hosts h on h.id = c.capacity_host_id
+join releases r on r.id = c.release_id
+where c.state = 'pending' and h.database_pool and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready')
+`
+
+type PoolHostsHeldRow struct {
+	HostID uuid.UUID
+	ID     uuid.UUID
+	Size   string
+}
+
+// The pending database containers packed onto each live pool host.
+func (q *Queries) PoolHostsHeld(ctx context.Context) ([]PoolHostsHeldRow, error) {
+	rows, err := q.db.Query(ctx, poolHostsHeld)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PoolHostsHeldRow
+	for rows.Next() {
+		var i PoolHostsHeldRow
+		if err := rows.Scan(&i.HostID, &i.ID, &i.Size); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const poolHostsStopped = `-- name: PoolHostsStopped :many
 select h.id as host_id, max(c.stopped_at)::timestamptz as stopped_at
 from hosts h
@@ -624,6 +708,68 @@ func (q *Queries) PoolHostsStopped(ctx context.Context) ([]PoolHostsStoppedRow, 
 	for rows.Next() {
 		var i PoolHostsStoppedRow
 		if err := rows.Scan(&i.HostID, &i.StoppedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const poolLaunchFailures = `-- name: PoolLaunchFailures :many
+select h.instance_type, h.region, h.availability_zone, count(*)::int as failures,
+       max(h.phase_at)::timestamptz as failed_at,
+       (array_agg(h.id order by h.phase_at desc))[1]::uuid as host_id,
+       (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,
+       (array_agg(h.phase_message order by h.phase_at desc))[1]::text as message
+from hosts h
+where h.database_pool and h.failure is not null and h.phase in ('terminating', 'failed')
+  and h.phase_at > now() - make_interval(secs => $1::float8)
+  and not exists (select 1 from containers c where c.host_id = h.id)
+  and not exists (
+      select 1 from hosts g
+      where g.database_pool and g.instance_type = h.instance_type and g.region = h.region
+        and g.availability_zone = h.availability_zone and g.id > h.id
+        and exists (select 1 from containers c where c.host_id = g.id)
+  )
+group by h.instance_type, h.region, h.availability_zone
+`
+
+type PoolLaunchFailuresRow struct {
+	InstanceType     string
+	Region           string
+	AvailabilityZone string
+	Failures         int32
+	FailedAt         time.Time
+	HostID           uuid.UUID
+	Failure          string
+	Message          string
+}
+
+// Failures of pool hosts that ended before running a container, by type,
+// region and zone, within the window and since a later host of the same
+// kind last ran one.
+func (q *Queries) PoolLaunchFailures(ctx context.Context, windowSeconds float64) ([]PoolLaunchFailuresRow, error) {
+	rows, err := q.db.Query(ctx, poolLaunchFailures, windowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PoolLaunchFailuresRow
+	for rows.Next() {
+		var i PoolLaunchFailuresRow
+		if err := rows.Scan(
+			&i.InstanceType,
+			&i.Region,
+			&i.AvailabilityZone,
+			&i.Failures,
+			&i.FailedAt,
+			&i.HostID,
+			&i.Failure,
+			&i.Message,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

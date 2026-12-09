@@ -22,7 +22,7 @@ import (
 //	LAZYCLOUD_FLEET_IMAGES            {"cpu": {"us-east-2": "ami-..."}, "gpu": {...}, "cpu_arm64": {...}}; unset uses stock Amazon Linux
 //	LAZYCLOUD_FLEET_MAX_HOSTS         running cloud hosts per account, and its reserves (20)
 //	LAZYCLOUD_FLEET_MAX_DATABASE_HOSTS database pool hosts per account (20)
-//	LAZYCLOUD_FLEET_DATABASE_IO_OVERSUBSCRIPTION pool hosts' IO budget over their EBS baseline (4)
+//	LAZYCLOUD_FLEET_DATABASE_IO_OVERSUBSCRIPTION database io.max over a node's memory share of its host's EBS baseline (4)
 //	LAZYCLOUD_AWS_PRINCIPAL_ARN       principal connection roles trust
 //	LAZYCLOUD_WORKSPACE_BUCKET_PREFIX workspace bucket names' prefix (lazycloud-ws)
 //	LAZYCLOUD_AWS_TEMPLATE_BUCKET     public-read bucket the server publishes the connection template to

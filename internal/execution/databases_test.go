@@ -407,24 +407,24 @@ func TestADatabaseRedeployStopsTheOldContainerBeforeStartingTheNew(t *testing.T)
 	}
 }
 
-func TestADatabaseContainerStartsWithNoMoreMemoryThanItsHostHas(t *testing.T) {
+func TestADatabaseContainerStartsWithItsReservedMemoryAsAHardLimitAndItsHostsType(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedDatabase(t, pool, false)
 	planPods(t, e)
 	reserved := dbtest.One[int64](t, pool, "select memory_bytes from containers where release_id = $1", f.release)
-	for name, hostMemory := range map[string]int64{"a host short of the size": reserved - 1<<20, "a host with room to spare": reserved + 1<<20} {
-		host := dbtest.NewHost(t, pool, 2000, hostMemory)
-		dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1", f.release, host)
-		commands, err := e.HostCommands(t.Context(), compute.HostID(host))
-		if err != nil || len(commands.Start) != 1 {
-			t.Fatalf("%s: start commands %+v, %v; want one", name, commands.Start, err)
-		}
-		want := min(reserved, hostMemory)
-		if start := commands.Start[0]; start.MemoryBytes != want || start.MemoryLimitBytes != want {
-			t.Errorf("%s: the start reserves %d bytes with a limit of %d, want both %d", name, start.MemoryBytes, start.MemoryLimitBytes, want)
-		}
+	host := dbtest.NewHost(t, pool, 2000, reserved-1<<20)
+	dbtest.Exec(t, pool, "update hosts set instance_type = 'r7g.large' where id = $1", host)
+	dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1", f.release, host)
+	commands, err := e.HostCommands(t.Context(), compute.HostID(host))
+	if err != nil || len(commands.Start) != 1 {
+		t.Fatalf("start commands %+v, %v; want one", commands.Start, err)
+	}
+	start := commands.Start[0]
+	if start.MemoryBytes != reserved || start.MemoryLimitBytes != reserved || start.Database == nil || start.Database.HostType != "r7g.large" {
+		t.Errorf("the start reserves %d bytes with a limit of %d on %+v, want both %d on r7g.large",
+			start.MemoryBytes, start.MemoryLimitBytes, start.Database, reserved)
 	}
 }
 
