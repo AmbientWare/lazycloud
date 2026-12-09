@@ -88,9 +88,10 @@ func (f *Fleet) Place(db databases.Database) Engine {
 	f.T.Helper()
 	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
 	host := dbtest.One[uuid.UUID](f.T, f.Pool, `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id)
-values ($1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2', 'us-east-2a', $1::text, 'first boot', 'on_demand', $2) returning id`,
-		e.Instance, uuid.UUID(db.ID))
+insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id, agent_features)
+values ($1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2', 'us-east-2a', $1::text, 'first boot', 'on_demand', $2, array[$3::text])
+returning id`,
+		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseCredentials))
 	e.Host = compute.HostID(host)
 	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running"}, host.String())
 	e.Container = dbtest.One[uuid.UUID](f.T, f.Pool, `

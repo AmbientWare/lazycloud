@@ -169,6 +169,14 @@ func (c *Compute) AuthenticateHost(ctx context.Context, token string) (HostID, e
 
 type SessionEpoch int64
 
+// AgentFeature names what a host's containers can run that an older
+// agent's cannot.
+type AgentFeature string
+
+// AgentDatabaseCredentials: the supervisor gives a database node the engine
+// password and credentials its directive carries.
+const AgentDatabaseCredentials AgentFeature = "database_credentials"
+
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {
 	BootID       string
@@ -178,6 +186,7 @@ type SessionOpen struct {
 	// update itself; AgentRejected names the release it rolled back from.
 	AgentUpdatable bool
 	AgentRejected  *string
+	AgentFeatures  []AgentFeature
 	// SleepAttempt is the reserve stop the host last proved, nil when none;
 	// SleptSeconds how long it slept since, in this boot.
 	SleepAttempt *uuid.UUID
@@ -235,8 +244,8 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 		var err error
 		epoch, err = c.queries.WithTx(tx).OpenHostSession(ctx, OpenHostSessionParams{
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
-			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, PeerAddress: open.PeerAddress,
-			PodAddress: podAddress, PodCertificate: podCertificate,
+			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, AgentFeatures: featureNames(open.AgentFeatures),
+			PeerAddress: open.PeerAddress, PodAddress: podAddress, PodCertificate: podCertificate,
 			CpuMillis: open.Capacity.CPUMillis, MemoryBytes: open.Capacity.MemoryBytes,
 			GpuType: open.Capacity.GPUType, GpuCount: gpus, DiskSlots: slots,
 		})
@@ -283,4 +292,12 @@ func (c *Compute) Touch(ctx context.Context, host HostID, epoch SessionEpoch) (b
 		return false, fmt.Errorf("touch host: %w", err)
 	}
 	return touched == 1, nil
+}
+
+func featureNames(features []AgentFeature) []string {
+	out := make([]string, len(features))
+	for n, f := range features {
+		out[n] = string(f)
+	}
+	return out
 }

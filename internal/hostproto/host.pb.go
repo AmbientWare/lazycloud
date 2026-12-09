@@ -23,6 +23,54 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type AgentFeature int32
+
+const (
+	AgentFeature_AGENT_FEATURE_UNSPECIFIED AgentFeature = 0
+	// The supervisor gives a database node the engine password and
+	// credentials its directive carries.
+	AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS AgentFeature = 1
+)
+
+// Enum value maps for AgentFeature.
+var (
+	AgentFeature_name = map[int32]string{
+		0: "AGENT_FEATURE_UNSPECIFIED",
+		1: "AGENT_FEATURE_DATABASE_CREDENTIALS",
+	}
+	AgentFeature_value = map[string]int32{
+		"AGENT_FEATURE_UNSPECIFIED":          0,
+		"AGENT_FEATURE_DATABASE_CREDENTIALS": 1,
+	}
+)
+
+func (x AgentFeature) Enum() *AgentFeature {
+	p := new(AgentFeature)
+	*p = x
+	return p
+}
+
+func (x AgentFeature) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AgentFeature) Descriptor() protoreflect.EnumDescriptor {
+	return file_host_v1_host_proto_enumTypes[0].Descriptor()
+}
+
+func (AgentFeature) Type() protoreflect.EnumType {
+	return &file_host_v1_host_proto_enumTypes[0]
+}
+
+func (x AgentFeature) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AgentFeature.Descriptor instead.
+func (AgentFeature) EnumDescriptor() ([]byte, []int) {
+	return file_host_v1_host_proto_rawDescGZIP(), []int{0}
+}
+
 type ContainerPhase int32
 
 const (
@@ -72,11 +120,11 @@ func (x ContainerPhase) String() string {
 }
 
 func (ContainerPhase) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[0].Descriptor()
+	return file_host_v1_host_proto_enumTypes[1].Descriptor()
 }
 
 func (ContainerPhase) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[0]
+	return &file_host_v1_host_proto_enumTypes[1]
 }
 
 func (x ContainerPhase) Number() protoreflect.EnumNumber {
@@ -85,7 +133,7 @@ func (x ContainerPhase) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ContainerPhase.Descriptor instead.
 func (ContainerPhase) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{0}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{1}
 }
 
 type ExitReason int32
@@ -138,11 +186,11 @@ func (x ExitReason) String() string {
 }
 
 func (ExitReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[1].Descriptor()
+	return file_host_v1_host_proto_enumTypes[2].Descriptor()
 }
 
 func (ExitReason) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[1]
+	return &file_host_v1_host_proto_enumTypes[2]
 }
 
 func (x ExitReason) Number() protoreflect.EnumNumber {
@@ -151,7 +199,7 @@ func (x ExitReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExitReason.Descriptor instead.
 func (ExitReason) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{1}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{2}
 }
 
 type StartupStageKind int32
@@ -201,11 +249,11 @@ func (x StartupStageKind) String() string {
 }
 
 func (StartupStageKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[2].Descriptor()
+	return file_host_v1_host_proto_enumTypes[3].Descriptor()
 }
 
 func (StartupStageKind) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[2]
+	return &file_host_v1_host_proto_enumTypes[3]
 }
 
 func (x StartupStageKind) Number() protoreflect.EnumNumber {
@@ -214,7 +262,7 @@ func (x StartupStageKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use StartupStageKind.Descriptor instead.
 func (StartupStageKind) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{2}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{3}
 }
 
 type DatabaseRole int32
@@ -250,11 +298,11 @@ func (x DatabaseRole) String() string {
 }
 
 func (DatabaseRole) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[3].Descriptor()
+	return file_host_v1_host_proto_enumTypes[4].Descriptor()
 }
 
 func (DatabaseRole) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[3]
+	return &file_host_v1_host_proto_enumTypes[4]
 }
 
 func (x DatabaseRole) Number() protoreflect.EnumNumber {
@@ -263,7 +311,7 @@ func (x DatabaseRole) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DatabaseRole.Descriptor instead.
 func (DatabaseRole) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{3}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{4}
 }
 
 type DatabaseAccess int32
@@ -302,11 +350,11 @@ func (x DatabaseAccess) String() string {
 }
 
 func (DatabaseAccess) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[4].Descriptor()
+	return file_host_v1_host_proto_enumTypes[5].Descriptor()
 }
 
 func (DatabaseAccess) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[4]
+	return &file_host_v1_host_proto_enumTypes[5]
 }
 
 func (x DatabaseAccess) Number() protoreflect.EnumNumber {
@@ -315,7 +363,7 @@ func (x DatabaseAccess) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DatabaseAccess.Descriptor instead.
 func (DatabaseAccess) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{4}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{5}
 }
 
 type HttpKind int32
@@ -357,11 +405,11 @@ func (x HttpKind) String() string {
 }
 
 func (HttpKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[5].Descriptor()
+	return file_host_v1_host_proto_enumTypes[6].Descriptor()
 }
 
 func (HttpKind) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[5]
+	return &file_host_v1_host_proto_enumTypes[6]
 }
 
 func (x HttpKind) Number() protoreflect.EnumNumber {
@@ -370,7 +418,7 @@ func (x HttpKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HttpKind.Descriptor instead.
 func (HttpKind) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{5}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{6}
 }
 
 type PayloadEncoding int32
@@ -406,11 +454,11 @@ func (x PayloadEncoding) String() string {
 }
 
 func (PayloadEncoding) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[6].Descriptor()
+	return file_host_v1_host_proto_enumTypes[7].Descriptor()
 }
 
 func (PayloadEncoding) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[6]
+	return &file_host_v1_host_proto_enumTypes[7]
 }
 
 func (x PayloadEncoding) Number() protoreflect.EnumNumber {
@@ -419,7 +467,7 @@ func (x PayloadEncoding) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PayloadEncoding.Descriptor instead.
 func (PayloadEncoding) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{6}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{7}
 }
 
 type AttemptFailureKind int32
@@ -457,11 +505,11 @@ func (x AttemptFailureKind) String() string {
 }
 
 func (AttemptFailureKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[7].Descriptor()
+	return file_host_v1_host_proto_enumTypes[8].Descriptor()
 }
 
 func (AttemptFailureKind) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[7]
+	return &file_host_v1_host_proto_enumTypes[8]
 }
 
 func (x AttemptFailureKind) Number() protoreflect.EnumNumber {
@@ -470,7 +518,7 @@ func (x AttemptFailureKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AttemptFailureKind.Descriptor instead.
 func (AttemptFailureKind) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{7}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{8}
 }
 
 type LogStream int32
@@ -509,11 +557,11 @@ func (x LogStream) String() string {
 }
 
 func (LogStream) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[8].Descriptor()
+	return file_host_v1_host_proto_enumTypes[9].Descriptor()
 }
 
 func (LogStream) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[8]
+	return &file_host_v1_host_proto_enumTypes[9]
 }
 
 func (x LogStream) Number() protoreflect.EnumNumber {
@@ -522,7 +570,7 @@ func (x LogStream) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LogStream.Descriptor instead.
 func (LogStream) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{8}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{9}
 }
 
 // DiskOperation is what a disk's holder does with it after attaching.
@@ -561,11 +609,11 @@ func (x DiskOperation) String() string {
 }
 
 func (DiskOperation) Descriptor() protoreflect.EnumDescriptor {
-	return file_host_v1_host_proto_enumTypes[9].Descriptor()
+	return file_host_v1_host_proto_enumTypes[10].Descriptor()
 }
 
 func (DiskOperation) Type() protoreflect.EnumType {
-	return &file_host_v1_host_proto_enumTypes[9]
+	return &file_host_v1_host_proto_enumTypes[10]
 }
 
 func (x DiskOperation) Number() protoreflect.EnumNumber {
@@ -574,7 +622,7 @@ func (x DiskOperation) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DiskOperation.Descriptor instead.
 func (DiskOperation) EnumDescriptor() ([]byte, []int) {
-	return file_host_v1_host_proto_rawDescGZIP(), []int{9}
+	return file_host_v1_host_proto_rawDescGZIP(), []int{10}
 }
 
 type EnrollRequest struct {
@@ -1574,8 +1622,10 @@ type Hello struct {
 	// session lasts.
 	RunningPlatformImages []string `protobuf:"bytes,111,rep,name=running_platform_images,json=runningPlatformImages,proto3" json:"running_platform_images,omitempty"`
 	DatabaseHost          bool     `protobuf:"varint,112,opt,name=database_host,json=databaseHost,proto3" json:"database_host,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// What this agent's containers can run that an older agent's cannot.
+	Features      []AgentFeature `protobuf:"varint,113,rep,packed,name=features,proto3,enum=lazycloud.host.v1.AgentFeature" json:"features,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -1704,6 +1754,13 @@ func (x *Hello) GetDatabaseHost() bool {
 		return x.DatabaseHost
 	}
 	return false
+}
+
+func (x *Hello) GetFeatures() []AgentFeature {
+	if x != nil {
+		return x.Features
+	}
+	return nil
 }
 
 type ContainerReport struct {
@@ -8781,7 +8838,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\fInterruption\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x129\n" +
 	"\n" +
-	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\xcd\x04\n" +
+	"reclaim_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\treclaimAt\"\x8a\x05\n" +
 	"\x05Hello\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\tR\x06bootId\x127\n" +
 	"\bcapacity\x18\x02 \x01(\v2\x1b.lazycloud.host.v1.CapacityR\bcapacity\x12B\n" +
@@ -8799,7 +8856,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\x0fpod_certificate\x18L \x01(\fR\x0epodCertificate\x12'\n" +
 	"\x0fplatform_images\x18n \x03(\tR\x0eplatformImages\x126\n" +
 	"\x17running_platform_images\x18o \x03(\tR\x15runningPlatformImages\x12#\n" +
-	"\rdatabase_host\x18p \x01(\bR\fdatabaseHost\"\xbb\x03\n" +
+	"\rdatabase_host\x18p \x01(\bR\fdatabaseHost\x12;\n" +
+	"\bfeatures\x18q \x03(\x0e2\x1f.lazycloud.host.v1.AgentFeatureR\bfeatures\"\xbb\x03\n" +
 	"\x0fContainerReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x127\n" +
 	"\x05phase\x18\x02 \x01(\x0e2!.lazycloud.host.v1.ContainerPhaseR\x05phase\x124\n" +
@@ -9355,7 +9413,10 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\treference\x18\x03 \x01(\tR\treference\x12\"\n" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12\x18\n" +
 	"\afailure\x18\x05 \x01(\tR\afailure\"!\n" +
-	"\x1fCompleteFilesystemImageResponse*\xec\x01\n" +
+	"\x1fCompleteFilesystemImageResponse*U\n" +
+	"\fAgentFeature\x12\x1d\n" +
+	"\x19AGENT_FEATURE_UNSPECIFIED\x10\x00\x12&\n" +
+	"\"AGENT_FEATURE_DATABASE_CREDENTIALS\x10\x01*\xec\x01\n" +
 	"\x0eContainerPhase\x12\x1f\n" +
 	"\x1bCONTAINER_PHASE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONTAINER_PHASE_PREPARING\x10\x01\x12\x1c\n" +
@@ -9448,315 +9509,317 @@ func file_host_v1_host_proto_rawDescGZIP() []byte {
 	return file_host_v1_host_proto_rawDescData
 }
 
-var file_host_v1_host_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
+var file_host_v1_host_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
 var file_host_v1_host_proto_msgTypes = make([]protoimpl.MessageInfo, 118)
 var file_host_v1_host_proto_goTypes = []any{
-	(ContainerPhase)(0),                          // 0: lazycloud.host.v1.ContainerPhase
-	(ExitReason)(0),                              // 1: lazycloud.host.v1.ExitReason
-	(StartupStageKind)(0),                        // 2: lazycloud.host.v1.StartupStageKind
-	(DatabaseRole)(0),                            // 3: lazycloud.host.v1.DatabaseRole
-	(DatabaseAccess)(0),                          // 4: lazycloud.host.v1.DatabaseAccess
-	(HttpKind)(0),                                // 5: lazycloud.host.v1.HttpKind
-	(PayloadEncoding)(0),                         // 6: lazycloud.host.v1.PayloadEncoding
-	(AttemptFailureKind)(0),                      // 7: lazycloud.host.v1.AttemptFailureKind
-	(LogStream)(0),                               // 8: lazycloud.host.v1.LogStream
-	(DiskOperation)(0),                           // 9: lazycloud.host.v1.DiskOperation
-	(*EnrollRequest)(nil),                        // 10: lazycloud.host.v1.EnrollRequest
-	(*PreflightCheck)(nil),                       // 11: lazycloud.host.v1.PreflightCheck
-	(*CloudIdentity)(nil),                        // 12: lazycloud.host.v1.CloudIdentity
-	(*EnrollResponse)(nil),                       // 13: lazycloud.host.v1.EnrollResponse
-	(*Capacity)(nil),                             // 14: lazycloud.host.v1.Capacity
-	(*HostMessage)(nil),                          // 15: lazycloud.host.v1.HostMessage
-	(*PodConnections)(nil),                       // 16: lazycloud.host.v1.PodConnections
-	(*Traces)(nil),                               // 17: lazycloud.host.v1.Traces
-	(*StartupTrace)(nil),                         // 18: lazycloud.host.v1.StartupTrace
-	(*ImageTrace)(nil),                           // 19: lazycloud.host.v1.ImageTrace
-	(*ContainerVolumeTrace)(nil),                 // 20: lazycloud.host.v1.ContainerVolumeTrace
-	(*VolumeTrace)(nil),                          // 21: lazycloud.host.v1.VolumeTrace
-	(*Interruption)(nil),                         // 22: lazycloud.host.v1.Interruption
-	(*Hello)(nil),                                // 23: lazycloud.host.v1.Hello
-	(*ContainerReport)(nil),                      // 24: lazycloud.host.v1.ContainerReport
-	(*StartupStage)(nil),                         // 25: lazycloud.host.v1.StartupStage
-	(*ContainerMetrics)(nil),                     // 26: lazycloud.host.v1.ContainerMetrics
-	(*EgressCounter)(nil),                        // 27: lazycloud.host.v1.EgressCounter
-	(*ContainerSample)(nil),                      // 28: lazycloud.host.v1.ContainerSample
-	(*GPUSample)(nil),                            // 29: lazycloud.host.v1.GPUSample
-	(*ContainerExit)(nil),                        // 30: lazycloud.host.v1.ContainerExit
-	(*RunnerError)(nil),                          // 31: lazycloud.host.v1.RunnerError
-	(*Ack)(nil),                                  // 32: lazycloud.host.v1.Ack
-	(*ServerMessage)(nil),                        // 33: lazycloud.host.v1.ServerMessage
-	(*UpdateNetwork)(nil),                        // 34: lazycloud.host.v1.UpdateNetwork
-	(*InternalNetworks)(nil),                     // 35: lazycloud.host.v1.InternalNetworks
-	(*InternalNetwork)(nil),                      // 36: lazycloud.host.v1.InternalNetwork
-	(*InternalPod)(nil),                          // 37: lazycloud.host.v1.InternalPod
-	(*SnapshotContainer)(nil),                    // 38: lazycloud.host.v1.SnapshotContainer
-	(*ReadinessProbe)(nil),                       // 39: lazycloud.host.v1.ReadinessProbe
-	(*PublishFilesystem)(nil),                    // 40: lazycloud.host.v1.PublishFilesystem
-	(*StorageGrant)(nil),                         // 41: lazycloud.host.v1.StorageGrant
-	(*UpdateAgent)(nil),                          // 42: lazycloud.host.v1.UpdateAgent
-	(*PrepareReserve)(nil),                       // 43: lazycloud.host.v1.PrepareReserve
-	(*ReserveReady)(nil),                         // 44: lazycloud.host.v1.ReserveReady
-	(*StartContainer)(nil),                       // 45: lazycloud.host.v1.StartContainer
-	(*LayerGrants)(nil),                          // 46: lazycloud.host.v1.LayerGrants
-	(*PlatformImages)(nil),                       // 47: lazycloud.host.v1.PlatformImages
-	(*PlatformImage)(nil),                        // 48: lazycloud.host.v1.PlatformImage
-	(*PodWorkload)(nil),                          // 49: lazycloud.host.v1.PodWorkload
-	(*DatabaseNode)(nil),                         // 50: lazycloud.host.v1.DatabaseNode
-	(*DatabaseNodeDirective)(nil),                // 51: lazycloud.host.v1.DatabaseNodeDirective
-	(*DatabaseNodeSecrets)(nil),                  // 52: lazycloud.host.v1.DatabaseNodeSecrets
-	(*DatabaseCredential)(nil),                   // 53: lazycloud.host.v1.DatabaseCredential
-	(*DatabaseNodeReport)(nil),                   // 54: lazycloud.host.v1.DatabaseNodeReport
-	(*HealthCheck)(nil),                          // 55: lazycloud.host.v1.HealthCheck
-	(*SshServer)(nil),                            // 56: lazycloud.host.v1.SshServer
-	(*NetworkPolicy)(nil),                        // 57: lazycloud.host.v1.NetworkPolicy
-	(*SnapshotRestore)(nil),                      // 58: lazycloud.host.v1.SnapshotRestore
-	(*VolumeMount)(nil),                          // 59: lazycloud.host.v1.VolumeMount
-	(*PlatformVolume)(nil),                       // 60: lazycloud.host.v1.PlatformVolume
-	(*CloudBucket)(nil),                          // 61: lazycloud.host.v1.CloudBucket
-	(*DiskAttachment)(nil),                       // 62: lazycloud.host.v1.DiskAttachment
-	(*BlockVolumeMount)(nil),                     // 63: lazycloud.host.v1.BlockVolumeMount
-	(*ResizeBlockVolume)(nil),                    // 64: lazycloud.host.v1.ResizeBlockVolume
-	(*HttpServing)(nil),                          // 65: lazycloud.host.v1.HttpServing
-	(*RegistryAuth)(nil),                         // 66: lazycloud.host.v1.RegistryAuth
-	(*ImageBuild)(nil),                           // 67: lazycloud.host.v1.ImageBuild
-	(*Source)(nil),                               // 68: lazycloud.host.v1.Source
-	(*Resources)(nil),                            // 69: lazycloud.host.v1.Resources
-	(*FunctionWorkload)(nil),                     // 70: lazycloud.host.v1.FunctionWorkload
-	(*LifecycleHooks)(nil),                       // 71: lazycloud.host.v1.LifecycleHooks
-	(*StopContainer)(nil),                        // 72: lazycloud.host.v1.StopContainer
-	(*CancelAttempt)(nil),                        // 73: lazycloud.host.v1.CancelAttempt
-	(*ClaimTasksRequest)(nil),                    // 74: lazycloud.host.v1.ClaimTasksRequest
-	(*ClaimTasksResponse)(nil),                   // 75: lazycloud.host.v1.ClaimTasksResponse
-	(*ClaimedTask)(nil),                          // 76: lazycloud.host.v1.ClaimedTask
-	(*DependencyResult)(nil),                     // 77: lazycloud.host.v1.DependencyResult
-	(*CompleteTaskRequest)(nil),                  // 78: lazycloud.host.v1.CompleteTaskRequest
-	(*TaskSuccess)(nil),                          // 79: lazycloud.host.v1.TaskSuccess
-	(*TaskFailure)(nil),                          // 80: lazycloud.host.v1.TaskFailure
-	(*CompleteTaskResponse)(nil),                 // 81: lazycloud.host.v1.CompleteTaskResponse
-	(*AppendLogsRequest)(nil),                    // 82: lazycloud.host.v1.AppendLogsRequest
-	(*LogLine)(nil),                              // 83: lazycloud.host.v1.LogLine
-	(*AppendLogsResponse)(nil),                   // 84: lazycloud.host.v1.AppendLogsResponse
-	(*AcquireDiskRequest)(nil),                   // 85: lazycloud.host.v1.AcquireDiskRequest
-	(*AcquireDiskResponse)(nil),                  // 86: lazycloud.host.v1.AcquireDiskResponse
-	(*DiskGeneration)(nil),                       // 87: lazycloud.host.v1.DiskGeneration
-	(*RecordDiskGenerationRequest)(nil),          // 88: lazycloud.host.v1.RecordDiskGenerationRequest
-	(*RecordDiskGenerationResponse)(nil),         // 89: lazycloud.host.v1.RecordDiskGenerationResponse
-	(*CollectDiskRequest)(nil),                   // 90: lazycloud.host.v1.CollectDiskRequest
-	(*CollectDiskResponse)(nil),                  // 91: lazycloud.host.v1.CollectDiskResponse
-	(*GrantDiskReadRequest)(nil),                 // 92: lazycloud.host.v1.GrantDiskReadRequest
-	(*GrantDiskReadResponse)(nil),                // 93: lazycloud.host.v1.GrantDiskReadResponse
-	(*ReleaseDiskRequest)(nil),                   // 94: lazycloud.host.v1.ReleaseDiskRequest
-	(*ReleaseDiskResponse)(nil),                  // 95: lazycloud.host.v1.ReleaseDiskResponse
-	(*DiskFailure)(nil),                          // 96: lazycloud.host.v1.DiskFailure
-	(*RecordDiskFailureRequest)(nil),             // 97: lazycloud.host.v1.RecordDiskFailureRequest
-	(*RecordDiskFailureResponse)(nil),            // 98: lazycloud.host.v1.RecordDiskFailureResponse
-	(*AcquireBlockVolumeRequest)(nil),            // 99: lazycloud.host.v1.AcquireBlockVolumeRequest
-	(*AcquireBlockVolumeResponse)(nil),           // 100: lazycloud.host.v1.AcquireBlockVolumeResponse
-	(*ReportBlockVolumeMountedRequest)(nil),      // 101: lazycloud.host.v1.ReportBlockVolumeMountedRequest
-	(*ReportBlockVolumeMountedResponse)(nil),     // 102: lazycloud.host.v1.ReportBlockVolumeMountedResponse
-	(*ReleaseBlockVolumeRequest)(nil),            // 103: lazycloud.host.v1.ReleaseBlockVolumeRequest
-	(*ReleaseBlockVolumeResponse)(nil),           // 104: lazycloud.host.v1.ReleaseBlockVolumeResponse
-	(*BlockVolumeGrowFailure)(nil),               // 105: lazycloud.host.v1.BlockVolumeGrowFailure
-	(*RecordBlockVolumeGrowFailureRequest)(nil),  // 106: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
-	(*RecordBlockVolumeGrowFailureResponse)(nil), // 107: lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
-	(*APIRequest)(nil),                           // 108: lazycloud.host.v1.APIRequest
-	(*APIRequestHead)(nil),                       // 109: lazycloud.host.v1.APIRequestHead
-	(*APIResponse)(nil),                          // 110: lazycloud.host.v1.APIResponse
-	(*CompleteImageBuildRequest)(nil),            // 111: lazycloud.host.v1.CompleteImageBuildRequest
-	(*CompleteImageBuildResponse)(nil),           // 112: lazycloud.host.v1.CompleteImageBuildResponse
-	(*LayerUpload)(nil),                          // 113: lazycloud.host.v1.LayerUpload
-	(*ConvertedLayer)(nil),                       // 114: lazycloud.host.v1.ConvertedLayer
-	(*UploadedLayer)(nil),                        // 115: lazycloud.host.v1.UploadedLayer
-	(*AppendImageBuildLogsRequest)(nil),          // 116: lazycloud.host.v1.AppendImageBuildLogsRequest
-	(*BuildLogLine)(nil),                         // 117: lazycloud.host.v1.BuildLogLine
-	(*AppendImageBuildLogsResponse)(nil),         // 118: lazycloud.host.v1.AppendImageBuildLogsResponse
-	(*CompleteSnapshotRequest)(nil),              // 119: lazycloud.host.v1.CompleteSnapshotRequest
-	(*CompleteSnapshotResponse)(nil),             // 120: lazycloud.host.v1.CompleteSnapshotResponse
-	(*CompleteFilesystemImageRequest)(nil),       // 121: lazycloud.host.v1.CompleteFilesystemImageRequest
-	(*CompleteFilesystemImageResponse)(nil),      // 122: lazycloud.host.v1.CompleteFilesystemImageResponse
-	nil,                                          // 123: lazycloud.host.v1.CloudIdentity.HeadersEntry
-	nil,                                          // 124: lazycloud.host.v1.StartContainer.EnvironmentEntry
-	nil,                                          // 125: lazycloud.host.v1.StartContainer.SecretsEntry
-	nil,                                          // 126: lazycloud.host.v1.ImageBuild.RegistryAuthEntry
-	nil,                                          // 127: lazycloud.host.v1.ImageBuild.SecretsEntry
-	(*imagefsproto.FrameRead)(nil),               // 128: lazycloud.imagefs.v1.FrameRead
-	(*imagefsproto.VolumeRead)(nil),              // 129: lazycloud.imagefs.v1.VolumeRead
-	(*timestamppb.Timestamp)(nil),                // 130: google.protobuf.Timestamp
-	(*imagefsproto.LayerGrant)(nil),              // 131: lazycloud.imagefs.v1.LayerGrant
-	(*imagefsproto.BucketGrant)(nil),             // 132: lazycloud.imagefs.v1.BucketGrant
-	(*Header)(nil),                               // 133: lazycloud.host.v1.Header
-	(*ResponseHead)(nil),                         // 134: lazycloud.host.v1.ResponseHead
+	(AgentFeature)(0),                            // 0: lazycloud.host.v1.AgentFeature
+	(ContainerPhase)(0),                          // 1: lazycloud.host.v1.ContainerPhase
+	(ExitReason)(0),                              // 2: lazycloud.host.v1.ExitReason
+	(StartupStageKind)(0),                        // 3: lazycloud.host.v1.StartupStageKind
+	(DatabaseRole)(0),                            // 4: lazycloud.host.v1.DatabaseRole
+	(DatabaseAccess)(0),                          // 5: lazycloud.host.v1.DatabaseAccess
+	(HttpKind)(0),                                // 6: lazycloud.host.v1.HttpKind
+	(PayloadEncoding)(0),                         // 7: lazycloud.host.v1.PayloadEncoding
+	(AttemptFailureKind)(0),                      // 8: lazycloud.host.v1.AttemptFailureKind
+	(LogStream)(0),                               // 9: lazycloud.host.v1.LogStream
+	(DiskOperation)(0),                           // 10: lazycloud.host.v1.DiskOperation
+	(*EnrollRequest)(nil),                        // 11: lazycloud.host.v1.EnrollRequest
+	(*PreflightCheck)(nil),                       // 12: lazycloud.host.v1.PreflightCheck
+	(*CloudIdentity)(nil),                        // 13: lazycloud.host.v1.CloudIdentity
+	(*EnrollResponse)(nil),                       // 14: lazycloud.host.v1.EnrollResponse
+	(*Capacity)(nil),                             // 15: lazycloud.host.v1.Capacity
+	(*HostMessage)(nil),                          // 16: lazycloud.host.v1.HostMessage
+	(*PodConnections)(nil),                       // 17: lazycloud.host.v1.PodConnections
+	(*Traces)(nil),                               // 18: lazycloud.host.v1.Traces
+	(*StartupTrace)(nil),                         // 19: lazycloud.host.v1.StartupTrace
+	(*ImageTrace)(nil),                           // 20: lazycloud.host.v1.ImageTrace
+	(*ContainerVolumeTrace)(nil),                 // 21: lazycloud.host.v1.ContainerVolumeTrace
+	(*VolumeTrace)(nil),                          // 22: lazycloud.host.v1.VolumeTrace
+	(*Interruption)(nil),                         // 23: lazycloud.host.v1.Interruption
+	(*Hello)(nil),                                // 24: lazycloud.host.v1.Hello
+	(*ContainerReport)(nil),                      // 25: lazycloud.host.v1.ContainerReport
+	(*StartupStage)(nil),                         // 26: lazycloud.host.v1.StartupStage
+	(*ContainerMetrics)(nil),                     // 27: lazycloud.host.v1.ContainerMetrics
+	(*EgressCounter)(nil),                        // 28: lazycloud.host.v1.EgressCounter
+	(*ContainerSample)(nil),                      // 29: lazycloud.host.v1.ContainerSample
+	(*GPUSample)(nil),                            // 30: lazycloud.host.v1.GPUSample
+	(*ContainerExit)(nil),                        // 31: lazycloud.host.v1.ContainerExit
+	(*RunnerError)(nil),                          // 32: lazycloud.host.v1.RunnerError
+	(*Ack)(nil),                                  // 33: lazycloud.host.v1.Ack
+	(*ServerMessage)(nil),                        // 34: lazycloud.host.v1.ServerMessage
+	(*UpdateNetwork)(nil),                        // 35: lazycloud.host.v1.UpdateNetwork
+	(*InternalNetworks)(nil),                     // 36: lazycloud.host.v1.InternalNetworks
+	(*InternalNetwork)(nil),                      // 37: lazycloud.host.v1.InternalNetwork
+	(*InternalPod)(nil),                          // 38: lazycloud.host.v1.InternalPod
+	(*SnapshotContainer)(nil),                    // 39: lazycloud.host.v1.SnapshotContainer
+	(*ReadinessProbe)(nil),                       // 40: lazycloud.host.v1.ReadinessProbe
+	(*PublishFilesystem)(nil),                    // 41: lazycloud.host.v1.PublishFilesystem
+	(*StorageGrant)(nil),                         // 42: lazycloud.host.v1.StorageGrant
+	(*UpdateAgent)(nil),                          // 43: lazycloud.host.v1.UpdateAgent
+	(*PrepareReserve)(nil),                       // 44: lazycloud.host.v1.PrepareReserve
+	(*ReserveReady)(nil),                         // 45: lazycloud.host.v1.ReserveReady
+	(*StartContainer)(nil),                       // 46: lazycloud.host.v1.StartContainer
+	(*LayerGrants)(nil),                          // 47: lazycloud.host.v1.LayerGrants
+	(*PlatformImages)(nil),                       // 48: lazycloud.host.v1.PlatformImages
+	(*PlatformImage)(nil),                        // 49: lazycloud.host.v1.PlatformImage
+	(*PodWorkload)(nil),                          // 50: lazycloud.host.v1.PodWorkload
+	(*DatabaseNode)(nil),                         // 51: lazycloud.host.v1.DatabaseNode
+	(*DatabaseNodeDirective)(nil),                // 52: lazycloud.host.v1.DatabaseNodeDirective
+	(*DatabaseNodeSecrets)(nil),                  // 53: lazycloud.host.v1.DatabaseNodeSecrets
+	(*DatabaseCredential)(nil),                   // 54: lazycloud.host.v1.DatabaseCredential
+	(*DatabaseNodeReport)(nil),                   // 55: lazycloud.host.v1.DatabaseNodeReport
+	(*HealthCheck)(nil),                          // 56: lazycloud.host.v1.HealthCheck
+	(*SshServer)(nil),                            // 57: lazycloud.host.v1.SshServer
+	(*NetworkPolicy)(nil),                        // 58: lazycloud.host.v1.NetworkPolicy
+	(*SnapshotRestore)(nil),                      // 59: lazycloud.host.v1.SnapshotRestore
+	(*VolumeMount)(nil),                          // 60: lazycloud.host.v1.VolumeMount
+	(*PlatformVolume)(nil),                       // 61: lazycloud.host.v1.PlatformVolume
+	(*CloudBucket)(nil),                          // 62: lazycloud.host.v1.CloudBucket
+	(*DiskAttachment)(nil),                       // 63: lazycloud.host.v1.DiskAttachment
+	(*BlockVolumeMount)(nil),                     // 64: lazycloud.host.v1.BlockVolumeMount
+	(*ResizeBlockVolume)(nil),                    // 65: lazycloud.host.v1.ResizeBlockVolume
+	(*HttpServing)(nil),                          // 66: lazycloud.host.v1.HttpServing
+	(*RegistryAuth)(nil),                         // 67: lazycloud.host.v1.RegistryAuth
+	(*ImageBuild)(nil),                           // 68: lazycloud.host.v1.ImageBuild
+	(*Source)(nil),                               // 69: lazycloud.host.v1.Source
+	(*Resources)(nil),                            // 70: lazycloud.host.v1.Resources
+	(*FunctionWorkload)(nil),                     // 71: lazycloud.host.v1.FunctionWorkload
+	(*LifecycleHooks)(nil),                       // 72: lazycloud.host.v1.LifecycleHooks
+	(*StopContainer)(nil),                        // 73: lazycloud.host.v1.StopContainer
+	(*CancelAttempt)(nil),                        // 74: lazycloud.host.v1.CancelAttempt
+	(*ClaimTasksRequest)(nil),                    // 75: lazycloud.host.v1.ClaimTasksRequest
+	(*ClaimTasksResponse)(nil),                   // 76: lazycloud.host.v1.ClaimTasksResponse
+	(*ClaimedTask)(nil),                          // 77: lazycloud.host.v1.ClaimedTask
+	(*DependencyResult)(nil),                     // 78: lazycloud.host.v1.DependencyResult
+	(*CompleteTaskRequest)(nil),                  // 79: lazycloud.host.v1.CompleteTaskRequest
+	(*TaskSuccess)(nil),                          // 80: lazycloud.host.v1.TaskSuccess
+	(*TaskFailure)(nil),                          // 81: lazycloud.host.v1.TaskFailure
+	(*CompleteTaskResponse)(nil),                 // 82: lazycloud.host.v1.CompleteTaskResponse
+	(*AppendLogsRequest)(nil),                    // 83: lazycloud.host.v1.AppendLogsRequest
+	(*LogLine)(nil),                              // 84: lazycloud.host.v1.LogLine
+	(*AppendLogsResponse)(nil),                   // 85: lazycloud.host.v1.AppendLogsResponse
+	(*AcquireDiskRequest)(nil),                   // 86: lazycloud.host.v1.AcquireDiskRequest
+	(*AcquireDiskResponse)(nil),                  // 87: lazycloud.host.v1.AcquireDiskResponse
+	(*DiskGeneration)(nil),                       // 88: lazycloud.host.v1.DiskGeneration
+	(*RecordDiskGenerationRequest)(nil),          // 89: lazycloud.host.v1.RecordDiskGenerationRequest
+	(*RecordDiskGenerationResponse)(nil),         // 90: lazycloud.host.v1.RecordDiskGenerationResponse
+	(*CollectDiskRequest)(nil),                   // 91: lazycloud.host.v1.CollectDiskRequest
+	(*CollectDiskResponse)(nil),                  // 92: lazycloud.host.v1.CollectDiskResponse
+	(*GrantDiskReadRequest)(nil),                 // 93: lazycloud.host.v1.GrantDiskReadRequest
+	(*GrantDiskReadResponse)(nil),                // 94: lazycloud.host.v1.GrantDiskReadResponse
+	(*ReleaseDiskRequest)(nil),                   // 95: lazycloud.host.v1.ReleaseDiskRequest
+	(*ReleaseDiskResponse)(nil),                  // 96: lazycloud.host.v1.ReleaseDiskResponse
+	(*DiskFailure)(nil),                          // 97: lazycloud.host.v1.DiskFailure
+	(*RecordDiskFailureRequest)(nil),             // 98: lazycloud.host.v1.RecordDiskFailureRequest
+	(*RecordDiskFailureResponse)(nil),            // 99: lazycloud.host.v1.RecordDiskFailureResponse
+	(*AcquireBlockVolumeRequest)(nil),            // 100: lazycloud.host.v1.AcquireBlockVolumeRequest
+	(*AcquireBlockVolumeResponse)(nil),           // 101: lazycloud.host.v1.AcquireBlockVolumeResponse
+	(*ReportBlockVolumeMountedRequest)(nil),      // 102: lazycloud.host.v1.ReportBlockVolumeMountedRequest
+	(*ReportBlockVolumeMountedResponse)(nil),     // 103: lazycloud.host.v1.ReportBlockVolumeMountedResponse
+	(*ReleaseBlockVolumeRequest)(nil),            // 104: lazycloud.host.v1.ReleaseBlockVolumeRequest
+	(*ReleaseBlockVolumeResponse)(nil),           // 105: lazycloud.host.v1.ReleaseBlockVolumeResponse
+	(*BlockVolumeGrowFailure)(nil),               // 106: lazycloud.host.v1.BlockVolumeGrowFailure
+	(*RecordBlockVolumeGrowFailureRequest)(nil),  // 107: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
+	(*RecordBlockVolumeGrowFailureResponse)(nil), // 108: lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
+	(*APIRequest)(nil),                           // 109: lazycloud.host.v1.APIRequest
+	(*APIRequestHead)(nil),                       // 110: lazycloud.host.v1.APIRequestHead
+	(*APIResponse)(nil),                          // 111: lazycloud.host.v1.APIResponse
+	(*CompleteImageBuildRequest)(nil),            // 112: lazycloud.host.v1.CompleteImageBuildRequest
+	(*CompleteImageBuildResponse)(nil),           // 113: lazycloud.host.v1.CompleteImageBuildResponse
+	(*LayerUpload)(nil),                          // 114: lazycloud.host.v1.LayerUpload
+	(*ConvertedLayer)(nil),                       // 115: lazycloud.host.v1.ConvertedLayer
+	(*UploadedLayer)(nil),                        // 116: lazycloud.host.v1.UploadedLayer
+	(*AppendImageBuildLogsRequest)(nil),          // 117: lazycloud.host.v1.AppendImageBuildLogsRequest
+	(*BuildLogLine)(nil),                         // 118: lazycloud.host.v1.BuildLogLine
+	(*AppendImageBuildLogsResponse)(nil),         // 119: lazycloud.host.v1.AppendImageBuildLogsResponse
+	(*CompleteSnapshotRequest)(nil),              // 120: lazycloud.host.v1.CompleteSnapshotRequest
+	(*CompleteSnapshotResponse)(nil),             // 121: lazycloud.host.v1.CompleteSnapshotResponse
+	(*CompleteFilesystemImageRequest)(nil),       // 122: lazycloud.host.v1.CompleteFilesystemImageRequest
+	(*CompleteFilesystemImageResponse)(nil),      // 123: lazycloud.host.v1.CompleteFilesystemImageResponse
+	nil,                                          // 124: lazycloud.host.v1.CloudIdentity.HeadersEntry
+	nil,                                          // 125: lazycloud.host.v1.StartContainer.EnvironmentEntry
+	nil,                                          // 126: lazycloud.host.v1.StartContainer.SecretsEntry
+	nil,                                          // 127: lazycloud.host.v1.ImageBuild.RegistryAuthEntry
+	nil,                                          // 128: lazycloud.host.v1.ImageBuild.SecretsEntry
+	(*imagefsproto.FrameRead)(nil),               // 129: lazycloud.imagefs.v1.FrameRead
+	(*imagefsproto.VolumeRead)(nil),              // 130: lazycloud.imagefs.v1.VolumeRead
+	(*timestamppb.Timestamp)(nil),                // 131: google.protobuf.Timestamp
+	(*imagefsproto.LayerGrant)(nil),              // 132: lazycloud.imagefs.v1.LayerGrant
+	(*imagefsproto.BucketGrant)(nil),             // 133: lazycloud.imagefs.v1.BucketGrant
+	(*Header)(nil),                               // 134: lazycloud.host.v1.Header
+	(*ResponseHead)(nil),                         // 135: lazycloud.host.v1.ResponseHead
 }
 var file_host_v1_host_proto_depIdxs = []int32{
-	14,  // 0: lazycloud.host.v1.EnrollRequest.capacity:type_name -> lazycloud.host.v1.Capacity
-	11,  // 1: lazycloud.host.v1.EnrollRequest.preflight:type_name -> lazycloud.host.v1.PreflightCheck
-	12,  // 2: lazycloud.host.v1.EnrollRequest.cloud_identity:type_name -> lazycloud.host.v1.CloudIdentity
-	123, // 3: lazycloud.host.v1.CloudIdentity.headers:type_name -> lazycloud.host.v1.CloudIdentity.HeadersEntry
-	23,  // 4: lazycloud.host.v1.HostMessage.hello:type_name -> lazycloud.host.v1.Hello
-	24,  // 5: lazycloud.host.v1.HostMessage.container:type_name -> lazycloud.host.v1.ContainerReport
-	32,  // 6: lazycloud.host.v1.HostMessage.ack:type_name -> lazycloud.host.v1.Ack
-	26,  // 7: lazycloud.host.v1.HostMessage.metrics:type_name -> lazycloud.host.v1.ContainerMetrics
-	22,  // 8: lazycloud.host.v1.HostMessage.interruption:type_name -> lazycloud.host.v1.Interruption
-	44,  // 9: lazycloud.host.v1.HostMessage.reserve_ready:type_name -> lazycloud.host.v1.ReserveReady
-	18,  // 10: lazycloud.host.v1.HostMessage.startup_trace:type_name -> lazycloud.host.v1.StartupTrace
-	20,  // 11: lazycloud.host.v1.HostMessage.volume_trace:type_name -> lazycloud.host.v1.ContainerVolumeTrace
-	17,  // 12: lazycloud.host.v1.HostMessage.traces:type_name -> lazycloud.host.v1.Traces
-	16,  // 13: lazycloud.host.v1.HostMessage.pod_connections:type_name -> lazycloud.host.v1.PodConnections
-	19,  // 14: lazycloud.host.v1.StartupTrace.trace:type_name -> lazycloud.host.v1.ImageTrace
-	128, // 15: lazycloud.host.v1.ImageTrace.reads:type_name -> lazycloud.imagefs.v1.FrameRead
-	129, // 16: lazycloud.host.v1.ContainerVolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
-	129, // 17: lazycloud.host.v1.VolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
-	130, // 18: lazycloud.host.v1.Interruption.reclaim_at:type_name -> google.protobuf.Timestamp
-	14,  // 19: lazycloud.host.v1.Hello.capacity:type_name -> lazycloud.host.v1.Capacity
-	24,  // 20: lazycloud.host.v1.Hello.containers:type_name -> lazycloud.host.v1.ContainerReport
-	0,   // 21: lazycloud.host.v1.ContainerReport.phase:type_name -> lazycloud.host.v1.ContainerPhase
-	30,  // 22: lazycloud.host.v1.ContainerReport.exit:type_name -> lazycloud.host.v1.ContainerExit
-	130, // 23: lazycloud.host.v1.ContainerReport.observed_at:type_name -> google.protobuf.Timestamp
-	25,  // 24: lazycloud.host.v1.ContainerReport.startup:type_name -> lazycloud.host.v1.StartupStage
-	2,   // 25: lazycloud.host.v1.StartupStage.kind:type_name -> lazycloud.host.v1.StartupStageKind
-	130, // 26: lazycloud.host.v1.StartupStage.started_at:type_name -> google.protobuf.Timestamp
-	130, // 27: lazycloud.host.v1.StartupStage.finished_at:type_name -> google.protobuf.Timestamp
-	28,  // 28: lazycloud.host.v1.ContainerMetrics.samples:type_name -> lazycloud.host.v1.ContainerSample
-	27,  // 29: lazycloud.host.v1.ContainerMetrics.egress:type_name -> lazycloud.host.v1.EgressCounter
-	29,  // 30: lazycloud.host.v1.ContainerSample.gpus:type_name -> lazycloud.host.v1.GPUSample
-	1,   // 31: lazycloud.host.v1.ContainerExit.reason:type_name -> lazycloud.host.v1.ExitReason
-	31,  // 32: lazycloud.host.v1.ContainerExit.error:type_name -> lazycloud.host.v1.RunnerError
-	45,  // 33: lazycloud.host.v1.ServerMessage.start:type_name -> lazycloud.host.v1.StartContainer
-	72,  // 34: lazycloud.host.v1.ServerMessage.stop:type_name -> lazycloud.host.v1.StopContainer
-	73,  // 35: lazycloud.host.v1.ServerMessage.cancel:type_name -> lazycloud.host.v1.CancelAttempt
-	41,  // 36: lazycloud.host.v1.ServerMessage.storage_grant:type_name -> lazycloud.host.v1.StorageGrant
-	42,  // 37: lazycloud.host.v1.ServerMessage.update:type_name -> lazycloud.host.v1.UpdateAgent
-	43,  // 38: lazycloud.host.v1.ServerMessage.prepare_reserve:type_name -> lazycloud.host.v1.PrepareReserve
-	34,  // 39: lazycloud.host.v1.ServerMessage.network:type_name -> lazycloud.host.v1.UpdateNetwork
-	38,  // 40: lazycloud.host.v1.ServerMessage.snapshot:type_name -> lazycloud.host.v1.SnapshotContainer
-	40,  // 41: lazycloud.host.v1.ServerMessage.publish_filesystem:type_name -> lazycloud.host.v1.PublishFilesystem
-	35,  // 42: lazycloud.host.v1.ServerMessage.internal_networks:type_name -> lazycloud.host.v1.InternalNetworks
-	64,  // 43: lazycloud.host.v1.ServerMessage.resize_block_volume:type_name -> lazycloud.host.v1.ResizeBlockVolume
-	46,  // 44: lazycloud.host.v1.ServerMessage.layer_grants:type_name -> lazycloud.host.v1.LayerGrants
-	47,  // 45: lazycloud.host.v1.ServerMessage.platform_images:type_name -> lazycloud.host.v1.PlatformImages
-	57,  // 46: lazycloud.host.v1.UpdateNetwork.policy:type_name -> lazycloud.host.v1.NetworkPolicy
-	36,  // 47: lazycloud.host.v1.InternalNetworks.networks:type_name -> lazycloud.host.v1.InternalNetwork
-	37,  // 48: lazycloud.host.v1.InternalNetwork.pods:type_name -> lazycloud.host.v1.InternalPod
-	130, // 49: lazycloud.host.v1.SnapshotContainer.deadline:type_name -> google.protobuf.Timestamp
-	39,  // 50: lazycloud.host.v1.SnapshotContainer.ready:type_name -> lazycloud.host.v1.ReadinessProbe
-	66,  // 51: lazycloud.host.v1.PublishFilesystem.registry_auth:type_name -> lazycloud.host.v1.RegistryAuth
-	130, // 52: lazycloud.host.v1.PublishFilesystem.deadline:type_name -> google.protobuf.Timestamp
-	130, // 53: lazycloud.host.v1.StorageGrant.expires_at:type_name -> google.protobuf.Timestamp
-	68,  // 54: lazycloud.host.v1.StartContainer.source:type_name -> lazycloud.host.v1.Source
-	69,  // 55: lazycloud.host.v1.StartContainer.resources:type_name -> lazycloud.host.v1.Resources
-	70,  // 56: lazycloud.host.v1.StartContainer.function:type_name -> lazycloud.host.v1.FunctionWorkload
-	124, // 57: lazycloud.host.v1.StartContainer.environment:type_name -> lazycloud.host.v1.StartContainer.EnvironmentEntry
-	125, // 58: lazycloud.host.v1.StartContainer.secrets:type_name -> lazycloud.host.v1.StartContainer.SecretsEntry
-	66,  // 59: lazycloud.host.v1.StartContainer.image_auth:type_name -> lazycloud.host.v1.RegistryAuth
-	67,  // 60: lazycloud.host.v1.StartContainer.build:type_name -> lazycloud.host.v1.ImageBuild
-	65,  // 61: lazycloud.host.v1.StartContainer.http:type_name -> lazycloud.host.v1.HttpServing
-	59,  // 62: lazycloud.host.v1.StartContainer.volumes:type_name -> lazycloud.host.v1.VolumeMount
-	62,  // 63: lazycloud.host.v1.StartContainer.disks:type_name -> lazycloud.host.v1.DiskAttachment
-	63,  // 64: lazycloud.host.v1.StartContainer.block_volume:type_name -> lazycloud.host.v1.BlockVolumeMount
-	49,  // 65: lazycloud.host.v1.StartContainer.pod:type_name -> lazycloud.host.v1.PodWorkload
-	58,  // 66: lazycloud.host.v1.StartContainer.restore:type_name -> lazycloud.host.v1.SnapshotRestore
-	131, // 67: lazycloud.host.v1.StartContainer.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	19,  // 68: lazycloud.host.v1.StartContainer.prefetch:type_name -> lazycloud.host.v1.ImageTrace
-	21,  // 69: lazycloud.host.v1.StartContainer.volume_trace:type_name -> lazycloud.host.v1.VolumeTrace
-	131, // 70: lazycloud.host.v1.LayerGrants.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	48,  // 71: lazycloud.host.v1.PlatformImages.images:type_name -> lazycloud.host.v1.PlatformImage
-	66,  // 72: lazycloud.host.v1.PlatformImage.auth:type_name -> lazycloud.host.v1.RegistryAuth
-	131, // 73: lazycloud.host.v1.PlatformImage.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
-	55,  // 74: lazycloud.host.v1.PodWorkload.health:type_name -> lazycloud.host.v1.HealthCheck
-	56,  // 75: lazycloud.host.v1.PodWorkload.ssh:type_name -> lazycloud.host.v1.SshServer
-	57,  // 76: lazycloud.host.v1.PodWorkload.network:type_name -> lazycloud.host.v1.NetworkPolicy
-	50,  // 77: lazycloud.host.v1.PodWorkload.database_node:type_name -> lazycloud.host.v1.DatabaseNode
-	3,   // 78: lazycloud.host.v1.DatabaseNodeDirective.role:type_name -> lazycloud.host.v1.DatabaseRole
-	52,  // 79: lazycloud.host.v1.DatabaseNodeDirective.secrets:type_name -> lazycloud.host.v1.DatabaseNodeSecrets
-	53,  // 80: lazycloud.host.v1.DatabaseNodeSecrets.credentials:type_name -> lazycloud.host.v1.DatabaseCredential
-	4,   // 81: lazycloud.host.v1.DatabaseCredential.access:type_name -> lazycloud.host.v1.DatabaseAccess
-	51,  // 82: lazycloud.host.v1.DatabaseNodeReport.held:type_name -> lazycloud.host.v1.DatabaseNodeDirective
-	3,   // 83: lazycloud.host.v1.DatabaseNodeReport.role:type_name -> lazycloud.host.v1.DatabaseRole
-	60,  // 84: lazycloud.host.v1.VolumeMount.volume:type_name -> lazycloud.host.v1.PlatformVolume
-	61,  // 85: lazycloud.host.v1.VolumeMount.cloud_bucket:type_name -> lazycloud.host.v1.CloudBucket
-	5,   // 86: lazycloud.host.v1.HttpServing.kind:type_name -> lazycloud.host.v1.HttpKind
-	68,  // 87: lazycloud.host.v1.ImageBuild.context:type_name -> lazycloud.host.v1.Source
-	126, // 88: lazycloud.host.v1.ImageBuild.registry_auth:type_name -> lazycloud.host.v1.ImageBuild.RegistryAuthEntry
-	130, // 89: lazycloud.host.v1.ImageBuild.deadline:type_name -> google.protobuf.Timestamp
-	127, // 90: lazycloud.host.v1.ImageBuild.secrets:type_name -> lazycloud.host.v1.ImageBuild.SecretsEntry
-	71,  // 91: lazycloud.host.v1.FunctionWorkload.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
-	76,  // 92: lazycloud.host.v1.ClaimTasksResponse.tasks:type_name -> lazycloud.host.v1.ClaimedTask
-	6,   // 93: lazycloud.host.v1.ClaimedTask.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	130, // 94: lazycloud.host.v1.ClaimedTask.deadline:type_name -> google.protobuf.Timestamp
-	77,  // 95: lazycloud.host.v1.ClaimedTask.dependencies:type_name -> lazycloud.host.v1.DependencyResult
-	6,   // 96: lazycloud.host.v1.DependencyResult.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	79,  // 97: lazycloud.host.v1.CompleteTaskRequest.success:type_name -> lazycloud.host.v1.TaskSuccess
-	80,  // 98: lazycloud.host.v1.CompleteTaskRequest.failure:type_name -> lazycloud.host.v1.TaskFailure
-	6,   // 99: lazycloud.host.v1.TaskSuccess.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
-	7,   // 100: lazycloud.host.v1.TaskFailure.kind:type_name -> lazycloud.host.v1.AttemptFailureKind
-	31,  // 101: lazycloud.host.v1.TaskFailure.error:type_name -> lazycloud.host.v1.RunnerError
-	83,  // 102: lazycloud.host.v1.AppendLogsRequest.lines:type_name -> lazycloud.host.v1.LogLine
-	8,   // 103: lazycloud.host.v1.LogLine.stream:type_name -> lazycloud.host.v1.LogStream
-	130, // 104: lazycloud.host.v1.LogLine.time:type_name -> google.protobuf.Timestamp
-	87,  // 105: lazycloud.host.v1.AcquireDiskResponse.generation:type_name -> lazycloud.host.v1.DiskGeneration
-	132, // 106: lazycloud.host.v1.AcquireDiskResponse.read:type_name -> lazycloud.imagefs.v1.BucketGrant
-	87,  // 107: lazycloud.host.v1.RecordDiskGenerationRequest.generation:type_name -> lazycloud.host.v1.DiskGeneration
-	87,  // 108: lazycloud.host.v1.RecordDiskGenerationResponse.orphans:type_name -> lazycloud.host.v1.DiskGeneration
-	132, // 109: lazycloud.host.v1.GrantDiskReadResponse.grant:type_name -> lazycloud.imagefs.v1.BucketGrant
-	9,   // 110: lazycloud.host.v1.DiskFailure.operation:type_name -> lazycloud.host.v1.DiskOperation
-	96,  // 111: lazycloud.host.v1.RecordDiskFailureRequest.failure:type_name -> lazycloud.host.v1.DiskFailure
-	105, // 112: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest.failure:type_name -> lazycloud.host.v1.BlockVolumeGrowFailure
-	109, // 113: lazycloud.host.v1.APIRequest.head:type_name -> lazycloud.host.v1.APIRequestHead
-	133, // 114: lazycloud.host.v1.APIRequestHead.headers:type_name -> lazycloud.host.v1.Header
-	134, // 115: lazycloud.host.v1.APIResponse.head:type_name -> lazycloud.host.v1.ResponseHead
-	114, // 116: lazycloud.host.v1.CompleteImageBuildRequest.converted_layers:type_name -> lazycloud.host.v1.ConvertedLayer
-	115, // 117: lazycloud.host.v1.CompleteImageBuildRequest.uploaded_layers:type_name -> lazycloud.host.v1.UploadedLayer
-	113, // 118: lazycloud.host.v1.CompleteImageBuildResponse.layer_uploads:type_name -> lazycloud.host.v1.LayerUpload
-	117, // 119: lazycloud.host.v1.AppendImageBuildLogsRequest.lines:type_name -> lazycloud.host.v1.BuildLogLine
-	130, // 120: lazycloud.host.v1.BuildLogLine.time:type_name -> google.protobuf.Timestamp
-	66,  // 121: lazycloud.host.v1.ImageBuild.RegistryAuthEntry.value:type_name -> lazycloud.host.v1.RegistryAuth
-	10,  // 122: lazycloud.host.v1.HostService.Enroll:input_type -> lazycloud.host.v1.EnrollRequest
-	15,  // 123: lazycloud.host.v1.HostService.Session:input_type -> lazycloud.host.v1.HostMessage
-	74,  // 124: lazycloud.host.v1.HostService.ClaimTasks:input_type -> lazycloud.host.v1.ClaimTasksRequest
-	78,  // 125: lazycloud.host.v1.HostService.CompleteTask:input_type -> lazycloud.host.v1.CompleteTaskRequest
-	82,  // 126: lazycloud.host.v1.HostService.AppendLogs:input_type -> lazycloud.host.v1.AppendLogsRequest
-	85,  // 127: lazycloud.host.v1.HostService.AcquireDisk:input_type -> lazycloud.host.v1.AcquireDiskRequest
-	88,  // 128: lazycloud.host.v1.HostService.RecordDiskGeneration:input_type -> lazycloud.host.v1.RecordDiskGenerationRequest
-	90,  // 129: lazycloud.host.v1.HostService.CollectDisk:input_type -> lazycloud.host.v1.CollectDiskRequest
-	92,  // 130: lazycloud.host.v1.HostService.GrantDiskRead:input_type -> lazycloud.host.v1.GrantDiskReadRequest
-	94,  // 131: lazycloud.host.v1.HostService.ReleaseDisk:input_type -> lazycloud.host.v1.ReleaseDiskRequest
-	97,  // 132: lazycloud.host.v1.HostService.RecordDiskFailure:input_type -> lazycloud.host.v1.RecordDiskFailureRequest
-	99,  // 133: lazycloud.host.v1.HostService.AcquireBlockVolume:input_type -> lazycloud.host.v1.AcquireBlockVolumeRequest
-	101, // 134: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:input_type -> lazycloud.host.v1.ReportBlockVolumeMountedRequest
-	103, // 135: lazycloud.host.v1.HostService.ReleaseBlockVolume:input_type -> lazycloud.host.v1.ReleaseBlockVolumeRequest
-	106, // 136: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:input_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
-	108, // 137: lazycloud.host.v1.HostService.ContainerAPI:input_type -> lazycloud.host.v1.APIRequest
-	54,  // 138: lazycloud.host.v1.HostService.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
-	111, // 139: lazycloud.host.v1.HostService.CompleteImageBuild:input_type -> lazycloud.host.v1.CompleteImageBuildRequest
-	116, // 140: lazycloud.host.v1.HostService.AppendImageBuildLogs:input_type -> lazycloud.host.v1.AppendImageBuildLogsRequest
-	119, // 141: lazycloud.host.v1.HostService.CompleteSnapshot:input_type -> lazycloud.host.v1.CompleteSnapshotRequest
-	121, // 142: lazycloud.host.v1.HostService.CompleteFilesystemImage:input_type -> lazycloud.host.v1.CompleteFilesystemImageRequest
-	13,  // 143: lazycloud.host.v1.HostService.Enroll:output_type -> lazycloud.host.v1.EnrollResponse
-	33,  // 144: lazycloud.host.v1.HostService.Session:output_type -> lazycloud.host.v1.ServerMessage
-	75,  // 145: lazycloud.host.v1.HostService.ClaimTasks:output_type -> lazycloud.host.v1.ClaimTasksResponse
-	81,  // 146: lazycloud.host.v1.HostService.CompleteTask:output_type -> lazycloud.host.v1.CompleteTaskResponse
-	84,  // 147: lazycloud.host.v1.HostService.AppendLogs:output_type -> lazycloud.host.v1.AppendLogsResponse
-	86,  // 148: lazycloud.host.v1.HostService.AcquireDisk:output_type -> lazycloud.host.v1.AcquireDiskResponse
-	89,  // 149: lazycloud.host.v1.HostService.RecordDiskGeneration:output_type -> lazycloud.host.v1.RecordDiskGenerationResponse
-	91,  // 150: lazycloud.host.v1.HostService.CollectDisk:output_type -> lazycloud.host.v1.CollectDiskResponse
-	93,  // 151: lazycloud.host.v1.HostService.GrantDiskRead:output_type -> lazycloud.host.v1.GrantDiskReadResponse
-	95,  // 152: lazycloud.host.v1.HostService.ReleaseDisk:output_type -> lazycloud.host.v1.ReleaseDiskResponse
-	98,  // 153: lazycloud.host.v1.HostService.RecordDiskFailure:output_type -> lazycloud.host.v1.RecordDiskFailureResponse
-	100, // 154: lazycloud.host.v1.HostService.AcquireBlockVolume:output_type -> lazycloud.host.v1.AcquireBlockVolumeResponse
-	102, // 155: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:output_type -> lazycloud.host.v1.ReportBlockVolumeMountedResponse
-	104, // 156: lazycloud.host.v1.HostService.ReleaseBlockVolume:output_type -> lazycloud.host.v1.ReleaseBlockVolumeResponse
-	107, // 157: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:output_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
-	110, // 158: lazycloud.host.v1.HostService.ContainerAPI:output_type -> lazycloud.host.v1.APIResponse
-	51,  // 159: lazycloud.host.v1.HostService.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
-	112, // 160: lazycloud.host.v1.HostService.CompleteImageBuild:output_type -> lazycloud.host.v1.CompleteImageBuildResponse
-	118, // 161: lazycloud.host.v1.HostService.AppendImageBuildLogs:output_type -> lazycloud.host.v1.AppendImageBuildLogsResponse
-	120, // 162: lazycloud.host.v1.HostService.CompleteSnapshot:output_type -> lazycloud.host.v1.CompleteSnapshotResponse
-	122, // 163: lazycloud.host.v1.HostService.CompleteFilesystemImage:output_type -> lazycloud.host.v1.CompleteFilesystemImageResponse
-	143, // [143:164] is the sub-list for method output_type
-	122, // [122:143] is the sub-list for method input_type
-	122, // [122:122] is the sub-list for extension type_name
-	122, // [122:122] is the sub-list for extension extendee
-	0,   // [0:122] is the sub-list for field type_name
+	15,  // 0: lazycloud.host.v1.EnrollRequest.capacity:type_name -> lazycloud.host.v1.Capacity
+	12,  // 1: lazycloud.host.v1.EnrollRequest.preflight:type_name -> lazycloud.host.v1.PreflightCheck
+	13,  // 2: lazycloud.host.v1.EnrollRequest.cloud_identity:type_name -> lazycloud.host.v1.CloudIdentity
+	124, // 3: lazycloud.host.v1.CloudIdentity.headers:type_name -> lazycloud.host.v1.CloudIdentity.HeadersEntry
+	24,  // 4: lazycloud.host.v1.HostMessage.hello:type_name -> lazycloud.host.v1.Hello
+	25,  // 5: lazycloud.host.v1.HostMessage.container:type_name -> lazycloud.host.v1.ContainerReport
+	33,  // 6: lazycloud.host.v1.HostMessage.ack:type_name -> lazycloud.host.v1.Ack
+	27,  // 7: lazycloud.host.v1.HostMessage.metrics:type_name -> lazycloud.host.v1.ContainerMetrics
+	23,  // 8: lazycloud.host.v1.HostMessage.interruption:type_name -> lazycloud.host.v1.Interruption
+	45,  // 9: lazycloud.host.v1.HostMessage.reserve_ready:type_name -> lazycloud.host.v1.ReserveReady
+	19,  // 10: lazycloud.host.v1.HostMessage.startup_trace:type_name -> lazycloud.host.v1.StartupTrace
+	21,  // 11: lazycloud.host.v1.HostMessage.volume_trace:type_name -> lazycloud.host.v1.ContainerVolumeTrace
+	18,  // 12: lazycloud.host.v1.HostMessage.traces:type_name -> lazycloud.host.v1.Traces
+	17,  // 13: lazycloud.host.v1.HostMessage.pod_connections:type_name -> lazycloud.host.v1.PodConnections
+	20,  // 14: lazycloud.host.v1.StartupTrace.trace:type_name -> lazycloud.host.v1.ImageTrace
+	129, // 15: lazycloud.host.v1.ImageTrace.reads:type_name -> lazycloud.imagefs.v1.FrameRead
+	130, // 16: lazycloud.host.v1.ContainerVolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
+	130, // 17: lazycloud.host.v1.VolumeTrace.reads:type_name -> lazycloud.imagefs.v1.VolumeRead
+	131, // 18: lazycloud.host.v1.Interruption.reclaim_at:type_name -> google.protobuf.Timestamp
+	15,  // 19: lazycloud.host.v1.Hello.capacity:type_name -> lazycloud.host.v1.Capacity
+	25,  // 20: lazycloud.host.v1.Hello.containers:type_name -> lazycloud.host.v1.ContainerReport
+	0,   // 21: lazycloud.host.v1.Hello.features:type_name -> lazycloud.host.v1.AgentFeature
+	1,   // 22: lazycloud.host.v1.ContainerReport.phase:type_name -> lazycloud.host.v1.ContainerPhase
+	31,  // 23: lazycloud.host.v1.ContainerReport.exit:type_name -> lazycloud.host.v1.ContainerExit
+	131, // 24: lazycloud.host.v1.ContainerReport.observed_at:type_name -> google.protobuf.Timestamp
+	26,  // 25: lazycloud.host.v1.ContainerReport.startup:type_name -> lazycloud.host.v1.StartupStage
+	3,   // 26: lazycloud.host.v1.StartupStage.kind:type_name -> lazycloud.host.v1.StartupStageKind
+	131, // 27: lazycloud.host.v1.StartupStage.started_at:type_name -> google.protobuf.Timestamp
+	131, // 28: lazycloud.host.v1.StartupStage.finished_at:type_name -> google.protobuf.Timestamp
+	29,  // 29: lazycloud.host.v1.ContainerMetrics.samples:type_name -> lazycloud.host.v1.ContainerSample
+	28,  // 30: lazycloud.host.v1.ContainerMetrics.egress:type_name -> lazycloud.host.v1.EgressCounter
+	30,  // 31: lazycloud.host.v1.ContainerSample.gpus:type_name -> lazycloud.host.v1.GPUSample
+	2,   // 32: lazycloud.host.v1.ContainerExit.reason:type_name -> lazycloud.host.v1.ExitReason
+	32,  // 33: lazycloud.host.v1.ContainerExit.error:type_name -> lazycloud.host.v1.RunnerError
+	46,  // 34: lazycloud.host.v1.ServerMessage.start:type_name -> lazycloud.host.v1.StartContainer
+	73,  // 35: lazycloud.host.v1.ServerMessage.stop:type_name -> lazycloud.host.v1.StopContainer
+	74,  // 36: lazycloud.host.v1.ServerMessage.cancel:type_name -> lazycloud.host.v1.CancelAttempt
+	42,  // 37: lazycloud.host.v1.ServerMessage.storage_grant:type_name -> lazycloud.host.v1.StorageGrant
+	43,  // 38: lazycloud.host.v1.ServerMessage.update:type_name -> lazycloud.host.v1.UpdateAgent
+	44,  // 39: lazycloud.host.v1.ServerMessage.prepare_reserve:type_name -> lazycloud.host.v1.PrepareReserve
+	35,  // 40: lazycloud.host.v1.ServerMessage.network:type_name -> lazycloud.host.v1.UpdateNetwork
+	39,  // 41: lazycloud.host.v1.ServerMessage.snapshot:type_name -> lazycloud.host.v1.SnapshotContainer
+	41,  // 42: lazycloud.host.v1.ServerMessage.publish_filesystem:type_name -> lazycloud.host.v1.PublishFilesystem
+	36,  // 43: lazycloud.host.v1.ServerMessage.internal_networks:type_name -> lazycloud.host.v1.InternalNetworks
+	65,  // 44: lazycloud.host.v1.ServerMessage.resize_block_volume:type_name -> lazycloud.host.v1.ResizeBlockVolume
+	47,  // 45: lazycloud.host.v1.ServerMessage.layer_grants:type_name -> lazycloud.host.v1.LayerGrants
+	48,  // 46: lazycloud.host.v1.ServerMessage.platform_images:type_name -> lazycloud.host.v1.PlatformImages
+	58,  // 47: lazycloud.host.v1.UpdateNetwork.policy:type_name -> lazycloud.host.v1.NetworkPolicy
+	37,  // 48: lazycloud.host.v1.InternalNetworks.networks:type_name -> lazycloud.host.v1.InternalNetwork
+	38,  // 49: lazycloud.host.v1.InternalNetwork.pods:type_name -> lazycloud.host.v1.InternalPod
+	131, // 50: lazycloud.host.v1.SnapshotContainer.deadline:type_name -> google.protobuf.Timestamp
+	40,  // 51: lazycloud.host.v1.SnapshotContainer.ready:type_name -> lazycloud.host.v1.ReadinessProbe
+	67,  // 52: lazycloud.host.v1.PublishFilesystem.registry_auth:type_name -> lazycloud.host.v1.RegistryAuth
+	131, // 53: lazycloud.host.v1.PublishFilesystem.deadline:type_name -> google.protobuf.Timestamp
+	131, // 54: lazycloud.host.v1.StorageGrant.expires_at:type_name -> google.protobuf.Timestamp
+	69,  // 55: lazycloud.host.v1.StartContainer.source:type_name -> lazycloud.host.v1.Source
+	70,  // 56: lazycloud.host.v1.StartContainer.resources:type_name -> lazycloud.host.v1.Resources
+	71,  // 57: lazycloud.host.v1.StartContainer.function:type_name -> lazycloud.host.v1.FunctionWorkload
+	125, // 58: lazycloud.host.v1.StartContainer.environment:type_name -> lazycloud.host.v1.StartContainer.EnvironmentEntry
+	126, // 59: lazycloud.host.v1.StartContainer.secrets:type_name -> lazycloud.host.v1.StartContainer.SecretsEntry
+	67,  // 60: lazycloud.host.v1.StartContainer.image_auth:type_name -> lazycloud.host.v1.RegistryAuth
+	68,  // 61: lazycloud.host.v1.StartContainer.build:type_name -> lazycloud.host.v1.ImageBuild
+	66,  // 62: lazycloud.host.v1.StartContainer.http:type_name -> lazycloud.host.v1.HttpServing
+	60,  // 63: lazycloud.host.v1.StartContainer.volumes:type_name -> lazycloud.host.v1.VolumeMount
+	63,  // 64: lazycloud.host.v1.StartContainer.disks:type_name -> lazycloud.host.v1.DiskAttachment
+	64,  // 65: lazycloud.host.v1.StartContainer.block_volume:type_name -> lazycloud.host.v1.BlockVolumeMount
+	50,  // 66: lazycloud.host.v1.StartContainer.pod:type_name -> lazycloud.host.v1.PodWorkload
+	59,  // 67: lazycloud.host.v1.StartContainer.restore:type_name -> lazycloud.host.v1.SnapshotRestore
+	132, // 68: lazycloud.host.v1.StartContainer.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	20,  // 69: lazycloud.host.v1.StartContainer.prefetch:type_name -> lazycloud.host.v1.ImageTrace
+	22,  // 70: lazycloud.host.v1.StartContainer.volume_trace:type_name -> lazycloud.host.v1.VolumeTrace
+	132, // 71: lazycloud.host.v1.LayerGrants.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	49,  // 72: lazycloud.host.v1.PlatformImages.images:type_name -> lazycloud.host.v1.PlatformImage
+	67,  // 73: lazycloud.host.v1.PlatformImage.auth:type_name -> lazycloud.host.v1.RegistryAuth
+	132, // 74: lazycloud.host.v1.PlatformImage.layers:type_name -> lazycloud.imagefs.v1.LayerGrant
+	56,  // 75: lazycloud.host.v1.PodWorkload.health:type_name -> lazycloud.host.v1.HealthCheck
+	57,  // 76: lazycloud.host.v1.PodWorkload.ssh:type_name -> lazycloud.host.v1.SshServer
+	58,  // 77: lazycloud.host.v1.PodWorkload.network:type_name -> lazycloud.host.v1.NetworkPolicy
+	51,  // 78: lazycloud.host.v1.PodWorkload.database_node:type_name -> lazycloud.host.v1.DatabaseNode
+	4,   // 79: lazycloud.host.v1.DatabaseNodeDirective.role:type_name -> lazycloud.host.v1.DatabaseRole
+	53,  // 80: lazycloud.host.v1.DatabaseNodeDirective.secrets:type_name -> lazycloud.host.v1.DatabaseNodeSecrets
+	54,  // 81: lazycloud.host.v1.DatabaseNodeSecrets.credentials:type_name -> lazycloud.host.v1.DatabaseCredential
+	5,   // 82: lazycloud.host.v1.DatabaseCredential.access:type_name -> lazycloud.host.v1.DatabaseAccess
+	52,  // 83: lazycloud.host.v1.DatabaseNodeReport.held:type_name -> lazycloud.host.v1.DatabaseNodeDirective
+	4,   // 84: lazycloud.host.v1.DatabaseNodeReport.role:type_name -> lazycloud.host.v1.DatabaseRole
+	61,  // 85: lazycloud.host.v1.VolumeMount.volume:type_name -> lazycloud.host.v1.PlatformVolume
+	62,  // 86: lazycloud.host.v1.VolumeMount.cloud_bucket:type_name -> lazycloud.host.v1.CloudBucket
+	6,   // 87: lazycloud.host.v1.HttpServing.kind:type_name -> lazycloud.host.v1.HttpKind
+	69,  // 88: lazycloud.host.v1.ImageBuild.context:type_name -> lazycloud.host.v1.Source
+	127, // 89: lazycloud.host.v1.ImageBuild.registry_auth:type_name -> lazycloud.host.v1.ImageBuild.RegistryAuthEntry
+	131, // 90: lazycloud.host.v1.ImageBuild.deadline:type_name -> google.protobuf.Timestamp
+	128, // 91: lazycloud.host.v1.ImageBuild.secrets:type_name -> lazycloud.host.v1.ImageBuild.SecretsEntry
+	72,  // 92: lazycloud.host.v1.FunctionWorkload.hooks:type_name -> lazycloud.host.v1.LifecycleHooks
+	77,  // 93: lazycloud.host.v1.ClaimTasksResponse.tasks:type_name -> lazycloud.host.v1.ClaimedTask
+	7,   // 94: lazycloud.host.v1.ClaimedTask.input_encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	131, // 95: lazycloud.host.v1.ClaimedTask.deadline:type_name -> google.protobuf.Timestamp
+	78,  // 96: lazycloud.host.v1.ClaimedTask.dependencies:type_name -> lazycloud.host.v1.DependencyResult
+	7,   // 97: lazycloud.host.v1.DependencyResult.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	80,  // 98: lazycloud.host.v1.CompleteTaskRequest.success:type_name -> lazycloud.host.v1.TaskSuccess
+	81,  // 99: lazycloud.host.v1.CompleteTaskRequest.failure:type_name -> lazycloud.host.v1.TaskFailure
+	7,   // 100: lazycloud.host.v1.TaskSuccess.encoding:type_name -> lazycloud.host.v1.PayloadEncoding
+	8,   // 101: lazycloud.host.v1.TaskFailure.kind:type_name -> lazycloud.host.v1.AttemptFailureKind
+	32,  // 102: lazycloud.host.v1.TaskFailure.error:type_name -> lazycloud.host.v1.RunnerError
+	84,  // 103: lazycloud.host.v1.AppendLogsRequest.lines:type_name -> lazycloud.host.v1.LogLine
+	9,   // 104: lazycloud.host.v1.LogLine.stream:type_name -> lazycloud.host.v1.LogStream
+	131, // 105: lazycloud.host.v1.LogLine.time:type_name -> google.protobuf.Timestamp
+	88,  // 106: lazycloud.host.v1.AcquireDiskResponse.generation:type_name -> lazycloud.host.v1.DiskGeneration
+	133, // 107: lazycloud.host.v1.AcquireDiskResponse.read:type_name -> lazycloud.imagefs.v1.BucketGrant
+	88,  // 108: lazycloud.host.v1.RecordDiskGenerationRequest.generation:type_name -> lazycloud.host.v1.DiskGeneration
+	88,  // 109: lazycloud.host.v1.RecordDiskGenerationResponse.orphans:type_name -> lazycloud.host.v1.DiskGeneration
+	133, // 110: lazycloud.host.v1.GrantDiskReadResponse.grant:type_name -> lazycloud.imagefs.v1.BucketGrant
+	10,  // 111: lazycloud.host.v1.DiskFailure.operation:type_name -> lazycloud.host.v1.DiskOperation
+	97,  // 112: lazycloud.host.v1.RecordDiskFailureRequest.failure:type_name -> lazycloud.host.v1.DiskFailure
+	106, // 113: lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest.failure:type_name -> lazycloud.host.v1.BlockVolumeGrowFailure
+	110, // 114: lazycloud.host.v1.APIRequest.head:type_name -> lazycloud.host.v1.APIRequestHead
+	134, // 115: lazycloud.host.v1.APIRequestHead.headers:type_name -> lazycloud.host.v1.Header
+	135, // 116: lazycloud.host.v1.APIResponse.head:type_name -> lazycloud.host.v1.ResponseHead
+	115, // 117: lazycloud.host.v1.CompleteImageBuildRequest.converted_layers:type_name -> lazycloud.host.v1.ConvertedLayer
+	116, // 118: lazycloud.host.v1.CompleteImageBuildRequest.uploaded_layers:type_name -> lazycloud.host.v1.UploadedLayer
+	114, // 119: lazycloud.host.v1.CompleteImageBuildResponse.layer_uploads:type_name -> lazycloud.host.v1.LayerUpload
+	118, // 120: lazycloud.host.v1.AppendImageBuildLogsRequest.lines:type_name -> lazycloud.host.v1.BuildLogLine
+	131, // 121: lazycloud.host.v1.BuildLogLine.time:type_name -> google.protobuf.Timestamp
+	67,  // 122: lazycloud.host.v1.ImageBuild.RegistryAuthEntry.value:type_name -> lazycloud.host.v1.RegistryAuth
+	11,  // 123: lazycloud.host.v1.HostService.Enroll:input_type -> lazycloud.host.v1.EnrollRequest
+	16,  // 124: lazycloud.host.v1.HostService.Session:input_type -> lazycloud.host.v1.HostMessage
+	75,  // 125: lazycloud.host.v1.HostService.ClaimTasks:input_type -> lazycloud.host.v1.ClaimTasksRequest
+	79,  // 126: lazycloud.host.v1.HostService.CompleteTask:input_type -> lazycloud.host.v1.CompleteTaskRequest
+	83,  // 127: lazycloud.host.v1.HostService.AppendLogs:input_type -> lazycloud.host.v1.AppendLogsRequest
+	86,  // 128: lazycloud.host.v1.HostService.AcquireDisk:input_type -> lazycloud.host.v1.AcquireDiskRequest
+	89,  // 129: lazycloud.host.v1.HostService.RecordDiskGeneration:input_type -> lazycloud.host.v1.RecordDiskGenerationRequest
+	91,  // 130: lazycloud.host.v1.HostService.CollectDisk:input_type -> lazycloud.host.v1.CollectDiskRequest
+	93,  // 131: lazycloud.host.v1.HostService.GrantDiskRead:input_type -> lazycloud.host.v1.GrantDiskReadRequest
+	95,  // 132: lazycloud.host.v1.HostService.ReleaseDisk:input_type -> lazycloud.host.v1.ReleaseDiskRequest
+	98,  // 133: lazycloud.host.v1.HostService.RecordDiskFailure:input_type -> lazycloud.host.v1.RecordDiskFailureRequest
+	100, // 134: lazycloud.host.v1.HostService.AcquireBlockVolume:input_type -> lazycloud.host.v1.AcquireBlockVolumeRequest
+	102, // 135: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:input_type -> lazycloud.host.v1.ReportBlockVolumeMountedRequest
+	104, // 136: lazycloud.host.v1.HostService.ReleaseBlockVolume:input_type -> lazycloud.host.v1.ReleaseBlockVolumeRequest
+	107, // 137: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:input_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureRequest
+	109, // 138: lazycloud.host.v1.HostService.ContainerAPI:input_type -> lazycloud.host.v1.APIRequest
+	55,  // 139: lazycloud.host.v1.HostService.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
+	112, // 140: lazycloud.host.v1.HostService.CompleteImageBuild:input_type -> lazycloud.host.v1.CompleteImageBuildRequest
+	117, // 141: lazycloud.host.v1.HostService.AppendImageBuildLogs:input_type -> lazycloud.host.v1.AppendImageBuildLogsRequest
+	120, // 142: lazycloud.host.v1.HostService.CompleteSnapshot:input_type -> lazycloud.host.v1.CompleteSnapshotRequest
+	122, // 143: lazycloud.host.v1.HostService.CompleteFilesystemImage:input_type -> lazycloud.host.v1.CompleteFilesystemImageRequest
+	14,  // 144: lazycloud.host.v1.HostService.Enroll:output_type -> lazycloud.host.v1.EnrollResponse
+	34,  // 145: lazycloud.host.v1.HostService.Session:output_type -> lazycloud.host.v1.ServerMessage
+	76,  // 146: lazycloud.host.v1.HostService.ClaimTasks:output_type -> lazycloud.host.v1.ClaimTasksResponse
+	82,  // 147: lazycloud.host.v1.HostService.CompleteTask:output_type -> lazycloud.host.v1.CompleteTaskResponse
+	85,  // 148: lazycloud.host.v1.HostService.AppendLogs:output_type -> lazycloud.host.v1.AppendLogsResponse
+	87,  // 149: lazycloud.host.v1.HostService.AcquireDisk:output_type -> lazycloud.host.v1.AcquireDiskResponse
+	90,  // 150: lazycloud.host.v1.HostService.RecordDiskGeneration:output_type -> lazycloud.host.v1.RecordDiskGenerationResponse
+	92,  // 151: lazycloud.host.v1.HostService.CollectDisk:output_type -> lazycloud.host.v1.CollectDiskResponse
+	94,  // 152: lazycloud.host.v1.HostService.GrantDiskRead:output_type -> lazycloud.host.v1.GrantDiskReadResponse
+	96,  // 153: lazycloud.host.v1.HostService.ReleaseDisk:output_type -> lazycloud.host.v1.ReleaseDiskResponse
+	99,  // 154: lazycloud.host.v1.HostService.RecordDiskFailure:output_type -> lazycloud.host.v1.RecordDiskFailureResponse
+	101, // 155: lazycloud.host.v1.HostService.AcquireBlockVolume:output_type -> lazycloud.host.v1.AcquireBlockVolumeResponse
+	103, // 156: lazycloud.host.v1.HostService.ReportBlockVolumeMounted:output_type -> lazycloud.host.v1.ReportBlockVolumeMountedResponse
+	105, // 157: lazycloud.host.v1.HostService.ReleaseBlockVolume:output_type -> lazycloud.host.v1.ReleaseBlockVolumeResponse
+	108, // 158: lazycloud.host.v1.HostService.RecordBlockVolumeGrowFailure:output_type -> lazycloud.host.v1.RecordBlockVolumeGrowFailureResponse
+	111, // 159: lazycloud.host.v1.HostService.ContainerAPI:output_type -> lazycloud.host.v1.APIResponse
+	52,  // 160: lazycloud.host.v1.HostService.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
+	113, // 161: lazycloud.host.v1.HostService.CompleteImageBuild:output_type -> lazycloud.host.v1.CompleteImageBuildResponse
+	119, // 162: lazycloud.host.v1.HostService.AppendImageBuildLogs:output_type -> lazycloud.host.v1.AppendImageBuildLogsResponse
+	121, // 163: lazycloud.host.v1.HostService.CompleteSnapshot:output_type -> lazycloud.host.v1.CompleteSnapshotResponse
+	123, // 164: lazycloud.host.v1.HostService.CompleteFilesystemImage:output_type -> lazycloud.host.v1.CompleteFilesystemImageResponse
+	144, // [144:165] is the sub-list for method output_type
+	123, // [123:144] is the sub-list for method input_type
+	123, // [123:123] is the sub-list for extension type_name
+	123, // [123:123] is the sub-list for extension extendee
+	0,   // [0:123] is the sub-list for field type_name
 }
 
 func init() { file_host_v1_host_proto_init() }
@@ -9809,7 +9872,7 @@ func file_host_v1_host_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_v1_host_proto_rawDesc), len(file_host_v1_host_proto_rawDesc)),
-			NumEnums:      10,
+			NumEnums:      11,
 			NumMessages:   118,
 			NumExtensions: 0,
 			NumServices:   1,

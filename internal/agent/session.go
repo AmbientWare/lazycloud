@@ -198,6 +198,7 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		DatabaseHost:          a.cfg.DatabaseHost,
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
+		Features:              []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS},
 	}}}, exited
 }
 

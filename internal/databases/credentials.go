@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -334,6 +335,9 @@ func (d *Databases) dropSecret(ctx context.Context, tx pgx.Tx, q *Queries, works
 var (
 	ErrCredentialNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "credential not found"}
 	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the engine's own user; rotate it instead"}
+	ErrCredentialsPending error = &apitypes.Error{
+		Code: apitypes.Unavailable, Message: "the database's machines are updating before it can change; try again in a few minutes",
+	}
 )
 
 func credentialTaken(name CredentialName) error {
@@ -590,13 +594,17 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 // TakeUpCredentials gives each database made before credentials existed its
 // engine password and a default credential of the password it has, so its
 // URLs keep working, and deploys each of its nodes again, whose start
-// command then signs in as the engine user. The nodes restart together: a
-// node on the new command cannot sign in to one on the old.
+// command then signs in as the engine user. It waits until every host of
+// the database runs an agent whose supervisor hands a node its credentials,
+// since an older one cannot start the new command. The nodes restart
+// together: a node on the new command cannot sign in to one on the old.
 func (d *Databases) TakeUpCredentials(ctx context.Context, logger *slog.Logger) (int, error) {
 	taken := 0
 	var after uuid.UUID
 	for ctx.Err() == nil {
-		rows, err := d.queries.DatabasesWithoutCredentials(ctx, DatabasesWithoutCredentialsParams{After: after, MaxRows: passBatch})
+		rows, err := d.queries.DatabasesWithoutCredentials(ctx, DatabasesWithoutCredentialsParams{
+			After: after, Feature: string(compute.AgentDatabaseCredentials), MaxRows: passBatch,
+		})
 		if err != nil {
 			return taken, fmt.Errorf("read databases without credentials: %w", err)
 		}

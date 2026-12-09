@@ -256,12 +256,16 @@ select d.id, d.workspace_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
   and not exists (select 1 from database_credentials c where c.database_id = d.id and c.is_default)
+  and not exists (select 1 from hosts h join databases n on n.id = h.database_id
+                  where coalesce(n.replica_of, n.id) = d.id and h.state <> 'retired'
+                    and not $2::text = any(h.agent_features))
 order by d.id
-limit $2
+limit $3
 `
 
 type DatabasesWithoutCredentialsParams struct {
 	After   uuid.UUID
+	Feature string
 	MaxRows int32
 }
 
@@ -270,8 +274,10 @@ type DatabasesWithoutCredentialsRow struct {
 	WorkspaceID uuid.UUID
 }
 
+// Only those whose every host runs an agent that gives a node its
+// credentials: a host still to open its first session waits for it.
 func (q *Queries) DatabasesWithoutCredentials(ctx context.Context, arg DatabasesWithoutCredentialsParams) ([]DatabasesWithoutCredentialsRow, error) {
-	rows, err := q.db.Query(ctx, databasesWithoutCredentials, arg.After, arg.MaxRows)
+	rows, err := q.db.Query(ctx, databasesWithoutCredentials, arg.After, arg.Feature, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

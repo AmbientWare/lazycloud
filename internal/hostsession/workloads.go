@@ -121,7 +121,7 @@ func databaseRuntimeOf(start execution.StartCommand) (databases.Runtime, error) 
 	if len(ports) == 0 {
 		return databases.Runtime{}, &databaseSpecError{reason: "the database's release names no port its engine listens on"}
 	}
-	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0])
+	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0], pick.Value(spec.Secrets))
 	switch {
 	case errors.Is(err, databases.ErrNoEngineImage):
 		return databases.Runtime{}, &databaseSpecError{reason: fmt.Sprintf(

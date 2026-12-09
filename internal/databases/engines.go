@@ -3,6 +3,7 @@ package databases
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 const (
@@ -134,12 +136,11 @@ fail() {
 role="${LAZYCLOUD_DATABASE_ROLE:-}"
 case "$role" in
 primary | standby) ;;
-"") fail "no database role was given: this host's agent is too old to run a database node" ;;
 *) fail "unknown database role: $role" ;;
 esac
 epoch="${LAZYCLOUD_DATABASE_EPOCH:?the cluster epoch is not set}"
 password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}"
-[ -n "$password" ] || fail "no engine password was given: this host's agent is too old to run a database node"
+[ -n "$password" ] || fail "the engine password was not given"
 owner=$(awk '$1 == "postgres" { print $3 }' <<< "${LAZYCLOUD_DATABASE_CREDENTIALS:-}")
 [ -n "$owner" ] || fail "the database's default credential was not given"
 unset LAZYCLOUD_DATABASE_ENGINE_PASSWORD LAZYCLOUD_DATABASE_CREDENTIALS
@@ -316,14 +317,10 @@ if [ "$role" = standby ]; then
 		plan=copy
 	fi
 	if [ -n "$plan" ]; then
-		case "${LAZYCLOUD_DATABASE_REBUILD:-}" in
-		1) ;;
-		0)
+		if [ "${LAZYCLOUD_DATABASE_REBUILD:-}" != 1 ]; then
 			echo "lazycloud: asking the server before the data directory changes: $why" >&2
 			exit 77
-			;;
-		*) fail "this host's agent is too old to copy or rewind a standby's data" ;;
-		esac
+		fi
 		: > ` + postgresSeeding + `
 		if [ "$plan" = rewind ] && ! rewind; then
 			plan=copy why="the rewind failed"
@@ -444,7 +441,7 @@ const postgresMark = `mark() {
 // A connection that asks for replication on a database is a walsender that
 // also runs SQL, and walsenders have slots of their own: status and apply
 // still answer when clients hold every one of max_connections.
-const postgresLocal = `"host=127.0.0.1 port=@PORT@ user=` + engineUser + ` dbname=postgres replication=database connect_timeout=3"`
+const postgresLocal = `"host=127.0.0.1 port=@PORT@ user=@USER@ dbname=postgres replication=database connect_timeout=3"`
 
 // A primary waits repl-diskless-sync-delay, 5 s unless told otherwise, for
 // more replicas to share the copy it sends; a database has one. A replica
@@ -470,10 +467,6 @@ primary) ;;
 standby)
 	primary="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set} ${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
 	;;
-"")
-	echo "lazycloud: no database role was given: this host's agent is too old to run a database node" >&2
-	exit 78
-	;;
 *)
 	echo "lazycloud: unknown database role: $role" >&2
 	exit 78
@@ -481,7 +474,7 @@ standby)
 esac
 password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}"
 if [ -z "$password" ]; then
-	echo "lazycloud: no engine password was given: this host's agent is too old to run a database node" >&2
+	echo "lazycloud: the engine password was not given" >&2
 	exit 78
 fi
 credentials="${LAZYCLOUD_DATABASE_CREDENTIALS:-}"
@@ -575,7 +568,7 @@ if [ "$primary" = 1 ] && [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
 fi
 ` + postgresUpstream + `
 ` + postgresSlot + postgresOnPrimary + `
-state=$(PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
+state=$(PGPASSWORD="${@PASSWORD@:-}" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
 	-v primary="$primary" -v names="$names" -v upstream="$upstream" -v holds="$holds" ` + postgresLocal + ` <<'SQL'
 with engine as (
 	select pg_is_in_recovery() as recovering,
@@ -611,7 +604,7 @@ printf '%s\n' "$state"
 `
 
 const postgresOnPrimary = `on_primary() {
-	PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 "${upstream}user=` + engineUser + ` dbname=postgres connect_timeout=2" -c "$1"
+	PGPASSWORD="${@PASSWORD@:-}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 "${upstream}user=@USER@ dbname=postgres connect_timeout=2" -c "$1"
 }
 `
 
@@ -627,7 +620,7 @@ fi
 
 ` + postgresMark + `
 sql() {
-	PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
+	PGPASSWORD="${@PASSWORD@:-}" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
 }
 
 ` + postgresCredentials + `
@@ -676,7 +669,7 @@ else
 			mv -f ` + postgresBarrier + `.new ` + postgresBarrier + `
 		fi
 	fi
-	credentials
+	@CREDENTIALS@
 fi
 if [ "$(cat "$marker" 2> /dev/null)" != "$role $epoch" ]; then
 	mark "$role"
@@ -692,8 +685,8 @@ fi
 const postgresCredentials = `admin() {
 	local db=$1
 	shift
-	PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
-		psql -XAtqw -v ON_ERROR_STOP=1 -h 127.0.0.1 -p @PORT@ -U ` + engineUser + ` "$@"
+	PGPASSWORD="${@PASSWORD@:-}" PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
+		psql -XAtqw -v ON_ERROR_STOP=1 -h 127.0.0.1 -p @PORT@ -U @USER@ "$@"
 }
 
 credentials() {
@@ -744,7 +737,7 @@ SQL
 }
 `
 
-const valkeyStatus = `VALKEYCLI_AUTH="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
+const valkeyStatus = `VALKEYCLI_AUTH="${@PASSWORD@:-}" valkey-cli -e --user @USER@ -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
 	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
 $1 == "role" { role = $2 == "master" ? "primary" : "standby" }
 $1 == "master_link_status" { connected = $2 == "up" }
@@ -769,9 +762,9 @@ END {
 // apply leaves it and names its credential failed. ACL SETUSER keeps the
 // sessions of a user it changes and ACL DELUSER ends them.
 const valkeyApply = `set -eu
-password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:?the engine password is not set}"
+password="${@PASSWORD@:?the password the node signs in with is not set}"
 cli() {
-	VALKEYCLI_AUTH="$password" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ "$@"
+	VALKEYCLI_AUTH="$password" valkey-cli -e --user @USER@ -h 127.0.0.1 -p @PORT@ "$@"
 }
 ` + valkeyPermissions + `
 case "${LAZYCLOUD_DATABASE_ROLE:?the database role is not set}" in
@@ -779,7 +772,7 @@ primary) cli replicaof no one > /dev/null ;;
 standby)
 	primary_host="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set}"
 	primary_port="${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
-	cli config set masteruser ` + engineUser + ` > /dev/null
+	cli config set masteruser @USER@ > /dev/null
 	printf '%s' "$password" | cli -x config set masterauth > /dev/null
 	cli replicaof "$primary_host" "$primary_port" > /dev/null
 	;;
@@ -828,7 +821,7 @@ type engine struct {
 	major      int32
 	image      string
 	stopSignal string
-	probe      func(port string) []string
+	probe      func(port string, as signIn) []string
 	shell      string
 	status     string
 	apply      string
@@ -884,7 +877,7 @@ func engineNamed(name apitypes.DatabaseEngine) (engine, error) {
 		return engine{
 			name: name, port: postgresPort, images: platformimages.PostgresImages(), stopSignal: "INT",
 			shell: "bash", status: postgresStatus, apply: postgresApply, owner: "postgres",
-			probe: func(port string) []string {
+			probe: func(port string, _ signIn) []string {
 				return []string{"sh", "-c", `
 pg_isready -q -h 127.0.0.1 -p ` + port + `
 case $? in
@@ -899,9 +892,13 @@ esac`}
 		return engine{
 			name: name, port: valkeyPort, images: platformimages.ValkeyImages(), stopSignal: "TERM",
 			shell: "sh", status: valkeyStatus, apply: valkeyApply, owner: "default",
-			probe: func(port string) []string {
+			probe: func(port string, as signIn) []string {
+				auth, user := probeUser, probeUser
+				if as.user != engineUser {
+					auth, user = `"$`+as.variable+`"`, as.user
+				}
 				return []string{"sh", "-c", `
-case "$(VALKEYCLI_AUTH=` + probeUser + ` valkey-cli --user ` + probeUser + ` -h 127.0.0.1 -p ` + port + ` ping 2> /dev/null)" in
+case "$(VALKEYCLI_AUTH=` + auth + ` valkey-cli --user ` + user + ` -h 127.0.0.1 -p ` + port + ` ping 2> /dev/null)" in
 PONG) : > ` + valkeyAnswered + ` ;;
 LOADING*) [ -e ` + valkeyAnswered + ` ] || [ -e ` + valkeyStandby + ` ] ;;
 *) false ;;
@@ -920,18 +917,47 @@ type Runtime struct {
 	Apply      []string
 }
 
+// signIn is the user a node's status, apply and probe sign in as, the
+// environment variable that holds its password, and whether apply
+// reconciles the database's credentials.
+type signIn struct {
+	user, variable string
+	credentials    bool
+}
+
+var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// signInOf reads a release's secrets. A release made before its database
+// took up credentials receives the default credential's password and its
+// engine has no engine user, so its commands sign in as the engine's owner
+// until TakeUpCredentials deploys the node again.
+func (e engine) signInOf(releaseSecrets []string) signIn {
+	for _, name := range releaseSecrets {
+		if strings.HasPrefix(name, secrets.DatabasePrefix) && strings.HasSuffix(name, "_PASSWORD") && secretVariable.MatchString(name) {
+			return signIn{user: e.owner, variable: name}
+		}
+	}
+	return signIn{user: engineUser, variable: "LAZYCLOUD_DATABASE_ENGINE_PASSWORD", credentials: true}
+}
+
 // RuntimeOf returns how a host runs a database of name made at major, for a
-// release that listens on port.
-func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int) (Runtime, error) {
+// release that listens on port and receives releaseSecrets.
+func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, releaseSecrets []string) (Runtime, error) {
 	e, err := engineAt(name, major)
 	if err != nil {
 		return Runtime{}, err
 	}
+	as := e.signInOf(releaseSecrets)
+	credentials := ":"
+	if as.credentials {
+		credentials = "credentials"
+	}
+	replace := strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount, "@USER@", as.user, "@PASSWORD@", as.variable, "@CREDENTIALS@", credentials)
 	command := func(script string) []string {
-		return []string{e.shell, "-c", strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount).Replace(script)}
+		return []string{e.shell, "-c", replace.Replace(script)}
 	}
 	return Runtime{
-		Image: e.image, StopSignal: e.stopSignal, Probe: e.probe(strconv.Itoa(port)),
+		Image: e.image, StopSignal: e.stopSignal, Probe: e.probe(strconv.Itoa(port), as),
 		Status: command(e.status), Apply: command(e.apply),
 	}, nil
 }

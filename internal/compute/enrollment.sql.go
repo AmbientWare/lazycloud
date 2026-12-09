@@ -231,16 +231,17 @@ set session_epoch = session_epoch + 1,
     agent_version = $7,
     agent_updatable = $8,
     agent_rejected_version = $9,
-    peer_address = $10,
-    pod_address = $11,
-    pod_certificate = $12,
+    agent_features = $10::text[],
+    peer_address = $11,
+    pod_address = $12,
+    pod_certificate = $13,
     updating_until = null,
     phase = case when phase = 'joining' then 'ready' else phase end,
     phase_message = case when phase = 'joining' then 'Ready for workloads' else phase_message end,
     phase_at = case when phase = 'joining' then now() else phase_at end,
     last_seen_at = now(),
     updated_at = now()
-where id = $13 and state <> 'retired'
+where id = $14 and state <> 'retired'
 returning session_epoch
 `
 
@@ -254,6 +255,7 @@ type OpenHostSessionParams struct {
 	AgentVersion         string
 	AgentUpdatable       bool
 	AgentRejectedVersion *string
+	AgentFeatures        []string
 	PeerAddress          string
 	PodAddress           *string
 	PodCertificate       []byte
@@ -271,6 +273,7 @@ func (q *Queries) OpenHostSession(ctx context.Context, arg OpenHostSessionParams
 		arg.AgentVersion,
 		arg.AgentUpdatable,
 		arg.AgentRejectedVersion,
+		arg.AgentFeatures,
 		arg.PeerAddress,
 		arg.PodAddress,
 		arg.PodCertificate,

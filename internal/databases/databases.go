@@ -630,6 +630,11 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	if !resize && !grow && !add && !drop {
 		return nil
 	}
+	if resize || add {
+		if err := credentialsTaken(ctx, q, row.ID); err != nil {
+			return err
+		}
+	}
 	admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
 	if c.primary.BlockVolumeID != nil && (grow || add) {
 		admit.VolumeGiB = new(int64(volume) * int64(1+replicas))

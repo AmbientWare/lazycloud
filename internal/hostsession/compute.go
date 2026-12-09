@@ -83,6 +83,13 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	if attempt, err := uuid.Parse(hello.GetSleepAttemptId()); err == nil {
 		open.SleepAttempt = &attempt
 	}
+	for _, feature := range hello.GetFeatures() {
+		switch feature {
+		case hostproto.AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS:
+			open.AgentFeatures = append(open.AgentFeatures, compute.AgentDatabaseCredentials)
+		case hostproto.AgentFeature_AGENT_FEATURE_UNSPECIFIED:
+		}
+	}
 	return open
 }
 

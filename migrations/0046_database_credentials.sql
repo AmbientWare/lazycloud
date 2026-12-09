@@ -71,3 +71,6 @@ end $$;
 
 create trigger database_node_reports_credentials after update on database_node_reports
     referencing old table as old_rows new table as new_rows for each statement execute function observe_database_node_credentials();
+
+-- What the agent's last Hello said its containers can run, by name.
+alter table hosts add column agent_features text[] not null default '{}';

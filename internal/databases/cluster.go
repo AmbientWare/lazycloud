@@ -421,12 +421,36 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 	if err != nil {
 		return false, err
 	}
-	return true, d.deployNode(ctx, tx, c, *next, size)
+	switch err := d.deployNode(ctx, tx, c, *next, size); {
+	case errors.Is(err, ErrCredentialsPending):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
+func credentialsTaken(ctx context.Context, q *Queries, root uuid.UUID) error {
+	sealed, err := q.EnginePassword(ctx, root)
+	if err != nil {
+		return fmt.Errorf("read the engine password of database %s: %w", root, err)
+	}
+	if sealed == nil {
+		return ErrCredentialsPending
+	}
+	return nil
+}
+
+// deployNode refuses a database that has yet to take up credentials: the
+// release it makes runs only on a host whose agent hands a node its
+// credentials, and TakeUpCredentials deploys every node once each host has
+// one.
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size compute.DatabaseSize) error {
 	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
+		return err
+	}
+	if err := credentialsTaken(ctx, d.queries.WithTx(tx), c.root.ID); err != nil {
 		return err
 	}
 	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
