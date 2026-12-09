@@ -627,22 +627,6 @@ func (q *Queries) MarkDatabaseDeleted(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const publicAlias = `-- name: PublicAlias :one
-select (public_id is not null)::bool from pod_addresses where workspace_id = $1 and alias = $2::text
-`
-
-type PublicAliasParams struct {
-	WorkspaceID uuid.UUID
-	Alias       string
-}
-
-func (q *Queries) PublicAlias(ctx context.Context, arg PublicAliasParams) (bool, error) {
-	row := q.db.QueryRow(ctx, publicAlias, arg.WorkspaceID, arg.Alias)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const setPrimary = `-- name: SetPrimary :one
 update databases d
 set primary_id = n.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1

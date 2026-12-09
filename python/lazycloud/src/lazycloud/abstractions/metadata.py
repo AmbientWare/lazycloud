@@ -11,7 +11,7 @@ from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
 from lazycloud._shared.tasks import DEFAULT_RETRYABLE_TASK_STATUS_SEQUENCE, RetryPolicy, TaskStatus
-from lazycloud.abstractions.database import ManagedDatabase, workload_secrets
+from lazycloud.abstractions.database import DatabaseUse, workload_secrets
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.volume import VolumeMount, volume_mounts
 from lazycloud.references import dotted_reference
@@ -85,7 +85,7 @@ class WorkloadOptions:
     env: dict[str, str] = field(default_factory=dict)
     secrets: list[str] = field(default_factory=list)
     volumes: list[VolumeMount] = field(default_factory=list)
-    databases: list[ManagedDatabase] = field(default_factory=list)
+    databases: list[DatabaseUse] = field(default_factory=list)
     docker_enabled: bool = False
     region: str | None = None
     availability_zone: str = ""

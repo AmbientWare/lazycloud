@@ -61,12 +61,6 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
     memory_bytes: 4 * gib,
     volume: { size_gib: 20, target_gib: 20 },
     status: { phase: "ready" },
-    connection: {
-      host: "orders.db.internal",
-      port: 5432,
-      url_secret: "ORDERS_URL",
-      password_secret: "ORDERS_PASSWORD",
-    },
     workload_id: "22222222-2222-4222-8222-222222222222",
     created_at: "2026-09-07T00:00:00Z",
     ...overrides,
@@ -74,17 +68,10 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
 }
 
 function replicated(): Schemas["Database"] {
-  const { connection } = database();
   return database({
-    connection: {
-      ...connection,
-      read_url_secret: "ORDERS_RO_URL",
-      public_url_secret: "ORDERS_PUBLIC_URL",
-    },
     replicas: 1,
     replica_zone: "different",
     sync_state: "sync",
-    read_host: "orders-ro.db.internal",
     nodes: [
       { role: "primary", phase: "ready", zone: "us-east-1a" },
       { role: "standby", phase: "starting", zone: "us-east-1b", streaming: true, lag_bytes: 0 },
@@ -244,20 +231,17 @@ it("a database page reads, follows and changes the database by its id", async ()
   ]);
 });
 
-it("a database page shows each node and the read and public addresses", async () => {
+it("a database page shows each node and the public address", async () => {
   serve(options(), undefined, replicated());
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const nodes = (await screen.findByRole("heading", { name: "Nodes" })).closest("section");
   expect(nodes).toHaveTextContent(/Primary.*us-east-1a.*ready/);
   expect(nodes).toHaveTextContent(/Standby.*us-east-1b.*starting/);
-  expect(screen.getByText("orders-ro.db.internal:5432")).toBeVisible();
-  expect(screen.getByText("ORDERS_RO_URL")).toBeVisible();
 
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect from the internet" }));
 
   expect(await screen.findByText("orders.db.example.test:6432")).toBeVisible();
-  expect(screen.getByText("ORDERS_PUBLIC_URL")).toBeVisible();
 });
 
 it.each([

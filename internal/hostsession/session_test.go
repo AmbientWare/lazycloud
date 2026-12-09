@@ -633,12 +633,6 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		_, engineless := h.startingWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
 			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432}}}`)
 		failing[engineless] = "engine"
-		cacheWS, passwordless := h.startingWith(host, `{"name": "cache", "image": {"python_version": "3.12"},
-			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 6379},
-			        "database": {"engine": "valkey", "size": "small", "durable": false}}}`)
-		cache := dbtest.One[uuid.UUID](t, h.pool, "select workload_id from containers where id = $1", passwordless)
-		dbtest.NewDatabase(t, h.pool, dbtest.Database{Workspace: uuid.UUID(cacheWS), Name: "cache", Engine: "valkey", Workload: &cache})
-		failing[passwordless] = "password"
 		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
 			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
 			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)

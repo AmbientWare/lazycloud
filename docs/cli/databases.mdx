@@ -16,6 +16,7 @@ uv run lazycloud database list
 uv run lazycloud database options
 uv run lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--replicas 0|1] [--replica-zone same|different] [--public] [--wait]
 uv run lazycloud database get NAME
+uv run lazycloud database url NAME [--credential CREDENTIAL] [--read]
 uv run lazycloud database start NAME [--wait]
 uv run lazycloud database stop NAME
 uv run lazycloud database resize NAME SIZE
@@ -29,8 +30,8 @@ uv run lazycloud database delete NAME [-y] [--no-final-backup]
 default, and the replica counts and zones. It also says whether the workspace
 can have a database, and `create` stops with that reason when it can't.
 
-`create` returns while the database starts, and `get` shows its status, its
-address, and the names of its secrets. With `--wait`, `create` and `start`
+`create` returns while the database starts, and `get` shows its status and
+its credentials. With `--wait`, `create` and `start`
 return once the database is ready, or fail with the reason it isn't. `--size`
 is a name from `options` and defaults to `small`. `--disk` is a size in whole
 Gi such as `50Gi`. `--cache` makes a Valkey database with no disk.
@@ -60,9 +61,14 @@ uv run lazycloud database get shop
 ```
 
 For a database with a standby, `get` also lists each node's role, state, and
-zone, whether the standby is streaming and how far it is behind, the sync
-state, and the read address. For a public one it shows the public host and
-port. It prints secret names and never a password.
+zone, whether the standby is streaming and how far it is behind, and the sync
+state. For a public one it shows the public host and port.
+
+`url` prints a credential's URL on the internet, password included, and fits
+a client outside LazyCloud. `--credential` picks a credential other than
+`default`, and `--read` prints the standby's URL. It works only while the
+database is public. Workloads that list the database in `databases=` receive
+its URL as a secret and reach it inside the platform.
 
 `logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
 `-f` follows new ones. `--max-events` stops a follow after that many.
@@ -74,6 +80,27 @@ disk while the database runs. `stop` keeps the disk and the backups, and
 `delete` removes the database, its secrets, and its disk after a prompt that
 `-y` skips. It takes a final backup first. `--no-final-backup` skips that
 backup and removes the database's earlier backups too.
+
+## lazycloud database credential
+
+```bash
+uv run lazycloud database credential list NAME
+uv run lazycloud database credential create NAME CREDENTIAL [--access admin|read_write|read_only]
+uv run lazycloud database credential rotate NAME [CREDENTIAL]
+uv run lazycloud database credential delete NAME CREDENTIAL [-y]
+```
+
+A [credential](/concepts/databases#credentials) is a user with a password of
+its own. `create` defaults to `read_write` access. `rotate` gives a credential,
+`default` when unnamed, a new password, keeps open sessions, and lists the
+workloads whose containers LazyCloud replaces so they start with it. `delete`
+ends the credential's sessions after a prompt that `-y` skips, and is refused
+for `default` and while a deployed workload receives the credential.
+
+```bash
+uv run lazycloud database credential create shop reports --access read_only
+uv run lazycloud database credential rotate shop reports
+```
 
 ## lazycloud database backup
 

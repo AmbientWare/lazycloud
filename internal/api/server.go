@@ -34,7 +34,8 @@ func refusedToContainers(operationID string) bool {
 		"CreateSshCertificate", "ListSshHosts", "SetContainerTtl", "GetContainerNetwork", "SetContainerNetwork",
 		"SnapshotContainer", "CreateFilesystemImage", "OpenContainerShell", "OpenSshTunnel",
 		"GetDatabaseOptions", "ListDatabases", "CreateDatabase", "GetDatabase", "UpdateDatabase", "DeleteDatabase", "StartDatabase", "StopDatabase",
-		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup":
+		"StreamDatabaseLogs", "CreateDatabaseBackup", "ListDatabaseBackups", "GetDatabaseBackup", "DeleteDatabaseBackup",
+		"ListDatabaseCredentials", "CreateDatabaseCredential", "GetDatabaseCredential", "RotateDatabaseCredential", "DeleteDatabaseCredential":
 		return true
 	}
 	return false

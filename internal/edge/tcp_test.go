@@ -322,8 +322,7 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	dbtest.Exec(t, pool, "update workloads set desired_state = 'active' where id = $1", replica.Workload)
 
 	in(func(tx pgx.Tx) error {
-		_, err := execution.UnpublishPodAlias(ctx, tx, identity.WorkspaceID(acme), "orders")
-		return err
+		return execution.UnpublishPodAlias(ctx, tx, identity.WorkspaceID(acme), "orders")
 	})
 	unreachable("after the database is unpublished", public)
 	if got := reached(publicTheirs, podFixturePort); got != theirs.String() {

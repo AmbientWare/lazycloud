@@ -237,52 +237,23 @@ function DatabaseConnect({ database }: { database: Database }) {
 }
 
 function WorkloadConnect({ database }: { database: Database }) {
-  const { connection, read_host: readHost } = database;
+  const handle = database.name.replaceAll("-", "_");
+  const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
   return (
-    <div className="grid min-w-0 gap-4 2xl:grid-cols-2">
-      <div className="min-w-0 space-y-2">
-        <ConnectRow
-          label="Address"
-          value={`${connection.host}:${connection.port}`}
-          copyLabel="address"
-        />
-        {readHost ? (
-          <ConnectRow
-            label="Read address"
-            value={`${readHost}:${connection.port}`}
-            copyLabel="read address"
-          />
-        ) : null}
-        <ConnectRow label="URL secret" value={connection.url_secret} copyLabel="URL secret name" />
-        {connection.read_url_secret ? (
-          <ConnectRow
-            label="Read URL secret"
-            value={connection.read_url_secret}
-            copyLabel="read URL secret name"
-          />
-        ) : null}
-        <ConnectRow
-          label="Password secret"
-          value={connection.password_secret}
-          copyLabel="password secret name"
-        />
-      </div>
-      <div className="min-w-0 space-y-2">
-        <CodeBlock bodyClassName="p-3">
-          {`@app.function(secrets=["${connection.url_secret}"])\ndef query():\n    url = os.environ["${connection.url_secret}"]`}
-        </CodeBlock>
-        <p className="text-xs leading-5 text-muted-foreground">
-          The URL secret holds the full connection URL, password included. The address resolves only
-          inside this workspace's containers.
-          {readHost ? " Reads from the read address can be a moment behind." : null}
-        </p>
-      </div>
+    <div className="min-w-0 space-y-2">
+      <CodeBlock bodyClassName="p-3">
+        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${handle}])\ndef query():\n    url = os.environ[${handle}.url_secret]`}
+      </CodeBlock>
+      <p className="text-xs leading-5 text-muted-foreground">
+        Listing the database in <code>databases=</code> gives the workload its connection URL,
+        password included, at an address that resolves only inside this workspace's containers.
+      </p>
     </div>
   );
 }
 
 function InternetConnect({ database, host }: { database: Database; host: string }) {
-  const { connection, public_port: port, public_read_host: readHost } = database;
+  const { public_port: port, public_read_host: readHost } = database;
   const address = (name: string) => (port === undefined ? name : `${name}:${port}`);
   return (
     <div className="grid min-w-0 gap-4 2xl:grid-cols-2">
@@ -295,24 +266,10 @@ function InternetConnect({ database, host }: { database: Database; host: string 
             copyLabel="public read address"
           />
         ) : null}
-        {connection.public_url_secret ? (
-          <ConnectRow
-            label="URL secret"
-            value={connection.public_url_secret}
-            copyLabel="public URL secret name"
-          />
-        ) : null}
-        {connection.public_read_url_secret ? (
-          <ConnectRow
-            label="Read URL secret"
-            value={connection.public_read_url_secret}
-            copyLabel="public read URL secret name"
-          />
-        ) : null}
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
         Anyone on the internet who has the password can connect to these addresses, over TLS only.
-        The URL secret holds the full connection URL, with the password workloads use.
+        Each credential's URL secret holds its full connection URL.
       </p>
     </div>
   );

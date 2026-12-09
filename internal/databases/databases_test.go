@@ -107,10 +107,11 @@ func TestCreateDeploysTheEngineWithItsSecretsAndVolume(t *testing.T) {
 				*spec.Pod.Database != (apitypes.PodDatabase{Engine: tc.engine, Size: smallest(), Durable: durable}) {
 				t.Fatalf("the active release's pod = %+v on a %s workload, want the database's engine, size and durability", spec.Pod, f.workloadState(db))
 			}
-			password, url := databases.PasswordSecret("orders"), databases.URLSecret("orders")
-			if spec.Secrets == nil || len(*spec.Secrets) != 1 || (*spec.Secrets)[0] != password {
-				t.Fatalf("the release reads secrets %v, want only %s", spec.Secrets, password)
+			if got := pick.Value(spec.Secrets); len(got) != 0 {
+				t.Fatalf("the release reads secrets %v, want none: the engine's passwords come with its node's directive", got)
 			}
+			names := databases.SecretsOf("orders", databases.DefaultCredential)
+			password, url := *names.Password, names.URL
 			values, err := f.secrets.Resolve(t.Context(), f.ws, []string{password, url})
 			if err != nil {
 				t.Fatal(err)
@@ -150,6 +151,9 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		}, want: apitypes.InvalidRequest},
 		{name: "the name ends as the secret of a public address does", request: func(req *databases.CreateRequest) {
 			req.Name = "orders-public"
+		}, want: apitypes.InvalidRequest},
+		{name: "the name holds what parts a database's name from a credential's", request: func(req *databases.CreateRequest) {
+			req.Name = "orders--reports"
 		}, want: apitypes.InvalidRequest},
 		{name: "a public address on a server with no TCP edge", options: []option{withoutTCPEdge}, request: func(req *databases.CreateRequest) {
 			req.Public = true
@@ -303,11 +307,12 @@ func TestRestoreMakesANewDatabaseThatIsNeverFormatted(t *testing.T) {
 	if e := f.Run(restored); e.Format {
 		t.Fatal("a host may format the volume restored from a backup")
 	}
-	values, err := f.secrets.Resolve(t.Context(), f.ws, []string{databases.PasswordSecret("orders"), databases.PasswordSecret("orders-copy")})
+	first, second := *databases.SecretsOf("orders", databases.DefaultCredential).Password, *databases.SecretsOf("orders-copy", databases.DefaultCredential).Password
+	values, err := f.secrets.Resolve(t.Context(), f.ws, []string{first, second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(values) != 2 || values[databases.PasswordSecret("orders")] == values[databases.PasswordSecret("orders-copy")] {
+	if len(values) != 2 || values[first] == values[second] {
 		t.Fatal("the restored database shares its source's password")
 	}
 }

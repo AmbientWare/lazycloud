@@ -7,10 +7,14 @@ from uuid import UUID
 from lazycloud.clients.api import ApiClient, _query, workspace_path
 from lazycloud.contracts.api import (
     ContainerLogEntry,
+    CreateDatabaseCredentialRequest,
     CreateDatabaseRequest,
     Database,
     DatabaseBackup,
     DatabaseBackupPage,
+    DatabaseCredential,
+    DatabaseCredentialPage,
+    DatabaseCredentialRotation,
     DatabaseDeletion,
     DatabaseOptions,
     DatabasePage,
@@ -74,6 +78,38 @@ class DatabasesClient:
             after=after,
             tail=tail,
             follow=follow,
+        )
+
+    def list_credentials(
+        self, database: UUID, *, cursor: str | None = None
+    ) -> DatabaseCredentialPage:
+        return self.api._send(
+            DatabaseCredentialPage,
+            "GET",
+            self._database(database, "credentials"),
+            params=_query(cursor=cursor),
+        )
+
+    def get_credential(self, database: UUID, credential: str) -> DatabaseCredential:
+        return self.api._send(
+            DatabaseCredential, "GET", self._database(database, "credentials", credential)
+        )
+
+    def create_credential(
+        self, database: UUID, request: CreateDatabaseCredentialRequest
+    ) -> DatabaseCredential:
+        return self.api._send(
+            DatabaseCredential, "POST", self._database(database, "credentials"), body=request
+        )
+
+    def delete_credential(self, database: UUID, credential: str) -> None:
+        self.api._send(None, "DELETE", self._database(database, "credentials", credential))
+
+    def rotate_credential(self, database: UUID, credential: str) -> DatabaseCredentialRotation:
+        return self.api._send(
+            DatabaseCredentialRotation,
+            "POST",
+            self._database(database, "credentials", credential, "rotate"),
         )
 
     def create_backup(self, database: UUID) -> DatabaseBackup:

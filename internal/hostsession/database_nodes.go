@@ -30,7 +30,7 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 	report := databases.NodeReport{
 		Sequence: req.GetSequence(), Held: heldDirective(req.GetHeld()),
 		PeerConnected: req.GetPeerConnected(), PeerSync: req.GetPeerSync(), LagBytes: req.GetLagBytes(),
-		Rebuild: req.GetRebuild(),
+		Rebuild: req.GetRebuild(), CredentialsApplied: req.GetCredentialsApplied(), CredentialsFailed: req.GetCredentialsFailed(),
 	}
 	if role, known := nodeRole(req.GetRole()); known && req.GetEngineUp() {
 		report.Role = &role
@@ -40,12 +40,12 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 		return nil, s.nodeError(ctx, err)
 	}
 	if node.Rebuild {
-		answer := directiveMessage(node.Directive)
+		answer := directiveMessage(node)
 		answer.Rebuild = true
 		return answer, nil
 	}
 	if report.Held == nil || *report.Held != node.Directive {
-		return directiveMessage(node.Directive), nil
+		return directiveMessage(node), nil
 	}
 	changed, unsubscribe := s.listener.Subscribe(databases.Channel, node.Database.String())
 	defer unsubscribe()
@@ -56,13 +56,13 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 			return nil, s.nodeError(ctx, err)
 		}
 		if *report.Held != node.Directive {
-			return directiveMessage(node.Directive), nil
+			return directiveMessage(node), nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, s.grpcError(ctx, ctx.Err())
 		case <-hold.C:
-			return directiveMessage(node.Directive), nil
+			return directiveMessage(node), nil
 		case <-changed:
 		}
 	}
@@ -93,16 +93,36 @@ func heldDirective(held *hostproto.DatabaseNodeDirective) *databases.NodeDirecti
 	}
 	return &databases.NodeDirective{
 		Epoch: held.GetEpoch(), Role: role, Sync: held.GetSync(), Standby: held.GetStandby(),
-		PrimaryHost: held.GetPrimaryHost(), PrimaryPort: int(held.GetPrimaryPort()),
+		PrimaryHost: held.GetPrimaryHost(), PrimaryPort: int(held.GetPrimaryPort()), CredentialsVersion: held.GetCredentialsVersion(),
 	}
 }
 
-func directiveMessage(d databases.NodeDirective) *hostproto.DatabaseNodeDirective {
+func directiveMessage(node databases.NodeOrders) *hostproto.DatabaseNodeDirective {
+	d := node.Directive
 	role := hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY
 	if d.Role == databases.RoleStandby {
 		role = hostproto.DatabaseRole_DATABASE_ROLE_STANDBY
 	}
+	held := &hostproto.DatabaseNodeSecrets{
+		EnginePassword: node.Secrets.EnginePassword, Credentials: make([]*hostproto.DatabaseCredential, len(node.Secrets.Credentials)),
+	}
+	for n, c := range node.Secrets.Credentials {
+		held.Credentials[n] = &hostproto.DatabaseCredential{Username: c.Username, Access: accessMessage(c.Access), Verifier: c.Verifier}
+	}
 	return &hostproto.DatabaseNodeDirective{
 		Epoch: d.Epoch, Role: role, Sync: d.Sync, Standby: d.Standby, PrimaryHost: d.PrimaryHost, PrimaryPort: arith.ClampInt32(d.PrimaryPort),
+		CredentialsVersion: d.CredentialsVersion, Secrets: held,
 	}
+}
+
+func accessMessage(access databases.Access) hostproto.DatabaseAccess {
+	switch access {
+	case databases.AccessAdmin:
+		return hostproto.DatabaseAccess_DATABASE_ACCESS_ADMIN
+	case databases.AccessReadWrite:
+		return hostproto.DatabaseAccess_DATABASE_ACCESS_READ_WRITE
+	case databases.AccessReadOnly:
+		return hostproto.DatabaseAccess_DATABASE_ACCESS_READ_ONLY
+	}
+	return hostproto.DatabaseAccess_DATABASE_ACCESS_UNSPECIFIED
 }

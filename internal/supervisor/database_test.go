@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -93,6 +94,7 @@ exec sleep 1000`, e.dir},
 		DatabaseNode: &hostproto.DatabaseNode{
 			Status: []string{"sh", "-c", `{ cat "$0/status.$LAZYCLOUD_DATABASE_EPOCH" 2>/dev/null || cat "$0/status"; } && echo "role=$(cat "$0/role")"`, e.dir},
 			Apply: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE $LAZYCLOUD_DATABASE_EPOCH" >> "$0/applied"
+echo "$LAZYCLOUD_DATABASE_CREDENTIALS" > "$0/credentials"; cat "$0/refuse" 2>/dev/null
 [ "$LAZYCLOUD_DATABASE_ROLE" = "$(cat "$0/role")" ] || exit 75`, e.dir},
 		},
 	}
@@ -254,6 +256,31 @@ func TestDatabaseNodeClaimsASynchronousStandbyOnlyAsSeenUnderTheDirectiveItHolds
 	synced.direct(&hostproto.DatabaseNodeDirective{Epoch: 2, Role: primary, Sync: true})
 	if r := h.nodeCall(t, "the directive of epoch 2", holding(2)).report; r.GetPeerSync() {
 		t.Fatalf("the first report under a directive the engine has not shown a synchronous standby under: %v", r)
+	}
+}
+
+func TestDatabaseNodeReportsTheCredentialsItTookAndNeverEchoesTheirSecrets(t *testing.T) {
+	h, _, engine := startPrimary(t)
+	engine.answers(t)
+	engine.write(t, "refuse", []string{"credential_failed=etl"})
+	h.nodeCall(t, "an engine that answers", func(r *hostproto.DatabaseNodeReport) bool { return r.GetEngineUp() }).direct(&hostproto.DatabaseNodeDirective{
+		Epoch: 1, Role: primary, CredentialsVersion: 3, Secrets: &hostproto.DatabaseNodeSecrets{
+			EnginePassword: "engine-password", Credentials: []*hostproto.DatabaseCredential{
+				{Username: "postgres", Access: hostproto.DatabaseAccess_DATABASE_ACCESS_ADMIN, Verifier: "first-verifier"},
+				{Username: "etl", Access: hostproto.DatabaseAccess_DATABASE_ACCESS_READ_ONLY, Verifier: "second-verifier"},
+			},
+		},
+	})
+	took := h.nodeCall(t, "credentials version 3 taken", func(r *hostproto.DatabaseNodeReport) bool { return r.GetCredentialsApplied() == 3 }).report
+	if took.GetHeld().GetCredentialsVersion() != 3 || took.GetHeld().GetSecrets() != nil || !slices.Equal(took.GetCredentialsFailed(), []string{"etl"}) {
+		t.Fatalf("the report after apply took version 3: %v, want version 3 held without its secrets and etl refused", took)
+	}
+	credentials, err := os.ReadFile(filepath.Join(engine.dir, "credentials"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "postgres admin first-verifier\netl read_only second-verifier\n"; string(credentials) != want {
+		t.Errorf("apply was given credentials %q, want %q", credentials, want)
 	}
 }
 

@@ -18,13 +18,16 @@ import (
 
 var ErrNotNode = errors.New("the container is not a database node on this host")
 
+// NodeDirective names the credentials by their version alone, so two
+// directives compare equal when the node holds the credentials it is sent.
 type NodeDirective struct {
-	Epoch       int64
-	Role        Role
-	Sync        bool
-	Standby     bool
-	PrimaryHost string
-	PrimaryPort int
+	Epoch              int64
+	Role               Role
+	Sync               bool
+	Standby            bool
+	PrimaryHost        string
+	PrimaryPort        int
+	CredentialsVersion int64
 }
 
 type NodeReport struct {
@@ -35,11 +38,27 @@ type NodeReport struct {
 	PeerSync      bool
 	LagBytes      int64
 	Rebuild       bool
+	// CredentialsApplied is the credentials version the node's engine holds
+	// but for the usernames in CredentialsFailed.
+	CredentialsApplied int64
+	CredentialsFailed  []string
+}
+
+type NodeCredential struct {
+	Username string
+	Access   Access
+	Verifier string
+}
+
+type NodeSecrets struct {
+	EnginePassword string
+	Credentials    []NodeCredential
 }
 
 type NodeOrders struct {
 	Database  ID
 	Directive NodeDirective
+	Secrets   NodeSecrets
 	Rebuild   bool
 }
 
@@ -56,7 +75,7 @@ func (d *Databases) containerNode(ctx context.Context, q *Queries, host compute.
 	return row, nil
 }
 
-func orders(row ContainerNodeRow) (NodeOrders, error) {
+func (d *Databases) orders(ctx context.Context, q *Queries, row ContainerNodeRow) (NodeOrders, error) {
 	e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 	if err != nil {
 		return NodeOrders{}, err
@@ -65,14 +84,20 @@ func orders(row ContainerNodeRow) (NodeOrders, error) {
 	if err != nil {
 		return NodeOrders{}, err
 	}
-	directive := NodeDirective{Epoch: row.ClusterEpoch, Role: RoleStandby, PrimaryHost: primary, PrimaryPort: e.port}
+	directive := NodeDirective{
+		Epoch: row.ClusterEpoch, Role: RoleStandby, PrimaryHost: primary, PrimaryPort: e.port, CredentialsVersion: row.CredentialsVersion,
+	}
 	if row.ID == row.PrimaryID {
 		directive.Role = RolePrimary
 		directive.Standby = row.Replicas > 0
 		directive.Sync = row.Replicas > 0 && row.SyncState != nil &&
 			(SyncState(*row.SyncState) == SyncSync || row.StandbyCaughtUp)
 	}
-	return NodeOrders{Database: ID(row.RootID), Directive: directive}, nil
+	held, err := d.nodeSecrets(ctx, q, row.RootID, e)
+	if err != nil {
+		return NodeOrders{}, err
+	}
+	return NodeOrders{Database: ID(row.RootID), Directive: directive, Secrets: held}, nil
 }
 
 func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, container execution.ContainerID) (NodeOrders, error) {
@@ -80,7 +105,7 @@ func (d *Databases) NodeDirective(ctx context.Context, host compute.HostID, cont
 	if err != nil {
 		return NodeOrders{}, err
 	}
-	return orders(row)
+	return d.orders(ctx, d.queries, row)
 }
 
 // ReportNode's transaction holds the database's row lock, so a report, a
@@ -126,7 +151,7 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 		if err != nil {
 			return err
 		}
-		if out, err = orders(after); err != nil {
+		if out, err = d.orders(ctx, q, after); err != nil {
 			return err
 		}
 		out.Rebuild = rebuilds
@@ -170,6 +195,10 @@ func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNo
 	params := StoreNodeReportParams{
 		DatabaseID: node.ID, ContainerID: uuid.UUID(container), Sequence: sequence, Role: (*string)(report.Role),
 		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes, Rebuilds: rebuilds,
+		CredentialsApplied: report.CredentialsApplied, CredentialsFailed: report.CredentialsFailed,
+	}
+	if params.CredentialsFailed == nil {
+		params.CredentialsFailed = []string{}
 	}
 	if standby && !rebuilds && report.Role != nil && *report.Role == RoleStandby && report.PeerConnected {
 		params.StreamedFrom = &node.PrimaryID

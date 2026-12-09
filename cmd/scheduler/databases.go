@@ -35,6 +35,8 @@ func (d *databaseLoops) loops(t ticks) []loop {
 				result, err := d.databases.SettleClusters(ctx, logger)
 				return result.Again, err
 			}),
+		{name: "database_credentials", cadence: cadence{every: t.reconcile}, watch: tracked,
+			pass: steps(d.logger, step{what: "database credentials pass", do: discard(d.databases.TakeUpCredentials)})},
 		{name: "database_backups", cadence: cadence{every: t.reconcile}, watch: tracked,
 			pass: steps(d.logger, step{what: "database backup pass", do: discard(d.databases.TakeBackups)})},
 	}
