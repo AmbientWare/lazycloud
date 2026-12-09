@@ -1,19 +1,15 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { NewButton } from "@/components/shared/NewButton";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
-import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { CollectionAccordion } from "./-components/CollectionAccordion";
 import { DisksTab } from "./-components/DisksTab";
 import { VolumesTab } from "./-components/VolumesTab";
 import { Artifacts } from "@/components/shared/Artifacts";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
-import { countLabel } from "@/lib/format";
-import { volumesQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 import { pickOption } from "@/lib/utils";
 
@@ -54,7 +50,6 @@ export const Route = createFileRoute("/w/$workspace/storage/")({
 
 function StoragePage() {
   const { workspace } = useWorkspace();
-  const volumes = useQuery(volumesQueryOptions(workspace.name));
   const view = Route.useSearch({ select: (search) => search.view as StorageTab });
   const navigate = Route.useNavigate();
   const [creating, setCreating] = useState<Exclude<StorageTab, "artifacts" | "disks"> | null>(null);
@@ -63,12 +58,7 @@ function StoragePage() {
     createView === "volumes" ? "New volume" : createView === "maps" ? "New map" : "New queue";
 
   return (
-    <WorkspacePage
-      title="Storage"
-      description={
-        volumes.data ? <PageFacts items={[countLabel(volumes.data.length, "volume")]} /> : null
-      }
-    >
+    <WorkspacePage title="Storage">
       <section className="panel flex h-full min-h-0 flex-col overflow-hidden rounded-md">
         <Tabs
           value={view}

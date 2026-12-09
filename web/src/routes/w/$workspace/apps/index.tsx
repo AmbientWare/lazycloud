@@ -8,7 +8,6 @@ import { PanelError } from "@/components/shared/PanelError";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
-import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
 import { countLabel, workloadKindLabel } from "@/lib/format";
@@ -37,28 +36,7 @@ function AppsPage() {
   const items = apps.data ?? [];
 
   return (
-    <WorkspacePage
-      title="Apps"
-      pending={apps.isPending}
-      description={
-        apps.data ? (
-          <PageFacts
-            items={[
-              countLabel(items.length, "app"),
-              countLabel(
-                items.reduce((total, item) => total + item.app.workloads, 0),
-                "workload",
-              ),
-              countLabel(
-                items.reduce((total, item) => total + item.app.running_containers, 0),
-                "running container",
-              ),
-            ]}
-          />
-        ) : null
-      }
-      contentClassName="overflow-y-auto pr-1"
-    >
+    <WorkspacePage title="Apps" pending={apps.isPending} contentClassName="overflow-y-auto pr-1">
       {apps.isPending ? (
         <AppCardsSkeleton />
       ) : apps.isError ? (
