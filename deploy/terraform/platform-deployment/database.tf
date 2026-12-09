@@ -10,7 +10,7 @@ resource "planetscale_postgres_branch" "main" {
   region             = var.planetscale_region
   deletion_protected = true
 
-  # PS-10 defaults to 25 connections; database_url's comment budgets these.
+  # database_url's comment budgets these connections.
   parameters = {
     pgconf = {
       max_connections = tostring(var.database_max_connections)
