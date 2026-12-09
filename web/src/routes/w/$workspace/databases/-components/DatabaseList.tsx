@@ -64,25 +64,23 @@ export function DatabaseList({ workspace }: { workspace: string }) {
             />
           )}
           {query.data.length === 0 ? null : (
-            <div className="overflow-x-auto">
-              <Table className="min-w-[60rem] table-fixed text-xs">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Database</TableHead>
-                    <TableHead className="w-28">Engine</TableHead>
-                    <TableHead className="w-40">Size</TableHead>
-                    <TableHead className="w-44">Disk</TableHead>
-                    <TableHead className="w-48">Status</TableHead>
-                    <TableHead className="w-32">Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {query.data.map((database) => (
-                    <DatabaseRow key={database.id} workspace={workspace} database={database} />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <Table className="table-fixed text-xs">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Database</TableHead>
+                  <TableHead className="w-28">Engine</TableHead>
+                  <TableHead className="w-28">Size</TableHead>
+                  <TableHead className="w-28">Disk</TableHead>
+                  <TableHead className="w-36">Status</TableHead>
+                  <TableHead className="w-28">Created</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {query.data.map((database) => (
+                  <DatabaseRow key={database.id} workspace={workspace} database={database} />
+                ))}
+              </TableBody>
+            </Table>
           )}
           {kept.length > 0 ? (
             <section className="border-t border-border">

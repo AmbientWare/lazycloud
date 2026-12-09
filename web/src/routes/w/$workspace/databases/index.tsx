@@ -30,7 +30,7 @@ function DatabasesPage() {
         ) : null
       }
     >
-      <section className="panel h-full min-h-0 overflow-y-auto rounded-md">
+      <section className="panel max-h-full min-h-0 overflow-y-auto rounded-md">
         <DatabaseList key={workspace.name} workspace={workspace.name} />
       </section>
       {creating ? (
