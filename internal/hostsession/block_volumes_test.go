@@ -331,6 +331,9 @@ func TestAGrownBlockVolumeIsResizedOnItsHostUntilAcknowledged(t *testing.T) {
 	})
 	dbtest.Exec(t, h.pool, "with grown as (update block_volumes set size_gib = 40, target_gib = 40 where id = $1) select pg_notify($2, $3)",
 		db.volume, string(database.ChannelHost), uuid.UUID(host).String())
+	if _, err := h.client.ReportBlockVolumeMounted(ctx, &hostproto.ReportBlockVolumeMountedRequest{ContainerId: db.container.String(), Epoch: grant.GetEpoch()}); err != nil {
+		t.Fatal(err)
+	}
 	grown := func(m *hostproto.ServerMessage) bool { return m.GetResizeBlockVolume().GetSizeGib() == 40 }
 	command := next(t, in, grown)
 	if resize := command.GetResizeBlockVolume(); resize.GetContainerId() != db.container.String() || resize.GetEpoch() != grant.GetEpoch() {

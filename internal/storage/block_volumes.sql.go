@@ -409,7 +409,7 @@ const hostBlockVolumes = `-- name: HostBlockVolumes :many
 select v.id, v.holder_container_id as container_id, v.ec2_volume_id, v.size_gib, v.epoch
 from block_volumes v
 where v.attach_host_id = $1 and v.state = 'attached' and v.released_at is null
-  and v.holder_container_id is not null and v.ec2_volume_id is not null
+  and v.holder_container_id is not null and v.ec2_volume_id is not null and v.mounted_at is not null
 order by v.id
 `
 

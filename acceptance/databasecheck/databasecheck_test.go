@@ -161,7 +161,7 @@ func (c *check) ready(id uuid.UUID) apitypes.Database {
 	testkit.EventuallyWithin(c.t, hostWait, "database "+id.String()+" is ready", func() bool {
 		c.must(http.MethodGet, "/databases/"+id.String(), nil, &db)
 		if db.Status.Phase == apitypes.DatabasePhaseFailed {
-			c.t.Fatalf("database %s failed: %+v", db.Name, db.Status)
+			c.t.Fatalf("database %s failed: %s: %s", db.Name, pick.Value(db.Status.Reason), pick.Value(db.Status.Message))
 		}
 		return db.Status.Phase == apitypes.DatabasePhaseReady
 	})
@@ -359,7 +359,7 @@ func (c *check) syncedAnd(id uuid.UUID, what string, also func(apitypes.Database
 		db = apitypes.Database{}
 		c.must(http.MethodGet, "/databases/"+id.String(), nil, &db)
 		if db.Status.Phase == apitypes.DatabasePhaseFailed {
-			c.t.Fatalf("database %s failed: %+v", db.Name, db.Status)
+			c.t.Fatalf("database %s failed: %s: %s", db.Name, pick.Value(db.Status.Reason), pick.Value(db.Status.Message))
 		}
 		if db.Status.Phase != apitypes.DatabasePhaseReady || db.SyncState == nil || *db.SyncState != apitypes.Sync || db.Nodes == nil {
 			return false

@@ -720,7 +720,7 @@ func TestBlockVolumeThatCannotLeaveItsHostRecordsWhy(t *testing.T) {
 	}
 }
 
-func TestBlockVolumeGrowsWhileHeld(t *testing.T) {
+func TestBlockVolumeGrowsOnceItsHolderMountsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -737,6 +737,9 @@ func TestBlockVolumeGrowsWhileHeld(t *testing.T) {
 			host := f.cloudHost(firstInstance)
 			container := f.containerOn(host)
 			grant := f.mustAcquire(host, container)
+			if held, err := f.storage.HostBlockVolumes(t.Context(), host); err != nil || len(held) != 0 {
+				t.Fatalf("before its holder mounts it the host's volumes = %+v, %v, want none to grow", held, err)
+			}
 			f.mounted(host, container, grant)
 			grown := f.volume(f.db.volume).SizeGiB * 2
 			if tc.refusal != "" {
