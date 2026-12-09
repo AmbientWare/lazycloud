@@ -3,9 +3,10 @@
 // Package databasecheck checks managed databases on a running platform
 // whose fleet is real EC2: a database reaches ready on its own host and
 // another workload of the workspace reaches it by name, a stop is clean,
-// data outlives its host, and a backup restores into a new database. It
-// drives the public API only, and ends a database's instance through EC2
-// as a failed machine would. It creates paid hosts, volumes and
+// data outlives its host, a resize moves the volume off a host that still
+// runs, and a backup restores into a new database. It drives the public
+// API only, and ends a database's instance through EC2 as a failed
+// machine would. It creates paid hosts, volumes and
 // snapshots and deletes what it made; run it only with the owner's approval.
 //
 // It needs a platform whose presigned upload URLs and TCP edge this machine
@@ -432,16 +433,7 @@ func (c *check) terminate(instance ec2types.Instance) time.Time {
 		c.t.Fatalf("terminate %s: %v", id, err)
 	}
 	testkit.EventuallyWithin(c.t, hostWait, "EC2 reports "+id+" terminated", func() bool {
-		out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
-		if err != nil {
-			c.t.Fatalf("describe %s: %v", id, err)
-		}
-		for _, r := range out.Reservations {
-			for _, i := range r.Instances {
-				return i.State != nil && i.State.Name == ec2types.InstanceStateNameTerminated
-			}
-		}
-		return false
+		return c.instanceState(id) == ec2types.InstanceStateNameTerminated
 	})
 	return at
 }
@@ -592,6 +584,86 @@ func TestADatabaseOutlivesItsHost(t *testing.T) {
 	t.Logf("the database answered %s after its instance was terminated", time.Since(ended).Round(time.Second))
 	if !slices.Equal(got.Notes, []string{"kept"}) {
 		t.Fatalf("on its new host the database holds %v; want the note written on the lost one", got.Notes)
+	}
+}
+
+func (c *check) volume(db apitypes.Database) ec2types.Volume {
+	c.t.Helper()
+	out, err := c.ec2.DescribeVolumes(c.t.Context(), &ec2.DescribeVolumesInput{Filters: []ec2types.Filter{
+		{Name: aws.String("tag:lazycloud:fleet"), Values: []string{c.fleet}},
+		{Name: aws.String("tag:lazycloud:database"), Values: []string{db.Id.String()}},
+	}})
+	if err != nil {
+		c.t.Fatalf("describe the volume of %s: %v", db.Name, err)
+	}
+	if len(out.Volumes) != 1 {
+		c.t.Fatalf("EC2 holds %d volumes tagged for %s, want one", len(out.Volumes), db.Name)
+	}
+	return out.Volumes[0]
+}
+
+func (c *check) instanceState(id string) ec2types.InstanceStateName {
+	c.t.Helper()
+	out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+	if err != nil {
+		c.t.Fatalf("describe %s: %v", id, err)
+	}
+	for _, r := range out.Reservations {
+		for _, i := range r.Instances {
+			if i.State != nil {
+				return i.State.Name
+			}
+		}
+	}
+	return ""
+}
+
+func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOldHostRuns(t *testing.T) {
+	t.Parallel()
+	c := newCheck(t)
+	db := c.create(apitypes.CreateDatabaseRequest{Name: "move", Engine: new(apitypes.Postgres)})
+	app, functions := c.deploy("postgres", db)
+	c.mustCall(app, functions[0], db, "kept")
+	old, found := c.instance(db)
+	if !found {
+		t.Fatalf("no running instance of fleet %s is tagged for database %s", c.fleet, db.Id)
+	}
+	oldID := aws.ToString(old.InstanceId)
+	moving := time.Now()
+	c.must(http.MethodPatch, "/databases/"+db.Id.String(), apitypes.UpdateDatabaseRequest{Size: new("medium")}, nil)
+
+	var detached time.Duration
+	testkit.EventuallyWithin(t, hostWait, "the volume leaves instance "+oldID, func() bool {
+		v := c.volume(db)
+		if slices.ContainsFunc(v.Attachments, func(a ec2types.VolumeAttachment) bool { return aws.ToString(a.InstanceId) == oldID }) {
+			return false
+		}
+		switch state := c.instanceState(oldID); state {
+		case ec2types.InstanceStateNamePending, ec2types.InstanceStateNameRunning, ec2types.InstanceStateNameStopping, ec2types.InstanceStateNameStopped:
+		default:
+			t.Fatalf("the volume left instance %s only once it was %s; want it detached while the instance still ran", oldID, state)
+		}
+		detached = time.Since(moving)
+		return true
+	})
+	var got answer
+	testkit.EventuallyWithin(t, hostWait, "the resized database answers from a new host", func() bool {
+		c.must(http.MethodGet, "/databases/"+db.Id.String(), nil, &db)
+		now, found := c.instance(db)
+		if db.Size != "medium" || db.Status.Phase != apitypes.DatabasePhaseReady || !found || aws.ToString(now.InstanceId) == oldID {
+			return false
+		}
+		var ok bool
+		got, ok = c.call(app, functions[0], db, "")
+		return ok
+	})
+	t.Logf("the volume left the running host %s after the resize and the database answered after %s",
+		detached.Round(time.Second), time.Since(moving).Round(time.Second))
+	if !slices.Equal(got.Notes, []string{"kept"}) {
+		t.Fatalf("on its new host the database holds %v; want the note written on the old one", got.Notes)
+	}
+	if out := c.engineOutput(db); !strings.Contains(out, cleanShutdown) || strings.Contains(out, crashRecovery) {
+		t.Fatalf("the engine did not shut down cleanly before its volume moved, or recovered from a crash after:\n%s", out)
 	}
 }
 

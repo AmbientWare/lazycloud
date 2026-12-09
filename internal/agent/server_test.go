@@ -785,8 +785,9 @@ type blockGrant struct {
 }
 
 type blockRelease struct {
-	request *hostproto.ReleaseBlockVolumeRequest
-	mounted bool
+	request      *hostproto.ReleaseBlockVolumeRequest
+	mounted      bool
+	exitReported bool
 }
 
 func (s *hostServer) grantBlockVolume(container string, grant blockGrant) {
@@ -838,7 +839,11 @@ func (s *hostServer) ReleaseBlockVolume(_ context.Context, r *hostproto.ReleaseB
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	s.view.fold(func() {
-		s.view.blockReleases = append(s.view.blockReleases, blockRelease{request: r, mounted: mounted})
+		exited := false
+		for _, session := range s.view.sessions {
+			exited = exited || session.containers[r.GetContainerId()].reached(hostproto.ContainerPhase_CONTAINER_PHASE_EXITED) != nil
+		}
+		s.view.blockReleases = append(s.view.blockReleases, blockRelease{request: r, mounted: mounted, exitReported: exited})
 	})
 	return &hostproto.ReleaseBlockVolumeResponse{}, nil
 }

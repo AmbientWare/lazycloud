@@ -32,6 +32,11 @@ type BlockVolumeConfig struct {
 	// recorded as a failure. It must exceed the time compute takes to end a
 	// lost host, or every lost host shows as a failure first.
 	BlockedGrace time.Duration
+	// DetachForceAfter is how long a detach may stay unfinished before it
+	// is forced. A detach starts only once the holder released the volume
+	// or EC2 reported the instance terminated, so forcing it never cuts off
+	// a writer.
+	DetachForceAfter time.Duration
 	// LostAfter is how long EC2 must keep reporting no such volume before
 	// the volume counts as gone. EC2 does not always show a volume it just
 	// created.
@@ -42,7 +47,7 @@ func DefaultBlockVolumeConfig(fleet compute.Fleet) BlockVolumeConfig {
 	return BlockVolumeConfig{
 		Fleet: fleet.Name, AWS: &fleet.AWS, Endpoint: fleet.Endpoints.EC2, Regions: fleet.Regions,
 		ThrottlePause: time.Second, RetryBase: 5 * time.Second, RetryCap: 5 * time.Minute,
-		BlockedGrace: 10 * time.Minute, LostAfter: 10 * time.Minute,
+		BlockedGrace: 10 * time.Minute, LostAfter: 10 * time.Minute, DetachForceAfter: time.Minute,
 	}
 }
 
@@ -69,6 +74,7 @@ const (
 	BlockVolumeAttaching BlockVolumeState = "attaching"
 	BlockVolumeAttached  BlockVolumeState = "attached"
 	BlockVolumeReleased  BlockVolumeState = "released"
+	BlockVolumeDetaching BlockVolumeState = "detaching"
 	BlockVolumeDeleting  BlockVolumeState = "deleting"
 	BlockVolumeLost      BlockVolumeState = "lost"
 )

@@ -29,7 +29,7 @@ func BlockVolumes(t testing.TB) (storage.BlockVolumeConfig, *ec2fake.EC2) {
 	t.Helper()
 	emulator := ec2fake.NewEmulator(t)
 	return storage.BlockVolumeConfig{
-		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour,
+		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour, DetachForceAfter: time.Hour,
 		AWS: &aws.Config{
 			Region:      "us-east-2",
 			Credentials: credentials.NewStaticCredentialsProvider("AKIAPLATFORM0000TEST", "platform-secret", ""),
@@ -86,6 +86,18 @@ func (f *Fleet) Run(db databases.Database) Engine {
 // Place puts the database's container on a new host that holds its volume.
 func (f *Fleet) Place(db databases.Database) Engine {
 	f.T.Helper()
+	e, err := f.TryPlace(db)
+	if err != nil {
+		f.T.Fatalf("acquire: %v", err)
+	}
+	return e
+}
+
+// TryPlace puts the database's container on a new host and asks storage
+// for its volume until the passes settle, and returns why storage still
+// refuses it.
+func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
+	f.T.Helper()
 	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
 	host := dbtest.One[uuid.UUID](f.T, f.Pool, `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id, agent_features)
@@ -112,11 +124,11 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`,
 			f.Pass()
 		}
 		if err != nil {
-			f.T.Fatalf("acquire: %v", err)
+			return e, err
 		}
 		e.Epoch, e.Format = grant.Epoch, grant.FormatAllowed
 	}
-	return e
+	return e, nil
 }
 
 // Serve reports the engine's volume mounted and its container ready.
@@ -135,9 +147,10 @@ func (f *Fleet) StopContainer(e Engine) {
 	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, e.Container)
 }
 
-// End stops the engine's container, releases its volume and terminates its
-// host.
-func (f *Fleet) End(e Engine) {
+// Release stops the engine's container and releases its volume, as its
+// host does once the container exited and the filesystem is unmounted. The
+// host keeps running.
+func (f *Fleet) Release(e Engine) {
 	f.T.Helper()
 	f.StopContainer(e)
 	if e.Durable {
@@ -146,8 +159,36 @@ func (f *Fleet) End(e Engine) {
 		}
 	}
 	f.Passes()
+}
+
+// Drain ends the engine's host the way compute ends one it no longer
+// needs: no longer bound to serve, its instance still running.
+func (f *Fleet) Drain(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `update hosts set phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
+}
+
+// Lose records the engine's host lost and its container stopped by the
+// server, without a word from the host.
+func (f *Fleet) Lose(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'host_lost', stopped_at = now() where id = $1`, e.Container)
+	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'lost', phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
+}
+
+// Terminate records the engine's host instance terminated, in EC2 and as
+// compute sees it.
+func (f *Fleet) Terminate(e Engine) {
+	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'retired', phase = 'terminating', instance_terminated_at = now() where id = $1`, uuid.UUID(e.Host))
 	f.EC2.Set(e.Instance, func(i *ec2fake.Instance) { i.State = "terminated" })
 	f.EC2.Settle()
 	f.Passes()
+}
+
+// End releases the engine's volume and terminates its host.
+func (f *Fleet) End(e Engine) {
+	f.T.Helper()
+	f.Release(e)
+	f.Terminate(e)
 }
