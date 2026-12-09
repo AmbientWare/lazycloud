@@ -72,6 +72,9 @@ type Config struct {
 	ServedRelease string
 	// Fleet is the platform's AWS capacity.
 	Fleet Fleet
+	// SessionPool holds the networks lock, a session advisory lock;
+	// EnsureNetworks and connection cleanup need it.
+	SessionPool *pgxpool.Pool
 }
 
 // Compute is the compute owner.

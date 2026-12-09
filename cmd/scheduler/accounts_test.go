@@ -149,7 +149,7 @@ func newDeletion(t *testing.T) (*pgxpool.Pool, *identity.Identity, *execution.Ex
 	logger := slog.New(slog.DiscardHandler)
 	ident := identity.NewIdentity(pool, identity.Config{})
 	exec := execution.NewExecution(pool)
-	comp := compute.NewCompute(pool, nil, compute.Config{})
+	comp := compute.NewCompute(pool, nil, compute.Config{SessionPool: pool})
 	store := storage.NewStorage(pool, storagetest.Config(t), comp)
 	bill := billing.NewBilling(pool, billing.Config{SessionPool: pool}, logger)
 	loops := &accountLoops{
