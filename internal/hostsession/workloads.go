@@ -53,7 +53,7 @@ func (s *Server) podWorkload(ctx context.Context, start execution.StartCommand) 
 			return nil, err
 		}
 		out.Database = true
-		out.DatabaseNode = &hostproto.DatabaseNode{Status: engine.Status, Apply: engine.Apply}
+		out.DatabaseNode = &hostproto.DatabaseNode{Status: engine.Status, Apply: engine.Apply, EngineUid: engine.EngineUID, PlatformUid: engine.PlatformUID}
 		out.StopSignal = engine.StopSignal
 		out.StopGraceSeconds = int32(execution.DatabaseStopGrace.Seconds())
 		out.Health = &hostproto.HealthCheck{
@@ -121,7 +121,7 @@ func databaseRuntimeOf(start execution.StartCommand) (databases.Runtime, error) 
 	if len(ports) == 0 {
 		return databases.Runtime{}, &databaseSpecError{reason: "the database's release names no port its engine listens on"}
 	}
-	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0], pick.Value(spec.Secrets))
+	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0], start.Database.EngineUID)
 	switch {
 	case errors.Is(err, databases.ErrNoEngineImage):
 		return databases.Runtime{}, &databaseSpecError{reason: fmt.Sprintf(

@@ -54,6 +54,8 @@ type DatabaseStart struct {
 	Engine       apitypes.DatabaseEngine
 	MajorVersion int32
 	HasVolume    bool
+	// EngineUID is the uid the database's engine runs as.
+	EngineUID uint32
 	// HostType is the host's instance type and Volume the IO its volume is
 	// provisioned for, which bound the node's io.max.
 	HostType string
@@ -107,7 +109,8 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 			memoryLimit = memory
 			db = &DatabaseStart{
 				Engine: apitypes.DatabaseEngine(row.DatabaseEngine), MajorVersion: row.DatabaseMajorVersion, HasVolume: row.DatabaseVolume,
-				HostType: row.HostInstanceType, Volume: compute.IOLimit{IOPS: row.VolumeIops, BytesPerSecond: row.VolumeThroughput << 20},
+				EngineUID: uint32(row.DatabaseEngineUid), //nolint:gosec // The sequence that hands engine uids out keeps them between 1048577 and 2097151.
+				HostType:  row.HostInstanceType, Volume: compute.IOLimit{IOPS: row.VolumeIops, BytesPerSecond: row.VolumeThroughput << 20},
 			}
 		}
 		out.Start = append(out.Start, StartCommand{

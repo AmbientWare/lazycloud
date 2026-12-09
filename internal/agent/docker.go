@@ -125,6 +125,13 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: runtime, Target: containerRuntimeDir, ReadOnly: true})
 	}
 	mounts = append(mounts, cacheMounts...)
+	if spec.GetPod().GetDatabase() {
+		identity, err := c.databaseIdentity(spec.GetPod().GetDatabaseNode())
+		if err != nil {
+			return err
+		}
+		mounts = append(mounts, identity...)
+	}
 	workingDir, user := containerWorkspace, ""
 	var capAdd, securityOpt []string
 	if spec.GetPod().GetDevbox() {

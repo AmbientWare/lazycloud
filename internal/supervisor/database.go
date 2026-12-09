@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -289,8 +290,10 @@ func (n *databaseNode) apply(ctx context.Context, directive *hostproto.DatabaseN
 
 func withoutSecrets(out string, held *hostproto.DatabaseNodeSecrets) string {
 	pairs := []string{}
-	if p := held.GetEnginePassword(); p != "" {
-		pairs = append(pairs, p, Redacted)
+	for _, p := range []string{held.GetEnginePassword(), held.GetReplicationPassword()} {
+		if p != "" {
+			pairs = append(pairs, p, Redacted)
+		}
 	}
 	for _, c := range held.GetCredentials() {
 		if c.GetVerifier() != "" {
@@ -313,6 +316,9 @@ func (n *databaseNode) run(ctx context.Context, command []string, timeout time.D
 	}
 	cmd.WaitDelay = outputDrainGrace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if uid := n.pod.GetDatabaseNode().GetPlatformUid(); int(uid) != os.Getuid() {
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: uid, Groups: []uint32{}}
+	}
 	if err := n.sup.children.start(cmd); err != nil {
 		return err.Error(), failedExit
 	}
@@ -351,6 +357,7 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 	}
 	return append(containerEnvironment(),
 		"LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+directive.GetSecrets().GetEnginePassword(),
+		"LAZYCLOUD_DATABASE_REPLICATION_PASSWORD="+directive.GetSecrets().GetReplicationPassword(),
 		"LAZYCLOUD_DATABASE_CREDENTIALS="+strings.Join(credentials, "\n"),
 		"LAZYCLOUD_DATABASE_REBUILD="+may,
 		"LAZYCLOUD_DATABASE_STANDBY="+standby,

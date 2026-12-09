@@ -1073,9 +1073,9 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 
 	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = true })
 	primarySession := primaryHost.session()
-	primary := primaryHost.podCommand(&hostproto.PodWorkload{
-		Command: []string{"python3", "-m", "http.server", "--bind", "127.0.0.1", "8000"}, Ports: []int32{8000}, Database: true,
-	})
+	pod := databasePod("python3", "-m", "http.server", "--bind", "127.0.0.1", "8000")
+	pod.Ports = []int32{8000}
+	primary := primaryHost.podCommand(pod)
 	primaryID := primary.GetStart().GetContainerId()
 	primarySession.send(t, primary)
 	primarySession.phase(t, primaryID, hostproto.ContainerPhase_CONTAINER_PHASE_READY)

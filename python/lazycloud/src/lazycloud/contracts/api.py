@@ -989,7 +989,7 @@ class DatabaseCredential(APIModel):
     name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
     access: DatabaseCredentialAccess
     default: Annotated[
-        bool, Field(description="The engine's own user; it is rotated and never deleted.")
+        bool, Field(description="The database's first user; it is rotated and never deleted.")
     ]
     username: Annotated[str, Field(description="The user the engine knows the credential by.")]
     state: DatabaseCredentialState

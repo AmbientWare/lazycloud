@@ -76,16 +76,3 @@ join lateral (
 ) serving on true
 left join database_node_reports rep on rep.database_id = n.id and rep.container_id = serving.id
 where root.id = @id;
-
--- name: DatabasesWithoutCredentials :many
-select d.id, d.workspace_id
-from databases d
-where d.replica_of is null and d.deleted_at is null and d.id > @after
-  and not exists (select 1 from database_credentials c where c.database_id = d.id and c.is_default)
-  and not exists (select 1 from databases n
-                  join containers c on c.workload_id = n.workload_id and c.state in ('pending', 'starting', 'ready')
-                  join hosts h on h.id = coalesce(c.host_id, c.capacity_host_id)
-                  where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null and h.state <> 'retired'
-                    and not @feature::text = any(h.agent_features))
-order by d.id
-limit @max_rows;

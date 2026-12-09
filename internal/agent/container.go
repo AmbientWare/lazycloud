@@ -321,6 +321,10 @@ func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, database
 		return errDatabaseOnGeneralHost
 	case !database && databaseHost:
 		return errWorkloadOnDatabaseHost
+	case database:
+		if err := databaseIdentityRefusal(spec.GetPod().GetDatabaseNode()); err != nil {
+			return err
+		}
 	}
 	if spec.GetDocker() && dockerRefusal != "" {
 		return errors.New(dockerRefusal)

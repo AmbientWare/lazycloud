@@ -4113,9 +4113,13 @@ func (x *PodWorkload) GetDatabaseNode() *DatabaseNode {
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
 // LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
 // LAZYCLOUD_DATABASE_STANDBY (1 or 0), LAZYCLOUD_DATABASE_REBUILD (1 or 0),
-// LAZYCLOUD_DATABASE_ENGINE_PASSWORD and LAZYCLOUD_DATABASE_CREDENTIALS, one
-// "username access verifier" line per credential, and gives status and apply
-// the same variables.
+// LAZYCLOUD_DATABASE_ENGINE_PASSWORD, LAZYCLOUD_DATABASE_REPLICATION_PASSWORD
+// and LAZYCLOUD_DATABASE_CREDENTIALS, one "username access verifier" line per
+// credential, and gives status and apply the same variables.
+// The command starts as root and runs the engine as engine_uid. The agent
+// names engine_uid "engine" and platform_uid "lazycloud" in the container's
+// /etc/passwd and /etc/group, which hold no other users but root and nobody,
+// and refuses a node whose uids are zero or equal.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -4131,7 +4135,15 @@ type DatabaseNode struct {
 	// engine must stop and the pod's command run again to match it. Exit 0
 	// means the engine holds the directive's credentials but those named in
 	// credential_failed=<username> lines.
-	Apply         []string `protobuf:"bytes,2,rep,name=apply,proto3" json:"apply,omitempty"`
+	Apply []string `protobuf:"bytes,2,rep,name=apply,proto3" json:"apply,omitempty"`
+	// The uid the engine runs as and owns its data with: the server gives each
+	// database its own, from 1048577 to 2097151, above every uid an image or
+	// a distribution assigns. A host that remaps user namespaces maps
+	// container ids up to 2097151.
+	EngineUid uint32 `protobuf:"varint,3,opt,name=engine_uid,json=engineUid,proto3" json:"engine_uid,omitempty"`
+	// The uid status and apply run as, with no supplementary groups, so the
+	// engine cannot read the passwords in their environment.
+	PlatformUid   uint32 `protobuf:"varint,4,opt,name=platform_uid,json=platformUid,proto3" json:"platform_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4178,6 +4190,20 @@ func (x *DatabaseNode) GetApply() []string {
 		return x.Apply
 	}
 	return nil
+}
+
+func (x *DatabaseNode) GetEngineUid() uint32 {
+	if x != nil {
+		return x.EngineUid
+	}
+	return 0
+}
+
+func (x *DatabaseNode) GetPlatformUid() uint32 {
+	if x != nil {
+		return x.PlatformUid
+	}
+	return 0
 }
 
 // DatabaseNodeDirective is what the server wants of a database node.
@@ -4302,13 +4328,16 @@ func (x *DatabaseNodeDirective) GetSecrets() *DatabaseNodeSecrets {
 
 type DatabaseNodeSecrets struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The password of the engine's own user, which status, apply and
-	// replication sign in as.
+	// The password of the platform's own user, which status and apply sign in
+	// as over the engine's local socket.
 	EnginePassword string `protobuf:"bytes,1,opt,name=engine_password,json=enginePassword,proto3" json:"engine_password,omitempty"`
 	// Every credential the engine must hold, and no other.
-	Credentials   []*DatabaseCredential `protobuf:"bytes,2,rep,name=credentials,proto3" json:"credentials,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Credentials []*DatabaseCredential `protobuf:"bytes,2,rep,name=credentials,proto3" json:"credentials,omitempty"`
+	// The password a standby streams from its primary with. The engine holds
+	// it, so it signs in to nothing else.
+	ReplicationPassword string `protobuf:"bytes,3,opt,name=replication_password,json=replicationPassword,proto3" json:"replication_password,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *DatabaseNodeSecrets) Reset() {
@@ -4353,6 +4382,13 @@ func (x *DatabaseNodeSecrets) GetCredentials() []*DatabaseCredential {
 		return x.Credentials
 	}
 	return nil
+}
+
+func (x *DatabaseNodeSecrets) GetReplicationPassword() string {
+	if x != nil {
+		return x.ReplicationPassword
+	}
+	return ""
 }
 
 type DatabaseCredential struct {
@@ -9130,10 +9166,13 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"stopSignal\x12,\n" +
 	"\x12stop_grace_seconds\x18\t \x01(\x05R\x10stopGraceSeconds\x12\x1a\n" +
 	"\bdatabase\x18\v \x01(\bR\bdatabase\x12D\n" +
-	"\rdatabase_node\x18\f \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"<\n" +
+	"\rdatabase_node\x18\f \x01(\v2\x1f.lazycloud.host.v1.DatabaseNodeR\fdatabaseNode\"~\n" +
 	"\fDatabaseNode\x12\x16\n" +
 	"\x06status\x18\x01 \x03(\tR\x06status\x12\x14\n" +
-	"\x05apply\x18\x02 \x03(\tR\x05apply\"\xe3\x02\n" +
+	"\x05apply\x18\x02 \x03(\tR\x05apply\x12\x1d\n" +
+	"\n" +
+	"engine_uid\x18\x03 \x01(\rR\tengineUid\x12!\n" +
+	"\fplatform_uid\x18\x04 \x01(\rR\vplatformUid\"\xe3\x02\n" +
 	"\x15DatabaseNodeDirective\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x03R\x05epoch\x123\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x1f.lazycloud.host.v1.DatabaseRoleR\x04role\x12\x12\n" +
@@ -9143,10 +9182,11 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\arebuild\x18\x06 \x01(\bR\arebuild\x12\x18\n" +
 	"\astandby\x18\a \x01(\bR\astandby\x12/\n" +
 	"\x13credentials_version\x18\b \x01(\x03R\x12credentialsVersion\x12@\n" +
-	"\asecrets\x18\t \x01(\v2&.lazycloud.host.v1.DatabaseNodeSecretsR\asecrets\"\x87\x01\n" +
+	"\asecrets\x18\t \x01(\v2&.lazycloud.host.v1.DatabaseNodeSecretsR\asecrets\"\xba\x01\n" +
 	"\x13DatabaseNodeSecrets\x12'\n" +
 	"\x0fengine_password\x18\x01 \x01(\tR\x0eenginePassword\x12G\n" +
-	"\vcredentials\x18\x02 \x03(\v2%.lazycloud.host.v1.DatabaseCredentialR\vcredentials\"\x97\x01\n" +
+	"\vcredentials\x18\x02 \x03(\v2%.lazycloud.host.v1.DatabaseCredentialR\vcredentials\x121\n" +
+	"\x14replication_password\x18\x03 \x01(\tR\x13replicationPassword\"\x97\x01\n" +
 	"\x12DatabaseCredential\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x129\n" +
 	"\x06access\x18\x02 \x01(\x0e2!.lazycloud.host.v1.DatabaseAccessR\x06access\x12\x1a\n" +

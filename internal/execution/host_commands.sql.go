@@ -577,7 +577,7 @@ select c.id, c.workspace_id, w.name as workspace_name, c.slots, c.cpu_millis, c.
        r.spec, release_mounters(r.spec) as mounters, r.source_sha256, c.purpose, c.command, c.block_network, c.allow_list,
        r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at,
        (d.id is not null)::bool as database, coalesce(d.engine, '')::text as database_engine,
-       coalesce(d.major_version, 0)::integer as database_major_version,
+       coalesce(d.major_version, 0)::integer as database_major_version, coalesce(root.engine_uid, 0)::integer as database_engine_uid,
        (d.block_volume_id is not null)::bool as database_volume, coalesce(h.instance_type, '')::text as host_instance_type,
        coalesce(v.iops, 0)::bigint as volume_iops, coalesce(v.throughput, 0)::bigint as volume_throughput
 from containers c
@@ -586,6 +586,7 @@ join releases r on r.id = c.release_id
 join workloads wl on wl.id = r.workload_id
 join workspaces w on w.id = c.workspace_id
 left join databases d on d.workload_id = r.workload_id
+left join databases root on root.id = coalesce(d.replica_of, d.id)
 left join block_volumes v on v.id = d.block_volume_id
 where c.host_id = $1 and c.state = 'starting'
 order by c.id
@@ -612,6 +613,7 @@ type StartingContainersOnHostRow struct {
 	Database             bool
 	DatabaseEngine       string
 	DatabaseMajorVersion int32
+	DatabaseEngineUid    int32
 	DatabaseVolume       bool
 	HostInstanceType     string
 	VolumeIops           int64
@@ -648,6 +650,7 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 			&i.Database,
 			&i.DatabaseEngine,
 			&i.DatabaseMajorVersion,
+			&i.DatabaseEngineUid,
 			&i.DatabaseVolume,
 			&i.HostInstanceType,
 			&i.VolumeIops,

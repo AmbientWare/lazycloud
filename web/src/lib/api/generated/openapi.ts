@@ -4868,7 +4868,7 @@ export interface components {
         };
         DatabaseCredentialName: string;
         /**
-         * @description admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+         * @description admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
          * @enum {string}
          */
         DatabaseCredentialAccess: "admin" | "read_write" | "read_only";
@@ -4881,7 +4881,7 @@ export interface components {
         DatabaseCredential: {
             name: components["schemas"]["DatabaseCredentialName"];
             access: components["schemas"]["DatabaseCredentialAccess"];
-            /** @description The engine's own user; it is rotated and never deleted. */
+            /** @description The database's first user; it is rotated and never deleted. */
             default: boolean;
             /** @description The user the engine knows the credential by. */
             username: string;

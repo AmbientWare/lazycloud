@@ -355,3 +355,35 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 		t.Fatalf("drained devbox exited %s: %s", code, logs)
 	}
 }
+
+func TestDatabaseStatusAndApplyRunAsThePlatformUidWithNoGroups(t *testing.T) {
+	bin := dockerTest(t)
+	link := testkit.ShortDir(t)
+	if err := os.Chmod(link, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, socket: filepath.Join(link, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4), nodeCalls: make(chan *nodeCall)}}
+	h.listen()
+	t.Cleanup(h.grpc.Stop)
+	name := runContainer(t, "-v", bin+":/opt/lazycloud/bin/supervisor:ro", "-v", link+":/run/lazycloud",
+		"-e", SocketEnv+"=/run/lazycloud/agent.sock", "--entrypoint", "/opt/lazycloud/bin/supervisor", busybox)
+	record := func(file string) []string {
+		return []string{"sh", "-c", `echo "$(id -u) $(id -G)" > /tmp/` + file + `; echo role=primary`}
+	}
+	c := h.accept()
+	c.configurePod(t, &hostproto.PodProcess{
+		WorkingDirectory: "/",
+		Command:          []string{"sh", "-c", `echo "$(id -u) $(id -G)" > /tmp/command; echo engine started; exec sleep 600`},
+		DatabaseNode:     &hostproto.DatabaseNode{Status: record("status"), Apply: record("apply"), EngineUid: 4243, PlatformUid: 4242},
+	}, "")
+	h.nodeCall(t, "before it starts", anyReport).direct(&hostproto.DatabaseNodeDirective{Epoch: 1, Role: primary})
+	for file, want := range map[string]string{"status": "4242 4242", "apply": "4242 4242"} {
+		testkit.Eventually(t, file+" runs as "+want, func() bool {
+			out, _ := docker(t, "exec", name, "cat", "/tmp/"+file)
+			return out == want
+		})
+	}
+	if out, _ := docker(t, "exec", name, "cat", "/tmp/command"); !strings.HasPrefix(out, "0 ") {
+		t.Fatalf("the pod's command runs as %q, want root", out)
+	}
+}

@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -343,7 +341,7 @@ func databaseLive(ctx context.Context, q *Queries, workspace identity.WorkspaceI
 
 var (
 	ErrCredentialNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "credential not found"}
-	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the engine's own user; rotate it instead"}
+	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the database's first user; rotate it instead"}
 	ErrCredentialsPending error = &apitypes.Error{
 		Code: apitypes.Unavailable, Message: "the database's machines are updating before it can change; try again in a few minutes",
 	}
@@ -628,6 +626,15 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 	})
 }
 
+// A standby's engine holds the password it replicates with, so that
+// password is derived one way from the engine password and reveals nothing
+// of it.
+func replicationPassword(enginePassword []byte) string {
+	mac := hmac.New(sha256.New, enginePassword)
+	mac.Write([]byte("replication"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID, e engine) (NodeSecrets, error) {
 	sealed, err := q.EnginePassword(ctx, root)
 	if err != nil {
@@ -644,73 +651,11 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 	if err != nil {
 		return NodeSecrets{}, fmt.Errorf("read the credentials of database %s: %w", root, err)
 	}
-	out := NodeSecrets{EnginePassword: string(password), Credentials: make([]NodeCredential, len(rows))}
+	out := NodeSecrets{
+		EnginePassword: string(password), ReplicationPassword: replicationPassword(password), Credentials: make([]NodeCredential, len(rows)),
+	}
 	for n, row := range rows {
 		out.Credentials[n] = NodeCredential{ID: row.ID, Username: e.username(CredentialName(row.Name)), Access: Access(row.Access), Verifier: row.Verifier}
 	}
 	return out, nil
-}
-
-func (d *Databases) TakeUpCredentials(ctx context.Context, logger *slog.Logger) (int, error) {
-	taken := 0
-	var after uuid.UUID
-	for ctx.Err() == nil {
-		rows, err := d.queries.DatabasesWithoutCredentials(ctx, DatabasesWithoutCredentialsParams{
-			After: after, Feature: string(compute.AgentDatabaseCredentials), MaxRows: passBatch,
-		})
-		if err != nil {
-			return taken, fmt.Errorf("read databases without credentials: %w", err)
-		}
-		for _, row := range rows {
-			switch err := d.takeUpCredentials(ctx, identity.WorkspaceID(row.WorkspaceID), ID(row.ID)); {
-			case err == nil:
-				taken++
-			case ctx.Err() != nil:
-				return taken, err
-			default:
-				logger.WarnContext(ctx, "giving a database its credentials failed", "database", row.ID.String(), "error", err)
-			}
-		}
-		if len(rows) < passBatch {
-			break
-		}
-		after = rows[len(rows)-1].ID
-	}
-	return taken, nil
-}
-
-func (d *Databases) takeUpCredentials(ctx context.Context, workspace identity.WorkspaceID, id ID) error {
-	return d.change(ctx, workspace, id, "give credentials to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		switch _, err := namedCredential(ctx, q, row.ID, DefaultCredential); {
-		case err == nil:
-			return nil
-		case !errors.Is(err, ErrCredentialNotFound):
-			return err
-		}
-		e, err := runnableEngine(row.Engine, row.MajorVersion)
-		if err != nil {
-			return err
-		}
-		_, password, err := d.secrets.Reveal(ctx, workspace, *SecretsOf(row.Name, DefaultCredential).Password)
-		if err != nil {
-			return fmt.Errorf("read the password of database %s: %w", row.Name, err)
-		}
-		if err := d.setUpCredentials(ctx, q, row.ID, e, password); err != nil {
-			return err
-		}
-		c, err := d.cluster(ctx, q, row)
-		if err != nil {
-			return err
-		}
-		for _, n := range c.nodes() {
-			size, err := sizeNamed(n.Size)
-			if err != nil {
-				return err
-			}
-			if err := d.deployNode(ctx, tx, c, n, size); err != nil {
-				return err
-			}
-		}
-		return d.project(ctx, tx, q, row)
-	})
 }

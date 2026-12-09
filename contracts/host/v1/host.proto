@@ -653,9 +653,13 @@ message PodWorkload {
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
 // LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
 // LAZYCLOUD_DATABASE_STANDBY (1 or 0), LAZYCLOUD_DATABASE_REBUILD (1 or 0),
-// LAZYCLOUD_DATABASE_ENGINE_PASSWORD and LAZYCLOUD_DATABASE_CREDENTIALS, one
-// "username access verifier" line per credential, and gives status and apply
-// the same variables.
+// LAZYCLOUD_DATABASE_ENGINE_PASSWORD, LAZYCLOUD_DATABASE_REPLICATION_PASSWORD
+// and LAZYCLOUD_DATABASE_CREDENTIALS, one "username access verifier" line per
+// credential, and gives status and apply the same variables.
+// The command starts as root and runs the engine as engine_uid. The agent
+// names engine_uid "engine" and platform_uid "lazycloud" in the container's
+// /etc/passwd and /etc/group, which hold no other users but root and nobody,
+// and refuses a node whose uids are zero or equal.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -671,6 +675,14 @@ message DatabaseNode {
   // means the engine holds the directive's credentials but those named in
   // credential_failed=<username> lines.
   repeated string apply = 2;
+  // The uid the engine runs as and owns its data with: the server gives each
+  // database its own, from 1048577 to 2097151, above every uid an image or
+  // a distribution assigns. A host that remaps user namespaces maps
+  // container ids up to 2097151.
+  uint32 engine_uid = 3;
+  // The uid status and apply run as, with no supplementary groups, so the
+  // engine cannot read the passwords in their environment.
+  uint32 platform_uid = 4;
 }
 
 enum DatabaseRole {
@@ -704,11 +716,14 @@ message DatabaseNodeDirective {
 }
 
 message DatabaseNodeSecrets {
-  // The password of the engine's own user, which status, apply and
-  // replication sign in as.
+  // The password of the platform's own user, which status and apply sign in
+  // as over the engine's local socket.
   string engine_password = 1;
   // Every credential the engine must hold, and no other.
   repeated DatabaseCredential credentials = 2;
+  // The password a standby streams from its primary with. The engine holds
+  // it, so it signs in to nothing else.
+  string replication_password = 3;
 }
 
 enum DatabaseAccess {

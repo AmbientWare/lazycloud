@@ -48,8 +48,8 @@ type NodeCredential struct {
 }
 
 type NodeSecrets struct {
-	EnginePassword string
-	Credentials    []NodeCredential
+	EnginePassword, ReplicationPassword string
+	Credentials                         []NodeCredential
 }
 
 type NodeOrders struct {

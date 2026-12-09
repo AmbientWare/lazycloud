@@ -191,9 +191,9 @@ those name its read address, its public address, and its credentials.
 
 ## Credentials
 
-Every database has a `default` credential, the engine's own user (`postgres`
-for Postgres, `default` for Valkey) with admin access. Its password is the
-one in `LAZYCLOUD_DB_SHOP_URL`. More credentials give a client a user and
+Every database has a `default` credential, the database's first user
+(`postgres` for Postgres, `default` for Valkey) with admin access. Its
+password is the one in `LAZYCLOUD_DB_SHOP_URL`. More credentials give a client a user and
 password of its own, such as a read-only user for a reporting job:
 
 ```python
@@ -222,6 +222,14 @@ def count_notes() -> int:
 instead of the default credential's secrets. A deploy creates a declared
 credential the database lacks and never changes one that exists. Access is
 `admin`, `read_write` (the default), or `read_only`.
+
+`admin` manages the data but not the server. In Postgres it acts as the
+`postgres` role, which owns the `postgres` database and can create databases
+and roles; it isn't a superuser, so server files, programs, untrusted
+languages, extensions, and server settings are out of reach. In Valkey it
+runs every command except those that change or read the server's
+configuration, load modules, or reach another server, such as `CONFIG`,
+`MODULE`, `DEBUG`, `SAVE`, `REPLICAOF`, `MIGRATE`, `MONITOR`, and `ACL`.
 
 A credential name has lowercase letters, digits, and single underscores,
 starts with a letter, and doesn't end in `_ro` or `_public`. `default`,

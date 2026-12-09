@@ -288,8 +288,8 @@ func (q *Queries) ForgetStreaming(ctx context.Context, id uuid.UUID) error {
 }
 
 const insertReplica = `-- name: InsertReplica :one
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
-select root.workspace_id, $1, $2, $3, root.engine, root.major_version, root.mode, root.id
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of, engine_uid)
+select root.workspace_id, $1, $2, $3, root.engine, root.major_version, root.mode, root.id, null
 from databases root
 where root.id = $4 and root.replica_of is null and root.deleted_at is null
 returning id

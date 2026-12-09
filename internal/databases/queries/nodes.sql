@@ -82,8 +82,8 @@ order by d.id
 limit @max_rows;
 
 -- name: InsertReplica :one
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
-select root.workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), root.engine, root.major_version, root.mode, root.id
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of, engine_uid)
+select root.workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), root.engine, root.major_version, root.mode, root.id, null
 from databases root
 where root.id = @replica_of and root.replica_of is null and root.deleted_at is null
 returning id;

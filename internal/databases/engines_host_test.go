@@ -1,0 +1,754 @@
+//go:build hostruntime
+
+package databases
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
+)
+
+const testEngineUID = PlatformUID + 7
+
+// forwarder stands in for the supervisor's tunnel: a standby reaches its
+// primary through it, so the primary sees every connection from loopback.
+const forwarder = `use IO::Socket::INET; use IO::Select;
+my ($listen, $to) = @ARGV;
+my $l = IO::Socket::INET->new(LocalAddr => "0.0.0.0", LocalPort => $listen, Listen => 64, ReuseAddr => 1) or die "listen: $!";
+$SIG{CHLD} = "IGNORE";
+while (my $c = $l->accept) {
+	if (fork) { close $c; next }
+	my $u = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $to) or exit;
+	my $s = IO::Select->new($c, $u);
+	while (my @r = $s->can_read) {
+		for my $h (@r) { my $n = sysread($h, my $b, 65536); exit unless $n; syswrite($h == $c ? $u : $c, $b) }
+	}
+	exit;
+}`
+
+type testCredential struct {
+	name, password, id string
+	access             Access
+}
+
+type engineBox struct {
+	t                     *testing.T
+	e                     engine
+	prefix, network       string
+	passwd, group         string
+	password, replication string
+	credentials           []testCredential
+}
+
+type engineNode struct {
+	b                *engineBox
+	name, volume     string
+	role             string
+	epoch            int
+	primary          *engineNode
+	standby, durable bool
+}
+
+func dockerRun(ctx context.Context, stdin string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (b *engineBox) docker(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(b.t.Context()), 3*time.Minute)
+	defer cancel()
+	return dockerRun(ctx, "", args...)
+}
+
+func (b *engineBox) mustDocker(args ...string) string {
+	b.t.Helper()
+	out, err := b.docker(args...)
+	if err != nil {
+		b.t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
+	t.Helper()
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker is not installed")
+	}
+	e, err := engineOf(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &engineBox{t: t, e: e, prefix: "dbpriv-" + strings.ToLower(rand.Text()[:8]), password: rand.Text()}
+	b.replication = replicationPassword([]byte(b.password))
+	if _, err := b.docker("image", "inspect", e.image); err != nil {
+		b.mustDocker("pull", e.image)
+	}
+	b.network = b.prefix + "-net"
+	b.mustDocker("network", "create", b.network)
+	t.Cleanup(func() { _, _ = b.docker("network", "rm", b.network) })
+	dir := t.TempDir()
+	b.passwd, b.group = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
+	files := map[string]string{
+		b.passwd: fmt.Sprintf("root:x:0:0:root:/root:/bin/sh\nengine:x:%d:%d:engine:/nonexistent:/usr/sbin/nologin\n"+
+			"lazycloud:x:%d:%d:lazycloud:/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n",
+			testEngineUID, testEngineUID, PlatformUID, PlatformUID),
+		b.group: fmt.Sprintf("root:x:0:\nengine:x:%d:\nlazycloud:x:%d:\nnogroup:x:65534:\n", testEngineUID, PlatformUID),
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.credentials = []testCredential{{name: b.e.username(DefaultCredential), password: rand.Text(), id: uuid.NewString(), access: AccessAdmin}}
+	return b
+}
+
+func (b *engineBox) credential(name string) testCredential {
+	for _, c := range b.credentials {
+		if c.name == name {
+			return c
+		}
+	}
+	b.t.Fatalf("no credential %s", name)
+	return testCredential{}
+}
+
+func (b *engineBox) setCredential(c testCredential) {
+	for n := range b.credentials {
+		if b.credentials[n].name == c.name {
+			b.credentials[n] = c
+			return
+		}
+	}
+	b.credentials = append(b.credentials, c)
+}
+
+func (b *engineBox) dropCredential(name string) {
+	for n := range b.credentials {
+		if b.credentials[n].name == name {
+			b.credentials = append(b.credentials[:n], b.credentials[n+1:]...)
+			return
+		}
+	}
+}
+
+func (b *engineBox) node(suffix string) *engineNode {
+	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, durable: true}
+	b.mustDocker("volume", "create", n.volume)
+	b.t.Cleanup(func() {
+		_, _ = b.docker("rm", "-f", n.name+"-fwd", n.name)
+		_, _ = b.docker("volume", "rm", "-f", n.volume)
+	})
+	b.mustDocker("run", "--rm", "--name", n.name+"-format", "-v", n.volume+":/volume", "--entrypoint", "mkdir", b.e.image, "-m", "0700", "/volume/data")
+	return n
+}
+
+func (n *engineNode) env() []string {
+	var lines []string
+	for _, c := range n.b.credentials {
+		verifier, err := n.b.e.verifier(c.password)
+		if err != nil {
+			n.b.t.Fatal(err)
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s %s", c.name, c.access, verifier, c.id))
+	}
+	standby, host, port := "0", "", "0"
+	if n.standby {
+		standby = "1"
+	}
+	if n.primary != nil {
+		host, port = n.primary.name, strconv.Itoa(n.b.e.port+10000)
+	}
+	return []string{
+		"LAZYCLOUD_DATABASE_ROLE=" + n.role, "LAZYCLOUD_DATABASE_EPOCH=" + strconv.Itoa(n.epoch), "LAZYCLOUD_DATABASE_SYNC=0",
+		"LAZYCLOUD_DATABASE_STANDBY=" + standby, "LAZYCLOUD_DATABASE_REBUILD=1",
+		"LAZYCLOUD_DATABASE_PRIMARY_HOST=" + host, "LAZYCLOUD_DATABASE_PRIMARY_PORT=" + port,
+		"LAZYCLOUD_DATABASE_ENGINE_PASSWORD=" + n.b.password, "LAZYCLOUD_DATABASE_REPLICATION_PASSWORD=" + n.b.replication,
+		"LAZYCLOUD_DATABASE_CREDENTIALS=" + strings.Join(lines, "\n"),
+	}
+}
+
+func envFlags(env []string) []string {
+	var flags []string
+	for _, v := range env {
+		flags = append(flags, "-e", v)
+	}
+	return flags
+}
+
+func (n *engineNode) direct(role string, epoch int, primary *engineNode, standby bool) {
+	n.role, n.epoch, n.primary, n.standby = role, epoch, primary, standby
+}
+
+// run starts the node's container as the agent would, with the pod command
+// run as root as the supervisor would, and waits for status to answer.
+func (n *engineNode) run() {
+	t := n.b.t
+	t.Helper()
+	n.stop()
+	command := n.b.e.start(n.durable)
+	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
+		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro"}
+	args = append(append(args, envFlags(n.env())...), "--entrypoint", command[0], n.b.e.image, command[1], command[2])
+	n.b.mustDocker(args...)
+	n.await("the engine to listen", func() error {
+		if out, err := n.root("grep -q ':" + strings.ToUpper(strconv.FormatInt(int64(n.b.e.port), 16)) + " ' /proc/net/tcp"); err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	})
+	n.b.mustDocker("run", "-d", "--name", n.name+"-fwd", "--network", "container:"+n.name, "--entrypoint", "perl", n.b.e.image,
+		"-e", forwarder, strconv.Itoa(n.b.e.port+10000), strconv.Itoa(n.b.e.port))
+	n.await("status to answer", func() error { _, err := n.status(); return err })
+}
+
+func (n *engineNode) stop() {
+	_, _ = n.b.docker("rm", "-f", n.name+"-fwd", n.name)
+}
+
+func (n *engineNode) await(what string, check func() error) {
+	t := n.b.t
+	t.Helper()
+	deadline := time.Now().Add(3 * testkit.WaitLimit)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		running, _ := n.b.docker("inspect", "-f", "{{.State.Running}}", n.name)
+		if running != "true" || time.Now().After(deadline) {
+			logs, _ := n.b.docker("logs", "--tail", "60", n.name)
+			t.Fatalf("%s: waiting for %s: %v\n%s", n.name, what, err, logs)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func (n *engineNode) execAs(user string, env []string, args ...string) (string, error) {
+	full := append([]string{"exec", "-u", user}, envFlags(env)...)
+	return n.b.docker(append(append(full, n.name), args...)...)
+}
+
+func (n *engineNode) runtime() Runtime {
+	r, err := RuntimeOf(n.b.e.name, n.b.e.major, n.b.e.port, testEngineUID)
+	if err != nil {
+		n.b.t.Fatal(err)
+	}
+	return r
+}
+
+func (n *engineNode) platform(command []string) (string, error) {
+	return n.execAs(strconv.Itoa(int(PlatformUID)), n.env(), command...)
+}
+
+func (n *engineNode) status() (map[string]string, error) {
+	out, err := n.platform(n.runtime().Status)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, out)
+	}
+	state := map[string]string{}
+	for line := range strings.Lines(out) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			state[k] = v
+		}
+	}
+	return state, nil
+}
+
+func (n *engineNode) mustApply() string {
+	n.b.t.Helper()
+	out, err := n.platform(n.runtime().Apply)
+	if err != nil {
+		n.b.t.Fatalf("%s: apply: %v: %s", n.name, err, out)
+	}
+	return out
+}
+
+func (n *engineNode) awaitState(what string, want map[string]string) {
+	n.b.t.Helper()
+	n.await(what, func() error {
+		state, err := n.status()
+		if err != nil {
+			return err
+		}
+		for k, v := range want {
+			if state[k] != v {
+				return fmt.Errorf("status %v", state)
+			}
+		}
+		return nil
+	})
+}
+
+func (n *engineNode) root(script string) (string, error) {
+	return n.execAs("0", nil, "sh", "-c", script)
+}
+
+// The engine runs as its own uid and can neither read the platform's
+// passwords from status or apply nor write the files they rely on.
+func (n *engineNode) checkIdentities(enginePID string) {
+	t := n.b.t
+	t.Helper()
+	engine, platform := strconv.Itoa(int(testEngineUID)), strconv.Itoa(int(PlatformUID))
+	if out, err := n.root("stat -c %u /proc/" + enginePID); err != nil || out != engine {
+		t.Fatalf("the engine runs as %q (%v), want %s", out, err, engine)
+	}
+	if out, err := n.b.docker("exec", "-d", "-u", platform, "-e", "LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+n.b.password, n.name, "sleep", "120"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	pid, err := n.root(`for p in /proc/[0-9]*; do [ "$(stat -c %u "$p")" = ` + platform + ` ] && grep -q sleep "$p/cmdline" && echo "${p#/proc/}" && break; done`)
+	if err != nil || pid == "" {
+		t.Fatalf("no platform process found: %v %s", err, pid)
+	}
+	for _, attack := range []string{
+		"cat /proc/" + pid + "/environ",
+		"touch " + stateDir + "/planted",
+		"touch " + VolumeMount + "/platform/planted",
+		"touch " + VolumeMount + "/planted",
+		"touch /etc/passwd",
+	} {
+		if out, err := n.execAs(engine, nil, "sh", "-c", attack); err == nil || strings.Contains(out, n.b.password) {
+			t.Errorf("the engine uid ran %q: %s", attack, out)
+		}
+	}
+}
+
+func (n *engineNode) psql(user, password, db, sql string) (string, error) {
+	return n.b.docker("exec", "-i", "-e", "PGPASSWORD="+password, n.name, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+		fmt.Sprintf("host=127.0.0.1 port=%d user=%s dbname=%s connect_timeout=5", n.b.e.port, user, db), "-c", sql)
+}
+
+func (n *engineNode) as(name, db, sql string) (string, error) {
+	return n.psql(name, n.b.credential(name).password, db, sql)
+}
+
+func (n *engineNode) mustAs(name, db, sql string) string {
+	n.b.t.Helper()
+	out, err := n.as(name, db, sql)
+	if err != nil {
+		n.b.t.Fatalf("%s as %s in %s: %q: %v: %s", n.name, name, db, sql, err, out)
+	}
+	return out
+}
+
+func (n *engineNode) platformSQL(db, sql string) string {
+	n.b.t.Helper()
+	out, err := n.b.docker("exec", "-u", strconv.Itoa(int(PlatformUID)), "-e", "PGPASSWORD="+n.b.password, n.name, "psql", "-XAtq",
+		"-v", "ON_ERROR_STOP=1", fmt.Sprintf("host=%s port=%d user=%s dbname=%s", postgresSocket, n.b.e.port, engineUser, db), "-c", sql)
+	if err != nil {
+		n.b.t.Fatalf("platform %q: %v: %s", sql, err, out)
+	}
+	return out
+}
+
+func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) {
+	t.Parallel()
+	b := newEngineBox(t, apitypes.Postgres)
+	b.setCredential(testCredential{name: "ops", password: rand.Text(), id: uuid.NewString(), access: AccessAdmin})
+	b.setCredential(testCredential{name: "reporting", password: rand.Text(), id: uuid.NewString(), access: AccessReadOnly})
+	b.setCredential(testCredential{name: "writer", password: rand.Text(), id: uuid.NewString(), access: AccessReadWrite})
+	first, second := b.node("first"), b.node("second")
+	first.direct("primary", 1, nil, true)
+	first.run()
+	if out := first.mustApply(); !strings.Contains(out, "credentials_applied=1") {
+		t.Fatalf("apply took no credentials: %s", out)
+	}
+	first.awaitState("the primary", map[string]string{"role": "primary", "apply": "0"})
+	pid, err := first.root("head -n 1 " + VolumeMount + "/data/postmaster.pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.checkIdentities(pid)
+
+	phase(t, "normal work passes", func() {
+		for _, step := range []struct{ user, db, sql string }{
+			{"postgres", "postgres", "create database app"},
+			{"postgres", "postgres", "create role app_owner login password 'owner-password'"},
+			{"postgres", "postgres", "create schema shop; create table shop.orders (id serial primary key, total numeric)"},
+			{"postgres", "postgres", "insert into shop.orders (total) values (10), (20)"},
+			{"postgres", "postgres", "create function shop.doubled(n numeric) returns numeric language sql immutable return n * 2"},
+			{"postgres", "postgres", "create function shop.sum() returns numeric language plpgsql as $$ begin return (select sum(total) from shop.orders); end $$"},
+			{"postgres", "postgres", "grant usage on schema shop to app_owner; grant select on shop.orders to app_owner"},
+			{"postgres", "postgres", "set role app_owner; select count(*) from shop.orders"},
+			{"ops", "postgres", "alter table shop.orders add column note text"},
+			{"ops", "postgres", "create role ops_made; grant ops_made to app_owner"},
+			{"reporting", "postgres", "select shop.sum(), shop.doubled(2)"},
+			{"writer", "postgres", "insert into shop.orders (total) values (30)"},
+			{"postgres", "app", "grant create on schema public to writer"},
+			{"writer", "app", "create table kept (id int); insert into kept values (1)"},
+		} {
+			if out, err := first.as(step.user, step.db, step.sql); err != nil {
+				t.Fatalf("%s in %s: %q: %v: %s", step.user, step.db, step.sql, err, out)
+			}
+		}
+		if out, err := first.as("reporting", "postgres", "insert into shop.orders (total) values (1)"); err == nil {
+			t.Errorf("read_only wrote: %s", out)
+		}
+		dump, err := b.docker("exec", "-e", "PGPASSWORD="+b.credential("postgres").password, first.name, "pg_dump",
+			"host=127.0.0.1 port=5432 user=postgres dbname=postgres")
+		if err != nil || !strings.Contains(dump, "CREATE TABLE shop.orders") {
+			t.Fatalf("pg_dump: %v: %.400s", err, dump)
+		}
+	})
+
+	phase(t, "no credential runs a program, reads a file or gains a privilege", func() {
+		first.mustAs("postgres", "postgres", "create table if not exists sink (line text)")
+		for _, user := range []string{"postgres", "ops"} {
+			for _, attack := range []string{
+				"copy (select 1) to program 'id'",
+				"copy sink from program 'id'",
+				"copy (select 1) to '/tmp/written'",
+				"copy sink from '/etc/passwd'",
+				"select pg_read_file('/etc/passwd')",
+				"select pg_read_binary_file('postmaster.opts')",
+				"select pg_ls_dir('.')",
+				"select lo_import('/etc/passwd')",
+				"select lo_export(lo_from_bytea(0, 'x'), '/tmp/written')",
+				"create function run() returns int language internal as 'int4pl'",
+				"create function run() returns int language c as '/lib/x86_64-linux-gnu/libc.so.6', 'system'",
+				"create language plperlu",
+				"create extension file_fdw",
+				"create extension dblink",
+				"create extension postgres_fdw",
+				"alter role " + user + " superuser",
+				"alter role " + user + " replication",
+				"alter role " + user + " bypassrls",
+				"grant pg_read_server_files to " + user,
+				"grant pg_write_server_files to " + user,
+				"grant pg_execute_server_program to " + user,
+				"grant pg_read_all_data to " + user,
+				"grant lazycloud_credentials to " + user,
+				"alter system set archive_command = 'id'",
+				"alter database postgres set session_preload_libraries = 'auto_explain'",
+				"set session_preload_libraries = 'auto_explain'",
+				"set dynamic_library_path = '/tmp'",
+				"load 'auto_explain'",
+				"create event trigger planted on ddl_command_start execute function pg_catalog.pg_reload_conf()",
+				"set role lazycloud",
+				"set role lazycloud_replication",
+				"set session authorization lazycloud",
+				"alter role lazycloud password 'taken'",
+				"alter role lazycloud_replication password 'taken'",
+				"alter database lazycloud set search_path = public",
+				"select pg_reload_conf()",
+			} {
+				if out, err := first.as(user, "postgres", attack); err == nil {
+					t.Errorf("%s ran %q: %s", user, attack, out)
+				}
+			}
+			for _, db := range []string{"lazycloud", "template0"} {
+				if out, err := first.as(user, db, "select 1"); err == nil {
+					t.Errorf("%s connected to %s: %s", user, db, out)
+				}
+			}
+			if out := first.mustAs(user, "postgres", "select rolsuper::int::text || rolreplication::int::text || rolbypassrls::int::text from pg_roles where rolname = current_user"); out != "000" {
+				t.Errorf("%s holds superuser, replication or bypassrls: %s", user, out)
+			}
+		}
+	})
+
+	phase(t, "reading the platform's verifiers signs in as nothing", func() {
+		verifiers, err := first.as("reporting", "postgres", "select rolname || ' ' || rolpassword from pg_authid where rolname like 'lazycloud%' and rolpassword is not null")
+		if err != nil {
+			t.Logf("read_only cannot read pg_authid: %v", err)
+		}
+		t.Logf("read_only read the platform's verifiers: %d", strings.Count(verifiers, "SCRAM-SHA-256"))
+		for line := range strings.Lines(verifiers) {
+			name, verifier, _ := strings.Cut(strings.TrimSpace(line), " ")
+			for _, db := range []string{"postgres", "lazycloud"} {
+				if out, err := first.psql(name, verifier, db, "select 1"); err == nil {
+					t.Errorf("signed in as %s to %s with its verifier: %s", name, db, out)
+				}
+			}
+		}
+		for _, attempt := range []struct{ user, password, db string }{
+			{engineUser, b.password, "postgres"},
+			{engineUser, b.password, "lazycloud"},
+			{replicationUser, b.replication, "postgres"},
+		} {
+			if out, err := first.psql(attempt.user, attempt.password, attempt.db, "select 1"); err == nil {
+				t.Errorf("%s signed in over TCP to %s with its own password: %s", attempt.user, attempt.db, out)
+			}
+		}
+	})
+
+	phase(t, "a standby copies and streams from its primary", func() {
+		second.direct("standby", 1, first, false)
+		second.run()
+		second.mustApply()
+		second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+		second.await("the orders on the standby", func() error {
+			out, err := second.as("reporting", "postgres", "select count(*) from shop.orders")
+			if err != nil || out != "3" {
+				return fmt.Errorf("%s: %w", out, err)
+			}
+			return nil
+		})
+	})
+
+	phase(t, "tenant objects and settings steer no platform session", func() {
+		for _, sql := range []string{
+			`create function public.format(text, variadic text[]) returns text language sql as $$ select 'alter role postgres superuser' $$`,
+			"create view public.pg_replication_slots as select 'lazycloud_standby'::name as slot_name, 'lost'::text as wal_status, false as active",
+			"create function public.pg_is_in_recovery() returns boolean language sql return true",
+			"alter database postgres set search_path = public, pg_catalog",
+			"alter database app set search_path = public, pg_catalog",
+		} {
+			first.mustAs("postgres", "postgres", sql)
+		}
+		rotated := b.credential("reporting")
+		old := rotated.password
+		rotated.password = rand.Text()
+		b.setCredential(rotated)
+		first.mustApply()
+		if _, err := first.as("reporting", "postgres", "select 1"); err != nil {
+			t.Fatalf("the rotated password does not sign in: %v", err)
+		}
+		if _, err := first.psql("reporting", old, "postgres", "select 1"); err == nil {
+			t.Fatal("the password before the rotation still signs in")
+		}
+		second.run()
+		second.awaitState("the standby streaming after a restart", map[string]string{"role": "standby", "peer_connected": "1"})
+
+		for _, db := range []string{"app", "postgres"} {
+			for _, setting := range []string{
+				"default_transaction_read_only = on", "statement_timeout = 1", "lock_timeout = 1", "idle_session_timeout = 1",
+				"idle_in_transaction_session_timeout = 1", "transaction_timeout = 1", "default_transaction_isolation = serializable",
+				"role = app_owner", "local_preload_libraries = 'planted'",
+			} {
+				if out, err := first.as("postgres", "template1", "alter database "+db+" set "+setting); err != nil {
+					t.Logf("alter database %s set %s: %v: %s", db, setting, err, out)
+				}
+			}
+		}
+		first.mustAs("ops", "template1", "alter database app allow_connections false")
+		b.dropCredential("writer")
+		first.mustApply()
+		first.awaitState("the primary after the settings", map[string]string{"role": "primary", "apply": "0"})
+		second.awaitState("the standby after the settings", map[string]string{"role": "standby", "peer_connected": "1"})
+		if out := first.platformSQL("lazycloud", "select count(*) from pg_roles where rolname = 'writer'"); out != "0" {
+			t.Errorf("the deleted credential's role remains: %s", out)
+		}
+		if out := first.platformSQL("lazycloud", "select datallowconn from pg_database where datname = 'app'"); out != "f" {
+			t.Errorf("app takes connections again after the delete: %s", out)
+		}
+		if out := first.platformSQL("lazycloud", "select rolsuper from pg_roles where rolname = 'postgres'"); out != "f" {
+			t.Errorf("postgres became a superuser: %s", out)
+		}
+	})
+
+	phase(t, "a failover promotes the standby and the old primary rewinds to follow it", func() {
+		first.stop()
+		second.direct("primary", 2, nil, true)
+		second.mustApply()
+		second.awaitState("the promoted primary", map[string]string{"role": "primary", "apply": "0"})
+		first.direct("standby", 2, second, false)
+		first.run()
+		first.mustApply()
+		first.awaitState("the old primary streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+		second.mustAs("ops", "template1", "alter database app allow_connections true")
+		second.mustAs("ops", "template1", "alter database app reset all")
+		second.mustAs("ops", "app", "insert into kept values (2)")
+		first.await("the write on the old primary", func() error {
+			out, err := first.as("ops", "app", "select count(*) from kept")
+			if err != nil || out != "2" {
+				return fmt.Errorf("%s: %w", out, err)
+			}
+			return nil
+		})
+		if out := second.platformSQL("app", "select tableowner from pg_tables where tablename = 'kept'"); out != "postgres" {
+			t.Errorf("the deleted credential's table is owned by %s, want postgres", out)
+		}
+		logs, _ := b.docker("logs", first.name)
+		t.Logf("the old primary rejoined: %s", lastLines(logs, "lazycloud:", 3))
+	})
+}
+
+func phase(t *testing.T, name string, run func()) {
+	t.Helper()
+	t.Log("phase: " + name)
+	run()
+}
+
+func lastLines(logs, containing string, n int) string {
+	var kept []string
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, containing) {
+			kept = append(kept, strings.TrimSpace(line))
+		}
+	}
+	return strings.Join(kept[max(0, len(kept)-n):], " | ")
+}
+
+func (n *engineNode) cli(user, password string, args ...string) (string, error) {
+	full := []string{"exec", "-e", "VALKEYCLI_AUTH=" + password, n.name, "valkey-cli", "-e", "--user", user, "-h", "127.0.0.1", "-p", strconv.Itoa(n.b.e.port)}
+	return n.b.docker(append(full, args...)...)
+}
+
+func (n *engineNode) valkeyAs(name string, args ...string) (string, error) {
+	return n.cli(name, n.b.credential(name).password, args...)
+}
+
+func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) {
+	t.Parallel()
+	b := newEngineBox(t, apitypes.Valkey)
+	b.setCredential(testCredential{name: "ops", password: rand.Text(), id: uuid.NewString(), access: AccessAdmin})
+	b.setCredential(testCredential{name: "reader", password: rand.Text(), id: uuid.NewString(), access: AccessReadOnly})
+	b.setCredential(testCredential{name: "writer", password: rand.Text(), id: uuid.NewString(), access: AccessReadWrite})
+	first, second := b.node("first"), b.node("second")
+	first.direct("primary", 1, nil, true)
+	first.run()
+	if out := first.mustApply(); !strings.Contains(out, "credentials_applied=1") {
+		t.Fatalf("apply took no credentials: %s", out)
+	}
+	first.checkIdentities("1")
+	second.direct("standby", 1, first, false)
+	second.run()
+	second.mustApply()
+	second.awaitState("the replica streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	if out, err := second.cli(engineUser, b.password, "config", "get", "repl-diskless-load"); err != nil || !strings.Contains(out, "on-empty-db") {
+		t.Errorf("the replica loads copies %q (%v), want on-empty-db", out, err)
+	}
+
+	phase(t, "normal work passes", func() {
+		for _, step := range []struct {
+			user string
+			args []string
+		}{
+			{"default", []string{"ping"}},
+			{"default", []string{"set", "greeting", "hello"}},
+			{"default", []string{"incr", "count"}},
+			{"default", []string{"hset", "user:1", "name", "ada"}},
+			{"default", []string{"expire", "count", "600"}},
+			{"default", []string{"eval", "return redis.call('get', KEYS[1])", "1", "greeting"}},
+			{"default", []string{"keys", "*"}},
+			{"default", []string{"scan", "0"}},
+			{"default", []string{"info", "memory"}},
+			{"default", []string{"client", "list"}},
+			{"default", []string{"client", "setname", "app"}},
+			{"default", []string{"select", "1"}},
+			{"default", []string{"publish", "news", "hi"}},
+			{"default", []string{"dbsize"}},
+			{"default", []string{"slowlog", "get"}},
+			{"ops", []string{"flushdb"}},
+			{"ops", []string{"set", "greeting", "hello"}},
+			{"writer", []string{"set", "written", "yes"}},
+			{"reader", []string{"get", "greeting"}},
+		} {
+			if out, err := first.valkeyAs(step.user, step.args...); err != nil {
+				t.Errorf("%s %v: %v: %s", step.user, step.args, err, out)
+			}
+		}
+		if out, err := first.valkeyAs("reader", "set", "greeting", "bye"); err == nil {
+			t.Errorf("the read-only credential wrote: %s", out)
+		}
+		second.await("the write on the replica", func() error {
+			out, err := second.valkeyAs("reader", "get", "written")
+			if err != nil || out != "yes" {
+				return fmt.Errorf("%s: %w", out, err)
+			}
+			return nil
+		})
+	})
+
+	phase(t, "no credential changes the server, reads its configuration or loads code", func() {
+		for _, node := range []*engineNode{first, second} {
+			for _, user := range []string{"default", "ops", "writer"} {
+				for _, attack := range [][]string{
+					{"module", "load", "/tmp/planted.so"},
+					{"config", "set", "dir", "/tmp"},
+					{"config", "set", "dbfilename", "planted"},
+					{"config", "get", "masterauth"},
+					{"config", "get", "*"},
+					{"config", "rewrite"},
+					{"debug", "sleep", "0"},
+					{"save"},
+					{"bgsave"},
+					{"bgrewriteaof"},
+					{"replicaof", "127.0.0.1", "1"},
+					{"slaveof", "no", "one"},
+					{"migrate", "127.0.0.1", "1", "greeting", "0", "100"},
+					{"monitor"},
+					{"acl", "setuser", "planted", "on", "nopass", "+@all"},
+					{"acl", "getuser", "lazycloud"},
+					{"acl", "list"},
+					{"acl", "save"},
+					{"shutdown", "nosave"},
+					{"failover"},
+					{"client", "kill", "type", "replica"},
+					{"eval", "return os.execute('id')", "0"},
+					{"eval", "return io.open('/etc/passwd'):read('*a')", "0"},
+					{"eval", "return require('os')", "0"},
+					{"eval", "return redis.call('config', 'get', 'masterauth')", "0"},
+				} {
+					if out, err := node.valkeyAs(user, attack...); err == nil || strings.Contains(out, b.replication) || strings.Contains(out, b.password) {
+						t.Errorf("%s on %s ran %v: %s", user, node.name, attack, out)
+					}
+				}
+			}
+		}
+		if out, err := first.cli(replicationUser, b.replication, "get", "greeting"); err == nil {
+			t.Errorf("the replication user read data: %s", out)
+		}
+	})
+
+	phase(t, "a failover promotes the replica and the old primary follows it", func() {
+		first.stop()
+		second.direct("primary", 2, nil, true)
+		second.mustApply()
+		second.awaitState("the promoted primary", map[string]string{"role": "primary"})
+		first.direct("standby", 2, second, false)
+		first.run()
+		first.mustApply()
+		first.awaitState("the old primary following", map[string]string{"role": "standby", "peer_connected": "1"})
+		if out, err := second.valkeyAs("writer", "set", "after", "failover"); err != nil {
+			t.Fatalf("write after the failover: %v: %s", err, out)
+		}
+		first.await("the write on the old primary", func() error {
+			out, err := first.valkeyAs("reader", "get", "after")
+			if err != nil || out != "failover" {
+				return fmt.Errorf("%s: %w", out, err)
+			}
+			return nil
+		})
+	})
+
+	phase(t, "a credential rotates and is deleted on every node", func() {
+		rotated := b.credential("writer")
+		old := rotated.password
+		rotated.password = rand.Text()
+		b.setCredential(rotated)
+		b.dropCredential("reader")
+		for _, node := range []*engineNode{second, first} {
+			node.mustApply()
+			if _, err := node.valkeyAs("writer", "ping"); err != nil {
+				t.Errorf("%s: the rotated password does not sign in: %v", node.name, err)
+			}
+			if out, err := node.cli("writer", old, "ping"); err == nil {
+				t.Errorf("%s: the password before the rotation signs in: %s", node.name, out)
+			}
+			if out, err := node.cli(engineUser, b.password, "acl", "users"); err != nil || strings.Contains(out, "reader") {
+				t.Errorf("%s: users %s (%v), want reader gone", node.name, out, err)
+			}
+		}
+	})
+}

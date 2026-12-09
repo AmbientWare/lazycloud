@@ -779,3 +779,37 @@ func TestDeleteRemovesEveryNodeAndBacksUpThePrimary(t *testing.T) {
 		t.Fatalf("the pass settled %d deleted databases", again.Settled)
 	}
 }
+
+func TestEveryNodeOfADatabaseRunsItsEngineAsAUidNoOtherDatabaseHolds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	owners := map[uint32]databases.ID{}
+	for _, name := range []string{"orders", "events"} {
+		db, err := f.databases.Create(t.Context(), f.ws, databases.CreateRequest{
+			Name: name, Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)), HighAvailability: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range f.nodes(db.ID) {
+			engine := f.Place(databases.Database{ID: n.ID, Workload: n.Workload, Volume: n.Volume})
+			commands, err := f.execution.HostCommands(t.Context(), engine.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := slices.IndexFunc(commands.Start, func(s execution.StartCommand) bool { return uuid.UUID(s.Container) == engine.Container })
+			if at < 0 || commands.Start[at].Database == nil {
+				t.Fatalf("node %s of %s has no database start on its host", n.ID, name)
+			}
+			uid := commands.Start[at].Database.EngineUID
+			if owner, held := owners[uid]; (held && owner != db.ID) || uid <= databases.PlatformUID {
+				t.Fatalf("node %s of %s runs its engine as %d, want a uid above the platform's %d that no other database holds",
+					n.ID, name, uid, databases.PlatformUID)
+			}
+			owners[uid] = db.ID
+		}
+	}
+	if len(owners) != 2 {
+		t.Errorf("the databases' engines run as %v, want one uid for each database", owners)
+	}
+}

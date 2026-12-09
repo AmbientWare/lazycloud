@@ -3873,11 +3873,11 @@ type DatabaseBackupState string
 
 // DatabaseCredential A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet.
 type DatabaseCredential struct {
-	// Access admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+	// Access admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
 	Access    DatabaseCredentialAccess `json:"access"`
 	CreatedAt time.Time                `json:"created_at"`
 
-	// Default The engine's own user; it is rotated and never deleted.
+	// Default The database's first user; it is rotated and never deleted.
 	Default bool `json:"default"`
 
 	// Message Why a failed credential failed, for people.
@@ -3898,7 +3898,7 @@ type DatabaseCredential struct {
 	Username string `json:"username"`
 }
 
-// DatabaseCredentialAccess admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+// DatabaseCredentialAccess admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
 type DatabaseCredentialAccess string
 
 // DatabaseCredentialName defines model for DatabaseCredentialName.

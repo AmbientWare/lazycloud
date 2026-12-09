@@ -132,7 +132,7 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 			if !session.hello.GetDatabaseHost() {
 				t.Fatal("a database host's Hello does not state its role")
 			}
-			start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}, Database: true})
+			start := e.podCommand(databasePod("sleep", "300"))
 			start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 			id := start.GetStart().GetContainerId()
 			e.server.grantBlockVolume(id, blockGrant{
@@ -285,7 +285,7 @@ func TestAnExitedContainerWhoseBlockVolumeCannotBeReleasedStopsReportingReady(t 
 		cfg.blockDevices, cfg.DatabaseHost, cfg.OCIRuntime = volume.byID, true, runtimeRunsc
 	})
 	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}, Database: true})
+	start := e.podCommand(databasePod("sleep", "300"))
 	start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 	id := start.GetStart().GetContainerId()
 	e.server.grantBlockVolume(id, blockGrant{
@@ -318,7 +318,7 @@ func TestAStoppedContainerReleasesItsBlockVolumeUnmountedBeforeItsExitIsReported
 		cfg.blockDevices, cfg.DatabaseHost, cfg.OCIRuntime = volume.byID, true, runtimeRunsc
 	})
 	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sh", "-c", "echo kept > /data/data/marker && sync && sleep 300"}, Database: true})
+	start := e.podCommand(databasePod("sh", "-c", "echo kept > /data/data/marker && sync && sleep 300"))
 	start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 	id := start.GetStart().GetContainerId()
 	e.server.grantBlockVolume(id, blockGrant{

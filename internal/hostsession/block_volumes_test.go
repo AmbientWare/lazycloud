@@ -149,6 +149,11 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 			if node := pod.GetDatabaseNode(); len(node.GetStatus()) == 0 || len(node.GetApply()) == 0 {
 				t.Fatalf("database node %v, want the commands that read and change the engine's role", node)
 			}
+			uid := dbtest.One[int32](t, h.pool, "select engine_uid from databases where id = $1", db.id)
+			if node := pod.GetDatabaseNode(); int64(node.GetEngineUid()) != int64(uid) || node.GetPlatformUid() != databases.PlatformUID {
+				t.Fatalf("database node runs as engine %d and platform %d, want the database's %d and %d",
+					node.GetEngineUid(), node.GetPlatformUid(), uid, databases.PlatformUID)
+			}
 		})
 	}
 }
