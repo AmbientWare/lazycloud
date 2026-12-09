@@ -235,9 +235,8 @@ select d.id, d.workspace_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
   and not exists (select 1 from database_credentials c where c.database_id = d.id and c.is_default)
-  and not exists (select 1 from hosts h join databases n on n.id = h.database_id
-                  where coalesce(n.replica_of, n.id) = d.id and h.state <> 'retired'
-                    and not $2::text = any(h.agent_features))
+  and not exists (select 1 from hosts h
+                  where h.database_pool and h.state <> 'retired' and not $2::text = any(h.agent_features))
 order by d.id
 limit $3
 `

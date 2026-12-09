@@ -247,7 +247,7 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 				if zones, known := in.ZoneTypes[region]; known && !slices.Contains(zones[subnet.ZoneID], t.Name) {
 					continue
 				}
-				if !sold || (gpus > 0) != (t.GPUCount > 0) || t.GPUCount < gpus || (gpus > 0 && !GPUAccepted(need.GPUs, t.GPU)) ||
+				if !sold || t.DatabasePool != need.Database || (gpus > 0) != (t.GPUCount > 0) || t.GPUCount < gpus || (gpus > 0 && !GPUAccepted(need.GPUs, t.GPU)) ||
 					(t.GPU != "" && !in.OwnerPays && !billing.GPUEnabled(t.GPU)) {
 					continue
 				}

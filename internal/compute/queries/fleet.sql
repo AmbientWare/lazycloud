@@ -120,7 +120,7 @@ where cc.id = h.connection_id and cc.phase = 'disconnect_draining' and h.phase =
 
 -- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure, database_id, region, connection_id
+       interruption_at, failure, database_pool, region, connection_id
 from hosts
 where provider = 'aws' and region = @region
   and connection_id is not distinct from sqlc.narg(connection_id)::uuid
@@ -174,7 +174,7 @@ select exists (
 
 -- name: WatchedHosts :many
 select h.id, h.phase, h.phase_message, h.state, h.instance_id, h.launched_at, h.last_seen_at, h.phase_at, h.updating_until,
-       h.stop_requested_at, h.interruption_at, h.failure, h.database_id, h.region, h.connection_id
+       h.stop_requested_at, h.interruption_at, h.failure, h.database_pool, h.region, h.connection_id
 from hosts h
 where h.provider = 'aws' and h.region <> '' and h.instance_id is not null
   and ((h.state in ('online', 'lost') and h.phase not in ('deleted', 'failed', 'requested', 'terminating')

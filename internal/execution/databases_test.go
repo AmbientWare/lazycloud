@@ -182,7 +182,7 @@ func TestADatabaseStartsAgainWhateverEndedItsContainer(t *testing.T) {
 		{
 			name: "its host is lost",
 			end: func(t *testing.T, e *Execution, host uuid.UUID, _ ContainerID) {
-				dbtest.Exec(t, e.pool, `update hosts set market = 'on_demand', database_id = uuidv7(),
+				dbtest.Exec(t, e.pool, `update hosts set market = 'on_demand', database_pool = true,
 last_seen_at = now() - make_interval(secs => $2) where id = $1`, host, (compute.DatabaseLivenessTimeout + time.Minute).Seconds())
 				dbtest.ServingServer(t, e.pool)
 				if err := e.ReleaseLostHosts(t.Context(), slog.New(slog.DiscardHandler)); err != nil {

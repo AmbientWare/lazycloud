@@ -21,7 +21,7 @@ select v.id, v.state, v.ec2_volume_id, v.epoch, v.attach_host_id, v.holder_conta
        v.mounted_at, v.formatted_at, v.source_snapshot_id, v.delete_requested_at, h.state as holder_state, ch.boot_id
 from containers c
 join databases d on d.workload_id = c.workload_id and d.deleted_at is null
-join hosts ch on ch.id = c.host_id and ch.database_id = d.id
+join hosts ch on ch.id = c.host_id and ch.database_pool
 join block_volumes v on v.id = d.block_volume_id
 left join containers h on h.id = v.holder_container_id
 where c.id = @container_id and c.host_id = @host_id and c.state in ('starting', 'ready', 'draining')
@@ -44,7 +44,7 @@ set formatted_at = coalesce(v.formatted_at, now()), mounted_at = now(), holder_b
     wait = null, failure_code = null, failure_message = null, failed_at = null, blocked_at = null, attempts = 0, retry_at = null
 from containers c
 join hosts h on h.id = c.host_id
-join databases d on d.workload_id = c.workload_id and d.id = h.database_id
+join databases d on d.workload_id = c.workload_id and h.database_pool
 where v.holder_container_id = @container_id and v.epoch = @epoch and v.attach_host_id = @host_id
   and v.state = 'attached' and v.released_at is null and d.block_volume_id = v.id and h.boot_id <> ''
   and c.id = v.holder_container_id and c.host_id = v.attach_host_id and c.state <> 'stopped';
@@ -55,7 +55,7 @@ set released_at = coalesce(v.released_at, now()), state = 'released',
     version = v.version + case when v.state = 'attached' then 1 else 0 end
 from containers c
 join hosts h on h.id = c.host_id
-join databases d on d.workload_id = c.workload_id and d.id = h.database_id
+join databases d on d.workload_id = c.workload_id and h.database_pool
 where v.holder_container_id = @container_id and v.epoch = @epoch and v.attach_host_id = @host_id
   and d.block_volume_id = v.id
   and v.state in ('attached', 'released') and c.id = v.holder_container_id and c.host_id = v.attach_host_id
@@ -173,7 +173,7 @@ left join databases d on d.block_volume_id = v.id
 left join lateral (
     select c.host_id
     from containers c
-    join hosts bound on bound.id = c.host_id and bound.database_id = d.id
+    join hosts bound on bound.id = c.host_id and bound.database_pool
     where c.workload_id = d.workload_id and d.deleted_at is null and c.state in ('starting', 'ready')
     order by c.created_at desc
     limit 1

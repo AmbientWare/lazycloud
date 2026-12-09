@@ -70,7 +70,7 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 		}
 	}
 	return OfferInputs{
-		Now: r.now, Catalog: FleetCatalog(), Networks: a.networks, Spot: r.spot, Cooldowns: offerCooldowns(r.cooldowns, a.key()),
+		Now: r.now, Catalog: Catalog(false), Networks: a.networks, Spot: r.spot, Cooldowns: offerCooldowns(r.cooldowns, a.key()),
 		ReportedMemory: r.reported, ZoneHosts: zones, ZoneTypes: r.zoneTypes, StorageRegion: storageRegion, Rates: r.rates,
 		Quotas: vcpuQuotas(r.quotas[a.key()]), ReadBytes: readsByMarket(r.recent[a.key()]), OwnerPays: a.pays,
 	}
@@ -78,14 +78,13 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 
 type fleetRead struct {
 	offerRead
-	atLossSpent    int64
-	pending        []PendingDemandRow
-	targets        map[uuid.UUID]DatabaseHostTargetsRow
-	launchFailures map[uuid.UUID]launchFailures
-	markets        map[string]storedMarket
-	accounts       []account
-	batchWaits     map[string]time.Duration
-	unreadable     []error
+	atLossSpent int64
+	pending     []PendingDemandRow
+	poolStopped map[uuid.UUID]time.Time
+	markets     map[string]storedMarket
+	accounts    []account
+	batchWaits  map[string]time.Duration
+	unreadable  []error
 }
 
 func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.Time) (fleetRead, error) {
@@ -111,21 +110,13 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 	if r.pending, err = q.PendingDemand(ctx, demandBatch); err != nil {
 		return r, fmt.Errorf("read pending demand: %w", err)
 	}
-	targets, err := q.DatabaseHostTargets(ctx)
+	stopped, err := q.PoolHostsStopped(ctx)
 	if err != nil {
-		return r, fmt.Errorf("read what databases ask of their hosts: %w", err)
+		return r, fmt.Errorf("read when database pool hosts last ran a container: %w", err)
 	}
-	r.targets = make(map[uuid.UUID]DatabaseHostTargetsRow, len(targets))
-	for _, t := range targets {
-		r.targets[t.HostID] = t
-	}
-	failures, err := q.DatabaseLaunchFailures(ctx, DatabaseLaunchFailuresParams{WindowSeconds: launchMemory.Seconds()})
-	if err != nil {
-		return r, fmt.Errorf("read database host launch failures: %w", err)
-	}
-	r.launchFailures = make(map[uuid.UUID]launchFailures, len(failures))
-	for _, f := range failures {
-		r.launchFailures[f.DatabaseID] = launchFailures{count: int(f.Failures), last: f.FailedAt}
+	r.poolStopped = make(map[uuid.UUID]time.Time, len(stopped))
+	for _, s := range stopped {
+		r.poolStopped[s.HostID] = s.StoppedAt
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
 		SampleSize: demandBatch, QuietSeconds: p.Batch.Quiet.Seconds(), MaxSeconds: p.Batch.Max.Seconds(),
@@ -259,12 +250,16 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 	var out []pendingGroup
 	var databases []databaseDemand
 	for _, r := range rows {
-		if r.DatabaseID != nil {
+		if r.Database {
 			for n, id := range r.Ids {
-				databases = append(databases, databaseDemand{
-					connection: r.ConnectionID, container: id, database: *r.DatabaseID, size: r.DatabaseSize, since: r.Created[n],
+				d := databaseDemand{
+					connection: r.ConnectionID, container: id, size: r.DatabaseSize, since: r.Created[n],
 					region: r.Region, at: databasePlace{region: r.DatabaseRegion, zone: r.DatabaseZone, avoidZone: r.DatabaseAvoidZone},
-				})
+				}
+				if r.Bought[n] != uuid.Nil {
+					d.bought = &r.Bought[n]
+				}
+				databases = append(databases, d)
 			}
 			continue
 		}

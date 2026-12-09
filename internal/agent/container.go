@@ -70,6 +70,7 @@ type container struct {
 	network        networkState
 	disks          diskSet
 	blockVolume    atomic.Pointer[heldBlockVolume]
+	blockDevice    string
 	resizing       atomic.Bool
 	stopGrace      time.Duration
 	detached       chan struct{}
@@ -308,7 +309,7 @@ func (h *pendingHolder) settle(prepareErr error) {
 
 var (
 	errDatabaseOnGeneralHost  = errors.New("a database container runs only on a database host")
-	errWorkloadOnDatabaseHost = errors.New("a database host runs its database's container and nothing else")
+	errWorkloadOnDatabaseHost = errors.New("a database pool host runs managed databases' containers and nothing else")
 )
 
 func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, databaseHost bool) error {

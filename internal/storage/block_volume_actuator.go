@@ -726,11 +726,19 @@ func (p *volumePass) attach(ctx context.Context, r ActiveBlockVolumesRow, v ec2t
 	return p.calm(ctx, r)
 }
 
-// freeDevice picks a name from the /dev/sd[f-p] range EC2 recommends for
-// data volumes, never /dev/sdf: the node image's own data volume is there.
+// freeDevice picks a name EC2 accepts for an EBS volume on Linux:
+// /dev/sd[g-z], then /dev/xvdb[a-z]. Never /dev/sdf, where the node image's
+// own data volume is. Placement keeps a host within its attachment limit.
 func freeDevice(used map[string]bool) (string, bool) {
-	for c := 'g'; c <= 'p'; c++ {
-		if name := "/dev/sd" + string(c); !used[name] {
+	var names []string
+	for c := 'g'; c <= 'z'; c++ {
+		names = append(names, "/dev/sd"+string(c))
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		names = append(names, "/dev/xvdb"+string(c))
+	}
+	for _, name := range names {
+		if !used[name] {
 			return name, true
 		}
 	}

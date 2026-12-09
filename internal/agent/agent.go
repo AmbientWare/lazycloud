@@ -107,10 +107,9 @@ type Config struct {
 	// OCIRuntime is the Docker runtime name, runc locally and runsc in
 	// production.
 	OCIRuntime string
-	// DatabaseHost makes this the host of one managed database: it runs
-	// database containers only, under runc whatever OCIRuntime says, because
-	// the machine is the tenant boundary there and a database's fsync
-	// failures must reach its engine.
+	// DatabaseHost makes this a database pool host: it runs database
+	// containers only, under runc whatever OCIRuntime says, because a
+	// database's fsync failures must reach its engine.
 	DatabaseHost bool
 	// AllowPrivilegedDocker lets docker_enabled containers run privileged
 	// under a runtime other than runsc. They hold the host kernel's full

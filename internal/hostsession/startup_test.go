@@ -67,7 +67,7 @@ func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.ConvertAtStart(nil, compute.FleetArchitectures())
+	srv.ConvertAtStart(nil, compute.FleetArchitectures(false), nil, compute.FleetArchitectures(true))
 	srv.Wait()
 	t.Cleanup(func() { srv.Shutdown(); srv.Wait() })
 

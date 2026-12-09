@@ -30,6 +30,23 @@ func offerInputs(t *testing.T) OfferInputs {
 	}
 }
 
+func TestArm64PoolTypesAreOfferedOnlyToDatabasesAndDatabasesOnlyThem(t *testing.T) {
+	t.Parallel()
+	in := offerInputs(t)
+	in.OwnerPays = true
+	for _, database := range []bool{false, true} {
+		offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: 1000, MemoryBytes: 2 * gib, Database: database}, false, in)
+		if len(offers) == 0 {
+			t.Fatalf("a requirement with database %v got no offer", database)
+		}
+		for _, o := range offers {
+			if o.Type.DatabasePool != database || (o.Type.Architecture == "arm64") != database {
+				t.Errorf("a requirement with database %v was offered %s (%s)", database, o.Type.Name, o.Type.Architecture)
+			}
+		}
+	}
+}
+
 func comingSoonGPU(t *testing.T) string {
 	t.Helper()
 	for _, m := range billing.GPUModels() {

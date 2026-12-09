@@ -397,22 +397,22 @@ select t.status, t.preemptions, t.max_attempts, a.preempted from tasks t join at
 	}
 }
 
-func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseGoesNowhereElse(t *testing.T) {
+func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t *testing.T) {
 	t.Parallel()
 	type fixture struct {
 		pool           *pgxpool.Pool
 		database       uuid.UUID
 		bound, general uuid.UUID
 	}
-	boundHost := func(t *testing.T, pool *pgxpool.Pool, database uuid.UUID) uuid.UUID {
+	poolHost := func(t *testing.T, pool *pgxpool.Pool, millis, memory int64) uuid.UUID {
 		t.Helper()
-		host := dbtest.NewHost(t, pool, 2000, 4*gib)
-		dbtest.Exec(t, pool, "update hosts set market = 'on_demand', database_id = $2 where id = $1", host, database)
+		host := dbtest.NewHost(t, pool, millis, memory)
+		dbtest.Exec(t, pool, "update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true where id = $1", host)
 		return host
 	}
 	general := func(t *testing.T, f *fixture) { f.general = dbtest.NewHost(t, f.pool, 64000, 64*gib) }
-	own := func(t *testing.T, f *fixture) { f.bound = boundHost(t, f.pool, f.database) }
-	another := func(t *testing.T, f *fixture) { boundHost(t, f.pool, uuid.New()) }
+	own := func(t *testing.T, f *fixture) { f.bound = poolHost(t, f.pool, 2000, 4*gib) }
+	another := func(t *testing.T, f *fixture) { poolHost(t, f.pool, 64000, 64*gib) }
 	cases := []struct {
 		name          string
 		hosts         []func(*testing.T, *fixture)
@@ -420,18 +420,17 @@ func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseGoesNowhereElse(t *testing
 		want          func(fixture) []*uuid.UUID
 	}{
 		{
-			name:  "a database's container lands on its host though others have more room",
+			name:  "a database's container lands on the pool host it was packed onto though others have more room",
 			hosts: []func(*testing.T, *fixture){general, another, own}, engine: 1,
 			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.bound} },
 		},
 		{
-			name: "a database's container lands on its host though the host reported less than its size",
-			hosts: []func(*testing.T, *fixture){func(t *testing.T, f *fixture) {
-				f.bound = dbtest.NewHost(t, f.pool, 900, gib/2)
-				dbtest.Exec(t, f.pool, "update hosts set market = 'on_demand', database_id = $2 where id = $1", f.bound, f.database)
+			name: "a database's container waits when the pool host it was packed onto has no room for it",
+			hosts: []func(*testing.T, *fixture){another, func(t *testing.T, f *fixture) {
+				f.bound = poolHost(t, f.pool, 900, gib/2)
 			}},
 			engine: 1,
-			want:   func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.bound} },
+			want:   func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
 		},
 		{
 			name:  "a database's container waits when only other hosts have room",
@@ -439,12 +438,12 @@ func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseGoesNowhereElse(t *testing
 			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
 		},
 		{
-			name:  "other work waits when only a database's host has room",
+			name:  "other work waits when only a pool host has room",
 			hosts: []func(*testing.T, *fixture){own}, other: 1,
 			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
 		},
 		{
-			name:  "other work takes a general host though an idle database host fits it tighter",
+			name:  "other work takes a general host though an idle pool host fits it tighter",
 			hosts: []func(*testing.T, *fixture){own, general}, other: 1,
 			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.general} },
 		},
@@ -470,7 +469,11 @@ func TestADatabaseHostTakesOnlyItsDatabaseAndADatabaseGoesNowhereElse(t *testing
 			}
 			var containers []uuid.UUID
 			for range tc.engine {
-				containers = append(containers, pendingContainer(t, f.pool, engine, 1000, gib, time.Hour))
+				container := pendingContainer(t, f.pool, engine, 1000, gib, time.Hour)
+				if f.bound != uuid.Nil {
+					dbtest.Exec(t, f.pool, "update containers set capacity_host_id = $2 where id = $1", container, f.bound)
+				}
+				containers = append(containers, container)
 			}
 			for range tc.other {
 				containers = append(containers, pendingContainer(t, f.pool, newRelease(t, f.pool), 1000, gib, time.Minute))

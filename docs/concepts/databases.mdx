@@ -1,12 +1,12 @@
 ---
 title: "Databases"
-description: "Managed Postgres and Valkey on their own machines, reached by name from your workloads."
+description: "Managed Postgres and Valkey with reserved CPU, memory and disk IO, reached by name from your workloads."
 ---
 
-A managed database is Postgres or Valkey, which speaks the Redis protocol, on
-a machine of its own. LazyCloud runs the engine, keeps it up, backs it up once
-a day, and hands your workloads its connection URL as a secret. It fits app
-data, queues, sessions, and caches.
+A managed database is Postgres or Valkey, which speaks the Redis protocol,
+with CPU, memory and disk IO reserved for its size. LazyCloud runs the
+engine, keeps it up, backs it up once a day, and hands your workloads its
+connection URL as a secret. It fits app data, queues, sessions, and caches.
 [High availability](#high-availability) keeps it serving when a machine fails. For
 point-in-time recovery, see
 [an outside service](#use-an-outside-service-for-data-you-cant-lose).
@@ -301,8 +301,8 @@ never shrinks.
 
 ## What you get
 
-- A dedicated machine that isn't preempted. The database runs until you stop
-  it, and `stop` keeps its disk and backups.
+- The CPU, memory and disk IO of its size, on a machine that isn't preempted.
+  The database runs until you stop it, and `stop` keeps its disk and backups.
 - A backup every day and one whenever you ask. See
   [Backups and restore](#backups-and-restore).
 - The engine's output through `lazycloud database logs` and on the database's
@@ -319,7 +319,7 @@ Not offered: point-in-time recovery and sleeping when idle. Without high availab
 the database is unreachable while a failed machine is replaced.
 
 A database whose engine fails to start three times in a row, or whose disk
-can't be attached, shows `failed` with the reason and gives up its machine.
+can't be attached, shows `failed` with the reason and gives up its room.
 `lazycloud database start` tries again.
 
 A workspace with an app named `db` can't create a database, because both

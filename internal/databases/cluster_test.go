@@ -577,9 +577,6 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if got := f.routed("orders"); got != uuid.UUID(kept.of.Workload) {
 				t.Fatalf("the database's address routes to %s, want the kept node's workload %s", got, uuid.UUID(kept.of.Workload))
 			}
-			if host := dbtest.One[uuid.UUID](t, f.pool, "select database_id from hosts where id = $1", uuid.UUID(kept.engine.Host)); host != uuid.UUID(db.ID) {
-				t.Fatalf("the kept node's host belongs to database row %s, want the database's own %s", host, db.ID)
-			}
 			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || d.Sync || d.Standby {
 				t.Fatalf("the kept node is directed %+v, want primary, committing alone and holding no log for a standby", d)
 			}

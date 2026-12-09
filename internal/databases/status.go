@@ -10,7 +10,6 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/storage"
@@ -32,7 +31,6 @@ type Reason string
 const (
 	ReasonNone              Reason = ""
 	ReasonWaitingForHost    Reason = "waiting_for_host"
-	ReasonHostFailed        Reason = "host_failed"
 	ReasonWaitingForVolume  Reason = "waiting_for_volume"
 	ReasonPreviousContainer Reason = "previous_container_not_stopping"
 	ReasonVolumeLost        Reason = "volume_lost"
@@ -50,7 +48,6 @@ type Status struct {
 	Reason  Reason
 	Message string
 	Since   *time.Time
-	RetryAt *time.Time
 }
 
 func engineGone(engine string, major int32) string {
@@ -110,16 +107,6 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 	if err != nil {
 		return nil, err
 	}
-	var waitingForHost []uuid.UUID
-	for _, n := range starting {
-		if holds[facts[n].WorkloadID].Kind == execution.HoldHostWait {
-			waitingForHost = append(waitingForHost, facts[n].ID)
-		}
-	}
-	failures, err := compute.DatabaseHostFailures(ctx, d.pool, waitingForHost)
-	if err != nil {
-		return nil, err
-	}
 	refusals := map[uuid.UUID]error{}
 	for _, n := range starting {
 		f, s := facts[n], &out[n]
@@ -164,9 +151,6 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 			s.Reason = ReasonWaitingForVolume
 		case execution.HoldHostWait:
 			s.Reason = ReasonWaitingForHost
-			if failure, failing := failures[f.ID]; failing {
-				s.Reason, s.Message, s.Since, s.RetryAt = ReasonHostFailed, failure.Message, &failure.FailedAt, &failure.RetryAt
-			}
 		}
 	}
 	return out, nil

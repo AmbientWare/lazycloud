@@ -92,8 +92,13 @@ fi
 # gVisor runs every workload container. The agent serves and dials Unix
 # sockets inside bind mounts, so sandboxes need host UDS access both ways;
 # GPU sandboxes proxy the driver.
-fetch gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/x86_64/gvisor.tar.bz2" \
-  "$GVISOR_SHA512_X86_64" sha512sum
+arch=$(uname -m)
+case "$arch" in
+  x86_64) gvisor_sha512=$GVISOR_SHA512_X86_64 ;;
+  aarch64) gvisor_sha512=$GVISOR_SHA512_AARCH64 ;;
+esac
+fetch gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/${arch}/gvisor.tar.bz2" \
+  "$gvisor_sha512" sha512sum
 dest=/usr/local/lib/gvisor/$GVISOR_RELEASE
 mkdir -p "$dest"
 tar -xjf gvisor.tar.bz2 -C "$dest"

@@ -237,7 +237,7 @@ type requestedHost struct {
 	HoldsMemoryBytes   *int64       `json:"holds_memory_bytes"`
 	HoldsDisks         *int         `json:"holds_disks"`
 	MarginWaived       bool         `json:"margin_waived"`
-	DatabaseID         *uuid.UUID   `json:"database_id"`
+	DatabasePool       bool         `json:"database_pool"`
 }
 
 type coolRow struct {
@@ -293,7 +293,7 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 		if !a.owns(row.ConnectionID) {
 			continue
 		}
-		if row.DatabaseID != nil {
+		if row.DatabasePool {
 			bound = append(bound, row)
 			continue
 		}
@@ -322,11 +322,11 @@ func (ps *fleetPass) account(a account, groups []pendingGroup, databases []datab
 		p, holds = unusedPolicy(p), nil
 	}
 	in := ps.r.inputs(ps.c.fleet.StorageRegion, a, hosts)
-	dedicated, err := ps.dedicated(a, bound, databases, in, hosts)
+	pooled, err := ps.pool(a, bound, databases, in, hosts)
 	if err != nil {
 		return err
 	}
-	in.Quotas = quotasLess(in.Quotas, dedicated)
+	in.Quotas = quotasLess(in.Quotas, pooled)
 	var unproven []OfferCooldown
 	for _, row := range failed {
 		unproven = append(unproven, OfferCooldown{
@@ -637,13 +637,13 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	}
 	if len(ps.w.unplaced) > 0 {
 		ended, err := q.EndUnplacedHosts(ctx, EndUnplacedHostsParams{
-			Ids: ps.w.unplaced, Message: fmt.Sprintf("Its database's container was not placed on it within %s", ps.c.fleet.DatabasePlaceTimeout),
+			Ids: ps.w.unplaced, Message: fmt.Sprintf("No database container packed onto it was placed on it within %s", ps.c.fleet.DatabasePlaceTimeout),
 		})
 		if err != nil {
-			return fmt.Errorf("end database hosts nothing was placed on: %w", err)
+			return fmt.Errorf("end database pool hosts nothing was placed on: %w", err)
 		}
 		for _, id := range ended {
-			ps.note("database host ended: its container was never placed on it", "host_id", id)
+			ps.note("database pool host ended: nothing packed onto it was placed on it", "host_id", id)
 		}
 		ps.result.Failed, moved = ps.result.Failed+len(ended), moved || len(ended) > 0
 	}

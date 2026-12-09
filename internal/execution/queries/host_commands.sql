@@ -51,7 +51,7 @@ where id = @id and host_id = @host_id and state <> 'stopped' and workload_id is 
 -- name: VolumePeers :many
 select h.peer_address
 from containers c
-join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and h.database_id is null
+join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and not h.database_pool
   and h.region = (select me.region from hosts me where me.id = @host_id)
 where c.workspace_id = @workspace_id and c.state <> 'stopped' and c.host_id <> @host_id
 group by h.id

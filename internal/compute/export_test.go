@@ -71,7 +71,7 @@ returning id`, string(h.Kind), string(h.Provider), string(h.Phase), h.CPU, h.Mem
 func BilledPhases() []string { return billedPhases() }
 
 const (
-	DedicatedIdle     = dedicatedIdle
+	PoolIdle          = poolIdle
 	ServiceLostAfter  = serviceLostAfter
 	DatabaseLostAfter = DatabaseLivenessTimeout + databaseLostGrace
 )

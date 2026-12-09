@@ -4,45 +4,29 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 )
 
-// DatabaseSize is a size a managed database is sold in. Each database runs
-// alone on one on-demand host of the size's instance type.
+// DatabaseSize is a size a managed database is sold in. Its nodes run on
+// database pool hosts, packed by CPU, memory, volume slots and IO.
 type DatabaseSize struct {
-	Name         string
-	InstanceType string
-	// CPUMillis and MemoryBytes are what the database's container reserves:
-	// every core of the host, and memory a host of the type has left for
-	// containers.
+	Name string
+	// CPUMillis and MemoryBytes are what each node's container reserves;
+	// memory is a hard limit, without swap.
 	CPUMillis   cpu.Millis
 	MemoryBytes int64
-	// InstanceMemoryBytes is the memory of the instance, as the size is
-	// described to customers.
-	InstanceMemoryBytes int64
+	// ListedMemoryBytes is the memory the size is described with.
+	ListedMemoryBytes int64
+	// IO is the io.max limit on each node's volume, which it takes from its
+	// host's IO budget.
+	IO IOLimit
 }
 
-const databaseMemoryStep = 512 << 20
-
-// DatabaseSizes lists the sizes, smallest first. A size is a name and a
-// fleet catalog type; its CPU and memory follow from the type.
+// DatabaseSizes lists the sizes, smallest first.
 func DatabaseSizes() []DatabaseSize {
-	rows := []struct{ name, instanceType string }{
-		{"small", "m7i.large"},
-		{"medium", "m7i.xlarge"},
-		{"large", "m7i.2xlarge"},
+	const mib = 1 << 20
+	return []DatabaseSize{
+		{Name: "small", CPUMillis: 1000, MemoryBytes: 6656 * mib, ListedMemoryBytes: 8 * gib, IO: IOLimit{IOPS: 1000, BytesPerSecond: 40 * mib}},
+		{Name: "medium", CPUMillis: 2000, MemoryBytes: 13824 * mib, ListedMemoryBytes: 16 * gib, IO: IOLimit{IOPS: 2000, BytesPerSecond: 80 * mib}},
+		{Name: "large", CPUMillis: 4000, MemoryBytes: 27 * gib, ListedMemoryBytes: 32 * gib, IO: IOLimit{IOPS: 3000, BytesPerSecond: 125 * mib}},
 	}
-	sizes := make([]DatabaseSize, 0, len(rows))
-	for _, r := range rows {
-		t, sold := CatalogTypeNamed(r.instanceType)
-		if !sold {
-			continue
-		}
-		usable := t.Usable(0)
-		sizes = append(sizes, DatabaseSize{
-			Name: r.name, InstanceType: t.Name, CPUMillis: usable.CPUMillis,
-			MemoryBytes:         usable.MemoryBytes / databaseMemoryStep * databaseMemoryStep,
-			InstanceMemoryBytes: t.MemoryBytes,
-		})
-	}
-	return sizes
 }
 
 func DatabaseSizeNamed(name string) (DatabaseSize, bool) {

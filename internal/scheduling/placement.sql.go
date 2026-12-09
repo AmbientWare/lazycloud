@@ -15,7 +15,7 @@ import (
 
 const assignContainers = `-- name: AssignContainers :many
 with online as (
-    select h.id, h.kind, h.gpu_type, h.database_id from hosts h
+    select h.id, h.kind, h.gpu_type, h.database_pool from hosts h
     where h.id = any($2::uuid[]) and h.state = 'online' and h.phase = 'ready'
       and h.capacity_state = 'available'
     for share of h
@@ -31,7 +31,8 @@ set state = 'starting', host_id = a.host_id, assigned_at = now(), capacity_wait 
 from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host_id) a
 join online on online.id = a.host_id
 where c.id = a.id and c.state = 'pending'
-  and online.database_id is not distinct from database_of(c.workload_id)
+  and online.database_pool = (database_of(c.workload_id) is not null)
+  and (not online.database_pool or c.capacity_host_id = online.id)
 returning c.id, c.host_id, c.release_id, c.created_at, c.traceparent
 `
 
@@ -51,11 +52,11 @@ type AssignContainersRow struct {
 // The state check loses to a planner that stopped the container meanwhile.
 // Hosts are locked FOR SHARE and must still take work, so an assignment
 // either commits before host loss, a drain or a removal touches the host's
-// containers, or skips a host that one of them changed meanwhile. A host
-// bound to a database takes only that database's container, and such a
-// container goes nowhere else: every check that a container is assigned to
-// the calling host then means that one database. The host decides what
-// billing prices: its GPU model and whose machine it is.
+// containers, or skips a host that one of them changed meanwhile. A
+// database pool host takes only managed databases' containers, each only
+// on the host the fleet planner packed it onto, and those containers go
+// nowhere else. The host decides what billing prices: its GPU model and
+// whose machine it is.
 func (q *Queries) AssignContainers(ctx context.Context, arg AssignContainersParams) ([]AssignContainersRow, error) {
 	rows, err := q.db.Query(ctx, assignContainers, arg.Ids, arg.HostIds)
 	if err != nil {

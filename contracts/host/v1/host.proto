@@ -827,6 +827,14 @@ message DiskAttachment {
 
 message BlockVolumeMount {
   string mount_path = 1;
+  // The container's io.max on the volume, each direction alike; unset
+  // leaves the volume's IO unlimited.
+  IOMax io_max = 2;
+}
+
+message IOMax {
+  int64 iops = 1;
+  int64 bytes_per_second = 2;
 }
 
 message ResizeBlockVolume {

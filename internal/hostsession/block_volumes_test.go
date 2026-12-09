@@ -80,14 +80,14 @@ func (h *harness) databaseAs(host compute.HostID, spec string, engine apitypes.D
 	}
 	rows := dbtest.NewDatabase(h.t, h.pool, d)
 	db.id, db.volume = rows.ID, rows.Volume
-	h.bind(host, db.id)
+	h.bind(host)
 	return db
 }
 
-func (h *harness) bind(host compute.HostID, database uuid.UUID) {
+func (h *harness) bind(host compute.HostID) {
 	h.t.Helper()
-	dbtest.Exec(h.t, h.pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_id = $2 where id = $1`,
-		uuid.UUID(host), database)
+	dbtest.Exec(h.t, h.pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true where id = $1`,
+		uuid.UUID(host))
 }
 
 func (h *harness) containerOf(db managedDatabase, host compute.HostID) uuid.UUID {
@@ -270,7 +270,7 @@ func TestABlockVolumeHasOneHolderAndStaleOrLostLeasesAreRefused(t *testing.T) {
 	}
 }
 
-func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T) {
+func TestAnAgentHoldsABlockVolumeOnlyForADatabaseContainerOnItsHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
@@ -286,7 +286,6 @@ func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T)
 	general, generalCtx := h.enroll()
 	other, otherCtx := h.enroll()
 	otherDB := h.database(other)
-	misplaced := h.containerOf(db, other)
 	_, function := h.startingWith(general, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	for _, c := range []struct {
 		name      string
@@ -295,7 +294,6 @@ func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T)
 	}{
 		{"a host the container is not on", generalCtx, db.container},
 		{"the host of another database", otherCtx, db.container},
-		{"a container placed on the host of another database", otherCtx, misplaced},
 		{"a container of no database", generalCtx, function},
 	} {
 		if _, err := h.client.AcquireBlockVolume(c.ctx, &hostproto.AcquireBlockVolumeRequest{ContainerId: c.container.String()}); status.Code(err) != codes.NotFound {

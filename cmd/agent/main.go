@@ -175,7 +175,7 @@ func newJoinFlags(name string) *joinFlags {
 	f.StringVar(&cfg.SupervisorPath, "supervisor", envOr("LAZYCLOUD_SUPERVISOR", filepath.Join(release, "supervisor")), "static supervisor binary mounted into containers")
 	f.StringVar(&cfg.OCIRuntime, "oci-runtime", envOr("LAZYCLOUD_OCI_RUNTIME", "runc"), "Docker runtime for workload containers (runsc in production)")
 	f.BoolVar(&cfg.DatabaseHost, "database-host", os.Getenv("LAZYCLOUD_DATABASE_HOST") == "1" || os.Getenv("LAZYCLOUD_DATABASE_HOST") == "true",
-		"this host runs one managed database and nothing else, under runc whatever -oci-runtime says")
+		"this host runs managed databases and nothing else, under runc whatever -oci-runtime says")
 	f.BoolVar(&cfg.AllowPrivilegedDocker, "allow-privileged-docker", os.Getenv("LAZYCLOUD_ALLOW_PRIVILEGED_DOCKER") == "true",
 		"run docker_enabled containers privileged without runsc, which lets them escape to the host; only for trusted tenants")
 	f.StringVar(&cfg.GeeseFSPath, "geesefs", envOr("LAZYCLOUD_GEESEFS", filepath.Join(release, "geesefs")), "pinned GeeseFS binary that mounts volumes; volumes are unavailable without it")

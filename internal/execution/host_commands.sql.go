@@ -675,7 +675,7 @@ func (q *Queries) UnpublishPodAlias(ctx context.Context, arg UnpublishPodAliasPa
 const volumePeers = `-- name: VolumePeers :many
 select h.peer_address
 from containers c
-join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and h.database_id is null
+join hosts h on h.id = c.host_id and h.state = 'online' and h.peer_address <> '' and not h.database_pool
   and h.region = (select me.region from hosts me where me.id = $1)
 where c.workspace_id = $2 and c.state <> 'stopped' and c.host_id <> $1
 group by h.id

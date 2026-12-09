@@ -91,6 +91,7 @@ func (c *container) attachBlockVolume(ctx context.Context, spec *hostproto.Block
 	if err := c.reportBlockVolumeMounted(ctx, held); err != nil {
 		return mount.Mount{}, err
 	}
+	c.blockDevice = device
 	return mount.Mount{Type: mount.TypeBind, Source: mountpoint, Target: target}, nil
 }
 

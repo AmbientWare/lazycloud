@@ -126,14 +126,9 @@ func (f *blockFixture) hostOf(db *blockDatabase, instance string) compute.HostID
 	f.t.Helper()
 	token := make([]byte, 32)
 	_, _ = rand.Read(token)
-	var bound *uuid.UUID
-	if db != nil {
-		bound = &db.id
-		dbtest.Exec(f.t, f.pool, `update hosts set phase = 'terminating' where database_id = $1`, db.id)
-	}
 	host := dbtest.One[uuid.UUID](f.t, f.pool, `insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone,
-			instance_id, boot_id, market, database_id)
-		values ($1, $2, 'online', 1000, 1000, 'us-east-2', 'us-east-2a', $1, 'first boot', 'on_demand', $3) returning id`, instance, token, bound)
+			instance_id, boot_id, market, database_pool)
+		values ($1, $2, 'online', 1000, 1000, 'us-east-2', 'us-east-2a', $1, 'first boot', 'on_demand', $3) returning id`, instance, token, db != nil)
 	f.ec2.Add(ec2fake.Instance{ID: instance, State: "running"}, host.String())
 	return compute.HostID(host)
 }
@@ -390,19 +385,15 @@ func TestTheHostABlockVolumeAttachesToIsWoken(t *testing.T) {
 	}
 }
 
-func TestBlockVolumeGoesOnlyToTheBootedHostOfItsDatabase(t *testing.T) {
+func TestBlockVolumeGoesOnlyToABootedPoolHost(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		host func(f *blockFixture) compute.HostID
 		want error
 	}{
-		{name: "a host bound to no database", want: ErrNoBlockVolume, host: func(f *blockFixture) compute.HostID {
+		{name: "a host outside the database pool", want: ErrNoBlockVolume, host: func(f *blockFixture) compute.HostID {
 			return f.hostOf(nil, firstInstance)
-		}},
-		{name: "a host bound to another database", want: ErrNoBlockVolume, host: func(f *blockFixture) compute.HostID {
-			other := f.database("other", BlockVolumeSpec{SizeGiB: 20, IOPS: 3000, Throughput: 125})
-			return f.hostOf(&other, firstInstance)
 		}},
 		{name: "the database's host before it reported a boot", want: ErrHostBootUnknown, host: func(f *blockFixture) compute.HostID {
 			host := f.cloudHost(firstInstance)
@@ -1040,11 +1031,6 @@ func TestAReplicaNodeHoldsOnlyItsOwnVolumeAndItsBackupIsItsDatabases(t *testing.
 	f := newBlockFixture(t)
 	ctx := t.Context()
 	replica := f.node("orders_r1", &f.db.id, BlockVolumeSpec{SizeGiB: 20, IOPS: 3000, Throughput: 125})
-	primaryHost := f.cloudHost(firstInstance)
-	if grant, err := f.storage.AcquireBlockVolume(ctx, primaryHost, f.containerOf(replica, primaryHost)); !errors.Is(err, ErrNoBlockVolume) {
-		t.Fatalf("the replica's container on the database's own host acquired %+v, %v; want ErrNoBlockVolume", grant, err)
-	}
-
 	host := f.hostOf(&replica, secondInstance)
 	container := f.containerOf(replica, host)
 	f.mounted(host, container, f.mustAcquire(host, container))

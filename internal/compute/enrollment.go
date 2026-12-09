@@ -193,8 +193,7 @@ type SessionOpen struct {
 	// Pods is where the agent accepts pod connections from other hosts,
 	// nil when it accepts none.
 	Pods *PodListener
-	// DatabaseHost is set by an agent configured to run one managed
-	// database and nothing else.
+	// DatabaseHost is set by an agent configured as a database pool host.
 	DatabaseHost bool
 }
 

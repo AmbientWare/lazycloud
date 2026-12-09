@@ -19,7 +19,43 @@ type CatalogType struct {
 	GPUCount      int
 	Hibernates    bool
 	InstanceStore bool
-	prices        [4]int64
+	// DatabasePool types are bought only for database pool hosts, and pool
+	// hosts only of them.
+	DatabasePool bool
+	// EBS is the type's baseline EBS performance.
+	EBS    IOLimit
+	prices [4]int64
+}
+
+// IOLimit is a rate of block IO: operations and bytes per second.
+type IOLimit struct {
+	IOPS           int64
+	BytesPerSecond int64
+}
+
+func (l IOLimit) Plus(o IOLimit) IOLimit {
+	return IOLimit{IOPS: l.IOPS + o.IOPS, BytesPerSecond: l.BytesPerSecond + o.BytesPerSecond}
+}
+
+func (l IOLimit) Covers(o IOLimit) bool {
+	return l.IOPS >= o.IOPS && l.BytesPerSecond >= o.BytesPerSecond
+}
+
+// IOBudget is the IO the database containers of a pool host of the type
+// are promised together: its EBS baseline times ratio.
+func (t CatalogType) IOBudget(ratio int64) IOLimit {
+	return IOLimit{IOPS: t.EBS.IOPS * ratio, BytesPerSecond: t.EBS.BytesPerSecond * ratio}
+}
+
+// nitroAttachments is how many EBS volumes and network interfaces a Nitro
+// instance attaches at once; the root and data volumes and one network
+// interface take three of them.
+const nitroAttachments = 28
+
+// BlockVolumeSlots is how many database block volumes a host of the type
+// holds at once.
+func (t CatalogType) BlockVolumeSlots() int {
+	return nitroAttachments - 3
 }
 
 func priceRegions() []string { return []string{"us-east-2", "us-west-1", "us-east-1", "us-west-2"} }
@@ -78,6 +114,14 @@ func (t CatalogType) volumesMicros(region string, hibernate, reserve bool) int64
 
 func twoPerCore(vcpus int) cpu.Topology { return cpu.Topology{Threads: vcpus, Cores: vcpus / 2} }
 
+func onePerCore(vcpus int) cpu.Topology { return cpu.Topology{Threads: vcpus, Cores: vcpus} }
+
+// Catalog is what work buys from: the database pool's types for the pool,
+// every other type for everything else.
+func Catalog(databasePool bool) []CatalogType {
+	return slices.DeleteFunc(FleetCatalog(), func(t CatalogType) bool { return t.DatabasePool != databasePool })
+}
+
 // CatalogTypeNamed finds a catalog type by name.
 func CatalogTypeNamed(name string) (CatalogType, bool) {
 	for _, t := range FleetCatalog() {
@@ -88,10 +132,11 @@ func CatalogTypeNamed(name string) (CatalogType, bool) {
 	return CatalogType{}, false
 }
 
-// FleetArchitectures are the host architectures the fleet catalog sells.
-func FleetArchitectures() []string {
+// FleetArchitectures are the host architectures the fleet sells for general
+// work, or for the database pool when databasePool is set.
+func FleetArchitectures(databasePool bool) []string {
 	var architectures []string
-	for _, t := range FleetCatalog() {
+	for _, t := range Catalog(databasePool) {
 		if !slices.Contains(architectures, t.Architecture) {
 			architectures = append(architectures, t.Architecture)
 		}
@@ -174,7 +219,18 @@ func FleetCatalog() []CatalogType {
 			InstanceStore: true, prices: prices,
 		}
 	}
+	// User images are amd64, so arm64 types sell only to the database pool,
+	// whose engine images are multi-arch.
+	pool := func(name string, vcpus int, memGiB int64, ebs IOLimit, prices [4]int64) CatalogType {
+		return CatalogType{
+			Name: name, Architecture: "arm64", Topology: onePerCore(vcpus), MemoryBytes: memGiB * gib, DatabasePool: true, EBS: ebs, prices: prices,
+		}
+	}
 	return []CatalogType{
+		pool("r7g.large", 2, 16, IOLimit{IOPS: 3600, BytesPerSecond: 78_750_000}, [4]int64{107100, 0, 107100, 107100}),
+		pool("r7g.xlarge", 4, 32, IOLimit{IOPS: 6000, BytesPerSecond: 156_250_000}, [4]int64{214200, 0, 214200, 214200}),
+		pool("r7g.2xlarge", 8, 64, IOLimit{IOPS: 12000, BytesPerSecond: 312_500_000}, [4]int64{428400, 0, 428400, 428400}),
+		pool("r7g.4xlarge", 16, 128, IOLimit{IOPS: 20000, BytesPerSecond: 625_000_000}, [4]int64{856800, 0, 856800, 856800}),
 		cpuType("m7i.large", 2, 8, true, [4]int64{100800, 117600, 100800, 100800}),
 		cpuType("m7i.xlarge", 4, 16, true, [4]int64{201600, 235200, 201600, 201600}),
 		cpuType("c6a.2xlarge", 8, 16, true, [4]int64{306000, 381600, 306000, 306000}),

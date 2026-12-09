@@ -163,7 +163,7 @@ func (r ActionReason) Message() string {
 	case ReasonSpotHosts:
 		return "Spot can host its work"
 	case ReasonUnneeded:
-		return "its database no longer needs it"
+		return "no database runs on it"
 	case ReasonSpotRefuses:
 	}
 	return "Spot cannot host its work"

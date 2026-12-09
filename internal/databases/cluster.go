@@ -570,7 +570,7 @@ func (d *Databases) removeStandby(ctx context.Context, tx pgx.Tx, q *Queries, c 
 				return err
 			}
 		}
-	} else if err := d.adoptPrimary(ctx, tx, q, c); err != nil {
+	} else if err := d.adoptPrimary(ctx, q, c); err != nil {
 		return err
 	}
 	if err := q.DeleteNodeReports(ctx, c.root.ID); err != nil {
@@ -591,7 +591,7 @@ func (d *Databases) removeStandby(ctx context.Context, tx pgx.Tx, q *Queries, c 
 	return nil
 }
 
-func (d *Databases) adoptPrimary(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+func (d *Databases) adoptPrimary(ctx context.Context, q *Queries, c cluster) error {
 	root, row := c.root.ID, c.primary.ID
 	if err := q.ReleaseDeletedNodeVolume(ctx, row); err != nil {
 		return fmt.Errorf("release the replica's volume: %w", err)
@@ -604,9 +604,6 @@ func (d *Databases) adoptPrimary(ctx context.Context, tx pgx.Tx, q *Queries, c c
 	}
 	if err := q.SetNodeVolume(ctx, SetNodeVolumeParams{ID: row, BlockVolumeID: c.standby.BlockVolumeID}); err != nil {
 		return fmt.Errorf("give the replica the standby's volume: %w", err)
-	}
-	if err := compute.ExchangeDatabaseHosts(ctx, tx, root, row); err != nil {
-		return err
 	}
 	_, err := q.SetPrimary(ctx, SetPrimaryParams{ID: root, FromPrimaryID: row, PrimaryID: root, Epoch: c.root.ClusterEpoch})
 	if err != nil {

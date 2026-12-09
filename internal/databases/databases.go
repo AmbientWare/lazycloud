@@ -486,7 +486,7 @@ func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 		}
 	}
 	if size, ok := compute.DatabaseSizeNamed(out.Size); ok {
-		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.InstanceMemoryBytes
+		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.ListedMemoryBytes
 	}
 	if primary.BlockVolumeID != nil {
 		out.Volume = &Volume{SizeGiB: int(primary.VolumeGib), TargetGiB: int(primary.VolumeTargetGib)}

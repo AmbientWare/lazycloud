@@ -2,7 +2,7 @@
 select id, last_seen_at
 from hosts
 where state = 'online'
-  and last_seen_at < now() - make_interval(secs => case when database_id is null then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
+  and last_seen_at < now() - make_interval(secs => case when not database_pool then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
   and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now()
@@ -15,7 +15,7 @@ update hosts
 set state = 'lost'
 where id = @id
   and state = 'online'
-  and last_seen_at < now() - make_interval(secs => case when database_id is null then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
+  and last_seen_at < now() - make_interval(secs => case when not database_pool then @timeout_seconds::float8 else @database_timeout_seconds::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
   and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now();

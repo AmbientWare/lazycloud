@@ -350,7 +350,7 @@ func (q *Queries) FailLaunch(ctx context.Context, arg FailLaunchParams) (int64, 
 
 const fleetHostsInRegion = `-- name: FleetHostsInRegion :many
 select id, phase, phase_message, state, instance_id, launched_at, last_seen_at, phase_at, updating_until, stop_requested_at,
-       interruption_at, failure, database_id, region, connection_id
+       interruption_at, failure, database_pool, region, connection_id
 from hosts
 where provider = 'aws' and region = $1
   and connection_id is not distinct from $2::uuid
@@ -376,7 +376,7 @@ type FleetHostsInRegionRow struct {
 	StopRequestedAt *time.Time
 	InterruptionAt  *time.Time
 	Failure         *string
-	DatabaseID      *uuid.UUID
+	DatabasePool    bool
 	Region          string
 	ConnectionID    *uuid.UUID
 }
@@ -403,7 +403,7 @@ func (q *Queries) FleetHostsInRegion(ctx context.Context, arg FleetHostsInRegion
 			&i.StopRequestedAt,
 			&i.InterruptionAt,
 			&i.Failure,
-			&i.DatabaseID,
+			&i.DatabasePool,
 			&i.Region,
 			&i.ConnectionID,
 		); err != nil {
@@ -954,7 +954,7 @@ func (q *Queries) UpsertFleetNetwork(ctx context.Context, arg UpsertFleetNetwork
 
 const watchedHosts = `-- name: WatchedHosts :many
 select h.id, h.phase, h.phase_message, h.state, h.instance_id, h.launched_at, h.last_seen_at, h.phase_at, h.updating_until,
-       h.stop_requested_at, h.interruption_at, h.failure, h.database_id, h.region, h.connection_id
+       h.stop_requested_at, h.interruption_at, h.failure, h.database_pool, h.region, h.connection_id
 from hosts h
 where h.provider = 'aws' and h.region <> '' and h.instance_id is not null
   and ((h.state in ('online', 'lost') and h.phase not in ('deleted', 'failed', 'requested', 'terminating')
@@ -983,7 +983,7 @@ type WatchedHostsRow struct {
 	StopRequestedAt *time.Time
 	InterruptionAt  *time.Time
 	Failure         *string
-	DatabaseID      *uuid.UUID
+	DatabasePool    bool
 	Region          string
 	ConnectionID    *uuid.UUID
 }
@@ -1010,7 +1010,7 @@ func (q *Queries) WatchedHosts(ctx context.Context, arg WatchedHostsParams) ([]W
 			&i.StopRequestedAt,
 			&i.InterruptionAt,
 			&i.Failure,
-			&i.DatabaseID,
+			&i.DatabasePool,
 			&i.Region,
 			&i.ConnectionID,
 		); err != nil {
