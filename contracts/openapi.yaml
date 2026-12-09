@@ -1711,12 +1711,12 @@ paths:
     patch:
       operationId: updateDatabase
       tags: [databases]
-      summary: Change the database's size, volume, replica or public address
+      summary: Change the database's size, volume, high availability or public address
       description: >-
         A new size restarts the engine on a host of that size; a stopped
         database stays stopped. A volume grows while the database runs and
-        never shrinks. A replica is added or removed, and the public address
-        opened or closed, while the database runs. An address opened again
+        never shrinks. High availability is turned on or off, and the public
+        address opened or closed, while the database runs. An address opened again
         has a new host.
       requestBody:
         required: true
@@ -6141,13 +6141,6 @@ components:
           description: Larger than size_gib while the volume is growing.
           type: integer
 
-    DatabaseReplicaZone:
-      description: >-
-        Where a replica runs: in the primary's availability zone or in
-        another zone of the same region.
-      type: string
-      enum: [same, different]
-
     DatabaseSyncState:
       description: >-
         sync: every commit waits for the standby, so a failover loses no
@@ -6181,7 +6174,7 @@ components:
     Database:
       type: object
       required:
-        [id, name, engine, major_version, mode, size, cpu_millis, memory_bytes, status, workload_id, created_at]
+        [id, name, engine, major_version, mode, size, cpu_millis, memory_bytes, status, high_availability, workload_id, created_at]
       properties:
         id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/DatabaseName" }
@@ -6197,13 +6190,12 @@ components:
           allOf: [{ $ref: "#/components/schemas/DatabaseVolume" }]
           description: Absent for a cache.
         status: { $ref: "#/components/schemas/DatabaseStatus" }
-        replicas:
-          description: How many standbys the database keeps.
-          type: integer
-        replica_zone: { $ref: "#/components/schemas/DatabaseReplicaZone" }
+        high_availability:
+          description: Whether a standby in another zone takes over on failure and serves reads.
+          type: boolean
         sync_state:
           allOf: [{ $ref: "#/components/schemas/DatabaseSyncState" }]
-          description: Present for Postgres with a replica.
+          description: Present for Postgres with high availability.
         nodes:
           description: The primary first.
           type: array
@@ -6218,7 +6210,7 @@ components:
           description: Present when public; the port of both public hosts.
           type: integer
         public_read_host:
-          description: Present when public with a replica; the read address from the internet.
+          description: Present when public with high availability; the internet read address.
           type: string
         restored_from:
           description: The backup the database was created from.
@@ -6241,6 +6233,7 @@ components:
         and its volume is at least the backup's size.
       type: object
       required: [name, size]
+      additionalProperties: false
       properties:
         name: { $ref: "#/components/schemas/DatabaseName" }
         size:
@@ -6258,15 +6251,10 @@ components:
           description: The id of a ready backup of the workspace.
           type: string
           format: uuid
-        replicas:
-          description: Standbys that take over when the primary fails and serve reads.
-          type: integer
-          minimum: 0
-          maximum: 1
-          default: 0
-        replica_zone:
-          allOf: [{ $ref: "#/components/schemas/DatabaseReplicaZone" }]
-          default: same
+        high_availability:
+          description: A standby in another zone that takes over on failure and serves reads.
+          type: boolean
+          default: false
         public:
           description: An address on the internet, over TLS and behind the password.
           type: boolean
@@ -6275,6 +6263,7 @@ components:
     UpdateDatabaseRequest:
       type: object
       minProperties: 1
+      additionalProperties: false
       properties:
         size:
           description: The name of a DatabaseSize.
@@ -6283,14 +6272,9 @@ components:
           description: At least the volume's current size.
           type: integer
           format: int32
-        replicas:
-          description: One adds a standby; zero removes it.
-          type: integer
-          minimum: 0
-          maximum: 1
-        replica_zone:
-          allOf: [{ $ref: "#/components/schemas/DatabaseReplicaZone" }]
-          description: Where an added replica runs; a replica that exists stays where it is.
+        high_availability:
+          description: True adds a standby in another availability zone; false removes it.
+          type: boolean
         public:
           description: Open or close the address on the internet.
           type: boolean
@@ -6341,7 +6325,7 @@ components:
           description: The secret of the URL on the internet; present while public.
           type: string
         read_url_secret:
-          description: The secret of the read URL on the internet; also needs a replica.
+          description: The secret of the read URL on the internet; also needs high availability.
           type: string
         created_at: { type: string, format: date-time }
         rotated_at: { type: string, format: date-time }
@@ -6445,14 +6429,6 @@ components:
           type: array
           items: { $ref: "#/components/schemas/DatabaseEngineOption" }
         volume: { $ref: "#/components/schemas/DatabaseVolumeOptions" }
-        replica_counts:
-          description: The replica counts a database can have, fewest first.
-          type: array
-          items: { type: integer }
-        replica_zones:
-          description: Where a replica can run.
-          type: array
-          items: { $ref: "#/components/schemas/DatabaseReplicaZone" }
 
     DatabasePage:
       type: object

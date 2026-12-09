@@ -14,14 +14,14 @@ returning id;
 
 -- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null

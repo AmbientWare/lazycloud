@@ -118,11 +118,11 @@ func (f *fixture) settle() databases.ClusterPass {
 	return pass
 }
 
-func (f *fixture) create(engine apitypes.DatabaseEngine, replicas int, zone databases.ReplicaZone) databases.Database {
+func (f *fixture) create(engine apitypes.DatabaseEngine, ha bool) databases.Database {
 	f.t.Helper()
 	db, err := f.databases.Create(f.t.Context(), f.ws, databases.CreateRequest{
 		Name: "orders", Engine: engine, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)),
-		Replicas: replicas, ReplicaZone: &zone,
+		HighAvailability: ha,
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -132,7 +132,7 @@ func (f *fixture) create(engine apitypes.DatabaseEngine, replicas int, zone data
 
 func (f *fixture) cluster(engine apitypes.DatabaseEngine) pair {
 	f.t.Helper()
-	db := f.create(engine, 1, databases.ReplicaZoneSame)
+	db := f.create(engine, true)
 	primary := f.run(f.nodes(db.ID)[0])
 	f.settle()
 	standby := f.run(f.nodes(db.ID)[1])
@@ -171,7 +171,7 @@ func TestAReplicaIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
-	db := f.create(apitypes.Postgres, 1, databases.ReplicaZoneSame)
+	db := f.create(apitypes.Postgres, true)
 	f.Run(db)
 
 	nodes := f.nodes(db.ID)
@@ -210,7 +210,7 @@ func TestAReplicaIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
 	if err != nil || len(listed.Databases) != 1 || listed.Databases[0].ID != db.ID {
 		t.Fatalf("the workspace lists %+v, %v; want only the database", listed.Databases, err)
 	}
-	if got := f.get(db.ID); got.Primary != db.ID || state(got) != databases.SyncSolo || got.Status.Phase != databases.PhaseReady || got.Replicas != 1 {
+	if got := f.get(db.ID); got.Primary != db.ID || state(got) != databases.SyncSolo || got.Status.Phase != databases.PhaseReady || !got.HighAvailability {
 		t.Errorf("the database = %+v, want itself primary, committing alone, ready as its primary is, with a replica", got)
 	}
 	if n := f.count("databases", "workspace_id = $1 and deleted_at is null", uuid.UUID(f.ws)); n != 2 {
@@ -276,6 +276,10 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 	t.Parallel()
 	stopped := func(p pair) { p.f().StopContainer(p.primary.engine) }
 	unreachable := func(p pair) { p.standby.asStandby(false) }
+	inPrimarysZone := func(p pair) {
+		dbtest.Exec(p.f().t, p.f().pool, `update block_volumes set zone = 'us-east-2a' where id = (select block_volume_id from databases where id = $1)`,
+			uuid.UUID(p.standby.id))
+	}
 	for _, tc := range []struct {
 		name      string
 		engine    apitypes.DatabaseEngine
@@ -284,6 +288,9 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 		promoted  bool
 		waits     bool
 		stillRuns bool
+		// replaced: the old primary shares the new one's zone, so the next
+		// pass replaces it.
+		replaced bool
 	}{
 		{name: "the primary's container stops", engine: apitypes.Postgres, fail: stopped, promoted: true},
 		{name: "a Valkey primary's container stops", engine: apitypes.Valkey, fail: stopped, promoted: true},
@@ -314,6 +321,15 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 			engine: apitypes.Postgres, fail: func(p pair) { p.f().restartedServer(); p.primary.silent(); unreachable(p) }, waits: true},
 		{name: "the standby cannot reach a primary whose host still reports", engine: apitypes.Postgres,
 			fail: func(p pair) { p.primary.heard(); unreachable(p) }, waits: true},
+		{name: "a standby in its primary's zone cannot reach a primary whose host missed a report", engine: apitypes.Postgres,
+			fail: func(p pair) {
+				inPrimarysZone(p)
+				dbtest.ServingServer(p.f().t, p.f().pool)
+				p.primary.silent()
+				unreachable(p)
+			}, promoted: true, stillRuns: true, replaced: true},
+		{name: "a standby in its primary's zone cannot reach a primary whose host still reports", engine: apitypes.Postgres,
+			fail: func(p pair) { inPrimarysZone(p); p.primary.heard(); unreachable(p) }, waits: true},
 		{name: "the user stops the database", engine: apitypes.Postgres,
 			fail: func(p pair) {
 				if _, err := p.f().databases.Stop(p.f().t.Context(), p.f().ws, p.db.ID); err != nil {
@@ -338,6 +354,9 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 			got := f.get(p.db.ID)
 			if (pass.Again == nil) == tc.waits {
 				t.Errorf("the pass asks to run again at %v, want that only while it waits for the primary's host to miss a report", pass.Again)
+			}
+			if nodes := f.nodes(p.db.ID); len(nodes) != 2 || nodes[1].ID != p.standby.id && nodes[0].ID != p.standby.id {
+				t.Fatalf("the database's nodes are %+v, want its standby %s kept", nodes, p.standby.id)
 			}
 			if !tc.promoted {
 				if got.Primary != p.primary.id || f.routed("orders") != uuid.UUID(p.primary.of.Workload) {
@@ -369,8 +388,11 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 					t.Fatalf("the old primary's report that its standby is gone left the database %+v, want it unchanged", after)
 				}
 			}
-			if again := f.settle(); again.Settled != 0 {
+			if again := f.settle(); again.Settled != 0 != tc.replaced {
 				t.Fatalf("a second pass settled %d databases, want the failover done once", again.Settled)
+			}
+			if nodes := f.nodes(p.db.ID); tc.replaced == slices.ContainsFunc(nodes, func(n databases.Node) bool { return n.Workload == p.primary.of.Workload }) {
+				t.Fatalf("after the second pass the nodes are %+v, want the old primary's workload %s replaced only when it shares the new one's zone", nodes, uuid.UUID(p.primary.of.Workload))
 			}
 		})
 	}
@@ -451,29 +473,23 @@ func TestAStandbyLostWhileRequiredLeavesThePrimaryCommittingAlone(t *testing.T) 
 
 func TestAReplicaIsAddedAndRemoved(t *testing.T) {
 	t.Parallel()
-	one, none := 1, 0
-	different := databases.ReplicaZoneDifferent
+	on, off := true, false
 	for _, tc := range []struct {
 		name        string
 		created     bool
-		zone        databases.ReplicaZone
 		failover    bool
 		earlierSpec bool
 	}{
-		{name: "created with the database", created: true, zone: databases.ReplicaZoneSame},
-		{name: "added to a running database in another zone", zone: databases.ReplicaZoneDifferent},
-		{name: "added to a database whose primary was deployed before replicas existed", zone: databases.ReplicaZoneDifferent, earlierSpec: true},
-		{name: "removed after it became the primary", created: true, zone: databases.ReplicaZoneSame, failover: true},
+		{name: "created with the database", created: true},
+		{name: "added to a running database"},
+		{name: "added to a database whose primary was deployed before replicas existed", earlierSpec: true},
+		{name: "removed after it became the primary", created: true, failover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			ctx := t.Context()
-			replicas := 0
-			if tc.created {
-				replicas = 1
-			}
-			db := f.create(apitypes.Postgres, replicas, tc.zone)
+			db := f.create(apitypes.Postgres, tc.created)
 			if tc.earlierSpec {
 				dbtest.Exec(t, f.pool, `
 update releases r set spec = jsonb_set(r.spec, '{pod,command}', '["bash", "-c", "exec postgres"]'), spec_digest = sha256('earlier'::bytea)
@@ -489,8 +505,8 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				if got := f.holdings(); got != alone {
 					t.Fatalf("a database with no replica holds %+v, want %+v", got, alone)
 				}
-				updated, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Replicas: &one, ReplicaZone: &different})
-				if err != nil || updated.Replicas != 1 || updated.ReplicaZone != tc.zone {
+				updated, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on})
+				if err != nil || !updated.HighAvailability {
 					t.Fatalf("adding a replica = %+v, %v", updated, err)
 				}
 			}
@@ -514,8 +530,8 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if err != nil {
 				t.Fatal(err)
 			}
-			if same := tc.zone == databases.ReplicaZoneSame; same != (zone != nil && *zone == "us-east-2a") || same == (avoid != nil && *avoid == "us-east-2a") {
-				t.Fatalf("the replica is placed in zone %v avoiding %v, want the primary's zone for same and any other for different", zone, avoid)
+			if zone != nil || avoid == nil || *avoid != "us-east-2a" {
+				t.Fatalf("the replica is placed in zone %v avoiding %v, want any zone but the primary's", zone, avoid)
 			}
 			if got := f.workload(replica.Workload); got != control.WorkloadActive {
 				t.Fatalf("the placed replica's workload is %s, want it started", got)
@@ -547,11 +563,11 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || !d.Standby {
 				t.Fatalf("the primary of a database with a replica is directed %+v, want it to hold the log its standby needs", d)
 			}
-			removed, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Replicas: &none})
+			removed, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &off})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if removed.Replicas != 0 || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
+			if removed.HighAvailability || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
 				state(removed) != databases.SyncSolo || removed.Status.Phase != databases.PhaseReady {
 				t.Fatalf("without its replica the database is %+v, want its own row primary, running what node %s ran, ready and committing alone", removed, kept.id)
 			}
@@ -572,8 +588,8 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				f.releasedSpec(resized).Pod.Database.Size != bigger || f.holdings() != alone {
 				t.Fatalf("resizing the database after its replica went = %+v, %v with holdings %+v; want its one workload at %s", resized, err, f.holdings(), bigger)
 			}
-			again, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Replicas: &one})
-			if err != nil || again.Replicas != 1 || len(f.nodes(db.ID)) != 2 || f.routed("orders-ro") != uuid.UUID(kept.of.Workload) {
+			again, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on})
+			if err != nil || !again.HighAvailability || len(f.nodes(db.ID)) != 2 || f.routed("orders-ro") != uuid.UUID(kept.of.Workload) {
 				t.Fatalf("adding a replica again = %+v, %v with nodes %+v", again, err, f.nodes(db.ID))
 			}
 		})
@@ -584,21 +600,47 @@ func TestAReplicaNeedsANameItsReadAddressFits(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	long := strings.Repeat("a", 61)
-	one := 1
-	request := databases.CreateRequest{Name: long, Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, Replicas: 1}
-	if _, err := f.databases.Create(t.Context(), f.ws, request); !errors.Is(err, databases.ErrNameTooLongForReplica) {
+	on := true
+	request := databases.CreateRequest{Name: long, Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, HighAvailability: true}
+	if _, err := f.databases.Create(t.Context(), f.ws, request); !errors.Is(err, databases.ErrNameTooLongForStandby) {
 		t.Fatalf("creating a database with a replica under a name its read address cannot hold = %v", err)
 	}
-	request.Replicas = 0
+	request.HighAvailability = false
 	db, err := f.databases.Create(t.Context(), f.ws, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Replicas: &one}); !errors.Is(err, databases.ErrNameTooLongForReplica) {
+	if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on}); !errors.Is(err, databases.ErrNameTooLongForStandby) {
 		t.Fatalf("adding a replica to that database = %v", err)
 	}
 	if got := f.holdings(); got != (holdings{Databases: 1, Volumes: 1, Secrets: 2, Workloads: 1}) {
 		t.Fatalf("the refused replica left the workspace holding %+v", got)
+	}
+}
+
+func TestAStandbyInItsPrimarysZoneIsReplacedByOneInAnother(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	p := f.streaming(apitypes.Postgres)
+	dbtest.Exec(t, f.pool, `update block_volumes set zone = 'us-east-2a' where id = (select block_volume_id from databases where id = $1)`, uuid.UUID(p.standby.id))
+	f.settle()
+	nodes := f.nodes(p.db.ID)
+	if len(nodes) != 2 || nodes[0].ID != p.db.ID || nodes[1].ID == p.standby.id || nodes[1].Zone != nil {
+		t.Fatalf("after the pass the database has nodes %+v, want its primary and a new standby with no place yet", nodes)
+	}
+	if got := f.holdings(); got != (holdings{Databases: 2, Volumes: 2, Secrets: 3, Workloads: 2}) {
+		t.Fatalf("after the replacement the workspace holds %+v, want one database with two nodes", got)
+	}
+	if got := f.get(p.db.ID); !got.HighAvailability || state(got) != databases.SyncSolo || f.routed("orders-ro") != uuid.UUID(p.db.Workload) {
+		t.Fatalf("while the new standby copies the primary the database is %+v, want it committing alone with reads on the primary", got)
+	}
+	standby := f.run(nodes[1])
+	if zone := *f.nodes(p.db.ID)[1].Zone; zone == "us-east-2a" {
+		t.Fatalf("the new standby runs in %s, the primary's zone", zone)
+	}
+	standby.asStandby(true)
+	if f.settle(); len(f.nodes(p.db.ID)) != 2 || f.nodes(p.db.ID)[1].ID != nodes[1].ID {
+		t.Fatalf("a standby in another zone was replaced: nodes %+v", f.nodes(p.db.ID))
 	}
 }
 

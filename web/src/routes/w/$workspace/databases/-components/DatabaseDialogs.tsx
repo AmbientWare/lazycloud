@@ -9,7 +9,6 @@ import type { Schemas } from "@/lib/api/client";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
-import { DatabaseReplicaOptions } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -167,33 +166,26 @@ export function GrowDiskDialog({
   );
 }
 
-export function AddReplicaDialog({
-  zones,
-  ...props
-}: DialogProps & { zones: Schemas["DatabaseReplicaZone"][] }) {
+export function HighAvailabilityOnDialog(props: DialogProps) {
   const { database, onClose } = props;
-  const [zone, setZone] = useState<Schemas["DatabaseReplicaZone"] | null>(zones[0] ?? null);
   const update = useUpdate(props);
 
   return (
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Add a replica to ${database.name}`}
-      description="The standby copies the primary while the database runs. Connections stay open."
-      confirmLabel="Add replica"
+      title={`Turn on high availability for ${database.name}`}
+      description="A standby in another zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It is a second machine and disk, so the database costs about twice as much. Connections stay open."
+      confirmLabel="Turn on"
       destructive={false}
       pending={update.isPending}
-      disabled={zone === null}
       error={update.error}
-      onConfirm={() => (zone ? update.mutate({ replicas: 1, replica_zone: zone }) : undefined)}
-    >
-      <DatabaseReplicaOptions zones={zones} value={zone} onChange={setZone} />
-    </ConfirmDialog>
+      onConfirm={() => update.mutate({ high_availability: true })}
+    />
   );
 }
 
-export function RemoveReplicaDialog(props: DialogProps) {
+export function HighAvailabilityOffDialog(props: DialogProps) {
   const { database, onClose } = props;
   const update = useUpdate(props);
 
@@ -201,13 +193,13 @@ export function RemoveReplicaDialog(props: DialogProps) {
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Remove the replica of ${database.name}?`}
+      title={`Turn off high availability for ${database.name}?`}
       description={`This deletes the standby and its disk. ${database.name} keeps running on the primary, and nothing takes over if that machine fails. Move workloads off the read address first.`}
-      confirmLabel="Remove replica"
+      confirmLabel="Turn off"
       icon={<Trash2 />}
       pending={update.isPending}
       error={update.error}
-      onConfirm={() => update.mutate({ replicas: 0 })}
+      onConfirm={() => update.mutate({ high_availability: false })}
     />
   );
 }

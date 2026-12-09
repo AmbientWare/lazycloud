@@ -6,8 +6,8 @@ description: "Managed Postgres and Valkey on their own machines, reached by name
 A managed database is Postgres or Valkey, which speaks the Redis protocol, on
 a machine of its own. LazyCloud runs the engine, keeps it up, backs it up once
 a day, and hands your workloads its connection URL as a secret. It fits app
-data, queues, sessions, and caches. A
-[replica](#replicas-and-failover) keeps it serving when a machine fails. For
+data, queues, sessions, and caches.
+[High availability](#high-availability) keeps it serving when a machine fails. For
 point-in-time recovery, see
 [an outside service](#use-an-outside-service-for-data-you-cant-lose).
 
@@ -107,36 +107,36 @@ Each container opens its own connections. With an
 [autoscaler](/concepts/scaling#more-containers), a small pool in each
 container keeps the total under the database's limit.
 
-## Replicas and failover
+## High availability
 
-`replicas=1` adds a standby, a second machine with its own disk that copies
-the primary as it writes. When the primary's machine fails, LazyCloud promotes
-the standby and the URL reaches it. The URL and the secrets stay
-the same, so a workload reconnects and carries on.
+`high_availability=True` adds a standby, a second machine with its own disk
+in another availability zone of the same region, that copies the primary as
+it writes. When the primary's machine or zone fails, LazyCloud promotes the
+standby and the URL reaches it. The URL and the secrets stay the same, so a
+workload reconnects and carries on. A database is a single machine unless you
+turn it on.
 
 ```python
 from lazycloud import Postgres
 
-db = Postgres("shop", replicas=1, replica_zone="different")
+db = Postgres("shop", high_availability=True)
 ```
 
-`replica_zone` says where the standby runs. `"same"`, the default, is the
-primary's availability zone. `"different"` is another zone in the same region,
-which also covers the loss of a whole zone. `Valkey` takes the same two
-arguments.
+`Valkey` takes the same argument.
 
-An existing database keeps the replica setting it has, and `database update`
+An existing database keeps the setting it has, and `database update`
 changes it:
 
 ```bash
-uv run lazycloud database update shop --replicas 1 --replica-zone different
+uv run lazycloud database update shop --high-availability
 uv run lazycloud database get shop
 ```
 
-`--replicas 0` removes the standby and its disk. `get` lists each node with
-its role, state, and zone, and how far the standby is behind. In Python,
-`db.update(replicas=1)` does the same. A deploy that declares `replicas=1` for
-a database without a standby stops and names the command that adds one.
+`--no-high-availability` removes the standby and its disk. `get` lists each
+node with its role, state, and zone, and how far the standby is behind. In
+Python, `db.update(high_availability=True)` does the same. A deploy that
+declares `high_availability=True` for a database without a standby stops and
+names the command that turns it on.
 
 What a failover can lose depends on the engine:
 
@@ -149,12 +149,12 @@ What a failover can lose depends on the engine:
 A Postgres standby that is new or was just replaced first catches up. Until
 then `get` shows the sync state `solo`, the primary commits alone, and the
 standby isn't promoted. A primary that fails in that state comes back on a new
-machine with the same disk, the way a database without a replica does.
+machine with the same disk, the way a database without high availability does.
 
 ### Read from the standby
 
 The standby serves reads. A workload that lists a
-database declared with `replicas=1` gets a third secret,
+database declared with `high_availability=True` gets a third secret,
 `LAZYCLOUD_DB_SHOP_RO_URL`, and `db.read_url_secret` returns its name. Save
 this as `reads.py`:
 
@@ -164,7 +164,7 @@ import os
 from lazycloud import App, Image, Postgres
 
 app = App("reads")
-db = Postgres("shop", replicas=1)
+db = Postgres("shop", high_availability=True)
 
 
 @app.function(
@@ -218,7 +218,7 @@ def count_notes() -> int:
 ```
 
 `databases=[reports]` gives the workload `LAZYCLOUD_DB_SHOP__REPORTS_URL`, and
-`LAZYCLOUD_DB_SHOP__REPORTS_RO_URL` when the database declares a replica,
+`LAZYCLOUD_DB_SHOP__REPORTS_RO_URL` when the database declares high availability,
 instead of the default credential's secrets. A deploy creates a declared
 credential the database lacks and never changes one that exists. Access is
 `admin`, `read_write` (the default), or `read_only`.
@@ -312,10 +312,10 @@ never shrinks.
   database's disk and backups are EBS volumes and snapshots in that account.
   Joined machines don't run databases.
 - [Credentials](#credentials) with their own access, a
-  [standby with failover](#replicas-and-failover), and a
+  [standby with failover](#high-availability), and a
   [public address](#public-address), each when you ask for it.
 
-Not offered: point-in-time recovery and sleeping when idle. Without a replica,
+Not offered: point-in-time recovery and sleeping when idle. Without high availability,
 the database is unreachable while a failed machine is replaced.
 
 A database whose engine fails to start three times in a row, or whose disk
@@ -371,18 +371,18 @@ same way, and the [CLI reference](/cli/databases) lists the matching commands.
 
 A database bills like an always-on pod with the same CPU and memory, plus its
 disk and its backup storage, and
-[Plans and pricing](/platform/plans#compute-pricing) has the rates. A replica
-is a second machine and disk billed the same way, so it roughly doubles the
-database's cost.
+[Plans and pricing](/platform/plans#compute-pricing) has the rates. High
+availability adds a second machine and disk billed the same way, so it roughly
+doubles the database's cost.
 
 A database's disk counts toward the plan's cap on
-[disks](/concepts/disks#pricing), and so does its replica's. A database with a
+[disks](/concepts/disks#pricing), and so does its standby's. A database with a
 disk needs a paid plan. A cache has no disk and runs on any plan.
 
 ## Use an outside service for data you can't lose
 
 A managed database here keeps a daily backup and has no point-in-time
-recovery. A replica covers a failed machine or disk. It doesn't cover a
+recovery. High availability covers a failed machine, disk or zone. It doesn't cover a
 mistake such as a dropped table, which the standby copies too, and then the
 latest backup is what remains, and it can be a day old.
 PlanetScale runs Postgres and Redis Cloud runs Redis with point-in-time

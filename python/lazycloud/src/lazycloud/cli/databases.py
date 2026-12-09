@@ -50,19 +50,12 @@ SizeOption = Annotated[
 WaitOption = Annotated[
     bool, typer.Option("--wait", help="Wait until the database is ready or has failed.")
 ]
-ReplicasOption = Annotated[
-    int,
+HighAvailabilityOption = Annotated[
+    bool,
     typer.Option(
-        "--replicas",
-        min=0,
-        max=1,
-        help="1 adds a standby that takes over when the primary fails and serves reads.",
-    ),
-]
-ReplicaZoneOption = Annotated[
-    api.DatabaseReplicaZone,
-    typer.Option(
-        "--replica-zone", help="Run the standby in the same availability zone or a different one."
+        "--high-availability/--no-high-availability",
+        help="A standby in another availability zone that takes over when the primary fails "
+        "and serves reads.",
     ),
 ]
 PublicOption = Annotated[
@@ -118,10 +111,7 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
         ],
         "disk": f"{volume.min_gib}Gi to {volume.max_gib}Gi, {volume.default_gib}Gi when unset",
     }
-    if options.replica_counts:
-        rows["replicas"] = [str(count) for count in options.replica_counts]
-    if options.replica_zones:
-        rows["replica zones"] = [zone.value for zone in options.replica_zones]
+    rows["high availability"] = "a standby in another zone, with --high-availability"
     emit(
         ctx,
         payload=options.model_dump(mode="json"),
@@ -148,8 +138,7 @@ def database_create(
     cache: Annotated[
         bool, typer.Option("--cache", help="A Valkey cache: no disk, empty after a restart.")
     ] = False,
-    replicas: ReplicasOption = 0,
-    replica_zone: ReplicaZoneOption = api.DatabaseReplicaZone.same,
+    high_availability: HighAvailabilityOption = False,
     public: PublicOption = False,
     wait: WaitOption = False,
     workspace: WorkspaceOption = None,
@@ -160,8 +149,7 @@ def database_create(
         engine=engine.value,
         mode="cache" if cache else None,
         volume_gib=_volume_gib(disk, cache=cache),
-        replicas=replicas,
-        replica_zone=replica_zone.value,
+        high_availability=high_availability,
         public=public,
     )
     client = workspace_databases(workspace=workspace)
@@ -236,10 +224,10 @@ def database_url(
     secret = found.read_url_secret if read else found.url_secret
     if secret is None:
         raise ClientError(
-            f"{database.name} has no replica, so it has no read address.",
+            f"{database.name} has no high availability, so it has no read address.",
             type="not_found",
             title="No read address",
-            hint=f"`lazycloud database update {database.name} --replicas 1` adds one.",
+            hint=f"`lazycloud database update {database.name} --high-availability` gives it one.",
         )
     url = client.api.get_secret_value(client.workspace, secret).value
     if json_output_enabled(ctx):
@@ -291,20 +279,17 @@ def database_grow(
 
 
 @database_app.command(
-    "update", help="Add or remove a database's replica, or open or close its public address."
+    "update",
+    help="Turn a database's high availability on or off, or open or close its public address.",
 )
 def database_update(
     ctx: typer.Context,
     name: str,
-    replicas: Annotated[
-        int | None,
-        typer.Option("--replicas", min=0, max=1, help="1 adds a standby; 0 removes it."),
-    ] = None,
-    replica_zone: Annotated[
-        api.DatabaseReplicaZone | None,
+    high_availability: Annotated[
+        bool | None,
         typer.Option(
-            "--replica-zone",
-            help="Where an added standby runs: the same availability zone or a different one.",
+            "--high-availability/--no-high-availability",
+            help="Add a standby in another availability zone, or remove it.",
         ),
     ] = None,
     public: Annotated[
@@ -316,18 +301,16 @@ def database_update(
     workspace: WorkspaceOption = None,
 ) -> None:
     try:
-        request = database_update_request(
-            replicas=replicas,
-            replica_zone=None if replica_zone is None else replica_zone.value,
-            public=public,
-        )
+        request = database_update_request(high_availability=high_availability, public=public)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
     client = workspace_databases(workspace=workspace)
     database = client.update_database(_named(client, name).id, request)
     changes: list[str] = []
-    if replicas is not None:
-        changes.append("adding a replica" if replicas else "removing its replica")
+    if high_availability is not None:
+        changes.append(
+            "turning high availability on" if high_availability else "turning high availability off"
+        )
     if public is not None:
         changes.append("opening its public address" if public else "closing its public address")
     _changed(ctx, database, f"Changing {database.name}, {' and '.join(changes)}")
@@ -557,8 +540,7 @@ def backup_restore(
         str | None,
         typer.Option("--disk", help="Disk size in whole Gi; at least the backup's data."),
     ] = None,
-    replicas: ReplicasOption = 0,
-    replica_zone: ReplicaZoneOption = api.DatabaseReplicaZone.same,
+    high_availability: HighAvailabilityOption = False,
     public: PublicOption = False,
     workspace: WorkspaceOption = None,
 ) -> None:
@@ -567,8 +549,7 @@ def backup_restore(
         size,
         volume_gib=_volume_gib(disk),
         restore_from=parse_id(backup_id, "BACKUP_ID"),
-        replicas=replicas,
-        replica_zone=replica_zone.value,
+        high_availability=high_availability,
         public=public,
     )
     database = create_database(workspace_databases(workspace=workspace), request)
@@ -623,12 +604,9 @@ def _disk(database: api.Database) -> str:
 
 
 def _replication(database: api.Database) -> dict[str, JsonValue]:
-    if not database.replicas:
-        return {}
-    zone = database.replica_zone.value if database.replica_zone else ""
-    rows: dict[str, JsonValue] = {
-        "replicas": f"{database.replicas}, {zone} zone" if zone else str(database.replicas)
-    }
+    if not database.high_availability:
+        return {"high availability": "off"}
+    rows: dict[str, JsonValue] = {"high availability": "on"}
     if database.sync_state is not None:
         rows["sync state"] = database.sync_state.value
     nodes: dict[str, JsonValue] = {}

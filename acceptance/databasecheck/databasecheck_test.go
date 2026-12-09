@@ -667,10 +667,13 @@ func TestADatabaseWithoutAStandbyResizedOntoAnotherHostMovesItsVolumeWhileTheOld
 	}
 }
 
-func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
+func TestADatabaseWithHighAvailabilityKeepsConfirmedWritesThroughLosingEitherNodeAndAResize(t *testing.T) {
 	t.Parallel()
 	c := newCheck(t)
-	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1), Public: new(true)}).Id)
+	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), HighAvailability: new(true), Public: new(true)}).Id)
+	if nodes := *db.Nodes; nodes[0].Zone == nil || nodes[1].Zone == nil || *nodes[0].Zone == *nodes[1].Zone {
+		t.Fatalf("the database's nodes are in zones %v and %v, want two different zones", nodes[0].Zone, nodes[1].Zone)
+	}
 	names := databases.SecretsOf(db.Name, databases.DefaultCredential)
 	url, readURL := names.URL, names.ReadURL
 	var owner apitypes.DatabaseCredential
@@ -792,7 +795,7 @@ func TestACredentialSignsInWithItsAccessUntilItIsRotatedOrDeleted(t *testing.T) 
 		t.Run(string(engine), func(t *testing.T) {
 			t.Parallel()
 			c := newCheck(t)
-			db := c.create(apitypes.CreateDatabaseRequest{Name: "creds", Engine: new(engine), Replicas: new(1)})
+			db := c.create(apitypes.CreateDatabaseRequest{Name: "creds", Engine: new(engine), HighAvailability: new(true)})
 			app := c.release(function{name: "access", handler: "access", timeout: time.Minute})
 			tries := func(what, url string, want access) {
 				t.Helper()

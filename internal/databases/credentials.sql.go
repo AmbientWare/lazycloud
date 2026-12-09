@@ -32,7 +32,7 @@ func (q *Queries) CountCredentials(ctx context.Context, databaseID uuid.UUID) (i
 }
 
 const credentialDatabase = `-- name: CredentialDatabase :one
-select d.id, d.name, d.engine, d.replicas,
+select d.id, d.name, d.engine, d.high_availability,
        exists (select 1 from pod_addresses a
                where a.workspace_id = d.workspace_id and a.alias = d.name and a.public_id is not null)::bool as public,
        exists (select 1 from pod_addresses a
@@ -49,12 +49,12 @@ type CredentialDatabaseParams struct {
 }
 
 type CredentialDatabaseRow struct {
-	ID         uuid.UUID
-	Name       string
-	Engine     string
-	Replicas   int32
-	Public     bool
-	PublicRead bool
+	ID               uuid.UUID
+	Name             string
+	Engine           string
+	HighAvailability bool
+	Public           bool
+	PublicRead       bool
 }
 
 func (q *Queries) CredentialDatabase(ctx context.Context, arg CredentialDatabaseParams) (CredentialDatabaseRow, error) {
@@ -64,7 +64,7 @@ func (q *Queries) CredentialDatabase(ctx context.Context, arg CredentialDatabase
 		&i.ID,
 		&i.Name,
 		&i.Engine,
-		&i.Replicas,
+		&i.HighAvailability,
 		&i.Public,
 		&i.PublicRead,
 	)

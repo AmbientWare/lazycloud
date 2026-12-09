@@ -54,7 +54,7 @@ func (f *fixture) secretValues(names ...string) map[string]string {
 
 func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) {
 	t.Parallel()
-	yes, no, one, none := true, false, 1, 0
+	yes, no := true, false
 	for _, tc := range []struct {
 		engine apitypes.DatabaseEngine
 		scheme string
@@ -112,15 +112,15 @@ func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) 
 					got, uuid.UUID(f.reached(host)), uuid.UUID(p.standby.of.Workload))
 			}
 
-			alone := f.update(id, databases.UpdateRequest{Replicas: &none})
+			alone := f.update(id, databases.UpdateRequest{HighAvailability: &no})
 			if !alone.Public || alone.PublicHost == nil || *alone.PublicHost != host || alone.PublicReadHost != nil ||
 				f.reached(readHost) != (control.WorkloadID{}) || f.holdings().Secrets != len(inside) {
-				t.Fatalf("without its replica the public database is %+v with %d secrets, want its public host kept and the read one and its secret gone",
+				t.Fatalf("without its standby the public database is %+v with %d secrets, want its public host kept and the read one and its secret gone",
 					alone, f.holdings().Secrets)
 			}
-			if got := f.update(id, databases.UpdateRequest{Replicas: &one}); got.PublicReadHost == nil || f.reached(*got.PublicReadHost) != alone.Workload ||
+			if got := f.update(id, databases.UpdateRequest{HighAvailability: &yes}); got.PublicReadHost == nil || f.reached(*got.PublicReadHost) != alone.Workload ||
 				f.holdings().Secrets != len(inside)+len(outside) {
-				t.Fatalf("with a replica again the public database is %+v with %d secrets, want a public read host at its primary and its secret", got, f.holdings().Secrets)
+				t.Fatalf("with a standby again the public database is %+v with %d secrets, want a public read host at its primary and its secret", got, f.holdings().Secrets)
 			}
 			if _, err := f.databases.Stop(t.Context(), f.ws, id); err != nil || f.reached(host) != (control.WorkloadID{}) {
 				t.Fatalf("the stopped database's public host reaches %s, %v; want nothing", uuid.UUID(f.reached(host)), err)

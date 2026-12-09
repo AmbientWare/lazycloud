@@ -86,8 +86,8 @@ func (d *Databases) orders(ctx context.Context, q *Queries, row ContainerNodeRow
 	}
 	if row.ID == row.PrimaryID {
 		directive.Role = RolePrimary
-		directive.Standby = row.Replicas > 0
-		directive.Sync = row.Replicas > 0 && row.SyncState != nil &&
+		directive.Standby = row.HighAvailability
+		directive.Sync = row.HighAvailability && row.SyncState != nil &&
 			(SyncState(*row.SyncState) == SyncSync || row.StandbyCaughtUp)
 	}
 	held, err := d.nodeSecrets(ctx, q, row.RootID, e)
@@ -142,7 +142,7 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 				return err
 			}
 		}
-		if noted && root.Replicas > 0 {
+		if noted && root.HighAvailability {
 			judged, err := d.judgeReport(ctx, tx, q, root, before, report)
 			if err != nil {
 				return err

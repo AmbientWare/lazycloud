@@ -51,7 +51,7 @@ update databases set engine_password = @engine_password where id = @id and repli
 select engine_password from databases where id = @id and replica_of is null;
 
 -- name: CredentialDatabase :one
-select d.id, d.name, d.engine, d.replicas,
+select d.id, d.name, d.engine, d.high_availability,
        exists (select 1 from pod_addresses a
                where a.workspace_id = d.workspace_id and a.alias = d.name and a.public_id is not null)::bool as public,
        exists (select 1 from pod_addresses a

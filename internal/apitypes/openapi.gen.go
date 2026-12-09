@@ -874,24 +874,6 @@ func (e DatabasePhase) Valid() bool {
 	}
 }
 
-// Defines values for DatabaseReplicaZone.
-const (
-	Different DatabaseReplicaZone = "different"
-	Same      DatabaseReplicaZone = "same"
-)
-
-// Valid indicates whether the value is a known member of the DatabaseReplicaZone enum.
-func (e DatabaseReplicaZone) Valid() bool {
-	switch e {
-	case Different:
-		return true
-	case Same:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for DatabaseStatusReason.
 const (
 	DatabaseContainerLimit               DatabaseStatusReason = "container_limit"
@@ -3718,16 +3700,15 @@ type CreateDatabaseCredentialRequest struct {
 type CreateDatabaseRequest struct {
 	Engine *DatabaseEngine `json:"engine,omitempty"`
 
+	// HighAvailability A standby in another zone that takes over on failure and serves reads.
+	HighAvailability *bool `json:"high_availability,omitempty"`
+
 	// Mode Durable when absent. Only Valkey runs as a cache.
 	Mode *DatabaseMode `json:"mode,omitempty"`
 	Name DatabaseName  `json:"name"`
 
 	// Public An address on the internet, over TLS and behind the password.
-	Public      *bool                `json:"public,omitempty"`
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas Standbys that take over when the primary fails and serve reads.
-	Replicas *int `json:"replicas,omitempty"`
+	Public *bool `json:"public,omitempty"`
 
 	// RestoreFrom The id of a ready backup of the workspace.
 	RestoreFrom *openapi_types.UUID `json:"restore_from,omitempty"`
@@ -3814,13 +3795,16 @@ type CreditPurchaseTerms struct {
 // Database defines model for Database.
 type Database struct {
 	// ContainerId The container that runs the engine now, for getContainerMetrics.
-	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
-	CpuMillis    int                 `json:"cpu_millis"`
-	CreatedAt    time.Time           `json:"created_at"`
-	Engine       DatabaseEngine      `json:"engine"`
-	Id           openapi_types.UUID  `json:"id"`
-	MajorVersion int                 `json:"major_version"`
-	MemoryBytes  int64               `json:"memory_bytes"`
+	ContainerId *openapi_types.UUID `json:"container_id,omitempty"`
+	CpuMillis   int                 `json:"cpu_millis"`
+	CreatedAt   time.Time           `json:"created_at"`
+	Engine      DatabaseEngine      `json:"engine"`
+
+	// HighAvailability Whether a standby in another zone takes over on failure and serves reads.
+	HighAvailability bool               `json:"high_availability"`
+	Id               openapi_types.UUID `json:"id"`
+	MajorVersion     int                `json:"major_version"`
+	MemoryBytes      int64              `json:"memory_bytes"`
 
 	// Mode A durable database keeps its data on a volume; a cache keeps none.
 	Mode DatabaseMode `json:"mode"`
@@ -3838,14 +3822,8 @@ type Database struct {
 	// PublicPort Present when public; the port of both public hosts.
 	PublicPort *int `json:"public_port,omitempty"`
 
-	// PublicReadHost Present when public with a replica; the read address from the internet.
+	// PublicReadHost Present when public with high availability; the internet read address.
 	PublicReadHost *string `json:"public_read_host,omitempty"`
-
-	// ReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas How many standbys the database keeps.
-	Replicas *int `json:"replicas,omitempty"`
 
 	// RestoredFrom The backup the database was created from.
 	RestoredFrom *openapi_types.UUID `json:"restored_from,omitempty"`
@@ -3854,7 +3832,7 @@ type Database struct {
 	Size   string         `json:"size"`
 	Status DatabaseStatus `json:"status"`
 
-	// SyncState Present for Postgres with a replica.
+	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
 	// Volume Absent for a cache.
@@ -3906,7 +3884,7 @@ type DatabaseCredential struct {
 	Message *string                `json:"message,omitempty"`
 	Name    DatabaseCredentialName `json:"name"`
 
-	// ReadUrlSecret The secret of the read URL on the internet; also needs a replica.
+	// ReadUrlSecret The secret of the read URL on the internet; also needs high availability.
 	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
 	RotatedAt     time.Time `json:"rotated_at"`
 
@@ -3996,12 +3974,6 @@ type DatabaseOptions struct {
 	Available bool                   `json:"available"`
 	Engines   []DatabaseEngineOption `json:"engines"`
 
-	// ReplicaCounts The replica counts a database can have, fewest first.
-	ReplicaCounts *[]int `json:"replica_counts,omitempty"`
-
-	// ReplicaZones Where a replica can run.
-	ReplicaZones *[]DatabaseReplicaZone `json:"replica_zones,omitempty"`
-
 	// Sizes Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`
 
@@ -4021,9 +3993,6 @@ type DatabasePage struct {
 
 // DatabasePhase creating: the database has not served yet. starting: it served before and its engine is starting again. failed: it will not serve without a change; the status says why.
 type DatabasePhase string
-
-// DatabaseReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
-type DatabaseReplicaZone string
 
 // DatabaseSize defines model for DatabaseSize.
 type DatabaseSize struct {
@@ -6133,14 +6102,11 @@ type TtlRequest struct {
 
 // UpdateDatabaseRequest defines model for UpdateDatabaseRequest.
 type UpdateDatabaseRequest struct {
+	// HighAvailability True adds a standby in another availability zone; false removes it.
+	HighAvailability *bool `json:"high_availability,omitempty"`
+
 	// Public Open or close the address on the internet.
 	Public *bool `json:"public,omitempty"`
-
-	// ReplicaZone Where an added replica runs; a replica that exists stays where it is.
-	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
-
-	// Replicas One adds a standby; zero removes it.
-	Replicas *int `json:"replicas,omitempty"`
 
 	// Size The name of a DatabaseSize.
 	Size *string `json:"size,omitempty"`

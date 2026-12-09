@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,13 +34,6 @@ const (
 	SyncSync SyncState = "sync"
 )
 
-type ReplicaZone string
-
-const (
-	ReplicaZoneSame      ReplicaZone = "same"
-	ReplicaZoneDifferent ReplicaZone = "different"
-)
-
 const (
 	readAliasSuffix = "-ro"
 	replicaSuffix   = "_r1"
@@ -50,9 +42,9 @@ const (
 	maxReplicatedName = 63 - len(readAliasSuffix)
 )
 
-var ErrNameTooLongForReplica error = &apitypes.Error{
+var ErrNameTooLongForStandby error = &apitypes.Error{
 	Code:    apitypes.InvalidRequest,
-	Message: fmt.Sprintf("a database with a replica has a name of at most %d characters, so its read address fits in a host name", maxReplicatedName),
+	Message: fmt.Sprintf("a database with high availability has a name of at most %d characters, so its read address fits in a host name", maxReplicatedName),
 }
 
 func readAlias(name string) string { return name + readAliasSuffix }
@@ -62,20 +54,6 @@ func aloneSync(engine apitypes.DatabaseEngine) *SyncState {
 		return nil
 	}
 	return new(SyncSolo)
-}
-
-func replicaZones() []ReplicaZone {
-	return []ReplicaZone{ReplicaZoneSame, ReplicaZoneDifferent}
-}
-
-func replicaZone(zone *ReplicaZone) (ReplicaZone, error) {
-	switch {
-	case zone == nil:
-		return ReplicaZoneSame, nil
-	case slices.Contains(replicaZones(), *zone):
-		return *zone, nil
-	}
-	return "", apitypes.Invalid("unknown replica zone %q", *zone)
 }
 
 type Node struct {
@@ -221,6 +199,15 @@ func (c cluster) unplaced() bool {
 	return s != nil && s.Replica && !s.Placed && c.primary.Region != nil && c.primary.Zone != nil
 }
 
+// A standby runs outside its primary's zone, so losing one zone leaves a
+// node. One found in its primary's zone is replaced only while the primary
+// runs and the standby reaches it, so a failover never loses its target.
+func (c cluster) misplaced() bool {
+	s, p := c.standby, c.primary
+	return s != nil && s.Zone != nil && p.Zone != nil && *s.Zone == *p.Zone &&
+		p.Running && !p.HostSilent && !c.primaryUnreachable()
+}
+
 func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
 	target := *c.root.ResizeTo
 	switch {
@@ -240,10 +227,10 @@ func (c cluster) due() bool {
 			return true
 		}
 	}
-	if c.root.Replicas == 0 {
+	if !c.root.HighAvailability {
 		return false
 	}
-	return c.unplaced() || c.primaryDown() && c.promotable() || c.sync() && c.standbyLost() || !c.readsFrom().ReadsHere
+	return c.unplaced() || c.misplaced() || c.primaryDown() && c.promotable() || c.sync() && c.standbyLost() || !c.readsFrom().ReadsHere
 }
 
 func (c cluster) silentIn() (time.Duration, bool) {
@@ -259,7 +246,7 @@ type ClusterPass struct {
 	Again   *time.Time
 }
 
-// SettleClusters reads every database with a replica without a lock and
+// SettleClusters reads every database with a standby without a lock and
 // takes a database's row lock only to change it, where it reads the
 // database again.
 func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (ClusterPass, error) {
@@ -269,7 +256,7 @@ func (d *Databases) SettleClusters(ctx context.Context, logger *slog.Logger) (Cl
 	for ctx.Err() == nil {
 		rows, err := d.queries.Clusters(ctx, ClustersParams{After: after, MaxRows: passBatch})
 		if err != nil {
-			return out, fmt.Errorf("read databases with replicas: %w", err)
+			return out, fmt.Errorf("read databases with standbys: %w", err)
 		}
 		for _, row := range rows {
 			wait, settled, err := d.settleIfDue(ctx, LockDatabaseRow(row))
@@ -311,7 +298,7 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 	}
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){d.placeReplica, d.failOver, d.resize} {
+		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){d.replaceStandby, d.placeStandby, d.failOver, d.resize} {
 			root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -343,7 +330,7 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 // primary, the sync state, the epoch and both addresses in that one
 // transaction, so no reader sees one of them without the others.
 func (d *Databases) failOver(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
-	if c.root.Replicas == 0 {
+	if !c.root.HighAvailability {
 		return false, nil
 	}
 	if c.primaryDown() && c.promotable() {
@@ -378,24 +365,18 @@ func (d *Databases) promote(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 
 func (c cluster) routeReads(ctx context.Context, tx pgx.Tx) (bool, error) {
 	to := c.readsFrom()
-	if c.root.Replicas == 0 || to.ReadsHere {
+	if !c.root.HighAvailability || to.ReadsHere {
 		return false, nil
 	}
 	return true, execution.RepointPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name), to.WorkloadID)
 }
 
-func (d *Databases) placeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
+func (d *Databases) placeStandby(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
 	if !c.unplaced() {
 		return false, nil
 	}
-	place := PlaceNodeParams{ID: c.standby.ID, Region: *c.primary.Region}
-	if ReplicaZone(c.root.ReplicaZone) == ReplicaZoneDifferent {
-		place.AvoidZone = c.primary.Zone
-	} else {
-		place.Zone = c.primary.Zone
-	}
-	if err := q.PlaceNode(ctx, place); err != nil {
-		return false, fmt.Errorf("place the replica of database %s: %w", c.root.ID, err)
+	if err := q.PlaceNode(ctx, PlaceNodeParams{ID: c.standby.ID, Region: *c.primary.Region, AvoidZone: *c.primary.Zone}); err != nil {
+		return false, fmt.Errorf("place the standby of database %s: %w", c.root.ID, err)
 	}
 	if !c.primary.active() {
 		return true, nil
@@ -459,37 +440,33 @@ func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n Clus
 	return control.SetDatabaseWorkload(ctx, tx, c.workspace(), release.Workload, control.WorkloadStopped)
 }
 
-type replica struct {
+type standby struct {
 	root                uuid.UUID
 	name                string
 	engine              engine
 	size                compute.DatabaseSize
 	durable             bool
 	volumeGiB           int32
-	zone                ReplicaZone
-	primaryWorkload     uuid.UUID
 	primaryWorkloadName string
 }
 
-func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, r replica) error {
-	if len(r.name) > maxReplicatedName {
-		return ErrNameTooLongForReplica
-	}
+// addStandby gives the database a stopped, unplaced standby node.
+func (d *Databases) addStandby(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, s standby) error {
 	var volume *uuid.UUID
-	if r.durable {
+	if s.durable {
 		created, err := d.storage.CreateBlockVolume(ctx, tx, workspace, storage.BlockVolumeSpec{
-			SizeGiB: r.volumeGiB, IOPS: d.config.VolumeIOPS, Throughput: d.config.VolumeThroughput,
+			SizeGiB: s.volumeGiB, IOPS: d.config.VolumeIOPS, Throughput: d.config.VolumeThroughput,
 		})
 		if err != nil {
 			return err
 		}
 		volume = &created
 	}
-	workload := r.name + replicaSuffix
-	if workload == r.primaryWorkloadName {
-		workload = r.name
+	workload := s.name + replicaSuffix
+	if workload == s.primaryWorkloadName {
+		workload = s.name
 	}
-	release, err := control.DeployDatabase(ctx, tx, workspace, r.engine.spec(workload, r.size, r.durable))
+	release, err := control.DeployDatabase(ctx, tx, workspace, s.engine.spec(workload, s.size, s.durable))
 	if err != nil {
 		return err
 	}
@@ -497,32 +474,85 @@ func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, works
 		return err
 	}
 	_, err = q.InsertReplica(ctx, InsertReplicaParams{
-		Name: r.name + replicaSuffix, WorkloadID: uuid.UUID(release.Workload), BlockVolumeID: volume, ReplicaOf: r.root,
+		Name: s.name + replicaSuffix, WorkloadID: uuid.UUID(release.Workload), BlockVolumeID: volume, ReplicaOf: s.root,
 	})
 	if err != nil {
-		return fmt.Errorf("insert the replica of database %s: %w", r.name, err)
+		return fmt.Errorf("insert the standby of database %s: %w", s.name, err)
 	}
-	if err := q.SetReplicas(ctx, SetReplicasParams{ID: r.root, Replicas: 1, ReplicaZone: string(r.zone)}); err != nil {
-		return fmt.Errorf("record the replica of database %s: %w", r.name, err)
+	return nil
+}
+
+// turnOnHighAvailability adds the standby and the read address, which
+// serves from the primary until the standby streams and is public when the
+// database is.
+func (d *Databases) turnOnHighAvailability(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, s standby, primaryWorkload uuid.UUID) error {
+	if len(s.name) > maxReplicatedName {
+		return ErrNameTooLongForStandby
 	}
-	alias := readAlias(r.name)
+	if err := d.addStandby(ctx, tx, q, workspace, s); err != nil {
+		return err
+	}
+	if err := q.SetHighAvailability(ctx, SetHighAvailabilityParams{ID: s.root, HighAvailability: true}); err != nil {
+		return fmt.Errorf("record the standby of database %s: %w", s.name, err)
+	}
+	alias := readAlias(s.name)
 	if _, err := hostOf(alias); err != nil {
 		return err
 	}
-	if err := execution.AllocatePodAlias(ctx, tx, workspace, alias, r.primaryWorkload); err != nil {
+	if err := execution.AllocatePodAlias(ctx, tx, workspace, alias, primaryWorkload); err != nil {
 		return err
 	}
-	public, err := d.publicID(ctx, q, workspace, r.name)
+	public, err := d.publicID(ctx, q, workspace, s.name)
 	if err != nil || public == nil {
 		return err
 	}
 	return d.openPublic(ctx, tx, q, workspace, alias)
 }
 
-// removeReplica runs in the caller's transaction, under the database's row
-// lock. The database's own row stays: when the replica's row is the
+func (d *Databases) turnOffHighAvailability(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+	if err := d.removeStandby(ctx, tx, q, c); err != nil {
+		return err
+	}
+	if err := execution.UnpublishPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name)); err != nil {
+		return err
+	}
+	if err := q.SetHighAvailability(ctx, SetHighAvailabilityParams{ID: c.root.ID, HighAvailability: false}); err != nil {
+		return fmt.Errorf("record that database %s has no standby: %w", c.root.ID, err)
+	}
+	return nil
+}
+
+// replaceStandby swaps a misplaced standby for a new one that copies the
+// primary again; the read address serves from the primary meanwhile.
+func (d *Databases) replaceStandby(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
+	if !c.misplaced() {
+		return false, nil
+	}
+	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
+	if err != nil {
+		return false, err
+	}
+	size, err := sizeNamed(c.primary.Size)
+	if err != nil {
+		return false, err
+	}
+	if err := d.removeStandby(ctx, tx, q, c); err != nil {
+		return false, err
+	}
+	err = d.addStandby(ctx, tx, q, c.workspace(), standby{
+		root: c.root.ID, name: c.root.Name, engine: e, size: size, durable: Mode(c.root.Mode) == ModeDurable,
+		volumeGiB: c.primary.VolumeTargetGib, primaryWorkloadName: c.primary.WorkloadName,
+	})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// removeStandby runs in the caller's transaction, under the database's row
+// lock. The database's own row stays: when the standby's row is the
 // primary, the two rows first exchange their workloads, volumes and hosts.
-func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+func (d *Databases) removeStandby(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
 	gone := c.standby
 	if gone == nil {
 		return fmt.Errorf("database %s has no standby to remove", c.root.ID)
@@ -532,7 +562,7 @@ func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c 
 		row = c.primary.ID
 	}
 	if err := q.MarkDatabaseDeleted(ctx, row); err != nil {
-		return fmt.Errorf("mark the replica deleted: %w", err)
+		return fmt.Errorf("mark the standby deleted: %w", err)
 	}
 	if row == gone.ID {
 		if c.sync() {
@@ -555,16 +585,8 @@ func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c 
 	if err != nil && !errors.Is(err, control.ErrNotFound) {
 		return err
 	}
-	if err := execution.UnpublishPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name)); err != nil {
-		return err
-	}
 	if !c.primary.ReadsHere {
-		if err := execution.RepointPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name), c.primary.WorkloadID); err != nil {
-			return err
-		}
-	}
-	if err := q.SetReplicas(ctx, SetReplicasParams{ID: c.root.ID, Replicas: 0, ReplicaZone: c.root.ReplicaZone}); err != nil {
-		return fmt.Errorf("record that database %s has no replica: %w", c.root.ID, err)
+		return execution.RepointPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name), c.primary.WorkloadID)
 	}
 	return nil
 }

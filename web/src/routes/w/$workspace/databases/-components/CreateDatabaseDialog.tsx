@@ -26,7 +26,6 @@ import {
   refreshDatabases,
 } from "@/lib/queries/databases";
 
-import { DatabaseReplicaOptions, replicaZonesOffered } from "./DatabaseReplicaOptions";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 import { engineLabel } from "./database-labels";
 
@@ -113,10 +112,10 @@ function DatabaseForm({
   const [size, setSize] = useState(options.sizes[0]?.name);
   const [cacheChosen, setCacheChosen] = useState(false);
   const [diskGib, setDiskGib] = useState(backup ? "" : String(defaultGib));
-  const [replicaZone, setReplicaZone] = useState<Schemas["DatabaseReplicaZone"] | null>(null);
+  const [highAvailability, setHighAvailability] = useState(false);
   const [publicAddress, setPublicAddress] = useState(false);
   const publicId = useId();
-  const replicaZones = replicaZonesOffered(options);
+  const highAvailabilityId = useId();
 
   const cache = !backup && engine === "valkey" && cacheChosen;
   const disk = diskGib.trim() === "" ? undefined : Number(diskGib);
@@ -136,7 +135,7 @@ function DatabaseForm({
       const base = {
         name: name.trim(),
         size,
-        ...(replicaZone ? { replicas: 1, replica_zone: replicaZone } : {}),
+        ...(highAvailability ? { high_availability: true } : {}),
         ...(publicAddress ? { public: true } : {}),
       };
       if (backup) {
@@ -244,14 +243,6 @@ function DatabaseForm({
             </span>
           </label>
         )}
-        {replicaZones.length > 0 ? (
-          <DatabaseReplicaOptions
-            zones={replicaZones}
-            value={replicaZone}
-            onChange={setReplicaZone}
-            none
-          />
-        ) : null}
         <div className="flex items-start gap-2.5 text-sm">
           <Checkbox
             id={publicId}
@@ -265,6 +256,22 @@ function DatabaseForm({
               {publicAddress
                 ? "Open to the internet, behind TLS and the password."
                 : "Only workloads in this workspace can connect."}
+            </span>
+          </label>
+        </div>
+        <div className="flex items-start gap-2.5 text-sm">
+          <Checkbox
+            id={highAvailabilityId}
+            className="mt-0.5"
+            checked={highAvailability}
+            onCheckedChange={(checked) => setHighAvailability(checked === true)}
+          />
+          <label htmlFor={highAvailabilityId} className="min-w-0">
+            High availability
+            <span className="block text-xs text-muted-foreground">
+              {highAvailability
+                ? "A standby in another zone takes over when the primary fails and serves reads. It is a second machine and disk, so the database costs about twice as much."
+                : "One machine. Nothing takes over if it fails."}
             </span>
           </label>
         </div>

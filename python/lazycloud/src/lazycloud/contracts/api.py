@@ -858,11 +858,6 @@ class DatabaseVolume(APIModel):
     ]
 
 
-class DatabaseReplicaZone(StrEnum):
-    same = "same"
-    different = "different"
-
-
 class DatabaseSyncState(StrEnum):
     solo = "solo"
     sync = "sync"
@@ -899,12 +894,14 @@ class Database(APIModel):
     memory_bytes: int
     volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
     status: DatabaseStatus
-    replicas: Annotated[int | None, Field(description="How many standbys the database keeps.")] = (
-        None
-    )
-    replica_zone: DatabaseReplicaZone | None = None
+    high_availability: Annotated[
+        bool,
+        Field(
+            description="Whether a standby in another zone takes over on failure and serves reads."
+        ),
+    ]
     sync_state: Annotated[
-        DatabaseSyncState | None, Field(description="Present for Postgres with a replica.")
+        DatabaseSyncState | None, Field(description="Present for Postgres with high availability.")
     ] = None
     nodes: Annotated[list[DatabaseNode] | None, Field(description="The primary first.")] = None
     public: Annotated[
@@ -921,9 +918,7 @@ class Database(APIModel):
     ] = None
     public_read_host: Annotated[
         str | None,
-        Field(
-            description="Present when public with a replica; the read address from the internet."
-        ),
+        Field(description="Present when public with high availability; the internet read address."),
     ] = None
     restored_from: Annotated[
         UUID | None, Field(description="The backup the database was created from.")
@@ -937,6 +932,9 @@ class Database(APIModel):
 
 
 class CreateDatabaseRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
     size: Annotated[str, Field(description="The name of a DatabaseSize.")]
     engine: DatabaseEngine | None = None
@@ -949,31 +947,26 @@ class CreateDatabaseRequest(APIModel):
     restore_from: Annotated[
         UUID | None, Field(description="The id of a ready backup of the workspace.")
     ] = None
-    replicas: Annotated[
-        int,
-        Field(
-            description="Standbys that take over when the primary fails and serve reads.",
-            ge=0,
-            le=1,
-        ),
-    ] = 0
-    replica_zone: DatabaseReplicaZone = DatabaseReplicaZone.same
+    high_availability: Annotated[
+        bool,
+        Field(description="A standby in another zone that takes over on failure and serves reads."),
+    ] = False
     public: Annotated[
         bool, Field(description="An address on the internet, over TLS and behind the password.")
     ] = False
 
 
 class UpdateDatabaseRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
     volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
         None
     )
-    replicas: Annotated[
-        int | None, Field(description="One adds a standby; zero removes it.", ge=0, le=1)
-    ] = None
-    replica_zone: Annotated[
-        DatabaseReplicaZone | None,
-        Field(description="Where an added replica runs; a replica that exists stays where it is."),
+    high_availability: Annotated[
+        bool | None,
+        Field(description="True adds a standby in another availability zone; false removes it."),
     ] = None
     public: Annotated[
         bool | None, Field(description="Open or close the address on the internet.")
@@ -1009,7 +1002,9 @@ class DatabaseCredential(APIModel):
     ] = None
     read_url_secret: Annotated[
         str | None,
-        Field(description="The secret of the read URL on the internet; also needs a replica."),
+        Field(
+            description="The secret of the read URL on the internet; also needs high availability."
+        ),
     ] = None
     created_at: AwareDatetime
     rotated_at: AwareDatetime
@@ -1074,12 +1069,6 @@ class DatabaseOptions(APIModel):
     sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
     engines: list[DatabaseEngineOption]
     volume: DatabaseVolumeOptions
-    replica_counts: Annotated[
-        list[int] | None, Field(description="The replica counts a database can have, fewest first.")
-    ] = None
-    replica_zones: Annotated[
-        list[DatabaseReplicaZone] | None, Field(description="Where a replica can run.")
-    ] = None
 
 
 class DatabasePage(APIModel):

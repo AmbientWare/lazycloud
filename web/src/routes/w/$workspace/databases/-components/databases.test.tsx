@@ -43,8 +43,6 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
       { engine: "valkey", major_version: 8, port: 6379 },
     ],
     volume: { min_gib: 10, max_gib: 1000, default_gib: 25 },
-    replica_counts: [0, 1],
-    replica_zones: ["same", "different"],
     ...overrides,
   };
 }
@@ -61,6 +59,7 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
     memory_bytes: 4 * gib,
     volume: { size_gib: 20, target_gib: 20 },
     status: { phase: "ready" },
+    high_availability: false,
     workload_id: "22222222-2222-4222-8222-222222222222",
     created_at: "2026-09-07T00:00:00Z",
     ...overrides,
@@ -69,8 +68,7 @@ function database(overrides: Partial<Schemas["Database"]> = {}): Schemas["Databa
 
 function replicated(): Schemas["Database"] {
   return database({
-    replicas: 1,
-    replica_zone: "different",
+    high_availability: true,
     sync_state: "sync",
     nodes: [
       { role: "primary", phase: "ready", zone: "us-east-1a" },
@@ -175,9 +173,9 @@ it.each([
     body: { name: "orders", size: "medium", engine: "valkey", mode: "cache" },
   },
   {
-    name: "a Postgres with a standby in another zone and a public address",
+    name: "a Postgres with high availability and a public address",
     fill: () => {
-      fireEvent.click(screen.getByRole("radio", { name: "Different zone" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
       fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
     },
     body: {
@@ -186,8 +184,7 @@ it.each([
       engine: "postgres",
       mode: "durable",
       volume_gib: 25,
-      replicas: 1,
-      replica_zone: "different",
+      high_availability: true,
       public: true,
     },
   },
@@ -358,23 +355,22 @@ it("only a credential other than the default can be deleted, and a refusal says 
 
 it.each([
   {
-    name: "adds a replica in the chosen zone",
-    shown: () => database({ replicas: 0, public: false }),
-    action: "Add replica",
-    choose: "Different zone",
-    body: { replicas: 1, replica_zone: "different" },
+    name: "turns high availability on",
+    shown: () => database({ public: false }),
+    action: "Turn on",
+    body: { high_availability: true },
   },
   {
     name: "opens a public address",
-    shown: () => database({ replicas: 0, public: false }),
+    shown: () => database({ public: false }),
     action: "Make public",
     body: { public: true },
   },
   {
-    name: "removes the replica",
+    name: "turns high availability off",
     shown: replicated,
-    action: "Remove replica",
-    body: { replicas: 0 },
+    action: "Turn off",
+    body: { high_availability: false },
   },
   {
     name: "closes the public address",
@@ -382,12 +378,11 @@ it.each([
     action: "Make private",
     body: { public: false },
   },
-])("a database page $name once confirmed", async ({ shown, action, choose, body }) => {
+])("a database page $name once confirmed", async ({ shown, action, body }) => {
   const { writes } = serve(options(), () => Response.json(shown()), shown());
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   fireEvent.click(await screen.findByRole("button", { name: action }));
-  if (choose) fireEvent.click(await screen.findByRole("radio", { name: choose }));
   expect(writes).toEqual([]);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: action })));
 

@@ -1536,8 +1536,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the database's size, volume, replica or public address
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. A replica is added or removed, and the public address opened or closed, while the database runs. An address opened again has a new host.
+         * Change the database's size, volume, high availability or public address
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host.
          */
         patch: operations["updateDatabase"];
         trace?: never;
@@ -4757,11 +4757,6 @@ export interface components {
             target_gib: number;
         };
         /**
-         * @description Where a replica runs: in the primary's availability zone or in another zone of the same region.
-         * @enum {string}
-         */
-        DatabaseReplicaZone: "same" | "different";
-        /**
          * @description sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
          * @enum {string}
          */
@@ -4797,10 +4792,9 @@ export interface components {
             /** @description Absent for a cache. */
             volume?: components["schemas"]["DatabaseVolume"];
             status: components["schemas"]["DatabaseStatus"];
-            /** @description How many standbys the database keeps. */
-            replicas?: number;
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
-            /** @description Present for Postgres with a replica. */
+            /** @description Whether a standby in another zone takes over on failure and serves reads. */
+            high_availability: boolean;
+            /** @description Present for Postgres with high availability. */
             sync_state?: components["schemas"]["DatabaseSyncState"];
             /** @description The primary first. */
             nodes?: components["schemas"]["DatabaseNode"][];
@@ -4810,7 +4804,7 @@ export interface components {
             public_host?: string;
             /** @description Present when public; the port of both public hosts. */
             public_port?: number;
-            /** @description Present when public with a replica; the read address from the internet. */
+            /** @description Present when public with high availability; the internet read address. */
             public_read_host?: string;
             /**
              * Format: uuid
@@ -4849,12 +4843,10 @@ export interface components {
              */
             restore_from?: string;
             /**
-             * @description Standbys that take over when the primary fails and serve reads.
-             * @default 0
+             * @description A standby in another zone that takes over on failure and serves reads.
+             * @default false
              */
-            replicas?: number;
-            /** @default same */
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            high_availability?: boolean;
             /**
              * @description An address on the internet, over TLS and behind the password.
              * @default false
@@ -4869,10 +4861,8 @@ export interface components {
              * @description At least the volume's current size.
              */
             volume_gib?: number;
-            /** @description One adds a standby; zero removes it. */
-            replicas?: number;
-            /** @description Where an added replica runs; a replica that exists stays where it is. */
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            /** @description True adds a standby in another availability zone; false removes it. */
+            high_availability?: boolean;
             /** @description Open or close the address on the internet. */
             public?: boolean;
         };
@@ -4900,7 +4890,7 @@ export interface components {
             message?: string;
             /** @description The secret of the URL on the internet; present while public. */
             url_secret?: string;
-            /** @description The secret of the read URL on the internet; also needs a replica. */
+            /** @description The secret of the read URL on the internet; also needs high availability. */
             read_url_secret?: string;
             /** Format: date-time */
             created_at: string;
@@ -4967,10 +4957,6 @@ export interface components {
             sizes: components["schemas"]["DatabaseSize"][];
             engines: components["schemas"]["DatabaseEngineOption"][];
             volume: components["schemas"]["DatabaseVolumeOptions"];
-            /** @description The replica counts a database can have, fewest first. */
-            replica_counts?: number[];
-            /** @description Where a replica can run. */
-            replica_zones?: components["schemas"]["DatabaseReplicaZone"][];
         };
         DatabasePage: {
             databases: components["schemas"]["Database"][];

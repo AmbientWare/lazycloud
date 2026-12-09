@@ -39,15 +39,6 @@ export function statusReasonLabel(reason: Schemas["DatabaseStatusReason"]): stri
   }
 }
 
-const REPLICA_ZONE_LABELS: Record<Schemas["DatabaseReplicaZone"], string> = {
-  same: "Same zone",
-  different: "Different zone",
-};
-
-export function replicaZoneLabel(zone: Schemas["DatabaseReplicaZone"]): string {
-  return REPLICA_ZONE_LABELS[zone];
-}
-
 export function engineLabel({
   engine,
   major_version,

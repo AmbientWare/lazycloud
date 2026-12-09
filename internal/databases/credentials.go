@@ -234,7 +234,7 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		return err
 	}
 	readHost := ""
-	if root.Replicas > 0 {
+	if root.HighAvailability {
 		if readHost, err = hostOf(readAlias(root.Name)); err != nil {
 			return err
 		}
@@ -250,7 +250,7 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		publicHost, port = address.Host(*public, e.port), edgePort
 		if read, err := d.publicID(ctx, q, workspace, readAlias(root.Name)); err != nil {
 			return err
-		} else if read != nil && root.Replicas > 0 {
+		} else if read != nil && root.HighAvailability {
 			publicReadHost = address.Host(*read, e.port)
 		}
 	}
@@ -458,7 +458,7 @@ func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRo
 		names := SecretsOf(db.Name, name)
 		if db.Public {
 			c.PublicURLSecret = &names.PublicURL
-			if db.PublicRead && db.Replicas > 0 {
+			if db.PublicRead && db.HighAvailability {
 				c.PublicReadURLSecret = &names.PublicReadURL
 			}
 		}

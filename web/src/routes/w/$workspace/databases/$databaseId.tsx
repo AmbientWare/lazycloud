@@ -35,19 +35,17 @@ import { useWorkspace } from "@/lib/workspace-context";
 import { DatabaseBackupTable } from "./-components/DatabaseBackupTable";
 import { DatabaseCredentials } from "./-components/DatabaseCredentials";
 import {
-  AddReplicaDialog,
   DeleteDatabaseDialog,
   GrowDiskDialog,
+  HighAvailabilityOffDialog,
+  HighAvailabilityOnDialog,
   PublicAddressDialog,
-  RemoveReplicaDialog,
   ResizeDatabaseDialog,
 } from "./-components/DatabaseDialogs";
-import { replicaZonesOffered } from "./-components/DatabaseReplicaOptions";
 import {
   computeLabel,
   diskLabel,
   engineLabel,
-  replicaZoneLabel,
   statusReasonLabel,
 } from "./-components/database-labels";
 
@@ -213,7 +211,7 @@ const NODE_ROLE_LABELS: Record<Schemas["DatabaseNodeRole"], string> = {
 
 function DatabaseNodes({ database }: { database: Database }) {
   const nodes = database.nodes ?? [];
-  if (nodes.length === 0 || (nodes.length < 2 && !database.replicas)) return null;
+  if (nodes.length === 0 || (nodes.length < 2 && !database.high_availability)) return null;
   return (
     <Panel
       title="Nodes"
@@ -272,10 +270,11 @@ function SyncState({ state }: { state: Schemas["DatabaseSyncState"] | undefined 
 }
 
 function DatabaseFacts({ workspace, database }: { workspace: string; database: Database }) {
-  const [editing, setEditing] = useState<"size" | "disk" | "replica" | "public" | null>(null);
+  const [editing, setEditing] = useState<"size" | "disk" | "high-availability" | "public" | null>(
+    null,
+  );
   const options = useQuery(databaseOptionsQueryOptions(workspace)).data;
   const { volume } = database;
-  const replicaZones = options ? replicaZonesOffered(options) : [];
   const close = () => setEditing(null);
 
   return (
@@ -319,38 +318,25 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
           <span className="text-muted-foreground">None. A cache keeps its data in memory.</span>
         )}
       </FactRow>
-      {database.replicas === undefined ? null : (
-        <FactRow
-          label="Replica"
-          action={
-            database.replicas > 0 ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setEditing("replica")}
-              >
-                Remove replica
-              </Button>
-            ) : replicaZones.length > 0 ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setEditing("replica")}
-              >
-                Add replica
-              </Button>
-            ) : null
-          }
-        >
-          {database.replicas > 0 && database.replica_zone ? (
-            replicaZoneLabel(database.replica_zone)
-          ) : (
-            <span className="text-muted-foreground">None</span>
-          )}
-        </FactRow>
-      )}
+      <FactRow
+        label="High availability"
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setEditing("high-availability")}
+          >
+            {database.high_availability ? "Turn off" : "Turn on"}
+          </Button>
+        }
+      >
+        {database.high_availability ? (
+          "A standby in another zone"
+        ) : (
+          <span className="text-muted-foreground">Off</span>
+        )}
+      </FactRow>
       {database.public === undefined ? null : (
         <FactRow
           label="Public"
@@ -383,16 +369,11 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
           onClose={close}
         />
       ) : null}
-      {editing === "replica" && database.replicas ? (
-        <RemoveReplicaDialog workspace={workspace} database={database} onClose={close} />
+      {editing === "high-availability" && database.high_availability ? (
+        <HighAvailabilityOffDialog workspace={workspace} database={database} onClose={close} />
       ) : null}
-      {editing === "replica" && !database.replicas ? (
-        <AddReplicaDialog
-          workspace={workspace}
-          database={database}
-          zones={replicaZones}
-          onClose={close}
-        />
+      {editing === "high-availability" && !database.high_availability ? (
+        <HighAvailabilityOnDialog workspace={workspace} database={database} onClose={close} />
       ) : null}
       {editing === "public" ? (
         <PublicAddressDialog workspace={workspace} database={database} onClose={close} />

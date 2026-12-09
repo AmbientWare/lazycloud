@@ -12,7 +12,7 @@ import (
 )
 
 const allDatabaseFacts = `-- name: AllDatabaseFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone from database_facts f
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone from database_facts f
 where f.id > $1
 order by f.id
 limit $2
@@ -60,8 +60,7 @@ func (q *Queries) AllDatabaseFacts(ctx context.Context, arg AllDatabaseFactsPara
 			&i.VolumeFailureCode,
 			&i.VolumeFailureMessage,
 			&i.ReplicaOf,
-			&i.Replicas,
-			&i.ReplicaZone,
+			&i.HighAvailability,
 			&i.PrimaryID,
 			&i.SyncState,
 			&i.ClusterEpoch,
@@ -112,7 +111,7 @@ func (q *Queries) BackupInProgress(ctx context.Context, databaseID uuid.UUID) (b
 }
 
 const databaseFacts = `-- name: DatabaseFacts :one
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.replicas, p.replica_zone, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -166,8 +165,7 @@ func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (D
 		&i.DatabaseFact.VolumeFailureCode,
 		&i.DatabaseFact.VolumeFailureMessage,
 		&i.DatabaseFact.ReplicaOf,
-		&i.DatabaseFact.Replicas,
-		&i.DatabaseFact.ReplicaZone,
+		&i.DatabaseFact.HighAvailability,
 		&i.DatabaseFact.PrimaryID,
 		&i.DatabaseFact.SyncState,
 		&i.DatabaseFact.ClusterEpoch,
@@ -200,8 +198,7 @@ func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (D
 		&i.DatabaseFact_2.VolumeFailureCode,
 		&i.DatabaseFact_2.VolumeFailureMessage,
 		&i.DatabaseFact_2.ReplicaOf,
-		&i.DatabaseFact_2.Replicas,
-		&i.DatabaseFact_2.ReplicaZone,
+		&i.DatabaseFact_2.HighAvailability,
 		&i.DatabaseFact_2.PrimaryID,
 		&i.DatabaseFact_2.SyncState,
 		&i.DatabaseFact_2.ClusterEpoch,
@@ -215,7 +212,7 @@ func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (D
 }
 
 const databaseNodeFacts = `-- name: DatabaseNodeFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, (f.id = root.primary_id)::bool as is_primary,
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, (f.id = root.primary_id)::bool as is_primary,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
        coalesce(rep.lag_bytes, 0)::bigint as lag_bytes
@@ -276,8 +273,7 @@ func (q *Queries) DatabaseNodeFacts(ctx context.Context, arg DatabaseNodeFactsPa
 			&i.DatabaseFact.VolumeFailureCode,
 			&i.DatabaseFact.VolumeFailureMessage,
 			&i.DatabaseFact.ReplicaOf,
-			&i.DatabaseFact.Replicas,
-			&i.DatabaseFact.ReplicaZone,
+			&i.DatabaseFact.HighAvailability,
 			&i.DatabaseFact.PrimaryID,
 			&i.DatabaseFact.SyncState,
 			&i.DatabaseFact.ClusterEpoch,
@@ -500,7 +496,7 @@ func (q *Queries) LiveDatabaseNamed(ctx context.Context, arg LiveDatabaseNamedPa
 
 const lockDatabase = `-- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
 for update
@@ -512,20 +508,19 @@ type LockDatabaseParams struct {
 }
 
 type LockDatabaseRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Name          string
-	WorkloadID    uuid.UUID
-	BlockVolumeID *uuid.UUID
-	Engine        string
-	MajorVersion  int32
-	Mode          string
-	Replicas      int32
-	ReplicaZone   string
-	PrimaryID     uuid.UUID
-	SyncState     *string
-	ClusterEpoch  int64
-	ResizeTo      *string
+	ID               uuid.UUID
+	WorkspaceID      uuid.UUID
+	Name             string
+	WorkloadID       uuid.UUID
+	BlockVolumeID    *uuid.UUID
+	Engine           string
+	MajorVersion     int32
+	Mode             string
+	HighAvailability bool
+	PrimaryID        uuid.UUID
+	SyncState        *string
+	ClusterEpoch     int64
+	ResizeTo         *string
 }
 
 func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (LockDatabaseRow, error) {
@@ -540,8 +535,7 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 		&i.Engine,
 		&i.MajorVersion,
 		&i.Mode,
-		&i.Replicas,
-		&i.ReplicaZone,
+		&i.HighAvailability,
 		&i.PrimaryID,
 		&i.SyncState,
 		&i.ClusterEpoch,
@@ -552,7 +546,7 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 
 const lockWorkspaceDatabases = `-- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = $1 and d.deleted_at is null and d.replica_of is null
@@ -567,20 +561,19 @@ type LockWorkspaceDatabasesParams struct {
 }
 
 type LockWorkspaceDatabasesRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Name          string
-	WorkloadID    uuid.UUID
-	BlockVolumeID *uuid.UUID
-	Engine        string
-	MajorVersion  int32
-	Mode          string
-	Replicas      int32
-	ReplicaZone   string
-	PrimaryID     uuid.UUID
-	SyncState     *string
-	ClusterEpoch  int64
-	ResizeTo      *string
+	ID               uuid.UUID
+	WorkspaceID      uuid.UUID
+	Name             string
+	WorkloadID       uuid.UUID
+	BlockVolumeID    *uuid.UUID
+	Engine           string
+	MajorVersion     int32
+	Mode             string
+	HighAvailability bool
+	PrimaryID        uuid.UUID
+	SyncState        *string
+	ClusterEpoch     int64
+	ResizeTo         *string
 }
 
 func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceDatabasesParams) ([]LockWorkspaceDatabasesRow, error) {
@@ -601,8 +594,7 @@ func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceD
 			&i.Engine,
 			&i.MajorVersion,
 			&i.Mode,
-			&i.Replicas,
-			&i.ReplicaZone,
+			&i.HighAvailability,
 			&i.PrimaryID,
 			&i.SyncState,
 			&i.ClusterEpoch,
@@ -694,7 +686,7 @@ func (q *Queries) WorkspaceConnection(ctx context.Context, id uuid.UUID) (*uuid.
 }
 
 const workspaceDatabaseFacts = `-- name: WorkspaceDatabaseFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.replicas, f.replica_zone, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.replicas, p.replica_zone, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -765,8 +757,7 @@ func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatab
 			&i.DatabaseFact.VolumeFailureCode,
 			&i.DatabaseFact.VolumeFailureMessage,
 			&i.DatabaseFact.ReplicaOf,
-			&i.DatabaseFact.Replicas,
-			&i.DatabaseFact.ReplicaZone,
+			&i.DatabaseFact.HighAvailability,
 			&i.DatabaseFact.PrimaryID,
 			&i.DatabaseFact.SyncState,
 			&i.DatabaseFact.ClusterEpoch,
@@ -799,8 +790,7 @@ func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatab
 			&i.DatabaseFact_2.VolumeFailureCode,
 			&i.DatabaseFact_2.VolumeFailureMessage,
 			&i.DatabaseFact_2.ReplicaOf,
-			&i.DatabaseFact_2.Replicas,
-			&i.DatabaseFact_2.ReplicaZone,
+			&i.DatabaseFact_2.HighAvailability,
 			&i.DatabaseFact_2.PrimaryID,
 			&i.DatabaseFact_2.SyncState,
 			&i.DatabaseFact_2.ClusterEpoch,

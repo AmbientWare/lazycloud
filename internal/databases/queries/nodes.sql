@@ -1,5 +1,5 @@
 -- name: ContainerNode :one
-select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
+select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.high_availability,
        root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch, root.credentials_version,
        coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= @sync_lag_bytes::bigint, false)::bool as standby_caught_up
 from containers c
@@ -74,10 +74,10 @@ order by f.replica_of nulls first, f.id;
 
 -- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after
-  and (d.replicas > 0 or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null)
 order by d.id
 limit @max_rows;
 
@@ -88,11 +88,11 @@ from databases root
 where root.id = @replica_of and root.replica_of is null and root.deleted_at is null
 returning id;
 
--- name: SetReplicas :exec
-update databases set replicas = @replicas, replica_zone = @replica_zone where id = @id and replica_of is null;
+-- name: SetHighAvailability :exec
+update databases set high_availability = @high_availability where id = @id and replica_of is null;
 
 -- name: PlaceNode :exec
-update databases set place_region = @region::text, place_zone = sqlc.narg(zone), avoid_zone = sqlc.narg(avoid_zone)
+update databases set place_region = @region::text, avoid_zone = @avoid_zone::text
 where id = @id and replica_of is not null;
 
 -- name: SetResize :exec

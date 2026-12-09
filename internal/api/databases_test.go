@@ -161,11 +161,10 @@ func TestADatabaseRequestThatCannotBeMetIsInvalid(t *testing.T) {
 		{"a restore that names an engine", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "restore_from": uuid.NewString()}},
 		{"a name that ends as a read address does", "POST", create, map[string]any{"name": "orders-ro", "engine": "postgres", "size": size}},
 		{"a name that ends as the secret of a public address does", "POST", create, map[string]any{"name": "orders-public", "engine": "postgres", "size": size}},
-		{"a replica under a name too long for its read address", "POST", create, map[string]any{"name": strings.Repeat("a", 63), "engine": "postgres", "size": size, "replicas": 1}},
-		{"more replicas than the options offer", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "replicas": slices.Max(*options.ReplicaCounts) + 1}},
-		{"an unknown replica zone", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "replicas": 1, "replica_zone": "elsewhere"}},
+		{"high availability under a name too long for its read address", "POST", create, map[string]any{"name": strings.Repeat("a", 63), "engine": "postgres", "size": size, "high_availability": true}},
+		{"a create with a field the contract lacks", "POST", create, map[string]any{"name": "orders", "engine": "postgres", "size": size, "standbys": 1}},
 		{"an update that changes nothing", "PATCH", update, map[string]any{}},
-		{"an update to more replicas than the options offer", "PATCH", update, map[string]any{"replicas": slices.Max(*options.ReplicaCounts) + 1}},
+		{"an update with a field the contract lacks", "PATCH", update, map[string]any{"standbys": 1}},
 		{"an update to an unknown size", "PATCH", update, map[string]any{"size": "boundless"}},
 		{"an update that shrinks the volume", "PATCH", update, map[string]any{"volume_gib": db.Volume.TargetGib - 1}},
 	} {
@@ -260,23 +259,17 @@ func TestADatabasesCredentialsAreCreatedRotatedAndDeletedThroughTheAPI(t *testin
 	}
 }
 
-func TestADatabasesReplicaIsAskedForShownAndChangedThroughTheAPI(t *testing.T) {
+func TestADatabasesHighAvailabilityIsAskedForShownAndChangedThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)
-	options := e.databaseOptions()
-	if options.ReplicaCounts == nil || !slices.Contains(*options.ReplicaCounts, 1) || options.ReplicaZones == nil ||
-		!slices.Contains(*options.ReplicaZones, apitypes.Different) {
-		t.Fatalf("options %+v, want a replica and a zone for it on offer", options)
-	}
 	request := e.postgresRequest("orders")
-	request.Replicas, request.ReplicaZone = new(1), new(apitypes.Different)
+	request.HighAvailability = new(true)
 	created := e.createDatabase(request)
 	path := databasesPath + "/" + created.Id.String()
 	replicated := func(step string, db apitypes.Database) {
 		t.Helper()
-		if db.Replicas == nil || *db.Replicas != 1 || db.ReplicaZone == nil || *db.ReplicaZone != apitypes.Different ||
-			db.SyncState == nil || *db.SyncState != apitypes.Solo {
-			t.Fatalf("%s: %+v, want one replica in another zone, committing alone", step, db)
+		if !db.HighAvailability || db.SyncState == nil || *db.SyncState != apitypes.Solo {
+			t.Fatalf("%s: %+v, want high availability, committing alone", step, db)
 		}
 	}
 	replicated("the created database", created)
@@ -313,32 +306,25 @@ update databases root set primary_id = replica.id from databases replica where r
 	dbtest.Exec(t, e.pool, `update databases set primary_id = id where id = $1`, created.Id)
 
 	var alone apitypes.Database
-	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Replicas: new(0)}, &alone); status != 200 ||
-		alone.Replicas == nil || *alone.Replicas != 0 || alone.ReplicaZone != nil || alone.SyncState != nil ||
-		len(roles(alone)) != 1 {
-		t.Fatalf("without its replica: %d %+v, want no replica, zone or sync state, and one node", status, alone)
+	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{HighAvailability: new(false)}, &alone); status != 200 ||
+		alone.HighAvailability || alone.SyncState != nil || len(roles(alone)) != 1 {
+		t.Fatalf("without high availability: %d %+v, want no sync state and one node", status, alone)
 	}
 	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+readURL, e.owner, nil, nil); status != http.StatusNotFound {
 		t.Errorf("read url secret without the replica: %d, want it gone", status)
 	}
 	var again apitypes.Database
-	add := apitypes.UpdateDatabaseRequest{Replicas: new(1), ReplicaZone: new(apitypes.Different)}
-	if status := e.do("PATCH", path, e.owner, add, &again); status != 200 {
-		t.Fatalf("adding the replica again: %d", status)
+	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{HighAvailability: new(true)}, &again); status != 200 {
+		t.Fatalf("turning high availability on again: %d", status)
 	}
-	replicated("the database with its replica added again", again)
-	var refused apitypes.Error
-	move := apitypes.UpdateDatabaseRequest{ReplicaZone: new(apitypes.Same)}
-	if status := e.do("PATCH", path, e.owner, move, &refused); status != http.StatusBadRequest || refused.Code != apitypes.InvalidRequest {
-		t.Errorf("moving a replica that exists to another zone: %d %+v, want it refused as invalid", status, refused)
-	}
+	replicated("the database with high availability again", again)
 }
 
 func TestADatabasesPublicAddressIsOpenedShownAndClosedThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)
 	request := e.postgresRequest("orders")
-	request.Replicas, request.Public = new(1), new(true)
+	request.HighAvailability, request.Public = new(true), new(true)
 	created := e.createDatabase(request)
 	path := databasesPath + "/" + created.Id.String()
 	value := func(secret string) (int, string) {

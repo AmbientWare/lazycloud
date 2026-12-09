@@ -52,14 +52,18 @@ func (db managedDB) resize(t *testing.T, o owners, size string) {
 }
 
 type nodePlacement struct {
-	region, zone, avoidZone string
+	region, avoidZone string
+}
+
+type volumePlace struct {
+	region, zone string
 }
 
 func (db managedDB) place(t *testing.T, o owners, at nodePlacement) {
 	t.Helper()
 	dbtest.Exec(t, o.pool, `
-update databases set place_region = nullif($2, ''), place_zone = nullif($3, ''), avoid_zone = nullif($4, '') where id = $1`,
-		db.id, at.region, at.zone, at.avoidZone)
+update databases set place_region = nullif($2, ''), avoid_zone = nullif($3, '') where id = $1`,
+		db.id, at.region, at.avoidZone)
 }
 
 func (db managedDB) running(t *testing.T, o owners, workspace uuid.UUID, host compute.HostID) uuid.UUID {
@@ -170,19 +174,19 @@ where c.id = $1 and h.database_id = $2 and h.reserve_mode is null`, container, d
 		size := compute.DatabaseSizes()[0]
 		type row struct {
 			name         string
-			volume, at   nodePlacement
+			volume       volumePlace
+			at           nodePlacement
 			region, zone string
 			wait         compute.CapacityWait
 			db           managedDB
 			container    uuid.UUID
 		}
 		rows := []*row{
-			{name: "in the same zone", at: nodePlacement{region: "us-east-2", zone: "us-east-2b"}, region: "us-east-2", zone: "us-east-2b"},
-			{name: "in a different zone than the first", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, region: "us-east-2", zone: "us-east-2b"},
-			{name: "in a different zone than the second", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2b"}, region: "us-east-2", zone: "us-east-2a"},
+			{name: "out of one zone", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, region: "us-east-2", zone: "us-east-2b"},
+			{name: "out of the other zone", at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2b"}, region: "us-east-2", zone: "us-east-2a"},
 			{name: "in the region alone", at: nodePlacement{region: "us-west-1"}, region: "us-west-1", zone: "us-west-1b"},
 			{name: "in a different zone of a region that has one", at: nodePlacement{region: "us-west-1", avoidZone: "us-west-1b"}, wait: compute.WaitNoOffer},
-			{name: "whose volume is in the zone to avoid", volume: nodePlacement{region: "us-east-2", zone: "us-east-2a"},
+			{name: "whose volume is in the zone to avoid", volume: volumePlace{region: "us-east-2", zone: "us-east-2a"},
 				at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, region: "us-east-2", zone: "us-east-2a"},
 		}
 		met := 0
@@ -510,8 +514,6 @@ func TestADatabaseHostLaunchesAsADatabaseHostInItsPool(t *testing.T) {
 		{name: "a refused launch stays in the volume's zone and fails", region: "us-east-2", zone: "us-east-2a"},
 		{name: "a refused launch stays in the region of the backup its volume restores from and fails", region: "us-west-1"},
 		{name: "a refused launch with no volume yet moves to another zone of the same type", launched: 1},
-		{name: "a refused launch of a node placed in a zone stays there and fails", at: nodePlacement{region: "us-east-2", zone: "us-east-2b"},
-			onlySubnets: []string{"subnet-east-b"}},
 		{name: "a refused launch of a node kept out of a zone does not move into it and fails",
 			at: nodePlacement{region: "us-east-2", avoidZone: "us-east-2a"}, onlySubnets: []string{"subnet-east-b"}},
 		{name: "a refused launch of a node placed in a region moves to the region's other zone", at: nodePlacement{region: "us-east-2"},

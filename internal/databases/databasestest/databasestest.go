@@ -83,7 +83,8 @@ func (f *Fleet) Run(db databases.Database) Engine {
 	return e
 }
 
-// Place puts the database's container on a new host that holds its volume.
+// Place puts the database's container on a new host that holds its volume,
+// in the zone the database's place allows.
 func (f *Fleet) Place(db databases.Database) Engine {
 	f.T.Helper()
 	e, err := f.TryPlace(db)
@@ -99,13 +100,21 @@ func (f *Fleet) Place(db databases.Database) Engine {
 func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
 	f.T.Helper()
 	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
-	host := dbtest.One[uuid.UUID](f.T, f.Pool, `
+	var host uuid.UUID
+	var zone string
+	err := f.Pool.QueryRow(f.T.Context(), `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id, agent_features)
-values ($1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2', 'us-east-2a', $1::text, 'first boot', 'on_demand', $2, array[$3::text])
-returning id`,
-		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseCredentials))
+select $1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2',
+       coalesce(p.zone, case when p.avoid_zone = 'us-east-2a' then 'us-east-2b' else 'us-east-2a' end),
+       $1::text, 'first boot', 'on_demand', $2, array[$3::text]
+from (select max(zone) as zone, max(avoid_zone) as avoid_zone from database_places where database_id = $2) p
+returning id, availability_zone`,
+		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseCredentials)).Scan(&host, &zone)
+	if err != nil {
+		f.T.Fatal(err)
+	}
 	e.Host = compute.HostID(host)
-	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running"}, host.String())
+	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running", Zone: zone}, host.String())
 	e.Container = dbtest.One[uuid.UUID](f.T, f.Pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 30, now()

@@ -90,7 +90,7 @@ func TestACredentialsURLAndTheUserItsNodesHoldChangeTogether(t *testing.T) {
 		t.Run(string(engine), func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			db := f.create(engine, 0, databases.ReplicaZoneSame)
+			db := f.create(engine, false)
 			primary := f.run(f.nodes(db.ID)[0])
 			primary.asPrimary(false, false)
 			version := primary.orders().Directive.CredentialsVersion
@@ -321,7 +321,7 @@ func TestACredentialIsNotDeletedWhileAWorkloadReceivesItsSecrets(t *testing.T) {
 func TestADatabaseMadeBeforeCredentialsKeepsItsPasswordAndDeploysItsNodesOnceItsHostsCanRunThem(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	db := f.create(apitypes.Postgres, 1, databases.ReplicaZoneSame)
+	db := f.create(apitypes.Postgres, true)
 	var hosts []compute.HostID
 	for _, n := range f.nodes(db.ID) {
 		hosts = append(hosts, f.run(n).engine.Host)
