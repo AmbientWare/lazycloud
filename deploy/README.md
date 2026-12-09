@@ -48,7 +48,7 @@ the operator writes and Terraform only reads. All variables carry the
 | `FLEET_IMAGES`, `FLEET_MAX_HOSTS`, `FLEET_MAX_DATABASE_HOSTS` (20 when unset), `LOG_FORMAT` | env file | server, scheduler |
 | `AGENT_DIST_DIR` | server image | server |
 | Agent `--server`, `--gateway`, `--cloud-host-id`, `--agent-version`, `--agent-sha256` | launcher user data | agent on fleet hosts |
-| Install `--database-host`, which runs the agent with `--database-host` and the snapshotter with `DATABASE_HOST=1` and sets Docker's `userns-remap` to `lazycloud-remap` (ids 4194304 to 6291455) | launcher user data, on a database's host only | agent and snapshotter on fleet hosts |
+| Install `--database-host`, which runs the agent with `--database-host` and sets Docker to its own `overlay2` storage with `userns-remap` to `lazycloud-remap` (ids 4194304 to 6291455) | launcher user data, on a database's host only | agent on fleet hosts |
 | `OCI_RUNTIME=runsc`, with Docker's `runsc` and `runsc-docker` runtimes | node image | agent on fleet hosts |
 
 AWS credentials come from Pod Identity, ECR logins included. `deploy/check.sh`

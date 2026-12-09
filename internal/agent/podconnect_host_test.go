@@ -1035,6 +1035,20 @@ print("the primary answered", reply.split(b"\r\n")[0].decode(), flush=True)
 
 func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 	t.Parallel()
+	reachFromHost(t, true, "reach dropped dropped dropped dropped dropped end")
+}
+
+func TestAGeneralHostsWorkloadsReachEveryTarget(t *testing.T) {
+	t.Parallel()
+	reachFromHost(t, false, "reach open open open open open end")
+}
+
+// reachFromHost starts a primary and, on a second host of the same kind, a
+// container that reaches it and then every target, and checks what it
+// reached. On a database host the second is a standby whose supervisor
+// reports only once its egress filter holds.
+func reachFromHost(t *testing.T, databaseHost bool, want string) {
+	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
@@ -1071,9 +1085,12 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 	}
 	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
 
-	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = true })
+	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
 	primarySession := primaryHost.session()
-	pod := databasePod("python3", "-m", "http.server", "--bind", "127.0.0.1", "8000")
+	pod := &hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "--bind", "127.0.0.1", "8000"}}
+	if databaseHost {
+		pod = databasePod(pod.GetCommand()...)
+	}
 	pod.Ports = []int32{8000}
 	primary := primaryHost.podCommand(pod)
 	primaryID := primary.GetStart().GetContainerId()
@@ -1083,50 +1100,39 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 		t.Fatalf("the edge's request to the primary got %+v; want 200", got)
 	}
 
-	for name, tc := range map[string]struct {
-		databaseHost bool
-		want         string
-	}{
-		"a workload on a general host reaches every target":                     {want: "reach open open open open open end"},
-		"a standby on another database host reaches none from its first moment": {databaseHost: true, want: "reach dropped dropped dropped dropped dropped end"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e := newEnv(t)
-			relay := &podHost{data: primaryHost.server.data, container: &container{id: primaryID}, port: 8000}
-			e.server.data.pods.Store(newPodServer(relay, &hostproto.PodRoute{ContainerId: primaryID}))
-			firstReport := make(chan string, 1)
-			e.server.mu.Lock()
-			e.server.onNodeReport = func(r *hostproto.DatabaseNodeReport) {
-				select {
-				case firstReport <- e.egressFilter(r.GetContainerId()):
-				default:
-				}
-			}
-			e.server.mu.Unlock()
-			e.startAgent(func(cfg *Config) { cfg.DatabaseHost = tc.databaseHost })
-			session := e.session()
-			pod := &hostproto.PodWorkload{Command: append([]string{"python3", "-c", databaseReach}, targets...)}
-			if tc.databaseHost {
-				pod = databasePod(pod.GetCommand()...)
-			}
-			start := e.podCommand(pod)
-			id := start.GetStart().GetContainerId()
-			session.send(t, podNames(map[string]string{"primary.db.internal": "198.18.0.9"}, id))
-			session.send(t, start)
-			waitLog(t, e.server, id, "the primary answered")
-			log := e.server.containerLog(id)
-			for _, line := range []string{"the primary answered HTTP/1.0 200 OK", tc.want} {
-				if !strings.Contains(log, line) {
-					t.Errorf("the container printed\n%s\nwant %q", log, line)
-				}
-			}
-			if tc.databaseHost {
-				if filter := <-firstReport; filter != "held" {
-					t.Errorf("the supervisor's first report reached the server while the container's egress filter was %s", filter)
-				}
-			}
-		})
+	e := newEnv(t)
+	relay := &podHost{data: primaryHost.server.data, container: &container{id: primaryID}, port: 8000}
+	e.server.data.pods.Store(newPodServer(relay, &hostproto.PodRoute{ContainerId: primaryID}))
+	firstReport := make(chan string, 1)
+	e.server.mu.Lock()
+	e.server.onNodeReport = func(r *hostproto.DatabaseNodeReport) {
+		select {
+		case firstReport <- e.egressFilter(r.GetContainerId()):
+		default:
+		}
+	}
+	e.server.mu.Unlock()
+	e.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
+	session := e.session()
+	reacher := &hostproto.PodWorkload{Command: append([]string{"python3", "-c", databaseReach}, targets...)}
+	if databaseHost {
+		reacher = databasePod(reacher.GetCommand()...)
+	}
+	start := e.podCommand(reacher)
+	id := start.GetStart().GetContainerId()
+	session.send(t, podNames(map[string]string{"primary.db.internal": "198.18.0.9"}, id))
+	session.send(t, start)
+	waitLog(t, e.server, id, "the primary answered")
+	log := e.server.containerLog(id)
+	for _, line := range []string{"the primary answered HTTP/1.0 200 OK", want} {
+		if !strings.Contains(log, line) {
+			t.Errorf("the container printed\n%s\nwant %q", log, line)
+		}
+	}
+	if databaseHost {
+		if filter := <-firstReport; filter != "held" {
+			t.Errorf("the supervisor's first report reached the server while the container's egress filter was %s", filter)
+		}
 	}
 }
 

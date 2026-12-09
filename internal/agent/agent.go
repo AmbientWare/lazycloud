@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -287,7 +286,7 @@ func Run(ctx context.Context, cfg Config) error {
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
-	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker), dockerEnabled}, offered.checks...)
+	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), dockerEnabled}, offered.checks...)
 	if cfg.DatabaseHost {
 		offered.checks = append(offered.checks, remapCheck(ctx, docker))
 	}
@@ -349,7 +348,7 @@ func Run(ctx context.Context, cfg Config) error {
 		bootID:          bootID(),
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},
 		buildCaches:     newBuildCaches(filepath.Join(cfg.StateDir, "build-cache"), buildCacheBytes, cfg.Logger.With("component", "build-cache")),
-		images:          &imageCache{containerd: ctrd},
+		images:          newImageCache(ctrd, docker, cfg.DatabaseHost),
 		platform:        newPlatformImages(platformimages.All()...),
 		payload:         hostproto.NewHostServiceClient(payload),
 		control:         hostproto.NewHostServiceClient(control),
@@ -499,11 +498,17 @@ func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) 
 	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
 }
 
-func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+// snapshotterCheck requires lazycloud-snapshotter, which serves volumes,
+// disks and lazy layers, and Docker storing images on it everywhere but on a
+// database host, whose remapped Docker cannot.
+func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost bool) *hostproto.PreflightCheck {
 	const socket = layersource.Socket
 	const remediation = "run lazycloud-agent install-service as root, which installs lazycloud-snapshotter and sets Docker's storage driver"
 	if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
 		return check("snapshotter", false, "lazycloud-snapshotter is not serving "+socket, remediation)
+	}
+	if databaseHost {
+		return check("snapshotter", true, "lazycloud-snapshotter serves volumes and disks; Docker stores images itself", "")
 	}
 	info, err := docker.Info(ctx, client.InfoOptions{})
 	if err != nil {
@@ -517,10 +522,7 @@ func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 
 // remapCheck requires a database host's Docker to run containers in the user
 // namespace hostproto.DatabaseRemapRoot describes; Docker names its data
-// directory after the ids it maps root to. Remapped, Docker also moves its
-// images to a containerd namespace of their own unless its configuration
-// keeps the one the agent and snapshotter read; Docker before 27 reports
-// neither namespace.
+// directory after the ids it maps root to.
 func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping"
 	info, err := docker.Info(ctx, client.InfoOptions{})
@@ -530,12 +532,6 @@ func remapCheck(ctx context.Context, docker *client.Client) *hostproto.Preflight
 	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
 	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
 		return check("userns-remap", false, fmt.Sprintf("Docker does not map container root to host id %d", hostproto.DatabaseRemapRoot), remediation)
-	}
-	var config struct {
-		Namespace string `json:"containerd-namespace"`
-	}
-	if data, err := os.ReadFile(layersource.DockerConfig); err != nil || json.Unmarshal(data, &config) != nil || config.Namespace != layersource.DockerNamespace {
-		return check("userns-remap", false, "Docker does not keep its containers in containerd namespace "+layersource.DockerNamespace, remediation)
 	}
 	return check("userns-remap", true, fmt.Sprintf("Docker maps container root to host id %d", hostproto.DatabaseRemapRoot), "")
 }

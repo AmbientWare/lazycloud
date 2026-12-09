@@ -2,8 +2,8 @@ package hostproto
 
 import "os"
 
-// DatabaseHostEnv set to 1 in the agent's and the snapshotter's units makes
-// a host a database pool host.
+// DatabaseHostEnv set to 1 or true in the agent's unit makes a host a
+// database pool host.
 const DatabaseHostEnv = "LAZYCLOUD_DATABASE_HOST"
 
 // DatabaseHost reports whether DatabaseHostEnv makes this a database pool

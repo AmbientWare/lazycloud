@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
-      DATABASE_HOST_TESTS: BlockVolume|TestADatabaseHostsContainers|TestADatabaseContainersRoot
+      DATABASE_HOST_TESTS: TestBlockVolumeIsFormatted|TestAnExitedContainerWhoseBlockVolume|TestAStoppedContainerReleasesItsBlockVolume|TestADatabaseHostsContainers|TestADatabaseContainersRoot
     steps:
       - uses: actions/checkout@v7
         with:

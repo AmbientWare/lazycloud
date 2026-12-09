@@ -22,6 +22,7 @@ import (
 
 const (
 	containerdConfig = "/etc/containerd/config.toml"
+	dockerConfig     = "/etc/docker/daemon.json"
 	minDockerMajor   = 25
 )
 
@@ -32,7 +33,7 @@ Before=containerd.service docker.service
 [Service]
 Type=notify
 ExecStart=` + layersource.Binary + `
-@ENVIRONMENT@Restart=always
+Restart=always
 RestartSec=2
 KillMode=process
 LimitNOFILE=1048576
@@ -50,15 +51,16 @@ const containerdProxy = `
     root = "` + layersource.Root + `"
 `
 
-// installSnapshotter installs the snapshotter and points Docker at it. On a
-// database host Docker also runs every container in a user namespace.
+// installSnapshotter installs the snapshotter, which serves volumes, disks
+// and lazy layers, and points Docker's storage at it. On a database host
+// Docker instead keeps its own storage, the only one on which it runs
+// containers in a user namespace, and runs every container in one.
 func installSnapshotter(executable string, databaseHost bool, out io.Writer) error {
 	if err := checkDocker(); err != nil {
 		return err
 	}
-	unit, remapChanged := strings.Replace(snapshotterUnit, "@ENVIRONMENT@", "", 1), false
+	remapChanged := false
 	if databaseHost {
-		unit = strings.Replace(snapshotterUnit, "@ENVIRONMENT@", "Environment="+hostproto.DatabaseHostEnv+"=1\n", 1)
 		var err error
 		if remapChanged, err = setRemapRange("/etc/subuid", "/etc/subgid"); err != nil {
 			return err
@@ -73,7 +75,7 @@ func installSnapshotter(executable string, databaseHost bool, out io.Writer) err
 	} else if _, err := layersource.Install(executable); err != nil {
 		return err
 	}
-	unitChanged, err := writeIfChanged(filepath.Join(systemdUnits, layersource.Unit), []byte(unit))
+	unitChanged, err := writeIfChanged(filepath.Join(systemdUnits, layersource.Unit), []byte(snapshotterUnit))
 	if err != nil {
 		return err
 	}
@@ -84,7 +86,7 @@ func installSnapshotter(executable string, databaseHost bool, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	dockerChanged, err := setDockerStorage(layersource.DockerConfig, databaseHost)
+	dockerChanged, err := setDockerStorage(dockerConfig, databaseHost)
 	if err != nil {
 		return err
 	}
@@ -96,7 +98,7 @@ func installSnapshotter(executable string, databaseHost bool, out io.Writer) err
 		commands = append(commands, []string{"restart", "containerd.service"})
 	}
 	if containerdChanged || dockerChanged || remapChanged {
-		_, _ = fmt.Fprintln(out, "restarting Docker on the lazycloud storage driver")
+		_, _ = fmt.Fprintln(out, "restarting Docker on its new settings")
 		commands = append(commands, []string{"restart", "docker.service"})
 	}
 	return systemctl(out, commands...)
@@ -126,7 +128,7 @@ func addContainerdProxy(path string) (bool, error) {
 }
 
 func setDockerStorage(path string, databaseHost bool) (bool, error) {
-	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant layersource.DockerConfig.
+	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant dockerConfig.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("read Docker configuration: %w", err)
 	}
@@ -142,18 +144,18 @@ func setDockerStorage(path string, databaseHost bool) (bool, error) {
 	if features == nil {
 		features = map[string]any{}
 	}
-	features["containerd-snapshotter"] = true
 	config["features"] = features
-	config["storage-driver"] = layersource.Snapshotter
 	config["live-restore"] = true
-	// Remapped, Docker would keep its images in a containerd namespace
-	// named after the ids, where the agent's pulls do not land.
 	if databaseHost {
+		features["containerd-snapshotter"] = false
+		config["storage-driver"] = "overlay2"
 		config["userns-remap"] = hostproto.DatabaseRemapUser
-		config["containerd-namespace"] = layersource.DockerNamespace
-	} else if config["userns-remap"] == hostproto.DatabaseRemapUser {
-		delete(config, "userns-remap")
-		delete(config, "containerd-namespace")
+	} else {
+		features["containerd-snapshotter"] = true
+		config["storage-driver"] = layersource.Snapshotter
+		if config["userns-remap"] == hostproto.DatabaseRemapUser {
+			delete(config, "userns-remap")
+		}
 	}
 	if reflect.DeepEqual(original, config) {
 		return false, nil
