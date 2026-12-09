@@ -86,14 +86,8 @@ type databaseNodeCall struct {
 
 // gRPC starts a caller's next call before the handler of the call it
 // cancelled has returned, so a call that finds a cancelled one open waits
-// for it to return. No directive is given before the container's network
-// filter holds, so the engine, which waits for one, never runs without it.
+// for it to return.
 func (l *link) DatabaseNode(ctx context.Context, report *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
-	select {
-	case <-l.egressHeld:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	call := &databaseNodeCall{cancelled: ctx.Done(), returned: make(chan struct{})}
 	for {
 		l.mu.Lock()

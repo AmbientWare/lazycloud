@@ -42,6 +42,7 @@ type hostServer struct {
 	answerBuild    func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
 	answerPlatform func(named []string) []*hostproto.PlatformImage
 	blockVolumes   map[string]blockGrant
+	onNodeReport   func(*hostproto.DatabaseNodeReport)
 }
 
 func newHostServer() *hostServer {
@@ -811,6 +812,12 @@ func (s *hostServer) databaseDirective() *hostproto.DatabaseNodeDirective {
 }
 
 func (s *hostServer) DatabaseNode(ctx context.Context, r *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
+	s.mu.Lock()
+	seen := s.onNodeReport
+	s.mu.Unlock()
+	if seen != nil {
+		seen(r)
+	}
 	s.view.fold(func() { s.view.nodeReports = append(s.view.nodeReports, r) })
 	if r.GetHeld().GetEpoch() == s.databaseDirective().GetEpoch() {
 		<-ctx.Done()

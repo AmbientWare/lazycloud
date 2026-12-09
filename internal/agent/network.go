@@ -33,11 +33,12 @@ const (
 	netfilterPids      = 64
 	maxNetfilterOutput = 2 << 10
 	stopUnheldEvery    = 5 * time.Second
+	// adoptedFilterAttempts bounds how long a restarted agent retries an
+	// adopted container's filter before stopping the container.
+	adoptedFilterAttempts = 8
 )
 
 type networkState struct {
-	held     chan struct{}
-	hold     func()
 	mu       sync.Mutex
 	want     *hostproto.NetworkPolicy
 	progress networkProgress
@@ -96,11 +97,7 @@ func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.Net
 	}
 	n.started, n.applying = true, true
 	n.mu.Unlock()
-	if err := c.drainNetwork(ctx, true); err != nil {
-		return err
-	}
-	n.hold()
-	return nil
+	return c.drainNetwork(ctx, true)
 }
 
 func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32) {
@@ -209,21 +206,37 @@ func (c *container) resumeNetwork() {
 func (c *container) holdsRawSockets() bool { return c.docker }
 
 func (c *container) holdAdopted(ctx context.Context) {
-	err := c.a.isolate(ctx, c)
+	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
+	for attempt := 1; ; attempt++ {
+		err := c.reapplyFilter(ctx)
+		switch {
+		case err == nil, c.hasExited(), ctx.Err() != nil:
+			return
+		case attempt == adoptedFilterAttempts:
+			c.failUnheld(ctx, err)
+			return
+		}
+		c.log.Warn("re-applying an adopted container's network filter failed; trying again", "error", err)
+		if !hostproto.Sleep(ctx, retry.Next()) {
+			return
+		}
+	}
+}
+
+func (c *container) reapplyFilter(ctx context.Context) error {
+	if err := c.a.isolate(ctx, c); err != nil {
+		return err
+	}
 	switch {
-	case err != nil:
 	case c.a.cfg.DatabaseHost:
-		err = c.a.runNetfilter(ctx, c, databaseEgress())
+		return c.a.runNetfilter(ctx, c, databaseEgress())
 	case c.holdsRawSockets():
-		err = c.a.runNetfilter(ctx, c, nil)
+		return c.a.runNetfilter(ctx, c, nil)
 	}
-	if err == nil {
-		c.network.hold()
-		return
-	}
-	if c.hasExited() || ctx.Err() != nil {
-		return
-	}
+	return nil
+}
+
+func (c *container) failUnheld(ctx context.Context, err error) {
 	c.log.Error("an adopted container could not be isolated and held to its network filter; stopping it", "error", err)
 	retry := time.NewTicker(stopUnheldEvery)
 	defer retry.Stop()
