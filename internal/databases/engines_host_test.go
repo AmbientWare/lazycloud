@@ -583,17 +583,29 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		t.Logf("the old primary rejoined: %s", lastLines(logs, "lazycloud:", 3))
 	})
 
-	phase(t, "the owner manages the roles a deleted admin credential created", func() {
+	phase(t, "what an admin credential creates outlasts it in postgres's hands", func() {
 		b.setCredential(testCredential{name: "steward", password: rand.Text(), id: uuid.NewString(), access: AccessAdmin})
 		second.mustApply()
 		second.mustAs("steward", "app", "create role steward_made login password 'made-password'; create role steward_group")
+		second.mustAs("steward", "app", "create database steward_db")
+		if out, err := second.as("steward", "app", "set role none; create role steward_own"); err == nil {
+			t.Errorf("an admin credential created a role as itself: %s", out)
+		}
+		if out := second.platformSQL("lazycloud", "select rolcreatedb or rolcreaterole from pg_roles where rolname = 'steward'"); out != "f" {
+			t.Errorf("an admin credential may create databases or roles as itself: %s", out)
+		}
 		b.dropCredential("steward")
+		b.setCredential(testCredential{name: "keeper", password: rand.Text(), id: uuid.NewString(), access: AccessAdmin})
 		second.mustApply()
 		if out := second.platformSQL("lazycloud", "select count(*) from pg_roles where rolname = 'steward'"); out != "0" {
 			t.Fatalf("the deleted credential's role remains: %s", out)
 		}
-		second.mustAs("postgres", "app", "alter role steward_made nologin; grant steward_group to app_owner; drop role steward_made")
+		if out := second.platformSQL("lazycloud", "select pg_get_userbyid(datdba) from pg_database where datname = 'steward_db'"); out != "postgres" {
+			t.Errorf("the deleted credential's database is owned by %s, want postgres", out)
+		}
+		second.mustAs("keeper", "app", "alter role steward_made nologin; grant steward_group to app_owner; drop role steward_made")
 		second.mustAs("postgres", "app", "revoke steward_group from app_owner; drop role steward_group")
+		second.mustAs("keeper", "app", "drop database steward_db")
 	})
 }
 

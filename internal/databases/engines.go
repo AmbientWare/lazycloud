@@ -195,24 +195,34 @@ chmod 0755 "$conf"
 chmod 0644 "$conf/pg_hba.conf" "$conf/pg_ident.conf"
 
 ` + postgresMark + postgresSlot + `
-control() {
-	LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p"
+# The engine uid writes the control file and the primary answers what it
+# likes, and bash runs commands it finds in an arithmetic subscript, so a
+# value read from either is matched where it is read and refused unless it
+# has the form asked for.
+number='^[0-9]{1,20}$'
+position='^[0-9A-F]{1,8}/[0-9A-F]{1,8}$'
+
+matched() {
+	[[ "$1" =~ $2 ]] || {
+		echo "lazycloud: the database gave a malformed $3" >&2
+		return 1
+	}
+	printf '%s\n' "$1"
 }
 
-# The engine uid writes the control file and the primary answers what it
-# likes, and bash runs commands it finds in an arithmetic subscript, so
-# every value from either is matched before it is used.
-number() {
-	[[ "$1" =~ ^[0-9]{1,20}$ ]] || fail "the database gave a malformed number: $1"
+control() {
+	matched "$(LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p")" "$2" "$1"
 }
 
 lsn() {
-	[[ "$1" =~ ^[0-9A-F]{1,8}/[0-9A-F]{1,8}$ ]] || fail "the database gave a malformed log position: $1"
 	echo $(( (16#${1%/*} << 32) + 16#${1#*/} ))
 }
 
 identify() {
-	PGPASSFILE=$conf/pgpass psql -XAtqw -F ' ' "$upstream replication=1" -c IDENTIFY_SYSTEM
+	local system timeline
+	read -r system timeline _ < <(PGPASSFILE=$conf/pgpass psql -XAtqw -F ' ' "$upstream replication=1" -c IDENTIFY_SYSTEM) || return 1
+	matched "$system" "$number" "system identifier" > /dev/null && matched "$timeline" "$number" timeline > /dev/null || return 1
+	echo "$system $timeline"
 }
 
 primary_sql() {
@@ -247,14 +257,13 @@ setup() {
 }
 
 shut_down() {
-	[ "$(control 'Database cluster state')" = 'shut down' ]
+	[ "$(control 'Database cluster state' '^[a-z ]+$')" = 'shut down' ]
 }
 
 judge() {
-	local mine at ends=0 fork held
-	number "$1"
-	number "$2"
-	if [ "$(control 'Database system identifier')" != "$1" ]; then
+	local mine at ends=0 fork held system
+	system=$(control 'Database system identifier' "$number") || return 1
+	if [ "$system" != "$1" ]; then
 		echo "copy the data directory belongs to another database"
 		return
 	fi
@@ -262,17 +271,15 @@ judge() {
 		echo "rewind the data directory ran as a primary and was not shut down"
 		return
 	fi
-	mine=$(control "Min recovery ending loc's timeline")
-	at=$(control 'Minimum recovery ending location')
+	mine=$(control "Min recovery ending loc's timeline" "$number") || return 1
+	at=$(control 'Minimum recovery ending location' "$position") || return 1
 	if [ "$mine" = 0 ]; then
-		mine=$(control "Latest checkpoint's TimeLineID")
-		at=$(control "Latest checkpoint's REDO location")
+		mine=$(control "Latest checkpoint's TimeLineID" "$number") || return 1
+		at=$(control "Latest checkpoint's REDO location" "$position") || return 1
 		if shut_down; then
 			ends=1
 		fi
 	fi
-	number "$mine"
-	lsn "$at" > /dev/null
 	if [ "$mine" -gt "$2" ]; then
 		echo "rewind the data directory is on timeline $mine and the primary on $2"
 		return
@@ -280,7 +287,7 @@ judge() {
 	if [ "$mine" -lt "$2" ]; then
 		fork=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream replication=1" -c "TIMELINE_HISTORY $2" |
 			awk -v mine="$mine" '{ sub(/^.*\|/, "") } $1 == mine { print $2 }') || return 1
-		[ -z "$fork" ] || lsn "$fork" > /dev/null
+		[ -z "$fork" ] || fork=$(matched "$fork" "$position" "timeline history") || return 1
 		if [ -z "$fork" ] || [ "$(( $(lsn "$at") + ends ))" -gt "$(lsn "$fork")" ]; then
 			echo "rewind the data directory is past the point the primary left timeline $mine"
 			return
@@ -331,11 +338,8 @@ rewind() {
 	local began=$SECONDS first held segment
 	echo "lazycloud: rewinding the data directory to the primary: $why" >&2
 	if ! shut_down; then
-		held=$(du -sm "$data/pg_wal" | cut -f1)
-		segment=$(control 'Bytes per WAL segment')
-		number "$held"
-		number "$segment"
-		held=$(( held + segment / 1048576 ))
+		segment=$(control 'Bytes per WAL segment' "$number") || return 1
+		held=$(( $(du -sm "$data/pg_wal" | cut -f1) + segment / 1048576 ))
 		single "$data" ` + platformDatabase + ` -c wal_keep_size="${held}MB" < /dev/null | grep -F ' LOG:  ' >&2 || true
 		shut_down || return 1
 	fi
@@ -772,12 +776,11 @@ fi
 
 // A primary holds every credential's role and a standby gets them through
 // the write-ahead log, so only a primary reconciles them, and a standby
-// promoted after it missed a change repairs it on its first apply. Only
-// the credential that creates a role and the platform's superuser hold
-// ADMIN on it, so postgres is given ADMIN on every role the platform does
-// not manage and can change or drop it after that credential is gone. A
-// role's comment names the credential it was made for, so a role whose
-// credential is gone or was made again under its name has its sessions ended and what
+// promoted after it missed a change repairs it on its first apply. An
+// admin credential creates no role or database as itself: its sessions
+// act as postgres, so postgres owns and administers what they create and
+// nothing is stranded when the credential goes. A role's comment names the
+// credential it was made for, so a role whose credential is gone or was made again under its name has its sessions ended and what
 // it owns passed to postgres in every database before it goes; a database
 // that takes no connections takes them for that long. Database names are
 // read as hex because a name may hold any character.
@@ -821,11 +824,6 @@ create temp view allowed (role, access) as
 	values ('pg_read_all_data', 'read_only'), ('pg_read_all_data', 'read_write'), ('pg_write_all_data', 'read_write'), ('postgres', 'admin');"
 	out=$(admin ` + platformDatabase + ` <<SQL
 $wanted
-select pg_catalog.format('grant %I to postgres with admin option', r.rolname) from pg_catalog.pg_roles r
-	where r.oid >= 16384 and not r.rolsuper and r.rolname not in ('postgres', '` + replicationUser + `', '` + managedRole + `')
-		and r.rolname not in (select name from managed) and not pg_catalog.pg_has_role(r.oid, 'postgres', 'member')
-		and not exists (select from pg_catalog.pg_auth_members m
-			where m.roleid = r.oid and m.member = 'postgres'::pg_catalog.regrole and m.admin_option) \gexec
 select 'credential_failed=' || w.name from wanted w
 	where w.name <> 'postgres' and exists (select from pg_catalog.pg_roles r where r.rolname = w.name) and w.name not in (select name from managed);
 select 'gone=' || pg_catalog.format('%I|%L', m.name, m.name) from managed m
@@ -855,12 +853,16 @@ select pg_catalog.format('create role %I login in role ` + managedRole + `', w.n
 select pg_catalog.format('comment on role %I is %L', w.name, w.id) from wanted w join managed m on m.name = w.name
 	where m.id is distinct from w.id \gexec
 select pg_catalog.format('alter role %I with login nosuperuser noreplication nobypassrls %s password %L', w.name,
-	case w.access when 'admin' then 'createdb createrole' else 'nocreatedb nocreaterole' end, w.verifier)
+	case when w.name = 'postgres' then 'createdb createrole' else 'nocreatedb nocreaterole' end, w.verifier)
 	from wanted w where w.name = 'postgres' or w.name in (select name from managed) \gexec
+select pg_catalog.format('alter role %I reset role', w.name) from wanted w
+	where w.access <> 'admin' and w.name in (select name from managed) \gexec
 select pg_catalog.format('revoke %I from %I', h.role, w.name) from wanted w join held h on h.name = w.name
 	where w.name in (select name from managed) and (h.role, w.access) not in (select role, access from allowed) \gexec
 select pg_catalog.format('grant %I to %I', a.role, w.name) from wanted w join allowed a on a.access = w.access
 	where w.name in (select name from managed) and (a.role, w.name) not in (select role, name from held) \gexec
+select pg_catalog.format('alter role %I set role postgres', w.name) from wanted w
+	where w.access = 'admin' and w.name in (select name from managed) \gexec
 SQL
 	echo credentials_applied=1
 }

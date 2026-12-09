@@ -223,13 +223,13 @@ instead of the default credential's secrets. A deploy creates a declared
 credential the database lacks and never changes one that exists. Access is
 `admin`, `read_write` (the default), or `read_only`.
 
-`admin` manages the data but not the server. In Postgres it acts as the
-`postgres` role, which owns the `postgres` database and can create databases
-and roles, and in a database it owns it can create trusted extensions such
-as `pgcrypto` or `hstore`. It isn't a superuser, so server files, programs,
-untrusted languages, untrusted extensions, and server settings are out of
-reach. In Valkey it
-runs every command except those that change or read the server's
+`admin` manages the data but not the server. In Postgres its sessions act
+as the `postgres` role, which owns the `postgres` database and can create
+databases and roles, so what an admin creates belongs to `postgres` and
+outlasts the credential. In a database it owns it can create trusted
+extensions such as `pgcrypto` or `hstore`. It isn't a superuser, so server
+files, programs, untrusted languages, untrusted extensions, and server
+settings are out of reach. In Valkey it runs every command except those that change or read the server's
 configuration, load modules, or reach another server, such as `CONFIG`,
 `MODULE`, `DEBUG`, `SAVE`, `REPLICAOF`, `MIGRATE`, `MONITOR`, and `ACL`.
 
