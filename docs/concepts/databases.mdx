@@ -95,12 +95,10 @@ with the password in it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen in the
 name becomes an underscore. `db.url_secret` and `db.password_secret` return
 the two names.
 
-The URL points at `shop.db.internal` and the engine's port, which
-`lazycloud database get shop` shows. That name resolves only inside the
-workspace's containers, and the connection stays inside the platform.
-Without a [public address](#public-address), your own machine reaches the
-database through a workload, such as a [devbox](/concepts/dev-machines) that
-lists it.
+That URL reaches the database inside the platform and works only from the
+workspace's containers. Without a [public address](#public-address), your own
+machine reaches the database through a workload, such as a
+[devbox](/concepts/dev-machines) that lists it.
 
 A workload with `block_network=True` or an `allow_list` can't reach a
 database by name in this version.
@@ -113,7 +111,7 @@ container keeps the total under the database's limit.
 
 `replicas=1` adds a standby, a second machine with its own disk that copies
 the primary as it writes. When the primary's machine fails, LazyCloud promotes
-the standby and `shop.db.internal` reaches it. The URL and the secrets stay
+the standby and the URL reaches it. The URL and the secrets stay
 the same, so a workload reconnects and carries on.
 
 ```python
@@ -155,7 +153,7 @@ machine with the same disk, the way a database without a replica does.
 
 ### Read from the standby
 
-The standby serves reads at `shop-ro.db.internal`. A workload that lists a
+The standby serves reads. A workload that lists a
 database declared with `replicas=1` gets a third secret,
 `LAZYCLOUD_DB_SHOP_RO_URL`, and `db.read_url_secret` returns its name. Save
 this as `reads.py`:
@@ -184,12 +182,65 @@ def count_notes() -> int:
 uv run lazycloud run reads:count_notes
 ```
 
-Reads from the read address can lag the primary, so a row written a moment ago
+Reads from the standby can lag the primary, so a row written a moment ago
 may not show yet. Queries that have to see the latest write fit the main URL.
-While the standby isn't streaming, the read address reaches the primary.
+While the standby isn't streaming, the read URL reaches the primary.
 
-A database name can't end in `-ro`, because that ending names a read address,
-or in `-public`, which names the secret of a public address.
+A database name can't end in `-ro` or `-public`, or contain `--`, because
+those name its read address, its public address, and its credentials.
+
+## Credentials
+
+Every database has a `default` credential, the engine's own user (`postgres`
+for Postgres, `default` for Valkey) with admin access. Its password is the
+one in `LAZYCLOUD_DB_SHOP_URL`. More credentials give a client a user and
+password of its own, such as a read-only user for a reporting job:
+
+```python
+import os
+
+from lazycloud import App, Image, Postgres
+
+app = App("reports")
+db = Postgres("shop")
+reports = db.credential("reports", access="read_only")
+
+
+@app.function(
+    image=Image().add_python_packages(["psycopg[binary]"]),
+    databases=[reports],
+)
+def count_notes() -> int:
+    import psycopg
+
+    with psycopg.connect(os.environ[reports.url_secret], connect_timeout=10) as connection:
+        return connection.execute("select count(*) from notes").fetchone()[0]
+```
+
+`databases=[reports]` gives the workload `LAZYCLOUD_DB_SHOP__REPORTS_URL`, and
+`LAZYCLOUD_DB_SHOP__REPORTS_RO_URL` when the database declares a replica,
+instead of the default credential's secrets. A deploy creates a declared
+credential the database lacks and never changes one that exists. Access is
+`admin`, `read_write` (the default), or `read_only`.
+
+A credential name has lowercase letters, digits, and single underscores,
+starts with a letter, and doesn't end in `_ro` or `_public`. `default`,
+`postgres`, and names starting with `lazycloud` or `pg_` are taken.
+
+```bash
+uv run lazycloud database credential create shop reports --access read_only
+uv run lazycloud database credential rotate shop reports
+uv run lazycloud database credential delete shop reports
+```
+
+Rotating gives the credential a new password at once. Open sessions keep
+running, and LazyCloud replaces the containers of each workload that receives
+the credential's secrets so they start with the new one; `rotate` lists them.
+Leaving the name out rotates `default`. Deleting a credential ends its
+sessions, and LazyCloud refuses it while a deployed workload receives its
+secrets. `default` can be rotated but not deleted. In Python,
+`db.create_credential`, `db.rotate_credential`, `db.delete_credential`, and
+`db.credentials` do the same.
 
 ## Public address
 
@@ -204,28 +255,29 @@ db = Postgres("shop", public=True)
 
 ```bash
 uv run lazycloud database update shop --public
-uv run lazycloud database get shop
-uv run lazycloud secret show LAZYCLOUD_DB_SHOP_PUBLIC_URL --reveal
+uv run lazycloud database url shop
+uv run lazycloud database url shop --credential reports --read
 ```
 
 `update --public` opens the address of an existing database, and
-`--no-public` closes it. `get` shows the public host and port. The secret
-`LAZYCLOUD_DB_SHOP_PUBLIC_URL` holds the full URL, and with a replica
-`LAZYCLOUD_DB_SHOP_RO_PUBLIC_URL` holds the one for reads.
-`db.public_url_secret` and `db.public_read_url_secret` return the names. The
-public address follows the primary through a failover. Closing the address
-and opening it again gives the database a new public host.
+`--no-public` closes it. `get` shows the public host and port. Each
+credential then has one URL on the internet, and `database url` prints it.
+`--read` prints the one for the standby. The public address follows the
+primary through a failover. Closing the address and opening it again gives
+the database a new public host.
 
 A public address fits a client outside LazyCloud, such as a migration tool on
-your machine. Workloads in the workspace keep using the internal name and
-don't receive the public secrets. Before turning it on, it helps to know what
-it exposes:
+your machine. Workloads that list the database in `databases=` keep reaching
+it inside the platform. Code in LazyCloud that uses a public URL directly
+still works, but its traffic goes through the edge and bills as egress.
+Before turning it on, it helps to know what it exposes:
 
 - Anyone on the internet can reach the hostname and try to sign in. TLS and
-  the database's password are the only protection, and there is no IP allow
-  list.
-- The password is the one your workloads use, so a leaked public URL gives
-  full access to the data until you close the address.
+  the credential's password are the only protection, and there is no IP
+  allow list.
+- A leaked public URL gives that credential's access to the data until you
+  rotate it or close the address. A
+  [`read_only` credential](#credentials) limits what an outside client can do.
 - Every connection uses TLS. A Postgres client needs `sslmode=require` or
   stricter, and a Valkey client a `rediss://` URL.
 
@@ -259,7 +311,8 @@ never shrinks.
   [connected AWS account](/platform/compute#your-own-aws-account), where the
   database's disk and backups are EBS volumes and snapshots in that account.
   Joined machines don't run databases.
-- A [standby with failover](#replicas-and-failover) and a
+- [Credentials](#credentials) with their own access, a
+  [standby with failover](#replicas-and-failover), and a
   [public address](#public-address), each when you ask for it.
 
 Not offered: point-in-time recovery and sleeping when idle. Without a replica,
@@ -270,7 +323,7 @@ can't be attached, shows `failed` with the reason and gives up its machine.
 `lazycloud database start` tries again.
 
 A workspace with an app named `db` can't create a database, because both
-would claim the `db.internal` names.
+would claim the same internal names.
 
 ## Backups and restore
 

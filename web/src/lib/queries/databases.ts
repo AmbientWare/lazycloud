@@ -76,6 +76,22 @@ export function databaseBackupsQueryOptions(workspace: string, databaseId: strin
   });
 }
 
+export function databaseCredentialsQueryOptions(workspace: string, databaseId: string) {
+  return queryOptions({
+    queryKey: workspaceQueryKeys.databases.credentials(workspace, databaseId),
+    queryFn: () =>
+      allPages(async (cursor) => {
+        const page = await ok(
+          api.GET("/v1/workspaces/{workspace}/databases/{database}/credentials", {
+            params: { path: { workspace, database: databaseId }, query: { limit: 100, cursor } },
+          }),
+        );
+        return { items: page.credentials, next: page.next_cursor };
+      }),
+    meta: criticalLiveQueryMeta,
+  });
+}
+
 export function createDatabase(workspace: string, body: Schemas["CreateDatabaseRequest"]) {
   return ok(
     api.POST("/v1/workspaces/{workspace}/databases", { params: { path: { workspace } }, body }),
@@ -136,6 +152,59 @@ export function deleteDatabaseBackup(workspace: string, backup: string) {
       params: { path: { workspace, backup } },
     }),
   );
+}
+
+const credentialPath = (workspace: string, databaseId: string, credential: string) => ({
+  params: { path: { workspace, database: databaseId, credential } },
+});
+
+export function createDatabaseCredential(
+  workspace: string,
+  databaseId: string,
+  body: Schemas["CreateDatabaseCredentialRequest"],
+) {
+  return ok(
+    api.POST("/v1/workspaces/{workspace}/databases/{database}/credentials", {
+      ...databasePath(workspace, databaseId),
+      body,
+    }),
+  );
+}
+
+export function rotateDatabaseCredential(
+  workspace: string,
+  databaseId: string,
+  credential: string,
+) {
+  return ok(
+    api.POST(
+      "/v1/workspaces/{workspace}/databases/{database}/credentials/{credential}/rotate",
+      credentialPath(workspace, databaseId, credential),
+    ),
+  );
+}
+
+export function deleteDatabaseCredential(
+  workspace: string,
+  databaseId: string,
+  credential: string,
+) {
+  return ok(
+    api.DELETE(
+      "/v1/workspaces/{workspace}/databases/{database}/credentials/{credential}",
+      credentialPath(workspace, databaseId, credential),
+    ),
+  );
+}
+
+export function refreshDatabaseCredentials(
+  queryClient: QueryClient,
+  workspace: string,
+  databaseId: string,
+) {
+  return queryClient.invalidateQueries({
+    queryKey: workspaceQueryKeys.databases.credentials(workspace, databaseId),
+  });
 }
 
 export function refreshDatabases(queryClient: QueryClient, workspace: string) {

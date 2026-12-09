@@ -50,6 +50,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -172,9 +174,13 @@ func (c *check) deploy(handler string, dbs ...apitypes.Database) (app string, fu
 	for n, db := range dbs {
 		name := fmt.Sprintf("client%d", n)
 		functions = append(functions, name)
-		made = append(made, function{name: name, handler: handler, timeout: time.Minute, secrets: []string{db.Connection.UrlSecret}})
+		made = append(made, function{name: name, handler: handler, timeout: time.Minute, secrets: []string{urlSecret(db)}})
 	}
 	return c.release(made...), functions
+}
+
+func urlSecret(db apitypes.Database) string {
+	return databases.SecretsOf(db.Name, databases.DefaultCredential).URL
 }
 
 type function struct {
@@ -254,7 +260,7 @@ type answer struct {
 func (c *check) call(app, function string, db apitypes.Database, note string) (answer, bool) {
 	c.t.Helper()
 	var a answer
-	ok := c.result(c.submit(app, function, map[string]string{"url_secret": db.Connection.UrlSecret, "note": note}), &a)
+	ok := c.result(c.submit(app, function, map[string]string{"url_secret": urlSecret(db), "note": note}), &a)
 	return a, ok
 }
 
@@ -522,8 +528,8 @@ func TestAWorkloadReachesANewDatabaseByName(t *testing.T) {
 			app, functions := c.deploy(row.handler, db)
 			c.mustCall(app, functions[0], db, "first")
 			got := c.mustCall(app, functions[0], db, "")
-			if got.Host != db.Name+".db.internal" || got.Host != db.Connection.Host || !slices.Equal(got.Notes, []string{"first"}) {
-				t.Fatalf("the function read %+v from %s; want the note it wrote, at %s.db.internal", got, db.Connection.Host, db.Name)
+			if got.Host != db.Name+".db.internal" || !slices.Equal(got.Notes, []string{"first"}) {
+				t.Fatalf("the function read %+v; want the note it wrote, at %s.db.internal", got, db.Name)
 			}
 		})
 	}
@@ -590,17 +596,17 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 	t.Parallel()
 	c := newCheck(t)
 	db := c.synced(c.create(apitypes.CreateDatabaseRequest{Name: "pair", Engine: new(apitypes.Postgres), Replicas: new(1), Public: new(true)}).Id)
-	if db.ReadHost == nil || db.Connection.ReadUrlSecret == nil {
-		t.Fatalf("the database with a replica names no read address or no secret for it: %+v", db)
+	names := databases.SecretsOf(db.Name, databases.DefaultCredential)
+	url, readURL := names.URL, names.ReadURL
+	var owner apitypes.DatabaseCredential
+	c.must(http.MethodGet, "/databases/"+db.Id.String()+"/credentials/default", nil, &owner)
+	if db.PublicHost == nil || owner.UrlSecret == nil || owner.ReadUrlSecret == nil {
+		t.Fatalf("the public database names no public host, or its default credential no secrets for its public addresses: %+v %+v", db, owner)
 	}
-	url, readURL := db.Connection.UrlSecret, *db.Connection.ReadUrlSecret
-	if db.PublicHost == nil || db.Connection.PublicUrlSecret == nil || db.Connection.PublicReadUrlSecret == nil {
-		t.Fatalf("the public database names no public host or no secrets for its public addresses: %+v", db)
-	}
-	publicHost, publicURL := *db.PublicHost, *db.Connection.PublicUrlSecret
+	publicHost, publicURL := *db.PublicHost, *owner.UrlSecret
 	outside := []string{"new"}
 	c.outside("the database stores a note sent to its public address", publicURL, outside[0], true)
-	c.outside("the public read address returns that note", *db.Connection.PublicReadUrlSecret, outside[0], false)
+	c.outside("the public read address returns that note", *owner.ReadUrlSecret, outside[0], false)
 	app := c.release(
 		function{name: "writer", handler: "write", timeout: 4 * hostWait, secrets: []string{url}},
 		function{name: "reader", handler: "written", timeout: time.Minute, secrets: []string{url, readURL}},
@@ -610,8 +616,8 @@ func TestADatabaseWithAReplicaKeepsConfirmedWritesThroughLosingEitherNodeAndARes
 		writer := c.submit(app, "writer", writes)
 		before := c.read("the read address returns a row written through the primary address", app, run{URLSecret: readURL, Run: role},
 			func(s stored) bool { return s.highest() > 0 })
-		if before.Host != *db.ReadHost {
-			t.Fatalf("the read secret names %s; the database's read host is %s", before.Host, *db.ReadHost)
+		if before.Host != db.Name+"-ro.db.internal" {
+			t.Fatalf("the read secret names %s; the database's read host is %s-ro.db.internal", before.Host, db.Name)
 		}
 		instance, found := c.instance(db)
 		if !found {
@@ -669,7 +675,7 @@ func TestABackupRestoresIntoANewDatabase(t *testing.T) {
 	c.mustCall(app, functions[0], db, "after")
 	restored := c.create(apitypes.CreateDatabaseRequest{Name: "copy", RestoreFrom: &backup.Id})
 	app, functions = c.deploy("postgres", db, restored)
-	if got := c.mustCall(app, functions[1], restored, ""); !slices.Equal(got.Notes, []string{"before"}) || got.Host != restored.Connection.Host {
+	if got := c.mustCall(app, functions[1], restored, ""); !slices.Equal(got.Notes, []string{"before"}) || got.Host != restored.Name+".db.internal" {
 		t.Fatalf("the restored database holds %+v; want only the note written before the backup", got)
 	}
 	if out := c.engineOutput(restored); !strings.Contains(out, crashRecovery) {
@@ -677,5 +683,70 @@ func TestABackupRestoresIntoANewDatabase(t *testing.T) {
 	}
 	if got := c.mustCall(app, functions[0], db, ""); !slices.Equal(got.Notes, []string{"before", "after"}) {
 		t.Fatalf("the original holds %v after the restore; want both notes", got.Notes)
+	}
+}
+
+type access struct {
+	SignedIn bool `json:"signed_in"`
+	Read     bool `json:"read"`
+	Wrote    bool `json:"wrote"`
+}
+
+func (c *check) secretValue(name string) string {
+	c.t.Helper()
+	var held apitypes.SecretValue
+	c.must(http.MethodGet, "/secrets/"+name+"/value", nil, &held)
+	return held.Value
+}
+
+func (c *check) credentialReady(db apitypes.Database, name string) {
+	c.t.Helper()
+	testkit.EventuallyWithin(c.t, hostWait, "credential "+name+" is ready", func() bool {
+		var got apitypes.DatabaseCredential
+		c.must(http.MethodGet, "/databases/"+db.Id.String()+"/credentials/"+name, nil, &got)
+		if got.State == apitypes.CredentialFailed {
+			c.t.Fatalf("credential %s failed: %s", name, pick.Value(got.Message))
+		}
+		return got.State == apitypes.CredentialReady
+	})
+}
+
+func TestACredentialSignsInWithItsAccessUntilItIsRotatedOrDeleted(t *testing.T) {
+	t.Parallel()
+	for _, engine := range []apitypes.DatabaseEngine{apitypes.Postgres, apitypes.Valkey} {
+		t.Run(string(engine), func(t *testing.T) {
+			t.Parallel()
+			c := newCheck(t)
+			db := c.create(apitypes.CreateDatabaseRequest{Name: "creds", Engine: new(engine), Replicas: new(1)})
+			app := c.release(function{name: "access", handler: "access", timeout: time.Minute})
+			tries := func(what, url string, want access) {
+				t.Helper()
+				testkit.EventuallyWithin(t, hostWait, what, func() bool {
+					var got access
+					return c.result(c.submit(app, "access", map[string]string{"url": url, "engine": string(engine)}), &got) && got == want
+				})
+			}
+			owner := databases.SecretsOf(db.Name, databases.DefaultCredential)
+			tries("the default credential reads and writes", c.secretValue(owner.URL), access{SignedIn: true, Read: true, Wrote: true})
+
+			path := "/databases/" + db.Id.String() + "/credentials/reader"
+			c.must(http.MethodPost, "/databases/"+db.Id.String()+"/credentials",
+				apitypes.CreateDatabaseCredentialRequest{Name: "reader", Access: new(apitypes.CredentialReadOnly)}, nil)
+			c.credentialReady(db, "reader")
+			reader := databases.SecretsOf(db.Name, "reader")
+			first := c.secretValue(reader.URL)
+			tries("a read-only credential reads and cannot write", first, access{SignedIn: true, Read: true})
+			tries("the replica knows the read-only credential", c.secretValue(reader.ReadURL), access{SignedIn: true, Read: true})
+
+			c.must(http.MethodPost, path+"/rotate", nil, nil)
+			c.credentialReady(db, "reader")
+			second, secondRead := c.secretValue(reader.URL), c.secretValue(reader.ReadURL)
+			tries("the rotated password signs in", second, access{SignedIn: true, Read: true})
+			tries("the password before the rotation is refused", first, access{})
+
+			c.must(http.MethodDelete, path, nil, nil)
+			tries("the deleted credential is refused at the primary", second, access{})
+			tries("the deleted credential is refused at the replica", secondRead, access{})
+		})
 	}
 }

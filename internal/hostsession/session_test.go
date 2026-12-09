@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -433,6 +434,27 @@ func TestSessionReconcilesAndResendsAfterReconnect(t *testing.T) {
 	}
 }
 
+func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	for _, c := range []struct {
+		name     string
+		features []hostproto.AgentFeature
+		want     []string
+	}{
+		{"an agent that gives database nodes their credentials", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS}, []string{string(compute.AgentDatabaseCredentials)}},
+		{"an agent that names no feature", nil, []string{}},
+	} {
+		sessionCtx, cancel := context.WithCancel(ctx)
+		h.helloSettled(sessionCtx, host, &hostproto.Hello{BootId: "boot-1", AgentVersion: "v1", Features: c.features})
+		if got := dbtest.One[[]string](t, h.pool, "select agent_features from hosts where id = $1", uuid.UUID(host)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: the host has features %v, want %v", c.name, got, c.want)
+		}
+		cancel()
+	}
+}
+
 func TestReadyContainerClaimsCompletesAndReceivesCancels(t *testing.T) {
 	t.Parallel()
 	h := start(t)
@@ -633,12 +655,6 @@ func TestUnstartableContainersFailAlone(t *testing.T) {
 		_, engineless := h.startingWith(host, `{"name": "orders", "image": {"python_version": "3.12"},
 			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 5432}}}`)
 		failing[engineless] = "engine"
-		cacheWS, passwordless := h.startingWith(host, `{"name": "cache", "image": {"python_version": "3.12"},
-			"pod": {"kind": "database", "command": ["start-engine"], "ports": {"engine": 6379},
-			        "database": {"engine": "valkey", "size": "small", "durable": false}}}`)
-		cache := dbtest.One[uuid.UUID](t, h.pool, "select workload_id from containers where id = $1", passwordless)
-		dbtest.NewDatabase(t, h.pool, dbtest.Database{Workspace: uuid.UUID(cacheWS), Name: "cache", Engine: "valkey", Workload: &cache})
-		failing[passwordless] = "password"
 		_, bucket := h.startingWith(host, `{"handler": "reports:summarize", "image": {"python_version": "3.12"},
 			"volumes": [{"name": "models", "mount_path": "/models", "cloud_bucket": {"bucket": "user-models", "region": "us-east-2",
 			  "access_key_secret": "AWS_KEY", "secret_key_secret": "AWS_SECRET"}}]}`)

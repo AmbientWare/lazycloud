@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,6 +32,7 @@ DATABASES = f"{TEAM}/databases"
 OPTIONS = f"{DATABASES}/options"
 BACKUPS = f"{TEAM}/database-backups"
 ONE = f"{DATABASES}/[0-9a-f-]{{36}}"
+CREDENTIALS = ONE + "/credentials"
 SIZES = {
     "small": (1000, 8 * 1024**3),
     "medium": (2000, 16 * 1024**3),
@@ -60,8 +62,7 @@ def _database(index: int, body: dict[str, Any]) -> dict[str, Any]:
     name: str = body["name"]
     engine: str = body["engine"]
     cpu_millis, memory_bytes = SIZES[body["size"]]
-    major, port = ENGINES[engine]
-    stem = "LAZYCLOUD_DB_" + name.replace("-", "_").upper()
+    major, _ = ENGINES[engine]
     record: dict[str, Any] = {
         "id": record_id(index),
         "name": name,
@@ -72,12 +73,6 @@ def _database(index: int, body: dict[str, Any]) -> dict[str, Any]:
         "cpu_millis": cpu_millis,
         "memory_bytes": memory_bytes,
         "status": {"phase": "creating", "reason": "waiting_for_host"},
-        "connection": {
-            "host": f"{name}.db.internal",
-            "port": port,
-            "url_secret": f"{stem}_URL",
-            "password_secret": f"{stem}_PASSWORD",
-        },
         "workload_id": record_id(900 + index),
         "created_at": NOW,
     }
@@ -96,15 +91,13 @@ def _replicate(record: dict[str, Any], replicas: int, zone: str) -> None:
     record["replicas"] = replicas
     nodes: list[dict[str, Any]] = [{"role": "primary", "phase": "ready", "zone": "us-east-1a"}]
     record["nodes"] = nodes
-    for key in ("replica_zone", "sync_state", "read_host"):
+    record.setdefault("public", False)
+    for key in ("replica_zone", "sync_state", "public_read_host"):
         record.pop(key, None)
-    record["connection"].pop("read_url_secret", None)
     if replicas:
         record["replica_zone"] = zone
-        record["read_host"] = f"{name}-ro.db.internal"
-        record["connection"]["read_url_secret"] = record["connection"]["url_secret"].replace(
-            "_URL", "_RO_URL"
-        )
+        if record["public"]:
+            record["public_read_host"] = f"{name}-ro.db.example.test"
         nodes.append(
             {
                 "role": "standby",
@@ -120,15 +113,34 @@ def _replicate(record: dict[str, Any], replicas: int, zone: str) -> None:
 
 def _publish(record: dict[str, Any], public: bool) -> None:
     record["public"] = public
-    for key in ("public_host", "public_port"):
+    for key in ("public_host", "public_port", "public_read_host"):
         record.pop(key, None)
-    record["connection"].pop("public_url_secret", None)
     if public:
         record["public_host"] = f"{record['name']}.db.example.test"
         record["public_port"] = 5432
-        record["connection"]["public_url_secret"] = record["connection"]["url_secret"].replace(
-            "_URL", "_PUBLIC_URL"
-        )
+        if record["replicas"]:
+            record["public_read_host"] = f"{record['name']}-ro.db.example.test"
+
+
+def _credential(database: dict[str, Any], name: str, access: str) -> dict[str, Any]:
+    default = name == "default"
+    username = {"postgres": "postgres", "valkey": "default"}[database["engine"]]
+    stem = "LAZYCLOUD_DB_" + database["name"].replace("-", "_").upper()
+    stem += "" if default else f"__{name.upper()}"
+    record: dict[str, Any] = {
+        "name": name,
+        "access": access,
+        "default": default,
+        "username": username if default else name,
+        "state": "ready",
+        "created_at": NOW,
+        "rotated_at": NOW,
+    }
+    if database["public"]:
+        record["url_secret"] = f"{stem}_PUBLIC_URL"
+        if database["replicas"]:
+            record["read_url_secret"] = f"{stem}_RO_PUBLIC_URL"
+    return record
 
 
 def _backup(index: int, database: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -148,6 +160,7 @@ def _backup(index: int, database: dict[str, Any], kind: str) -> dict[str, Any]:
 @pytest.fixture
 def databases_api(fake_api: FakeApi) -> FakeApi:
     databases: dict[str, dict[str, Any]] = {}
+    credentials: dict[str, dict[str, str]] = {}
     backups: dict[str, dict[str, Any]] = {}
 
     def found(request: ApiRequest) -> dict[str, Any] | None:
@@ -186,6 +199,7 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
             body = {**body, "engine": backups[body["restore_from"]]["engine"]}
         record = _database(len(databases) + 10, body)
         databases[record["id"]] = record
+        credentials[record["id"]] = {"default": "admin"}
         return json_reply(record, 201)
 
     @api.route("GET", ONE)
@@ -233,6 +247,63 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
         stopping = request.path.endswith("/stop")
         record["status"] = {"phase": "stopping" if stopping else "starting"}
         return json_reply(record)
+
+    @api.route("GET", CREDENTIALS)
+    def list_credentials(request: ApiRequest) -> Reply:
+        record = found(request)
+        if record is None:
+            return missing()
+        owned = credentials[record["id"]].items()
+        return json_reply({"credentials": [_credential(record, *item) for item in owned]})
+
+    @api.route("POST", CREDENTIALS)
+    def create_credential(request: ApiRequest) -> Reply:
+        record = found(request)
+        if record is None:
+            return missing()
+        body: dict[str, Any] = request.json()
+        owned = credentials[record["id"]]
+        if body["name"] in owned:
+            return error_reply("conflict", f"credential {body['name']} exists", 409)
+        owned[body["name"]] = body.get("access", "read_write")
+        return json_reply(_credential(record, body["name"], owned[body["name"]]), 201)
+
+    def credential(request: ApiRequest) -> tuple[dict[str, Any], str, str] | None:
+        record = found(request)
+        name = request.path.split("/")[7]
+        if record is None or name not in credentials[record["id"]]:
+            return None
+        return record, name, credentials[record["id"]][name]
+
+    @api.route("GET", CREDENTIALS + "/[a-z0-9_]+")
+    def get_credential(request: ApiRequest) -> Reply:
+        named = credential(request)
+        return json_reply(_credential(*named)) if named else missing()
+
+    @api.route("POST", CREDENTIALS + "/[a-z0-9_]+/rotate")
+    def rotate_credential(request: ApiRequest) -> Reply:
+        named = credential(request)
+        if named is None:
+            return missing()
+        restarted = [{"app": "shop", "kind": "function", "name": "count_orders"}]
+        return json_reply({"credential": _credential(*named), "restarted_workloads": restarted})
+
+    @api.route("DELETE", CREDENTIALS + "/[a-z0-9_]+")
+    def delete_credential(request: ApiRequest) -> Reply:
+        named = credential(request)
+        if named is None:
+            return missing()
+        if named[1] == "default":
+            return error_reply("conflict", "the default credential cannot be deleted", 409)
+        del credentials[named[0]["id"]][named[1]]
+        return 204, {}, b""
+
+    @api.route("GET", f"{TEAM}/secrets/[A-Z0-9_]+/value")
+    def secret_value(request: ApiRequest) -> Reply:
+        name = request.path.split("/")[5]
+        return json_reply(
+            {"name": name, "value": f"url-in-{name}", "created_at": NOW, "updated_at": NOW}
+        )
 
     @api.route("GET", ONE + "/logs")
     def logs(request: ApiRequest) -> Reply:
@@ -282,6 +353,7 @@ import lazycloud
 app = lazycloud.App("shop")
 orders = lazycloud.Postgres("orders", size="medium", disk="50Gi")
 sessions = lazycloud.Valkey("web-sessions", cache=True, replicas=1)
+reports = orders.credential("reports", access="read_only")
 
 
 @app.function(databases=[orders, sessions], secrets=["STRIPE_KEY"])
@@ -289,7 +361,7 @@ def count_orders() -> str:
     return os.environ[orders.url_secret]
 
 
-worker = app.pod(name="worker", databases=[orders])
+worker = app.pod(name="worker", databases=[reports, sessions.credential("worker")])
 """
 
 
@@ -299,6 +371,7 @@ def test_a_deploy_creates_missing_databases_before_it_plans_and_adds_their_secre
 ) -> None:
     serve_deployment(databases_api, set())
     Postgres("orders", size="small").create()
+    Postgres("orders").create_credential("reports", "read_only")
 
     deploy_project(tmp_path, monkeypatch, SHOP)
 
@@ -317,28 +390,55 @@ def test_a_deploy_creates_missing_databases_before_it_plans_and_adds_their_secre
     plan = calls.index(("POST", f"{TEAM}/apps/shop/deployment-plan"))
     assert max(n for n, call in enumerate(calls) if call == ("POST", DATABASES)) < plan
     assert Postgres("orders").get().size == "small"
+    assert [request.json() for request in databases_api.calls("POST", CREDENTIALS)] == [
+        {"name": "reports", "access": "read_only"},
+        {"name": "worker", "access": "read_write"},
+    ]
+    assert (
+        max(n for n, call in enumerate(calls) if call[0] == "POST" and "/credentials" in call[1])
+        < plan
+    )
     (deploy,) = databases_api.calls("POST", f"{TEAM}/apps/shop/deployments")
-    orders = ["LAZYCLOUD_DB_ORDERS_URL", "LAZYCLOUD_DB_ORDERS_PASSWORD"]
     assert {spec["name"]: spec["secrets"] for spec in deploy.json()["workloads"]} == {
         "count_orders": [
             "STRIPE_KEY",
-            *orders,
+            "LAZYCLOUD_DB_ORDERS_URL",
+            "LAZYCLOUD_DB_ORDERS_PASSWORD",
             "LAZYCLOUD_DB_WEB_SESSIONS_URL",
             "LAZYCLOUD_DB_WEB_SESSIONS_PASSWORD",
             "LAZYCLOUD_DB_WEB_SESSIONS_RO_URL",
         ],
-        "worker": orders,
+        "worker": [
+            "LAZYCLOUD_DB_ORDERS__REPORTS_URL",
+            "LAZYCLOUD_DB_WEB_SESSIONS__WORKER_URL",
+            "LAZYCLOUD_DB_WEB_SESSIONS__WORKER_RO_URL",
+        ],
     }
 
 
 @pytest.mark.usefixtures("isolated_imports")
-def test_a_deploy_that_declares_a_replica_its_database_lacks_stops_before_it_plans(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, databases_api: FakeApi
+@pytest.mark.parametrize(
+    ("existing", "named"),
+    [
+        (lambda: Valkey("web-sessions", cache=True).create(), "LAZYCLOUD_DB_WEB_SESSIONS_RO_URL"),
+        (
+            lambda: Postgres("orders").create_credential("reports", "read_write"),
+            "reports",
+        ),
+    ],
+)
+def test_a_deploy_whose_declaration_an_existing_database_does_not_match_stops_before_it_plans(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    databases_api: FakeApi,
+    existing: Callable[[], object],
+    named: str,
 ) -> None:
     serve_deployment(databases_api, set())
-    Valkey("web-sessions", cache=True).create()
+    Postgres("orders").create()
+    existing()
 
-    with pytest.raises(DatabaseOperationError, match="LAZYCLOUD_DB_WEB_SESSIONS_RO_URL"):
+    with pytest.raises(DatabaseOperationError, match=named):
         deploy_project(tmp_path, monkeypatch, SHOP)
 
     assert databases_api.calls("POST", f"{TEAM}/apps/shop/deployment-plan") == []
@@ -366,7 +466,6 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
         "mode": "durable",
         "volume_gib": 50,
     }
-    assert (created.connection.url_secret, created.connection.password_secret) == orders.secrets
     assert orders.create().id == created.id
     assert len(databases_api.calls("POST", DATABASES)) == 3
     assert [item.name for item in Postgres.list()] == ["orders"]
@@ -377,7 +476,7 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
     assert orders.resize("large").cpu_millis == 4000
     grown = orders.grow("80Gi").volume
     assert grown is not None and (grown.size_gib, grown.target_gib) == (50, 80)
-    assert orders.update(replicas=1, replica_zone="different").read_host == "orders-ro.db.internal"
+    assert orders.update(replicas=1, replica_zone="different").replicas == 1
     assert orders.update(public=True, replicas=0).public_host is not None
     assert [request.json() for request in databases_api.calls("PATCH", one)] == [
         {"size": "large"},
@@ -414,9 +513,27 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
         "replica_zone": "different",
         "public": True,
     }
-    assert served.connection.read_url_secret == ledger.read_url_secret
-    assert served.connection.public_url_secret == ledger.public_url_secret
     assert [node.role.value for node in served.nodes or []] == ["primary", "standby"]
+    reports = ledger.create_credential("reports", "read_only")
+    assert (reports.url_secret, reports.read_url_secret) == (
+        "LAZYCLOUD_DB_LEDGER__REPORTS_PUBLIC_URL",
+        "LAZYCLOUD_DB_LEDGER__REPORTS_RO_PUBLIC_URL",
+    )
+    assert [item.name for item in ledger.credentials()] == ["default", "reports"]
+    assert [item.name for item in ledger.rotate_credential().restarted_workloads] == [
+        "count_orders"
+    ]
+    assert ledger.rotate_credential("reports").credential.name == "reports"
+    ledger.delete_credential("reports")
+    with pytest.raises(DatabaseOperationError, match="conflict"):
+        ledger.delete_credential("default")
+    assert [
+        request.path.rsplit("/", 2)[1:]
+        for request in databases_api.calls("POST", CREDENTIALS + "/.+")
+    ] == [
+        ["default", "rotate"],
+        ["reports", "rotate"],
+    ]
     with pytest.raises(DatabaseOperationError):
         Valkey("orders-cache").restore(taken.id)
 
@@ -503,6 +620,11 @@ def test_wait_returns_the_ready_database_or_raises_with_the_status_the_server_ga
         lambda: Valkey("cache", cache=True, disk="20Gi"),
         lambda: Postgres("orders-ro"),
         lambda: Postgres("orders-public"),
+        lambda: Postgres("orders").credential("Reports"),
+        lambda: Postgres("orders").credential("1reports"),
+        lambda: Postgres("orders").credential("reports_"),
+        lambda: Postgres("orders").credential("r" * 32),
+        lambda: Postgres("orders").credential("reports", access=cast(Any, "owner")),
         lambda: Postgres("orders", replicas=2),
         lambda: Valkey("cache", replicas=1, replica_zone=cast(Any, "elsewhere")),
     ],
@@ -555,15 +677,18 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert len(databases_api.calls("POST", DATABASES)) == 3
 
     assert [row["name"] for row in invoke_json("database", "list")] == ["cache", "orders"]
-    assert invoke_json("database", "get", "orders") == created
-    shown = invoke_cli("database", "get", "orders").stdout
-    assert "orders.db.internal:5432" in shown and "LAZYCLOUD_DB_ORDERS_URL" in shown
-    assert "2 CPU" in shown
+    got = invoke_json("database", "get", "orders")
+    assert [item["name"] for item in got.pop("credentials")] == ["default"]
+    assert got == created
+    assert "2 CPU" in invoke_cli("database", "get", "orders").stdout
+    private = invoke_cli("--json", "database", "url", "orders")
+    assert isinstance(private.exception, ClientError)
+    assert private.exception.details.type == "not_public"
     assert invoke_json("database", "options")["volume"] == _options()["volume"]
     replicated = invoke_json(
         "database", "update", "orders", "--replicas", "1", "--replica-zone", "different", "--public"
     )
-    assert replicated["read_host"] == "orders-ro.db.internal"
+    assert replicated["public_read_host"] == "orders-ro.db.example.test"
     assert databases_api.calls("PATCH", ONE)[-1].json() == {
         "replicas": 1,
         "replica_zone": "different",
@@ -571,15 +696,43 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     }
     shown = invoke_cli("database", "get", "orders").stdout
     for part in (
-        "orders-ro.db.internal:5432",
         "orders.db.example.test:5432",
+        "orders-ro.db.example.test:5432",
         "us-east-1b",
         "streaming",
         "2.0 KiB behind",
-        "LAZYCLOUD_DB_ORDERS_RO_URL",
-        "LAZYCLOUD_DB_ORDERS_PUBLIC_URL",
     ):
         assert part in shown
+
+    created_credential = invoke_json(
+        "database", "credential", "create", "orders", "reports", "--access", "read_only"
+    )
+    assert databases_api.calls("POST", CREDENTIALS)[-1].json() == {
+        "name": "reports",
+        "access": "read_only",
+    }
+    assert created_credential["url_secret"] == "LAZYCLOUD_DB_ORDERS__REPORTS_PUBLIC_URL"
+    assert [row["name"] for row in invoke_json("database", "credential", "list", "orders")] == [
+        "default",
+        "reports",
+    ]
+    assert invoke_cli("database", "url", "orders").stdout == (
+        "url-in-LAZYCLOUD_DB_ORDERS_PUBLIC_URL\n"
+    )
+    assert (
+        invoke_json("database", "url", "orders", "--credential", "reports", "--read")["url"]
+        == "url-in-LAZYCLOUD_DB_ORDERS__REPORTS_RO_PUBLIC_URL"
+    )
+    rotated = invoke_cli("database", "credential", "rotate", "orders")
+    assert "shop/function/count_orders" in rotated.stdout
+    assert databases_api.calls("POST", CREDENTIALS + "/default/rotate")
+    assert invoke_json("database", "credential", "delete", "orders", "reports", "--yes") == {
+        "database": "orders",
+        "name": "reports",
+        "deleted": True,
+    }
+    refused = invoke_cli("database", "credential", "delete", "orders", "default", "--yes")
+    assert refused.exit_code != 0
     assert invoke_json("database", "update", "orders", "--replicas", "0", "--no-public") == {
         **created,
         "status": replicated["status"],

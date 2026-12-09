@@ -142,7 +142,7 @@ update pod_addresses set public_id = coalesce(public_id, gen_random_uuid())
 where workspace_id = @workspace_id and alias = @alias::text
 returning public_id::uuid;
 
--- name: UnpublishPodAlias :execrows
+-- name: UnpublishPodAlias :exec
 update pod_addresses set public_id = null
 where workspace_id = @workspace_id and alias = @alias::text and public_id is not null;
 

@@ -191,28 +191,72 @@ func TestADatabaseIsRefusedWhileAUsersAppHasItsAppName(t *testing.T) {
 	}
 }
 
-func TestACreatedDatabaseSaysHowToConnectAndItsSecretsExist(t *testing.T) {
+func TestACreatedDatabaseHasItsDefaultCredentialAndItsInternalSecrets(t *testing.T) {
 	t.Parallel()
 	e := newFleetEnv(t)
 	options := e.databaseOptions()
 	db := e.createDatabase(e.postgresRequest("orders"))
-	c := db.Connection
-	if c.Host != "orders.db.internal" || c.Port == 0 || db.CpuMillis == 0 || db.MemoryBytes == 0 ||
-		db.Volume == nil || db.Volume.TargetGib != options.Volume.DefaultGib {
-		t.Fatalf("created database: %+v, want its address, its size and a volume of the default %d GiB", db, options.Volume.DefaultGib)
+	if db.CpuMillis == 0 || db.MemoryBytes == 0 || db.Volume == nil || db.Volume.TargetGib != options.Volume.DefaultGib {
+		t.Fatalf("created database: %+v, want its size and a volume of the default %d GiB", db, options.Volume.DefaultGib)
 	}
+	var page apitypes.DatabaseCredentialPage
+	if status := e.do("GET", databasesPath+"/"+db.Id.String()+"/credentials", e.owner, nil, &page); status != 200 || len(page.Credentials) != 1 ||
+		!page.Credentials[0].Default || page.Credentials[0].Access != apitypes.CredentialAdmin || page.Credentials[0].Username != "postgres" ||
+		page.Credentials[0].UrlSecret != nil {
+		t.Fatalf("credentials: %d %+v, want only the default, an admin known as postgres, with no URL on the internet", status, page)
+	}
+	internal := databases.SecretsOf("orders", databases.DefaultCredential)
 	var secret apitypes.Secret
-	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+c.PasswordSecret, e.owner, nil, &secret); status != 200 {
-		t.Errorf("password secret %q: %d, want it to exist", c.PasswordSecret, status)
+	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+*internal.Password, e.owner, nil, &secret); status != 200 {
+		t.Errorf("password secret %q: %d, want it to exist", *internal.Password, status)
 	}
 	var url apitypes.SecretValue
-	address := fmt.Sprintf("@%s:%d/", c.Host, c.Port)
-	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+c.UrlSecret+"/value", e.owner, nil, &url); status != 200 || !strings.Contains(url.Value, address) {
-		t.Errorf("url secret %q: %d, want a URL to %s", c.UrlSecret, status, address)
+	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+internal.URL+"/value", e.owner, nil, &url); status != 200 || !strings.Contains(url.Value, "@orders.db.internal:") {
+		t.Errorf("url secret %q: %d %q, want a URL to orders.db.internal", internal.URL, status, url.Value)
 	}
-	var read apitypes.Database
-	if status := e.do("GET", databasesPath+"/"+db.Id.String(), e.owner, nil, &read); status != 200 || read.Connection != c {
-		t.Errorf("read database: %d %+v, want the connection %+v", status, read.Connection, c)
+}
+
+func TestADatabasesCredentialsAreCreatedRotatedAndDeletedThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	e := newFleetEnv(t)
+	db := e.createDatabase(e.postgresRequest("orders"))
+	credentials := databasesPath + "/" + db.Id.String() + "/credentials"
+	var made apitypes.DatabaseCredential
+	if status := e.do("POST", credentials, e.owner, apitypes.CreateDatabaseCredentialRequest{Name: "reporting"}, &made); status != http.StatusCreated ||
+		made.Access != apitypes.CredentialReadWrite || made.Default || made.Username != "reporting" || made.State != apitypes.CredentialApplying {
+		t.Fatalf("create: %d %+v, want a read_write credential known as reporting that the engine has yet to take", status, made)
+	}
+	var got apitypes.DatabaseCredential
+	if status := e.do("GET", credentials+"/reporting", e.owner, nil, &got); status != 200 || got.Name != made.Name || got.Access != made.Access {
+		t.Errorf("get: %d %+v, want %+v", status, got, made)
+	}
+	var rotated apitypes.DatabaseCredentialRotation
+	if status := e.do("POST", credentials+"/reporting/rotate", e.owner, nil, &rotated); status != 200 ||
+		!rotated.Credential.RotatedAt.After(made.RotatedAt) || len(rotated.RestartedWorkloads) != 0 {
+		t.Errorf("rotate: %d %+v, want it rotated and no workload restarted", status, rotated)
+	}
+	for _, c := range []struct {
+		name, method, path string
+		body               any
+		status             int
+		code               apitypes.ErrorCode
+	}{
+		{"a name taken", "POST", credentials, apitypes.CreateDatabaseCredentialRequest{Name: "reporting"}, http.StatusConflict, apitypes.Conflict},
+		{"a name the engine reserves", "POST", credentials, apitypes.CreateDatabaseCredentialRequest{Name: "pg_monitor"}, http.StatusBadRequest, apitypes.InvalidRequest},
+		{"the default credential", "DELETE", credentials + "/default", nil, http.StatusConflict, apitypes.Conflict},
+		{"an unknown credential", "GET", credentials + "/nobody", nil, http.StatusNotFound, apitypes.NotFound},
+	} {
+		var refused apitypes.Error
+		if status := e.do(c.method, c.path, e.owner, c.body, &refused); status != c.status || refused.Code != c.code {
+			t.Errorf("%s: %d %+v, want %d %s", c.name, status, refused, c.status, c.code)
+		}
+	}
+	if status := e.do("DELETE", credentials+"/reporting", e.owner, nil, nil); status != http.StatusNoContent {
+		t.Fatalf("delete: %d", status)
+	}
+	var page apitypes.DatabaseCredentialPage
+	if status := e.do("GET", credentials, e.owner, nil, &page); status != 200 || len(page.Credentials) != 1 || !page.Credentials[0].Default {
+		t.Errorf("credentials after the delete: %d %+v, want only the default", status, page)
 	}
 }
 
@@ -231,16 +275,16 @@ func TestADatabasesReplicaIsAskedForShownAndChangedThroughTheAPI(t *testing.T) {
 	replicated := func(step string, db apitypes.Database) {
 		t.Helper()
 		if db.Replicas == nil || *db.Replicas != 1 || db.ReplicaZone == nil || *db.ReplicaZone != apitypes.Different ||
-			db.SyncState == nil || *db.SyncState != apitypes.Solo || db.ReadHost == nil || *db.ReadHost != "orders-ro.db.internal" ||
-			db.Connection.ReadUrlSecret == nil {
-			t.Fatalf("%s: %+v, want one replica in another zone, committing alone, with a read address and its secret", step, db)
+			db.SyncState == nil || *db.SyncState != apitypes.Solo {
+			t.Fatalf("%s: %+v, want one replica in another zone, committing alone", step, db)
 		}
 	}
 	replicated("the created database", created)
+	readURL := databases.SecretsOf("orders", databases.DefaultCredential).ReadURL
 	var url apitypes.SecretValue
-	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+*created.Connection.ReadUrlSecret+"/value", e.owner, nil, &url); status != 200 ||
-		!strings.Contains(url.Value, fmt.Sprintf("@%s:%d/", *created.ReadHost, created.Connection.Port)) {
-		t.Errorf("read url secret %q: %d, want a URL to the read address", *created.Connection.ReadUrlSecret, status)
+	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+readURL+"/value", e.owner, nil, &url); status != 200 ||
+		!strings.Contains(url.Value, "@orders-ro.db.internal:") {
+		t.Errorf("read url secret %q: %d, want a URL to the read address", readURL, status)
 	}
 	roles := func(db apitypes.Database) []apitypes.DatabaseNodeRole {
 		var out []apitypes.DatabaseNodeRole
@@ -270,9 +314,12 @@ update databases root set primary_id = replica.id from databases replica where r
 
 	var alone apitypes.Database
 	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Replicas: new(0)}, &alone); status != 200 ||
-		alone.Replicas == nil || *alone.Replicas != 0 || alone.ReplicaZone != nil || alone.SyncState != nil || alone.ReadHost != nil ||
-		alone.Connection.ReadUrlSecret != nil || len(roles(alone)) != 1 {
-		t.Fatalf("without its replica: %d %+v, want no replica, zone, sync state, read address or read secret, and one node", status, alone)
+		alone.Replicas == nil || *alone.Replicas != 0 || alone.ReplicaZone != nil || alone.SyncState != nil ||
+		len(roles(alone)) != 1 {
+		t.Fatalf("without its replica: %d %+v, want no replica, zone or sync state, and one node", status, alone)
+	}
+	if status := e.do("GET", "/v1/workspaces/acme/secrets/"+readURL, e.owner, nil, nil); status != http.StatusNotFound {
+		t.Errorf("read url secret without the replica: %d, want it gone", status)
 	}
 	var again apitypes.Database
 	add := apitypes.UpdateDatabaseRequest{Replicas: new(1), ReplicaZone: new(apitypes.Different)}
@@ -298,20 +345,28 @@ func TestADatabasesPublicAddressIsOpenedShownAndClosedThroughTheAPI(t *testing.T
 		var got apitypes.SecretValue
 		return e.do("GET", "/v1/workspaces/acme/secrets/"+secret+"/value", e.owner, nil, &got), got.Value
 	}
+	credential := func() apitypes.DatabaseCredential {
+		var got apitypes.DatabaseCredential
+		if status := e.do("GET", path+"/credentials/default", e.owner, nil, &got); status != 200 {
+			t.Fatalf("default credential: %d", status)
+		}
+		return got
+	}
 	public := func(step string, db apitypes.Database) {
 		t.Helper()
-		c := db.Connection
+		c := credential()
 		if db.Public == nil || !*db.Public || db.PublicHost == nil || db.PublicPort == nil || db.PublicReadHost == nil ||
-			!strings.HasSuffix(tcpURL, fmt.Sprintf(":%d", *db.PublicPort)) || c.PublicUrlSecret == nil || c.PublicReadUrlSecret == nil {
+			!strings.HasSuffix(tcpURL, fmt.Sprintf(":%d", *db.PublicPort)) || c.UrlSecret == nil || c.ReadUrlSecret == nil {
 			t.Fatalf("%s: %+v, want it public with a host, a read host, the TCP edge's port and a secret for each", step, db)
 		}
-		for secret, host := range map[string]string{*c.PublicUrlSecret: *db.PublicHost, *c.PublicReadUrlSecret: *db.PublicReadHost} {
+		for secret, host := range map[string]string{*c.UrlSecret: *db.PublicHost, *c.ReadUrlSecret: *db.PublicReadHost} {
 			if status, url := value(secret); status != 200 || !strings.Contains(url, fmt.Sprintf("@%s:%d/", host, *db.PublicPort)) {
 				t.Fatalf("%s: secret %s: %d, want a URL to %s:%d", step, secret, status, host, *db.PublicPort)
 			}
 		}
 	}
 	public("the created database", created)
+	opened := credential()
 	var read apitypes.Database
 	if status := e.do("GET", path, e.owner, nil, &read); status != 200 || *read.PublicHost != *created.PublicHost {
 		t.Fatalf("read database: %d %+v, want the public host %s", status, read, *created.PublicHost)
@@ -325,11 +380,13 @@ func TestADatabasesPublicAddressIsOpenedShownAndClosedThroughTheAPI(t *testing.T
 
 	var closed apitypes.Database
 	if status := e.do("PATCH", path, e.owner, apitypes.UpdateDatabaseRequest{Public: new(false)}, &closed); status != 200 ||
-		closed.Public == nil || *closed.Public || closed.PublicHost != nil || closed.PublicPort != nil || closed.PublicReadHost != nil ||
-		closed.Connection.PublicUrlSecret != nil || closed.Connection.PublicReadUrlSecret != nil {
+		closed.Public == nil || *closed.Public || closed.PublicHost != nil || closed.PublicPort != nil || closed.PublicReadHost != nil {
 		t.Fatalf("the closed database: %d %+v, want it not public, with no public host, port or secret", status, closed)
 	}
-	for _, secret := range []string{*created.Connection.PublicUrlSecret, *created.Connection.PublicReadUrlSecret} {
+	if c := credential(); c.UrlSecret != nil || c.ReadUrlSecret != nil {
+		t.Errorf("the default credential after the address closed: %+v, want no secret on the internet", c)
+	}
+	for _, secret := range []string{*opened.UrlSecret, *opened.ReadUrlSecret} {
 		if status, _ := value(secret); status != http.StatusNotFound {
 			t.Errorf("secret %s after the address closed: %d, want it gone", secret, status)
 		}
@@ -443,6 +500,11 @@ func TestAnotherWorkspaceFindsNeitherADatabaseNorItsBackup(t *testing.T) {
 		{"POST", database + "/stop", nil},
 		{"GET", database + "/logs", nil},
 		{"POST", database + "/backups", nil},
+		{"GET", database + "/credentials", nil},
+		{"POST", database + "/credentials", apitypes.CreateDatabaseCredentialRequest{Name: "reporting"}},
+		{"GET", database + "/credentials/default", nil},
+		{"POST", database + "/credentials/default/rotate", nil},
+		{"DELETE", database + "/credentials/default", nil},
 		{"GET", kept, nil},
 		{"DELETE", kept, nil},
 		{"POST", "/databases", apitypes.CreateDatabaseRequest{Name: "copy", Size: db.Size, RestoreFrom: &backup.Id}},

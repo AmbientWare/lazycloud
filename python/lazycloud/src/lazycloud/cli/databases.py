@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import sys
 from functools import partial
 from typing import Annotated
 
 import typer
 from pydantic import JsonValue
+from rich.console import Group, RenderableType
 
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus, timestamp
 from lazycloud.abstractions.database import (
     DEFAULT_DATABASE_SIZE,
     create_database,
+    credential_request,
     database_request,
     database_update_request,
     database_volume_gib,
@@ -19,7 +22,13 @@ from lazycloud.abstractions.database import (
 )
 from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
-from lazycloud.cli.components.output import emit, table
+from lazycloud.cli.components.output import (
+    emit,
+    json_output_enabled,
+    print_json_line,
+    table,
+    write_stream,
+)
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_databases
 from lazycloud.cli.logs import print_logs
@@ -31,6 +40,8 @@ from lazycloud.terminal import Terminal
 database_app = typer.Typer(help="Manage databases.")
 backup_app = typer.Typer(help="Manage database backups.")
 database_app.add_typer(backup_app, name="backup")
+credential_app = typer.Typer(help="Manage the users a database's clients sign in as.")
+database_app.add_typer(credential_app, name="credential")
 
 WorkspaceOption = Annotated[str | None, typer.Option("--workspace")]
 SizeOption = Annotated[
@@ -162,39 +173,82 @@ def database_create(
         payload=database.model_dump(mode="json"),
         view=notice_card(
             f"Created {database.name}; it is {status_text(database)}.",
-            hint=f"Workloads read its URL from the secret {database.connection.url_secret}.",
+            hint=_reach(database),
             tone="success",
         ),
     )
 
 
-@database_app.command("get", help="Show a database's status, size, nodes and connection.")
+@database_app.command("get", help="Show a database's status, size, nodes and credentials.")
 def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
     database = _named(client, name)
-    connection = database.connection
+    credentials = client.all_credentials(database.id)
     emit(
         ctx,
-        payload=database.model_dump(mode="json"),
-        view=result_card(
-            {
-                "status": status_text(database),
-                "engine": _engine(database),
-                "size": database.size,
-                "cpu": cpus(database.cpu_millis),
-                "memory": _gibibytes(database.memory_bytes),
-                "disk": _disk(database),
-                **_replication(database),
-                "address": f"{connection.host}:{connection.port}",
-                "url secret": connection.url_secret,
-                "password secret": connection.password_secret,
-                **_other_addresses(database),
-                "created": timestamp(database.created_at),
-            },
-            title=f"{client.workspace}/{database.name}",
-            message=database.status.message or "",
+        payload={
+            **database.model_dump(mode="json"),
+            "credentials": [item.model_dump(mode="json") for item in credentials],
+        },
+        view=Group(
+            result_card(
+                {
+                    "status": status_text(database),
+                    "engine": _engine(database),
+                    "size": database.size,
+                    "cpu": cpus(database.cpu_millis),
+                    "memory": _gibibytes(database.memory_bytes),
+                    "disk": _disk(database),
+                    **_replication(database),
+                    **_public_addresses(database),
+                    "created": timestamp(database.created_at),
+                },
+                title=f"{client.workspace}/{database.name}",
+                message=database.status.message or "",
+            ),
+            _credential_table(credentials),
         ),
     )
+
+
+@database_app.command("url", help="Print a credential's URL on the internet.")
+def database_url(
+    ctx: typer.Context,
+    name: str,
+    credential: Annotated[
+        str, typer.Option("--credential", help="The credential; unset, the default one.")
+    ] = "default",
+    read: Annotated[bool, typer.Option("--read", help="The URL of the read address.")] = False,
+    workspace: WorkspaceOption = None,
+) -> None:
+    client = workspace_databases(workspace=workspace)
+    database = _named(client, name)
+    found = client.get_credential(database.id, credential)
+    if found.url_secret is None:
+        raise ClientError(
+            f"{database.name} is not public, so only workloads that list it in databases= "
+            "reach it, and they receive its URL as a secret.",
+            type="not_public",
+            title="Database not public",
+            hint=f"`lazycloud database update {database.name} --public` gives it a URL "
+            "on the internet.",
+        )
+    secret = found.read_url_secret if read else found.url_secret
+    if secret is None:
+        raise ClientError(
+            f"{database.name} has no replica, so it has no read address.",
+            type="not_found",
+            title="No read address",
+            hint=f"`lazycloud database update {database.name} --replicas 1` adds one.",
+        )
+    url = client.api.get_secret_value(client.workspace, secret).value
+    if json_output_enabled(ctx):
+        print_json_line(
+            {"database": database.name, "credential": found.name, "read": read, "url": url},
+            file=sys.stdout,
+        )
+        return
+    write_stream(f"{url}\n")
 
 
 @database_app.command("start", help="Run a stopped database again.")
@@ -341,6 +395,98 @@ def database_logs(
         show_timestamp=show_timestamp,
         follow=follow,
         max_events=max_events,
+    )
+
+
+@credential_app.command("list", help="List a database's credentials, the default first.")
+def credential_list(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
+    client = workspace_databases(workspace=workspace)
+    credentials = client.all_credentials(_named(client, name).id)
+    emit(
+        ctx,
+        payload=[item.model_dump(mode="json") for item in credentials],
+        view=_credential_table(credentials),
+    )
+
+
+@credential_app.command("create", help="Add a user with a password of its own.")
+def credential_create(
+    ctx: typer.Context,
+    name: str,
+    credential: str,
+    access: Annotated[
+        api.DatabaseCredentialAccess,
+        typer.Option("--access", help="What the user may do: admin, read_write or read_only."),
+    ] = api.DatabaseCredentialAccess.CredentialReadWrite,
+    workspace: WorkspaceOption = None,
+) -> None:
+    try:
+        request = credential_request(credential, access.value)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    client = workspace_databases(workspace=workspace)
+    database = _named(client, name)
+    created = client.create_credential(database.id, request)
+    emit(
+        ctx,
+        payload=created.model_dump(mode="json"),
+        view=notice_card(
+            f"Created {created.name} on {database.name} with {created.access.value} access.",
+            hint=_reach(database, created.name),
+            tone="success",
+        ),
+    )
+
+
+@credential_app.command("rotate", help="Give a credential a new password; sessions stay open.")
+def credential_rotate(
+    ctx: typer.Context,
+    name: str,
+    credential: Annotated[
+        str, typer.Argument(help="The credential; unset, the default one.")
+    ] = "default",
+    workspace: WorkspaceOption = None,
+) -> None:
+    client = workspace_databases(workspace=workspace)
+    rotation = client.rotate_credential(_named(client, name).id, credential)
+    restarted = [
+        f"{item.app}/{item.kind.value}/{item.name}" for item in rotation.restarted_workloads
+    ]
+    emit(
+        ctx,
+        payload=rotation.model_dump(mode="json"),
+        view=notice_card(
+            f"Rotated {rotation.credential.name} of {name}."
+            + (
+                f" The containers of {', '.join(restarted)} restart once the database takes it."
+                if restarted
+                else " No workload receives it."
+            ),
+            tone="success",
+        ),
+    )
+
+
+@credential_app.command("delete", help="Remove a credential and end its sessions.")
+def credential_delete(
+    ctx: typer.Context,
+    name: str,
+    credential: str,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+    workspace: WorkspaceOption = None,
+) -> None:
+    confirm_destructive(
+        ctx,
+        subject=f"database credential delete `{name}` `{credential}`",
+        consequence="Clients signed in as this credential are disconnected and its secrets go.",
+        yes=yes,
+    )
+    client = workspace_databases(workspace=workspace)
+    client.delete_credential(_named(client, name).id, credential)
+    emit(
+        ctx,
+        payload={"database": name, "name": credential, "deleted": True},
+        view=notice_card(f"Deleted {credential} of {name}.", tone="success"),
     )
 
 
@@ -501,22 +647,31 @@ def _replication(database: api.Database) -> dict[str, JsonValue]:
     return rows
 
 
-def _other_addresses(database: api.Database) -> dict[str, str]:
-    connection = database.connection
-    rows: dict[str, str] = {}
-    if database.read_host:
-        rows["read address"] = f"{database.read_host}:{connection.port}"
-    if connection.read_url_secret:
-        rows["read url secret"] = connection.read_url_secret
-    if database.public_host:
-        rows["public address"] = _public(database.public_host, database.public_port)
+def _public_addresses(database: api.Database) -> dict[str, str]:
+    if not database.public_host:
+        return {"public": "no"}
+    rows = {"public address": _public(database.public_host, database.public_port)}
     if database.public_read_host:
         rows["public read address"] = _public(database.public_read_host, database.public_port)
-    if connection.public_url_secret:
-        rows["public url secret"] = connection.public_url_secret
-    if connection.public_read_url_secret:
-        rows["public read url secret"] = connection.public_read_url_secret
     return rows
+
+
+def _reach(database: api.Database, credential: str = "default") -> str:
+    option = "" if credential == "default" else f" --credential {credential}"
+    if database.public:
+        return f"`lazycloud database url {database.name}{option}` prints its URL."
+    return (
+        "Only workloads that list it in databases= reach it; "
+        f"`lazycloud database update {database.name} --public` gives it a URL on the internet."
+    )
+
+
+def _credential_table(credentials: list[api.DatabaseCredential]) -> RenderableType:
+    rows = [
+        [item.name, item.access.value, item.state.value, timestamp(item.rotated_at)]
+        for item in credentials
+    ]
+    return table("Credentials", ["name", "access", "state", "rotated"], rows)
 
 
 def _public(host: str, port: int | None) -> str:

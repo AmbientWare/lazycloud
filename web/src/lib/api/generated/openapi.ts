@@ -1487,7 +1487,7 @@ export interface paths {
         put?: never;
         /**
          * Create a database, empty or from a backup
-         * @description The database starts at once and its status follows the start. Its secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet, when the workspace's connected AWS account lacks the volume permissions or when a public address is asked of a server with no TCP address, with `invalid_request` when the name ends in `-ro` or `-public`, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
+         * @description The database starts at once and its status follows the start. Its secrets exist when the call returns. Refused with `unsupported` on a server with no cloud fleet, when the workspace's connected AWS account lacks the volume permissions or when a public address is asked of a server with no TCP address, with `invalid_request` when the name ends in `-ro` or `-public` or holds `--`, with `conflict` when the name is taken or the workspace has an app named `db`, and with `payment_required` or `limit_reached` by billing.
          */
         post: operations["createDatabase"];
         delete?: never;
@@ -1622,6 +1622,78 @@ export interface paths {
          * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken or before the volume was first mounted.
          */
         post: operations["createDatabaseBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        /** The database's credentials, the default first and then by name */
+        get: operations["listDatabaseCredentials"];
+        put?: never;
+        /**
+         * Add a user to the database with a password of its own
+         * @description Its secrets exist when the call returns, and the engine takes the user once its state is ready. A name is lower-case letters, digits and single underscores, starts with a letter and ends in neither `_ro` nor `_public`; `default`, `postgres`, `public` and names starting with `lazycloud` or `pg_` belong to the engines. Refused with `invalid_request` for such a name, with `conflict` when the name is taken and with `limit_reached` when the database holds as many credentials as it may.
+         */
+        post: operations["createDatabaseCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/credentials/{credential}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+                credential: components["parameters"]["DatabaseCredentialPath"];
+            };
+            cookie?: never;
+        };
+        get: operations["getDatabaseCredential"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove the user, its secrets and its sessions
+         * @description Refused with `conflict` for the default credential, and while a workload's active release receives one of its secrets.
+         */
+        delete: operations["deleteDatabaseCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/databases/{database}/credentials/{credential}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+                credential: components["parameters"]["DatabaseCredentialPath"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give the credential a new password
+         * @description The old password stops signing in once the state is ready; sessions it opened stay. Once the database's nodes take the new password, the containers of every workload whose active release receives one of the credential's secrets are replaced, so they start with it.
+         */
+        post: operations["rotateDatabaseCredential"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4710,21 +4782,6 @@ export interface components {
              */
             lag_bytes?: number;
         };
-        /** @description How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port. */
-        DatabaseConnection: {
-            host: string;
-            port: number;
-            /** @description The workspace secret that holds the connection URL, password included. */
-            url_secret: string;
-            /** @description The workspace secret that holds the password. */
-            password_secret: string;
-            /** @description The secret that holds the URL of the read address; present with a replica. */
-            read_url_secret?: string;
-            /** @description The secret that holds the URL of the public address; present when public. */
-            public_url_secret?: string;
-            /** @description The secret that holds the public read address's URL; needs both. */
-            public_read_url_secret?: string;
-        };
         Database: {
             /** Format: uuid */
             id: string;
@@ -4740,17 +4797,14 @@ export interface components {
             /** @description Absent for a cache. */
             volume?: components["schemas"]["DatabaseVolume"];
             status: components["schemas"]["DatabaseStatus"];
-            connection: components["schemas"]["DatabaseConnection"];
             /** @description How many standbys the database keeps. */
             replicas?: number;
             replica_zone?: components["schemas"]["DatabaseReplicaZone"];
             /** @description Present for Postgres with a replica. */
             sync_state?: components["schemas"]["DatabaseSyncState"];
-            /** @description Present with a replica; the standby while it streams, else the primary. */
-            read_host?: string;
             /** @description The primary first. */
             nodes?: components["schemas"]["DatabaseNode"][];
-            /** @description Whether the database has an address outside the workspace. */
+            /** @description Whether the database answers on the internet. */
             public?: boolean;
             /** @description Present when public. Reaches the primary from the internet, over TLS only. */
             public_host?: string;
@@ -4821,6 +4875,51 @@ export interface components {
             replica_zone?: components["schemas"]["DatabaseReplicaZone"];
             /** @description Open or close the address on the internet. */
             public?: boolean;
+        };
+        DatabaseCredentialName: string;
+        /**
+         * @description admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+         * @enum {string}
+         */
+        DatabaseCredentialAccess: "admin" | "read_write" | "read_only";
+        /**
+         * @description applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
+         * @enum {string}
+         */
+        DatabaseCredentialState: "applying" | "ready" | "failed";
+        /** @description A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet. */
+        DatabaseCredential: {
+            name: components["schemas"]["DatabaseCredentialName"];
+            access: components["schemas"]["DatabaseCredentialAccess"];
+            /** @description The engine's own user; it is rotated and never deleted. */
+            default: boolean;
+            /** @description The user the engine knows the credential by. */
+            username: string;
+            state: components["schemas"]["DatabaseCredentialState"];
+            /** @description Why a failed credential failed, for people. */
+            message?: string;
+            /** @description The secret of the URL on the internet; present while public. */
+            url_secret?: string;
+            /** @description The secret of the read URL on the internet; also needs a replica. */
+            read_url_secret?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            rotated_at: string;
+        };
+        DatabaseCredentialPage: {
+            credentials: components["schemas"]["DatabaseCredential"][];
+            next_cursor?: string;
+        };
+        CreateDatabaseCredentialRequest: {
+            name: components["schemas"]["DatabaseCredentialName"];
+            /** @default read_write */
+            access?: components["schemas"]["DatabaseCredentialAccess"];
+        };
+        DatabaseCredentialRotation: {
+            credential: components["schemas"]["DatabaseCredential"];
+            /** @description Workloads that restart with the new password once the nodes take it. */
+            restarted_workloads: components["schemas"]["WorkloadRef"][];
         };
         DatabaseDeletion: {
             /**
@@ -7168,6 +7267,7 @@ export interface components {
         ContainerPath: string;
         PageLimit: number;
         DatabasePath: string;
+        DatabaseCredentialPath: components["schemas"]["DatabaseCredentialName"];
         DatabaseBackupPath: string;
         /** @description Return entries with an id greater than this. */
         LogAfter: number;
@@ -9693,6 +9793,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseBackup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listDatabaseCredentials: {
+        parameters: {
+            query?: {
+                /** @description The next_cursor of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseCredentialPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createDatabaseCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDatabaseCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description The credential */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseCredential"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDatabaseCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+                credential: components["parameters"]["DatabaseCredentialPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The credential */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseCredential"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteDatabaseCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+                credential: components["parameters"]["DatabaseCredentialPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rotateDatabaseCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                database: components["parameters"]["DatabasePath"];
+                credential: components["parameters"]["DatabaseCredentialPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The credential and the workloads whose containers restart once the nodes take the new password */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseCredentialRotation"];
                 };
             };
             default: components["responses"]["Error"];

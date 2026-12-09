@@ -23,7 +23,7 @@ from lazycloud._shared.deployment_records import (
 )
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.gpu import GpuInput
-from lazycloud.abstractions.database import ManagedDatabase, workload_secrets
+from lazycloud.abstractions.database import DatabaseUse, workload_secrets
 from lazycloud.abstractions.image import Image
 from lazycloud.abstractions.metadata import MachineInput, WorkloadOptions, check_workload_options
 from lazycloud.abstractions.volume import VolumeExport, VolumeMount, volume_mounts
@@ -1279,7 +1279,7 @@ class Sandbox(WorkloadOptions, ControlClientBinding[WorkloadsClient]):
         authorized: bool = False,
         name: str | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         secrets: Iterable[str] | None = None,
         env: Mapping[str, str] | None = None,
         sync_local_dir: bool = False,

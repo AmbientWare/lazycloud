@@ -33,7 +33,7 @@ from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.disks import parse_devbox_disk_size_bytes
 from lazycloud._shared.gpu import GpuInput
 from lazycloud._shared.tasks import TaskPolicy
-from lazycloud.abstractions.database import ManagedDatabase
+from lazycloud.abstractions.database import DatabaseUse
 from lazycloud.abstractions.disk import Disk, disk_mounts
 from lazycloud.abstractions.metadata import (
     LifecycleHookInput,
@@ -149,7 +149,7 @@ class App:
         env: dict[str, str] | None = None,
         secrets: list[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
         on_running: LifecycleHookInput = None,
         on_success: LifecycleHookInput = None,
@@ -194,7 +194,7 @@ class App:
             callback_url: Optional webhook called for execution events.
             authorized: Whether calls require an authenticated client.
             env, secrets, volumes: Runtime configuration injected into workers.
-            databases: Managed databases whose connection secrets the workers read.
+            databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start and task lifecycle hooks: Hooks invoked by the workload runner.
             task_policy: Scheduling policy for invocation retries and timeouts.
             inputs, outputs: Optional schema metadata for clients and validation.
@@ -237,7 +237,7 @@ class App:
         env: dict[str, str] | None = None,
         secrets: list[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
         task_policy: TaskPolicy | Mapping[str, Any] | None = None,
@@ -273,7 +273,7 @@ class App:
             callback_url: Optional webhook called for execution events.
             authorized: Whether requests require authentication.
             env, secrets, volumes: Runtime configuration injected into workers.
-            databases: Managed databases whose connection secrets the workers read.
+            databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
             autoscaler, task_policy: Scheduling policies.
             inputs, outputs: Optional schema metadata for clients and validation.
@@ -332,7 +332,7 @@ class App:
         env: dict[str, str] | None = None,
         secrets: list[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
         task_policy: TaskPolicy | Mapping[str, Any] | None = None,
@@ -361,7 +361,7 @@ class App:
             authorized: Whether requests require authentication.
             callback_url: Optional webhook called for execution events.
             env, secrets, volumes: Runtime configuration injected into workers.
-            databases: Managed databases whose connection secrets the workers read.
+            databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
             autoscaler, task_policy: Scheduling policies.
             machine: A joined machine this workload must run on, by name; unset runs
@@ -399,7 +399,7 @@ class App:
         env: dict[str, str] | None = None,
         secrets: list[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         on_start: LifecycleHookInput = None,
         autoscaler: Autoscaler | Mapping[str, Any] | None = None,
         task_policy: TaskPolicy | Mapping[str, Any] | None = None,
@@ -427,7 +427,7 @@ class App:
             authorized: Whether requests require authentication.
             callback_url: Optional webhook called for execution events.
             env, secrets, volumes: Runtime configuration injected into workers.
-            databases: Managed databases whose connection secrets the workers read.
+            databases: Managed databases, or credentials of them, whose secrets the workers read.
             on_start: Startup hook invoked by the workload runner.
             autoscaler, task_policy: Scheduling policies.
             machine: A joined machine this workload must run on, by name; unset runs
@@ -457,7 +457,7 @@ class App:
         keep_warm: int = 600,
         secrets: Iterable[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         disks: Iterable[Disk | DiskMountSpec] | None = None,
         authorized: bool = False,
         checkpoint_enabled: bool = False,
@@ -494,7 +494,7 @@ class App:
             keep_warm: Seconds to keep the pod alive when idle.
             secrets: Secret names mounted into the pod environment.
             volumes: Durable volumes mounted into the pod.
-            databases: Managed databases whose connection secrets the pod reads.
+            databases: Managed databases, or credentials of them, whose secrets the pod reads.
             disks: Durable disks the pod keeps across restarts; one at ``/`` holds
                 the whole writable root. A pod with a disk runs one container.
             authorized: Whether ingress requires an authenticated client.
@@ -534,7 +534,7 @@ class App:
         env: Mapping[str, str] | None = None,
         secrets: Iterable[str] | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         disks: Iterable[Disk | DiskMountSpec] | None = None,
         docker_enabled: bool = False,
         region: str | None = None,
@@ -625,7 +625,7 @@ class App:
         authorized: bool = False,
         name: str | None = None,
         volumes: Iterable[VolumeMount | VolumeExport] | None = None,
-        databases: Iterable[ManagedDatabase] | None = None,
+        databases: Iterable[DatabaseUse] | None = None,
         secrets: Iterable[str] | None = None,
         env: Mapping[str, str] | None = None,
         sync_local_dir: bool = False,
@@ -654,7 +654,7 @@ class App:
             authorized: Whether sandbox control requires authentication.
             name: Optional deployment resource name.
             volumes, secrets, env: Runtime configuration injected into the sandbox.
-            databases: Managed databases whose connection secrets the sandbox reads.
+            databases: Managed databases, or credentials of them, whose secrets the sandbox reads.
             sync_local_dir: Sync the local working directory into the sandbox.
             block_network, allow_list, docker_enabled: Network and Docker policy.
             ports: Container ports exposed from the sandbox.

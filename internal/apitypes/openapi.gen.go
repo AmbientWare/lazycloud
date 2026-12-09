@@ -748,6 +748,48 @@ func (e DatabaseBackupState) Valid() bool {
 	}
 }
 
+// Defines values for DatabaseCredentialAccess.
+const (
+	CredentialAdmin     DatabaseCredentialAccess = "admin"
+	CredentialReadOnly  DatabaseCredentialAccess = "read_only"
+	CredentialReadWrite DatabaseCredentialAccess = "read_write"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseCredentialAccess enum.
+func (e DatabaseCredentialAccess) Valid() bool {
+	switch e {
+	case CredentialAdmin:
+		return true
+	case CredentialReadOnly:
+		return true
+	case CredentialReadWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DatabaseCredentialState.
+const (
+	CredentialApplying DatabaseCredentialState = "applying"
+	CredentialFailed   DatabaseCredentialState = "failed"
+	CredentialReady    DatabaseCredentialState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseCredentialState enum.
+func (e DatabaseCredentialState) Valid() bool {
+	switch e {
+	case CredentialApplying:
+		return true
+	case CredentialFailed:
+		return true
+	case CredentialReady:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DatabaseEngine.
 const (
 	Postgres DatabaseEngine = "postgres"
@@ -3666,6 +3708,12 @@ type CreateArtifactRequest struct {
 	TaskId    openapi_types.UUID `json:"task_id"`
 }
 
+// CreateDatabaseCredentialRequest defines model for CreateDatabaseCredentialRequest.
+type CreateDatabaseCredentialRequest struct {
+	Access *DatabaseCredentialAccess `json:"access,omitempty"`
+	Name   DatabaseCredentialName    `json:"name"`
+}
+
 // CreateDatabaseRequest An empty database names its engine. A database restored from a backup names the backup instead and takes its engine from it; it is durable, and its volume is at least the backup's size.
 type CreateDatabaseRequest struct {
 	Engine *DatabaseEngine `json:"engine,omitempty"`
@@ -3765,9 +3813,6 @@ type CreditPurchaseTerms struct {
 
 // Database defines model for Database.
 type Database struct {
-	// Connection How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port.
-	Connection DatabaseConnection `json:"connection"`
-
 	// ContainerId The container that runs the engine now, for getContainerMetrics.
 	ContainerId  *openapi_types.UUID `json:"container_id,omitempty"`
 	CpuMillis    int                 `json:"cpu_millis"`
@@ -3784,7 +3829,7 @@ type Database struct {
 	// Nodes The primary first.
 	Nodes *[]DatabaseNode `json:"nodes,omitempty"`
 
-	// Public Whether the database has an address outside the workspace.
+	// Public Whether the database answers on the internet.
 	Public *bool `json:"public,omitempty"`
 
 	// PublicHost Present when public. Reaches the primary from the internet, over TLS only.
@@ -3795,9 +3840,6 @@ type Database struct {
 
 	// PublicReadHost Present when public with a replica; the read address from the internet.
 	PublicReadHost *string `json:"public_read_host,omitempty"`
-
-	// ReadHost Present with a replica; the standby while it streams, else the primary.
-	ReadHost *string `json:"read_host,omitempty"`
 
 	// ReplicaZone Where a replica runs: in the primary's availability zone or in another zone of the same region.
 	ReplicaZone *DatabaseReplicaZone `json:"replica_zone,omitempty"`
@@ -3851,26 +3893,56 @@ type DatabaseBackupPage struct {
 // DatabaseBackupState defines model for DatabaseBackupState.
 type DatabaseBackupState string
 
-// DatabaseConnection How a workload of the workspace reaches the database. The host and the database's read_host resolve only inside the workspace's containers, and both listen on the port.
-type DatabaseConnection struct {
-	Host string `json:"host"`
+// DatabaseCredential A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet.
+type DatabaseCredential struct {
+	// Access admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+	Access    DatabaseCredentialAccess `json:"access"`
+	CreatedAt time.Time                `json:"created_at"`
 
-	// PasswordSecret The workspace secret that holds the password.
-	PasswordSecret string `json:"password_secret"`
-	Port           int    `json:"port"`
+	// Default The engine's own user; it is rotated and never deleted.
+	Default bool `json:"default"`
 
-	// PublicReadUrlSecret The secret that holds the public read address's URL; needs both.
-	PublicReadUrlSecret *string `json:"public_read_url_secret,omitempty"`
+	// Message Why a failed credential failed, for people.
+	Message *string                `json:"message,omitempty"`
+	Name    DatabaseCredentialName `json:"name"`
 
-	// PublicUrlSecret The secret that holds the URL of the public address; present when public.
-	PublicUrlSecret *string `json:"public_url_secret,omitempty"`
+	// ReadUrlSecret The secret of the read URL on the internet; also needs a replica.
+	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
+	RotatedAt     time.Time `json:"rotated_at"`
 
-	// ReadUrlSecret The secret that holds the URL of the read address; present with a replica.
-	ReadUrlSecret *string `json:"read_url_secret,omitempty"`
+	// State applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
+	State DatabaseCredentialState `json:"state"`
 
-	// UrlSecret The workspace secret that holds the connection URL, password included.
-	UrlSecret string `json:"url_secret"`
+	// UrlSecret The secret of the URL on the internet; present while public.
+	UrlSecret *string `json:"url_secret,omitempty"`
+
+	// Username The user the engine knows the credential by.
+	Username string `json:"username"`
 }
+
+// DatabaseCredentialAccess admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+type DatabaseCredentialAccess string
+
+// DatabaseCredentialName defines model for DatabaseCredentialName.
+type DatabaseCredentialName = string
+
+// DatabaseCredentialPage defines model for DatabaseCredentialPage.
+type DatabaseCredentialPage struct {
+	Credentials []DatabaseCredential `json:"credentials"`
+	NextCursor  *string              `json:"next_cursor,omitempty"`
+}
+
+// DatabaseCredentialRotation defines model for DatabaseCredentialRotation.
+type DatabaseCredentialRotation struct {
+	// Credential A user of the database and its password. A workload that lists the credential receives its URLs inside the workspace as secrets of its own; the secrets here hold its URLs on the internet.
+	Credential DatabaseCredential `json:"credential"`
+
+	// RestartedWorkloads Workloads that restart with the new password once the nodes take it.
+	RestartedWorkloads []WorkloadRef `json:"restarted_workloads"`
+}
+
+// DatabaseCredentialState applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
+type DatabaseCredentialState string
 
 // DatabaseDeletion defines model for DatabaseDeletion.
 type DatabaseDeletion struct {
@@ -6646,6 +6718,9 @@ type Cursor = string
 // DatabaseBackupPath defines model for DatabaseBackupPath.
 type DatabaseBackupPath = openapi_types.UUID
 
+// DatabaseCredentialPath defines model for DatabaseCredentialPath.
+type DatabaseCredentialPath = DatabaseCredentialName
+
 // DatabasePath defines model for DatabasePath.
 type DatabasePath = openapi_types.UUID
 
@@ -7100,6 +7175,13 @@ type DeleteDatabaseParams struct {
 	FinalBackup *bool `form:"final_backup,omitempty" json:"final_backup,omitempty"`
 }
 
+// ListDatabaseCredentialsParams defines parameters for ListDatabaseCredentials.
+type ListDatabaseCredentialsParams struct {
+	// Cursor The next_cursor of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // StreamDatabaseLogsParams defines parameters for StreamDatabaseLogs.
 type StreamDatabaseLogsParams struct {
 	// After Return entries with an id greater than this.
@@ -7499,6 +7581,9 @@ type CreateDatabaseJSONRequestBody = CreateDatabaseRequest
 
 // UpdateDatabaseJSONRequestBody defines body for UpdateDatabase for application/json ContentType.
 type UpdateDatabaseJSONRequestBody = UpdateDatabaseRequest
+
+// CreateDatabaseCredentialJSONRequestBody defines body for CreateDatabaseCredential for application/json ContentType.
+type CreateDatabaseCredentialJSONRequestBody = CreateDatabaseCredentialRequest
 
 // BuildImageJSONRequestBody defines body for BuildImage for application/json ContentType.
 type BuildImageJSONRequestBody = ImageDefinition

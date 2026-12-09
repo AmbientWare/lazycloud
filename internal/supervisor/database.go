@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,11 +36,18 @@ type engineState struct {
 	peerSync      bool
 	lagBytes      int64
 	rebuild       bool
+	credentials   int64
+	refused       []string
 }
 
 func (e engineState) withoutLag() engineState {
 	e.lagBytes = 0
 	return e
+}
+
+func (e engineState) equal(o engineState) bool {
+	return e.role == o.role && e.up == o.up && e.peerConnected == o.peerConnected && e.peerSync == o.peerSync &&
+		e.lagBytes == o.lagBytes && e.rebuild == o.rebuild && e.credentials == o.credentials && slices.Equal(e.refused, o.refused)
 }
 
 type databaseNode struct {
@@ -74,8 +82,9 @@ func (n *databaseNode) observe(state engineState, directive, applying *hostproto
 	if !proto.Equal(directive, n.directive) || (applying != nil && !proto.Equal(applying, directive)) {
 		state.peerSync = false
 	}
+	state.credentials, state.refused = n.state.credentials, n.state.refused
 	n.state = state
-	if n.interrupt != nil && state.withoutLag() != n.sent.withoutLag() {
+	if n.interrupt != nil && !state.withoutLag().equal(n.sent.withoutLag()) {
 		n.interrupt()
 	}
 }
@@ -109,14 +118,14 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 	report := &hostproto.DatabaseNodeReport{
 		Sequence: n.sequence, Held: n.held,
 		Role: n.sent.role, EngineUp: n.sent.up, PeerConnected: n.sent.peerConnected, PeerSync: n.sent.peerSync, LagBytes: n.sent.lagBytes,
-		Rebuild: n.sent.rebuild,
+		Rebuild: n.sent.rebuild, CredentialsApplied: n.sent.credentials, CredentialsFailed: n.sent.refused,
 	}
 	n.mu.Unlock()
 	directive, err = n.client.DatabaseNode(callCtx, report, grpc.WaitForReady(true))
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.interrupt = nil
-	return directive, n.state.withoutLag() != n.sent.withoutLag(), err
+	return directive, !n.state.withoutLag().equal(n.sent.withoutLag()), err
 }
 
 func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
@@ -124,8 +133,10 @@ func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
 	if may {
 		directive.Rebuild = false
 	}
+	held := proto.CloneOf(directive)
+	held.Secrets = nil
 	n.mu.Lock()
-	n.held = directive
+	n.held = held
 	changed := directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED && !proto.Equal(directive, n.directive)
 	if changed {
 		n.directive = directive
@@ -165,24 +176,38 @@ func (n *databaseNode) awaitRebuild(ctx context.Context, drain <-chan struct{}, 
 	}
 }
 
+func (n *databaseNode) tookCredentials(version int64, refused []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.state.credentials, n.state.refused = version, refused
+	if n.interrupt != nil && (n.sent.credentials != version || !slices.Equal(n.sent.refused, refused)) {
+		n.interrupt()
+	}
+}
+
 func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNodeDirective, restart chan<- struct{}) {
 	var applying sync.WaitGroup
 	defer applying.Wait()
-	exits := make(chan uint8, 1)
+	exits := make(chan applyExit, 1)
 	var pending *hostproto.DatabaseNodeDirective
-	failed := false
+	failed, took, refused := false, false, false
+	var refusedAt time.Time
 	ticker := time.NewTicker(databaseStatusInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case code := <-exits:
-			switch {
+		case exit := <-exits:
+			switch code := exit.code; {
 			case ctx.Err() != nil:
 				return
 			case code == 0:
-				applied, failed = pending, false
+				applied, failed, took = pending, false, true
+				if exit.credentials {
+					refused, refusedAt = len(exit.refused) > 0, time.Now()
+					n.tookCredentials(pending.GetCredentialsVersion(), exit.refused)
+				}
 			case code == databaseRestartExit:
 				restart <- struct{}{}
 				return
@@ -200,12 +225,18 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 			return
 		}
 		n.observe(state, directive, pending)
-		if !state.up || pending != nil || (!asksApply && !failed && proto.Equal(directive, applied)) {
+		if !state.up || pending != nil || (!asksApply && !failed && took && proto.Equal(directive, applied) && (!refused || time.Since(refusedAt) < n.sup.cfg.RefusedCredentialRetry)) {
 			continue
 		}
 		pending = directive
 		applying.Go(func() { exits <- n.apply(ctx, directive) })
 	}
+}
+
+type applyExit struct {
+	code        uint8
+	credentials bool
+	refused     []string
 }
 
 func (n *databaseNode) status(ctx context.Context, directive *hostproto.DatabaseNodeDirective) (state engineState, asksApply bool) {
@@ -234,16 +265,39 @@ func (n *databaseNode) status(ctx context.Context, directive *hostproto.Database
 	return state, asksApply
 }
 
-func (n *databaseNode) apply(ctx context.Context, directive *hostproto.DatabaseNodeDirective) uint8 {
+func (n *databaseNode) apply(ctx context.Context, directive *hostproto.DatabaseNodeDirective) applyExit {
 	out, code := n.run(ctx, n.pod.GetDatabaseNode().GetApply(), databaseApplyTimeout, directive, true)
+	exit := applyExit{code: code}
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if name, found := strings.CutPrefix(line, "credential_failed="); found {
+			exit.refused = append(exit.refused, name)
+		}
+		exit.credentials = exit.credentials || line == "credentials_applied=1"
+	}
 	switch {
 	case ctx.Err() != nil:
 	case code == 0, code == databaseRestartExit:
-		n.sup.log.Info("database node applied its directive", "epoch", directive.GetEpoch(), "restart", code == databaseRestartExit)
+		n.sup.log.Info("database node applied its directive", "epoch", directive.GetEpoch(), "credentials", directive.GetCredentialsVersion(),
+			"refused", exit.refused, "restart", code == databaseRestartExit)
 	default:
-		n.sup.log.Error("database node could not apply its directive", "epoch", directive.GetEpoch(), "code", code, "output", n.sup.redact.all(out))
+		n.sup.log.Error("database node could not apply its directive", "epoch", directive.GetEpoch(), "code", code,
+			"output", n.sup.redact.all(withoutSecrets(out, directive.GetSecrets())))
 	}
-	return code
+	return exit
+}
+
+func withoutSecrets(out string, held *hostproto.DatabaseNodeSecrets) string {
+	pairs := []string{}
+	if p := held.GetEnginePassword(); p != "" {
+		pairs = append(pairs, p, Redacted)
+	}
+	for _, c := range held.GetCredentials() {
+		if c.GetVerifier() != "" {
+			pairs = append(pairs, c.GetVerifier(), Redacted)
+		}
+	}
+	return strings.NewReplacer(pairs...).Replace(out)
 }
 
 func (n *databaseNode) run(ctx context.Context, command []string, timeout time.Duration, directive *hostproto.DatabaseNodeDirective, withStderr bool) (string, uint8) {
@@ -291,7 +345,13 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 	if directive.GetStandby() {
 		standby = "1"
 	}
+	credentials := make([]string, len(directive.GetSecrets().GetCredentials()))
+	for n, c := range directive.GetSecrets().GetCredentials() {
+		credentials[n] = c.GetUsername() + " " + databaseAccessName(c.GetAccess()) + " " + c.GetVerifier() + " " + c.GetId()
+	}
 	return append(containerEnvironment(),
+		"LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+directive.GetSecrets().GetEnginePassword(),
+		"LAZYCLOUD_DATABASE_CREDENTIALS="+strings.Join(credentials, "\n"),
 		"LAZYCLOUD_DATABASE_REBUILD="+may,
 		"LAZYCLOUD_DATABASE_STANDBY="+standby,
 		"LAZYCLOUD_DATABASE_ROLE="+databaseRoleName(directive.GetRole()),
@@ -309,6 +369,19 @@ func databaseRoleName(role hostproto.DatabaseRole) string {
 	case hostproto.DatabaseRole_DATABASE_ROLE_STANDBY:
 		return databaseStandby
 	case hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED:
+	}
+	return ""
+}
+
+func databaseAccessName(access hostproto.DatabaseAccess) string {
+	switch access {
+	case hostproto.DatabaseAccess_DATABASE_ACCESS_ADMIN:
+		return "admin"
+	case hostproto.DatabaseAccess_DATABASE_ACCESS_READ_WRITE:
+		return "read_write"
+	case hostproto.DatabaseAccess_DATABASE_ACCESS_READ_ONLY:
+		return "read_only"
+	case hostproto.DatabaseAccess_DATABASE_ACCESS_UNSPECIFIED:
 	}
 	return ""
 }

@@ -68,7 +68,8 @@ func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) 
 			f := newFixture(t)
 			p := f.streaming(tc.engine)
 			id := p.db.ID
-			inside := []string{databases.URLSecret("orders"), databases.PasswordSecret("orders"), databases.ReadURLSecret("orders")}
+			names := databases.SecretsOf("orders", databases.DefaultCredential)
+			inside := []string{names.URL, *names.Password, names.ReadURL}
 			if db := f.get(id); db.Public || db.PublicHost != nil || db.PublicReadHost != nil || db.PublicPort != nil || f.holdings().Secrets != len(inside) {
 				t.Fatalf("a database nobody made public is %+v with %d secrets, want no public address and only its %d secrets", db, f.holdings().Secrets, len(inside))
 			}
@@ -81,15 +82,15 @@ func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) 
 				t.Fatalf("the opened database is %+v, want a public host, another for reads and the TCP edge's port %d", opened, port)
 			}
 			host, readHost := *opened.PublicHost, *opened.PublicReadHost
-			outside := map[string]string{databases.PublicURLSecret("orders"): host, databases.PublicReadURLSecret("orders"): readHost}
-			values := f.secretValues(append(inside, databases.PublicURLSecret("orders"), databases.PublicReadURLSecret("orders"))...)
+			outside := map[string]string{names.PublicURL: host, names.PublicReadURL: readHost}
+			values := f.secretValues(append(inside, names.PublicURL, names.PublicReadURL)...)
 			for name, at := range outside {
 				u, err := url.Parse(values[name])
 				if err != nil {
 					t.Fatal(err)
 				}
 				if password, _ := u.User.Password(); u.Scheme != tc.scheme || u.Hostname() != at || u.Port() != strconv.Itoa(port) ||
-					password != values[databases.PasswordSecret("orders")] || u.RawQuery != tc.query {
+					password != values[*names.Password] || u.RawQuery != tc.query {
 					t.Fatalf("the public secret %s is not a %s URL to %s:%d with the database's password that asks for TLS", name, tc.scheme, at, port)
 				}
 			}
@@ -151,13 +152,16 @@ func TestAPublicAddressNeverTakesOrDeletesAnotherDatabasesSecret(t *testing.T) {
 	ctx := t.Context()
 	yes := true
 	orders := f.postgres()
-	rivals := []string{databases.PublicURLSecret("orders"), databases.ReadURLSecret("orders")}
-	rival, err := f.databases.Create(ctx, f.ws, databases.CreateRequest{Name: "ledger", Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable})
-	if err != nil {
-		t.Fatal(err)
+	names := databases.SecretsOf("orders", databases.DefaultCredential)
+	rivals := []string{names.PublicURL, names.ReadURL}
+	for name, rival := range map[string]string{"ledger": "orders-public", "stock": "orders-ro"} {
+		made, err := f.databases.Create(ctx, f.ws, databases.CreateRequest{Name: name, Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbtest.Exec(t, f.pool, "update databases set name = $2 where id = $1", uuid.UUID(made.ID), rival)
 	}
-	dbtest.Exec(t, f.pool, "update databases set name = 'orders-public' where id = $1", uuid.UUID(rival.ID))
-	err = pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
 		for _, name := range rivals {
 			if err := f.secrets.SetDatabaseSecret(ctx, tx, f.ws, name, "another database's URL"); err != nil {
 				return err

@@ -52,9 +52,6 @@ left join database_node_reports rep on rep.database_id = f.id and rep.container_
 where root.workspace_id = @workspace_id and root.id = @id and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id;
 
--- name: PublicAlias :one
-select (public_id is not null)::bool from pod_addresses where workspace_id = @workspace_id and alias = @alias::text;
-
 -- name: DatabasePrimary :one
 select n.id, n.name, n.workload_id, n.block_volume_id
 from databases d

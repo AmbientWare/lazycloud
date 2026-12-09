@@ -251,6 +251,15 @@ message Hello {
   // session lasts.
   repeated string running_platform_images = 111;
   bool database_host = 112;
+  // What this agent's containers can run that an older agent's cannot.
+  repeated AgentFeature features = 113;
+}
+
+enum AgentFeature {
+  AGENT_FEATURE_UNSPECIFIED = 0;
+  // The supervisor gives a database node the engine password and
+  // credentials its directive carries.
+  AGENT_FEATURE_DATABASE_CREDENTIALS = 1;
 }
 
 enum ContainerPhase {
@@ -643,8 +652,10 @@ message PodWorkload {
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
 // LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
-// LAZYCLOUD_DATABASE_STANDBY (1 or 0) and LAZYCLOUD_DATABASE_REBUILD (1 or
-// 0), and gives status and apply the same variables.
+// LAZYCLOUD_DATABASE_STANDBY (1 or 0), LAZYCLOUD_DATABASE_REBUILD (1 or 0),
+// LAZYCLOUD_DATABASE_ENGINE_PASSWORD and LAZYCLOUD_DATABASE_CREDENTIALS, one
+// "username access verifier" line per credential, and gives status and apply
+// the same variables.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -656,7 +667,9 @@ message DatabaseNode {
   // apply (each 1 or 0) and lag_bytes. apply=1 asks for apply to run.
   repeated string status = 1;
   // Makes the running engine match the directive. Exit status 75 means the
-  // engine must stop and the pod's command run again to match it.
+  // engine must stop and the pod's command run again to match it. Exit 0
+  // means the engine holds the directive's credentials but those named in
+  // credential_failed=<username> lines.
   repeated string apply = 2;
 }
 
@@ -684,6 +697,33 @@ message DatabaseNodeDirective {
   // A primary: the database has a standby, so the primary holds the
   // write-ahead log the standby has yet to receive.
   bool standby = 7;
+  // Grows with every change to the database's credentials.
+  int64 credentials_version = 8;
+  // The supervisor clears it before it reports the directive as held.
+  DatabaseNodeSecrets secrets = 9;
+}
+
+message DatabaseNodeSecrets {
+  // The password of the engine's own user, which status, apply and
+  // replication sign in as.
+  string engine_password = 1;
+  // Every credential the engine must hold, and no other.
+  repeated DatabaseCredential credentials = 2;
+}
+
+enum DatabaseAccess {
+  DATABASE_ACCESS_UNSPECIFIED = 0;
+  DATABASE_ACCESS_ADMIN = 1;
+  DATABASE_ACCESS_READ_WRITE = 2;
+  DATABASE_ACCESS_READ_ONLY = 3;
+}
+
+message DatabaseCredential {
+  string username = 1;
+  DatabaseAccess access = 2;
+  // A SCRAM-SHA-256 verifier for Postgres, #<sha256 hex> for Valkey.
+  string verifier = 3;
+  string id = 4;
 }
 
 message DatabaseNodeReport {
@@ -709,6 +749,10 @@ message DatabaseNodeReport {
   // The node's command exited 77: it asks to replace or rewrite its data,
   // which it does only once an answer to such a report has rebuild set.
   bool rebuild = 9;
+  // The credentials_version of the last directive apply exited 0 for since
+  // the container started, and the usernames it could not apply.
+  int64 credentials_applied = 10;
+  repeated string credentials_failed = 11;
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a

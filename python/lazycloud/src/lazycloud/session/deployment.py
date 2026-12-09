@@ -56,7 +56,7 @@ from lazycloud.source_sync import (
 from lazycloud.terminal import Terminal, TerminalStep, humanize_bytes
 
 if TYPE_CHECKING:
-    from lazycloud.abstractions.database import ManagedDatabase
+    from lazycloud.abstractions.database import DatabaseUse
     from lazycloud.abstractions.image import Image, ImageBuildResult
 
 MAX_IMAGE_PREPARATIONS = 4
@@ -67,7 +67,7 @@ _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
 class WorkloadDefinition(Protocol):
     _app_slug: str
     image: Image
-    databases: list[ManagedDatabase]
+    databases: list[DatabaseUse]
 
     @property
     def terminal(self) -> Terminal | None: ...

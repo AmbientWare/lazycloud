@@ -210,7 +210,7 @@ func (q *Queries) SecretMetadata(ctx context.Context, arg SecretMetadataParams) 
 }
 
 const secretUsers = `-- name: SecretUsers :many
-select s.name::text as secret, a.name as app, w.kind, w.name as workload
+select s.name::text as secret, a.name as app, w.kind, w.name as workload, r.id as release_id
 from apps a
 join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id
@@ -226,10 +226,11 @@ type SecretUsersParams struct {
 }
 
 type SecretUsersRow struct {
-	Secret   string
-	App      string
-	Kind     string
-	Workload string
+	Secret    string
+	App       string
+	Kind      string
+	Workload  string
+	ReleaseID uuid.UUID
 }
 
 // Workloads whose active release receives one of the named secrets.
@@ -247,6 +248,7 @@ func (q *Queries) SecretUsers(ctx context.Context, arg SecretUsersParams) ([]Sec
 			&i.App,
 			&i.Kind,
 			&i.Workload,
+			&i.ReleaseID,
 		); err != nil {
 			return nil, err
 		}

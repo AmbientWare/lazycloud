@@ -77,7 +77,7 @@ func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 		result: make(chan error, 1), cancel: cancel,
 	}
 	h.listen()
-	cfg := Config{Socket: h.socket, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}
+	cfg := Config{Socket: h.socket, RefusedCredentialRetry: time.Second, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}
 	for _, fn := range configure {
 		fn(&cfg)
 	}

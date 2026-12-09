@@ -1663,9 +1663,9 @@ paths:
         server with no cloud fleet, when the workspace's connected AWS
         account lacks the volume permissions or when a public address is
         asked of a server with no TCP address, with `invalid_request` when
-        the name ends in `-ro` or `-public`, with `conflict` when the name is
-        taken or the workspace has an app named `db`, and with
-        `payment_required` or `limit_reached` by billing.
+        the name ends in `-ro` or `-public` or holds `--`, with `conflict`
+        when the name is taken or the workspace has an app named `db`, and
+        with `payment_required` or `limit_reached` by billing.
       requestBody:
         required: true
         content:
@@ -1829,6 +1829,98 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DatabaseBackup" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/credentials:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+    get:
+      operationId: listDatabaseCredentials
+      tags: [databases]
+      summary: The database's credentials, the default first and then by name
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseCredentialPage" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDatabaseCredential
+      tags: [databases]
+      summary: Add a user to the database with a password of its own
+      description: >-
+        Its secrets exist when the call returns, and the engine takes the
+        user once its state is ready. A name is lower-case letters, digits
+        and single underscores, starts with a letter and ends in neither
+        `_ro` nor `_public`; `default`, `postgres`, `public` and names
+        starting with `lazycloud` or `pg_` belong to the engines. Refused
+        with `invalid_request` for such a name, with `conflict` when the
+        name is taken and with `limit_reached` when the database holds as
+        many credentials as it may.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDatabaseCredentialRequest" }
+      responses:
+        "201":
+          description: The credential
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseCredential" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/credentials/{credential}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+      - $ref: "#/components/parameters/DatabaseCredentialPath"
+    get:
+      operationId: getDatabaseCredential
+      tags: [databases]
+      responses:
+        "200":
+          description: The credential
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDatabaseCredential
+      tags: [databases]
+      summary: Remove the user, its secrets and its sessions
+      description: >-
+        Refused with `conflict` for the default credential, and while a
+        workload's active release receives one of its secrets.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{workspace}/databases/{database}/credentials/{credential}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/DatabasePath"
+      - $ref: "#/components/parameters/DatabaseCredentialPath"
+    post:
+      operationId: rotateDatabaseCredential
+      tags: [databases]
+      summary: Give the credential a new password
+      description: >-
+        The old password stops signing in once the state is ready; sessions
+        it opened stay. Once the database's nodes take the new password, the
+        containers of every workload whose active release receives one of
+        the credential's secrets are replaced, so they start with it.
+      responses:
+        "200":
+          description: The credential and the workloads whose containers restart once the nodes take the new password
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseCredentialRotation" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{workspace}/database-backups:
@@ -4234,6 +4326,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    DatabaseCredentialPath:
+      name: credential
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/DatabaseCredentialName" }
     DatabaseBackupPath:
       name: backup
       in: path
@@ -6081,36 +6178,10 @@ components:
           type: integer
           format: int64
 
-    DatabaseConnection:
-      description: >-
-        How a workload of the workspace reaches the database. The host and
-        the database's read_host resolve only inside the workspace's
-        containers, and both listen on the port.
-      type: object
-      required: [host, port, url_secret, password_secret]
-      properties:
-        host: { type: string }
-        port: { type: integer }
-        url_secret:
-          description: The workspace secret that holds the connection URL, password included.
-          type: string
-        password_secret:
-          description: The workspace secret that holds the password.
-          type: string
-        read_url_secret:
-          description: The secret that holds the URL of the read address; present with a replica.
-          type: string
-        public_url_secret:
-          description: The secret that holds the URL of the public address; present when public.
-          type: string
-        public_read_url_secret:
-          description: The secret that holds the public read address's URL; needs both.
-          type: string
-
     Database:
       type: object
       required:
-        [id, name, engine, major_version, mode, size, cpu_millis, memory_bytes, status, connection, workload_id, created_at]
+        [id, name, engine, major_version, mode, size, cpu_millis, memory_bytes, status, workload_id, created_at]
       properties:
         id: { type: string, format: uuid }
         name: { $ref: "#/components/schemas/DatabaseName" }
@@ -6126,7 +6197,6 @@ components:
           allOf: [{ $ref: "#/components/schemas/DatabaseVolume" }]
           description: Absent for a cache.
         status: { $ref: "#/components/schemas/DatabaseStatus" }
-        connection: { $ref: "#/components/schemas/DatabaseConnection" }
         replicas:
           description: How many standbys the database keeps.
           type: integer
@@ -6134,15 +6204,12 @@ components:
         sync_state:
           allOf: [{ $ref: "#/components/schemas/DatabaseSyncState" }]
           description: Present for Postgres with a replica.
-        read_host:
-          description: Present with a replica; the standby while it streams, else the primary.
-          type: string
         nodes:
           description: The primary first.
           type: array
           items: { $ref: "#/components/schemas/DatabaseNode" }
         public:
-          description: Whether the database has an address outside the workspace.
+          description: Whether the database answers on the internet.
           type: boolean
         public_host:
           description: Present when public. Reaches the primary from the internet, over TLS only.
@@ -6227,6 +6294,85 @@ components:
         public:
           description: Open or close the address on the internet.
           type: boolean
+
+    DatabaseCredentialName:
+      type: string
+      pattern: "^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$"
+
+    DatabaseCredentialAccess:
+      description: >-
+        admin: every privilege. read_write: reads and writes data and
+        changes no schema in Postgres, and runs no admin or dangerous
+        command in Valkey. read_only: reads data.
+      type: string
+      enum: [admin, read_write, read_only]
+      x-enum-varnames: [CredentialAdmin, CredentialReadWrite, CredentialReadOnly]
+
+    DatabaseCredentialState:
+      description: >-
+        applying: the engine does not take the latest change yet; a stopped
+        database takes it when it starts. failed: the engine refused it, and
+        the message says why.
+      type: string
+      enum: [applying, ready, failed]
+      x-enum-varnames: [CredentialApplying, CredentialReady, CredentialFailed]
+
+    DatabaseCredential:
+      description: >-
+        A user of the database and its password. A workload that lists the
+        credential receives its URLs inside the workspace as secrets of its
+        own; the secrets here hold its URLs on the internet.
+      type: object
+      required: [name, access, default, username, state, created_at, rotated_at]
+      properties:
+        name: { $ref: "#/components/schemas/DatabaseCredentialName" }
+        access: { $ref: "#/components/schemas/DatabaseCredentialAccess" }
+        default:
+          description: The engine's own user; it is rotated and never deleted.
+          type: boolean
+        username:
+          description: The user the engine knows the credential by.
+          type: string
+        state: { $ref: "#/components/schemas/DatabaseCredentialState" }
+        message:
+          description: Why a failed credential failed, for people.
+          type: string
+        url_secret:
+          description: The secret of the URL on the internet; present while public.
+          type: string
+        read_url_secret:
+          description: The secret of the read URL on the internet; also needs a replica.
+          type: string
+        created_at: { type: string, format: date-time }
+        rotated_at: { type: string, format: date-time }
+
+    DatabaseCredentialPage:
+      type: object
+      required: [credentials]
+      properties:
+        credentials:
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseCredential" }
+        next_cursor: { type: string }
+
+    CreateDatabaseCredentialRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: "#/components/schemas/DatabaseCredentialName" }
+        access:
+          allOf: [{ $ref: "#/components/schemas/DatabaseCredentialAccess" }]
+          default: read_write
+
+    DatabaseCredentialRotation:
+      type: object
+      required: [credential, restarted_workloads]
+      properties:
+        credential: { $ref: "#/components/schemas/DatabaseCredential" }
+        restarted_workloads:
+          description: Workloads that restart with the new password once the nodes take it.
+          type: array
+          items: { $ref: "#/components/schemas/WorkloadRef" }
 
     DatabaseDeletion:
       type: object

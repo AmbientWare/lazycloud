@@ -421,7 +421,24 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 	if err != nil {
 		return false, err
 	}
-	return true, d.deployNode(ctx, tx, c, *next, size)
+	switch err := d.deployNode(ctx, tx, c, *next, size); {
+	case errors.Is(err, ErrCredentialsPending):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
+}
+
+func credentialsTaken(ctx context.Context, q *Queries, root uuid.UUID) error {
+	sealed, err := q.EnginePassword(ctx, root)
+	if err != nil {
+		return fmt.Errorf("read the engine password of database %s: %w", root, err)
+	}
+	if sealed == nil {
+		return ErrCredentialsPending
+	}
+	return nil
 }
 
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size compute.DatabaseSize) error {
@@ -429,7 +446,10 @@ func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n Clus
 	if err != nil {
 		return err
 	}
-	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, c.root.Name, size, Mode(c.root.Mode) == ModeDurable))
+	if err := credentialsTaken(ctx, d.queries.WithTx(tx), c.root.ID); err != nil {
+		return err
+	}
+	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
 	if err != nil {
 		return err
 	}
@@ -449,7 +469,6 @@ type replica struct {
 	zone                ReplicaZone
 	primaryWorkload     uuid.UUID
 	primaryWorkloadName string
-	password            string
 }
 
 func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, r replica) error {
@@ -470,7 +489,7 @@ func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, works
 	if workload == r.primaryWorkloadName {
 		workload = r.name
 	}
-	release, err := control.DeployDatabase(ctx, tx, workspace, r.engine.spec(workload, r.name, r.size, r.durable))
+	release, err := control.DeployDatabase(ctx, tx, workspace, r.engine.spec(workload, r.size, r.durable))
 	if err != nil {
 		return err
 	}
@@ -487,25 +506,17 @@ func (d *Databases) addReplica(ctx context.Context, tx pgx.Tx, q *Queries, works
 		return fmt.Errorf("record the replica of database %s: %w", r.name, err)
 	}
 	alias := readAlias(r.name)
-	read, err := hostOf(alias)
-	if err != nil {
+	if _, err := hostOf(alias); err != nil {
 		return err
 	}
 	if err := execution.AllocatePodAlias(ctx, tx, workspace, alias, r.primaryWorkload); err != nil {
 		return err
 	}
-	if err := d.secrets.SetDatabaseSecret(ctx, tx, workspace, ReadURLSecret(r.name), r.engine.url(read, r.password)); err != nil {
+	public, err := d.publicID(ctx, q, workspace, r.name)
+	if err != nil || public == nil {
 		return err
 	}
-	public, err := q.PublicAlias(ctx, PublicAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: r.name})
-	if err != nil {
-		return fmt.Errorf("read whether database %s is public: %w", r.name, err)
-	}
-	if !public {
-		return nil
-	}
-	_, outsideRead := outsides(r.name)
-	return d.openPublic(ctx, tx, q, workspace, outsideRead, r.engine, r.password)
+	return d.openPublic(ctx, tx, q, workspace, alias)
 }
 
 // removeReplica runs in the caller's transaction, under the database's row
@@ -544,11 +555,7 @@ func (d *Databases) removeReplica(ctx context.Context, tx pgx.Tx, q *Queries, c 
 	if err != nil && !errors.Is(err, control.ErrNotFound) {
 		return err
 	}
-	if err := d.deleteSecret(ctx, tx, c.workspace(), ReadURLSecret(c.root.Name)); err != nil {
-		return err
-	}
-	_, outsideRead := outsides(c.root.Name)
-	if err := d.closePublic(ctx, tx, c.workspace(), outsideRead); err != nil {
+	if err := execution.UnpublishPodAlias(ctx, tx, c.workspace(), readAlias(c.root.Name)); err != nil {
 		return err
 	}
 	if !c.primary.ReadsHere {

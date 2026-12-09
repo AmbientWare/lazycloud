@@ -1,6 +1,6 @@
 -- name: ContainerNode :one
 select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
-       root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch,
+       root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch, root.credentials_version,
        coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= @sync_lag_bytes::bigint, false)::bool as standby_caught_up
 from containers c
 join databases node on node.workload_id = c.workload_id and node.deleted_at is null
@@ -14,11 +14,14 @@ select container_id, sequence, coalesce(role, '')::text as role, peer_connected,
 from database_node_reports where database_id = @database_id;
 
 -- name: StoreNodeReport :exec
-insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from)
-values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected, @peer_sync, @lag_bytes, sqlc.narg(streamed_from))
+insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from,
+                                        credentials_applied, credentials_failed)
+values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected, @peer_sync, @lag_bytes, sqlc.narg(streamed_from),
+        @credentials_applied, @credentials_failed::text[])
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
+    credentials_applied = excluded.credentials_applied, credentials_failed = excluded.credentials_failed,
     streamed_from = case when r.container_id = excluded.container_id and not @rebuilds::bool
                          then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,

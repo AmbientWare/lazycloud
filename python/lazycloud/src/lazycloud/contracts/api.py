@@ -888,34 +888,6 @@ class DatabaseNode(APIModel):
     ] = None
 
 
-class DatabaseConnection(APIModel):
-    host: str
-    port: int
-    url_secret: Annotated[
-        str,
-        Field(description="The workspace secret that holds the connection URL, password included."),
-    ]
-    password_secret: Annotated[
-        str, Field(description="The workspace secret that holds the password.")
-    ]
-    read_url_secret: Annotated[
-        str | None,
-        Field(
-            description="The secret that holds the URL of the read address; present with a replica."
-        ),
-    ] = None
-    public_url_secret: Annotated[
-        str | None,
-        Field(
-            description="The secret that holds the URL of the public address; present when public."
-        ),
-    ] = None
-    public_read_url_secret: Annotated[
-        str | None,
-        Field(description="The secret that holds the public read address's URL; needs both."),
-    ] = None
-
-
 class Database(APIModel):
     id: UUID
     name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
@@ -927,7 +899,6 @@ class Database(APIModel):
     memory_bytes: int
     volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
     status: DatabaseStatus
-    connection: DatabaseConnection
     replicas: Annotated[int | None, Field(description="How many standbys the database keeps.")] = (
         None
     )
@@ -935,15 +906,9 @@ class Database(APIModel):
     sync_state: Annotated[
         DatabaseSyncState | None, Field(description="Present for Postgres with a replica.")
     ] = None
-    read_host: Annotated[
-        str | None,
-        Field(
-            description="Present with a replica; the standby while it streams, else the primary."
-        ),
-    ] = None
     nodes: Annotated[list[DatabaseNode] | None, Field(description="The primary first.")] = None
     public: Annotated[
-        bool | None, Field(description="Whether the database has an address outside the workspace.")
+        bool | None, Field(description="Whether the database answers on the internet.")
     ] = None
     public_host: Annotated[
         str | None,
@@ -1013,6 +978,51 @@ class UpdateDatabaseRequest(APIModel):
     public: Annotated[
         bool | None, Field(description="Open or close the address on the internet.")
     ] = None
+
+
+class DatabaseCredentialAccess(StrEnum):
+    CredentialAdmin = "admin"
+    CredentialReadWrite = "read_write"
+    CredentialReadOnly = "read_only"
+
+
+class DatabaseCredentialState(StrEnum):
+    CredentialApplying = "applying"
+    CredentialReady = "ready"
+    CredentialFailed = "failed"
+
+
+class DatabaseCredential(APIModel):
+    name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
+    access: DatabaseCredentialAccess
+    default: Annotated[
+        bool, Field(description="The engine's own user; it is rotated and never deleted.")
+    ]
+    username: Annotated[str, Field(description="The user the engine knows the credential by.")]
+    state: DatabaseCredentialState
+    message: Annotated[
+        str | None, Field(description="Why a failed credential failed, for people.")
+    ] = None
+    url_secret: Annotated[
+        str | None,
+        Field(description="The secret of the URL on the internet; present while public."),
+    ] = None
+    read_url_secret: Annotated[
+        str | None,
+        Field(description="The secret of the read URL on the internet; also needs a replica."),
+    ] = None
+    created_at: AwareDatetime
+    rotated_at: AwareDatetime
+
+
+class DatabaseCredentialPage(APIModel):
+    credentials: list[DatabaseCredential]
+    next_cursor: str | None = None
+
+
+class CreateDatabaseCredentialRequest(APIModel):
+    name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
+    access: DatabaseCredentialAccess = DatabaseCredentialAccess.CredentialReadWrite
 
 
 class DatabaseDeletion(APIModel):
@@ -3418,6 +3428,14 @@ class Disk(APIModel):
 class DiskPage(APIModel):
     disks: list[Disk]
     next_cursor: str | None = None
+
+
+class DatabaseCredentialRotation(APIModel):
+    credential: DatabaseCredential
+    restarted_workloads: Annotated[
+        list[WorkloadRef],
+        Field(description="Workloads that restart with the new password once the nodes take it."),
+    ]
 
 
 class AppPage(APIModel):

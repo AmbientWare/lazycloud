@@ -5,7 +5,7 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias
 from uuid import UUID
 
 from lazycloud._shared.disks import DISK_NAME_PATTERN
@@ -23,6 +23,8 @@ READY_POLL_SECONDS = 2.0
 REPLICA_COUNTS = (0, 1)
 
 _GIB = 1024**3
+
+CredentialAccess = Literal["admin", "read_write", "read_only"]
 
 
 class DatabaseOperationError(SdkError):
@@ -148,11 +150,13 @@ def status_text(database: api.Database) -> str:
 class ManagedDatabase:
     """A managed database, named in the workspace, that runs on its own machine.
 
-    A workload that lists it in ``databases=`` receives the secrets
-    `url_secret` and `password_secret` as environment variables, and a deploy
-    creates the database when the workspace has none of that name. An existing
-    database keeps its size, disk, replica and public address; `resize`, `grow`
-    and `update` change them.
+    A workload that lists it in ``databases=`` receives the default
+    credential's secrets `url_secret` and `password_secret` as environment
+    variables; ``databases=[db.credential("reporting")]`` gives it another
+    credential's URL instead. Both URLs reach the database inside the
+    platform. A deploy creates a declared database or credential the
+    workspace lacks. An existing database keeps its size, disk, replica and
+    public address; `resize`, `grow` and `update` change them.
 
     `size` names one of `options().sizes`. `disk` is the disk's size in whole
     gibibytes, such as ``"50Gi"``; unset, the server's default applies.
@@ -161,8 +165,8 @@ class ManagedDatabase:
     primary fails and serves reads; the workload also receives
     `read_url_secret`. `replica_zone` puts the standby in the primary's
     availability zone (``"same"``) or another one (``"different"``).
-    ``public=True`` gives the database an address on the internet, over TLS
-    and behind its password, whose URL is in `public_url_secret`.
+    ``public=True`` also gives each credential a URL on the internet, over
+    TLS, for clients outside LazyCloud.
     """
 
     engine: ClassVar[Literal["postgres", "valkey"]]
@@ -205,21 +209,15 @@ class ManagedDatabase:
         return f"{self._secret_stem()}_RO_URL"
 
     @property
-    def public_url_secret(self) -> str:
-        """The secret that holds the public address's URL; it exists when public."""
-        return f"{self._secret_stem()}_PUBLIC_URL"
-
-    @property
-    def public_read_url_secret(self) -> str:
-        """The secret that holds the public read address's URL."""
-        return f"{self._secret_stem()}_RO_PUBLIC_URL"
-
-    @property
     def secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the database receives."""
         if self.replicas:
             return self.url_secret, self.password_secret, self.read_url_secret
         return self.url_secret, self.password_secret
+
+    def credential(self, name: str, access: CredentialAccess = "read_write") -> DatabaseCredential:
+        """A credential of this database for ``databases=``; a deploy creates it when missing."""
+        return DatabaseCredential(self, name, access)
 
     @classmethod
     def list(cls, *, workspace: str | None = None) -> builtins.list[api.Database]:
@@ -403,6 +401,47 @@ class ManagedDatabase:
                 self._found(client).id, after=after, tail=tail, follow=follow
             )
 
+    def credentials(self, *, workspace: str | None = None) -> builtins.list[api.DatabaseCredential]:
+        """The database's credentials, the default first."""
+        with _operation(f"list credentials of database {self.name}"):
+            client = _client(workspace)
+            return client.all_credentials(self._found(client).id)
+
+    def create_credential(
+        self,
+        name: str,
+        access: CredentialAccess = "read_write",
+        *,
+        workspace: str | None = None,
+    ) -> api.DatabaseCredential:
+        """Add a user with a password of its own; its secrets exist on return."""
+        request = credential_request(name, access)
+        with _operation(f"create credential {name} of database {self.name}"):
+            client = _client(workspace)
+            return client.create_credential(self._found(client).id, request)
+
+    def rotate_credential(
+        self, name: str | None = None, *, workspace: str | None = None
+    ) -> api.DatabaseCredentialRotation:
+        """Give a credential, the default one when unnamed, a new password.
+
+        Open sessions stay; once the database takes the new password, the
+        containers of workloads that receive its secrets restart with it.
+        """
+        credential = name or "default"
+        with _operation(f"rotate credential {credential} of database {self.name}"):
+            client = _client(workspace)
+            return client.rotate_credential(self._found(client).id, credential)
+
+    def delete_credential(self, name: str, *, workspace: str | None = None) -> None:
+        """Remove a credential and end its sessions.
+
+        Refused while a workload's active release receives its secrets.
+        """
+        with _operation(f"delete credential {name} of database {self.name}"):
+            client = _client(workspace)
+            client.delete_credential(self._found(client).id, name)
+
     def _secret_stem(self) -> str:
         return "LAZYCLOUD_DB_" + self.name.replace("-", "_").upper()
 
@@ -440,6 +479,51 @@ class ManagedDatabase:
 
 
 @dataclass(frozen=True, slots=True)
+class DatabaseCredential:
+    """A database credential a workload lists in ``databases=``.
+
+    The workload receives `url_secret`, and `read_url_secret` when the
+    database declares a replica, but not the default credential's secrets.
+    """
+
+    database: ManagedDatabase
+    name: str
+    access: CredentialAccess = "read_write"
+
+    def __post_init__(self) -> None:
+        credential_request(self.name, self.access)
+
+    @property
+    def url_secret(self) -> str:
+        """The secret, and environment variable, that holds this credential's URL."""
+        return f"{self._secret_stem()}_URL"
+
+    @property
+    def read_url_secret(self) -> str:
+        """The secret that holds this credential's read URL; it exists with a replica."""
+        return f"{self._secret_stem()}_RO_URL"
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """The secrets a workload that lists the credential receives."""
+        if self.database.replicas:
+            return self.url_secret, self.read_url_secret
+        return (self.url_secret,)
+
+    def _secret_stem(self) -> str:
+        return f"{self.database._secret_stem()}__{self.name.upper()}"
+
+
+DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential
+
+
+def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRequest:
+    from lazycloud.contracts.api import CreateDatabaseCredentialRequest
+
+    return CreateDatabaseCredentialRequest.model_validate({"name": name, "access": access})
+
+
+@dataclass(frozen=True, slots=True)
 class Postgres(ManagedDatabase):
     """A managed Postgres database with a durable disk."""
 
@@ -472,27 +556,63 @@ class Valkey(ManagedDatabase):
 
 
 def ensure_databases(
-    databases: Iterable[ManagedDatabase], *, client: DatabasesClient, terminal: Terminal
+    uses: Iterable[DatabaseUse], *, client: DatabasesClient, terminal: Terminal
 ) -> None:
-    """Create each declared database the workspace lacks, so its secrets exist."""
-    for database in dict.fromkeys(databases):
-        with _operation(f"look up database {database.name}"):
-            found = client.find_database(database.name)
-        if found is not None:
-            database._checked(found)
-            if database.replicas and not found.replicas:
-                raise DatabaseOperationError(
-                    f"database {database.name} has no replica, so the secret "
-                    f"{database.read_url_secret} does not exist; `lazycloud database update "
-                    f"{database.name} --replicas {database.replicas}` adds one"
+    declared: dict[ManagedDatabase, list[DatabaseCredential]] = {}
+    for use in uses:
+        if isinstance(use, DatabaseCredential):
+            declared.setdefault(use.database, []).append(use)
+        else:
+            declared.setdefault(use, [])
+    for database, credentials in declared.items():
+        found = _ensure_database(database, client=client, terminal=terminal)
+        if credentials:
+            _ensure_credentials(found, dict.fromkeys(credentials), client=client)
+
+
+def _ensure_database(
+    database: ManagedDatabase, *, client: DatabasesClient, terminal: Terminal
+) -> api.Database:
+    with _operation(f"look up database {database.name}"):
+        found = client.find_database(database.name)
+    if found is not None:
+        database._checked(found)
+        if database.replicas and not found.replicas:
+            raise DatabaseOperationError(
+                f"database {database.name} has no replica, so the secret "
+                f"{database.read_url_secret} does not exist; `lazycloud database update "
+                f"{database.name} --replicas {database.replicas}` adds one"
+            )
+        return found
+    with (
+        terminal.step("Database", database.name) as step,
+        _operation(f"create database {database.name}"),
+    ):
+        created = create_database(client, database._request())
+        step.done(f"{created.name} · {created.engine.value} {created.size}")
+    return created
+
+
+def _ensure_credentials(
+    database: api.Database, credentials: Iterable[DatabaseCredential], *, client: DatabasesClient
+) -> None:
+    with _operation(f"list credentials of database {database.name}"):
+        existing = {
+            credential.name: credential for credential in client.all_credentials(database.id)
+        }
+    for credential in credentials:
+        found = existing.get(credential.name)
+        if found is None:
+            with _operation(f"create credential {credential.name} of database {database.name}"):
+                existing[credential.name] = client.create_credential(
+                    database.id, credential_request(credential.name, credential.access)
                 )
-            continue
-        with (
-            terminal.step("Database", database.name) as step,
-            _operation(f"create database {database.name}"),
-        ):
-            created = create_database(client, database._request())
-            step.done(f"{created.name} · {created.engine.value} {created.size}")
+        elif found.access.value != credential.access:
+            raise DatabaseOperationError(
+                f"credential {credential.name} of database {database.name} has "
+                f"{found.access.value} access, not {credential.access}; delete it to create "
+                "it again with other access"
+            )
 
 
 def create_database(client: DatabasesClient, request: api.CreateDatabaseRequest) -> api.Database:
@@ -531,10 +651,10 @@ def wait_ready(
 
 
 def workload_secrets(
-    secrets: Iterable[str] | None, databases: Iterable[ManagedDatabase]
+    secrets: Iterable[str] | None, databases: Iterable[DatabaseUse]
 ) -> builtins.list[str]:
     names = [str(secret) for secret in secrets or ()]
-    names += [secret for database in databases for secret in database.secrets]
+    names += [secret for use in databases for secret in use.secrets]
     return builtins.list(dict.fromkeys(names))
 
 
@@ -570,14 +690,18 @@ def _client(workspace: str | None) -> DatabasesClient:
 
 __all__ = [
     "DEFAULT_DATABASE_SIZE",
+    "CredentialAccess",
+    "DatabaseCredential",
     "DatabaseNotFoundError",
     "DatabaseNotReadyError",
     "DatabaseOperationError",
     "DatabaseUnavailableError",
+    "DatabaseUse",
     "ManagedDatabase",
     "Postgres",
     "Valkey",
     "create_database",
+    "credential_request",
     "database_disk_gib",
     "database_request",
     "database_update_request",

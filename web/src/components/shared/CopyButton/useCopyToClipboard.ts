@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { asError } from "@/lib/utils";
+
 const COPIED_FEEDBACK_MS = 1_500;
 
-export function useCopyToClipboard(value: string | (() => string)): {
+export function useCopyToClipboard(value: string | (() => string | Promise<string>)): {
   copied: boolean;
+  pending: boolean;
   copy: () => void;
 } {
   const [copied, setCopied] = useState(false);
+  const [pending, setPending] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const attempt = useRef(0);
   const errorToast = useRef<string | number | undefined>(undefined);
@@ -33,21 +37,24 @@ export function useCopyToClipboard(value: string | (() => string)): {
           errorToast.current = toast.error("Clipboard access is unavailable in this browser.");
           return;
         }
-        const text = typeof value === "function" ? value() : value;
+        setPending(true);
+        const text = typeof value === "function" ? await value() : value;
         await navigator.clipboard.writeText(text);
         if (attempt.current !== currentAttempt) return;
         setCopied(true);
         timer.current = setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
-      } catch {
+      } catch (error) {
         if (attempt.current !== currentAttempt) return;
-        errorToast.current = toast.error(
-          "Could not copy. Check clipboard permissions and try again.",
-        );
+        errorToast.current = toast.error("Could not copy.", {
+          description: asError(error, "Check clipboard permissions and try again.").message,
+        });
+      } finally {
+        if (attempt.current === currentAttempt) setPending(false);
       }
     };
 
     void write();
   };
 
-  return { copied, copy };
+  return { copied, pending, copy };
 }

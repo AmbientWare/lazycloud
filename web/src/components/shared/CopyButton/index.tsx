@@ -12,14 +12,14 @@ export function CopyButton({
   disabled,
   className,
 }: {
-  value: string | (() => string);
+  value: string | (() => string | Promise<string>);
   label: string;
   variant?: "ghost" | "outline";
   size?: "icon" | "icon-sm";
   disabled?: boolean;
   className?: string;
 }) {
-  const { copied, copy } = useCopyToClipboard(value);
+  const { copied, pending, copy } = useCopyToClipboard(value);
 
   return (
     <Button
@@ -27,12 +27,17 @@ export function CopyButton({
       variant={variant}
       size={size}
       disabled={disabled}
+      pending={pending}
       onClick={copy}
       aria-label={`Copy ${label}`}
       title={copied ? "Copied" : `Copy ${label}`}
       className={className}
     >
-      {copied ? <Check className="size-3.5 text-positive" /> : <Copy className="size-3.5" />}
+      {pending ? null : copied ? (
+        <Check className="size-3.5 text-positive" />
+      ) : (
+        <Copy className="size-3.5" />
+      )}
     </Button>
   );
 }

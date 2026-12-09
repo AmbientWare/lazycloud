@@ -241,24 +241,13 @@ func databaseOut(db databases.Database) apitypes.Database {
 			Phase: apitypes.DatabasePhase(db.Status.Phase), Message: pick.NilIfZero(db.Status.Message),
 			Since: db.Status.Since, RetryAt: db.Status.RetryAt,
 		},
-		Connection: apitypes.DatabaseConnection{
-			Host: db.Host, Port: db.Port,
-			UrlSecret: databases.URLSecret(db.Name), PasswordSecret: databases.PasswordSecret(db.Name),
-		},
 		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
-		Replicas: &db.Replicas, ReadHost: db.ReadHost,
-		Public: &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
-	}
-	if db.Public {
-		out.Connection.PublicUrlSecret = new(databases.PublicURLSecret(db.Name))
-		if db.Replicas > 0 {
-			out.Connection.PublicReadUrlSecret = new(databases.PublicReadURLSecret(db.Name))
-		}
+		Replicas: &db.Replicas,
+		Public:   &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
 	}
 	if db.Replicas > 0 {
 		out.ReplicaZone = new(apitypes.DatabaseReplicaZone(db.ReplicaZone))
 		out.SyncState = (*apitypes.DatabaseSyncState)(db.SyncState)
-		out.Connection.ReadUrlSecret = new(databases.ReadURLSecret(db.Name))
 	}
 	if db.Status.Reason != databases.ReasonNone {
 		out.Status.Reason = new(apitypes.DatabaseStatusReason(db.Status.Reason))
@@ -267,6 +256,70 @@ func databaseOut(db databases.Database) apitypes.Database {
 		out.Volume = &apitypes.DatabaseVolume{SizeGib: db.Volume.SizeGiB, TargetGib: db.Volume.TargetGiB}
 	}
 	return out
+}
+
+func (s *server) ListDatabaseCredentials(ctx context.Context, req ListDatabaseCredentialsRequestObject) (ListDatabaseCredentialsResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	p := req.Params
+	page, err := s.owners.Databases.ListCredentials(ctx, ws.ID, databases.ID(req.Database), pick.Value(p.Cursor), pick.Or(p.Limit, defaultLimit))
+	if err != nil {
+		return nil, err
+	}
+	out := ListDatabaseCredentials200JSONResponse{Credentials: make([]apitypes.DatabaseCredential, len(page.Credentials)), NextCursor: page.NextCursor}
+	for n, c := range page.Credentials {
+		out.Credentials[n] = credentialOut(c)
+	}
+	return out, nil
+}
+
+func (s *server) CreateDatabaseCredential(ctx context.Context, req CreateDatabaseCredentialRequestObject) (CreateDatabaseCredentialResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	access := pick.Or(req.Body.Access, apitypes.CredentialReadWrite)
+	c, err := s.owners.Databases.CreateCredential(ctx, ws.ID, databases.ID(req.Database), databases.CredentialName(req.Body.Name), databases.Access(access))
+	if err != nil {
+		return nil, err
+	}
+	return CreateDatabaseCredential201JSONResponse(credentialOut(c)), nil
+}
+
+func (s *server) GetDatabaseCredential(ctx context.Context, req GetDatabaseCredentialRequestObject) (GetDatabaseCredentialResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	c, err := s.owners.Databases.GetCredential(ctx, ws.ID, databases.ID(req.Database), databases.CredentialName(req.Credential))
+	if err != nil {
+		return nil, err
+	}
+	return GetDatabaseCredential200JSONResponse(credentialOut(c)), nil
+}
+
+func (s *server) RotateDatabaseCredential(ctx context.Context, req RotateDatabaseCredentialRequestObject) (RotateDatabaseCredentialResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	rotation, err := s.owners.Databases.RotateCredential(ctx, ws.ID, databases.ID(req.Database), databases.CredentialName(req.Credential))
+	if err != nil {
+		return nil, err
+	}
+	out := RotateDatabaseCredential200JSONResponse{
+		Credential: credentialOut(rotation.Credential), RestartedWorkloads: make([]apitypes.WorkloadRef, len(rotation.Restarted)),
+	}
+	for n, w := range rotation.Restarted {
+		out.RestartedWorkloads[n] = apitypes.WorkloadRef{App: w.App, Kind: apitypes.WorkloadKind(w.Kind), Name: w.Workload}
+	}
+	return out, nil
+}
+
+func (s *server) DeleteDatabaseCredential(ctx context.Context, req DeleteDatabaseCredentialRequestObject) (DeleteDatabaseCredentialResponseObject, error) {
+	ws := workspaceFrom(ctx)
+	if err := s.owners.Databases.DeleteCredential(ctx, ws.ID, databases.ID(req.Database), databases.CredentialName(req.Credential)); err != nil {
+		return nil, err
+	}
+	return DeleteDatabaseCredential204Response{}, nil
+}
+
+func credentialOut(c databases.Credential) apitypes.DatabaseCredential {
+	return apitypes.DatabaseCredential{
+		Name: string(c.Name), Access: apitypes.DatabaseCredentialAccess(c.Access), Default: c.Default, Username: c.Username,
+		State: apitypes.DatabaseCredentialState(c.State), Message: pick.NilIfZero(c.Message),
+		UrlSecret: c.PublicURLSecret, ReadUrlSecret: c.PublicReadURLSecret, CreatedAt: c.CreatedAt, RotatedAt: c.RotatedAt,
+	}
 }
 
 func backupOut(b databases.Backup) apitypes.DatabaseBackup {

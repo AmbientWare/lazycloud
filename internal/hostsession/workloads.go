@@ -123,8 +123,6 @@ func databaseRuntimeOf(start execution.StartCommand) (databases.Runtime, error) 
 	}
 	runtime, err := databases.RuntimeOf(spec.Pod.Database.Engine, start.Database.MajorVersion, ports[0], pick.Value(spec.Secrets))
 	switch {
-	case errors.Is(err, databases.ErrNoProbePassword):
-		return databases.Runtime{}, &databaseSpecError{reason: "the database's release names no password secret its probe signs in with"}
 	case errors.Is(err, databases.ErrNoEngineImage):
 		return databases.Runtime{}, &databaseSpecError{reason: fmt.Sprintf(
 			"the platform no longer runs %s %d, so the database cannot start", spec.Pod.Database.Engine, start.Database.MajorVersion)}

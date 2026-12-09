@@ -79,15 +79,37 @@ func (s *Secrets) withUsers(ctx context.Context, workspace identity.WorkspaceID,
 		index[secret.Name] = n
 		secrets[n].UsedBy = []Use{}
 	}
-	users, err := s.queries.SecretUsers(ctx, SecretUsersParams{WorkspaceID: uuid.UUID(workspace), Names: names})
+	users, err := receivers(ctx, s.queries, workspace, names)
 	if err != nil {
-		return nil, fmt.Errorf("read secret users: %w", err)
+		return nil, err
 	}
 	for _, u := range users {
 		secret := &secrets[index[u.Secret]]
-		secret.UsedBy = append(secret.UsedBy, Use{App: u.App, Kind: u.Kind, Workload: u.Workload})
+		secret.UsedBy = append(secret.UsedBy, u.Use)
 	}
 	return secrets, nil
+}
+
+type Receiver struct {
+	Secret  string
+	Use     Use
+	Release uuid.UUID
+}
+
+func (s *Secrets) Receivers(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, names []string) ([]Receiver, error) {
+	return receivers(ctx, s.queries.WithTx(tx), workspace, names)
+}
+
+func receivers(ctx context.Context, q *Queries, workspace identity.WorkspaceID, names []string) ([]Receiver, error) {
+	rows, err := q.SecretUsers(ctx, SecretUsersParams{WorkspaceID: uuid.UUID(workspace), Names: names})
+	if err != nil {
+		return nil, fmt.Errorf("read secret users: %w", err)
+	}
+	out := make([]Receiver, len(rows))
+	for n, u := range rows {
+		out[n] = Receiver{Secret: u.Secret, Use: Use{App: u.App, Kind: u.Kind, Workload: u.Workload}, Release: u.ReleaseID}
+	}
+	return out, nil
 }
 
 func (s *Secrets) oneWithUsers(ctx context.Context, workspace identity.WorkspaceID, secret Secret) (Secret, error) {

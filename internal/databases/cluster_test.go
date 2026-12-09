@@ -24,6 +24,7 @@ type node struct {
 	of     databases.Node
 	engine databasestest.Engine
 	held   *databases.NodeDirective
+	last   databases.NodeReport
 	seq    uint64
 }
 
@@ -42,20 +43,27 @@ func (f *fixture) run(n databases.Node) *node {
 	return &node{f: f, id: n.ID, of: n, engine: engine}
 }
 
-func (n *node) send(report databases.NodeReport) (databases.NodeDirective, error) {
-	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container), report)
-	return orders.Directive, err
+func (n *node) send(report databases.NodeReport) (databases.NodeOrders, error) {
+	return n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container), report)
+}
+
+func (n *node) next(report databases.NodeReport) databases.NodeOrders {
+	n.f.t.Helper()
+	n.seq++
+	report.Sequence, report.Held = n.seq, n.held
+	orders, err := n.send(report)
+	if err != nil {
+		n.f.t.Fatal(err)
+	}
+	n.held = &orders.Directive
+	return orders
 }
 
 func (n *node) report(role databases.Role, connected, synced bool) databases.NodeDirective {
 	n.f.t.Helper()
-	n.seq++
-	directive, err := n.send(databases.NodeReport{Sequence: n.seq, Held: n.held, Role: &role, PeerConnected: connected, PeerSync: synced})
-	if err != nil {
-		n.f.t.Fatal(err)
-	}
-	n.held = &directive
-	return directive
+	n.last = databases.NodeReport{Role: &role, PeerConnected: connected, PeerSync: synced,
+		CredentialsApplied: n.last.CredentialsApplied, CredentialsFailed: n.last.CredentialsFailed}
+	return n.next(n.last).Directive
 }
 
 func (n *node) asPrimary(standbyStreams, standbySynchronous bool) databases.NodeDirective {
@@ -70,14 +78,7 @@ func (n *node) asStandby(streams bool) databases.NodeDirective {
 
 func (n *node) asksToRebuild() databases.NodeOrders {
 	n.f.t.Helper()
-	n.seq++
-	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container),
-		databases.NodeReport{Sequence: n.seq, Held: n.held, Rebuild: true})
-	if err != nil {
-		n.f.t.Fatal(err)
-	}
-	n.held = &orders.Directive
-	return orders
+	return n.next(databases.NodeReport{Rebuild: true})
 }
 
 func (n *node) rebuilds() {
@@ -209,9 +210,8 @@ func TestAReplicaIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
 	if err != nil || len(listed.Databases) != 1 || listed.Databases[0].ID != db.ID {
 		t.Fatalf("the workspace lists %+v, %v; want only the database", listed.Databases, err)
 	}
-	if got := f.get(db.ID); got.Primary != db.ID || state(got) != databases.SyncSolo || got.Status.Phase != databases.PhaseReady ||
-		got.ReadHost == nil || *got.ReadHost != "orders-ro.db.internal" {
-		t.Errorf("the database = %+v, want itself primary, committing alone, ready as its primary is, with a read address", got)
+	if got := f.get(db.ID); got.Primary != db.ID || state(got) != databases.SyncSolo || got.Status.Phase != databases.PhaseReady || got.Replicas != 1 {
+		t.Errorf("the database = %+v, want itself primary, committing alone, ready as its primary is, with a replica", got)
 	}
 	if n := f.count("databases", "workspace_id = $1 and deleted_at is null", uuid.UUID(f.ws)); n != 2 {
 		t.Errorf("%d rows remain after the calls on the replica, want the database and its replica untouched", n)
@@ -261,7 +261,7 @@ func TestAPrimaryRequiresItsStandbyOnlyWhileTheServerSaysSo(t *testing.T) {
 	check("a report older than the primary's last says the standby is gone", databases.SyncSync, 1)
 
 	primary.seq++
-	if d, err := primary.send(databases.NodeReport{Sequence: primary.seq, Held: &stale, Role: &role}); err != nil || !d.Sync {
+	if d, err := primary.send(databases.NodeReport{Sequence: primary.seq, Held: &stale, Role: &role}); err != nil || !d.Directive.Sync {
 		t.Fatalf("a primary holding an old epoch is directed %+v, %v; want it still requiring its standby", d, err)
 	}
 	check("a primary holding an old epoch says the standby is gone", databases.SyncSync, 1)
@@ -520,16 +520,13 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if got := f.workload(replica.Workload); got != control.WorkloadActive {
 				t.Fatalf("the placed replica's workload is %s, want it started", got)
 			}
-			spec := f.releasedSpec(databases.Database{Workload: replica.Workload})
-			if spec.Secrets == nil || !slices.Equal(*spec.Secrets, []string{databases.PasswordSecret("orders")}) {
-				t.Fatalf("the replica's pod is given secrets %v, want only the database's password", spec.Secrets)
-			}
-			urls, err := f.secrets.Resolve(ctx, f.ws, []string{databases.URLSecret("orders"), databases.ReadURLSecret("orders"), databases.PasswordSecret("orders")})
+			names := databases.SecretsOf("orders", databases.DefaultCredential)
+			urls, err := f.secrets.Resolve(ctx, f.ws, []string{names.URL, names.ReadURL, *names.Password})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read := urls[databases.ReadURLSecret("orders")]; !strings.Contains(read, "@orders-ro.db.internal:") ||
-				!strings.Contains(read, urls[databases.PasswordSecret("orders")]) || !strings.Contains(urls[databases.URLSecret("orders")], "@orders.db.internal:") {
+			if read := urls[names.ReadURL]; !strings.Contains(read, "@orders-ro.db.internal:") ||
+				!strings.Contains(read, urls[*names.Password]) || !strings.Contains(urls[names.URL], "@orders.db.internal:") {
 				t.Fatal("the read secret is not the database's password at its read address, or the database's own secret changed")
 			}
 
@@ -554,7 +551,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if err != nil {
 				t.Fatal(err)
 			}
-			if removed.Replicas != 0 || removed.ReadHost != nil || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
+			if removed.Replicas != 0 || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
 				state(removed) != databases.SyncSolo || removed.Status.Phase != databases.PhaseReady {
 				t.Fatalf("without its replica the database is %+v, want its own row primary, running what node %s ran, ready and committing alone", removed, kept.id)
 			}
