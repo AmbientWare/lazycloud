@@ -80,6 +80,11 @@ func (h *harness) databaseAs(host compute.HostID, spec string, engine apitypes.D
 	}
 	rows := dbtest.NewDatabase(h.t, h.pool, d)
 	db.id, db.volume = rows.ID, rows.Volume
+	sealed, err := h.secrets.Seal(h.t.Context(), "database-engine:"+rows.ID.String(), []byte("engine-password"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	dbtest.Exec(h.t, h.pool, "update databases set engine_password = $2 where id = $1", rows.ID, sealed)
 	h.bind(host)
 	return db
 }

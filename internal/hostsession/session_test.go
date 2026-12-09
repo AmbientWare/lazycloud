@@ -443,7 +443,7 @@ func TestAHostKeepsTheFeaturesItsAgentLastReported(t *testing.T) {
 		features []hostproto.AgentFeature
 		want     []string
 	}{
-		{"an agent that gives database nodes their credentials", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS}, []string{string(compute.AgentDatabaseCredentials)}},
+		{"an agent that runs database nodes as their own uids", []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}, []string{string(compute.AgentDatabaseIdentity)}},
 		{"an agent that names no feature", nil, []string{}},
 	} {
 		sessionCtx, cancel := context.WithCancel(ctx)

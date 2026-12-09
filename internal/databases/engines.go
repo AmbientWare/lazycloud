@@ -53,8 +53,8 @@ const (
 	VolumeMount = "/var/lib/lazycloud/database"
 
 	// PlatformUID is the uid status and apply run as in every database
-	// container. Engine uids come from the database_engine_uids sequence,
-	// 1048577 to 2097151, above it and above every uid an image assigns.
+	// container. Engine uids come from free_engine_uid, 1048577 to 2097151,
+	// above it and above every uid an image assigns.
 	PlatformUID uint32 = 1 << 20
 )
 
@@ -199,7 +199,15 @@ control() {
 	LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p"
 }
 
+# The engine uid writes the control file and the primary answers what it
+# likes, and bash runs commands it finds in an arithmetic subscript, so
+# every value from either is matched before it is used.
+number() {
+	[[ "$1" =~ ^[0-9]{1,20}$ ]] || fail "the database gave a malformed number: $1"
+}
+
 lsn() {
+	[[ "$1" =~ ^[0-9A-F]{1,8}/[0-9A-F]{1,8}$ ]] || fail "the database gave a malformed log position: $1"
 	echo $(( (16#${1%/*} << 32) + 16#${1#*/} ))
 }
 
@@ -244,6 +252,8 @@ shut_down() {
 
 judge() {
 	local mine at ends=0 fork held
+	number "$1"
+	number "$2"
 	if [ "$(control 'Database system identifier')" != "$1" ]; then
 		echo "copy the data directory belongs to another database"
 		return
@@ -261,6 +271,8 @@ judge() {
 			ends=1
 		fi
 	fi
+	number "$mine"
+	lsn "$at" > /dev/null
 	if [ "$mine" -gt "$2" ]; then
 		echo "rewind the data directory is on timeline $mine and the primary on $2"
 		return
@@ -268,6 +280,7 @@ judge() {
 	if [ "$mine" -lt "$2" ]; then
 		fork=$(PGPASSFILE=$conf/pgpass psql -XAtqw "$upstream replication=1" -c "TIMELINE_HISTORY $2" |
 			awk -v mine="$mine" '{ sub(/^.*\|/, "") } $1 == mine { print $2 }') || return 1
+		[ -z "$fork" ] || lsn "$fork" > /dev/null
 		if [ -z "$fork" ] || [ "$(( $(lsn "$at") + ends ))" -gt "$(lsn "$fork")" ]; then
 			echo "rewind the data directory is past the point the primary left timeline $mine"
 			return
@@ -315,10 +328,14 @@ judged() {
 }
 
 rewind() {
-	local began=$SECONDS first held
+	local began=$SECONDS first held segment
 	echo "lazycloud: rewinding the data directory to the primary: $why" >&2
 	if ! shut_down; then
-		held=$(( $(du -sm "$data/pg_wal" | cut -f1) + $(control 'Bytes per WAL segment') / 1048576 ))
+		held=$(du -sm "$data/pg_wal" | cut -f1)
+		segment=$(control 'Bytes per WAL segment')
+		number "$held"
+		number "$segment"
+		held=$(( held + segment / 1048576 ))
 		single "$data" ` + platformDatabase + ` -c wal_keep_size="${held}MB" < /dev/null | grep -F ' LOG:  ' >&2 || true
 		shut_down || return 1
 	fi
@@ -755,9 +772,12 @@ fi
 
 // A primary holds every credential's role and a standby gets them through
 // the write-ahead log, so only a primary reconciles them, and a standby
-// promoted after it missed a change repairs it on its first apply. A role's
-// comment names the credential it was made for, so a role whose credential
-// is gone or was made again under its name has its sessions ended and what
+// promoted after it missed a change repairs it on its first apply. Only
+// the credential that creates a role and the platform's superuser hold
+// ADMIN on it, so postgres is given ADMIN on every role the platform does
+// not manage and can change or drop it after that credential is gone. A
+// role's comment names the credential it was made for, so a role whose
+// credential is gone or was made again under its name has its sessions ended and what
 // it owns passed to postgres in every database before it goes; a database
 // that takes no connections takes them for that long. Database names are
 // read as hex because a name may hold any character.
@@ -801,6 +821,11 @@ create temp view allowed (role, access) as
 	values ('pg_read_all_data', 'read_only'), ('pg_read_all_data', 'read_write'), ('pg_write_all_data', 'read_write'), ('postgres', 'admin');"
 	out=$(admin ` + platformDatabase + ` <<SQL
 $wanted
+select pg_catalog.format('grant %I to postgres with admin option', r.rolname) from pg_catalog.pg_roles r
+	where r.oid >= 16384 and not r.rolsuper and r.rolname not in ('postgres', '` + replicationUser + `', '` + managedRole + `')
+		and r.rolname not in (select name from managed) and not pg_catalog.pg_has_role(r.oid, 'postgres', 'member')
+		and not exists (select from pg_catalog.pg_auth_members m
+			where m.roleid = r.oid and m.member = 'postgres'::pg_catalog.regrole and m.admin_option) \gexec
 select 'credential_failed=' || w.name from wanted w
 	where w.name <> 'postgres' and exists (select from pg_catalog.pg_roles r where r.rolname = w.name) and w.name not in (select name from managed);
 select 'gone=' || pg_catalog.format('%I|%L', m.name, m.name) from managed m

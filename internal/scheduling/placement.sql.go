@@ -15,8 +15,8 @@ import (
 
 const assignContainers = `-- name: AssignContainers :many
 with online as (
-    select h.id, h.kind, h.gpu_type, h.database_pool from hosts h
-    where h.id = any($2::uuid[]) and h.state = 'online' and h.phase = 'ready'
+    select h.id, h.kind, h.gpu_type, h.database_pool, h.agent_features from hosts h
+    where h.id = any($3::uuid[]) and h.state = 'online' and h.phase = 'ready'
       and h.capacity_state = 'available'
     for share of h
 )
@@ -28,17 +28,18 @@ set state = 'starting', host_id = a.host_id, assigned_at = now(), capacity_wait 
         when 'machine' then 'self_hosted'
         else 'platform_fleet'
     end
-from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host_id) a
+from (select unnest($2::uuid[]) as id, unnest($3::uuid[]) as host_id) a
 join online on online.id = a.host_id
 where c.id = a.id and c.state = 'pending'
   and online.database_pool = (database_of(c.workload_id) is not null)
-  and (not online.database_pool or c.capacity_host_id = online.id)
+  and (not online.database_pool or (c.capacity_host_id = online.id and $1::text = any(online.agent_features)))
 returning c.id, c.host_id, c.release_id, c.created_at, c.traceparent
 `
 
 type AssignContainersParams struct {
-	Ids     []uuid.UUID
-	HostIds []uuid.UUID
+	DatabaseFeature string
+	Ids             []uuid.UUID
+	HostIds         []uuid.UUID
 }
 
 type AssignContainersRow struct {
@@ -54,11 +55,12 @@ type AssignContainersRow struct {
 // either commits before host loss, a drain or a removal touches the host's
 // containers, or skips a host that one of them changed meanwhile. A
 // database pool host takes only managed databases' containers, each only
-// on the host the fleet planner packed it onto, and those containers go
-// nowhere else. The host decides what billing prices: its GPU model and
+// on the host the fleet planner packed it onto and only once its agent
+// runs database nodes as their own uids, and those containers go nowhere
+// else. The host decides what billing prices: its GPU model and
 // whose machine it is.
 func (q *Queries) AssignContainers(ctx context.Context, arg AssignContainersParams) ([]AssignContainersRow, error) {
-	rows, err := q.db.Query(ctx, assignContainers, arg.Ids, arg.HostIds)
+	rows, err := q.db.Query(ctx, assignContainers, arg.DatabaseFeature, arg.Ids, arg.HostIds)
 	if err != nil {
 		return nil, err
 	}

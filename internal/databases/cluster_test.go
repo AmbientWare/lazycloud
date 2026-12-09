@@ -2,8 +2,10 @@ package databases_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -811,5 +813,49 @@ func TestEveryNodeOfADatabaseRunsItsEngineAsAUidNoOtherDatabaseHolds(t *testing.
 	}
 	if len(owners) != 2 {
 		t.Errorf("the databases' engines run as %v, want one uid for each database", owners)
+	}
+}
+
+func TestADeletedDatabasesEngineUidGoesToTheNextDatabaseAndConcurrentCreatesTakeDistinctOnes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	create := func(name string) (databases.ID, error) {
+		db, err := f.databases.Create(t.Context(), f.ws, databases.CreateRequest{
+			Name: name, Engine: apitypes.Valkey, Size: smallest(), Mode: databases.ModeCache,
+		})
+		return db.ID, err
+	}
+	uid := func(id databases.ID) uint32 {
+		return uint32(dbtest.One[int64](t, f.pool, "select engine_uid::bigint from databases where id = $1", uuid.UUID(id)))
+	}
+	ids := make([]databases.ID, 4)
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for n := range ids {
+		wg.Go(func() { ids[n], errs[n] = create(fmt.Sprintf("cache%d", n)) })
+	}
+	wg.Wait()
+	held := map[uint32]bool{}
+	for n, id := range ids {
+		if errs[n] != nil {
+			t.Fatal(errs[n])
+		}
+		held[uid(id)] = true
+	}
+	for want := databases.PlatformUID + 1; want <= databases.PlatformUID+uint32(len(ids)); want++ {
+		if !held[want] {
+			t.Fatalf("concurrent creates hold uids %v, want the %d lowest above %d", held, len(ids), databases.PlatformUID)
+		}
+	}
+	freed := uid(ids[1])
+	if _, err := f.databases.Delete(t.Context(), f.ws, ids[1], false); err != nil {
+		t.Fatal(err)
+	}
+	next, err := create("later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uid(next); got != freed {
+		t.Errorf("the database created after a delete runs as %d, want the deleted database's %d", got, freed)
 	}
 }

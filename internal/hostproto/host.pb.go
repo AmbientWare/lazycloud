@@ -27,20 +27,20 @@ type AgentFeature int32
 
 const (
 	AgentFeature_AGENT_FEATURE_UNSPECIFIED AgentFeature = 0
-	// The supervisor gives a database node the engine password and
-	// credentials its directive carries.
-	AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS AgentFeature = 1
+	// The agent runs a database node as DatabaseNode's engine and platform
+	// uids and gives it the engine and replication passwords.
+	AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY AgentFeature = 2
 )
 
 // Enum value maps for AgentFeature.
 var (
 	AgentFeature_name = map[int32]string{
 		0: "AGENT_FEATURE_UNSPECIFIED",
-		1: "AGENT_FEATURE_DATABASE_CREDENTIALS",
+		2: "AGENT_FEATURE_DATABASE_IDENTITY",
 	}
 	AgentFeature_value = map[string]int32{
-		"AGENT_FEATURE_UNSPECIFIED":          0,
-		"AGENT_FEATURE_DATABASE_CREDENTIALS": 1,
+		"AGENT_FEATURE_UNSPECIFIED":       0,
+		"AGENT_FEATURE_DATABASE_IDENTITY": 2,
 	}
 )
 
@@ -4136,8 +4136,8 @@ type DatabaseNode struct {
 	// means the engine holds the directive's credentials but those named in
 	// credential_failed=<username> lines.
 	Apply []string `protobuf:"bytes,2,rep,name=apply,proto3" json:"apply,omitempty"`
-	// The uid the engine runs as and owns its data with: the server gives each
-	// database its own, from 1048577 to 2097151, above every uid an image or
+	// The uid the engine runs as and owns its data with: no two live
+	// databases share one, and it is from 1048577 to 2097151, above every uid an image or
 	// a distribution assigns. A host that remaps user namespaces maps
 	// container ids up to 2097151.
 	EngineUid uint32 `protobuf:"varint,3,opt,name=engine_uid,json=engineUid,proto3" json:"engine_uid,omitempty"`
@@ -9528,10 +9528,10 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\treference\x18\x03 \x01(\tR\treference\x12\"\n" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12\x18\n" +
 	"\afailure\x18\x05 \x01(\tR\afailure\"!\n" +
-	"\x1fCompleteFilesystemImageResponse*U\n" +
+	"\x1fCompleteFilesystemImageResponse*|\n" +
 	"\fAgentFeature\x12\x1d\n" +
-	"\x19AGENT_FEATURE_UNSPECIFIED\x10\x00\x12&\n" +
-	"\"AGENT_FEATURE_DATABASE_CREDENTIALS\x10\x01*\xec\x01\n" +
+	"\x19AGENT_FEATURE_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fAGENT_FEATURE_DATABASE_IDENTITY\x10\x02\"\x04\b\x01\x10\x01*\"AGENT_FEATURE_DATABASE_CREDENTIALS*\xec\x01\n" +
 	"\x0eContainerPhase\x12\x1f\n" +
 	"\x1bCONTAINER_PHASE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONTAINER_PHASE_PREPARING\x10\x01\x12\x1c\n" +

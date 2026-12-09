@@ -257,9 +257,11 @@ message Hello {
 
 enum AgentFeature {
   AGENT_FEATURE_UNSPECIFIED = 0;
-  // The supervisor gives a database node the engine password and
-  // credentials its directive carries.
-  AGENT_FEATURE_DATABASE_CREDENTIALS = 1;
+  reserved 1;
+  reserved "AGENT_FEATURE_DATABASE_CREDENTIALS";
+  // The agent runs a database node as DatabaseNode's engine and platform
+  // uids and gives it the engine and replication passwords.
+  AGENT_FEATURE_DATABASE_IDENTITY = 2;
 }
 
 enum ContainerPhase {
@@ -675,8 +677,8 @@ message DatabaseNode {
   // means the engine holds the directive's credentials but those named in
   // credential_failed=<username> lines.
   repeated string apply = 2;
-  // The uid the engine runs as and owns its data with: the server gives each
-  // database its own, from 1048577 to 2097151, above every uid an image or
+  // The uid the engine runs as and owns its data with: no two live
+  // databases share one, and it is from 1048577 to 2097151, above every uid an image or
   // a distribution assigns. A host that remaps user namespaces maps
   // container ids up to 2097151.
   uint32 engine_uid = 3;

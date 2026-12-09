@@ -407,7 +407,8 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 	poolHost := func(t *testing.T, pool *pgxpool.Pool, millis, memory int64) uuid.UUID {
 		t.Helper()
 		host := dbtest.NewHost(t, pool, millis, memory)
-		dbtest.Exec(t, pool, "update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true where id = $1", host)
+		dbtest.Exec(t, pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true,
+       agent_features = array[$2::text] where id = $1`, host, string(compute.AgentDatabaseIdentity))
 		return host
 	}
 	general := func(t *testing.T, f *fixture) { f.general = dbtest.NewHost(t, f.pool, 64000, 64*gib) }
@@ -428,6 +429,15 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 			name: "a database's container waits when the pool host it was packed onto has no room for it",
 			hosts: []func(*testing.T, *fixture){another, func(t *testing.T, f *fixture) {
 				f.bound = poolHost(t, f.pool, 900, gib/2)
+			}},
+			engine: 1,
+			want:   func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
+		},
+		{
+			name: "a database's container waits while the agent of the pool host it was packed onto predates database uids",
+			hosts: []func(*testing.T, *fixture){func(t *testing.T, f *fixture) {
+				own(t, f)
+				dbtest.Exec(t, f.pool, "update hosts set agent_features = '{}' where id = $1", f.bound)
 			}},
 			engine: 1,
 			want:   func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },

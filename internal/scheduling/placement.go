@@ -122,7 +122,7 @@ func (s *Scheduling) placeBatch(ctx context.Context) (placeBatchResult, error) {
 		if len(ids) == 0 {
 			return nil
 		}
-		assigned, err := q.AssignContainers(ctx, AssignContainersParams{Ids: ids, HostIds: hostIDs})
+		assigned, err := q.AssignContainers(ctx, AssignContainersParams{Ids: ids, HostIds: hostIDs, DatabaseFeature: string(compute.AgentDatabaseIdentity)})
 		if err != nil {
 			return fmt.Errorf("assign containers: %w", err)
 		}

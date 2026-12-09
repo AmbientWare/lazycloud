@@ -342,9 +342,6 @@ func databaseLive(ctx context.Context, q *Queries, workspace identity.WorkspaceI
 var (
 	ErrCredentialNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "credential not found"}
 	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the database's first user; rotate it instead"}
-	ErrCredentialsPending error = &apitypes.Error{
-		Code: apitypes.Unavailable, Message: "the database's machines are updating before it can change; try again in a few minutes",
-	}
 )
 
 func credentialTaken(name CredentialName) error {
@@ -473,9 +470,6 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 		return Credential{}, err
 	}
 	err := d.change(ctx, workspace, id, "add a credential to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
@@ -507,9 +501,6 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 func (d *Databases) RotateCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) (Rotation, error) {
 	var out Rotation
 	err := d.change(ctx, workspace, id, "rotate a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
@@ -597,9 +588,6 @@ func (d *Databases) restartReceivers(ctx context.Context, tx pgx.Tx, q *Queries,
 
 func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) error {
 	return d.change(ctx, workspace, id, "delete a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		c, err := namedCredential(ctx, q, row.ID, name)
 		if err != nil {
 			return err
@@ -639,9 +627,6 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 	sealed, err := q.EnginePassword(ctx, root)
 	if err != nil {
 		return NodeSecrets{}, fmt.Errorf("read the engine password of database %s: %w", root, err)
-	}
-	if sealed == nil {
-		return NodeSecrets{}, nil
 	}
 	password, err := d.secrets.Open(ctx, engineBinding(root), sealed)
 	if err != nil {

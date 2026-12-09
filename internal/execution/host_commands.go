@@ -109,7 +109,7 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 			memoryLimit = memory
 			db = &DatabaseStart{
 				Engine: apitypes.DatabaseEngine(row.DatabaseEngine), MajorVersion: row.DatabaseMajorVersion, HasVolume: row.DatabaseVolume,
-				EngineUID: uint32(row.DatabaseEngineUid), //nolint:gosec // The sequence that hands engine uids out keeps them between 1048577 and 2097151.
+				EngineUID: uint32(row.DatabaseEngineUid), //nolint:gosec // free_engine_uid keeps engine uids between 1048577 and 2097151.
 				HostType:  row.HostInstanceType, Volume: compute.IOLimit{IOPS: row.VolumeIops, BytesPerSecond: row.VolumeThroughput << 20},
 			}
 		}

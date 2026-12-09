@@ -171,7 +171,7 @@ type SessionEpoch int64
 
 type AgentFeature string
 
-const AgentDatabaseCredentials AgentFeature = "database_credentials"
+const AgentDatabaseIdentity AgentFeature = "database_identity"
 
 // SessionOpen is what a host reports when its session opens.
 type SessionOpen struct {

@@ -391,6 +391,7 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 			{"postgres", "postgres", "set role app_owner; select count(*) from shop.orders"},
 			{"ops", "postgres", "alter table shop.orders add column note text"},
 			{"ops", "postgres", "create role ops_made; grant ops_made to app_owner"},
+			{"postgres", "postgres", "create extension pgcrypto; select shop.doubled(length(digest('x', 'sha256')))"},
 			{"reporting", "postgres", "select shop.sum(), shop.doubled(2)"},
 			{"writer", "postgres", "insert into shop.orders (total) values (30)"},
 			{"postgres", "app", "grant create on schema public to writer"},
@@ -580,6 +581,19 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		}
 		logs, _ := b.docker("logs", first.name)
 		t.Logf("the old primary rejoined: %s", lastLines(logs, "lazycloud:", 3))
+	})
+
+	phase(t, "the owner manages the roles a deleted admin credential created", func() {
+		b.setCredential(testCredential{name: "steward", password: rand.Text(), id: uuid.NewString(), access: AccessAdmin})
+		second.mustApply()
+		second.mustAs("steward", "app", "create role steward_made login password 'made-password'; create role steward_group")
+		b.dropCredential("steward")
+		second.mustApply()
+		if out := second.platformSQL("lazycloud", "select count(*) from pg_roles where rolname = 'steward'"); out != "0" {
+			t.Fatalf("the deleted credential's role remains: %s", out)
+		}
+		second.mustAs("postgres", "app", "alter role steward_made nologin; grant steward_group to app_owner; drop role steward_made")
+		second.mustAs("postgres", "app", "revoke steward_group from app_owner; drop role steward_group")
 	})
 }
 

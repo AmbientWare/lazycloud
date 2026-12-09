@@ -109,7 +109,7 @@ select $1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-e
        $1::text, 'first boot', 'on_demand', true, array[$3::text]
 from (select max(zone) as zone, max(avoid_zone) as avoid_zone from database_places where database_id = $2) p
 returning id, availability_zone`,
-		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseCredentials)).Scan(&host, &zone)
+		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseIdentity)).Scan(&host, &zone)
 	if err != nil {
 		f.T.Fatal(err)
 	}

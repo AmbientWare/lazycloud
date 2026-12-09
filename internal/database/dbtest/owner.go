@@ -171,7 +171,7 @@ with made as (
     insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of,
                            engine_uid, primary_id, sync_state)
     select fresh.id, $1, $2, $3, $4, $5, $7, $6, $8::uuid,
-           case when $8::uuid is null then nextval('database_engine_uids')::integer end,
+           case when $8::uuid is null then free_engine_uid() end,
            case when $8::uuid is null then fresh.id end,
            case when $8::uuid is null and $5 = 'postgres' then 'solo' end
     from (select uuidv7() as id) fresh

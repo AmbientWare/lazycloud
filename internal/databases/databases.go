@@ -591,11 +591,6 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		ha = *req.HighAvailability
 	}
 	add, drop := ha && !row.HighAvailability, !ha && row.HighAvailability
-	if resize || add || drop || req.Public != nil {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
-	}
 	if req.Public != nil {
 		if err := d.setPublic(ctx, tx, q, workspace, row.Name, *req.Public, ha && row.HighAvailability); err != nil {
 			return err
