@@ -65,6 +65,13 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 const pidsLimit = 4096
 
 const (
+	// relinkWait outlasts the longest a supervisor waits between attempts
+	// to link to the agent.
+	relinkWait = 3 * time.Second
+	relinkPoll = 10 * time.Millisecond
+)
+
+const (
 	runtimeRunc        = "runc"
 	runtimeRunsc       = "runsc"
 	runtimeRunscDocker = "runsc-docker"
@@ -272,10 +279,10 @@ func (a *Agent) hostContainers(ctx context.Context, all bool) ([]containertypes.
 	return list.Items, nil
 }
 
-func (a *Agent) adopt(ctx context.Context) error {
+func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 	list, err := a.hostContainers(ctx, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var holders []containertypes.Summary
 	var adopted []*container
@@ -288,7 +295,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 			continue
 		case kindNetfilter:
 			if err := a.removeContainer(ctx, summary.ID); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
@@ -307,7 +314,7 @@ func (a *Agent) adopt(ctx context.Context) error {
 			}
 			l, err := c.listenLink(ctx)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			c.link, c.started = l, true
 			a.gpus.hold(c.id, parseGPULabel(summary.Labels[labelGPUs]))
@@ -361,23 +368,34 @@ func (a *Agent) adopt(ctx context.Context) error {
 	for _, h := range holders {
 		if a.lookup(h.Labels[labelContainer]) == nil {
 			if err := a.removeContainer(ctx, h.ID); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if err := a.volumes.adopt(ctx, list); err != nil {
-		return err
+		return nil, err
 	}
 	entries, err := os.ReadDir(filepath.Join(a.cfg.StateDir, "containers"))
 	if err != nil {
-		return fmt.Errorf("list container directories: %w", err)
+		return nil, fmt.Errorf("list container directories: %w", err)
 	}
 	for _, entry := range entries {
 		if a.lookup(entry.Name()) == nil {
 			_ = os.RemoveAll(filepath.Join(a.cfg.StateDir, "containers", entry.Name()))
 		}
 	}
-	return nil
+	return adopted, nil
+}
+
+// awaitRelinked returns once every adopted container's supervisor has linked
+// again and said whether it serves, or after relinkWait. Until then a
+// request for one would be refused although the server holds it ready; held
+// back, the request waits at the edge for this agent's streams instead.
+func awaitRelinked(ctx context.Context, adopted []*container) {
+	ctx, cancel := context.WithTimeout(ctx, relinkWait)
+	defer cancel()
+	for slices.ContainsFunc(adopted, (*container).relinking) && hostproto.Sleep(ctx, relinkPoll) {
+	}
 }
 
 func networkMode(c *container) containertypes.NetworkMode {
