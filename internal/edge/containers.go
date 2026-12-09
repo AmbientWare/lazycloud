@@ -77,7 +77,6 @@ func (e *Edge) applyLocked(ws *workloadState, read uint64, rows []execution.Read
 	for _, row := range rows {
 		id := uuid.UUID(row.Container)
 		if old := ws.containers[id]; old != nil {
-			old.avoid = time.Time{}
 			next[id] = old
 			continue
 		}

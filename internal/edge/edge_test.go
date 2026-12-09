@@ -90,17 +90,40 @@ func (s *answeringStream) Recv() (*hostproto.ForwardUp, error) {
 func connectHost(t *testing.T, e *Edge, host uuid.UUID) <-chan string {
 	t.Helper()
 	heads := make(chan string, 16)
+	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
+		return &answeringStream{ctx: t.Context(), heads: heads}
+	})
+	return heads
+}
+
+// parkStreams keeps one stream of host from next parked at the edge.
+func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func() hostproto.HostData_ForwardServer) {
+	t.Helper()
 	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for t.Context().Err() == nil {
-			_ = s.Forward(&answeringStream{ctx: t.Context(), heads: heads})
+			_ = s.Forward(next())
 		}
 	}()
 	t.Cleanup(func() { <-done })
 	testkit.Eventually(t, "the host parks a stream", func() bool { return e.hosts.connected(host) })
-	return heads
+}
+
+// restartingStream is one host stream of an agent that refuses its
+// containers as not running until back, as while it restarts, then answers.
+type restartingStream struct {
+	answeringStream
+	back time.Time
+}
+
+func (s *restartingStream) Recv() (*hostproto.ForwardUp, error) {
+	if s.answered == 0 && time.Now().Before(s.back) {
+		s.answered = 2
+		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"), nil
+	}
+	return s.answeringStream.Recv()
 }
 
 // routedWorkload inserts an ASGI workload answering on subdomain with
@@ -168,6 +191,24 @@ func TestLatestFallsBackOnlyToAnOlderRelease(t *testing.T) {
 	}
 	if got := served("rolledback-0123abcd"); got != "" {
 		t.Fatalf("rolled back to v1, latest was served by the v2 container %s", got)
+	}
+}
+
+func TestARequestOutlastsAContainerBrieflyNotRunningOnItsRestartingHost(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	routedWorkload(t, pool, host, "web-0123abcd", 1, 1)
+	go func() { _ = e.Run(t.Context()) }()
+	heads := make(chan string, 2*maxForwardTries)
+	back := time.Now().Add(time.Second)
+	parkStreams(t, e, host, func() hostproto.HostData_ForwardServer {
+		return &restartingStream{answeringStream: answeringStream{ctx: t.Context(), heads: heads}, back: back}
+	})
+
+	if code := get(t.Context(), e, "web-0123abcd"); code != http.StatusOK {
+		t.Fatalf("a request while the host's agent restarted for a second answered %d; want it served once the container is back", code)
 	}
 }
 

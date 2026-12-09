@@ -196,6 +196,7 @@ type Agent struct {
 	http            *http.Client
 	gpus            gpuPool
 	metadata        *imds.Client
+	data            *dataLink
 	updatable       bool
 	committed       chan struct{}
 	clock           sleepClock
@@ -418,7 +419,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a.goOwned(a.pods.reconcile)
 	a.goOwned(a.pods.keepUsed)
-	if err := a.adopt(ctx); err != nil {
+	adopted, err := a.adopt(ctx)
+	if err != nil {
 		return err
 	}
 	if err := a.replaceSnapshotter(ctx); err != nil {
@@ -438,8 +440,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a.goOwned(a.pruneExited)
 	a.goOwned(func(ctx context.Context) { a.layers.refreshLoop(ctx, a.log) })
-	data := &dataLink{a: a, client: a.pods.client}
-	a.goOwned(data.run)
+	a.data = &dataLink{a: a, client: a.pods.client, quiet: make(chan struct{}, 1)}
+	a.goOwned(func(ctx context.Context) {
+		awaitRelinked(ctx, adopted)
+		a.data.run(ctx)
+	})
 	a.goOwned(a.sampleUsage)
 	a.goOwned(a.releaseLoop)
 	if cfg.TraceSocket != "" {
