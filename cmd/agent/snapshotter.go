@@ -22,7 +22,6 @@ import (
 
 const (
 	containerdConfig = "/etc/containerd/config.toml"
-	dockerConfig     = "/etc/docker/daemon.json"
 	minDockerMajor   = 25
 )
 
@@ -85,7 +84,7 @@ func installSnapshotter(executable string, databaseHost bool, out io.Writer) err
 	if err != nil {
 		return err
 	}
-	dockerChanged, err := setDockerStorage(dockerConfig, databaseHost)
+	dockerChanged, err := setDockerStorage(layersource.DockerConfig, databaseHost)
 	if err != nil {
 		return err
 	}
@@ -127,7 +126,7 @@ func addContainerdProxy(path string) (bool, error) {
 }
 
 func setDockerStorage(path string, databaseHost bool) (bool, error) {
-	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant dockerConfig.
+	current, err := os.ReadFile(path) //nolint:gosec // Callers pass the constant layersource.DockerConfig.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("read Docker configuration: %w", err)
 	}

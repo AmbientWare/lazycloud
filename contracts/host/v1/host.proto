@@ -654,10 +654,11 @@ message PodWorkload {
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
 // LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
-// LAZYCLOUD_DATABASE_STANDBY (1 or 0), LAZYCLOUD_DATABASE_REBUILD (1 or 0),
-// LAZYCLOUD_DATABASE_ENGINE_PASSWORD, LAZYCLOUD_DATABASE_REPLICATION_PASSWORD
-// and LAZYCLOUD_DATABASE_CREDENTIALS, one "username access verifier" line per
-// credential, and gives status and apply the same variables.
+// LAZYCLOUD_DATABASE_STANDBY (1 or 0) and LAZYCLOUD_DATABASE_REBUILD (1 or
+// 0), and gives status and apply the same variables. Each reads the
+// directive's secrets from its standard input, which no environment holds:
+// the engine password, the replication password, then one "username access
+// verifier id" line per credential.
 // The command starts as root and runs the engine as engine_uid. The agent
 // names engine_uid "engine" and platform_uid "lazycloud" in the container's
 // /etc/passwd and /etc/group, which hold no other users but root and nobody,

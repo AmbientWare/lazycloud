@@ -88,6 +88,9 @@ func (c *container) attachBlockVolume(ctx context.Context, spec *hostproto.Block
 	if err := c.confirmBlockVolume(); err != nil {
 		return mount.Mount{}, err
 	}
+	if err := ownBlockVolume(mountpoint); err != nil {
+		return mount.Mount{}, err
+	}
 	if err := c.reportBlockVolumeMounted(ctx, held); err != nil {
 		return mount.Mount{}, err
 	}
@@ -291,9 +294,6 @@ func prepareBlockFilesystem(ctx context.Context, device string, formatAllowed bo
 // A new ext4 filesystem has lost+found at its root, which a database engine
 // refuses as a data directory, so the engine's directory is made with the
 // filesystem and a format that did not finish leaves no half-made volume.
-// The root and that directory belong to the host id container root maps
-// to: a file the host's root owns belongs to no one inside the container,
-// whose root could then neither use it nor hand it to the engine.
 func formatBlockVolume(ctx context.Context, device string) error {
 	seed, err := os.MkdirTemp("", "lazycloud-block-volume-")
 	if err != nil {
@@ -303,19 +303,48 @@ func formatBlockVolume(ctx context.Context, device string) error {
 	if err := os.Chmod(seed, 0o755); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
-	data := filepath.Join(seed, blockDataDir)
-	if err := os.Mkdir(data, 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(seed, blockDataDir), 0o700); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
-	root := int(hostproto.DatabaseRemapRoot)
-	if err := os.Chown(data, root, root); err != nil {
-		return fmt.Errorf("format the block volume: %w", err)
-	}
-	options := fmt.Sprintf("nodiscard,root_owner=%d:%d", root, root)
-	if _, _, err := blockTool(ctx, "mkfs.ext4", "-q", "-E", options, "-d", seed, device); err != nil {
+	if _, _, err := blockTool(ctx, "mkfs.ext4", "-q", "-E", "nodiscard", "-d", seed, device); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
 	return nil
+}
+
+// ownBlockVolume gives the volume's root, and its engine directory when no
+// id inside the container owns it, to the host id container root maps to,
+// however the volume was made: a file whose owner the container does not
+// map belongs to no one in there, so its root could neither use it nor hand
+// it to the engine. Owners the container maps stay, the engine's among them.
+func ownBlockVolume(mountpoint string) error {
+	root := int(hostproto.DatabaseRemapRoot)
+	for _, dir := range []string{mountpoint, filepath.Join(mountpoint, blockDataDir)} {
+		var stat unix.Stat_t
+		err := unix.Lstat(dir, &stat)
+		switch {
+		case errors.Is(err, unix.ENOENT) && dir != mountpoint:
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				return fmt.Errorf("create the block volume's engine directory: %w", err)
+			}
+		case err != nil:
+			return fmt.Errorf("stat %s: %w", dir, err)
+		case stat.Mode&unix.S_IFMT != unix.S_IFDIR:
+			return fmt.Errorf("%s on the block volume is not a directory", dir)
+		case dir != mountpoint && mapped(stat.Uid) && mapped(stat.Gid):
+			continue
+		case stat.Uid == hostproto.DatabaseRemapRoot && stat.Gid == hostproto.DatabaseRemapRoot:
+			continue
+		}
+		if err := os.Lchown(dir, root, root); err != nil {
+			return fmt.Errorf("give %s to container root: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+func mapped(id uint32) bool {
+	return id >= hostproto.DatabaseRemapRoot && id-hostproto.DatabaseRemapRoot < hostproto.DatabaseRemapIDs
 }
 
 func deviceNumber(device string) (string, error) {

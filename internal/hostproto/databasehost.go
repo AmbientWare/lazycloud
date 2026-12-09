@@ -1,8 +1,17 @@
 package hostproto
 
+import "os"
+
 // DatabaseHostEnv set to 1 in the agent's and the snapshotter's units makes
 // a host a database pool host.
 const DatabaseHostEnv = "LAZYCLOUD_DATABASE_HOST"
+
+// DatabaseHost reports whether DatabaseHostEnv makes this a database pool
+// host.
+func DatabaseHost() bool {
+	v := os.Getenv(DatabaseHostEnv)
+	return v == "1" || v == "true"
+}
 
 // A database pool host's Docker runs every container in a user namespace:
 // container id n is host id DatabaseRemapRoot+n for n below

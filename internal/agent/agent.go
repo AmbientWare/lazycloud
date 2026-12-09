@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -516,7 +517,10 @@ func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 
 // remapCheck requires a database host's Docker to run containers in the user
 // namespace hostproto.DatabaseRemapRoot describes; Docker names its data
-// directory after the ids it maps root to.
+// directory after the ids it maps root to. Remapped, Docker also moves its
+// images to a containerd namespace of their own unless its configuration
+// keeps the one the agent and snapshotter read; Docker before 27 reports
+// neither namespace.
 func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
 	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping"
 	info, err := docker.Info(ctx, client.InfoOptions{})
@@ -526,6 +530,12 @@ func remapCheck(ctx context.Context, docker *client.Client) *hostproto.Preflight
 	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
 	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
 		return check("userns-remap", false, fmt.Sprintf("Docker does not map container root to host id %d", hostproto.DatabaseRemapRoot), remediation)
+	}
+	var config struct {
+		Namespace string `json:"containerd-namespace"`
+	}
+	if data, err := os.ReadFile(layersource.DockerConfig); err != nil || json.Unmarshal(data, &config) != nil || config.Namespace != layersource.DockerNamespace {
+		return check("userns-remap", false, "Docker does not keep its containers in containerd namespace "+layersource.DockerNamespace, remediation)
 	}
 	return check("userns-remap", true, fmt.Sprintf("Docker maps container root to host id %d", hostproto.DatabaseRemapRoot), "")
 }

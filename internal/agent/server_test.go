@@ -808,8 +808,17 @@ func (s *hostServer) blockGrant(container string) (blockGrant, error) {
 }
 
 func (s *hostServer) databaseDirective() *hostproto.DatabaseNodeDirective {
-	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY}
+	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY, Secrets: &hostproto.DatabaseNodeSecrets{
+		EnginePassword: testEnginePassword, ReplicationPassword: testReplicationPassword,
+		Credentials: []*hostproto.DatabaseCredential{{Username: "postgres", Access: hostproto.DatabaseAccess_DATABASE_ACCESS_ADMIN, Verifier: testVerifier, Id: "test"}},
+	}}
 }
+
+const (
+	testEnginePassword      = "TESTENGINEPASSWORD"
+	testReplicationPassword = "TESTREPLICATIONPASSWORD"
+	testVerifier            = "TESTVERIFIER"
+)
 
 func (s *hostServer) DatabaseNode(ctx context.Context, r *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
 	s.mu.Lock()

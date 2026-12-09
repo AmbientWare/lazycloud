@@ -47,6 +47,7 @@ func TestADatabaseContainersRootHoldsNoPrivilegeOverTheHostOrAnotherDatabase(t *
 		pod := databasePod("sh", "-c", `chown engine:engine /data/data && exec setpriv --reuid=engine --regid=engine --clear-groups sh -c '
 umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep 600' `+d.secret)
 		pod.GetDatabaseNode().EngineUid = d.engine
+		pod.GetDatabaseNode().Status = []string{"sh", "-c", `head -n 1 > /tmp/status-stdin; tr '\0' '\n' < /proc/$$/environ > /tmp/status-environ; echo role=primary`}
 		command := e.podCommand(pod)
 		command.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 		d.id = command.GetStart().GetContainerId()
@@ -56,9 +57,9 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		})
 		session.send(t, command)
 		session.phase(t, d.id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-		session.await(t, "the engine writing its secret", func() bool {
-			out, err := dockerExec(t, d.id, "cat /data/data/secret")
-			return err == nil && out == d.secret
+		session.await(t, "the engine writing its secret and status reading the node's", func() bool {
+			out, err := dockerExec(t, d.id, "cat /data/data/secret /tmp/status-stdin")
+			return err == nil && out == d.secret+"\n"+testEnginePassword
 		})
 	}
 	databases := []*database{
@@ -101,7 +102,7 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		{name: "the root filesystem is read-only", script: "touch /usr/planted", fails: true, want: "Read-only file system"},
 		{name: "/tmp is writable", script: "touch /tmp/written && echo ok", want: "ok"},
 		{name: "the egress filter cannot be replaced", script: containerSupervisor + ` netfilter "{\"interfaces\": [\"$(cat /sys/class/net/eth0/address)\"], \"policy\": {\"block\": false}}"`, fails: true, want: "not permitted"},
-		{name: "another database's volume is out of reach", script: "cat /proc/*/root/data/data/secret 2>/dev/null | sort -u", want: first.secret},
+		{name: "the host's volumes are out of reach", script: "ls " + filepath.Join(e.stateDir, "block-volumes", "mounts", second.id), fails: true, want: "No such file"},
 	} {
 		out, err := dockerExec(t, first.id, c.script)
 		switch {
@@ -110,6 +111,35 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		case !c.fails && (err != nil || strings.Join(strings.Fields(out), " ") != strings.Join(strings.Fields(c.want), " ")):
 			t.Errorf("%s: %q gave %q (%v), want %q", c.name, c.script, out, err, c.want)
 		}
+	}
+
+	status, err := dockerExec(t, first.id, "cat /tmp/status-environ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environments := []string{status}
+	top, err := e.docker.ContainerTop(t.Context(), dockerName(first.id), client.ContainerTopOptions{Arguments: []string{"-o", "pid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, process := range top.Processes {
+		environ, err := os.ReadFile("/proc/" + process[0] + "/environ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		environments = append(environments, string(environ))
+	}
+	for _, environ := range environments {
+		for _, secret := range []string{testEnginePassword, testReplicationPassword, testVerifier} {
+			if strings.Contains(environ, secret) {
+				t.Errorf("a database container's process holds a secret in its environment: %q", environ)
+			}
+		}
+	}
+
+	out, err := exec.CommandContext(t.Context(), "docker", "exec", "-u", strconv.Itoa(int(first.engine)), dockerName(second.id), "cat", "/data/data/secret").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Permission denied") {
+		t.Errorf("one database's engine uid read another's volume: %s (%v)", out, err)
 	}
 
 	session.send(t, stopCommand(second.id, 0))

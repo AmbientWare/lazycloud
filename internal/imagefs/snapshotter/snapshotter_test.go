@@ -180,7 +180,8 @@ func TestLazyLayerServesItsFiles(t *testing.T) {
 		{hdr: tar.Header{Name: "etc/hostname", Typeflag: tar.TypeReg, Mode: 0o644, Uid: 1234, Gid: 5678,
 			PAXRecords: map[string]string{"SCHILY.xattr.user.note": "kept"}}, body: []byte("lazy\n")},
 		{hdr: tar.Header{Name: "bin/", Typeflag: tar.TypeDir, Mode: 0o755}},
-		{hdr: tar.Header{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o4755}, body: tool},
+		{hdr: tar.Header{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o4755,
+			PAXRecords: map[string]string{"SCHILY.xattr.trusted.overlay.redirect": "/data/weights", "SCHILY.xattr.user.tool": "kept"}}, body: tool},
 		{hdr: tar.Header{Name: "bin/tool2", Typeflag: tar.TypeLink, Linkname: "bin/tool"}},
 		{hdr: tar.Header{Name: "bin/sh", Typeflag: tar.TypeSymlink, Linkname: "tool"}},
 		{hdr: tar.Header{Name: "data/weights", Typeflag: tar.TypeReg, Mode: 0o600, Uid: os.Getuid()}, body: weights},
@@ -272,6 +273,14 @@ func TestLazyLayerServesItsFiles(t *testing.T) {
 	}
 	if _, err := unix.Lgetxattr(filepath.Join(dir, "etc"), opaqueXattr, marker); !errors.Is(err, unix.ENODATA) {
 		t.Fatalf("a plain directory's %s: %v", opaqueXattr, err)
+	}
+	toolPath := filepath.Join(dir, "bin", "tool")
+	if _, err := unix.Lgetxattr(toolPath, "trusted.overlay.redirect", marker); !errors.Is(err, unix.ENODATA) {
+		t.Fatalf("a layer's overlay redirect reached the kernel: %v", err)
+	}
+	names := make([]byte, 256)
+	if n, err := unix.Llistxattr(toolPath, names); err != nil || string(names[:n]) != "user.tool\x00" {
+		t.Fatalf("bin/tool lists xattrs %q (%v), want only user.tool", names[:max(n, 0)], err)
 	}
 	if fetched := transport.requests.Load() - pulled; fetched != int64(len(l.index.Frames)) {
 		t.Fatalf("reading every file made %d store requests for %d frames", fetched, len(l.index.Frames))

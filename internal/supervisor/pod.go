@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -114,7 +115,7 @@ type podCommand struct {
 	finish    func()
 }
 
-func (s *Supervisor) startPodCommand(ctx context.Context, pod *hostproto.PodProcess, env []string) (*podCommand, error) {
+func (s *Supervisor) startPodCommand(ctx context.Context, pod *hostproto.PodProcess, env []string, stdin io.Reader) (*podCommand, error) {
 	command := pod.GetCommand()
 	out := &slot{sup: s, buf: make([]byte, readChunk)}
 	var pipes []*outputPipe
@@ -144,7 +145,7 @@ func (s *Supervisor) startPodCommand(ctx context.Context, pod *hostproto.PodProc
 	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = pod.GetWorkingDirectory()
-	cmd.Env = env
+	cmd.Env, cmd.Stdin = env, stdin
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	err := s.children.start(cmd)
@@ -193,11 +194,11 @@ func podStopGrace(pod *hostproto.PodProcess) time.Duration {
 }
 
 func (s *Supervisor) runPodCommand(ctx context.Context, pod *hostproto.PodProcess, stop unix.Signal, node *databaseNode, directive *hostproto.DatabaseNodeDirective, rebuild bool) (podNext, error) {
-	env := containerEnvironment()
+	env, stdin := containerEnvironment(), io.Reader(nil)
 	if node != nil {
-		env = databaseEnvironment(directive, rebuild)
+		env, stdin = databaseEnvironment(directive, rebuild), databaseSecrets(directive)
 	}
-	run, err := s.startPodCommand(ctx, pod, env)
+	run, err := s.startPodCommand(ctx, pod, env, stdin)
 	if err != nil {
 		return podEnded, err
 	}

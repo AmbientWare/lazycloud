@@ -85,8 +85,9 @@ type Config struct {
 	// MetadataCopyUp copies up only a file's metadata when a container
 	// changes its owner, for Docker that remaps user namespaces: it chowns
 	// every file of a new container's root, which would otherwise copy the
-	// whole image into it. A layer could then redirect a file to another
-	// layer's, so it is only for hosts that run trusted images alone.
+	// whole image into it. overlayfs then follows redirect xattrs, which at
+	// most point a file at another of the same container's lower layers;
+	// lazy layers serve none.
 	MetadataCopyUp bool
 	HTTP           *http.Client
 	Logger         *slog.Logger

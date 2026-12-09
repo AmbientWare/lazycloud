@@ -45,6 +45,9 @@ const (
 	// snapshots and leases in.
 	ContainerdSocket = "/run/containerd/containerd.sock"
 	DockerNamespace  = "moby"
+	// DockerConfig is the Docker daemon's configuration, which keeps
+	// DockerNamespace on a host whose Docker remaps user namespaces.
+	DockerConfig = "/etc/docker/daemon.json"
 	// Binary is the snapshotter the host runs, a copy of the Executable of
 	// an agent release outside the releases, which updates prune; Unit is
 	// its systemd unit.

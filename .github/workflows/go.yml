@@ -207,6 +207,7 @@ jobs:
           deploy/local/install-snapshotter.sh --database-host
           docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run "$DATABASE_HOST_TESTS" -v ./internal/agent
+      - run: go test -tags hostruntime -run 'TestPostgresCredentials|TestValkeyCredentials|TestAValkeyCache' -v ./internal/databases
 
   # Cross-owner workflows against an agent on a runner set up as a host:
   # the platform images and the managed image convert for real and

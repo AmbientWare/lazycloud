@@ -58,6 +58,16 @@ const (
 	PlatformUID uint32 = 1 << 20
 )
 
+// The start script, status and apply read the node's secrets from their
+// standard input, which the supervisor fills: the engine password, the
+// replication password, then one credential per line. Unexported, they
+// reach no process's environment but that of a tool given one for its call.
+//
+//nolint:gosec // G101: a script that reads secrets, not one.
+const readSecrets = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
+exec < /dev/null
+`
+
 // Every platform session resets what a database or role setting could make
 // of it: a search path that resolves names to a tenant's objects, a role it
 // would act as, libraries it would load and limits that would end or refuse
@@ -164,13 +174,10 @@ primary | standby) ;;
 *) fail "unknown database role: $role" ;;
 esac
 epoch="${LAZYCLOUD_DATABASE_EPOCH:?the cluster epoch is not set}"
-password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}"
 [ -n "$password" ] || fail "the engine password was not given"
-replication="${LAZYCLOUD_DATABASE_REPLICATION_PASSWORD:-}"
 [ -n "$replication" ] || fail "the replication password was not given"
-owner=$(awk '$1 == "postgres" { print $3 }' <<< "${LAZYCLOUD_DATABASE_CREDENTIALS:-}")
+owner=$(awk '$1 == "postgres" { print $3 }' <<< "$credentials")
 [ -n "$owner" ] || fail "the database's default credential was not given"
-unset LAZYCLOUD_DATABASE_ENGINE_PASSWORD LAZYCLOUD_DATABASE_REPLICATION_PASSWORD LAZYCLOUD_DATABASE_CREDENTIALS
 rm -rf ` + stateDir + ` ` + postgresSocket + `
 install -d -m 0755 -o lazycloud -g lazycloud ` + stateDir + `
 install -d -m 0755 -o engine -g engine ` + postgresSocket + `
@@ -530,8 +537,9 @@ const postgresLocal = `"host=` + postgresSocket + ` port=@PORT@ user=` + engineU
 // A primary waits repl-diskless-sync-delay, 5 s unless told otherwise, for
 // more replicas to share the copy it sends; a database has one. A replica
 // resolves its primary's name each time it connects, so the name can be
-// pointed at another node, and loads the copy as it arrives instead of
-// writing it to disk first.
+// pointed at another node. A cache's files live in a /tmp far smaller than
+// its data, so a cache replica always loads the copy as it arrives, even
+// over data it already holds.
 //
 // While a replica takes and loads a full copy, its primary queues every
 // write for it and drops the replica once the queue passes
@@ -559,14 +567,10 @@ standby)
 	exit 78
 	;;
 esac
-password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}"
-replication="${LAZYCLOUD_DATABASE_REPLICATION_PASSWORD:-}"
 if [ -z "$password" ] || [ -z "$replication" ]; then
 	echo "lazycloud: the engine's passwords were not given" >&2
 	exit 78
 fi
-credentials="${LAZYCLOUD_DATABASE_CREDENTIALS:-}"
-unset LAZYCLOUD_DATABASE_ENGINE_PASSWORD LAZYCLOUD_DATABASE_REPLICATION_PASSWORD LAZYCLOUD_DATABASE_CREDENTIALS
 if ! printf '%s\n' "$credentials" | grep -q '^default '; then
 	echo "lazycloud: the database's default credential was not given" >&2
 	exit 78
@@ -599,8 +603,8 @@ conf=$(mktemp)
 	echo "repl-backlog-size $(( limit / 64 ))"
 	echo "client-output-buffer-limit replica $(( limit / 16 )) 0 0"
 	echo 'save ""'
+	echo "repl-diskless-sync yes"
 	echo "repl-diskless-sync-delay 0"
-	echo "repl-diskless-load on-empty-db"
 	if [ "$role" = standby ]; then
 		echo "replicaof $primary"
 		echo "masteruser ` + replicationUser + `"
@@ -615,6 +619,7 @@ exec setpriv --reuid=engine --regid=engine --clear-groups valkey-server "$conf"
 `
 
 const valkeyDurable = `	echo "dir @MOUNT@/data"
+	echo "repl-diskless-load on-empty-db"
 	echo "appendonly yes"
 	echo "appendfsync everysec"
 	echo "maxmemory-policy noeviction"
@@ -628,6 +633,7 @@ const valkeyDurable = `	echo "dir @MOUNT@/data"
 	chmod 0700 @MOUNT@/data`
 
 const valkeyCache = `	echo "dir /tmp"
+	echo "repl-diskless-load flush-before-load"
 	echo "appendonly no"
 	echo "maxmemory-policy allkeys-lru"`
 
@@ -664,7 +670,7 @@ if [ "$primary" = 1 ] && [ "${LAZYCLOUD_DATABASE_STANDBY:-0}" = 1 ]; then
 fi
 ` + postgresUpstream + `
 ` + postgresSlot + postgresOnPrimary + `
-state=$(PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
+state=$(PGPASSWORD="$password" psql -XAtqw -v ON_ERROR_STOP=1 -v barrier="$barrier" -v held="$held" \
 	-v primary="$primary" -v names="$names" -v upstream="$upstream" -v holds="$holds" ` + postgresLocal + ` <<'SQL'
 with engine as (
 	select pg_catalog.pg_is_in_recovery() as recovering,
@@ -700,7 +706,7 @@ printf '%s\n' "$state"
 `
 
 const postgresOnPrimary = `on_primary() {
-	PGPASSWORD="${LAZYCLOUD_DATABASE_REPLICATION_PASSWORD:-}" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 \
+	PGPASSWORD="$replication" timeout 3 psql -XAtqw -v ON_ERROR_STOP=1 \
 		"${upstream}user=` + replicationUser + ` dbname=` + platformDatabase + ` connect_timeout=2" -c "$1"
 }
 `
@@ -718,7 +724,7 @@ fi
 
 ` + postgresMark + `
 sql() {
-	PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
+	PGPASSWORD="$password" psql -XAtqw -v ON_ERROR_STOP=1 ` + postgresLocal + ` "$@"
 }
 
 ` + postgresCredentials + `
@@ -787,7 +793,7 @@ fi
 const postgresCredentials = `admin() {
 	local db=$1
 	shift
-	PGPASSWORD="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
+	PGPASSWORD="$password" PGDATABASE="$db" PGCONNECT_TIMEOUT=3 \
 		psql -XAtqw -v ON_ERROR_STOP=1 -h ` + postgresSocket + ` -p @PORT@ -U ` + engineUser + ` "$@"
 }
 
@@ -805,7 +811,7 @@ credentials() {
 			return 1
 		fi
 		values="${values:+$values, }('$name', '$access', '$verifier', '$id')"
-	done <<< "${LAZYCLOUD_DATABASE_CREDENTIALS:-}"
+	done <<< "$credentials"
 	if [ -z "$values" ]; then
 		echo "lazycloud: no credentials were given" >&2
 		return 1
@@ -868,7 +874,7 @@ SQL
 }
 `
 
-const valkeyStatus = `VALKEYCLI_AUTH="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:-}" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
+const valkeyStatus = `VALKEYCLI_AUTH="$password" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ info replication | tr -d '\r' |
 	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
 $1 == "role" { role = $2 == "master" ? "primary" : "standby" }
 $1 == "master_link_status" { connected = $2 == "up" }
@@ -891,7 +897,7 @@ END {
 // apply sends it whatever the engine runs as. ACL SETUSER keeps the
 // sessions of a user it changes and ACL DELUSER ends them.
 const valkeyApply = `set -eu
-password="${LAZYCLOUD_DATABASE_ENGINE_PASSWORD:?the password the node signs in with is not set}"
+: "${password:?the password the node signs in with is not set}"
 cli() {
 	VALKEYCLI_AUTH="$password" valkey-cli -e --user ` + engineUser + ` -h 127.0.0.1 -p @PORT@ "$@"
 }
@@ -902,7 +908,7 @@ standby)
 	primary_host="${LAZYCLOUD_DATABASE_PRIMARY_HOST:?the host of the primary is not set}"
 	primary_port="${LAZYCLOUD_DATABASE_PRIMARY_PORT:?the port of the primary is not set}"
 	cli config set masteruser ` + replicationUser + ` > /dev/null
-	printf '%s' "${LAZYCLOUD_DATABASE_REPLICATION_PASSWORD:?the replication password is not set}" | cli -x config set masterauth > /dev/null
+	printf '%s' "${replication:?the replication password is not set}" | cli -x config set masterauth > /dev/null
 	cli replicaof "$primary_host" "$primary_port" > /dev/null
 	;;
 esac
@@ -921,7 +927,7 @@ while read -r name access verifier _; do
 "
 	fi
 done <<CREDENTIALS
-${LAZYCLOUD_DATABASE_CREDENTIALS:-}
+$credentials
 CREDENTIALS
 while read -r name; do
 	if [ -n "$name" ] && ! printf '%s' "$kept" | grep -qx "$name"; then
@@ -929,7 +935,7 @@ while read -r name; do
 	fi
 done < ` + valkeyUsers + `
 printf '%s' "$kept" > ` + valkeyUsers + `
-if [ -n "${LAZYCLOUD_DATABASE_CREDENTIALS:-}" ]; then
+if [ -n "$credentials" ]; then
 	echo credentials_applied=1
 fi
 `
@@ -1052,7 +1058,9 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 		return Runtime{}, err
 	}
 	replace := strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount)
-	command := func(shell, script string) []string { return []string{shell, "-c", replace.Replace(script)} }
+	command := func(shell, script string) []string {
+		return []string{shell, "-c", readSecrets + replace.Replace(script)}
+	}
 	return Runtime{
 		Image: e.image, StopSignal: e.stopSignal,
 		Probe: command("sh", e.probe), Status: command(e.shell, e.status), Apply: command(e.shell, e.apply),
@@ -1063,14 +1071,14 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 func (e engine) start(durable bool) []string {
 	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port)}
 	if e.name == apitypes.Postgres {
-		return []string{e.shell, "-c", strings.NewReplacer(replace...).Replace(postgresStart)}
+		return []string{e.shell, "-c", readSecrets + strings.NewReplacer(replace...).Replace(postgresStart)}
 	}
 	persistence, percent := valkeyCache, valkeyCacheMemoryPercent
 	if durable {
 		persistence, percent = valkeyDurable, valkeyDurableMemoryPercent
 	}
 	script := strings.Replace(valkeyStart, "@PERSISTENCE@", persistence, 1)
-	return []string{e.shell, "-c", strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
+	return []string{e.shell, "-c", readSecrets + strings.NewReplacer(append(replace, "@MEMORY_PERCENT@", strconv.Itoa(percent))...).Replace(script)}
 }
 
 func hostOf(alias string) (string, error) {

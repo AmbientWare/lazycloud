@@ -48,7 +48,7 @@ type engineBox struct {
 	t                     *testing.T
 	e                     engine
 	prefix, network       string
-	passwd, group         string
+	dir, passwd, group    string
 	password, replication string
 	credentials           []testCredential
 }
@@ -103,7 +103,8 @@ func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	b.network = b.prefix + "-net"
 	b.mustDocker("network", "create", b.network)
 	t.Cleanup(func() { _, _ = b.docker("network", "rm", b.network) })
-	dir := t.TempDir()
+	b.dir = t.TempDir()
+	dir := b.dir
 	b.passwd, b.group = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
 	files := map[string]string{
 		b.passwd: fmt.Sprintf("root:x:0:0:root:/root:/bin/sh\nengine:x:%d:%d:engine:/nonexistent:/usr/sbin/nologin\n"+
@@ -163,8 +164,10 @@ func (b *engineBox) node(suffix string) *engineNode {
 	return n
 }
 
-func (n *engineNode) env() []string {
-	var lines []string
+// secrets is what the supervisor gives the start script, status and apply
+// on their standard input.
+func (n *engineNode) secrets() string {
+	lines := []string{n.b.password, n.b.replication}
 	for _, c := range n.b.credentials {
 		verifier, err := n.b.e.verifier(c.password)
 		if err != nil {
@@ -172,6 +175,10 @@ func (n *engineNode) env() []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s %s %s %s", c.name, c.access, verifier, c.id))
 	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func (n *engineNode) env() []string {
 	standby, host, port := "0", "", "0"
 	if n.standby {
 		standby = "1"
@@ -183,8 +190,6 @@ func (n *engineNode) env() []string {
 		"LAZYCLOUD_DATABASE_ROLE=" + n.role, "LAZYCLOUD_DATABASE_EPOCH=" + strconv.Itoa(n.epoch), "LAZYCLOUD_DATABASE_SYNC=0",
 		"LAZYCLOUD_DATABASE_STANDBY=" + standby, "LAZYCLOUD_DATABASE_REBUILD=1",
 		"LAZYCLOUD_DATABASE_PRIMARY_HOST=" + host, "LAZYCLOUD_DATABASE_PRIMARY_PORT=" + port,
-		"LAZYCLOUD_DATABASE_ENGINE_PASSWORD=" + n.b.password, "LAZYCLOUD_DATABASE_REPLICATION_PASSWORD=" + n.b.replication,
-		"LAZYCLOUD_DATABASE_CREDENTIALS=" + strings.Join(lines, "\n"),
 	}
 }
 
@@ -214,7 +219,12 @@ func (n *engineNode) run() {
 	for _, capability := range hostproto.DatabaseCapabilities() {
 		args = append(args, "--cap-add", capability)
 	}
-	args = append(append(args, envFlags(n.env())...), "--entrypoint", command[0], n.b.e.image, command[1], command[2])
+	secrets := filepath.Join(n.b.dir, n.name+"-secrets")
+	if err := os.WriteFile(secrets, []byte(n.secrets()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args = append(append(args, envFlags(n.env())...), "-v", secrets+":/run/lazycloud-secrets:ro", "--entrypoint", "sh", n.b.e.image,
+		"-c", `exec "$0" -c "$1" < /run/lazycloud-secrets`, command[0], command[2])
 	n.b.mustDocker(args...)
 	n.await("the engine to listen", func() error {
 		if out, err := n.root("grep -q ':" + strings.ToUpper(strconv.FormatInt(int64(n.b.e.port), 16)) + " ' /proc/net/tcp"); err != nil {
@@ -263,7 +273,10 @@ func (n *engineNode) runtime() Runtime {
 }
 
 func (n *engineNode) platform(command []string) (string, error) {
-	return n.execAs(strconv.Itoa(int(PlatformUID)), n.env(), command...)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(n.b.t.Context()), 3*time.Minute)
+	defer cancel()
+	args := append(append([]string{"exec", "-i", "-u", strconv.Itoa(int(PlatformUID))}, envFlags(n.env())...), n.name)
+	return dockerRun(ctx, n.secrets(), append(args, command...)...)
 }
 
 func (n *engineNode) status() (map[string]string, error) {
@@ -783,4 +796,44 @@ func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) 
 			}
 		}
 	})
+}
+
+// A cache keeps its files in a small /tmp, so a replica that already holds
+// data has to load a full copy as it arrives rather than from a file first.
+func TestAValkeyCacheStandbyHoldingDataTakesAFullCopyLargerThanItsTmp(t *testing.T) {
+	t.Parallel()
+	b := newEngineBox(t, apitypes.Valkey)
+	first, second := b.node("first"), b.node("second")
+	first.durable, second.durable = false, false
+	// Random values, which a copy cannot compress.
+	fill := func(n *engineNode, prefix string, mib int) {
+		script := fmt.Sprintf(`i=1; while [ $i -le %d ]; do
+			head -c 1048576 /dev/urandom | valkey-cli -e --user default -h 127.0.0.1 -p %d -x set %s$i > /dev/null || exit 1
+			i=$((i + 1))
+		done`, mib, b.e.port, prefix)
+		if out, err := n.execAs("0", []string{"VALKEYCLI_AUTH=" + b.credential("default").password}, "sh", "-c", script); err != nil {
+			t.Fatalf("%s: filling: %v: %s", n.name, err, out)
+		}
+	}
+	for _, n := range []*engineNode{first, second} {
+		n.direct("primary", 1, nil, false)
+		n.run()
+		n.mustApply()
+	}
+	tmp := int(hostproto.DatabaseTmpBytes >> 20)
+	fill(first, "first", 2*tmp)
+	fill(second, "second", tmp+tmp/2)
+
+	second.direct("standby", 1, first, false)
+	second.mustApply()
+	second.awaitState("the replica streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	if out, err := second.valkeyAs("default", "dbsize"); err != nil || out != strconv.Itoa(2*tmp) {
+		t.Errorf("the replica holds %s keys (%v), want %d", out, err, 2*tmp)
+	}
+	if out, err := second.valkeyAs("default", "exists", "second1"); err != nil || out != "0" {
+		t.Errorf("the replica kept its own data: exists %s (%v)", out, err)
+	}
+	if out, err := first.cli(engineUser, b.password, "info", "stats"); err != nil || !strings.Contains(out, "sync_full:1") {
+		t.Errorf("the primary sent no full copy: %v: %s", err, out)
+	}
 }
