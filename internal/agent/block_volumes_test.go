@@ -156,8 +156,13 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 					if err != nil || string(got) != kept {
 						t.Fatalf("the file written before the start reads %q: %v", got, err)
 					}
-				} else if info, err := os.Stat(filepath.Join(mountpoint, blockDataDir)); err != nil || !info.IsDir() {
-					t.Fatalf("a newly formatted volume has no data directory under its mount: %v", err)
+				} else {
+					for _, dir := range []string{mountpoint, filepath.Join(mountpoint, blockDataDir)} {
+						var stat unix.Stat_t
+						if err := unix.Stat(dir, &stat); err != nil || stat.Uid != hostproto.DatabaseRemapRoot || stat.Gid != hostproto.DatabaseRemapRoot {
+							t.Fatalf("a newly formatted volume's %s is owned by %d:%d (%v), want container root's %d", dir, stat.Uid, stat.Gid, err, hostproto.DatabaseRemapRoot)
+						}
+					}
 				}
 				inspect, err := e.docker.ContainerInspect(t.Context(), dockerName(id), client.ContainerInspectOptions{})
 				if err != nil || inspect.Container.HostConfig.Runtime != runtimeRunc {

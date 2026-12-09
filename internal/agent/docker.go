@@ -65,6 +65,11 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 
 const pidsLimit = 4096
 
+// hostUserNamespace keeps a helper that changes the host's netfilter rules
+// or mounts out of the user namespace a database host's Docker puts
+// containers in, where it would hold no privilege over the host.
+const hostUserNamespace containertypes.UsernsMode = "host"
+
 const (
 	runtimeRunc        = "runc"
 	runtimeRunsc       = "runsc"
@@ -125,15 +130,20 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: runtime, Target: containerRuntimeDir, ReadOnly: true})
 	}
 	mounts = append(mounts, cacheMounts...)
-	if spec.GetPod().GetDatabase() {
+	workingDir, user := containerWorkspace, ""
+	var capAdd, securityOpt []string
+	capDrop := []string{"NET_RAW"}
+	database := spec.GetPod().GetDatabase()
+	if database {
 		identity, err := c.databaseIdentity(spec.GetPod().GetDatabaseNode())
 		if err != nil {
 			return err
 		}
 		mounts = append(mounts, identity...)
+		mounts = append(mounts, mount.Mount{Type: mount.TypeTmpfs, Target: "/tmp", TmpfsOptions: &mount.TmpfsOptions{SizeBytes: hostproto.DatabaseTmpBytes, Mode: 0o1777}})
+		capDrop, capAdd = []string{"ALL"}, hostproto.DatabaseCapabilities()
+		securityOpt = append(securityOpt, "no-new-privileges")
 	}
-	workingDir, user := containerWorkspace, ""
-	var capAdd, securityOpt []string
 	if spec.GetPod().GetDevbox() {
 		// The supervisor binds the system directories into the root disk
 		// and switches into it, which takes root and CAP_SYS_ADMIN, and an
@@ -145,7 +155,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
 	}
 	privileged := false
-	capDrop := []string{"NET_RAW"}
 	if c.holdsRawSockets() {
 		capDrop = nil
 		// A Docker daemon needs mounts, cgroups and device nodes. Under
@@ -183,15 +192,16 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 			User:       user,
 		},
 		HostConfig: &containertypes.HostConfig{
-			NetworkMode: networkMode(c),
-			Runtime:     a.ociRuntimeOf(c),
-			Privileged:  privileged,
-			CapAdd:      capAdd,
-			CapDrop:     capDrop,
-			SecurityOpt: securityOpt,
-			Mounts:      append(mounts, binds...),
-			Resources:   resources,
-			StorageOpt:  a.diskLimit(spec.GetResources()),
+			NetworkMode:    networkMode(c),
+			Runtime:        a.ociRuntimeOf(c),
+			Privileged:     privileged,
+			CapAdd:         capAdd,
+			CapDrop:        capDrop,
+			SecurityOpt:    securityOpt,
+			ReadonlyRootfs: database,
+			Mounts:         append(mounts, binds...),
+			Resources:      resources,
+			StorageOpt:     a.diskLimit(spec.GetResources()),
 		},
 	}
 	id, err := a.createContainer(ctx, c.dockerName(), options)

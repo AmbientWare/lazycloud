@@ -57,6 +57,9 @@ and reaches the compose test stack on this machine, which must be up.
   test image is converted the first time a test uses it.
 - `acceptance ARGS` runs `deploy/local/acceptance.sh`, as CI's acceptance
   job does, with ARGS added to its `go test`.
+- `role database` sets the idle VM's Docker up as a database pool host's,
+  with containers in user namespaces, which the database host tests need
+  and other hosts' tests do not expect; `role general` sets it back.
 - `down` stops the VM; `reset` deletes it.
 
 The agent suite (`./internal/agent` with the `hostruntime` tag) and

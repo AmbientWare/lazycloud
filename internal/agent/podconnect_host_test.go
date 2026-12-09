@@ -1108,7 +1108,7 @@ func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
 			session := e.session()
 			pod := &hostproto.PodWorkload{Command: append([]string{"python3", "-c", databaseReach}, targets...)}
 			if tc.databaseHost {
-				pod.Database, pod.DatabaseNode = true, &hostproto.DatabaseNode{Status: []string{"true"}, Apply: []string{"true"}}
+				pod = databasePod(pod.GetCommand()...)
 			}
 			start := e.podCommand(pod)
 			id := start.GetStart().GetContainerId()

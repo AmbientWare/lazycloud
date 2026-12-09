@@ -3,7 +3,7 @@
 //
 //	lazycloud-agent join [flags]             run the agent
 //	lazycloud-agent install-service [flags]  run it as a systemd service
-//	lazycloud-agent install-snapshotter      install the host's snapshotter
+//	lazycloud-agent install-snapshotter [--database-host]  install the host's snapshotter
 //	lazycloud-agent --version
 //
 // Join flags default to LAZYCLOUD_* environment variables.
@@ -43,7 +43,8 @@ const usage = `usage:
   lazycloud-agent join [flags]             run the agent in the foreground
   lazycloud-agent install-service [flags]  install and start the agent as a systemd service
   lazycloud-agent install-snapshotter      install the snapshotter beside this executable and
-                                           point Docker at it; install-service does this too
+                                           point Docker at it; install-service does this too;
+                                           --database-host also remaps user namespaces
   lazycloud-agent --version                print the agent version
 
 Run "lazycloud-agent join -h" for the flags.
@@ -92,7 +93,7 @@ func run(args []string, logger *slog.Logger) int {
 		cfg.Logger = logger
 		return join(cfg)
 	case "install-snapshotter":
-		if err := installSnapshotterCommand(); err != nil {
+		if err := installSnapshotterCommand(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 1
 		}
@@ -174,7 +175,7 @@ func newJoinFlags(name string) *joinFlags {
 	f.StringVar(&cfg.RuntimeDir, "runtime-dir", envOr("LAZYCLOUD_RUNTIME_DIR", filepath.Join(release, "runtime")), "managed Python runtimes, one directory per version")
 	f.StringVar(&cfg.SupervisorPath, "supervisor", envOr("LAZYCLOUD_SUPERVISOR", filepath.Join(release, "supervisor")), "static supervisor binary mounted into containers")
 	f.StringVar(&cfg.OCIRuntime, "oci-runtime", envOr("LAZYCLOUD_OCI_RUNTIME", "runc"), "Docker runtime for workload containers (runsc in production)")
-	f.BoolVar(&cfg.DatabaseHost, "database-host", os.Getenv("LAZYCLOUD_DATABASE_HOST") == "1" || os.Getenv("LAZYCLOUD_DATABASE_HOST") == "true",
+	f.BoolVar(&cfg.DatabaseHost, "database-host", os.Getenv(hostproto.DatabaseHostEnv) == "1" || os.Getenv(hostproto.DatabaseHostEnv) == "true",
 		"this host runs managed databases and nothing else, under runc whatever -oci-runtime says")
 	f.BoolVar(&cfg.AllowPrivilegedDocker, "allow-privileged-docker", os.Getenv("LAZYCLOUD_ALLOW_PRIVILEGED_DOCKER") == "true",
 		"run docker_enabled containers privileged without runsc, which lets them escape to the host; only for trusted tenants")

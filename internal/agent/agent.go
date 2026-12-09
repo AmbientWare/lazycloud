@@ -287,6 +287,9 @@ func Run(ctx context.Context, cfg Config) error {
 	offered.capacity.DiskSlots = diskSlots(diskErr)
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
 	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker), dockerEnabled}, offered.checks...)
+	if cfg.DatabaseHost {
+		offered.checks = append(offered.checks, remapCheck(ctx, docker))
+	}
 	var metadata *imds.Client
 	if cfg.IMDSEndpoint != "" {
 		metadata = newIMDS(cfg.IMDSEndpoint)
@@ -509,6 +512,22 @@ func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 		return check("snapshotter", false, fmt.Sprintf("Docker's storage driver is %q, not %q", driver, layersource.Snapshotter), remediation)
 	}
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
+}
+
+// remapCheck requires a database host's Docker to run containers in the user
+// namespace hostproto.DatabaseRemapRoot describes; Docker names its data
+// directory after the ids it maps root to.
+func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping"
+	info, err := docker.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return check("userns-remap", false, "Docker's user namespace remapping is unknown: "+err.Error(), remediation)
+	}
+	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
+	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
+		return check("userns-remap", false, fmt.Sprintf("Docker does not map container root to host id %d", hostproto.DatabaseRemapRoot), remediation)
+	}
+	return check("userns-remap", true, fmt.Sprintf("Docker maps container root to host id %d", hostproto.DatabaseRemapRoot), "")
 }
 
 func (a *Agent) tracer() trace.Tracer {

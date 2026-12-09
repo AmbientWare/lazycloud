@@ -67,7 +67,8 @@ func run(args []string) int {
 		Root: layersource.Root, CacheDir: layersource.CacheDir, CacheBytes: hostproto.FrameCacheBytes,
 		ReserveBytes: reserve, Fetches: fetches, FillBytes: fillBytes, VolumeAddr: layersource.VolumeEndpoint,
 		PeerAddr: ":" + strconv.Itoa(hostproto.VolumePeerPort), LinkDir: layersource.VolumeLinkDir,
-		HTTP: &http.Client{Transport: transport}, Logger: logger, Tracer: tel.Tracer(),
+		MetadataCopyUp: os.Getenv(hostproto.DatabaseHostEnv) == "1",
+		HTTP:           &http.Client{Transport: transport}, Logger: logger, Tracer: tel.Tracer(),
 	}
 	err = snapshotter.Serve(ctx, cfg, layersource.Socket, func() {
 		logger.Info("serving", "socket", layersource.Socket)

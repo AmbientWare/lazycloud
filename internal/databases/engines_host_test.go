@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -207,7 +208,12 @@ func (n *engineNode) run() {
 	n.stop()
 	command := n.b.e.start(n.durable)
 	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
-		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro"}
+		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
+		"--read-only", "--tmpfs", fmt.Sprintf("/tmp:size=%d,mode=1777", hostproto.DatabaseTmpBytes),
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+	for _, capability := range hostproto.DatabaseCapabilities() {
+		args = append(args, "--cap-add", capability)
+	}
 	args = append(append(args, envFlags(n.env())...), "--entrypoint", command[0], n.b.e.image, command[1], command[2])
 	n.b.mustDocker(args...)
 	n.await("the engine to listen", func() error {

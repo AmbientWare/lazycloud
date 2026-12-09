@@ -531,7 +531,7 @@ func TestAPoolHostLaunchesAsAnArm64DatabaseHost(t *testing.T) {
 	t.Parallel()
 	size := compute.DatabaseSizes()[0]
 	typ := smallestPoolType(t, size)
-	const setting = "LAZYCLOUD_DATABASE_HOST=1"
+	const setting = "--database-host"
 	userData := func(t *testing.T, call ec2fake.Call) string {
 		t.Helper()
 		data, err := base64.StdEncoding.DecodeString(call.Form.Get("UserData"))
@@ -571,8 +571,8 @@ func TestAPoolHostLaunchesAsAnArm64DatabaseHost(t *testing.T) {
 			t.Errorf("launch %v, want an on-demand %s from the arm64 image in the volume's zone", call.Form, typ.Name)
 		}
 		data := userData(t, call)
-		if set, install := strings.Index(data, setting), strings.Index(data, "/install/agent"); set < 0 || install < set {
-			t.Errorf("user data does not set %s before the agent installs:\n%s", setting, data)
+		if !strings.Contains(data, setting) {
+			t.Errorf("user data does not install the agent with %s:\n%s", setting, data)
 		}
 		plain := calls[other.String()]
 		if strings.Contains(userData(t, plain), setting) || ec2fake.InstanceTags(plain.Form)["lazycloud:database-pool"] != "" ||

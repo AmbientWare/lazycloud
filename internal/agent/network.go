@@ -297,6 +297,7 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode: containertypes.NetworkMode("container:" + c.networkTarget()),
+			UsernsMode:  hostUserNamespace,
 			CapDrop:     []string{"ALL"},
 			CapAdd:      []string{"NET_ADMIN"},
 			SecurityOpt: []string{"no-new-privileges"},

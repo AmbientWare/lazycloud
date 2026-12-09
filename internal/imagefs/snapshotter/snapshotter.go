@@ -82,9 +82,15 @@ type Config struct {
 	// <workspace>/<volume>/<path> for workloads to open in place of the
 	// mount's file. Empty links none.
 	LinkDir string
-	HTTP    *http.Client
-	Logger  *slog.Logger
-	Tracer  oteltrace.Tracer
+	// MetadataCopyUp copies up only a file's metadata when a container
+	// changes its owner, for Docker that remaps user namespaces: it chowns
+	// every file of a new container's root, which would otherwise copy the
+	// whole image into it. A layer could then redirect a file to another
+	// layer's, so it is only for hosts that run trusted images alone.
+	MetadataCopyUp bool
+	HTTP           *http.Client
+	Logger         *slog.Logger
+	Tracer         oteltrace.Tracer
 }
 
 type snapshotter struct {
@@ -126,7 +132,11 @@ func newSnapshotter(ctx context.Context, cfg Config) (*snapshotter, error) {
 		cancel()
 		return nil, fmt.Errorf("open snapshot metadata: %w", err)
 	}
-	ov, err := overlay.NewSnapshotter(cfg.Root, overlay.WithMetaStore(ms))
+	options := []overlay.Opt{overlay.WithMetaStore(ms)}
+	if cfg.MetadataCopyUp {
+		options = append(options, overlay.WithMountOptions([]string{"metacopy=on"}))
+	}
+	ov, err := overlay.NewSnapshotter(cfg.Root, options...)
 	if err != nil {
 		cancel()
 		_ = ms.Close()

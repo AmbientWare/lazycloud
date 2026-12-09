@@ -7,7 +7,7 @@
 # reaches the compose test stack on this machine through forwards, so
 # `docker compose -f compose.test.yaml up -d --wait` serves it too.
 #
-# Usage: deploy/local/test-vm.sh up|test|acceptance|down|reset
+# Usage: deploy/local/test-vm.sh up|test|acceptance|role|down|reset
 #   up                download Lima and the image into the main checkout's
 #                     .lazycloud/, create or start the VM, set it up once,
 #                     mark it a host-test machine and install this tree's
@@ -15,6 +15,9 @@
 #   test ARGS         go test ARGS as root in this tree
 #   acceptance ARGS   acceptance.sh prepare here, then acceptance.sh run
 #                     ARGS as root in the VM
+#   role ROLE         set the idle VM's Docker up as a database pool host's
+#                     (database), whose tests need it, or as any other
+#                     host's (general)
 #   down              stop the VM
 #   reset             delete the VM
 #
@@ -131,7 +134,22 @@ mountType: virtiofs"
     deploy/local/acceptance.sh prepare
     run deploy/local/acceptance.sh run "$@"
     ;;
+  role)
+    ready
+    case "${2:-}" in
+      database) flag=--database-host ;;
+      general) flag= ;;
+      *) echo "usage: $0 role database|general" >&2; exit 2 ;;
+    esac
+    if [ -n "$(shell docker ps --quiet)" ]; then
+      echo "the test VM runs containers; its Docker changes role only while idle" >&2
+      exit 1
+    fi
+    shell systemctl stop lazycloud-snapshotter 2>/dev/null || true
+    # shellcheck disable=SC2086 # no flag is no word
+    run deploy/local/install-snapshotter.sh $flag
+    ;;
   down) stop_vm ;;
   reset) delete_vm ;;
-  *) echo "usage: $0 up|test|acceptance|down|reset" >&2; exit 2 ;;
+  *) echo "usage: $0 up|test|acceptance|role|down|reset" >&2; exit 2 ;;
 esac

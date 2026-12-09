@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
+
 	"slices"
 	"strings"
 	"sync"
@@ -674,12 +674,13 @@ func (c *Compute) launchTarget(ctx context.Context, h ClaimHostActionsRow) (laun
 	return launchTarget{account: acct, network: network}, nil
 }
 
-const databaseHostDropIn = "/etc/systemd/system/lazycloud-agent.service.d/database-host.conf"
-
 func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, architecture string, databaseHost bool) string {
 	args := append(c.installArgs(release.Version), "--cloud-host-id", hostproto.ShellQuote(host.String()), "--background")
 	if digest, ok := release.SHA256[architecture]; ok {
 		args = append(args, "--agent-sha256", hostproto.ShellQuote(digest))
+	}
+	if databaseHost {
+		args = append(args, "--database-host")
 	}
 	lines := []string{
 		"#!/bin/sh",
@@ -687,12 +688,6 @@ func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, architecture s
 		"exec >>/var/log/lazycloud-bootstrap.log 2>&1",
 		"command -v docker >/dev/null 2>&1 || dnf install -y docker",
 		"systemctl enable --now docker",
-	}
-	if databaseHost {
-		lines = append(lines,
-			"mkdir -p "+path.Dir(databaseHostDropIn),
-			`printf '[Service]\nEnvironment=LAZYCLOUD_DATABASE_HOST=1\n' >`+databaseHostDropIn,
-		)
 	}
 	return strings.Join(append(lines,
 		"curl -fsSL --retry 10 --retry-connrefused "+hostproto.ShellQuote(c.config.InstallURL+"/install/agent")+" | sh -s -- "+strings.Join(args, " "),

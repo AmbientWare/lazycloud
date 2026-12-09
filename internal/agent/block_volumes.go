@@ -291,6 +291,9 @@ func prepareBlockFilesystem(ctx context.Context, device string, formatAllowed bo
 // A new ext4 filesystem has lost+found at its root, which a database engine
 // refuses as a data directory, so the engine's directory is made with the
 // filesystem and a format that did not finish leaves no half-made volume.
+// The root and that directory belong to the host id container root maps
+// to: a file the host's root owns belongs to no one inside the container,
+// whose root could then neither use it nor hand it to the engine.
 func formatBlockVolume(ctx context.Context, device string) error {
 	seed, err := os.MkdirTemp("", "lazycloud-block-volume-")
 	if err != nil {
@@ -300,10 +303,16 @@ func formatBlockVolume(ctx context.Context, device string) error {
 	if err := os.Chmod(seed, 0o755); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
-	if err := os.Mkdir(filepath.Join(seed, blockDataDir), 0o700); err != nil {
+	data := filepath.Join(seed, blockDataDir)
+	if err := os.Mkdir(data, 0o700); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
-	if _, _, err := blockTool(ctx, "mkfs.ext4", "-q", "-E", "nodiscard", "-d", seed, device); err != nil {
+	root := int(hostproto.DatabaseRemapRoot)
+	if err := os.Chown(data, root, root); err != nil {
+		return fmt.Errorf("format the block volume: %w", err)
+	}
+	options := fmt.Sprintf("nodiscard,root_owner=%d:%d", root, root)
+	if _, _, err := blockTool(ctx, "mkfs.ext4", "-q", "-E", options, "-d", seed, device); err != nil {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
 	return nil
