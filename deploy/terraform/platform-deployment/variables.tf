@@ -39,9 +39,9 @@ variable "planetscale_organization" {
 }
 
 variable "planetscale_cluster_size" {
-  description = "Cluster size of the branch. PS_10_AWS_ARM is the smallest production size in AWS; the provider rejects the SKU spelling without the suffix."
+  description = "Cluster size of the branch. PS_10_AWS_ARM (1 GiB) ends our sessions with 57P01 while databases are created; the provider rejects the SKU spelling without the suffix."
   type        = string
-  default     = "PS_10_AWS_ARM"
+  default     = "PS_20_AWS_ARM"
 }
 
 variable "planetscale_region" {
