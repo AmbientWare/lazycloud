@@ -1009,3 +1009,96 @@ func TestContainersOnOneHostExchangeNoFrameAcrossTheBridge(t *testing.T) {
 		return heard == "gateway answered other silent" && !arrived && !routed
 	})
 }
+
+const databaseReach = `
+import socket, sys, time
+while "primary.db.internal" not in open("/etc/hosts").read():
+    time.sleep(0.05)
+conn = socket.create_connection(("primary.db.internal", 8000), timeout=30)
+conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
+reply = b""
+while chunk := conn.recv(65536):
+    reply += chunk
+print("the primary answered", reply.split(b"\r\n")[0].decode(), flush=True)
+def reached(target):
+    host, port = target.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+    except TimeoutError:
+        return "dropped"
+    except OSError as error:
+        return type(error).__name__
+    return "open"
+print("reach", " ".join(reached(target) for target in sys.argv[1:]), "done", flush=True)
+`
+
+func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
+	t.Parallel()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	primaryHost := newEnv(t)
+	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
+	for _, address := range []string{"169.254.169.254", "10.255.0.7", "203.0.113.7"} {
+		if out, err := exec.CommandContext(t.Context(), "ip", "addr", "replace", address+"/32", "dev", "lo").CombinedOutput(); err != nil {
+			t.Fatalf("hold %s on the host: %v: %s", address, err, out)
+		}
+		t.Cleanup(func() {
+			_ = exec.CommandContext(context.Background(), "ip", "addr", "del", address+"/32", "dev", "lo").Run()
+		})
+		targets = append(targets, net.JoinHostPort(address, port))
+	}
+	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
+
+	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = true })
+	primarySession := primaryHost.session()
+	primary := primaryHost.podCommand(&hostproto.PodWorkload{
+		Command: []string{"python3", "-m", "http.server", "--bind", "127.0.0.1", "8000"}, Ports: []int32{8000}, Database: true,
+	})
+	primaryID := primary.GetStart().GetContainerId()
+	primarySession.send(t, primary)
+	primarySession.phase(t, primaryID, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	if got := primaryHost.server.data.forward(t, portHead(primaryID, 8000, "/"), ""); got.status != http.StatusOK {
+		t.Fatalf("the edge's request to the primary got %+v; want 200", got)
+	}
+
+	for name, tc := range map[string]struct {
+		databaseHost bool
+		want         string
+	}{
+		"a workload on a general host reaches every target": {want: "reach open open open open open done"},
+		"a standby on another database host reaches none":   {databaseHost: true, want: "reach dropped dropped dropped dropped dropped done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			relay := &podHost{data: primaryHost.server.data, container: &container{id: primaryID}, port: 8000}
+			e.server.data.pods.Store(newPodServer(relay, &hostproto.PodRoute{ContainerId: primaryID}))
+			e.startAgent(func(cfg *Config) { cfg.DatabaseHost = tc.databaseHost })
+			session := e.session()
+			start := e.podCommand(&hostproto.PodWorkload{Command: append([]string{"python3", "-c", databaseReach}, targets...), Database: tc.databaseHost})
+			id := start.GetStart().GetContainerId()
+			session.send(t, podNames(map[string]string{"primary.db.internal": "198.18.0.9"}, id))
+			session.send(t, start)
+			waitLog(t, e.server, id, " done")
+			log := e.server.containerLog(id)
+			for _, line := range []string{"the primary answered HTTP/1.0 200 OK", tc.want} {
+				if !strings.Contains(log, line) {
+					t.Errorf("the container printed\n%s\nwant %q", log, line)
+				}
+			}
+		})
+	}
+}

@@ -140,6 +140,8 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 	}
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
+	c.network.held = make(chan struct{})
+	c.network.hold = sync.OnceFunc(func() { close(c.network.held) })
 	if httpServing != nil {
 		c.requests = socketTransport(filepath.Join(c.linkDir(), httpSocketName))
 	}
@@ -168,6 +170,7 @@ func (c *container) listenLink(ctx context.Context) (*link, error) {
 		log:         c.log,
 		payload:     c.a.payload,
 		configure:   c.configure,
+		egressHeld:  c.network.held,
 		onMessage:   c.onSupervisorMessage,
 		taskContext: c.taskContext,
 	})

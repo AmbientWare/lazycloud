@@ -36,6 +36,8 @@ const (
 )
 
 type networkState struct {
+	held     chan struct{}
+	hold     func()
 	mu       sync.Mutex
 	want     *hostproto.NetworkPolicy
 	progress networkProgress
@@ -65,10 +67,28 @@ func restricts(policy *hostproto.NetworkPolicy) bool {
 	return policy.GetBlock() || len(policy.GetAllow()) > 0
 }
 
+// databaseEgress is all a database host's containers send: connections to
+// pod addresses, which the host's pod endpoint takes and which carry a
+// standby's replication from its primary. Everything they receive arrives
+// through their link directory's sockets.
+func databaseEgress() *hostproto.NetworkPolicy {
+	return &hostproto.NetworkPolicy{Allow: []string{hostproto.PodAddresses().String()}}
+}
+
+// egress is the policy the container is held to: a database host's
+// containers keep databaseEgress whatever the server asks.
+func (c *container) egress(policy *hostproto.NetworkPolicy) *hostproto.NetworkPolicy {
+	if c.a.cfg.DatabaseHost {
+		return databaseEgress()
+	}
+	return policy
+}
+
 func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.NetworkPolicy) error {
 	if err := c.a.isolate(ctx, c); err != nil {
 		return err
 	}
+	policy = c.egress(policy)
 	n := &c.network
 	n.mu.Lock()
 	if n.progress.wantedGeneration == 0 && (restricts(policy) || c.holdsRawSockets()) {
@@ -76,7 +96,11 @@ func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.Net
 	}
 	n.started, n.applying = true, true
 	n.mu.Unlock()
-	return c.drainNetwork(ctx, true)
+	if err := c.drainNetwork(ctx, true); err != nil {
+		return err
+	}
+	n.hold()
+	return nil
 }
 
 func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32) {
@@ -84,6 +108,7 @@ func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32
 		c.log.Info("ignoring a network policy update for an exited container")
 		return
 	}
+	policy = c.egress(policy)
 	n := &c.network
 	n.mu.Lock()
 	if version > 0 && version <= n.progress.reportedVersion {
@@ -185,13 +210,21 @@ func (c *container) holdsRawSockets() bool { return c.docker }
 
 func (c *container) holdAdopted(ctx context.Context) {
 	err := c.a.isolate(ctx, c)
-	if err == nil && c.holdsRawSockets() {
+	switch {
+	case err != nil:
+	case c.a.cfg.DatabaseHost:
+		err = c.a.runNetfilter(ctx, c, databaseEgress())
+	case c.holdsRawSockets():
 		err = c.a.runNetfilter(ctx, c, nil)
 	}
-	if err == nil || c.hasExited() || ctx.Err() != nil {
+	if err == nil {
+		c.network.hold()
 		return
 	}
-	c.log.Error("an adopted container could not be isolated and held to its own address; stopping it", "error", err)
+	if c.hasExited() || ctx.Err() != nil {
+		return
+	}
+	c.log.Error("an adopted container could not be isolated and held to its network filter; stopping it", "error", err)
 	retry := time.NewTicker(stopUnheldEvery)
 	defer retry.Stop()
 	for {

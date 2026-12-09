@@ -27,6 +27,7 @@ type linkInputs struct {
 	log         *slog.Logger
 	payload     hostproto.HostServiceClient
 	configure   func() *hostproto.Configure
+	egressHeld  <-chan struct{}
 	onMessage   func(context.Context, *hostproto.SupervisorMessage)
 	taskContext func(ctx context.Context, task string) context.Context
 }

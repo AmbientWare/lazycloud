@@ -316,6 +316,10 @@ never shrinks.
   [standby with failover](#high-availability), and a
   [public address](#public-address), each when you ask for it.
 
+The engine connects only to its own primary or standby. It can't reach the
+internet, your apps or the machine's network, so features that dial out, such
+as `dblink`, `postgres_fdw` or Valkey's `MIGRATE`, fail.
+
 Not offered: point-in-time recovery and sleeping when idle. Without high availability,
 the database is unreachable while a failed machine is replaced.
 

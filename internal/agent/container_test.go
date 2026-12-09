@@ -277,9 +277,15 @@ func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.Contain
 	return server.view, c, hostproto.NewContainerLinkClient(conn)
 }
 
-func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {
+func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainerOnceItsNetworkFilterHolds(t *testing.T) {
 	t.Parallel()
 	view, c, client := newDatabaseNodeLink(t)
+	early, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := client.DatabaseNode(early, &hostproto.DatabaseNodeReport{Sequence: 1}); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("a report before the container's network filter held returned %v; want it to wait", err)
+	}
+	c.network.hold()
 	directive, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{ContainerId: uuid.NewString(), Sequence: 1, EngineUp: true})
 	if err != nil || directive.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY {
 		t.Fatalf("the directive %v, %v", directive, err)
@@ -294,7 +300,8 @@ func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {
 
 func TestContainerHoldsOneDatabaseNodeCallOpen(t *testing.T) {
 	t.Parallel()
-	view, _, client := newDatabaseNodeLink(t)
+	view, c, client := newDatabaseNodeLink(t)
+	c.network.hold()
 	directive, err := client.DatabaseNode(t.Context(), &hostproto.DatabaseNodeReport{Sequence: 1})
 	if err != nil {
 		t.Fatal(err)
