@@ -373,6 +373,64 @@ func TestUpdateResizesAndGrowsWithoutStartingAStoppedDatabase(t *testing.T) {
 	}
 }
 
+func TestADatabaseWithoutAStandbyMovesItsVolumeToItsNextHostOnlyOnceTheOldOneCannotWrite(t *testing.T) {
+	t.Parallel()
+	bigger := largest()
+	for _, tc := range []struct {
+		name string
+		// leave ends the engine on its first host, which keeps running
+		// unless the row terminates it.
+		leave      func(f *fixture, e databasestest.Engine)
+		moves      bool
+		terminated bool
+	}{
+		{name: "resized onto another host", moves: true, leave: func(f *fixture, e databasestest.Engine) {
+			f.Release(e)
+			f.Drain(e)
+		}},
+		{name: "its host went silent and was terminated", moves: true, terminated: true, leave: func(f *fixture, e databasestest.Engine) {
+			f.Lose(e)
+			f.Terminate(e)
+		}},
+		{name: "its host went silent and still runs", leave: func(f *fixture, e databasestest.Engine) { f.Lose(e) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			db := f.postgres()
+			first := f.Run(db)
+			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: &bigger}); err != nil {
+				t.Fatal(err)
+			}
+			tc.leave(f, first)
+			volume := f.ec2.Volumes()[0].ID
+			next, err := f.TryPlace(db)
+			attached := ""
+			if a := f.ec2.Volumes()[0].Attachment; a != nil {
+				attached = a.Instance
+			}
+			if !tc.moves {
+				if err == nil || attached != first.Instance {
+					t.Fatalf("the next host was granted the volume (%v) and EC2 attaches it to %q; want it left on %s", err, attached, first.Instance)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			running := f.ec2.Instances[first.Instance].State == "running"
+			if attached != next.Instance || next.Format || len(f.ec2.Volumes()) != 1 || f.ec2.Volumes()[0].ID != volume || running == tc.terminated {
+				t.Fatalf("the volume is attached to %q, may be formatted %t, EC2 holds %+v and the first instance is running %t; want the one formatted volume on %s",
+					attached, next.Format, f.ec2.Volumes(), running, next.Instance)
+			}
+			f.Serve(next)
+			if got := f.get(db.ID); got.Status.Phase != databases.PhaseReady || got.Size != bigger {
+				t.Fatalf("on its next host the database is %+v at %s, want it ready at %s", got.Status, got.Size, bigger)
+			}
+		})
+	}
+}
+
 func TestStopKeepsTheDatabaseAndStartRunsItAgain(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -26,7 +26,10 @@ type Volume struct {
 	Attachment  *Attachment
 	// Hidden makes DescribeVolumes answer as if the volume did not exist,
 	// which EC2 documents for a resource it just created.
-	Hidden  bool
+	Hidden bool
+	// Busy keeps a detach that is not forced unfinished, as EC2 does while
+	// the instance still has the device in use.
+	Busy    bool
 	request string
 }
 
@@ -34,6 +37,7 @@ type Attachment struct {
 	Instance string
 	Device   string
 	State    string
+	forced   bool
 }
 
 type Snapshot struct {
@@ -67,7 +71,7 @@ func (f *EC2) Settle() {
 		}
 		instance, known := f.Instances[a.Instance]
 		switch {
-		case known && instance.State == "terminated":
+		case known && instance.State == "terminated", a.State == "detaching" && (a.forced || !v.Busy):
 			v.Attachment, v.State = nil, "available"
 		case a.State == "attaching":
 			a.State = "attached"
@@ -267,6 +271,24 @@ func (f *EC2) attachVolume(call Call) Reply {
 	}
 	v.Attachment, v.State = &Attachment{Instance: instance, Device: device, State: "attaching"}, "in-use"
 	return attachmentReply("AttachVolumeResponse", id, v.Attachment)
+}
+
+func (f *EC2) detachVolume(call Call) Reply {
+	id, instance := call.Form.Get("VolumeId"), call.Form.Get("InstanceId")
+	v, ok := f.volumes[id]
+	if !ok {
+		return missingVolume(id)
+	}
+	a := v.Attachment
+	switch {
+	case a == nil:
+		return Error(http.StatusBadRequest, "IncorrectState", fmt.Sprintf("Volume '%s' is in the '%s' state.", id, v.State))
+	case instance != "" && a.Instance != instance:
+		return Error(http.StatusBadRequest, "InvalidAttachment.NotFound",
+			fmt.Sprintf("The volume '%s' is not attached to instance '%s'", id, instance))
+	}
+	a.State, a.forced = "detaching", a.forced || call.Form.Get("Force") == "true"
+	return attachmentReply("DetachVolumeResponse", id, a)
 }
 
 func attachmentReply(response, volume string, a *Attachment) Reply {

@@ -89,7 +89,7 @@ func (q *Queries) AbandonWorkspaceBlockVolumes(ctx context.Context, arg AbandonW
 const activeBlockVolumes = `-- name: ActiveBlockVolumes :many
 with candidates as (
     select v.id from block_volumes v
-    where v.state in ('creating', 'attaching', 'deleting', 'lost') or v.delete_requested_at is not null
+    where v.state in ('creating', 'attaching', 'detaching', 'deleting', 'lost') or v.delete_requested_at is not null
        or v.target_gib > v.size_gib or v.blocked_at is not null or v.failure_code is not null
     union
     select d.block_volume_id from containers c
@@ -107,6 +107,7 @@ select v.id, v.workspace_id, v.connection_id, v.region, v.zone, v.ec2_volume_id,
        (v.delete_requested_at is not null)::bool as delete_requested,
        (v.delete_called_at is not null)::bool as delete_called,
        (hc.id is null or hc.state = 'stopped')::bool as holder_stopped,
+       coalesce(extract(epoch from now() - v.detach_at), 0)::float8 as detaching_seconds,
        ah.instance_id as attach_instance_id,
        coalesce(ah.state in ('lost', 'retired'), false)::bool as attach_host_gone,
        d.id as database_id,
@@ -134,7 +135,7 @@ left join block_volume_snapshots final on final.id = (
     limit 1
 )
 where v.id > $1 and (v.retry_at is null or v.retry_at <= now())
-  and (v.state in ('creating', 'attaching', 'deleting', 'lost')
+  and (v.state in ('creating', 'attaching', 'detaching', 'deleting', 'lost')
        or v.delete_requested_at is not null or v.blocked_at is not null or v.failure_code is not null
        or (v.state in ('pending', 'available') and want.host_id is not null)
        or (v.state in ('attached', 'released')
@@ -175,6 +176,7 @@ type ActiveBlockVolumesRow struct {
 	DeleteRequested     bool
 	DeleteCalled        bool
 	HolderStopped       bool
+	DetachingSeconds    float64
 	AttachInstanceID    *string
 	AttachHostGone      bool
 	DatabaseID          *uuid.UUID
@@ -220,6 +222,7 @@ func (q *Queries) ActiveBlockVolumes(ctx context.Context, arg ActiveBlockVolumes
 			&i.DeleteRequested,
 			&i.DeleteCalled,
 			&i.HolderStopped,
+			&i.DetachingSeconds,
 			&i.AttachInstanceID,
 			&i.AttachHostGone,
 			&i.DatabaseID,
@@ -609,6 +612,7 @@ set state = $1, version = version + 1,
     formatted_at = case when $8::bool then coalesce(formatted_at, now()) else formatted_at end,
     wait = null, failure_code = $9, failure_message = $10,
     failed_at = case when $9::text is null then null else now() end,
+    detach_at = case when $1::text = 'detaching' then coalesce(detach_at, now()) end,
     blocked_at = null, unseen = 0, unseen_at = null, attempts = 0, retry_at = null
 where id = $11 and state = $12 and version = $13
 `
