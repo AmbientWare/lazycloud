@@ -7,10 +7,18 @@ package databases
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
+
+const clearRestartPending = `-- name: ClearRestartPending :exec
+update database_credentials set restart_pending = false where id = any($1::uuid[])
+`
+
+func (q *Queries) ClearRestartPending(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearRestartPending, ids)
+	return err
+}
 
 const countCredentials = `-- name: CountCredentials :one
 select count(*)::int from database_credentials where database_id = $1
@@ -64,8 +72,7 @@ func (q *Queries) CredentialDatabase(ctx context.Context, arg CredentialDatabase
 }
 
 const credentialNamed = `-- name: CredentialNamed :one
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
+select id, database_id, name, access, is_default, password, verifier, version, restart_pending, created_at, rotated_at from database_credentials
 where database_id = $1 and name = $2
 `
 
@@ -74,29 +81,19 @@ type CredentialNamedParams struct {
 	Name       string
 }
 
-type CredentialNamedRow struct {
-	ID        uuid.UUID
-	Name      string
-	Access    string
-	IsDefault bool
-	Password  []byte
-	Verifier  string
-	Version   int64
-	CreatedAt time.Time
-	RotatedAt time.Time
-}
-
-func (q *Queries) CredentialNamed(ctx context.Context, arg CredentialNamedParams) (CredentialNamedRow, error) {
+func (q *Queries) CredentialNamed(ctx context.Context, arg CredentialNamedParams) (DatabaseCredential, error) {
 	row := q.db.QueryRow(ctx, credentialNamed, arg.DatabaseID, arg.Name)
-	var i CredentialNamedRow
+	var i DatabaseCredential
 	err := row.Scan(
 		&i.ID,
+		&i.DatabaseID,
 		&i.Name,
 		&i.Access,
 		&i.IsDefault,
 		&i.Password,
 		&i.Verifier,
 		&i.Version,
+		&i.RestartPending,
 		&i.CreatedAt,
 		&i.RotatedAt,
 	)
@@ -104,48 +101,43 @@ func (q *Queries) CredentialNamed(ctx context.Context, arg CredentialNamedParams
 }
 
 const credentialPage = `-- name: CredentialPage :many
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
-where database_id = $1 and name > $2
-order by name
-limit $3
+select id, database_id, name, access, is_default, password, verifier, version, restart_pending, created_at, rotated_at from database_credentials
+where database_id = $1 and (not is_default, name) > ($2::bool, $3::text)
+order by is_default desc, name
+limit $4
 `
 
 type CredentialPageParams struct {
-	DatabaseID uuid.UUID
-	AfterName  string
-	MaxRows    int32
+	DatabaseID  uuid.UUID
+	AfterCustom bool
+	AfterName   string
+	MaxRows     int32
 }
 
-type CredentialPageRow struct {
-	ID        uuid.UUID
-	Name      string
-	Access    string
-	IsDefault bool
-	Password  []byte
-	Verifier  string
-	Version   int64
-	CreatedAt time.Time
-	RotatedAt time.Time
-}
-
-func (q *Queries) CredentialPage(ctx context.Context, arg CredentialPageParams) ([]CredentialPageRow, error) {
-	rows, err := q.db.Query(ctx, credentialPage, arg.DatabaseID, arg.AfterName, arg.MaxRows)
+func (q *Queries) CredentialPage(ctx context.Context, arg CredentialPageParams) ([]DatabaseCredential, error) {
+	rows, err := q.db.Query(ctx, credentialPage,
+		arg.DatabaseID,
+		arg.AfterCustom,
+		arg.AfterName,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CredentialPageRow
+	var items []DatabaseCredential
 	for rows.Next() {
-		var i CredentialPageRow
+		var i DatabaseCredential
 		if err := rows.Scan(
 			&i.ID,
+			&i.DatabaseID,
 			&i.Name,
 			&i.Access,
 			&i.IsDefault,
 			&i.Password,
 			&i.Verifier,
 			&i.Version,
+			&i.RestartPending,
 			&i.CreatedAt,
 			&i.RotatedAt,
 		); err != nil {
@@ -180,8 +172,6 @@ type CredentialReportsRow struct {
 	CredentialsFailed  []string
 }
 
-// The reports of the nodes whose containers serve now; a node that serves
-// and has not reported yet has applied nothing.
 func (q *Queries) CredentialReports(ctx context.Context, id uuid.UUID) ([]CredentialReportsRow, error) {
 	rows, err := q.db.Query(ctx, credentialReports, id)
 	if err != nil {
@@ -203,41 +193,30 @@ func (q *Queries) CredentialReports(ctx context.Context, id uuid.UUID) ([]Creden
 }
 
 const databaseCredentials = `-- name: DatabaseCredentials :many
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
+select id, database_id, name, access, is_default, password, verifier, version, restart_pending, created_at, rotated_at from database_credentials
 where database_id = $1
-order by name
+order by is_default desc, name
 `
 
-type DatabaseCredentialsRow struct {
-	ID        uuid.UUID
-	Name      string
-	Access    string
-	IsDefault bool
-	Password  []byte
-	Verifier  string
-	Version   int64
-	CreatedAt time.Time
-	RotatedAt time.Time
-}
-
-func (q *Queries) DatabaseCredentials(ctx context.Context, databaseID uuid.UUID) ([]DatabaseCredentialsRow, error) {
+func (q *Queries) DatabaseCredentials(ctx context.Context, databaseID uuid.UUID) ([]DatabaseCredential, error) {
 	rows, err := q.db.Query(ctx, databaseCredentials, databaseID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DatabaseCredentialsRow
+	var items []DatabaseCredential
 	for rows.Next() {
-		var i DatabaseCredentialsRow
+		var i DatabaseCredential
 		if err := rows.Scan(
 			&i.ID,
+			&i.DatabaseID,
 			&i.Name,
 			&i.Access,
 			&i.IsDefault,
 			&i.Password,
 			&i.Verifier,
 			&i.Version,
+			&i.RestartPending,
 			&i.CreatedAt,
 			&i.RotatedAt,
 		); err != nil {
@@ -274,8 +253,6 @@ type DatabasesWithoutCredentialsRow struct {
 	WorkspaceID uuid.UUID
 }
 
-// Only those whose every host runs an agent that gives a node its
-// credentials: a host still to open its first session waits for it.
 func (q *Queries) DatabasesWithoutCredentials(ctx context.Context, arg DatabasesWithoutCredentialsParams) ([]DatabasesWithoutCredentialsRow, error) {
 	rows, err := q.db.Query(ctx, databasesWithoutCredentials, arg.After, arg.Feature, arg.MaxRows)
 	if err != nil {
@@ -384,8 +361,47 @@ func (q *Queries) PublicID(ctx context.Context, arg PublicIDParams) (*uuid.UUID,
 	return public_id, err
 }
 
+const restartsPending = `-- name: RestartsPending :many
+select id, database_id, name, access, is_default, password, verifier, version, restart_pending, created_at, rotated_at from database_credentials
+where database_id = $1 and restart_pending
+order by name
+`
+
+func (q *Queries) RestartsPending(ctx context.Context, databaseID uuid.UUID) ([]DatabaseCredential, error) {
+	rows, err := q.db.Query(ctx, restartsPending, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabaseCredential
+	for rows.Next() {
+		var i DatabaseCredential
+		if err := rows.Scan(
+			&i.ID,
+			&i.DatabaseID,
+			&i.Name,
+			&i.Access,
+			&i.IsDefault,
+			&i.Password,
+			&i.Verifier,
+			&i.Version,
+			&i.RestartPending,
+			&i.CreatedAt,
+			&i.RotatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rotateCredential = `-- name: RotateCredential :exec
-update database_credentials set password = $1, verifier = $2, version = $3, rotated_at = now()
+update database_credentials
+set password = $1, verifier = $2, version = $3, rotated_at = now(), restart_pending = true
 where id = $4
 `
 

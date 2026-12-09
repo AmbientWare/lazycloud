@@ -169,12 +169,8 @@ func (c *Compute) AuthenticateHost(ctx context.Context, token string) (HostID, e
 
 type SessionEpoch int64
 
-// AgentFeature names what a host's containers can run that an older
-// agent's cannot.
 type AgentFeature string
 
-// AgentDatabaseCredentials: the supervisor gives a database node the engine
-// password and credentials its directive carries.
 const AgentDatabaseCredentials AgentFeature = "database_credentials"
 
 // SessionOpen is what a host reports when its session opens.

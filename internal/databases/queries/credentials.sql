@@ -1,19 +1,16 @@
 -- name: DatabaseCredentials :many
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
+select * from database_credentials
 where database_id = @database_id
-order by name;
+order by is_default desc, name;
 
 -- name: CredentialPage :many
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
-where database_id = @database_id and name > @after_name
-order by name
+select * from database_credentials
+where database_id = @database_id and (not is_default, name) > (@after_custom::bool, @after_name::text)
+order by is_default desc, name
 limit @max_rows;
 
 -- name: CredentialNamed :one
-select id, name, access, is_default, password, verifier, version, created_at, rotated_at
-from database_credentials
+select * from database_credentials
 where database_id = @database_id and name = @name;
 
 -- name: InsertCredential :exec
@@ -21,8 +18,17 @@ insert into database_credentials (id, database_id, name, access, is_default, pas
 values (@id, @database_id, @name, @access, @is_default, @password, @verifier, @version);
 
 -- name: RotateCredential :exec
-update database_credentials set password = @password, verifier = @verifier, version = @version, rotated_at = now()
+update database_credentials
+set password = @password, verifier = @verifier, version = @version, rotated_at = now(), restart_pending = true
 where id = @id;
+
+-- name: RestartsPending :many
+select * from database_credentials
+where database_id = @database_id and restart_pending
+order by name;
+
+-- name: ClearRestartPending :exec
+update database_credentials set restart_pending = false where id = any(@ids::uuid[]);
 
 -- name: DeleteCredential :exec
 delete from database_credentials where id = @id;
@@ -58,8 +64,6 @@ where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and
 select public_id from pod_addresses where workspace_id = @workspace_id and alias = @alias::text;
 
 -- name: CredentialReports :many
--- The reports of the nodes whose containers serve now; a node that serves
--- and has not reported yet has applied nothing.
 select (n.id = root.primary_id)::bool as is_primary,
        coalesce(rep.credentials_applied, 0)::bigint as credentials_applied,
        coalesce(rep.credentials_failed, '{}')::text[] as credentials_failed
@@ -74,8 +78,6 @@ left join database_node_reports rep on rep.database_id = n.id and rep.container_
 where root.id = @id;
 
 -- name: DatabasesWithoutCredentials :many
--- Only those whose every host runs an agent that gives a node its
--- credentials: a host still to open its first session waits for it.
 select d.id, d.workspace_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after

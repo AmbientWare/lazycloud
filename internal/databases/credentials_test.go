@@ -19,21 +19,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
-	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 func (n *node) orders() databases.NodeOrders {
 	n.f.t.Helper()
-	n.seq++
-	n.last.Sequence, n.last.Held = n.seq, n.held
-	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container), n.last)
-	if err != nil {
-		n.f.t.Fatal(err)
-	}
-	n.held = &orders.Directive
-	return orders
+	return n.next(n.last)
 }
 
 func (n *node) applies(version int64, failed ...string) {
@@ -63,7 +55,6 @@ func (f *fixture) secretHeld(name string) bool {
 	return true
 }
 
-// signsIn says whether the engine that stores verifier lets password in.
 func signsIn(t *testing.T, engine apitypes.DatabaseEngine, verifier, password string) bool {
 	t.Helper()
 	if engine == apitypes.Valkey {
@@ -255,8 +246,6 @@ func TestACredentialIsReadyOnceEveryNodeThatHoldsItsUserTookIt(t *testing.T) {
 	}
 }
 
-// receiving puts a ready container of a user's workload whose active release
-// receives secret, and returns it.
 func (f *fixture) receiving(workload, secret string) uuid.UUID {
 	f.t.Helper()
 	host := dbtest.NewHost(f.t, f.pool, 4000, 8<<30)
@@ -275,10 +264,12 @@ insert into containers (workspace_id, release_id, workload_id, state, host_id, s
 select $2, $1, active.id, 'ready', $3, 1, 1000, 1 << 30, now(), now() from active returning id`, release, uuid.UUID(f.ws), host)
 }
 
-func TestRotatingACredentialReplacesTheContainersThatReceiveItsSecrets(t *testing.T) {
+func TestRotatingACredentialReplacesTheContainersThatReceiveItsSecretsOnceItsNodesTookIt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	db := f.postgres()
+	primary := f.run(f.nodes(db.ID)[0])
+	primary.asPrimary(false, false)
 	if _, err := f.databases.CreateCredential(t.Context(), f.ws, db.ID, "reporting", databases.AccessReadOnly); err != nil {
 		t.Fatal(err)
 	}
@@ -288,12 +279,24 @@ func TestRotatingACredentialReplacesTheContainersThatReceiveItsSecrets(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rotation.Restarted) != 1 || rotation.Restarted[0] != (execution.ReceivingWorkload{App: "shop", Kind: apitypes.WorkloadKindEndpoint, Name: "api"}) {
+	if len(rotation.Restarted) != 1 || rotation.Restarted[0] != (secrets.Use{App: "shop", Kind: string(apitypes.WorkloadKindEndpoint), Workload: "api"}) {
 		t.Errorf("restarted %+v, want only shop's endpoint api", rotation.Restarted)
 	}
-	for container, want := range map[uuid.UUID]string{receives: "draining", other: "ready"} {
-		if got := dbtest.One[string](t, f.pool, "select state from containers where id = $1", container); got != want {
-			t.Errorf("container %s is %s after the rotation, want %s", container, got, want)
+	for _, step := range []struct {
+		name  string
+		apply bool
+		want  map[uuid.UUID]string
+	}{
+		{"before the nodes took the new password", false, map[uuid.UUID]string{receives: "ready", other: "ready"}},
+		{"once the primary took it", true, map[uuid.UUID]string{receives: "draining", other: "ready"}},
+	} {
+		if step.apply {
+			primary.applies(primary.orders().Directive.CredentialsVersion)
+		}
+		for container, want := range step.want {
+			if got := dbtest.One[string](t, f.pool, "select state from containers where id = $1", container); got != want {
+				t.Errorf("%s: container %s is %s, want %s", step.name, container, got, want)
+			}
 		}
 	}
 }
@@ -344,9 +347,31 @@ where d.id = $1 or d.replica_of = $1`, uuid.UUID(db.ID))
 	if got := releases(); !slices.Equal(got, before) {
 		t.Fatalf("releases %v while a host's agent predates credentials, want %v kept", got, before)
 	}
-	var pending *apitypes.Error
-	if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: new("large")}); !errors.As(err, &pending) || pending.Code != apitypes.Unavailable {
-		t.Fatalf("a resize before credentials: %v, want unavailable", err)
+	for _, change := range []struct {
+		name string
+		do   func() error
+	}{
+		{"a resize", func() error {
+			_, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: new("large")})
+			return err
+		}},
+		{"a public address", func() error {
+			_, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)})
+			return err
+		}},
+		{"a new credential", func() error {
+			_, err := f.databases.CreateCredential(t.Context(), f.ws, db.ID, "reporting", databases.AccessReadOnly)
+			return err
+		}},
+		{"a rotation", func() error {
+			_, err := f.databases.RotateCredential(t.Context(), f.ws, db.ID, databases.DefaultCredential)
+			return err
+		}},
+	} {
+		var pending *apitypes.Error
+		if err := change.do(); !errors.As(err, &pending) || pending.Code != apitypes.Unavailable {
+			t.Fatalf("%s before credentials: %v, want unavailable", change.name, err)
+		}
 	}
 	dbtest.Exec(t, f.pool, `update hosts set agent_features = array[$2::text] where id = $1`, uuid.UUID(hosts[1]), string(compute.AgentDatabaseCredentials))
 	for pass, want := range []int{1, 0} {

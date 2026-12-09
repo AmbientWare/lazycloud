@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
 
-from lazycloud.clients.api import ApiClient, _query, workspace_path
+from lazycloud.clients.api import ApiClient, _query, pages, workspace_path
 from lazycloud.contracts.api import (
     ContainerLogEntry,
     CreateDatabaseCredentialRequest,
@@ -89,6 +89,13 @@ class DatabasesClient:
             self._database(database, "credentials"),
             params=_query(cursor=cursor),
         )
+
+    def all_credentials(self, database: UUID) -> list[DatabaseCredential]:
+        return [
+            credential
+            for page in pages(lambda cursor: self.list_credentials(database, cursor=cursor))
+            for credential in page.credentials
+        ]
 
     def get_credential(self, database: UUID, credential: str) -> DatabaseCredential:
         return self.api._send(

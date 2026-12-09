@@ -10,6 +10,20 @@ import (
 	"github.com/google/uuid"
 )
 
+type DatabaseCredential struct {
+	ID             uuid.UUID
+	DatabaseID     uuid.UUID
+	Name           string
+	Access         string
+	IsDefault      bool
+	Password       []byte
+	Verifier       string
+	Version        int64
+	RestartPending bool
+	CreatedAt      time.Time
+	RotatedAt      time.Time
+}
+
 type DatabaseFact struct {
 	ID                   uuid.UUID
 	WorkspaceID          uuid.UUID

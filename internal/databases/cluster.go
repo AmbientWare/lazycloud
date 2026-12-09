@@ -441,10 +441,6 @@ func credentialsTaken(ctx context.Context, q *Queries, root uuid.UUID) error {
 	return nil
 }
 
-// deployNode refuses a database that has yet to take up credentials: the
-// release it makes runs only on a host whose agent hands a node its
-// credentials, and TakeUpCredentials deploys every node once each host has
-// one.
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size compute.DatabaseSize) error {
 	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {

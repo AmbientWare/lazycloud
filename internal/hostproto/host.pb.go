@@ -4361,6 +4361,7 @@ type DatabaseCredential struct {
 	Access   DatabaseAccess         `protobuf:"varint,2,opt,name=access,proto3,enum=lazycloud.host.v1.DatabaseAccess" json:"access,omitempty"`
 	// A SCRAM-SHA-256 verifier for Postgres, #<sha256 hex> for Valkey.
 	Verifier      string `protobuf:"bytes,3,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	Id            string `protobuf:"bytes,4,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4412,6 +4413,13 @@ func (x *DatabaseCredential) GetAccess() DatabaseAccess {
 func (x *DatabaseCredential) GetVerifier() string {
 	if x != nil {
 		return x.Verifier
+	}
+	return ""
+}
+
+func (x *DatabaseCredential) GetId() string {
+	if x != nil {
+		return x.Id
 	}
 	return ""
 }
@@ -9076,11 +9084,12 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\asecrets\x18\t \x01(\v2&.lazycloud.host.v1.DatabaseNodeSecretsR\asecrets\"\x87\x01\n" +
 	"\x13DatabaseNodeSecrets\x12'\n" +
 	"\x0fengine_password\x18\x01 \x01(\tR\x0eenginePassword\x12G\n" +
-	"\vcredentials\x18\x02 \x03(\v2%.lazycloud.host.v1.DatabaseCredentialR\vcredentials\"\x87\x01\n" +
+	"\vcredentials\x18\x02 \x03(\v2%.lazycloud.host.v1.DatabaseCredentialR\vcredentials\"\x97\x01\n" +
 	"\x12DatabaseCredential\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x129\n" +
 	"\x06access\x18\x02 \x01(\x0e2!.lazycloud.host.v1.DatabaseAccessR\x06access\x12\x1a\n" +
-	"\bverifier\x18\x03 \x01(\tR\bverifier\"\xbe\x03\n" +
+	"\bverifier\x18\x03 \x01(\tR\bverifier\x12\x0e\n" +
+	"\x02id\x18\x04 \x01(\tR\x02id\"\xbe\x03\n" +
 	"\x12DatabaseNodeReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12<\n" +

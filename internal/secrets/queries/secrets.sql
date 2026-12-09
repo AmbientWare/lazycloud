@@ -41,7 +41,7 @@ delete from secrets where workspace_id = @workspace_id and name = @name;
 
 -- name: SecretUsers :many
 -- Workloads whose active release receives one of the named secrets.
-select s.name::text as secret, a.name as app, w.kind, w.name as workload
+select s.name::text as secret, a.name as app, w.kind, w.name as workload, r.id as release_id
 from apps a
 join workloads w on w.app_id = a.id
 join releases r on r.id = w.active_release_id

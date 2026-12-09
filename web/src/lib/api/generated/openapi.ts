@@ -1691,7 +1691,7 @@ export interface paths {
         put?: never;
         /**
          * Give the credential a new password
-         * @description The old password stops signing in once the state is ready; sessions it opened stay. The containers of every workload whose active release receives one of the credential's secrets are replaced, so they start with the new password.
+         * @description The old password stops signing in once the state is ready; sessions it opened stay. Once the database's nodes take the new password, the containers of every workload whose active release receives one of the credential's secrets are replaced, so they start with it.
          */
         post: operations["rotateDatabaseCredential"];
         delete?: never;
@@ -4918,7 +4918,7 @@ export interface components {
         };
         DatabaseCredentialRotation: {
             credential: components["schemas"]["DatabaseCredential"];
-            /** @description Workloads whose containers are replaced to start with the new password. */
+            /** @description Workloads that restart with the new password once the nodes take it. */
             restarted_workloads: components["schemas"]["WorkloadRef"][];
         };
         DatabaseDeletion: {
@@ -9915,7 +9915,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The credential and the workloads whose containers are replaced */
+            /** @description The credential and the workloads whose containers restart once the nodes take the new password */
             200: {
                 headers: {
                     [name: string]: unknown;

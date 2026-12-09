@@ -2,10 +2,8 @@ package databases
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -31,11 +29,6 @@ func (d *Databases) tcpEdge() (edge.TCPAddress, int, error) {
 	return *d.config.Public, port, nil
 }
 
-// setPublic runs in the caller's transaction, under the database's row
-// lock, and the caller projects the secrets that name the addresses in it.
-// A database whose name ends in -public keeps its URL in the secret another
-// database's public URL would take, so such a database refuses the other
-// its public address.
 func (d *Databases) setPublic(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, name string, public bool, replicas int) error {
 	aliases := []string{name, readAlias(name)}
 	if !public {
@@ -62,11 +55,11 @@ func (d *Databases) openPublic(ctx context.Context, tx pgx.Tx, q *Queries, works
 		return err
 	}
 	rival := alias + publicSuffix
-	if _, err := q.LiveDatabaseNamed(ctx, LiveDatabaseNamedParams{WorkspaceID: uuid.UUID(workspace), Name: rival}); err == nil {
+	if live, err := databaseLive(ctx, q, workspace, rival); err != nil {
+		return err
+	} else if live {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
 			"database %s of this workspace keeps its URL in a secret the public address of %s needs", rival, alias)}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read database name: %w", err)
 	}
 	_, err := execution.PublishPodAlias(ctx, tx, workspace, alias)
 	return err

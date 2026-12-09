@@ -183,7 +183,7 @@ def database_create(
 def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
     database = _named(client, name)
-    credentials = _credentials(client, database)
+    credentials = client.all_credentials(database.id)
     emit(
         ctx,
         payload={
@@ -401,7 +401,7 @@ def database_logs(
 @credential_app.command("list", help="List a database's credentials, the default first.")
 def credential_list(ctx: typer.Context, name: str, workspace: WorkspaceOption = None) -> None:
     client = workspace_databases(workspace=workspace)
-    credentials = _credentials(client, _named(client, name))
+    credentials = client.all_credentials(_named(client, name).id)
     emit(
         ctx,
         payload=[item.model_dump(mode="json") for item in credentials],
@@ -458,7 +458,7 @@ def credential_rotate(
         view=notice_card(
             f"Rotated {rotation.credential.name} of {name}."
             + (
-                f" Replacing the containers of {', '.join(restarted)}."
+                f" The containers of {', '.join(restarted)} restart once the database takes it."
                 if restarted
                 else " No workload receives it."
             ),
@@ -664,14 +664,6 @@ def _reach(database: api.Database, credential: str = "default") -> str:
         "Only workloads that list it in databases= reach it; "
         f"`lazycloud database update {database.name} --public` gives it a URL on the internet."
     )
-
-
-def _credentials(client: DatabasesClient, database: api.Database) -> list[api.DatabaseCredential]:
-    return [
-        item
-        for page in pages(lambda cursor: client.list_credentials(database.id, cursor=cursor))
-        for item in page.credentials
-    ]
 
 
 def _credential_table(credentials: list[api.DatabaseCredential]) -> RenderableType:

@@ -198,8 +198,6 @@ func PublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.Workspac
 	return id, nil
 }
 
-// UnpublishPodAlias runs in the transaction of the alias's owner. The id is
-// never given again, so a name that stopped answering reaches nothing later.
 func UnpublishPodAlias(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, alias string) error {
 	if err := New(tx).UnpublishPodAlias(ctx, UnpublishPodAliasParams{WorkspaceID: uuid.UUID(workspace), Alias: alias}); err != nil {
 		return fmt.Errorf("unpublish pod alias %s: %w", alias, err)

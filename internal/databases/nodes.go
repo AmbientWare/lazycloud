@@ -18,8 +18,6 @@ import (
 
 var ErrNotNode = errors.New("the container is not a database node on this host")
 
-// NodeDirective names the credentials by their version alone, so two
-// directives compare equal when the node holds the credentials it is sent.
 type NodeDirective struct {
 	Epoch              int64
 	Role               Role
@@ -31,20 +29,19 @@ type NodeDirective struct {
 }
 
 type NodeReport struct {
-	Sequence      uint64
-	Held          *NodeDirective
-	Role          *Role
-	PeerConnected bool
-	PeerSync      bool
-	LagBytes      int64
-	Rebuild       bool
-	// CredentialsApplied is the credentials version the node's engine holds
-	// but for the usernames in CredentialsFailed.
+	Sequence           uint64
+	Held               *NodeDirective
+	Role               *Role
+	PeerConnected      bool
+	PeerSync           bool
+	LagBytes           int64
+	Rebuild            bool
 	CredentialsApplied int64
 	CredentialsFailed  []string
 }
 
 type NodeCredential struct {
+	ID       uuid.UUID
 	Username string
 	Access   Access
 	Verifier string
@@ -139,6 +136,11 @@ func (d *Databases) ReportNode(ctx context.Context, host compute.HostID, contain
 		noted, changed, rebuilds, err := d.keepReport(ctx, q, before, container, report)
 		if err != nil {
 			return err
+		}
+		if noted {
+			if err := d.restartReceivers(ctx, tx, q, root); err != nil {
+				return err
+			}
 		}
 		if noted && root.Replicas > 0 {
 			judged, err := d.judgeReport(ctx, tx, q, root, before, report)

@@ -107,7 +107,7 @@ func directiveMessage(node databases.NodeOrders) *hostproto.DatabaseNodeDirectiv
 		EnginePassword: node.Secrets.EnginePassword, Credentials: make([]*hostproto.DatabaseCredential, len(node.Secrets.Credentials)),
 	}
 	for n, c := range node.Secrets.Credentials {
-		held.Credentials[n] = &hostproto.DatabaseCredential{Username: c.Username, Access: accessMessage(c.Access), Verifier: c.Verifier}
+		held.Credentials[n] = &hostproto.DatabaseCredential{Username: c.Username, Access: accessMessage(c.Access), Verifier: c.Verifier, Id: c.ID.String()}
 	}
 	return &hostproto.DatabaseNodeDirective{
 		Epoch: d.Epoch, Role: role, Sync: d.Sync, Standby: d.Standby, PrimaryHost: d.PrimaryHost, PrimaryPort: arith.ClampInt32(d.PrimaryPort),

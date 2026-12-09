@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Check, Copy, Eye, EyeOff, RotateCw, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { Eye, EyeOff, RotateCw, Trash2 } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
@@ -37,7 +36,6 @@ import {
   rotateDatabaseCredential,
 } from "@/lib/queries/databases";
 import { revealSecretValue } from "@/lib/queries/storage";
-import { asError } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
 
 import { PublicAddressDialog } from "./DatabaseDialogs";
@@ -150,6 +148,7 @@ function CredentialRow({
     mutationFn: () => deleteDatabaseCredential(workspace, database.id, credential.name),
     onSuccess: () => refreshDatabaseCredentials(queryClient, workspace, database.id),
   });
+  const urlSecret = database.public ? credential.url_secret : undefined;
 
   return (
     <li
@@ -179,11 +178,12 @@ function CredentialRow({
         </span>
       </div>
       <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-5">
-        {database.public && credential.url_secret ? (
-          <CopySecretButton
-            workspace={workspace}
-            secret={credential.url_secret}
+        {urlSecret ? (
+          <CopyButton
+            value={() => revealSecretValue(workspace, urlSecret)}
             label={`URL of ${credential.name}`}
+            size="icon-sm"
+            className="shrink-0"
           />
         ) : null}
         <Button
@@ -327,56 +327,18 @@ function SecretUrl({
           title={value === null ? "Reveal" : "Hide"}
         />
         {value === null ? (
-          <CopySecretButton workspace={workspace} secret={secret} label={name} />
+          <CopyButton
+            value={() => revealSecretValue(workspace, secret)}
+            label={name}
+            size="icon-sm"
+            className="shrink-0"
+          />
         ) : (
           <CopyButton value={value} label={name} size="icon-sm" className="mr-1 shrink-0" />
         )}
       </div>
       <ActionError error={reveal.error} className="col-span-full text-right" />
     </div>
-  );
-}
-
-function CopySecretButton({
-  workspace,
-  secret,
-  label,
-}: {
-  workspace: string;
-  secret: string;
-  label: string;
-}) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1_500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  const copy = useMutation({
-    mutationFn: async () => {
-      const value = await revealSecretValue(workspace, secret);
-      await navigator.clipboard.writeText(value);
-    },
-    onSuccess: () => setCopied(true),
-    onError: (error) =>
-      toast.error(`Could not copy the ${label}`, {
-        description: asError(error, "Check clipboard permissions and try again.").message,
-      }),
-  });
-
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      pending={copy.isPending}
-      onClick={() => copy.mutate()}
-      aria-label={`Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-      className="shrink-0"
-    >
-      {copied ? <Check className="size-3.5 text-positive" /> : <Copy className="size-3.5" />}
-    </Button>
   );
 }
 
@@ -498,8 +460,8 @@ function RotateCredentialDialog({
             <DialogTitle>Rotated {credential.name}</DialogTitle>
             <DialogDescription>
               {restarted.length === 0
-                ? "No workload uses it, so none restarted."
-                : "These workloads restart with the new password."}
+                ? "No workload uses it, so none restarts."
+                : "These workloads restart with the new password once the database takes it."}
             </DialogDescription>
           </DialogHeader>
           {restarted.length > 0 ? (

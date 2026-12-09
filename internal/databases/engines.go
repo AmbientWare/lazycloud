@@ -27,16 +27,10 @@ const (
 	valkeyDurableMemoryPercent = 50
 	valkeyCacheMemoryPercent   = 75
 
-	// engineUser is the user status, apply and replication sign in as, so
-	// rotating or deleting a credential never locks the engine's own
-	// commands out. probeUser signs in to Valkey without a password and may
-	// only ping.
-	engineUser = "lazycloud"
-	probeUser  = "lazycloud_probe"
-	// managedRoles is the Postgres role every credential's role but the
-	// default is a member of; apply removes a member no credential names.
-	managedRoles = "lazycloud_credentials"
-	valkeyUsers  = "/tmp/lazycloud-valkey-users"
+	engineUser  = "lazycloud"
+	probeUser   = "lazycloud_probe"
+	managedRole = "lazycloud_credentials"
+	valkeyUsers = "/tmp/lazycloud-valkey-users"
 
 	postgresAccepted = "/tmp/lazycloud-postgres-accepted"
 	postgresStandby  = "/tmp/lazycloud-postgres-standby"
@@ -498,7 +492,7 @@ conf=$(mktemp)
 	echo "port @PORT@"
 	echo "user ` + engineUser + ` on #$(printf '%s' "$password" | sha256sum | cut -d ' ' -f 1) ~* &* +@all"
 	echo "user ` + probeUser + ` on nopass -@all +ping"
-	printf '%s\n' "$credentials" | while read -r name access verifier; do
+	printf '%s\n' "$credentials" | while read -r name access verifier _; do
 		[ -n "$name" ] || continue
 		echo "user $name reset on $verifier ~* &* $(permissions "$access")"
 	done
@@ -678,10 +672,10 @@ fi
 
 // A primary holds every credential's role and a standby gets them through
 // the write-ahead log, so only a primary reconciles them, and a standby
-// promoted after it missed a change repairs it on its first apply. A role of
-// a credential's name that is no member of the group was made by a user, so
-// apply leaves it and names it failed. A removed role's sessions end and
-// what it owns passes to postgres in every database before it goes.
+// promoted after it missed a change repairs it on its first apply. A role's
+// comment names the credential it was made for, so a role whose credential
+// is gone or was made again under its name has its sessions ended and what
+// it owns passed to postgres in every database before it goes.
 const postgresCredentials = `admin() {
 	local db=$1
 	shift
@@ -690,50 +684,67 @@ const postgresCredentials = `admin() {
 }
 
 credentials() {
-	local name access verifier values= names= out gone dbs db
+	local name access verifier id values= out gone ident literal dbs db wanted
 	local pattern='^[A-Za-z0-9+/=:$-]+$'
-	while read -r name access verifier; do
+	while read -r name access verifier id; do
 		[ -n "$name" ] || continue
-		if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]] || [[ ! "$access" =~ ^(admin|read_write|read_only)$ ]] || [[ ! "$verifier" =~ $pattern ]]; then
+		if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]] || [[ ! "$access" =~ ^(admin|read_write|read_only)$ ]] || [[ ! "$verifier" =~ $pattern ]] || [[ ! "$id" =~ ^[0-9a-f-]+$ ]]; then
 			echo "lazycloud: a credential is malformed" >&2
 			return 1
 		fi
-		values="${values:+$values, }('$name', '$access', '$verifier')"
-		names="${names:+$names, }'$name'"
+		values="${values:+$values, }('$name', '$access', '$verifier', '$id')"
 	done <<< "${LAZYCLOUD_DATABASE_CREDENTIALS:-}"
 	if [ -z "$values" ]; then
 		echo "lazycloud: no credentials were given" >&2
 		return 1
 	fi
-	out=$(admin postgres <<SQL
-create temp table wanted (name text primary key, access text not null, verifier text not null);
+	wanted="create temp table wanted (name text primary key, access text not null, verifier text not null, id text not null);
 insert into wanted values $values;
-select 'create role ` + managedRoles + ` nologin' where not exists (select from pg_roles where rolname = '` + managedRoles + `') \gexec
 create temp view managed as
-	select r.rolname as name from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles r on r.oid = m.member
-	where g.rolname = '` + managedRoles + `';
+	select r.rolname as name, shobj_description(r.oid, 'pg_authid') as id
+	from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles r on r.oid = m.member
+	where g.rolname = '` + managedRole + `';
+create temp view held as
+	select g.rolname as role, r.rolname as name
+	from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles r on r.oid = m.member
+	where g.rolname in ('pg_read_all_data', 'pg_write_all_data');
+create temp view allowed (role, access) as
+	values ('pg_read_all_data', 'read_only'), ('pg_read_all_data', 'read_write'), ('pg_write_all_data', 'read_write');"
+	out=$(admin postgres <<SQL
+$wanted
+select 'create role ` + managedRole + ` nologin' where not exists (select from pg_roles where rolname = '` + managedRole + `') \gexec
 select 'credential_failed=' || w.name from wanted w
 	where w.name <> 'postgres' and exists (select from pg_roles r where r.rolname = w.name) and w.name not in (select name from managed);
-select format('create role %I login in role ` + managedRoles + `', w.name) from wanted w
-	where not exists (select from pg_roles r where r.rolname = w.name) \gexec
-select format('alter role %I with login %s password %L', w.name, case w.access when 'admin' then 'superuser' else 'nosuperuser' end, w.verifier)
-	from wanted w where w.name = 'postgres' or w.name in (select name from managed) \gexec
-select format('grant %I to %I', g.role, w.name)
-	from wanted w join (values ('pg_read_all_data', 'read_only'), ('pg_read_all_data', 'read_write'), ('pg_write_all_data', 'read_write')) g(role, access) on g.access = w.access
-	where w.name in (select name from managed) and not pg_has_role(w.name, g.role, 'member') \gexec
+select 'gone=' || format('%I|%L', m.name, m.name) from managed m
+	where not exists (select from wanted w where w.name = m.name and w.id = m.id);
 SQL
 ) || return 1
 	grep '^credential_failed=' <<< "$out" || true
-	gone=$(admin postgres -c "select r.rolname from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles r on r.oid = m.member where g.rolname = '` + managedRoles + `' and r.rolname not in ($names)")
-	[ -n "$gone" ] || return 0
-	dbs=$(admin postgres -c "select datname from pg_database where datallowconn")
-	while read -r name; do
-		admin postgres -c "alter role \"$name\" nologin" -c "select pg_terminate_backend(pid) from pg_stat_activity where usename = '$name'" > /dev/null
-		while IFS= read -r db; do
-			admin "$db" -c "reassign owned by \"$name\" to postgres" -c "drop owned by \"$name\"" > /dev/null
-		done <<< "$dbs"
-		admin postgres -c "drop role \"$name\"" > /dev/null
-	done <<< "$gone"
+	gone=$(sed -n 's/^gone=//p' <<< "$out")
+	if [ -n "$gone" ]; then
+		dbs=$(admin postgres -c "select datname from pg_database where datallowconn")
+		while IFS='|' read -r ident literal; do
+			admin postgres -c "alter role $ident nologin" -c "select pg_terminate_backend(pid) from pg_stat_activity where usename = $literal" > /dev/null
+			while IFS= read -r db; do
+				admin "$db" -c "reassign owned by $ident to postgres" -c "drop owned by $ident" > /dev/null
+			done <<< "$dbs"
+			admin postgres -c "drop role $ident" > /dev/null
+		done <<< "$gone"
+	fi
+	admin postgres > /dev/null <<SQL || return 1
+$wanted
+select format('create role %I login in role ` + managedRole + `', w.name) from wanted w
+	where not exists (select from pg_roles r where r.rolname = w.name) \gexec
+select format('comment on role %I is %L', w.name, w.id) from wanted w join managed m on m.name = w.name
+	where m.id is distinct from w.id \gexec
+select format('alter role %I with login %s password %L', w.name, case w.access when 'admin' then 'superuser' else 'nosuperuser' end, w.verifier)
+	from wanted w where w.name = 'postgres' or w.name in (select name from managed) \gexec
+select format('revoke %I from %I', h.role, w.name) from wanted w join held h on h.name = w.name
+	where w.name in (select name from managed) and (h.role, w.access) not in (select role, access from allowed) \gexec
+select format('grant %I to %I', a.role, w.name) from wanted w join allowed a on a.access = w.access
+	where w.name in (select name from managed) and (a.role, w.name) not in (select role, name from held) \gexec
+SQL
+	echo credentials_applied=1
 }
 `
 
@@ -757,9 +768,7 @@ END {
 `
 
 // REPLICAOF answers OK to a node that already has the role it names, so
-// apply sends it whatever the engine runs as. A user the start or an apply
-// of this container did not make was made by a user of the database, so
-// apply leaves it and names its credential failed. ACL SETUSER keeps the
+// apply sends it whatever the engine runs as. ACL SETUSER keeps the
 // sessions of a user it changes and ACL DELUSER ends them.
 const valkeyApply = `set -eu
 password="${@PASSWORD@:?the password the node signs in with is not set}"
@@ -780,7 +789,7 @@ esac
 touch ` + valkeyUsers + `
 users=$(cli acl users)
 kept=
-while read -r name access verifier; do
+while read -r name access verifier _; do
 	[ -n "$name" ] || continue
 	if [ "$name" != default ] && printf '%s\n' "$users" | grep -qx "$name" && ! grep -qx "$name" ` + valkeyUsers + `; then
 		echo "credential_failed=$name"
@@ -800,6 +809,9 @@ while read -r name; do
 	fi
 done < ` + valkeyUsers + `
 printf '%s' "$kept" > ` + valkeyUsers + `
+if [ -n "${LAZYCLOUD_DATABASE_CREDENTIALS:-}" ]; then
+	echo credentials_applied=1
+fi
 `
 
 const valkeyPermissions = `permissions() {
@@ -825,9 +837,7 @@ type engine struct {
 	shell      string
 	status     string
 	apply      string
-	// owner is the user the engine is made with, which the default
-	// credential signs in as.
-	owner string
+	owner      string
 }
 
 func engineNames() []apitypes.DatabaseEngine {
@@ -917,9 +927,6 @@ type Runtime struct {
 	Apply      []string
 }
 
-// signIn is the user a node's status, apply and probe sign in as, the
-// environment variable that holds its password, and whether apply
-// reconciles the database's credentials.
 type signIn struct {
 	user, variable string
 	credentials    bool
@@ -927,10 +934,6 @@ type signIn struct {
 
 var secretVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// signInOf reads a release's secrets. A release made before its database
-// took up credentials receives the default credential's password and its
-// engine has no engine user, so its commands sign in as the engine's owner
-// until TakeUpCredentials deploys the node again.
 func (e engine) signInOf(releaseSecrets []string) signIn {
 	for _, name := range releaseSecrets {
 		if strings.HasPrefix(name, secrets.DatabasePrefix) && strings.HasSuffix(name, "_PASSWORD") && secretVariable.MatchString(name) {
@@ -940,8 +943,6 @@ func (e engine) signInOf(releaseSecrets []string) signIn {
 	return signIn{user: engineUser, variable: "LAZYCLOUD_DATABASE_ENGINE_PASSWORD", credentials: true}
 }
 
-// RuntimeOf returns how a host runs a database of name made at major, for a
-// release that listens on port and receives releaseSecrets.
 func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, releaseSecrets []string) (Runtime, error) {
 	e, err := engineAt(name, major)
 	if err != nil {

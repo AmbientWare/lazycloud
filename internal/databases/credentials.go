@@ -1,6 +1,7 @@
 package databases
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/pbkdf2"
@@ -22,14 +23,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
-	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
 
 type CredentialName string
 
-// DefaultCredential is the engine's own user, which every database has.
 const DefaultCredential CredentialName = "default"
 
 type Access string
@@ -49,14 +48,12 @@ const (
 )
 
 type Credential struct {
-	Name     CredentialName
-	Access   Access
-	Default  bool
-	Username string
-	State    CredentialState
-	Message  string
-	// PublicURLSecret and PublicReadURLSecret are nil while their address is
-	// closed.
+	Name                                 CredentialName
+	Access                               Access
+	Default                              bool
+	Username                             string
+	State                                CredentialState
+	Message                              string
 	PublicURLSecret, PublicReadURLSecret *string
 	CreatedAt, RotatedAt                 time.Time
 }
@@ -68,11 +65,9 @@ type CredentialPage struct {
 
 type Rotation struct {
 	Credential Credential
-	Restarted  []execution.ReceivingWorkload
+	Restarted  []secrets.Use
 }
 
-// CredentialSecrets are the workspace secrets of one credential. Password is
-// the default credential's alone.
 type CredentialSecrets struct {
 	URL, ReadURL, PublicURL, PublicReadURL string
 	Password                               *string
@@ -86,8 +81,6 @@ func (s CredentialSecrets) all() []string {
 	return out
 }
 
-// A credential's secrets put "__" between the database's name and its own,
-// which no database name gives because none holds "--".
 func SecretsOf(database string, credential CredentialName) CredentialSecrets {
 	stem := secrets.DatabasePrefix + strings.ToUpper(strings.ReplaceAll(database, "-", "_"))
 	if credential != DefaultCredential {
@@ -142,8 +135,6 @@ func (e engine) username(name CredentialName) string {
 
 const scramIterations = 4096
 
-// verifier is what the engine stores of a password: Postgres's
-// SCRAM-SHA-256 secret, or the SHA-256 Valkey's ACL takes after "#".
 func (e engine) verifier(password string) (string, error) {
 	if e.name == apitypes.Valkey {
 		sum := sha256.Sum256([]byte(password))
@@ -169,12 +160,29 @@ func credentialBinding(id uuid.UUID) string { return "database-credential:" + id
 
 func engineBinding(id uuid.UUID) string { return "database-engine:" + id.String() }
 
-// insertCredential runs under the database's row lock, which keeps the
-// credentials version growing one change at a time.
-func (d *Databases) insertCredential(ctx context.Context, q *Queries, root uuid.UUID, e engine, name CredentialName, access Access, password string) error {
+func bumpCredentials(ctx context.Context, q *Queries, root uuid.UUID) (int64, error) {
 	version, err := q.NextCredentialsVersion(ctx, root)
 	if err != nil {
-		return fmt.Errorf("count the change to the credentials: %w", err)
+		return 0, fmt.Errorf("count the change to the credentials: %w", err)
+	}
+	return version, nil
+}
+
+func namedCredential(ctx context.Context, q *Queries, root uuid.UUID, name CredentialName) (DatabaseCredential, error) {
+	c, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: root, Name: string(name)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DatabaseCredential{}, ErrCredentialNotFound
+	}
+	if err != nil {
+		return DatabaseCredential{}, fmt.Errorf("read credential %s: %w", name, err)
+	}
+	return c, nil
+}
+
+func (d *Databases) insertCredential(ctx context.Context, q *Queries, root uuid.UUID, e engine, name CredentialName, access Access, password string) error {
+	version, err := bumpCredentials(ctx, q, root)
+	if err != nil {
+		return err
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -204,8 +212,6 @@ func (d *Databases) seal(ctx context.Context, e engine, id uuid.UUID, password s
 	return verifier, sealed, nil
 }
 
-// setUpCredentials gives a database its engine password and its default
-// credential of password.
 func (d *Databases) setUpCredentials(ctx context.Context, q *Queries, root uuid.UUID, e engine, password string) error {
 	sealed, err := d.secrets.Seal(ctx, engineBinding(root), []byte(rand.Text()))
 	if err != nil {
@@ -217,11 +223,6 @@ func (d *Databases) setUpCredentials(ctx context.Context, q *Queries, root uuid.
 	return d.insertCredential(ctx, q, root, e, DefaultCredential, AccessAdmin, password)
 }
 
-// project writes every URL secret of the database from its credentials, its
-// replica and its public addresses, and deletes those of addresses it no
-// longer has. Its caller holds the database's row lock and has made the
-// change in the same transaction, so the secrets never name a password,
-// address or replica the database does not have.
 func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root LockDatabaseRow) error {
 	workspace := identity.WorkspaceID(root.WorkspaceID)
 	e, err := engineNamed(apitypes.DatabaseEngine(root.Engine))
@@ -312,24 +313,32 @@ func (d *Databases) dropCredentialSecrets(ctx context.Context, tx pgx.Tx, q *Que
 	return nil
 }
 
-// dropSecret deletes a secret of database's unless another database keeps
-// its URL in it: a database named before the -ro and -public suffixes were
-// refused has the URL secret that another's read or public URL would take.
 func (d *Databases) dropSecret(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, database, secret string) error {
 	names := SecretsOf(database, DefaultCredential)
 	rival := map[string]string{
 		names.ReadURL: readAlias(database), names.PublicURL: database + publicSuffix, names.PublicReadURL: readAlias(database) + publicSuffix,
 	}[secret]
 	if rival != "" {
-		_, err := q.LiveDatabaseNamed(ctx, LiveDatabaseNamedParams{WorkspaceID: uuid.UUID(workspace), Name: rival})
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read database name: %w", err)
+		if live, err := databaseLive(ctx, q, workspace, rival); err != nil || live {
+			return err
 		}
 	}
-	return d.deleteSecret(ctx, tx, workspace, secret)
+	err := d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, secret)
+	if _, gone := errors.AsType[*secrets.NotFoundError](err); err != nil && !gone {
+		return err
+	}
+	return nil
+}
+
+func databaseLive(ctx context.Context, q *Queries, workspace identity.WorkspaceID, name string) (bool, error) {
+	_, err := q.LiveDatabaseNamed(ctx, LiveDatabaseNamedParams{WorkspaceID: uuid.UUID(workspace), Name: name})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read database name: %w", err)
+	}
+	return true, nil
 }
 
 var (
@@ -344,8 +353,8 @@ func credentialTaken(name CredentialName) error {
 	return &apitypes.Error{Code: apitypes.Conflict, Message: "the database has a credential named " + string(name)}
 }
 
-func (d *Databases) credentialDatabase(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id ID) (CredentialDatabaseRow, engine, error) {
-	row, err := q.CredentialDatabase(ctx, CredentialDatabaseParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id), ReadAliasSuffix: readAliasSuffix})
+func (d *Databases) credentialDatabase(ctx context.Context, workspace identity.WorkspaceID, id ID) (CredentialDatabaseRow, engine, error) {
+	row, err := d.queries.CredentialDatabase(ctx, CredentialDatabaseParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id), ReadAliasSuffix: readAliasSuffix})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CredentialDatabaseRow{}, engine{}, ErrNotFound
 	}
@@ -356,53 +365,47 @@ func (d *Databases) credentialDatabase(ctx context.Context, q *Queries, workspac
 	return row, e, err
 }
 
-// ListCredentials pages the database's credentials by name.
 func (d *Databases) ListCredentials(ctx context.Context, workspace identity.WorkspaceID, id ID, cursor string, limit int) (CredentialPage, error) {
-	var after string
+	var after credentialCursor
 	if err := apitypes.DecodeCursor(cursor, &after); err != nil {
 		return CredentialPage{}, err
 	}
-	db, e, err := d.credentialDatabase(ctx, d.queries, workspace, id)
+	db, e, err := d.credentialDatabase(ctx, workspace, id)
 	if err != nil {
 		return CredentialPage{}, err
 	}
 	size := database.PageSize[int32](limit)
-	rows, err := d.queries.CredentialPage(ctx, CredentialPageParams{DatabaseID: db.ID, AfterName: after, MaxRows: size + 1})
+	rows, err := d.queries.CredentialPage(ctx, CredentialPageParams{DatabaseID: db.ID, AfterCustom: after.Custom, AfterName: after.Name, MaxRows: size + 1})
 	if err != nil {
 		return CredentialPage{}, fmt.Errorf("list the credentials of database %s: %w", id, err)
 	}
 	rows, more := database.Page(rows, size)
-	all := make([]DatabaseCredentialsRow, len(rows))
-	for n, row := range rows {
-		all[n] = DatabaseCredentialsRow(row)
-	}
 	out := CredentialPage{}
-	if out.Credentials, err = d.credentialViews(ctx, db, e, all); err != nil {
+	if out.Credentials, err = d.credentialViews(ctx, db, e, rows); err != nil {
 		return CredentialPage{}, err
 	}
 	if more {
-		out.NextCursor = new(apitypes.EncodeCursor(all[len(all)-1].Name))
+		last := rows[len(rows)-1]
+		out.NextCursor = new(apitypes.EncodeCursor(credentialCursor{Custom: !last.IsDefault, Name: last.Name}))
 	}
 	return out, nil
 }
 
-func (d *Databases) GetCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) (Credential, error) {
-	return d.readCredential(ctx, d.queries, workspace, id, name)
+type credentialCursor struct {
+	Custom bool   `json:"custom"`
+	Name   string `json:"name"`
 }
 
-func (d *Databases) readCredential(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id ID, name CredentialName) (Credential, error) {
-	db, e, err := d.credentialDatabase(ctx, q, workspace, id)
+func (d *Databases) GetCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) (Credential, error) {
+	db, e, err := d.credentialDatabase(ctx, workspace, id)
 	if err != nil {
 		return Credential{}, err
 	}
-	row, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: db.ID, Name: string(name)})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Credential{}, ErrCredentialNotFound
-	}
+	row, err := namedCredential(ctx, d.queries, db.ID, name)
 	if err != nil {
-		return Credential{}, fmt.Errorf("read credential %s: %w", name, err)
+		return Credential{}, err
 	}
-	views, err := d.credentialViews(ctx, db, e, []DatabaseCredentialsRow{DatabaseCredentialsRow(row)})
+	views, err := d.credentialViews(ctx, db, e, []DatabaseCredential{row})
 	if err != nil {
 		return Credential{}, err
 	}
@@ -412,41 +415,52 @@ func (d *Databases) readCredential(ctx context.Context, q *Queries, workspace id
 // A Postgres primary holds every role and its standby takes them from it,
 // so the primary alone says whether a change took; each Valkey node holds
 // its own users, so every node that serves must have taken it.
-func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRow, e engine, rows []DatabaseCredentialsRow) ([]Credential, error) {
-	reports, err := d.queries.CredentialReports(ctx, db.ID)
+func servingReports(ctx context.Context, q *Queries, root uuid.UUID, e engine) ([]CredentialReportsRow, error) {
+	reports, err := q.CredentialReports(ctx, root)
 	if err != nil {
-		return nil, fmt.Errorf("read what the nodes of database %s applied: %w", db.ID, err)
+		return nil, fmt.Errorf("read what the nodes of database %s applied: %w", root, err)
 	}
 	if e.name == apitypes.Postgres {
 		reports = slices.DeleteFunc(reports, func(r CredentialReportsRow) bool { return !r.IsPrimary })
+	}
+	return reports, nil
+}
+
+func credentialState(reports []CredentialReportsRow, version int64, username string) (CredentialState, string) {
+	if len(reports) == 0 {
+		return CredentialApplying, ""
+	}
+	state, message := CredentialReady, ""
+	for _, r := range reports {
+		switch {
+		case r.CredentialsApplied < version:
+			return CredentialApplying, ""
+		case slices.Contains(r.CredentialsFailed, username):
+			state, message = CredentialFailed, fmt.Sprintf("the database has a user named %s that LazyCloud did not make; drop it or choose another name", username)
+		}
+	}
+	return state, message
+}
+
+func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRow, e engine, rows []DatabaseCredential) ([]Credential, error) {
+	reports, err := servingReports(ctx, d.queries, db.ID, e)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Credential, len(rows))
 	for n, row := range rows {
 		name := CredentialName(row.Name)
 		c := Credential{
-			Name: name, Access: Access(row.Access), Default: row.IsDefault, Username: e.username(name), State: CredentialReady,
+			Name: name, Access: Access(row.Access), Default: row.IsDefault, Username: e.username(name),
 			CreatedAt: row.CreatedAt, RotatedAt: row.RotatedAt,
 		}
+		c.State, c.Message = credentialState(reports, row.Version, c.Username)
 		names := SecretsOf(db.Name, name)
 		if db.Public {
 			c.PublicURLSecret = &names.PublicURL
 			if db.PublicRead && db.Replicas > 0 {
 				c.PublicReadURLSecret = &names.PublicReadURL
 			}
-		}
-		if len(reports) == 0 {
-			c.State = CredentialApplying
-		}
-		for _, r := range reports {
-			switch {
-			case r.CredentialsApplied < row.Version:
-				c.State = CredentialApplying
-			case c.State == CredentialReady && slices.Contains(r.CredentialsFailed, c.Username):
-				c.State, c.Message = CredentialFailed, fmt.Sprintf("the database has a user named %s that LazyCloud did not make; drop it or choose another name", c.Username)
-			}
-		}
-		if c.State == CredentialApplying {
-			c.Message = ""
 		}
 		out[n] = c
 	}
@@ -461,6 +475,9 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 		return Credential{}, err
 	}
 	err := d.change(ctx, workspace, id, "add a credential to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
+		if err := credentialsTaken(ctx, q, row.ID); err != nil {
+			return err
+		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
@@ -472,10 +489,11 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 		if int(count) >= d.config.MaxCredentials {
 			return &apitypes.Error{Code: apitypes.LimitReached, Message: fmt.Sprintf("a database has at most %d credentials", d.config.MaxCredentials)}
 		}
-		if _, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: row.ID, Name: string(name)}); err == nil {
+		switch _, err := namedCredential(ctx, q, row.ID, name); {
+		case err == nil:
 			return credentialTaken(name)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read credential %s: %w", name, err)
+		case !errors.Is(err, ErrCredentialNotFound):
+			return err
 		}
 		if err := d.insertCredential(ctx, q, row.ID, e, name, access, rand.Text()); err != nil {
 			return err
@@ -488,26 +506,23 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 	return d.GetCredential(ctx, workspace, id, name)
 }
 
-// RotateCredential replaces the containers of the workloads that receive
-// the credential's secrets in the transaction that changes them, so no
-// container starts with the old password once the rotation commits.
 func (d *Databases) RotateCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) (Rotation, error) {
 	var out Rotation
 	err := d.change(ctx, workspace, id, "rotate a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
+		if err := credentialsTaken(ctx, q, row.ID); err != nil {
+			return err
+		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
 		}
-		c, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: row.ID, Name: string(name)})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrCredentialNotFound
-		}
+		c, err := namedCredential(ctx, q, row.ID, name)
 		if err != nil {
-			return fmt.Errorf("read credential %s: %w", name, err)
+			return err
 		}
-		version, err := q.NextCredentialsVersion(ctx, row.ID)
+		version, err := bumpCredentials(ctx, q, row.ID)
 		if err != nil {
-			return fmt.Errorf("count the change to the credentials: %w", err)
+			return err
 		}
 		verifier, sealed, err := d.seal(ctx, e, c.ID, rand.Text())
 		if err != nil {
@@ -519,8 +534,16 @@ func (d *Databases) RotateCredential(ctx context.Context, workspace identity.Wor
 		if err := d.project(ctx, tx, q, row); err != nil {
 			return err
 		}
-		out.Restarted, err = d.execution.ReplaceContainersReceiving(ctx, tx, workspace, SecretsOf(row.Name, name).all())
-		return err
+		receivers, err := d.secrets.Receivers(ctx, tx, workspace, SecretsOf(row.Name, name).all())
+		if err != nil {
+			return err
+		}
+		receivers = slices.CompactFunc(receivers, func(a, b secrets.Receiver) bool { return a.Release == b.Release })
+		out.Restarted = make([]secrets.Use, len(receivers))
+		for n, r := range receivers {
+			out.Restarted[n] = r.Use
+		}
+		return nil
 	})
 	if err != nil {
 		return Rotation{}, err
@@ -529,36 +552,74 @@ func (d *Databases) RotateCredential(ctx context.Context, workspace identity.Wor
 	return out, err
 }
 
-// DeleteCredential refuses while a workload's active release receives one
-// of the credential's secrets, whose next container could not start.
+// restartReceivers runs under the database's row lock in the transaction
+// that stores a node's report, so each rotation's containers are replaced
+// once, after the nodes that serve took its password.
+func (d *Databases) restartReceivers(ctx context.Context, tx pgx.Tx, q *Queries, root LockDatabaseRow) error {
+	pending, err := q.RestartsPending(ctx, root.ID)
+	if err != nil {
+		return fmt.Errorf("read the rotations of database %s: %w", root.ID, err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	e, err := engineNamed(apitypes.DatabaseEngine(root.Engine))
+	if err != nil {
+		return err
+	}
+	reports, err := servingReports(ctx, q, root.ID, e)
+	if err != nil {
+		return err
+	}
+	var taken []uuid.UUID
+	var names []string
+	for _, c := range pending {
+		if state, _ := credentialState(reports, c.Version, e.username(CredentialName(c.Name))); state == CredentialReady {
+			taken = append(taken, c.ID)
+			names = append(names, SecretsOf(root.Name, CredentialName(c.Name)).all()...)
+		}
+	}
+	if len(taken) == 0 {
+		return nil
+	}
+	if err := q.ClearRestartPending(ctx, taken); err != nil {
+		return fmt.Errorf("record the restarts of database %s: %w", root.ID, err)
+	}
+	receivers, err := d.secrets.Receivers(ctx, tx, identity.WorkspaceID(root.WorkspaceID), names)
+	if err != nil {
+		return err
+	}
+	releases := make([]uuid.UUID, len(receivers))
+	for n, r := range receivers {
+		releases[n] = r.Release
+	}
+	slices.SortFunc(releases, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return d.execution.ReplaceContainersOfReleases(ctx, tx, slices.Compact(releases))
+}
+
 func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) error {
 	return d.change(ctx, workspace, id, "delete a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		c, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: row.ID, Name: string(name)})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrCredentialNotFound
+		if err := credentialsTaken(ctx, q, row.ID); err != nil {
+			return err
 		}
+		c, err := namedCredential(ctx, q, row.ID, name)
 		if err != nil {
-			return fmt.Errorf("read credential %s: %w", name, err)
+			return err
 		}
 		if c.IsDefault {
 			return ErrDefaultCredential
 		}
-		for _, secret := range SecretsOf(row.Name, name).all() {
-			held, err := d.secrets.Get(ctx, workspace, secret)
-			if _, gone := errors.AsType[*secrets.NotFoundError](err); gone {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if len(held.UsedBy) > 0 {
-				use := held.UsedBy[0]
-				return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-					"%s %s of app %s receives the secret %s; deploy it without the credential first", use.Kind, use.Workload, use.App, secret)}
-			}
+		receivers, err := d.secrets.Receivers(ctx, tx, workspace, SecretsOf(row.Name, name).all())
+		if err != nil {
+			return err
 		}
-		if _, err := q.NextCredentialsVersion(ctx, row.ID); err != nil {
-			return fmt.Errorf("count the change to the credentials: %w", err)
+		if len(receivers) > 0 {
+			r := receivers[0]
+			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+				"%s %s of app %s receives the secret %s; deploy it without the credential first", r.Use.Kind, r.Use.Workload, r.Use.App, r.Secret)}
+		}
+		if _, err := bumpCredentials(ctx, q, row.ID); err != nil {
+			return err
 		}
 		if err := q.DeleteCredential(ctx, c.ID); err != nil {
 			return fmt.Errorf("delete credential %s: %w", name, err)
@@ -567,7 +628,6 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 	})
 }
 
-// nodeSecrets is what every node of a database must hold.
 func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID, e engine) (NodeSecrets, error) {
 	sealed, err := q.EnginePassword(ctx, root)
 	if err != nil {
@@ -586,18 +646,11 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 	}
 	out := NodeSecrets{EnginePassword: string(password), Credentials: make([]NodeCredential, len(rows))}
 	for n, row := range rows {
-		out.Credentials[n] = NodeCredential{Username: e.username(CredentialName(row.Name)), Access: Access(row.Access), Verifier: row.Verifier}
+		out.Credentials[n] = NodeCredential{ID: row.ID, Username: e.username(CredentialName(row.Name)), Access: Access(row.Access), Verifier: row.Verifier}
 	}
 	return out, nil
 }
 
-// TakeUpCredentials gives each database made before credentials existed its
-// engine password and a default credential of the password it has, so its
-// URLs keep working, and deploys each of its nodes again, whose start
-// command then signs in as the engine user. It waits until every host of
-// the database runs an agent whose supervisor hands a node its credentials,
-// since an older one cannot start the new command. The nodes restart
-// together: a node on the new command cannot sign in to one on the old.
 func (d *Databases) TakeUpCredentials(ctx context.Context, logger *slog.Logger) (int, error) {
 	taken := 0
 	var after uuid.UUID
@@ -628,10 +681,11 @@ func (d *Databases) TakeUpCredentials(ctx context.Context, logger *slog.Logger) 
 
 func (d *Databases) takeUpCredentials(ctx context.Context, workspace identity.WorkspaceID, id ID) error {
 	return d.change(ctx, workspace, id, "give credentials to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if _, err := q.CredentialNamed(ctx, CredentialNamedParams{DatabaseID: row.ID, Name: string(DefaultCredential)}); err == nil {
+		switch _, err := namedCredential(ctx, q, row.ID, DefaultCredential); {
+		case err == nil:
 			return nil
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the default credential: %w", err)
+		case !errors.Is(err, ErrCredentialNotFound):
+			return err
 		}
 		e, err := runnableEngine(row.Engine, row.MajorVersion)
 		if err != nil {
@@ -657,6 +711,6 @@ func (d *Databases) takeUpCredentials(ctx context.Context, workspace identity.Wo
 				return err
 			}
 		}
-		return nil
+		return d.project(ctx, tx, q, row)
 	})
 }

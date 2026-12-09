@@ -403,16 +403,9 @@ class ManagedDatabase:
 
     def credentials(self, *, workspace: str | None = None) -> builtins.list[api.DatabaseCredential]:
         """The database's credentials, the default first."""
-        from lazycloud.clients.api import pages
-
         with _operation(f"list credentials of database {self.name}"):
             client = _client(workspace)
-            database = self._found(client).id
-            return [
-                credential
-                for page in pages(lambda cursor: client.list_credentials(database, cursor=cursor))
-                for credential in page.credentials
-            ]
+            return client.all_credentials(self._found(client).id)
 
     def create_credential(
         self,
@@ -432,8 +425,8 @@ class ManagedDatabase:
     ) -> api.DatabaseCredentialRotation:
         """Give a credential, the default one when unnamed, a new password.
 
-        Open sessions stay; the containers of workloads that receive its
-        secrets are replaced so they start with the new one.
+        Open sessions stay; once the database takes the new password, the
+        containers of workloads that receive its secrets restart with it.
         """
         credential = name or "default"
         with _operation(f"rotate credential {credential} of database {self.name}"):
@@ -525,7 +518,6 @@ DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential
 
 
 def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRequest:
-    """The request that adds a credential; a name or access the contract refuses raises here."""
     from lazycloud.contracts.api import CreateDatabaseCredentialRequest
 
     return CreateDatabaseCredentialRequest.model_validate({"name": name, "access": access})
@@ -566,10 +558,6 @@ class Valkey(ManagedDatabase):
 def ensure_databases(
     uses: Iterable[DatabaseUse], *, client: DatabasesClient, terminal: Terminal
 ) -> None:
-    """Create each declared database and credential the workspace lacks, so their secrets exist.
-
-    An existing credential is never changed; one with other access stops the deploy.
-    """
     declared: dict[ManagedDatabase, list[DatabaseCredential]] = {}
     for use in uses:
         if isinstance(use, DatabaseCredential):
@@ -608,13 +596,9 @@ def _ensure_database(
 def _ensure_credentials(
     database: api.Database, credentials: Iterable[DatabaseCredential], *, client: DatabasesClient
 ) -> None:
-    from lazycloud.clients.api import pages
-
     with _operation(f"list credentials of database {database.name}"):
         existing = {
-            credential.name: credential
-            for page in pages(lambda cursor: client.list_credentials(database.id, cursor=cursor))
-            for credential in page.credentials
+            credential.name: credential for credential in client.all_credentials(database.id)
         }
     for credential in credentials:
         found = existing.get(credential.name)

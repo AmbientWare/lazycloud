@@ -43,22 +43,27 @@ func (f *fixture) run(n databases.Node) *node {
 	return &node{f: f, id: n.ID, of: n, engine: engine}
 }
 
-func (n *node) send(report databases.NodeReport) (databases.NodeDirective, error) {
-	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container), report)
-	return orders.Directive, err
+func (n *node) send(report databases.NodeReport) (databases.NodeOrders, error) {
+	return n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container), report)
+}
+
+func (n *node) next(report databases.NodeReport) databases.NodeOrders {
+	n.f.t.Helper()
+	n.seq++
+	report.Sequence, report.Held = n.seq, n.held
+	orders, err := n.send(report)
+	if err != nil {
+		n.f.t.Fatal(err)
+	}
+	n.held = &orders.Directive
+	return orders
 }
 
 func (n *node) report(role databases.Role, connected, synced bool) databases.NodeDirective {
 	n.f.t.Helper()
-	n.seq++
-	n.last = databases.NodeReport{Sequence: n.seq, Held: n.held, Role: &role, PeerConnected: connected, PeerSync: synced,
+	n.last = databases.NodeReport{Role: &role, PeerConnected: connected, PeerSync: synced,
 		CredentialsApplied: n.last.CredentialsApplied, CredentialsFailed: n.last.CredentialsFailed}
-	directive, err := n.send(n.last)
-	if err != nil {
-		n.f.t.Fatal(err)
-	}
-	n.held = &directive
-	return directive
+	return n.next(n.last).Directive
 }
 
 func (n *node) asPrimary(standbyStreams, standbySynchronous bool) databases.NodeDirective {
@@ -73,14 +78,7 @@ func (n *node) asStandby(streams bool) databases.NodeDirective {
 
 func (n *node) asksToRebuild() databases.NodeOrders {
 	n.f.t.Helper()
-	n.seq++
-	orders, err := n.f.databases.ReportNode(n.f.t.Context(), n.engine.Host, execution.ContainerID(n.engine.Container),
-		databases.NodeReport{Sequence: n.seq, Held: n.held, Rebuild: true})
-	if err != nil {
-		n.f.t.Fatal(err)
-	}
-	n.held = &orders.Directive
-	return orders
+	return n.next(databases.NodeReport{Rebuild: true})
 }
 
 func (n *node) rebuilds() {
@@ -263,7 +261,7 @@ func TestAPrimaryRequiresItsStandbyOnlyWhileTheServerSaysSo(t *testing.T) {
 	check("a report older than the primary's last says the standby is gone", databases.SyncSync, 1)
 
 	primary.seq++
-	if d, err := primary.send(databases.NodeReport{Sequence: primary.seq, Held: &stale, Role: &role}); err != nil || !d.Sync {
+	if d, err := primary.send(databases.NodeReport{Sequence: primary.seq, Held: &stale, Role: &role}); err != nil || !d.Directive.Sync {
 		t.Fatalf("a primary holding an old epoch is directed %+v, %v; want it still requiring its standby", d, err)
 	}
 	check("a primary holding an old epoch says the standby is gone", databases.SyncSync, 1)

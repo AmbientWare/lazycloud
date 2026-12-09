@@ -3434,9 +3434,7 @@ class DatabaseCredentialRotation(APIModel):
     credential: DatabaseCredential
     restarted_workloads: Annotated[
         list[WorkloadRef],
-        Field(
-            description="Workloads whose containers are replaced to start with the new password."
-        ),
+        Field(description="Workloads that restart with the new password once the nodes take it."),
     ]
 
 

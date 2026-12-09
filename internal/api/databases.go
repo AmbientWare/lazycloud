@@ -301,7 +301,7 @@ func (s *server) RotateDatabaseCredential(ctx context.Context, req RotateDatabas
 		Credential: credentialOut(rotation.Credential), RestartedWorkloads: make([]apitypes.WorkloadRef, len(rotation.Restarted)),
 	}
 	for n, w := range rotation.Restarted {
-		out.RestartedWorkloads[n] = apitypes.WorkloadRef{App: w.App, Kind: w.Kind, Name: w.Name}
+		out.RestartedWorkloads[n] = apitypes.WorkloadRef{App: w.App, Kind: apitypes.WorkloadKind(w.Kind), Name: w.Workload}
 	}
 	return out, nil
 }

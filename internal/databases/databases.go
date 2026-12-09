@@ -339,10 +339,10 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	var id uuid.UUID
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		if _, err := q.LiveDatabaseNamed(ctx, LiveDatabaseNamedParams{WorkspaceID: uuid.UUID(workspace), Name: p.name}); err == nil {
+		if live, err := databaseLive(ctx, q, workspace, p.name); err != nil {
+			return err
+		} else if live {
 			return nameTaken(p.name)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read database name: %w", err)
 		}
 		admit := billing.DatabaseRequest{Workspace: uuid.UUID(workspace)}
 		if p.durable {
@@ -622,6 +622,11 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	} else if add {
 		zone = ReplicaZoneSame
 	}
+	if resize || add || drop || req.Public != nil {
+		if err := credentialsTaken(ctx, q, row.ID); err != nil {
+			return err
+		}
+	}
 	if req.Public != nil {
 		if err := d.setPublic(ctx, tx, q, workspace, row.Name, *req.Public, min(replicas, int(row.Replicas))); err != nil {
 			return err
@@ -629,11 +634,6 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	}
 	if !resize && !grow && !add && !drop {
 		return nil
-	}
-	if resize || add {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 	}
 	admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
 	if c.primary.BlockVolumeID != nil && (grow || add) {
@@ -829,8 +829,14 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	if err != nil {
 		return Deleted{}, fmt.Errorf("read the credentials: %w", err)
 	}
+	names := []CredentialName{DefaultCredential}
 	for _, c := range credentials {
-		if err := d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, CredentialName(c.Name)); err != nil {
+		if !c.IsDefault {
+			names = append(names, CredentialName(c.Name))
+		}
+	}
+	for _, name := range names {
+		if err := d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, name); err != nil {
 			return Deleted{}, err
 		}
 	}
@@ -847,14 +853,6 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 	}
 	return out, nil
-}
-
-func (d *Databases) deleteSecret(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, name string) error {
-	err := d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, name)
-	if _, gone := errors.AsType[*secrets.NotFoundError](err); err != nil && !gone {
-		return err
-	}
-	return nil
 }
 
 // DeleteWorkspaceDatabases runs before storage deletes a deleted

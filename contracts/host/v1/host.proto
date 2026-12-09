@@ -723,6 +723,7 @@ message DatabaseCredential {
   DatabaseAccess access = 2;
   // A SCRAM-SHA-256 verifier for Postgres, #<sha256 hex> for Valkey.
   string verifier = 3;
+  string id = 4;
 }
 
 message DatabaseNodeReport {
