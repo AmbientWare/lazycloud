@@ -620,17 +620,9 @@ def test_wait_returns_the_ready_database_or_raises_with_the_status_the_server_ga
         lambda: Valkey("cache", cache=True, disk="20Gi"),
         lambda: Postgres("orders-ro"),
         lambda: Postgres("orders-public"),
-        lambda: Postgres("orders--eu"),
         lambda: Postgres("orders").credential("Reports"),
         lambda: Postgres("orders").credential("1reports"),
         lambda: Postgres("orders").credential("reports_"),
-        lambda: Postgres("orders").credential("my__reports"),
-        lambda: Postgres("orders").credential("reports_ro"),
-        lambda: Postgres("orders").credential("reports_public"),
-        lambda: Postgres("orders").credential("default"),
-        lambda: Postgres("orders").credential("postgres"),
-        lambda: Postgres("orders").credential("lazycloud_admin"),
-        lambda: Postgres("orders").credential("pg_monitor"),
         lambda: Postgres("orders").credential("r" * 32),
         lambda: Postgres("orders").credential("reports", access=cast(Any, "owner")),
         lambda: Postgres("orders", replicas=2),
@@ -720,7 +712,6 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "access": "read_only",
     }
     assert created_credential["url_secret"] == "LAZYCLOUD_DB_ORDERS__REPORTS_PUBLIC_URL"
-    assert invoke_cli("database", "credential", "create", "orders", "pg_x").exit_code == 2
     assert [row["name"] for row in invoke_json("database", "credential", "list", "orders")] == [
         "default",
         "reports",

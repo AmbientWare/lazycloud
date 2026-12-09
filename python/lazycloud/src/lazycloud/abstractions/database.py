@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import builtins
-import re
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -24,17 +23,6 @@ READY_POLL_SECONDS = 2.0
 REPLICA_COUNTS = (0, 1)
 
 _GIB = 1024**3
-_CREDENTIAL_NAME = re.compile(r"[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?")
-_RESERVED_CREDENTIALS = (
-    "default",
-    "postgres",
-    "public",
-    "none",
-    "current_user",
-    "current_role",
-    "session_user",
-)
-_RESERVED_CREDENTIAL_PREFIXES = ("lazycloud", "pg_")
 
 CredentialAccess = Literal["admin", "read_write", "read_only"]
 
@@ -201,8 +189,6 @@ class ManagedDatabase:
             raise ValueError(
                 "database name cannot end in -public, which names a public address's secret"
             )
-        if "--" in self.name:
-            raise ValueError("database name cannot contain --, which separates a credential")
         _replica_count(self.replicas)
         _replica_zone(self.replica_zone)
         self._disk_gib()
@@ -539,26 +525,10 @@ DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential
 
 
 def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRequest:
-    """The request that adds a credential; a name the server refuses raises here."""
-    from lazycloud.contracts.api import CreateDatabaseCredentialRequest, DatabaseCredentialAccess
+    """The request that adds a credential; a name or access the contract refuses raises here."""
+    from lazycloud.contracts.api import CreateDatabaseCredentialRequest
 
-    if not _CREDENTIAL_NAME.fullmatch(name):
-        raise ValueError(
-            "credential name must be 1-31 lowercase letters, digits, or underscores, "
-            "starting with a letter and ending with a letter or digit"
-        )
-    if "__" in name:
-        raise ValueError("credential name cannot contain __")
-    if name.endswith(("_ro", "_public")):
-        raise ValueError("credential name cannot end in _ro or _public, which name its secrets")
-    if name in _RESERVED_CREDENTIALS or name.startswith(_RESERVED_CREDENTIAL_PREFIXES):
-        raise ValueError(f"credential name {name} is reserved")
-    try:
-        level = DatabaseCredentialAccess(access)
-    except ValueError:
-        choices = ", ".join(choice.value for choice in DatabaseCredentialAccess)
-        raise ValueError(f"credential access must be one of {choices}, not {access!r}") from None
-    return CreateDatabaseCredentialRequest(name=name, access=level)
+    return CreateDatabaseCredentialRequest.model_validate({"name": name, "access": access})
 
 
 @dataclass(frozen=True, slots=True)

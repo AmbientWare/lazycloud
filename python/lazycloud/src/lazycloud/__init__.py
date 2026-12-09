@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from lazycloud._shared.tasks import RetryBackoff, RetryPolicy, TaskPolicy
     from lazycloud.abstractions.app import App
     from lazycloud.abstractions.artifact import Artifact
-    from lazycloud.abstractions.database import Postgres, Valkey
+    from lazycloud.abstractions.database import DatabaseCredential, Postgres, Valkey
     from lazycloud.abstractions.disk import Disk
     from lazycloud.abstractions.image import Image
     from lazycloud.abstractions.map import Map
@@ -60,6 +60,7 @@ _EXPORTS = {
     "CloudBucket": "lazycloud.abstractions.volume",
     "CloudBucketConfig": "lazycloud.abstractions.volume",
     "Container": "lazycloud.abstractions.pod",
+    "DatabaseCredential": "lazycloud.abstractions.database",
     "Deployment": "lazycloud.session.deployment",
     "Disk": "lazycloud.abstractions.disk",
     "FunctionCall": "lazycloud.session.task",
@@ -124,6 +125,7 @@ __all__ = [
     "CloudBucket",
     "CloudBucketConfig",
     "Container",
+    "DatabaseCredential",
     "Deployment",
     "Disk",
     "FunctionCall",
