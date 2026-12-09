@@ -20,7 +20,7 @@ import { exactTime, formatBytes } from "@/lib/format";
 import { deleteDatabaseBackup, refreshDatabases } from "@/lib/queries/databases";
 
 import { CreateDatabaseDialog } from "./CreateDatabaseDialog";
-import { engineLabel } from "./database-labels";
+import { engineLabel } from "@/lib/database-labels";
 
 type Backup = Schemas["DatabaseBackup"];
 

@@ -24,7 +24,7 @@ import {
 } from "@/lib/queries/databases";
 
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
-import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
+import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "@/lib/database-labels";
 
 export function DatabaseList({ workspace }: { workspace: string }) {
   const query = useQuery(databasesQueryOptions(workspace));

@@ -1,17 +1,20 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { PanelError } from "@/components/shared/PanelError";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Skeleton } from "@/components/ui/skeleton";
+import { mapsQueryOptions, queuesQueryOptions } from "@/lib/queries/collections";
 import { liveContainersQueryOptions } from "@/lib/queries/containers";
+import { databasesQueryOptions } from "@/lib/queries/databases";
 import { workloadsQueryOptions } from "@/lib/queries/deployments";
+import { disksQueryOptions, secretsQueryOptions, volumesQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { useLingeringContainers } from "./-components/lingering";
-import type { MapDepth, WorkspaceContents } from "./-components/graph";
+import type { MapDepth, Resource, WorkspaceContents } from "./-components/graph";
 import { WorkspaceMap } from "./-components/WorkspaceMap";
 
 export const Route = createFileRoute("/w/$workspace/map/")({
@@ -25,13 +28,21 @@ function MapPage() {
   const workloads = useQuery(workloadsQueryOptions(workspace.name));
   const live = useQuery(liveContainersQueryOptions(workspace.name, depth > 1));
   const containers = useLingeringContainers(live.data);
+  const resources = useResources(workspace.name);
 
   const contents = useMemo(
     (): WorkspaceContents | undefined =>
-      workloads.data && containers && { workspace, workloads: workloads.data, containers },
-    [workspace, workloads.data, containers],
+      workloads.data &&
+      containers &&
+      resources.data && {
+        workspace,
+        workloads: workloads.data,
+        containers,
+        resources: resources.data,
+      },
+    [workspace, workloads.data, containers, resources.data],
   );
-  const error = workloads.error ?? live.error;
+  const error = workloads.error ?? live.error ?? resources.error;
 
   return (
     <WorkspacePage title="Map" contentClassName="panel rounded-md">
@@ -44,6 +55,59 @@ function MapPage() {
       )}
     </WorkspacePage>
   );
+}
+
+function useResources(workspace: string): { data?: Resource[]; error: Error | null } {
+  const databases = useQuery(databasesQueryOptions(workspace));
+  const volumes = useQuery(volumesQueryOptions(workspace));
+  const disks = useInfiniteQuery(disksQueryOptions(workspace));
+  const secrets = useQuery(secretsQueryOptions(workspace));
+  const maps = useQuery(mapsQueryOptions(workspace));
+  const queues = useQuery(queuesQueryOptions(workspace));
+  const data = useMemo((): Resource[] | undefined => {
+    if (
+      !databases.data ||
+      !volumes.data ||
+      !disks.data ||
+      !secrets.data ||
+      !maps.data ||
+      !queues.data
+    ) {
+      return undefined;
+    }
+    return [
+      ...databases.data.map((database): Resource => ({
+        kind: "database",
+        name: database.name,
+        database,
+      })),
+      ...volumes.data.map((volume): Resource => ({
+        kind: "volume",
+        name: volume.name,
+        usedBy: volume.used_by,
+      })),
+      ...disks.data.pages.flatMap((page) =>
+        page.data.map((disk): Resource => ({ kind: "disk", name: disk.name, disk })),
+      ),
+      ...secrets.data.map((secret): Resource => ({
+        kind: "secret",
+        name: secret.name,
+        usedBy: secret.used_by,
+      })),
+      ...maps.data.map((map): Resource => ({ kind: "map", name: map.name, map })),
+      ...queues.data.map((queue): Resource => ({ kind: "queue", name: queue.name, queue })),
+    ];
+  }, [databases.data, volumes.data, disks.data, secrets.data, maps.data, queues.data]);
+  return {
+    data,
+    error:
+      databases.error ??
+      volumes.error ??
+      disks.error ??
+      secrets.error ??
+      maps.error ??
+      queues.error,
+  };
 }
 
 function MapSkeleton() {

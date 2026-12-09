@@ -1,6 +1,6 @@
-import { BaseEdge, type Edge, type EdgeProps, type EdgeTypes } from "@xyflow/react";
+import { BaseEdge, getBezierPath, type Edge, type EdgeProps, type EdgeTypes } from "@xyflow/react";
 
-import { TRUNK_EDGE } from "./graph";
+import { LINK_EDGE, TRUNK_EDGE } from "./graph";
 
 type TrunkEdge = Edge<{ points: [number, number][] }, typeof TRUNK_EDGE>;
 
@@ -9,4 +9,12 @@ function TrunkMapEdge({ data }: EdgeProps<TrunkEdge>) {
   return <BaseEdge path={`M ${data.points.map(([x, y]) => `${x} ${y}`).join(" L ")}`} />;
 }
 
-export const mapEdgeTypes = { [TRUNK_EDGE]: TrunkMapEdge } satisfies EdgeTypes;
+function LinkMapEdge(props: EdgeProps) {
+  const [path] = getBezierPath(props);
+  return <BaseEdge path={path} />;
+}
+
+export const mapEdgeTypes = {
+  [TRUNK_EDGE]: TrunkMapEdge,
+  [LINK_EDGE]: LinkMapEdge,
+} satisfies EdgeTypes;
