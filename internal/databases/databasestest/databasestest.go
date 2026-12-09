@@ -29,7 +29,7 @@ func BlockVolumes(t testing.TB) (storage.BlockVolumeConfig, *ec2fake.EC2) {
 	t.Helper()
 	emulator := ec2fake.NewEmulator(t)
 	return storage.BlockVolumeConfig{
-		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour,
+		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour, DetachForceAfter: time.Hour,
 		AWS: &aws.Config{
 			Region:      "us-east-2",
 			Credentials: credentials.NewStaticCredentialsProvider("AKIAPLATFORM0000TEST", "platform-secret", ""),

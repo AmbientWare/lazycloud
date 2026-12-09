@@ -107,6 +107,7 @@ select v.id, v.workspace_id, v.connection_id, v.region, v.zone, v.ec2_volume_id,
        (v.delete_requested_at is not null)::bool as delete_requested,
        (v.delete_called_at is not null)::bool as delete_called,
        (hc.id is null or hc.state = 'stopped')::bool as holder_stopped,
+       (v.detach_at is not null)::bool as detach_called,
        coalesce(extract(epoch from now() - v.detach_at), 0)::float8 as detaching_seconds,
        ah.instance_id as attach_instance_id,
        coalesce(ah.state in ('lost', 'retired'), false)::bool as attach_host_gone,
@@ -176,6 +177,7 @@ type ActiveBlockVolumesRow struct {
 	DeleteRequested     bool
 	DeleteCalled        bool
 	HolderStopped       bool
+	DetachCalled        bool
 	DetachingSeconds    float64
 	AttachInstanceID    *string
 	AttachHostGone      bool
@@ -222,6 +224,7 @@ func (q *Queries) ActiveBlockVolumes(ctx context.Context, arg ActiveBlockVolumes
 			&i.DeleteRequested,
 			&i.DeleteCalled,
 			&i.HolderStopped,
+			&i.DetachCalled,
 			&i.DetachingSeconds,
 			&i.AttachInstanceID,
 			&i.AttachHostGone,
@@ -612,7 +615,7 @@ set state = $1, version = version + 1,
     formatted_at = case when $8::bool then coalesce(formatted_at, now()) else formatted_at end,
     wait = null, failure_code = $9, failure_message = $10,
     failed_at = case when $9::text is null then null else now() end,
-    detach_at = case when $1::text = 'detaching' then coalesce(detach_at, now()) end,
+    detach_at = case when $1::text = 'detaching' then detach_at end,
     blocked_at = null, unseen = 0, unseen_at = null, attempts = 0, retry_at = null
 where id = $11 and state = $12 and version = $13
 `
@@ -701,6 +704,21 @@ type NoteBlockVolumeDeleteCalledParams struct {
 
 func (q *Queries) NoteBlockVolumeDeleteCalled(ctx context.Context, arg NoteBlockVolumeDeleteCalledParams) error {
 	_, err := q.db.Exec(ctx, noteBlockVolumeDeleteCalled, arg.ID, arg.State, arg.Version)
+	return err
+}
+
+const noteBlockVolumeDetachCalled = `-- name: NoteBlockVolumeDetachCalled :exec
+update block_volumes set detach_at = coalesce(detach_at, now())
+where id = $1 and state = 'detaching' and version = $2
+`
+
+type NoteBlockVolumeDetachCalledParams struct {
+	ID      uuid.UUID
+	Version int64
+}
+
+func (q *Queries) NoteBlockVolumeDetachCalled(ctx context.Context, arg NoteBlockVolumeDetachCalledParams) error {
+	_, err := q.db.Exec(ctx, noteBlockVolumeDetachCalled, arg.ID, arg.Version)
 	return err
 }
 

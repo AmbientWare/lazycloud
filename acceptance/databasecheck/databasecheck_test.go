@@ -433,16 +433,7 @@ func (c *check) terminate(instance ec2types.Instance) time.Time {
 		c.t.Fatalf("terminate %s: %v", id, err)
 	}
 	testkit.EventuallyWithin(c.t, hostWait, "EC2 reports "+id+" terminated", func() bool {
-		out, err := c.ec2.DescribeInstances(c.t.Context(), &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
-		if err != nil {
-			c.t.Fatalf("describe %s: %v", id, err)
-		}
-		for _, r := range out.Reservations {
-			for _, i := range r.Instances {
-				return i.State != nil && i.State.Name == ec2types.InstanceStateNameTerminated
-			}
-		}
-		return false
+		return c.instanceState(id) == ec2types.InstanceStateNameTerminated
 	})
 	return at
 }

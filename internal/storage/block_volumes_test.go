@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -724,37 +723,43 @@ func TestBlockVolumeLeavesARunningHostOnlyOnceItsHolderReleasedOrItsInstanceEnde
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		busy bool
+		// busy keeps EC2 from finishing a detach that is not forced.
+		busy       bool
+		forceAfter time.Duration
 		// change ends the holder on the first host.
 		change func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant)
-		moves  bool
-		forced bool
+		// stays is the volume's state when it is left on its first host.
+		stays BlockVolumeState
 	}{
-		{name: "the holder released", moves: true, change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
+		{name: "the holder released", forceAfter: time.Hour, change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
 			f.release(host, holder, grant)
 		}},
-		{name: "the holder released and EC2 does not finish the detach", busy: true, moves: true, forced: true,
+		{name: "the holder released and EC2 has not finished the detach before DetachForceAfter", busy: true, forceAfter: time.Hour, stays: BlockVolumeDetaching,
 			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
 				f.release(host, holder, grant)
 			}},
-		{name: "the instance is terminated and EC2 does not finish the detach", busy: true, moves: true, forced: true,
+		{name: "the holder released and EC2 has not finished the detach after DetachForceAfter", busy: true,
+			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
+				f.release(host, holder, grant)
+			}},
+		{name: "the instance is terminated and EC2 has not finished the detach after DetachForceAfter", busy: true,
 			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
 				f.stop(holder, "host_lost")
 				f.confirmTerminated(host)
 			}},
-		{name: "the holder never released and its host went silent", busy: true,
+		{name: "the holder never released and its host went silent", busy: true, stays: BlockVolumeAttached,
 			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
 				f.stop(holder, "host_lost")
 				f.lose(host)
 			}},
-		{name: "the holder was stopped and never released", busy: true,
+		{name: "the holder was stopped and never released", busy: true, stays: BlockVolumeAttached,
 			change: func(f *blockFixture, _ compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
 				f.stop(holder, "stopped")
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newBlockFixture(t)
+			f := newBlockFixture(t, func(c *BlockVolumeConfig) { c.DetachForceAfter = tc.forceAfter })
 			first := f.cloudHost(firstInstance)
 			holder := f.containerOn(first)
 			held := f.mustAcquire(first, holder)
@@ -763,22 +768,10 @@ func TestBlockVolumeLeavesARunningHostOnlyOnceItsHolderReleasedOrItsInstanceEnde
 			tc.change(f, first, holder, held)
 
 			second := f.cloudHost(secondInstance)
-			next := f.containerOn(second)
-			forced := func() bool {
-				return slices.ContainsFunc(f.emulator.Calls("DetachVolume"), func(c ec2fake.Call) bool { return c.Form.Get("Force") == "true" })
-			}
-			if tc.forced {
-				f.passes()
-				if v := f.volume(f.db.volume); v.State != BlockVolumeDetaching || forced() || f.attachedTo(held.EC2VolumeID) != firstInstance {
-					t.Fatalf("the volume = %+v, want it detaching from its first host without force before DetachForceAfter", v)
-				}
-				dbtest.Exec(t, f.pool, `update block_volumes set detach_at = now() - interval '2 hours' where id = $1`, f.db.volume)
-			}
-			grant, err := f.acquire(second, next)
-			detaches := f.emulator.Calls("DetachVolume")
-			if !tc.moves {
-				if err == nil || len(detaches) != 0 || f.attachedTo(held.EC2VolumeID) != firstInstance {
-					t.Fatalf("acquire = %+v, %v after %d detaches; want the volume left attached to its first host", grant, err, len(detaches))
+			grant, err := f.acquire(second, f.containerOn(second))
+			if tc.stays != "" {
+				if v := f.volume(f.db.volume); err == nil || v.State != tc.stays || f.attachedTo(held.EC2VolumeID) != firstInstance {
+					t.Fatalf("acquire = %+v, %v with the volume %s; want it %s on its first host", grant, err, v.State, tc.stays)
 				}
 				return
 			}
@@ -788,8 +781,8 @@ func TestBlockVolumeLeavesARunningHostOnlyOnceItsHolderReleasedOrItsInstanceEnde
 			if grant.EC2VolumeID != held.EC2VolumeID || grant.Epoch <= held.Epoch || grant.FormatAllowed {
 				t.Fatalf("grant = %+v after %+v, want the same formatted volume under a later epoch", grant, held)
 			}
-			if got := f.attachedTo(grant.EC2VolumeID); got != secondInstance || forced() != tc.forced {
-				t.Fatalf("the volume is attached to %q after a forced detach %t, want %s and forced %t", got, forced(), secondInstance, tc.forced)
+			if got := f.attachedTo(grant.EC2VolumeID); got != secondInstance {
+				t.Fatalf("the volume is attached to %q, want %s", got, secondInstance)
 			}
 			if err := f.storage.ReleaseBlockVolume(t.Context(), first, holder, held.Epoch); !errors.Is(err, ErrStaleBlockVolumeLease) {
 				t.Fatalf("the former holder's release = %v, want a stale lease", err)

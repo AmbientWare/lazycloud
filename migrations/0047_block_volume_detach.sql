@@ -10,4 +10,4 @@ alter table block_volumes
     add constraint block_volumes_holder_check
         check (holder_container_id is null or state in ('attached', 'released', 'detaching')),
     add column detach_at timestamptz,
-    add constraint block_volumes_detach_check check ((state = 'detaching') = (detach_at is not null));
+    add constraint block_volumes_detach_check check (detach_at is null or state = 'detaching');
