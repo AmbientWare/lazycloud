@@ -57,8 +57,8 @@ func checkWindow(start, end time.Time) error {
 // workload, most expensive first, with the whole window's total. The
 // account pays for every workspace it owns, so rows carry their workspace.
 // Each disk and each volume is its own row, and an app's artifacts are its
-// own row by workload. A database's container, volume and backups are under
-// its workload, whose kind reads database. The account's seats are one row in
+// own row by workload. A database is one row holding every node's
+// compute, its volumes and its backups. The account's seats are one row in
 // no workspace, left out when the query names one. Grouping by task splits
 // image builds by build and each workload's container cost among its runs
 // by the time they ran, leaving idle container time on the workload's row.
@@ -149,6 +149,11 @@ func costRow(r CostRowsRow) apitypes.UsageCostRow {
 		out.Category = &c
 		id := r.StorageKey
 		out.VolumeId, out.VolumeName, out.VolumeDeleted = &id, r.StorageName, &r.StorageDeleted
+	case categoryDatabase:
+		c := apitypes.UsageCostCategoryDatabase
+		out.Category = &c
+		id := r.StorageKey
+		out.DatabaseId, out.DatabaseName, out.DatabaseDeleted = &id, r.DatabaseName, &r.DatabaseDeleted
 	case kindSeats:
 		c := apitypes.UsageCostCategorySeats
 		out.Category = &c

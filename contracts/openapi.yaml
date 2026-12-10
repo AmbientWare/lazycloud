@@ -9058,10 +9058,10 @@ components:
 
     UsageCostCategory:
       description: >-
-        Usage no app explains: image builds, disks, volumes, other usage
-        outside any app, and the account's seats.
+        Usage no app explains: databases, image builds, disks, volumes,
+        other usage outside any app, and the account's seats.
       type: string
-      enum: [image-build, disk, volume, seats, unattributed]
+      enum: [database, image-build, disk, volume, seats, unattributed]
 
     UsageCostBucket:
       type: string
@@ -9128,6 +9128,14 @@ components:
         volume_name: { type: string }
         volume_deleted:
           description: Present with volume_id.
+          type: boolean
+        database_id:
+          description: On database rows, which hold all a database bills.
+          type: string
+          format: uuid
+        database_name: { type: string }
+        database_deleted:
+          description: Present with database_id.
           type: boolean
         image_build_id:
           description: Present on image-build rows grouped by task.

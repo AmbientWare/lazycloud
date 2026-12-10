@@ -208,6 +208,7 @@ export function rowKey(row: UsageCostRow): string {
     row.workload_id,
     row.task_id,
     row.category,
+    row.database_id,
     row.disk_id,
     row.volume_id,
     row.image_build_id,

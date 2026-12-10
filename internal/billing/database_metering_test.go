@@ -286,7 +286,7 @@ func TestAdmitDiskCountsDatabaseVolumes(t *testing.T) {
 	}
 }
 
-func TestADatabasesUsageIsListedUnderItAndSumsToItsCharges(t *testing.T) {
+func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	owner := f.user()
@@ -317,12 +317,9 @@ values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, 
 			t.Fatalf("by %s: %d rows totalling %d, want one of %d: %+v", group, len(page.Rows), page.CostNanos, charged, page.Rows)
 		}
 		r := page.Rows[0]
-		if r.Category != nil || r.AppId == nil || *r.AppId != d.app {
-			t.Fatalf("by %s: the database's row %+v", group, r)
-		}
-		if group == apitypes.UsageCostGroupWorkload &&
-			(r.WorkloadId == nil || *r.WorkloadId != d.workload || r.WorkloadKind == nil || *r.WorkloadKind != "database") {
-			t.Fatalf("the database's workload row %+v", r)
+		if r.Category == nil || *r.Category != apitypes.UsageCostCategoryDatabase || r.DatabaseId == nil || *r.DatabaseId != d.id ||
+			r.DatabaseName == nil || r.DatabaseDeleted == nil || *r.DatabaseDeleted || r.AppId != nil || r.WorkloadId != nil {
+			t.Fatalf("by %s: the row %+v, want the database's own, named and under no app", group, r)
 		}
 		var components int64
 		for _, c := range r.Components {

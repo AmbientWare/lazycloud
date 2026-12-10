@@ -13,6 +13,8 @@ import { rowKey, UsageRows, useCostRows } from "./UsageRows";
 
 type UsageCostRow = Schemas["UsageCostRow"];
 
+const DATABASE_LABELS = { volume_storage: "Backups" };
+
 export function UsageCostBreakdown({
   window,
   caption,
@@ -26,6 +28,7 @@ export function UsageCostBreakdown({
     return <PanelError message={costs.error.message} />;
   if (!rows.length) return <PanelEmpty message={`No usage during ${caption}`} className="h-32" />;
   const apps = rows.filter((row) => row.app_id && !row.category);
+  const databases = rows.filter((row) => row.category === "database");
   const disks = rows.filter((row) => row.category === "disk");
   const volumes = rows.filter((row) => row.category === "volume");
   const builds = rows.filter((row) => row.category === "image-build");
@@ -44,11 +47,18 @@ export function UsageCostBreakdown({
           scope={{ groupBy: "workload", appId: row.app_id, workspaceId: row.workspace_id }}
         />
       ))}
-      {rows.length > apps.length && (
-        <h3 className="border-y border-border/70 bg-muted/15 px-4 py-2 text-xs text-muted-foreground">
-          Other usage
-        </h3>
-      )}
+      {databases.length > 0 && <SectionHeading>Database usage</SectionHeading>}
+      {databases.map((row) => (
+        <UsageGroup
+          key={rowKey(row)}
+          row={row}
+          title={row.database_name || "Database removed"}
+          deleted={row.database_name && row.database_deleted ? "database" : undefined}
+          window={window}
+          currency={currency}
+        />
+      ))}
+      {rows.length > apps.length + databases.length && <SectionHeading>Other usage</SectionHeading>}
       {unattributed.map((row) => (
         <UsageGroup
           key={rowKey(row)}
@@ -103,6 +113,14 @@ export function UsageCostBreakdown({
   );
 }
 
+function SectionHeading({ children }: { children: string }) {
+  return (
+    <h3 className="border-y border-border/70 bg-muted/15 px-4 py-2 text-xs text-muted-foreground">
+      {children}
+    </h3>
+  );
+}
+
 function UsageGroup({
   row,
   title,
@@ -153,7 +171,11 @@ function UsageGroup({
           </div>
         ) : (
           <div className="px-4 pb-3 pl-10">
-            <CostComponents components={row.components} currency={currency} />
+            <CostComponents
+              components={row.components}
+              currency={currency}
+              labels={row.category === "database" ? DATABASE_LABELS : undefined}
+            />
           </div>
         ))}
     </details>

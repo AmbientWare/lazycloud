@@ -76,6 +76,8 @@ with entries as (
            or ($7::text = 'disk' and e.category = 'disk')
            or ($7::text = 'volume' and e.category = 'volume')
            or ($7::text = 'seats' and e.category = 'seats')
+       or ($7::text = 'database' and database_of(e.workload_id) is not null)
+           or ($7::text = 'database' and database_of(e.workload_id) is not null)
            or ($7::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 ), attempt_spans as (
@@ -125,14 +127,17 @@ select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.wor
        sum(g.seat_seconds)::float8 as seat_seconds
 from (
     select coalesce(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid) as workspace_key,
-           coalesce(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid) as app_key,
-           (case when $9::bool then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
+           (case when n.id is null then coalesce(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid)
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as app_key,
+           (case when $9::bool and n.id is null then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
            coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
-           (case when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
+           (case when n.id is not null then 'database'
+                 when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and $9::bool then 'artifacts'
                  else '' end)::text as category,
-           (case when e.category in ('disk', 'volume') then e.source_id
+           (case when n.id is not null then coalesce(n.replica_of, n.id)
+                 when e.category in ('disk', 'volume') then e.source_id
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
            (case when $8::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
@@ -154,6 +159,7 @@ from (
            e.seats * extract(epoch from e.ended_at - e.started_at) * p.share as seat_seconds
     from parts p
     join entries e on e.id = p.id
+    left join databases n on n.workload_id = e.workload_id
     where p.share > 1e-9
 ) g
 group by 1, 2, 3, 4, 5, 6, 7
@@ -168,7 +174,8 @@ limit $19
 )
 select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, wn.name as workspace_name, an.name as app_name,
        ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
-       bn.name as image_id,
+       bn.name as image_id, db.name as database_name,
+       (db.deleted_at is not null)::bool as database_deleted,
        coalesce(w.state <> 'active', true)::bool as workspace_deleted,
        coalesce(a.state = 'deleted', true)::bool as app_deleted,
        coalesce(wl.desired_state = 'deleted', true)::bool as workload_deleted,
@@ -179,6 +186,7 @@ left join apps a on a.id = pg.app_key
 left join workloads wl on wl.id = pg.workload_key
 left join disks d on d.id = pg.storage_key
 left join volumes v on v.id = pg.storage_key
+left join databases db on db.id = pg.storage_key and pg.category = 'database'
 left join billed_names wn on wn.id = pg.workspace_key
 left join billed_names an on an.id = pg.app_key
 left join billed_names ln on ln.id = pg.workload_key
@@ -240,6 +248,8 @@ type CostRowsRow struct {
 	WorkloadKind     *string
 	StorageName      *string
 	ImageID          *string
+	DatabaseName     *string
+	DatabaseDeleted  bool
 	WorkspaceDeleted bool
 	AppDeleted       bool
 	WorkloadDeleted  bool
@@ -306,6 +316,8 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 			&i.WorkloadKind,
 			&i.StorageName,
 			&i.ImageID,
+			&i.DatabaseName,
+			&i.DatabaseDeleted,
 			&i.WorkspaceDeleted,
 			&i.AppDeleted,
 			&i.WorkloadDeleted,
@@ -352,6 +364,7 @@ where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
        or ($7::text = 'disk' and e.category = 'disk')
        or ($7::text = 'volume' and e.category = 'volume')
        or ($7::text = 'seats' and e.category = 'seats')
+       or ($7::text = 'database' and database_of(e.workload_id) is not null)
        or ($7::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 `

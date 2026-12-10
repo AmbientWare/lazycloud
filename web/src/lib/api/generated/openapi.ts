@@ -6790,10 +6790,10 @@ export interface components {
          */
         UsageCostGroup: "app" | "workload" | "task";
         /**
-         * @description Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
+         * @description Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
          * @enum {string}
          */
-        UsageCostCategory: "image-build" | "disk" | "volume" | "seats" | "unattributed";
+        UsageCostCategory: "database" | "image-build" | "disk" | "volume" | "seats" | "unattributed";
         /**
          * @default day
          * @enum {string}
@@ -6849,6 +6849,14 @@ export interface components {
             volume_name?: string;
             /** @description Present with volume_id. */
             volume_deleted?: boolean;
+            /**
+             * Format: uuid
+             * @description On database rows, which hold all a database bills.
+             */
+            database_id?: string;
+            database_name?: string;
+            /** @description Present with database_id. */
+            database_deleted?: boolean;
             /**
              * Format: uuid
              * @description Present on image-build rows grouped by task.
