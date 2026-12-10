@@ -614,7 +614,7 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 	})
 }
 
-func replicationPassword(enginePassword []byte) string {
+func derivedReplicationPassword(enginePassword []byte) string {
 	mac := hmac.New(sha256.New, enginePassword)
 	mac.Write([]byte("replication"))
 	return hex.EncodeToString(mac.Sum(nil))
@@ -634,7 +634,7 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 		return NodeSecrets{}, fmt.Errorf("read the credentials of database %s: %w", root, err)
 	}
 	out := NodeSecrets{
-		EnginePassword: string(password), ReplicationPassword: replicationPassword(password), Credentials: make([]NodeCredential, len(rows)),
+		EnginePassword: string(password), ReplicationPassword: derivedReplicationPassword(password), Credentials: make([]NodeCredential, len(rows)),
 	}
 	for n, row := range rows {
 		out.Credentials[n] = NodeCredential{ID: row.ID, Username: e.username(CredentialName(row.Name)), Access: Access(row.Access), Verifier: row.Verifier}

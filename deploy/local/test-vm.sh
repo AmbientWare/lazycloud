@@ -146,8 +146,7 @@ mountType: virtiofs"
       exit 1
     fi
     shell systemctl stop lazycloud-snapshotter 2>/dev/null || true
-    # shellcheck disable=SC2086 # no flag is no word
-    run deploy/local/install-snapshotter.sh $flag
+    run deploy/local/install-snapshotter.sh ${flag:+"$flag"}
     ;;
   down) stop_vm ;;
   reset) delete_vm ;;

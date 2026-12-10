@@ -14,6 +14,7 @@ import (
 
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
+	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
@@ -40,7 +41,22 @@ func volumeImage(t *testing.T) string {
 	return tag
 }
 
-const databaseCapabilityMask = "00000000000000eb"
+func databaseCapabilityMask(t *testing.T) string {
+	t.Helper()
+	bits := map[string]uint{
+		"CHOWN": unix.CAP_CHOWN, "DAC_OVERRIDE": unix.CAP_DAC_OVERRIDE, "FOWNER": unix.CAP_FOWNER,
+		"KILL": unix.CAP_KILL, "SETGID": unix.CAP_SETGID, "SETUID": unix.CAP_SETUID,
+	}
+	var mask uint64
+	for _, name := range hostproto.DatabaseCapabilities() {
+		bit, ok := bits[name]
+		if !ok {
+			t.Fatalf("no capability bit known for %s", name)
+		}
+		mask |= 1 << bit
+	}
+	return fmt.Sprintf("%016x", mask)
+}
 
 func TestADatabaseContainersRootHoldsNoPrivilegeOverTheHostOrAnotherDatabase(t *testing.T) {
 	t.Parallel()
@@ -116,7 +132,7 @@ umask 077; [ -s /data/data/secret ] || echo "$0" > /data/data/secret; exec sleep
 		{name: "root maps to an unprivileged host uid", script: "cat /proc/self/uid_map",
 			want: fmt.Sprintf("0 %d %d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapIDs)},
 		{name: "root's capabilities are the database's and no new ones", script: "grep -E '^(CapBnd|CapEff|CapPrm|NoNewPrivs)' /proc/self/status | tr -s '\\t' ' '",
-			want: fmt.Sprintf("CapPrm: %[1]s\nCapEff: %[1]s\nCapBnd: %[1]s\nNoNewPrivs: 1", databaseCapabilityMask)},
+			want: fmt.Sprintf("CapPrm: %[1]s\nCapEff: %[1]s\nCapBnd: %[1]s\nNoNewPrivs: 1", databaseCapabilityMask(t))},
 		{name: "a capability cannot be raised", script: "setpriv --inh-caps +net_admin --ambient-caps +net_admin true", fails: true, want: "not permitted"},
 		{name: "the root filesystem is read-only", script: "touch /usr/planted", fails: true, want: "Read-only file system"},
 		{name: "/tmp is writable", script: "touch /tmp/written && echo ok", want: "ok"},

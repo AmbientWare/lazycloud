@@ -198,6 +198,7 @@ func (s *Storage) ActuateBlockVolumes(ctx context.Context, session *pgxpool.Pool
 		return BlockVolumePass{}, fmt.Errorf("acquire block volume connection: %w", err)
 	}
 	defer conn.Release()
+	// EC2 takes no client token for a snapshot, so two passes at once would take two.
 	locked, err := New(conn).TryBlockVolumeLock(ctx)
 	if err != nil {
 		return BlockVolumePass{}, fmt.Errorf("try block volume lock: %w", err)
@@ -712,13 +713,20 @@ func (p *volumePass) attach(ctx context.Context, r ActiveBlockVolumesRow, v ec2t
 	return p.calm(ctx, r)
 }
 
+const (
+	scsiDevicePrefix = "/dev/sd"
+	xenDevicePrefix  = "/dev/xvdb"
+)
+
 func freeDevice(used map[string]bool) (string, bool) {
 	var names []string
-	for c := 'g'; c <= 'z'; c++ {
-		names = append(names, "/dev/sd"+string(c))
+	for c := 'f'; c <= 'z'; c++ {
+		if name := scsiDevicePrefix + string(c); name != compute.DataVolumeDevice {
+			names = append(names, name)
+		}
 	}
 	for c := 'a'; c <= 'z'; c++ {
-		names = append(names, "/dev/xvdb"+string(c))
+		names = append(names, xenDevicePrefix+string(c))
 	}
 	for _, name := range names {
 		if !used[name] {

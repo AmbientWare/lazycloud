@@ -534,9 +534,9 @@ func launchOptionsFor(h ClaimHostActionsRow) launchOptions {
 	return opts
 }
 
-// dataVolumeDevice is the data volume's device name; the node image mounts
+// DataVolumeDevice is the data volume's device name; the node image mounts
 // the volume Amazon Linux links there at the disk engine's directory.
-const dataVolumeDevice = "/dev/sdf"
+const DataVolumeDevice = "/dev/sdf"
 
 func blockDevices(opts launchOptions) []ec2types.BlockDeviceMapping {
 	devices := []ec2types.BlockDeviceMapping{{
@@ -549,7 +549,7 @@ func blockDevices(opts launchOptions) []ec2types.BlockDeviceMapping {
 	}}
 	if opts.dataGiB > 0 {
 		devices = append(devices, ec2types.BlockDeviceMapping{
-			DeviceName: aws.String(dataVolumeDevice),
+			DeviceName: aws.String(DataVolumeDevice),
 			Ebs: &ec2types.EbsBlockDevice{
 				VolumeSize: aws.Int32(opts.dataGiB), VolumeType: ec2types.VolumeTypeGp3,
 				Encrypted: aws.Bool(true), DeleteOnTermination: aws.Bool(true),

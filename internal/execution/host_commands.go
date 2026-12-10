@@ -54,12 +54,9 @@ type DatabaseStart struct {
 	Engine       apitypes.DatabaseEngine
 	MajorVersion int32
 	HasVolume    bool
-	// EngineUID is the uid the database's engine runs as.
-	EngineUID uint32
-	// HostType is the host's instance type and Volume the IO its volume is
-	// provisioned for, which bound the node's io.max.
-	HostType string
-	Volume   compute.IOLimit
+	EngineUID    uint32
+	HostType     string
+	Volume       compute.IOLimit
 }
 
 // StopCommand asks a host to stop a container.
@@ -106,10 +103,13 @@ func (e *Execution) HostCommands(ctx context.Context, host compute.HostID) (Host
 		memory, memoryLimit := row.MemoryBytes, memoryLimitMiB(spec.Resources)<<20
 		var db *DatabaseStart
 		if row.Database {
+			if row.DatabaseEngineUid < 0 {
+				return out, fmt.Errorf("container %s: database engine uid %d is negative", row.ID, row.DatabaseEngineUid)
+			}
 			memoryLimit = memory
 			db = &DatabaseStart{
 				Engine: apitypes.DatabaseEngine(row.DatabaseEngine), MajorVersion: row.DatabaseMajorVersion, HasVolume: row.DatabaseVolume,
-				EngineUID: uint32(row.DatabaseEngineUid), //nolint:gosec // free_engine_uid keeps engine uids between 1048577 and 2097151.
+				EngineUID: uint32(row.DatabaseEngineUid),
 				HostType:  row.HostInstanceType, Volume: compute.IOLimit{IOPS: row.VolumeIops, BytesPerSecond: row.VolumeThroughput << 20},
 			}
 		}

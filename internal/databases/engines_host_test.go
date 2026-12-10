@@ -94,7 +94,7 @@ func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 		t.Fatal(err)
 	}
 	b := &engineBox{t: t, e: e, prefix: "dbpriv-" + strings.ToLower(rand.Text()[:8]), password: rand.Text()}
-	b.replication = replicationPassword([]byte(b.password))
+	b.replication = derivedReplicationPassword([]byte(b.password))
 	if _, err := b.docker("image", "inspect", e.image); err != nil {
 		b.mustDocker("pull", e.image)
 	}

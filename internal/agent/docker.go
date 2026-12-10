@@ -182,7 +182,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	resources := containerResources(spec.GetResources(), a.capacity, a.topology, pidsLimit, gpus)
 	resources.CgroupParent = slice
 	if database {
-		resources.MemorySwap = resources.Memory
+		withoutSwap(&resources)
 	}
 	if limit := spec.GetBlockVolume().GetIoMax(); limit != nil && c.blockDevice != "" {
 		limitIO(&resources, c.blockDevice, limit)
@@ -430,6 +430,8 @@ func networkMode(c *container) containertypes.NetworkMode {
 	}
 	return ""
 }
+
+func withoutSwap(r *containertypes.Resources) { r.MemorySwap = r.Memory }
 
 func limitIO(r *containertypes.Resources, device string, limit *hostproto.IOMax) {
 	throttle := func(rate int64) []*blkiodev.ThrottleDevice {
