@@ -20,7 +20,7 @@ const STORAGE_TABS = [
   { key: "queues", title: "Queues" },
   { key: "maps", title: "Maps" },
 ] as const;
-type StorageTab = (typeof STORAGE_TABS)[number]["key"];
+export type StorageTab = (typeof STORAGE_TABS)[number]["key"];
 const COLLECTION_KINDS = ["queues", "maps"] as const;
 
 type StorageSearch = {

@@ -1,4 +1,5 @@
 import type { Schemas } from "@/lib/api/client";
+import { formatShare } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
@@ -63,8 +64,7 @@ export function standbyMonthlyPrice(size: SizePrices): string {
 
 /** What the standby's compute bills, as a share of the primary's. */
 export function standbyRateShare(size: SizePrices): string {
-  const standby = size.high_availability_monthly_nanos - size.monthly_nanos;
-  return `${Math.round((standby / size.monthly_nanos) * 100)}%`;
+  return formatShare(size.high_availability_monthly_nanos - size.monthly_nanos, size.monthly_nanos);
 }
 
 export function diskLabel(volume: Schemas["DatabaseVolume"]): string {

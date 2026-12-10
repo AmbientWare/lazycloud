@@ -23,6 +23,8 @@ import { countLabel, diskStatusLabel, humanize, shortId, workloadKindLabel } fro
 import { cn } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
 
+import type { StorageTab } from "../../storage";
+
 import { MapFocusContext } from "./focus";
 import {
   LINK_HANDLE,
@@ -227,11 +229,9 @@ function IdleMapNode({ data }: NodeProps<IdleNode>) {
   );
 }
 
-type StorageView = "volumes" | "disks" | "maps" | "queues";
-
 const RESOURCE_KINDS: Record<
   ResourceKind,
-  { icon: LucideIcon; label: string; plural: string; view?: StorageView }
+  { icon: LucideIcon; label: string; plural: string; view?: StorageTab }
 > = {
   database: { icon: Database, label: "Database", plural: "Databases" },
   volume: { icon: HardDrive, label: "Volume", plural: "Volumes", view: "volumes" },
@@ -318,11 +318,9 @@ function ResourceDetail({ resource }: { resource: Resource }) {
     case "database": {
       const { database } = resource;
       return (
-        <>
-          <span className={cn("shrink-0 text-2xs", statusTextClass(database.status.phase))}>
-            {humanize(database.status.phase)}
-          </span>
-        </>
+        <span className={cn("shrink-0 text-2xs", statusTextClass(database.status.phase))}>
+          {humanize(database.status.phase)}
+        </span>
       );
     }
     case "volume":

@@ -1,4 +1,5 @@
 import type { Schemas } from "@/lib/api/client";
+import { formatShare } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
@@ -114,7 +115,7 @@ export function databaseGroups(
           ? [
               {
                 label: "Standby",
-                figure: `${Math.round((standby.nanos_per_cpu_hour / shape.nanos_per_cpu_hour) * 100)}%`,
+                figure: formatShare(standby.nanos_per_cpu_hour, shape.nanos_per_cpu_hour),
                 unit: "of these rates",
               },
             ]

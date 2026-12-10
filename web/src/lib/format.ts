@@ -168,6 +168,10 @@ export function formatCompute({
   return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
 }
 
+export function formatShare(part: number, whole: number): string {
+  return `${Math.round((part / whole) * 100)}%`;
+}
+
 export function resourceAllocation(
   request: number,
   limit: number | null | undefined,

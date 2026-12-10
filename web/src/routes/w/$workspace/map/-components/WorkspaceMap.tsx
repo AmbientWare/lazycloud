@@ -183,11 +183,8 @@ function MeasuredMap({
           dim !== null && !within(node.id, dim) && "map-dim",
         );
         const linked = linkedResources.get(node.id)?.size;
-        if (linked && node.type === "data") {
-          return { ...node, className, data: { ...node.data, linked } };
-        }
-        if (linked && (node.type === "kind" || node.type === "more")) {
-          return { ...node, className, data: { ...node.data, linked } };
+        if (linked && (node.type === "data" || node.type === "kind" || node.type === "more")) {
+          return { ...node, className, data: { ...node.data, linked } } as MapNode;
         }
         return className ? { ...node, className } : node;
       }),
