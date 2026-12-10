@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the agent release archives the install script and self-update
 # download: <out_dir>/<version>/lazycloud-agent-linux-<arch>.tar.gz, each
-# holding VERSION, lazycloud-agent, lazycloud-snapshotter, supervisor,
-# geesefs, volume-cache.so and runtime/<python> at its root. An architecture
-# other than this machine's needs its QEMU binfmt handler for the
-# volume-cache.so build.
+# holding VERSION, lazycloud-agent, lazycloud-snapshotter and supervisor at
+# its root. The amd64 archive also holds geesefs, volume-cache.so and
+# runtime/<python>: arm64 hosts are database pool hosts, which run no
+# workload, mount no volume and build no image.
 # Prints one "<arch> <sha256>" line per archive.
 #
 # Usage: deploy/agent/build-bundle.sh [--arch amd64,arm64] [--python "3.12 3.13"] <out_dir> <version>
@@ -41,12 +41,11 @@ export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
 IFS=, read -r -a arch_list <<<"$arches"
 for arch in "${arch_list[@]}"; do
   case "$arch" in
-    amd64) platform=x86_64-manylinux_2_28 ;;
-    arm64) platform=aarch64-manylinux_2_28 ;;
+    amd64 | arm64) ;;
     *) echo "unsupported architecture $arch" >&2; exit 2 ;;
   esac
   stage="$work/$arch"
-  mkdir -p "$stage/runtime"
+  mkdir -p "$stage"
   # The binaries carry no version, so a release that changes no host code
   # archives the same bytes but VERSION.
   printf '%s\n' "$version" >"$stage/VERSION"
@@ -56,19 +55,22 @@ for arch in "${arch_list[@]}"; do
     -o "$stage/supervisor" ./cmd/supervisor)
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
     -o "$stage/lazycloud-snapshotter" ./cmd/snapshotter)
-  # volume-cache.so is preloaded into workload containers, so it is built
-  # against glibc 2.17, the oldest an image may run.
-  case "$arch" in
-    amd64) image=quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 ;;
-    arm64) image=quay.io/pypa/manylinux2014_aarch64@sha256:c10b5d2ce68a4426011b5b9b8492f01037b9d0fd2187ed1956b346aa42faeb17 ;;
-  esac
-  docker run --rm --platform "linux/$arch" -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" "$image" \
-    gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
-  # shellcheck disable=SC2086 # the Python versions are separate words
-  LAZYCLOUD_RUNTIME_PLATFORM="$platform" "$root/deploy/local/build-runtime.sh" "$stage/runtime" $pythons
-  "$root/deploy/local/fetch-geesefs.sh" "$arch" "$stage/geesefs"
+  files=(VERSION lazycloud-agent lazycloud-snapshotter supervisor)
+  if [[ "$arch" == amd64 ]]; then
+    mkdir -p "$stage/runtime"
+    # volume-cache.so is preloaded into workload containers, so it is built
+    # against glibc 2.17, the oldest an image may run.
+    docker run --rm --platform linux/amd64 -v "$root/deploy/agent/volume-cache:/src:ro" -v "$stage:/out" \
+      quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5 \
+      gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out/volume-cache.so /src/volume_cache.c -ldl
+    # shellcheck disable=SC2086 # the Python versions are separate words
+    "$root/deploy/local/build-runtime.sh" "$stage/runtime" $pythons
+    "$root/deploy/local/fetch-geesefs.sh"
+    cp "$root/bin/geesefs" "$stage/geesefs"
+    files+=(volume-cache.so runtime geesefs)
+  fi
   archive="$out/$version/lazycloud-agent-linux-$arch.tar.gz"
-  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" VERSION lazycloud-agent lazycloud-snapshotter supervisor geesefs volume-cache.so runtime
+  tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" "${files[@]}"
   mv "$archive.tmp" "$archive"
   echo "$arch $(sha256sum "$archive" | cut -d' ' -f1)"
 done
