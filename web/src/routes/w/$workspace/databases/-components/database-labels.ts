@@ -59,12 +59,13 @@ type SizePrices = Pick<
   "monthly_nanos" | "high_availability_monthly_nanos"
 >;
 
-export function monthlyLabel(size: SizePrices, highAvailability: boolean): string {
-  const nanos = highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos;
-  return `About ${formatCostNanos(nanos)} a month`;
+export function monthlyPrice(size: SizePrices, highAvailability: boolean): string {
+  return formatCostNanos(
+    highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos,
+  );
 }
 
-export function standbyMonthlyLabel(size: SizePrices): string {
+export function standbyMonthlyPrice(size: SizePrices): string {
   return formatCostNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
 }
 

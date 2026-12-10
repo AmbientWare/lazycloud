@@ -1,7 +1,7 @@
 import { RadioOption } from "@/components/shared/RadioOption";
 import type { Schemas } from "@/lib/api/client";
 
-import { computeLabel, monthlyLabel } from "./database-labels";
+import { computeLabel, monthlyPrice } from "./database-labels";
 
 export function DatabaseSizeOptions({
   sizes,
@@ -17,25 +17,28 @@ export function DatabaseSizeOptions({
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">Size</span>
-      <div role="radiogroup" aria-label="Size" className="grid gap-1.5 sm:grid-cols-3">
+      <div role="radiogroup" aria-label="Size" className="grid gap-1.5">
         {sizes.map((size) => (
           <RadioOption
             key={size.name}
             selected={value === size.name}
             onSelect={() => onChange(size.name)}
             title={<span className="font-mono">{size.name}</span>}
-            detail={
+            detail={computeLabel(size)}
+            aside={
               <>
-                {computeLabel(size)}
-                <span className="block">{monthlyLabel(size, highAvailability)}</span>
+                <span className="font-mono text-foreground">
+                  {monthlyPrice(size, highAvailability)}
+                </span>{" "}
+                a month
               </>
             }
           />
         ))}
       </div>
       <span className="text-xs text-muted-foreground">
-        {highAvailability ? "The primary and its standby" : "The database"} running all month. The
-        disk and backups bill on top.
+        About what {highAvailability ? "the primary and its standby cost" : "the database costs"}{" "}
+        running all month. The disk and backups bill on top.
       </span>
     </div>
   );
