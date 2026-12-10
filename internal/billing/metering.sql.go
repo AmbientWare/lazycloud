@@ -654,7 +654,7 @@ select 'database_backup', s.id, s.workspace_id,
        d.workload_id, l.app_id, o.user_id, u.billed_through,
        exists (select 1 from unfunded_periods p where p.user_id = o.user_id)::bool
 from (
-    select b.id, b.workspace_id, b.block_volume_id, b.database_name, b.bytes, b.taken_at,
+    select b.id, b.workspace_id, b.block_volume_id, b.database_id, b.database_name, b.bytes, b.taken_at,
            row_number() over (
                partition by b.workspace_id, coalesce(b.block_volume_id::text, b.database_name)
                order by b.taken_at, b.id) as kept
@@ -663,13 +663,8 @@ from (
 ) s
 join workspaces w on w.id = s.workspace_id
 join workspace_members o on o.workspace_id = s.workspace_id and o.role = 'owner'
-left join lateral (
-    select root.workload_id from databases n
-    join databases root on root.id = coalesce(n.replica_of, n.id)
-    where n.workspace_id = s.workspace_id and (n.block_volume_id = s.block_volume_id or n.name = s.database_name)
-    order by (n.block_volume_id = s.block_volume_id) desc nulls last, n.created_at desc
-    limit 1
-) d on true
+left join databases n on n.id = s.database_id
+left join databases d on d.id = coalesce(n.replica_of, n.id)
 left join workloads l on l.id = d.workload_id
 left join usage_cursors u on u.source_kind = 'database_backup' and u.source_id = s.id
 where not coalesce(u.complete, false)
