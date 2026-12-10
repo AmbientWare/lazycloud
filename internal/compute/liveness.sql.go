@@ -50,7 +50,7 @@ update hosts
 set state = 'lost'
 where id = $1
   and state = 'online'
-  and last_seen_at < now() - make_interval(secs => case when database_id is null then $2::float8 else $3::float8 end)
+  and last_seen_at < now() - make_interval(secs => case when not database_pool then $2::float8 else $3::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
   and host_silence_counts_at($4::float8, $5::float8) < now()
@@ -82,7 +82,7 @@ const staleHosts = `-- name: StaleHosts :many
 select id, last_seen_at
 from hosts
 where state = 'online'
-  and last_seen_at < now() - make_interval(secs => case when database_id is null then $1::float8 else $2::float8 end)
+  and last_seen_at < now() - make_interval(secs => case when not database_pool then $1::float8 else $2::float8 end)
   and (updating_until is null or updating_until < now())
   and not (phase = 'resuming' or phase in ('stopping', 'stopped') and reserve_mode is not null)
   and host_silence_counts_at($3::float8, $4::float8) < now()

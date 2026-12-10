@@ -133,6 +133,8 @@ jobs:
     if: needs.changes.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      DATABASE_HOST_TESTS: TestBlockVolumeIsFormatted|TestAnExitedContainerWhoseBlockVolume|TestAStoppedContainerReleasesItsBlockVolume|TestADatabaseHostsContainers|TestADatabaseContainersRoot
     steps:
       - uses: actions/checkout@v7
         with:
@@ -168,7 +170,7 @@ jobs:
       - run: go test -tags hostruntime -run TestPythonLayersRoundTrip ./internal/imagefs
       # The agent binds volumes and the snapshotter mounts FUSE and overlay
       # filesystems as root, as on hosts, and a join installs as root.
-      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -v ./internal/agent/... ./internal/imagefs/snapshotter
+      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -skip "$DATABASE_HOST_TESTS" -v ./internal/agent/... ./internal/imagefs/snapshotter
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE env LAZYCLOUD_TEST_OCI_RUNTIME=runsc "$(command -v go)" test -race -tags hostruntime -run 'TestAContainerSendsOnlyFromItsOwnAddress|TestADockerPod|TestAnAdoptedContainer|TestNetworkPolicy|TestAContainerWithADockerDaemon|TestContainersOnOneHostExchangeNoFrame' -v ./internal/agent
       - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run TestInstallScriptInstallsAReleaseAndRunsTheAgent -v ./cmd/agent
       # The supervisor's egress rules and Docker runs, as root on a host;
@@ -194,6 +196,21 @@ jobs:
             echo "disk engine tests skipped" >&2
             exit 1
           fi
+      - name: Docker set up as on a database pool host
+        id: database-host
+        run: |
+          docker compose -f compose.test.yaml down
+          sudo systemctl stop lazycloud-snapshotter
+          deploy/local/install-snapshotter.sh --database-host
+          docker compose -f compose.test.yaml up -d --wait object-store-bootstrap
+      - name: Docker's log
+        if: failure() && steps.database-host.outcome == 'failure'
+        run: |
+          dpkg -l | grep -E 'docker|moby|containerd' || true
+          sudo cat /etc/docker/daemon.json /etc/subuid /etc/subgid
+          sudo journalctl -u docker -u containerd --no-pager -n 300
+      - run: sudo --preserve-env=PATH,HOME,GOPATH,GOCACHE,GOMODCACHE "$(command -v go)" test -race -tags hostruntime -run "$DATABASE_HOST_TESTS" -v ./internal/agent
+      - run: go test -tags hostruntime -run 'TestPostgresCredentials|TestValkeyCredentials|TestAValkeyCache' -v ./internal/databases
 
   # Cross-owner workflows against an agent on a runner set up as a host:
   # the platform images and the managed image convert for real and

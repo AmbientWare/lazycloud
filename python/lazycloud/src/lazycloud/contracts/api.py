@@ -858,11 +858,6 @@ class DatabaseVolume(APIModel):
     ]
 
 
-class DatabaseReplicaZone(StrEnum):
-    same = "same"
-    different = "different"
-
-
 class DatabaseSyncState(StrEnum):
     solo = "solo"
     sync = "sync"
@@ -899,12 +894,14 @@ class Database(APIModel):
     memory_bytes: int
     volume: Annotated[DatabaseVolume | None, Field(description="Absent for a cache.")] = None
     status: DatabaseStatus
-    replicas: Annotated[int | None, Field(description="How many standbys the database keeps.")] = (
-        None
-    )
-    replica_zone: DatabaseReplicaZone | None = None
+    high_availability: Annotated[
+        bool,
+        Field(
+            description="Whether a standby in another zone takes over on failure and serves reads."
+        ),
+    ]
     sync_state: Annotated[
-        DatabaseSyncState | None, Field(description="Present for Postgres with a replica.")
+        DatabaseSyncState | None, Field(description="Present for Postgres with high availability.")
     ] = None
     nodes: Annotated[list[DatabaseNode] | None, Field(description="The primary first.")] = None
     public: Annotated[
@@ -921,9 +918,7 @@ class Database(APIModel):
     ] = None
     public_read_host: Annotated[
         str | None,
-        Field(
-            description="Present when public with a replica; the read address from the internet."
-        ),
+        Field(description="Present when public with high availability; the internet read address."),
     ] = None
     restored_from: Annotated[
         UUID | None, Field(description="The backup the database was created from.")
@@ -937,6 +932,9 @@ class Database(APIModel):
 
 
 class CreateDatabaseRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     name: Annotated[str, Field(pattern="^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")]
     size: Annotated[str, Field(description="The name of a DatabaseSize.")]
     engine: DatabaseEngine | None = None
@@ -949,31 +947,26 @@ class CreateDatabaseRequest(APIModel):
     restore_from: Annotated[
         UUID | None, Field(description="The id of a ready backup of the workspace.")
     ] = None
-    replicas: Annotated[
-        int,
-        Field(
-            description="Standbys that take over when the primary fails and serve reads.",
-            ge=0,
-            le=1,
-        ),
-    ] = 0
-    replica_zone: DatabaseReplicaZone = DatabaseReplicaZone.same
+    high_availability: Annotated[
+        bool,
+        Field(description="A standby in another zone that takes over on failure and serves reads."),
+    ] = False
     public: Annotated[
         bool, Field(description="An address on the internet, over TLS and behind the password.")
     ] = False
 
 
 class UpdateDatabaseRequest(APIModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
     size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
     volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
         None
     )
-    replicas: Annotated[
-        int | None, Field(description="One adds a standby; zero removes it.", ge=0, le=1)
-    ] = None
-    replica_zone: Annotated[
-        DatabaseReplicaZone | None,
-        Field(description="Where an added replica runs; a replica that exists stays where it is."),
+    high_availability: Annotated[
+        bool | None,
+        Field(description="True adds a standby in another availability zone; false removes it."),
     ] = None
     public: Annotated[
         bool | None, Field(description="Open or close the address on the internet.")
@@ -996,7 +989,7 @@ class DatabaseCredential(APIModel):
     name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
     access: DatabaseCredentialAccess
     default: Annotated[
-        bool, Field(description="The engine's own user; it is rotated and never deleted.")
+        bool, Field(description="The database's first user; it is rotated and never deleted.")
     ]
     username: Annotated[str, Field(description="The user the engine knows the credential by.")]
     state: DatabaseCredentialState
@@ -1009,7 +1002,9 @@ class DatabaseCredential(APIModel):
     ] = None
     read_url_secret: Annotated[
         str | None,
-        Field(description="The secret of the read URL on the internet; also needs a replica."),
+        Field(
+            description="The secret of the read URL on the internet; also needs high availability."
+        ),
     ] = None
     created_at: AwareDatetime
     rotated_at: AwareDatetime
@@ -1037,8 +1032,17 @@ class DatabaseDeletion(APIModel):
 
 class DatabaseSize(APIModel):
     name: str
-    cpu_millis: int
+    cpu_millis: Annotated[
+        int,
+        Field(description="Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on."),
+    ]
     memory_bytes: int
+    monthly_nanos: Annotated[
+        int, Field(description="For a DatabaseRate month of running, without disk and backups.")
+    ]
+    high_availability_monthly_nanos: Annotated[
+        int, Field(description="The same with high availability, which adds a standby.")
+    ]
 
 
 class DatabaseEngineOption(APIModel):
@@ -1074,12 +1078,6 @@ class DatabaseOptions(APIModel):
     sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
     engines: list[DatabaseEngineOption]
     volume: DatabaseVolumeOptions
-    replica_counts: Annotated[
-        list[int] | None, Field(description="The replica counts a database can have, fewest first.")
-    ] = None
-    replica_zones: Annotated[
-        list[DatabaseReplicaZone] | None, Field(description="Where a replica can run.")
-    ] = None
 
 
 class DatabasePage(APIModel):
@@ -2499,6 +2497,8 @@ class RateClass(StrEnum):
     pinned = "pinned"
     non_preemptible = "non_preemptible"
     pinned_non_preemptible = "pinned_non_preemptible"
+    database = "database"
+    database_standby = "database_standby"
 
 
 class PlanEntitlements(APIModel):
@@ -2572,6 +2572,16 @@ class PlacementRate(APIModel):
     cpu_memory_multiplier: float
     gpu_multiplier: float
     compute_rates: list[ComputeRate]
+
+
+class DatabaseRate(APIModel):
+    standby: Annotated[
+        bool, Field(description="Whether a standby bills at these rates, not a primary.")
+    ]
+    month_hours: Annotated[
+        int, Field(description="The hours in the month a DatabaseSize's monthly prices cover.")
+    ]
+    shape_rates: list[ShapeRate]
 
 
 class TrialTerms(APIModel):
@@ -3743,6 +3753,14 @@ class PricingCatalog(APIModel):
     platform_rate: PlatformRate
     disk_rate: DiskRate | None = None
     placement_rates: list[PlacementRate]
+    database_rates: Annotated[
+        list[DatabaseRate],
+        Field(description="Empty at an instant before databases had their own rates."),
+    ]
+    database_sizes: Annotated[
+        list[DatabaseSize],
+        Field(description="Smallest first, on the platform's fleet; empty when database_rates is."),
+    ]
     credit_purchase: CreditPurchaseTerms
 
 

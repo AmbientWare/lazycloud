@@ -132,7 +132,7 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 			if !session.hello.GetDatabaseHost() {
 				t.Fatal("a database host's Hello does not state its role")
 			}
-			start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}, Database: true})
+			start := e.podCommand(databasePod("sleep", "300"))
 			start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 			id := start.GetStart().GetContainerId()
 			e.server.grantBlockVolume(id, blockGrant{
@@ -156,8 +156,12 @@ func TestBlockVolumeIsFormattedOnlyWhenEmptyAndAllowed(t *testing.T) {
 					if err != nil || string(got) != kept {
 						t.Fatalf("the file written before the start reads %q: %v", got, err)
 					}
-				} else if info, err := os.Stat(filepath.Join(mountpoint, blockDataDir)); err != nil || !info.IsDir() {
-					t.Fatalf("a newly formatted volume has no data directory under its mount: %v", err)
+				}
+				for _, dir := range []string{mountpoint, filepath.Join(mountpoint, blockDataDir)} {
+					var stat unix.Stat_t
+					if err := unix.Stat(dir, &stat); err != nil || stat.Uid != hostproto.DatabaseRemapRoot || stat.Gid != hostproto.DatabaseRemapRoot {
+						t.Fatalf("an attached volume's %s is owned by %d:%d (%v), want container root's %d", dir, stat.Uid, stat.Gid, err, hostproto.DatabaseRemapRoot)
+					}
 				}
 				inspect, err := e.docker.ContainerInspect(t.Context(), dockerName(id), client.ContainerInspectOptions{})
 				if err != nil || inspect.Container.HostConfig.Runtime != runtimeRunc {
@@ -285,7 +289,7 @@ func TestAnExitedContainerWhoseBlockVolumeCannotBeReleasedStopsReportingReady(t 
 		cfg.blockDevices, cfg.DatabaseHost, cfg.OCIRuntime = volume.byID, true, runtimeRunsc
 	})
 	session := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "300"}, Database: true})
+	start := e.podCommand(databasePod("sleep", "300"))
 	start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
 	id := start.GetStart().GetContainerId()
 	e.server.grantBlockVolume(id, blockGrant{
@@ -304,6 +308,49 @@ func TestAnExitedContainerWhoseBlockVolumeCannotBeReleasedStopsReportingReady(t 
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_UNHEALTHY)
 	if released := e.blockReleases(); len(released) != 0 {
 		t.Fatalf("a volume in use was released: %v", released)
+	}
+}
+
+func TestAStoppedContainerReleasesItsBlockVolumeUnmountedBeforeItsExitIsReported(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	volume := e.blockVolume(t)
+	e.startAgent(func(cfg *Config) {
+		cfg.blockDevices, cfg.DatabaseHost, cfg.OCIRuntime = volume.byID, true, runtimeRunsc
+	})
+	session := e.session()
+	start := e.podCommand(databasePod("sh", "-c", "echo kept > /data/data/marker && sync && sleep 300"))
+	start.GetStart().BlockVolume = &hostproto.BlockVolumeMount{MountPath: "/data"}
+	id := start.GetStart().GetContainerId()
+	e.server.grantBlockVolume(id, blockGrant{
+		grant:  &hostproto.AcquireBlockVolumeResponse{Ec2VolumeId: volume.id, Epoch: 5, FormatAllowed: true},
+		device: volume.device,
+	})
+	session.send(t, start)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	marker := filepath.Join(e.stateDir, "block-volumes", "mounts", id, blockDataDir, "marker")
+	session.await(t, "the container writing its marker", func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	})
+
+	session.send(t, stopCommand(id, 0))
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	released := e.blockReleases()
+	switch {
+	case len(released) != 1 || released[0].request.GetEpoch() != 5:
+		t.Fatalf("releases %v, want one at epoch 5", released)
+	case released[0].mounted:
+		t.Fatal("the volume was released while its filesystem was still mounted")
+	case released[0].exitReported:
+		t.Fatal("the container's exit was reported before its volume was released")
+	}
+	dir := t.TempDir()
+	hostTool(t, "mount", "-o", "ro", volume.device, dir)
+	data, err := os.ReadFile(filepath.Join(dir, blockDataDir, "marker"))
+	hostTool(t, "umount", dir)
+	if err != nil || strings.TrimSpace(string(data)) != "kept" {
+		t.Fatalf("the released volume holds %q, %v; want the container's marker", data, err)
 	}
 }
 

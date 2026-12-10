@@ -285,7 +285,7 @@ func (q *Queries) OpenHostSession(ctx context.Context, arg OpenHostSessionParams
 }
 
 const sessionHost = `-- name: SessionHost :one
-select phase, provider, (database_id is not null)::bool as database_host from hosts where id = $1 and state <> 'retired'
+select phase, provider, database_pool as database_host from hosts where id = $1 and state <> 'retired'
 `
 
 type SessionHostRow struct {

@@ -1536,8 +1536,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the database's size, volume, replica or public address
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. A replica is added or removed, and the public address opened or closed, while the database runs. An address opened again has a new host.
+         * Change the database's size, volume, high availability or public address
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host.
          */
         patch: operations["updateDatabase"];
         trace?: never;
@@ -4757,11 +4757,6 @@ export interface components {
             target_gib: number;
         };
         /**
-         * @description Where a replica runs: in the primary's availability zone or in another zone of the same region.
-         * @enum {string}
-         */
-        DatabaseReplicaZone: "same" | "different";
-        /**
          * @description sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
          * @enum {string}
          */
@@ -4797,10 +4792,9 @@ export interface components {
             /** @description Absent for a cache. */
             volume?: components["schemas"]["DatabaseVolume"];
             status: components["schemas"]["DatabaseStatus"];
-            /** @description How many standbys the database keeps. */
-            replicas?: number;
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
-            /** @description Present for Postgres with a replica. */
+            /** @description Whether a standby in another zone takes over on failure and serves reads. */
+            high_availability: boolean;
+            /** @description Present for Postgres with high availability. */
             sync_state?: components["schemas"]["DatabaseSyncState"];
             /** @description The primary first. */
             nodes?: components["schemas"]["DatabaseNode"][];
@@ -4810,7 +4804,7 @@ export interface components {
             public_host?: string;
             /** @description Present when public; the port of both public hosts. */
             public_port?: number;
-            /** @description Present when public with a replica; the read address from the internet. */
+            /** @description Present when public with high availability; the internet read address. */
             public_read_host?: string;
             /**
              * Format: uuid
@@ -4849,12 +4843,10 @@ export interface components {
              */
             restore_from?: string;
             /**
-             * @description Standbys that take over when the primary fails and serve reads.
-             * @default 0
+             * @description A standby in another zone that takes over on failure and serves reads.
+             * @default false
              */
-            replicas?: number;
-            /** @default same */
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            high_availability?: boolean;
             /**
              * @description An address on the internet, over TLS and behind the password.
              * @default false
@@ -4869,16 +4861,14 @@ export interface components {
              * @description At least the volume's current size.
              */
             volume_gib?: number;
-            /** @description One adds a standby; zero removes it. */
-            replicas?: number;
-            /** @description Where an added replica runs; a replica that exists stays where it is. */
-            replica_zone?: components["schemas"]["DatabaseReplicaZone"];
+            /** @description True adds a standby in another availability zone; false removes it. */
+            high_availability?: boolean;
             /** @description Open or close the address on the internet. */
             public?: boolean;
         };
         DatabaseCredentialName: string;
         /**
-         * @description admin: every privilege. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
+         * @description admin: manages the data. In Postgres it acts as the postgres role, which owns the postgres database and creates databases and roles, and is no superuser; in Valkey it runs every command but those that change or read the server's configuration, load code or reach another server. read_write: reads and writes data and changes no schema in Postgres, and runs no admin or dangerous command in Valkey. read_only: reads data.
          * @enum {string}
          */
         DatabaseCredentialAccess: "admin" | "read_write" | "read_only";
@@ -4891,7 +4881,7 @@ export interface components {
         DatabaseCredential: {
             name: components["schemas"]["DatabaseCredentialName"];
             access: components["schemas"]["DatabaseCredentialAccess"];
-            /** @description The engine's own user; it is rotated and never deleted. */
+            /** @description The database's first user; it is rotated and never deleted. */
             default: boolean;
             /** @description The user the engine knows the credential by. */
             username: string;
@@ -4900,7 +4890,7 @@ export interface components {
             message?: string;
             /** @description The secret of the URL on the internet; present while public. */
             url_secret?: string;
-            /** @description The secret of the read URL on the internet; also needs a replica. */
+            /** @description The secret of the read URL on the internet; also needs high availability. */
             read_url_secret?: string;
             /** Format: date-time */
             created_at: string;
@@ -4935,9 +4925,20 @@ export interface components {
         };
         DatabaseSize: {
             name: string;
+            /** @description Thousandths of a CPU; a CPU is one vCPU on the hosts databases run on. */
             cpu_millis: number;
             /** Format: int64 */
             memory_bytes: number;
+            /**
+             * Format: int64
+             * @description For a DatabaseRate month of running, without disk and backups.
+             */
+            monthly_nanos: number;
+            /**
+             * Format: int64
+             * @description The same with high availability, which adds a standby.
+             */
+            high_availability_monthly_nanos: number;
         };
         DatabaseEngineOption: {
             engine: components["schemas"]["DatabaseEngine"];
@@ -4967,10 +4968,6 @@ export interface components {
             sizes: components["schemas"]["DatabaseSize"][];
             engines: components["schemas"]["DatabaseEngineOption"][];
             volume: components["schemas"]["DatabaseVolumeOptions"];
-            /** @description The replica counts a database can have, fewest first. */
-            replica_counts?: number[];
-            /** @description Where a replica can run. */
-            replica_zones?: components["schemas"]["DatabaseReplicaZone"][];
         };
         DatabasePage: {
             databases: components["schemas"]["Database"][];
@@ -6434,7 +6431,7 @@ export interface components {
          */
         BillingOwner: "platform_fleet" | "connected_cloud" | "self_hosted";
         /** @enum {string} */
-        RateClass: "auto" | "pinned" | "non_preemptible" | "pinned_non_preemptible";
+        RateClass: "auto" | "pinned" | "non_preemptible" | "pinned_non_preemptible" | "database" | "database_standby";
         PlanEntitlements: {
             max_concurrent_cpu_containers: number;
             max_concurrent_gpus: number;
@@ -6518,6 +6515,14 @@ export interface components {
             gpu_multiplier: number;
             compute_rates: components["schemas"]["ComputeRate"][];
         };
+        /** @description What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement. */
+        DatabaseRate: {
+            /** @description Whether a standby bills at these rates, not a primary. */
+            standby: boolean;
+            /** @description The hours in the month a DatabaseSize's monthly prices cover. */
+            month_hours: number;
+            shape_rates: components["schemas"]["ShapeRate"][];
+        };
         TrialTerms: {
             /** Format: int64 */
             amount_nanos: number;
@@ -6568,6 +6573,10 @@ export interface components {
             platform_rate: components["schemas"]["PlatformRate"];
             disk_rate?: components["schemas"]["DiskRate"];
             placement_rates: components["schemas"]["PlacementRate"][];
+            /** @description Empty at an instant before databases had their own rates. */
+            database_rates: components["schemas"]["DatabaseRate"][];
+            /** @description Smallest first, on the platform's fleet; empty when database_rates is. */
+            database_sizes: components["schemas"]["DatabaseSize"][];
             credit_purchase: components["schemas"]["CreditPurchaseTerms"];
         };
         /**

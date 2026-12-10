@@ -4,20 +4,11 @@
 select pg_try_advisory_xact_lock(hashtextextended('placement', 0))::bool;
 
 -- name: PendingContainers :many
--- Pending containers that fit the largest free host in each resource and
--- whose target has a host, in per-workspace round robin: every workspace's
--- oldest request, then every workspace's second, and so on. A container's
--- target is its release's machine pin, else its workspace's connection,
--- else the platform; a mirror build always runs on the platform. Each row
--- carries its workspace bucket's region and the bytes of the platform
--- volumes its release mounts, whether it may pack into a fleet GPU host,
--- and the host whose frame cache likely holds one of its disks. GPU work
--- may take room it evicts, so only CPU work must fit the largest free host.
 select q.id, q.workspace_id, q.release_id, q.cpu_millis, q.memory_bytes, q.connection_id,
        q.machine, q.database_id,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        array(select jsonb_array_elements_text(coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(q.image_build_id), '[]'::jsonb)))::text[] as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
@@ -59,6 +50,7 @@ from (
 left join releases r on r.id = q.release_id
 cross join lateral (select volume_read_bytes(q.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = q.workspace_id and vb.bytes is not null
+left join database_places dp on dp.database_id = q.database_id
 order by q.turn, q.created_at, q.id;
 
 -- name: PackedContainers :many
@@ -75,16 +67,8 @@ where c.host_id = any(@host_ids::uuid[]) and c.state <> 'stopped' and packed(h.p
 order by c.host_id, run.started_at is not null, run.started_at desc, c.id;
 
 -- name: AssignContainers :many
--- The state check loses to a planner that stopped the container meanwhile.
--- Hosts are locked FOR SHARE and must still take work, so an assignment
--- either commits before host loss, a drain or a removal touches the host's
--- containers, or skips a host that one of them changed meanwhile. A host
--- bound to a database takes only that database's container, and such a
--- container goes nowhere else: every check that a container is assigned to
--- the calling host then means that one database. The host decides what
--- billing prices: its GPU model and whose machine it is.
 with online as (
-    select h.id, h.kind, h.gpu_type, h.database_id from hosts h
+    select h.id, h.kind, h.gpu_type, h.database_pool, h.agent_features from hosts h
     where h.id = any(@host_ids::uuid[]) and h.state = 'online' and h.phase = 'ready'
       and h.capacity_state = 'available'
     for share of h
@@ -100,5 +84,6 @@ set state = 'starting', host_id = a.host_id, assigned_at = now(), capacity_wait 
 from (select unnest(@ids::uuid[]) as id, unnest(@host_ids::uuid[]) as host_id) a
 join online on online.id = a.host_id
 where c.id = a.id and c.state = 'pending'
-  and online.database_id is not distinct from database_of(c.workload_id)
+  and online.database_pool = (database_of(c.workload_id) is not null)
+  and (not online.database_pool or (c.capacity_host_id = online.id and @database_feature::text = any(online.agent_features)))
 returning c.id, c.host_id, c.release_id, c.created_at, c.traceparent;

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -1008,4 +1009,145 @@ func TestContainersOnOneHostExchangeNoFrameAcrossTheBridge(t *testing.T) {
 		heard, arrived, routed := frames()
 		return heard == "gateway answered other silent" && !arrived && !routed
 	})
+}
+
+const databaseReach = `
+import socket, sys, time
+def reached(target):
+    host, port = target.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+    except TimeoutError:
+        return "dropped"
+    except OSError as error:
+        return type(error).__name__
+    return "open"
+print("reach", " ".join(reached(target) for target in sys.argv[1:]), "end", flush=True)
+while "primary.db.internal" not in open("/etc/hosts").read():
+    time.sleep(0.05)
+conn = socket.create_connection(("primary.db.internal", 8000), timeout=30)
+conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
+reply = b""
+while chunk := conn.recv(65536):
+    reply += chunk
+print("the primary answered", reply.split(b"\r\n")[0].decode(), flush=True)
+`
+
+func TestADatabaseHostsContainersSendOnlyToPods(t *testing.T) {
+	t.Parallel()
+	reachFromHost(t, true, "reach dropped dropped dropped dropped dropped end")
+}
+
+func TestAGeneralHostsWorkloadsReachEveryTarget(t *testing.T) {
+	t.Parallel()
+	reachFromHost(t, false, "reach open open open open open end")
+}
+
+func reachFromHost(t *testing.T, databaseHost bool, want string) {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	primaryHost := newEnv(t)
+	targets := []string{net.JoinHostPort(startTargetServer(t, primaryHost.label()), "80")}
+	held := "lcdb" + uuid.NewString()[:8]
+	ip := func(args ...string) {
+		if out, err := exec.CommandContext(t.Context(), "ip", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %v: %v: %s", args, err, out)
+		}
+	}
+	ip("link", "add", held, "type", "dummy")
+	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "ip", "link", "del", held).Run() })
+	ip("link", "set", held, "up")
+	for _, address := range []string{"169.254.0.1", "10.255.0.7", "198.51.100.7"} {
+		ip("addr", "add", address+"/32", "dev", held)
+		targets = append(targets, net.JoinHostPort(address, port))
+	}
+	targets = append(targets, net.JoinHostPort(primaryHost.bridgeGateway(t).String(), port))
+
+	primaryHost.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
+	primarySession := primaryHost.session()
+	pod := &hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "--bind", "127.0.0.1", "8000"}}
+	if databaseHost {
+		pod = databasePod(pod.GetCommand()...)
+	}
+	pod.Ports = []int32{8000}
+	primary := primaryHost.podCommand(pod)
+	primaryID := primary.GetStart().GetContainerId()
+	primarySession.send(t, primary)
+	primarySession.phase(t, primaryID, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	if got := primaryHost.server.data.forward(t, portHead(primaryID, 8000, "/"), ""); got.status != http.StatusOK {
+		t.Fatalf("the edge's request to the primary got %+v; want 200", got)
+	}
+
+	e := newEnv(t)
+	relay := &podHost{data: primaryHost.server.data, container: &container{id: primaryID}, port: 8000}
+	e.server.data.pods.Store(newPodServer(relay, &hostproto.PodRoute{ContainerId: primaryID}))
+	firstReport := make(chan string, 1)
+	e.server.mu.Lock()
+	e.server.onNodeReport = func(r *hostproto.DatabaseNodeReport) {
+		select {
+		case firstReport <- e.egressFilter(r.GetContainerId()):
+		default:
+		}
+	}
+	e.server.mu.Unlock()
+	e.startAgent(func(cfg *Config) { cfg.DatabaseHost = databaseHost })
+	session := e.session()
+	reacher := &hostproto.PodWorkload{Command: append([]string{"python3", "-c", databaseReach}, targets...)}
+	if databaseHost {
+		reacher = databasePod(reacher.GetCommand()...)
+	}
+	start := e.podCommand(reacher)
+	id := start.GetStart().GetContainerId()
+	session.send(t, podNames(map[string]string{"primary.db.internal": "198.18.0.9"}, id))
+	session.send(t, start)
+	waitLog(t, e.server, id, "the primary answered")
+	log := e.server.containerLog(id)
+	for _, line := range []string{"the primary answered HTTP/1.0 200 OK", want} {
+		if !strings.Contains(log, line) {
+			t.Errorf("the container printed\n%s\nwant %q", log, line)
+		}
+	}
+	if databaseHost {
+		if filter := <-firstReport; filter != "held" {
+			t.Errorf("the supervisor's first report reached the server while the container's egress filter was %s", filter)
+		}
+	}
+}
+
+func (e *env) egressFilter(container string) string {
+	inspect, err := e.docker.ContainerInspect(context.Background(), "lazycloud-"+container, client.ContainerInspectOptions{})
+	if err != nil || inspect.Container.State == nil {
+		return fmt.Sprintf("unreadable: %v", err)
+	}
+	namespace, err := os.Open(fmt.Sprintf("/proc/%d/ns/net", inspect.Container.State.Pid))
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = namespace.Close() }()
+	conn, err := nftables.New(nftables.WithNetNSFd(int(namespace.Fd())))
+	if err != nil {
+		return err.Error()
+	}
+	tables, err := conn.ListTablesOfFamily(nftables.TableFamilyNetdev)
+	if err != nil {
+		return err.Error()
+	}
+	if slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == "lazycloud" }) {
+		return "held"
+	}
+	return "absent"
 }

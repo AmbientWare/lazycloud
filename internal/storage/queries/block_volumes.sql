@@ -21,7 +21,7 @@ select v.id, v.state, v.ec2_volume_id, v.epoch, v.attach_host_id, v.holder_conta
        v.mounted_at, v.formatted_at, v.source_snapshot_id, v.delete_requested_at, h.state as holder_state, ch.boot_id
 from containers c
 join databases d on d.workload_id = c.workload_id and d.deleted_at is null
-join hosts ch on ch.id = c.host_id and ch.database_id = d.id
+join hosts ch on ch.id = c.host_id and ch.database_pool
 join block_volumes v on v.id = d.block_volume_id
 left join containers h on h.id = v.holder_container_id
 where c.id = @container_id and c.host_id = @host_id and c.state in ('starting', 'ready', 'draining')
@@ -44,7 +44,7 @@ set formatted_at = coalesce(v.formatted_at, now()), mounted_at = now(), holder_b
     wait = null, failure_code = null, failure_message = null, failed_at = null, blocked_at = null, attempts = 0, retry_at = null
 from containers c
 join hosts h on h.id = c.host_id
-join databases d on d.workload_id = c.workload_id and d.id = h.database_id
+join databases d on d.workload_id = c.workload_id and h.database_pool
 where v.holder_container_id = @container_id and v.epoch = @epoch and v.attach_host_id = @host_id
   and v.state = 'attached' and v.released_at is null and d.block_volume_id = v.id and h.boot_id <> ''
   and c.id = v.holder_container_id and c.host_id = v.attach_host_id and c.state <> 'stopped';
@@ -55,7 +55,7 @@ set released_at = coalesce(v.released_at, now()), state = 'released',
     version = v.version + case when v.state = 'attached' then 1 else 0 end
 from containers c
 join hosts h on h.id = c.host_id
-join databases d on d.workload_id = c.workload_id and d.id = h.database_id
+join databases d on d.workload_id = c.workload_id and h.database_pool
 where v.holder_container_id = @container_id and v.epoch = @epoch and v.attach_host_id = @host_id
   and d.block_volume_id = v.id
   and v.state in ('attached', 'released') and c.id = v.holder_container_id and c.host_id = v.attach_host_id
@@ -139,7 +139,7 @@ order by v.id;
 -- name: ActiveBlockVolumes :many
 with candidates as (
     select v.id from block_volumes v
-    where v.state in ('creating', 'attaching', 'deleting', 'lost') or v.delete_requested_at is not null
+    where v.state in ('creating', 'attaching', 'detaching', 'deleting', 'lost') or v.delete_requested_at is not null
        or v.target_gib > v.size_gib or v.blocked_at is not null or v.failure_code is not null
     union
     select d.block_volume_id from containers c
@@ -157,6 +157,8 @@ select v.id, v.workspace_id, v.connection_id, v.region, v.zone, v.ec2_volume_id,
        (v.delete_requested_at is not null)::bool as delete_requested,
        (v.delete_called_at is not null)::bool as delete_called,
        (hc.id is null or hc.state = 'stopped')::bool as holder_stopped,
+       (v.detach_at is not null)::bool as detach_called,
+       coalesce(extract(epoch from now() - v.detach_at), 0)::float8 as detaching_seconds,
        ah.instance_id as attach_instance_id,
        coalesce(ah.state in ('lost', 'retired'), false)::bool as attach_host_gone,
        d.id as database_id,
@@ -171,7 +173,7 @@ left join databases d on d.block_volume_id = v.id
 left join lateral (
     select c.host_id
     from containers c
-    join hosts bound on bound.id = c.host_id and bound.database_id = d.id
+    join hosts bound on bound.id = c.host_id and bound.database_pool
     where c.workload_id = d.workload_id and d.deleted_at is null and c.state in ('starting', 'ready')
     order by c.created_at desc
     limit 1
@@ -184,7 +186,7 @@ left join block_volume_snapshots final on final.id = (
     limit 1
 )
 where v.id > @after and (v.retry_at is null or v.retry_at <= now())
-  and (v.state in ('creating', 'attaching', 'deleting', 'lost')
+  and (v.state in ('creating', 'attaching', 'detaching', 'deleting', 'lost')
        or v.delete_requested_at is not null or v.blocked_at is not null or v.failure_code is not null
        or (v.state in ('pending', 'available') and want.host_id is not null)
        or (v.state in ('attached', 'released')
@@ -209,8 +211,13 @@ set state = @to_state, version = version + 1,
     formatted_at = case when @formatted::bool then coalesce(formatted_at, now()) else formatted_at end,
     wait = null, failure_code = sqlc.narg(failure_code), failure_message = sqlc.narg(failure_message),
     failed_at = case when sqlc.narg(failure_code)::text is null then null else now() end,
+    detach_at = case when @to_state::text = 'detaching' then detach_at end,
     blocked_at = null, unseen = 0, unseen_at = null, attempts = 0, retry_at = null
 where id = @id and state = @from_state and version = @version;
+
+-- name: NoteBlockVolumeDetachCalled :exec
+update block_volumes set detach_at = coalesce(detach_at, now())
+where id = @id and state = 'detaching' and version = @version;
 
 -- name: SetBlockVolumeWait :exec
 update block_volumes

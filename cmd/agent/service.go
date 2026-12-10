@@ -68,7 +68,7 @@ func installService(args []string) error {
 	if err := os.WriteFile(wrapper, []byte(serviceWrapper), 0o600); err != nil {
 		return fmt.Errorf("write service wrapper: %w", err)
 	}
-	if err := installSnapshotter(j.cfg.Executable, os.Stderr); err != nil {
+	if err := installSnapshotter(j.cfg.Executable, j.cfg.DatabaseHost, os.Stderr); err != nil {
 		return err
 	}
 	unit := filepath.Join(systemdUnits, *name+".service")

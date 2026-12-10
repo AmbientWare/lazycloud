@@ -36,6 +36,9 @@ func TestContainersPriceTheirGPUPlacementAndMachine(t *testing.T) {
 	}{
 		{OwnerPlatformFleet, ClassNonPreemptible, GPUT4, 1, nil, memory},
 		{OwnerPlatformFleet, ClassPinned, noGPU, 0, nil, memory},
+		{OwnerPlatformFleet, ClassDatabase, noGPU, 0, nil, memory},
+		{OwnerPlatformFleet, ClassDatabaseStandby, noGPU, 0, nil, memory},
+		{OwnerConnectedCloud, ClassDatabase, noGPU, 0, nil, memory},
 		{OwnerConnectedCloud, ClassAuto, GPUA10G, 2, nil, memory},
 		{OwnerSelfHosted, ClassAuto, GPUL40S, 1, nil, memory},
 		{OwnerPlatformFleet, ClassAuto, noGPU, 0, &build, buildBilledMemoryBytes},

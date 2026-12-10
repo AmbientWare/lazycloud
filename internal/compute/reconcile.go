@@ -187,7 +187,7 @@ func (c *Compute) reconcileRegion(ctx context.Context, logger *slog.Logger, acct
 }
 
 func lostAfter(h FleetHostsInRegionRow) time.Duration {
-	if h.DatabaseID != nil {
+	if h.DatabasePool {
 		// EC2 frees a database's volume for its replacement only once
 		// this instance terminates.
 		return DatabaseLivenessTimeout + databaseLostGrace

@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -90,7 +89,7 @@ func TestACredentialsURLAndTheUserItsNodesHoldChangeTogether(t *testing.T) {
 		t.Run(string(engine), func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			db := f.create(engine, 0, databases.ReplicaZoneSame)
+			db := f.create(engine, false)
 			primary := f.run(f.nodes(db.ID)[0])
 			primary.asPrimary(false, false)
 			version := primary.orders().Directive.CredentialsVersion
@@ -315,81 +314,5 @@ func TestACredentialIsNotDeletedWhileAWorkloadReceivesItsSecrets(t *testing.T) {
 	}
 	if c := f.credential(db, "reporting"); c.Name != "reporting" || !f.secretHeld(databases.SecretsOf("orders", "reporting").URL) {
 		t.Errorf("after the refused delete: %+v, want the credential and its URL secret kept", c)
-	}
-}
-
-func TestADatabaseMadeBeforeCredentialsKeepsItsPasswordAndDeploysItsNodesOnceItsHostsCanRunThem(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	db := f.create(apitypes.Postgres, 1, databases.ReplicaZoneSame)
-	var hosts []compute.HostID
-	for _, n := range f.nodes(db.ID) {
-		hosts = append(hosts, f.run(n).engine.Host)
-	}
-	names := databases.SecretsOf("orders", databases.DefaultCredential)
-	urls := f.secretValues(names.URL, names.ReadURL)
-	dbtest.Exec(t, f.pool, `delete from database_credentials where database_id = $1`, uuid.UUID(db.ID))
-	dbtest.Exec(t, f.pool, `update databases set engine_password = null where id = $1`, uuid.UUID(db.ID))
-	dbtest.Exec(t, f.pool, `
-update releases r set spec = r.spec || jsonb_build_object('secrets', jsonb_build_array($2::text)), spec_digest = sha256('before credentials')
-from databases d join workloads w on w.id = d.workload_id
-where (d.id = $1 or d.replica_of = $1) and r.id = w.active_release_id`, uuid.UUID(db.ID), *names.Password)
-	releases := func() []uuid.UUID {
-		return dbtest.One[[]uuid.UUID](t, f.pool, `
-select array_agg(w.active_release_id order by d.id) from databases d join workloads w on w.id = d.workload_id
-where d.id = $1 or d.replica_of = $1`, uuid.UUID(db.ID))
-	}
-	before := releases()
-	dbtest.Exec(t, f.pool, `update hosts set agent_features = '{}' where id = $1`, uuid.UUID(hosts[1]))
-	if taken, err := f.databases.TakeUpCredentials(t.Context(), f.logger); err != nil || taken != 0 {
-		t.Fatalf("with a host whose agent predates credentials: %d taken, %v; want none", taken, err)
-	}
-	if got := releases(); !slices.Equal(got, before) {
-		t.Fatalf("releases %v while a host's agent predates credentials, want %v kept", got, before)
-	}
-	for _, change := range []struct {
-		name string
-		do   func() error
-	}{
-		{"a resize", func() error {
-			_, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: new("large")})
-			return err
-		}},
-		{"a public address", func() error {
-			_, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)})
-			return err
-		}},
-		{"a new credential", func() error {
-			_, err := f.databases.CreateCredential(t.Context(), f.ws, db.ID, "reporting", databases.AccessReadOnly)
-			return err
-		}},
-		{"a rotation", func() error {
-			_, err := f.databases.RotateCredential(t.Context(), f.ws, db.ID, databases.DefaultCredential)
-			return err
-		}},
-	} {
-		var pending *apitypes.Error
-		if err := change.do(); !errors.As(err, &pending) || pending.Code != apitypes.Unavailable {
-			t.Fatalf("%s before credentials: %v, want unavailable", change.name, err)
-		}
-	}
-	dbtest.Exec(t, f.pool, `update hosts set agent_features = array[$2::text] where id = $1`, uuid.UUID(hosts[1]), string(compute.AgentDatabaseCredentials))
-	for pass, want := range []int{1, 0} {
-		taken, err := f.databases.TakeUpCredentials(t.Context(), f.logger)
-		if err != nil || taken != want {
-			t.Fatalf("pass %d: %d taken, %v; want %d", pass, taken, err, want)
-		}
-	}
-	after := releases()
-	for n := range before {
-		if after[n] == before[n] {
-			t.Errorf("node %d kept release %s, want it deployed again", n, before[n])
-		}
-	}
-	if got := f.secretValues(names.URL, names.ReadURL); got[names.URL] != urls[names.URL] || got[names.ReadURL] != urls[names.ReadURL] {
-		t.Error("the URLs changed, want the password the database had")
-	}
-	if c := f.credential(db, databases.DefaultCredential); !c.Default || c.Access != databases.AccessAdmin {
-		t.Errorf("default credential %+v, want the admin default", c)
 	}
 }

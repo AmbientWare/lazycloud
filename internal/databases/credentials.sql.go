@@ -32,7 +32,7 @@ func (q *Queries) CountCredentials(ctx context.Context, databaseID uuid.UUID) (i
 }
 
 const credentialDatabase = `-- name: CredentialDatabase :one
-select d.id, d.name, d.engine, d.replicas,
+select d.id, d.name, d.engine, d.high_availability,
        exists (select 1 from pod_addresses a
                where a.workspace_id = d.workspace_id and a.alias = d.name and a.public_id is not null)::bool as public,
        exists (select 1 from pod_addresses a
@@ -49,12 +49,12 @@ type CredentialDatabaseParams struct {
 }
 
 type CredentialDatabaseRow struct {
-	ID         uuid.UUID
-	Name       string
-	Engine     string
-	Replicas   int32
-	Public     bool
-	PublicRead bool
+	ID               uuid.UUID
+	Name             string
+	Engine           string
+	HighAvailability bool
+	Public           bool
+	PublicRead       bool
 }
 
 func (q *Queries) CredentialDatabase(ctx context.Context, arg CredentialDatabaseParams) (CredentialDatabaseRow, error) {
@@ -64,7 +64,7 @@ func (q *Queries) CredentialDatabase(ctx context.Context, arg CredentialDatabase
 		&i.ID,
 		&i.Name,
 		&i.Engine,
-		&i.Replicas,
+		&i.HighAvailability,
 		&i.Public,
 		&i.PublicRead,
 	)
@@ -220,49 +220,6 @@ func (q *Queries) DatabaseCredentials(ctx context.Context, databaseID uuid.UUID)
 			&i.CreatedAt,
 			&i.RotatedAt,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const databasesWithoutCredentials = `-- name: DatabasesWithoutCredentials :many
-select d.id, d.workspace_id
-from databases d
-where d.replica_of is null and d.deleted_at is null and d.id > $1
-  and not exists (select 1 from database_credentials c where c.database_id = d.id and c.is_default)
-  and not exists (select 1 from hosts h join databases n on n.id = h.database_id
-                  where coalesce(n.replica_of, n.id) = d.id and h.state <> 'retired'
-                    and not $2::text = any(h.agent_features))
-order by d.id
-limit $3
-`
-
-type DatabasesWithoutCredentialsParams struct {
-	After   uuid.UUID
-	Feature string
-	MaxRows int32
-}
-
-type DatabasesWithoutCredentialsRow struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-}
-
-func (q *Queries) DatabasesWithoutCredentials(ctx context.Context, arg DatabasesWithoutCredentialsParams) ([]DatabasesWithoutCredentialsRow, error) {
-	rows, err := q.db.Query(ctx, databasesWithoutCredentials, arg.After, arg.Feature, arg.MaxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DatabasesWithoutCredentialsRow
-	for rows.Next() {
-		var i DatabasesWithoutCredentialsRow
-		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -8,12 +8,27 @@ export type WorkspaceContents = {
   workspace: Schemas["Workspace"];
   workloads: Schemas["Workload"][];
   containers: Schemas["Container"][];
+  resources: Resource[];
 };
+
+export type Resource =
+  | { kind: "database"; name: string; database: Schemas["Database"] }
+  | { kind: "volume"; name: string; volume: Schemas["Volume"] }
+  | { kind: "disk"; name: string; disk: Schemas["Disk"] }
+  | { kind: "secret"; name: string; secret: Schemas["Secret"] }
+  | { kind: "map"; name: string; map: Schemas["MapInfo"] }
+  | { kind: "queue"; name: string; queue: Schemas["QueueInfo"] };
+
+export type ResourceKind = Resource["kind"];
+
+const RESOURCE_ORDER: ResourceKind[] = ["database", "volume", "disk", "secret", "map", "queue"];
+
+const SHOWN_PER_KIND = 5;
 
 export type WorkspaceNode = Node<{ name: string; apps: number; running: number }, "workspace">;
 
 export type AppNode = Node<
-  { workspace: string; name: string; paused: boolean; workloads: number; running: number },
+  { workspace: string; name: string; paused: boolean; running: number },
   "app"
 >;
 
@@ -34,7 +49,27 @@ export type GroupNode = Node<
 
 export type IdleNode = Node<{ workspace: string; app: string; count: number }, "idle">;
 
-export type MapNode = WorkspaceNode | AppNode | WorkloadNode | ContainerNode | GroupNode | IdleNode;
+export type DataNode = Node<{ resources: number; linked?: number }, "data">;
+
+type KindData = { workspace: string; kind: ResourceKind; count: number; linked?: number };
+
+export type KindNode = Node<KindData, "kind">;
+
+export type ResourceNode = Node<{ workspace: string; resource: Resource }, "resource">;
+
+export type MoreNode = Node<KindData, "more">;
+
+export type MapNode =
+  | WorkspaceNode
+  | AppNode
+  | WorkloadNode
+  | ContainerNode
+  | GroupNode
+  | IdleNode
+  | DataNode
+  | KindNode
+  | ResourceNode
+  | MoreNode;
 
 export type Size = { width: number; height: number };
 
@@ -47,21 +82,25 @@ type Tree = {
 };
 
 const SIZES = {
-  workspace: { width: 248, height: 56 },
-  app: { width: 248, height: 56 },
-  workload: { width: 264, height: 56 },
-  container: { width: 224, height: 44 },
-  containers: { width: 224, height: 32 },
-  idle: { width: 264, height: 32 },
-} satisfies Record<string, Size>;
+  workspace: { width: 232, height: 40 },
+  app: { width: 232, height: 40 },
+  workload: { width: 248, height: 36 },
+  container: { width: 216, height: 32 },
+  containers: { width: 216, height: 28 },
+  idle: { width: 248, height: 28 },
+  data: { width: 232, height: 40 },
+  kind: { width: 248, height: 36 },
+  resource: { width: 224, height: 32 },
+  more: { width: 224, height: 28 },
+} satisfies Record<NonNullable<MapNode["type"]>, Size>;
 
 const SEPARATE_CONTAINERS = 4;
 
-const LEVEL_GAP = 72;
+const LEVEL_GAP = 64;
 const SIBLING_GAP = 40;
 const FEWER_COLUMNS_MIN_GAIN = 1.15;
-const APP_GAP = 40;
-const STACK_GAP = 8;
+const APP_GAP = 32;
+const STACK_GAP = 6;
 const STACK_INDENT = 24;
 
 export const STACK_HANDLE = "stack";
@@ -80,6 +119,8 @@ export const MAX_FRAMED_ZOOM: Record<MapDepth, number> = {
 export const FRAME_PADDING = 48;
 
 export const TRUNK_EDGE = "trunk";
+export const LINK_EDGE = "link";
+export const LINK_HANDLE = "link";
 
 export function depthForZoom(zoom: number): MapDepth {
   if (zoom >= DEPTH_ZOOM[3]) return 3;
@@ -107,7 +148,101 @@ export function buildMapGraph(
   const scale = depth === 1 ? APPS_ONLY_SCALE : 1;
   const tree = workspaceTree(contents, depth);
   placeWorkspace(tree, scale, bestColumns(tree, scale, depth, canvas), nodes, edges);
+  edges.push(...links(contents, nodes));
   return { nodes, edges };
+}
+
+function appNodeId(workspace: Schemas["Workspace"], app: string): string {
+  return `${workspaceNodeId(workspace)}/app:${app}`;
+}
+
+function workloadNodeId(appId: string, workload: Schemas["Workload"]): string {
+  return `${appId}/workload:${workload.id}`;
+}
+
+function idleNodeId(appId: string): string {
+  return `${appId}/idle`;
+}
+
+function dataNodeId(workspace: Schemas["Workspace"]): string {
+  return `${workspaceNodeId(workspace)}/data`;
+}
+
+function kindNodeId(workspace: Schemas["Workspace"], kind: ResourceKind): string {
+  return `${dataNodeId(workspace)}/kind:${kind}`;
+}
+
+function resourceNodeId(workspace: Schemas["Workspace"], resource: Resource): string {
+  return `${kindNodeId(workspace, resource.kind)}/${resource.kind}:${resource.name}`;
+}
+
+function moreNodeId(workspace: Schemas["Workspace"], kind: ResourceKind): string {
+  return `${kindNodeId(workspace, kind)}/more`;
+}
+
+export type LinkData = { resources: string[] };
+
+function usersOf(resource: Resource): Schemas["WorkloadRef"][] {
+  switch (resource.kind) {
+    case "volume":
+      return resource.volume.used_by;
+    case "secret":
+      return resource.secret.used_by;
+    case "disk":
+      return resource.disk.holder ? [resource.disk.holder] : [];
+    default:
+      return [];
+  }
+}
+
+export function resourceUnused(resource: Resource): boolean {
+  return (
+    (resource.kind === "volume" || resource.kind === "secret" || resource.kind === "disk") &&
+    usersOf(resource).length === 0
+  );
+}
+
+function links(contents: WorkspaceContents, nodes: MapNode[]): Edge[] {
+  const { workspace } = contents;
+  const shown = new Set(nodes.map((node) => node.id));
+  const byRef = new Map(contents.workloads.map((workload) => [workloadKey(workload), workload]));
+  const edges = new Map<string, Edge<LinkData>>();
+  for (const resource of contents.resources) {
+    const target = [
+      resourceNodeId(workspace, resource),
+      moreNodeId(workspace, resource.kind),
+      kindNodeId(workspace, resource.kind),
+      dataNodeId(workspace),
+    ].find((id) => shown.has(id));
+    if (!target) continue;
+    for (const ref of usersOf(resource)) {
+      const workload = byRef.get(workloadKey(ref));
+      if (!workload) continue;
+      const appId = appNodeId(workspace, workload.app);
+      const source = [workloadNodeId(appId, workload), idleNodeId(appId), appId].find((id) =>
+        shown.has(id),
+      );
+      if (!source) continue;
+      const id = `${source}~${target}`;
+      const key = `${resource.kind}:${resource.name}`;
+      const existing = edges.get(id);
+      if (existing?.data) {
+        existing.data.resources.push(key);
+        continue;
+      }
+      edges.set(id, {
+        id,
+        source,
+        sourceHandle: LINK_HANDLE,
+        target,
+        targetHandle: LINK_HANDLE,
+        type: LINK_EDGE,
+        className: "map-link",
+        data: { resources: [key] },
+      });
+    }
+  }
+  return [...edges.values()];
 }
 
 function groupBy<Item>(items: Item[], key: (item: Item) => string): Map<string, Item[]> {
@@ -124,14 +259,15 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
   const { workspace, workloads } = contents;
   const id = workspaceNodeId(workspace);
   const byApp = groupBy(workloads, (workload) => workload.app);
-  const containers = groupBy(contents.containers, (container) =>
-    workloadKey(container.app, container.function),
+  const containers = groupBy(
+    contents.containers,
+    (container) => `${container.app}/${container.function}`,
   );
 
   const apps = [...byApp.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, appWorkloads]): Tree => {
-      const appId = `${id}/app:${name}`;
+      const appId = appNodeId(workspace, name);
       return {
         id: appId,
         size: SIZES.app,
@@ -140,7 +276,6 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
           workspace: workspace.name,
           name,
           paused: appWorkloads.some((workload) => workload.app_state === "paused"),
-          workloads: appWorkloads.length,
           running: running(appWorkloads),
         },
         children:
@@ -149,6 +284,17 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
             : appChildren(appId, workspace.name, name, appWorkloads, containers, depth === 3),
       };
     });
+
+  const children = [...apps];
+  if (contents.resources.length > 0) {
+    children.push({
+      id: dataNodeId(workspace),
+      size: SIZES.data,
+      type: "data",
+      data: { resources: contents.resources.length },
+      children: depth === 1 ? [] : kindTrees(contents, depth === 3),
+    });
+  }
 
   return {
     id,
@@ -159,8 +305,53 @@ function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
       apps: apps.length,
       running: running(workloads),
     },
-    children: apps,
+    children,
   };
+}
+
+function kindTrees(contents: WorkspaceContents, expanded: boolean): Tree[] {
+  const { workspace } = contents;
+  const byKind = groupBy(contents.resources, (resource) => resource.kind);
+  return RESOURCE_ORDER.flatMap((kind): Tree[] => {
+    const resources = byKind.get(kind);
+    if (!resources) return [];
+    const kindId = kindNodeId(workspace, kind);
+    const limit = resources.length <= SHOWN_PER_KIND + 1 ? resources.length : SHOWN_PER_KIND;
+    const ordered = [...resources].sort(
+      (left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name),
+    );
+    const items: Tree[] = ordered.slice(0, limit).map((resource) => ({
+      id: resourceNodeId(workspace, resource),
+      size: SIZES.resource,
+      type: "resource",
+      data: { workspace: workspace.name, resource },
+      children: [],
+    }));
+    if (ordered.length > limit) {
+      items.push({
+        id: moreNodeId(workspace, kind),
+        size: SIZES.more,
+        type: "more",
+        data: { workspace: workspace.name, kind, count: ordered.length - limit },
+        children: [],
+      });
+    }
+    return [
+      {
+        id: kindId,
+        size: SIZES.kind,
+        type: "kind",
+        data: { workspace: workspace.name, kind, count: resources.length },
+        children: expanded ? items : [],
+      },
+    ];
+  });
+}
+
+function rank(resource: Resource): number {
+  if (resource.kind === "database") return resource.database.status.phase === "failed" ? -1 : 0;
+  const users = usersOf(resource).length;
+  return resourceUnused(resource) ? Number.MAX_SAFE_INTEGER : -users;
 }
 
 function appChildren(
@@ -175,11 +366,11 @@ function appChildren(
   for (const workload of [...workloads].sort((left, right) =>
     left.name.localeCompare(right.name),
   )) {
-    const own = (containers.get(workloadKey(workload.app, workload.name)) ?? []).filter(
+    const own = (containers.get(`${workload.app}/${workload.name}`) ?? []).filter(
       (container) => container.kind === undefined || container.kind === workload.kind,
     );
     if (own.length === 0 && workload.running_containers === 0) continue;
-    const id = `${appId}/workload:${workload.id}`;
+    const id = workloadNodeId(appId, workload);
     live.push({
       id,
       size: SIZES.workload,
@@ -190,7 +381,7 @@ function appChildren(
   }
   if (live.length < workloads.length) {
     live.push({
-      id: `${appId}/idle`,
+      id: idleNodeId(appId),
       size: SIZES.idle,
       type: "idle",
       data: { workspace, app, count: workloads.length - live.length },
@@ -226,8 +417,8 @@ function containerTrees(
   return trees;
 }
 
-function workloadKey(app: string, name: string): string {
-  return `${app}/${name}`;
+function workloadKey({ app, kind, name }: Schemas["WorkloadRef"]): string {
+  return `${app}/${kind}/${name}`;
 }
 
 function running(workloads: Schemas["Workload"][]): number {
@@ -247,14 +438,23 @@ function blockHeight(tree: Tree): number {
 
 type Columns = { apps: Tree[][]; columnWidth: number; width: number; height: number };
 
+function appsOf(tree: Tree): Tree[] {
+  return tree.children.filter((child) => child.type === "app");
+}
+
 function evenColumnsInNameOrder(tree: Tree, count: number): Columns {
-  const apps = tree.children;
-  const each = Math.ceil(apps.length / count);
+  const apps = appsOf(tree);
+  const each = Math.max(1, Math.ceil(apps.length / count));
   const columns: Tree[][] = [];
   for (let start = 0; start < apps.length; start += each) {
     columns.push(apps.slice(start, start + each));
   }
-  const columnWidth = apps.reduce((widest, app) => Math.max(widest, blockWidth(app)), 0);
+  const data = tree.children.find((child) => child.type === "data");
+  if (data) columns.push([data]);
+  const columnWidth = tree.children.reduce(
+    (widest, child) => Math.max(widest, blockWidth(child)),
+    0,
+  );
   return {
     apps: columns,
     columnWidth,
@@ -271,11 +471,13 @@ function evenColumnsInNameOrder(tree: Tree, count: number): Columns {
 }
 
 function bestColumns(tree: Tree, scale: number, depth: MapDepth, canvas: Size): Columns {
-  let best = evenColumnsInNameOrder(tree, Math.max(1, tree.children.length));
+  const apps = appsOf(tree).length;
+  const dataColumns = tree.children.length - apps;
+  let best = evenColumnsInNameOrder(tree, Math.max(1, apps));
   let bestFit = 0;
-  for (let count = tree.children.length; count >= 1; count--) {
+  for (let count = Math.max(1, apps); count >= 1; count--) {
     const candidate = evenColumnsInNameOrder(tree, count);
-    if (candidate.apps.length !== count) continue;
+    if (candidate.apps.length !== Math.min(count, apps) + dataColumns) continue;
     const width = Math.max(tree.size.width, candidate.width) * scale;
     const height = (tree.size.height + LEVEL_GAP + candidate.height) * scale;
     const fit = Math.min(MAX_FRAMED_ZOOM[depth], fitZoom(canvas, width, height));

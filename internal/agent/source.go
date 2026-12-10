@@ -22,6 +22,7 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
+	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/singleflight"
 
@@ -252,7 +253,15 @@ func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int
 
 type imageCache struct {
 	containerd *containerd.Client
+	docker     *client.Client
 	group      singleflight.Group
+}
+
+func newImageCache(ctrd *containerd.Client, docker *client.Client, databaseHost bool) *imageCache {
+	if databaseHost {
+		return &imageCache{docker: docker}
+	}
+	return &imageCache{containerd: ctrd}
 }
 
 func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
@@ -261,6 +270,9 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 		return false, fmt.Errorf("image reference %q: %w", image, err)
 	}
 	ref := named.String()
+	if c.docker != nil {
+		return shared(ctx, &c.group, ref, func() (bool, error) { return c.pullWhole(ctx, ref, auth, platform) })
+	}
 	matcher := platforms.Default()
 	opts := []containerd.RemoteOpt{
 		containerd.WithPullUnpack,
@@ -269,9 +281,9 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 		containerd.WithImageHandlerWrapper(markLayersLazy),
 	}
 	if platform != "" {
-		p, err := platforms.Parse(platform)
+		p, err := imagePlatform(platform)
 		if err != nil {
-			return false, fmt.Errorf("image platform %q: %w", platform, err)
+			return false, err
 		}
 		matcher = platforms.Only(p)
 		opts = append(opts, containerd.WithPlatform(platform))
@@ -293,6 +305,43 @@ func (c *imageCache) ensure(ctx context.Context, image string, auth *hostproto.R
 		}
 		return true, nil
 	})
+}
+
+func imagePlatform(platform string) (ocispec.Platform, error) {
+	p, err := platforms.Parse(platform)
+	if err != nil {
+		return ocispec.Platform{}, fmt.Errorf("image platform %q: %w", platform, err)
+	}
+	return p, nil
+}
+
+func (c *imageCache) pullWhole(ctx context.Context, ref string, auth *hostproto.RegistryAuth, platform string) (bool, error) {
+	options := client.ImagePullOptions{}
+	if platform != "" {
+		p, err := imagePlatform(platform)
+		if err != nil {
+			return false, err
+		}
+		options.Platforms = []ocispec.Platform{p}
+	}
+	if _, err := c.docker.ImageInspect(ctx, ref); err == nil {
+		return false, nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return false, fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	login, err := encodeLogin(auth)
+	if err != nil {
+		return false, err
+	}
+	options.RegistryAuth = login
+	pull, err := c.docker.ImagePull(ctx, ref, options)
+	if err != nil {
+		return false, fmt.Errorf("pull image %s: %w", ref, err)
+	}
+	if err := pull.Wait(ctx); err != nil {
+		return false, fmt.Errorf("pull image %s: %w", ref, err)
+	}
+	return true, nil
 }
 
 func markLayersLazy(h images.Handler) images.Handler {

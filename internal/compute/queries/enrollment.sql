@@ -62,7 +62,7 @@ where h.id = @id;
 select id from hosts where token_hash = @token_hash and state <> 'retired';
 
 -- name: SessionHost :one
-select phase, provider, (database_id is not null)::bool as database_host from hosts where id = @id and state <> 'retired';
+select phase, provider, database_pool as database_host from hosts where id = @id and state <> 'retired';
 
 -- name: OpenHostSession :one
 update hosts

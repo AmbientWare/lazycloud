@@ -1,13 +1,9 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { NewButton } from "@/components/shared/NewButton";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
-import { PageFacts } from "@/components/shared/WorkspacePage/PageFacts";
-import { countLabel } from "@/lib/format";
-import { secretsQueryOptions } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { SecretDialog } from "./-components/SecretDialog";
@@ -20,15 +16,11 @@ export const Route = createFileRoute("/w/$workspace/secrets/")({
 
 function SecretsPage() {
   const { workspace } = useWorkspace();
-  const secrets = useQuery(secretsQueryOptions(workspace.name));
   const [creating, setCreating] = useState(false);
 
   return (
     <WorkspacePage
       title="Secrets"
-      description={
-        secrets.data ? <PageFacts items={[countLabel(secrets.data.length, "secret")]} /> : null
-      }
       actions={
         <NewButton label="New secret" disabled={creating} onClick={() => setCreating(true)} />
       }

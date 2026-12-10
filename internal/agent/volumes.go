@@ -835,6 +835,7 @@ exit 1`, target, strings.Join(quoted, " "))
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode: "host",
+			UsernsMode:  hostUserNamespace,
 			CapAdd:      []string{"SYS_ADMIN"},
 			SecurityOpt: []string{"apparmor=unconfined"},
 			Resources: containertypes.Resources{

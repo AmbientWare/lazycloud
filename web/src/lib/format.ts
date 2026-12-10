@@ -158,6 +158,20 @@ export function formatCpu(millicores: number): string {
   return `${Number((millicores / 1000).toFixed(3))} CPU`;
 }
 
+export function formatCompute({
+  cpu_millis,
+  memory_bytes,
+}: {
+  cpu_millis: number;
+  memory_bytes: number;
+}): string {
+  return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
+}
+
+export function formatShare(part: number, whole: number): string {
+  return `${Math.round((part / whole) * 100)}%`;
+}
+
 export function resourceAllocation(
   request: number,
   limit: number | null | undefined,
@@ -166,4 +180,14 @@ export function resourceAllocation(
   const suffix = unit ? ` ${unit}` : "";
   if (!limit) return `${request}${suffix}`;
   return `${request}${suffix} (limit ${limit}${suffix})`;
+}
+
+const DISK_STATUS_LABELS: Record<Schemas["DiskStatus"], string> = {
+  attached: "In use",
+  saving: "Saving",
+  detached: "Idle",
+};
+
+export function diskStatusLabel(status: Schemas["DiskStatus"]): string {
+  return DISK_STATUS_LABELS[status];
 }

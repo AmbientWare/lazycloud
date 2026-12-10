@@ -31,7 +31,8 @@ type BlockVolumeConfig struct {
 	// storage, such as its host's instance ending, before the wait is
 	// recorded as a failure. It must exceed the time compute takes to end a
 	// lost host, or every lost host shows as a failure first.
-	BlockedGrace time.Duration
+	BlockedGrace     time.Duration
+	DetachForceAfter time.Duration
 	// LostAfter is how long EC2 must keep reporting no such volume before
 	// the volume counts as gone. EC2 does not always show a volume it just
 	// created.
@@ -42,7 +43,7 @@ func DefaultBlockVolumeConfig(fleet compute.Fleet) BlockVolumeConfig {
 	return BlockVolumeConfig{
 		Fleet: fleet.Name, AWS: &fleet.AWS, Endpoint: fleet.Endpoints.EC2, Regions: fleet.Regions,
 		ThrottlePause: time.Second, RetryBase: 5 * time.Second, RetryCap: 5 * time.Minute,
-		BlockedGrace: 10 * time.Minute, LostAfter: 10 * time.Minute,
+		BlockedGrace: 10 * time.Minute, LostAfter: 10 * time.Minute, DetachForceAfter: time.Minute,
 	}
 }
 
@@ -69,6 +70,7 @@ const (
 	BlockVolumeAttaching BlockVolumeState = "attaching"
 	BlockVolumeAttached  BlockVolumeState = "attached"
 	BlockVolumeReleased  BlockVolumeState = "released"
+	BlockVolumeDetaching BlockVolumeState = "detaching"
 	BlockVolumeDeleting  BlockVolumeState = "deleting"
 	BlockVolumeLost      BlockVolumeState = "lost"
 )

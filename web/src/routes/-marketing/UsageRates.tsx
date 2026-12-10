@@ -1,4 +1,5 @@
 import type { Schemas } from "@/lib/api/client";
+import { formatShare } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
@@ -39,6 +40,28 @@ export function fleetShapeRate(placement: Schemas["PlacementRate"]) {
   );
 }
 
+function cpuAndMemoryLines(
+  shape: Pick<Schemas["ShapeRate"], "nanos_per_cpu_hour" | "nanos_per_memory_gib_hour">,
+  meter: Meter,
+): RateLine[] {
+  const per = perLabel(meter);
+  const fractionDigits = meter === "hour" ? 4 : 8;
+  return [
+    {
+      label: "CPU",
+      figure: metered(shape.nanos_per_cpu_hour, meter),
+      unit: `/ CPU / ${per}`,
+      fractionDigits,
+    },
+    {
+      label: "Memory",
+      figure: metered(shape.nanos_per_memory_gib_hour, meter),
+      unit: `/ GiB / ${per}`,
+      fractionDigits,
+    },
+  ];
+}
+
 export function platformFleetGroups(
   placement: Schemas["PlacementRate"],
   gpuRates: readonly Schemas["GpuRate"][],
@@ -55,20 +78,7 @@ export function platformFleetGroups(
   return [
     {
       heading: "CPU and memory",
-      lines: [
-        {
-          label: "CPU",
-          figure: metered(shape.nanos_per_cpu_hour, meter),
-          unit: `/ CPU / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
-        {
-          label: "Memory",
-          figure: metered(shape.nanos_per_memory_gib_hour, meter),
-          unit: `/ GiB / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
-      ],
+      lines: [...cpuAndMemoryLines(shape, meter)],
     },
     {
       heading: "GPU",
@@ -79,6 +89,37 @@ export function platformFleetGroups(
         fractionDigits: meter === "hour" ? 2 : 6,
         note: enabled.has(rate.gpuType) ? undefined : "Coming soon",
       })),
+    },
+  ];
+}
+
+function fleetShape(rate: Schemas["DatabaseRate"] | undefined) {
+  return rate?.shape_rates.find((shape) => shape.billing_owner === "platform_fleet");
+}
+
+export function databaseGroups(
+  rates: readonly Schemas["DatabaseRate"][],
+  meter: Meter,
+): readonly RateGroup[] {
+  const primary = rates.find((rate) => !rate.standby);
+  const shape = fleetShape(primary);
+  if (!primary || !shape) return [];
+  const standby = fleetShape(rates.find((rate) => rate.standby));
+  return [
+    {
+      heading: "Managed databases",
+      lines: [
+        ...cpuAndMemoryLines(shape, meter),
+        ...(standby
+          ? [
+              {
+                label: "Standby",
+                figure: formatShare(standby.nanos_per_cpu_hour, shape.nanos_per_cpu_hour),
+                unit: "of these rates",
+              },
+            ]
+          : []),
+      ],
     },
   ];
 }

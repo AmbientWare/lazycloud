@@ -122,7 +122,7 @@ func (s *Scheduling) placeBatch(ctx context.Context) (placeBatchResult, error) {
 		if len(ids) == 0 {
 			return nil
 		}
-		assigned, err := q.AssignContainers(ctx, AssignContainersParams{Ids: ids, HostIds: hostIDs})
+		assigned, err := q.AssignContainers(ctx, AssignContainersParams{Ids: ids, HostIds: hostIDs, DatabaseFeature: string(compute.AgentDatabaseIdentity)})
 		if err != nil {
 			return fmt.Errorf("assign containers: %w", err)
 		}
@@ -177,7 +177,7 @@ func requirement(c PendingContainersRow) compute.Requirement {
 		Workspace: c.WorkspaceID, Connection: c.ConnectionID, Machine: c.Machine, Region: c.Region, Zone: c.Zone,
 		Preemptible: c.Preemptible, GPUs: c.Gpus, GPUCount: int(c.GpuCount),
 		CPUMillis: c.CpuMillis, MemoryBytes: c.MemoryBytes, Disks: int(c.Disks), Prefer: (*compute.HostID)(c.WarmDiskHost),
-		Read: compute.VolumeReadOf(c.ReadRegion, c.ReadBytes), Packs: c.Packs, Database: c.DatabaseID,
+		Read: compute.VolumeReadOf(c.ReadRegion, c.ReadBytes), Packs: c.Packs, Database: c.DatabaseID != nil,
 	}
 }
 
@@ -217,7 +217,10 @@ func pack(hosts []compute.HostCapacity, pending []PendingContainersRow, packed m
 	for _, c := range boughtHostsFirstThenOnDemand(free, pending, bought) {
 		need := requirement(c)
 		best := bought(c)
-		if best < 0 || !free[best].Fits(need) {
+		switch {
+		case need.Database && (best < 0 || !free[best].Fits(need)):
+			continue
+		case best < 0 || !free[best].Fits(need):
 			best = compute.ChooseHost(free, need, floor)
 		}
 		if best < 0 {

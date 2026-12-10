@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"context"
+	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -289,8 +291,10 @@ func (n *databaseNode) apply(ctx context.Context, directive *hostproto.DatabaseN
 
 func withoutSecrets(out string, held *hostproto.DatabaseNodeSecrets) string {
 	pairs := []string{}
-	if p := held.GetEnginePassword(); p != "" {
-		pairs = append(pairs, p, Redacted)
+	for _, p := range []string{held.GetEnginePassword(), held.GetReplicationPassword()} {
+		if p != "" {
+			pairs = append(pairs, p, Redacted)
+		}
 	}
 	for _, c := range held.GetCredentials() {
 		if c.GetVerifier() != "" {
@@ -306,13 +310,16 @@ func (n *databaseNode) run(ctx context.Context, command []string, timeout time.D
 	out := &cappedOutput{}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = n.pod.GetWorkingDirectory()
-	cmd.Env = databaseEnvironment(directive, false)
+	cmd.Env, cmd.Stdin = databaseEnvironment(directive, false), databaseSecrets(directive)
 	cmd.Stdout = out
 	if withStderr {
 		cmd.Stderr = out
 	}
 	cmd.WaitDelay = outputDrainGrace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if uid := n.pod.GetDatabaseNode().GetPlatformUid(); int(uid) != os.Getuid() {
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: uid, Groups: []uint32{}}
+	}
 	if err := n.sup.children.start(cmd); err != nil {
 		return err.Error(), failedExit
 	}
@@ -345,13 +352,7 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 	if directive.GetStandby() {
 		standby = "1"
 	}
-	credentials := make([]string, len(directive.GetSecrets().GetCredentials()))
-	for n, c := range directive.GetSecrets().GetCredentials() {
-		credentials[n] = c.GetUsername() + " " + databaseAccessName(c.GetAccess()) + " " + c.GetVerifier() + " " + c.GetId()
-	}
 	return append(containerEnvironment(),
-		"LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+directive.GetSecrets().GetEnginePassword(),
-		"LAZYCLOUD_DATABASE_CREDENTIALS="+strings.Join(credentials, "\n"),
 		"LAZYCLOUD_DATABASE_REBUILD="+may,
 		"LAZYCLOUD_DATABASE_STANDBY="+standby,
 		"LAZYCLOUD_DATABASE_ROLE="+databaseRoleName(directive.GetRole()),
@@ -360,6 +361,16 @@ func databaseEnvironment(directive *hostproto.DatabaseNodeDirective, rebuild boo
 		"LAZYCLOUD_DATABASE_PRIMARY_HOST="+directive.GetPrimaryHost(),
 		"LAZYCLOUD_DATABASE_PRIMARY_PORT="+strconv.Itoa(int(directive.GetPrimaryPort())),
 	)
+}
+
+func databaseSecrets(directive *hostproto.DatabaseNodeDirective) io.Reader {
+	held := directive.GetSecrets()
+	var b strings.Builder
+	b.WriteString(held.GetEnginePassword() + "\n" + held.GetReplicationPassword() + "\n")
+	for _, c := range held.GetCredentials() {
+		b.WriteString(c.GetUsername() + " " + databaseAccessName(c.GetAccess()) + " " + c.GetVerifier() + " " + c.GetId() + "\n")
+	}
+	return strings.NewReader(b.String())
 }
 
 func databaseRoleName(role hostproto.DatabaseRole) string {

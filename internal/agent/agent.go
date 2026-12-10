@@ -106,11 +106,7 @@ type Config struct {
 	SupervisorPath string
 	// OCIRuntime is the Docker runtime name, runc locally and runsc in
 	// production.
-	OCIRuntime string
-	// DatabaseHost makes this the host of one managed database: it runs
-	// database containers only, under runc whatever OCIRuntime says, because
-	// the machine is the tenant boundary there and a database's fsync
-	// failures must reach its engine.
+	OCIRuntime   string
 	DatabaseHost bool
 	// AllowPrivilegedDocker lets docker_enabled containers run privileged
 	// under a runtime other than runsc. They hold the host kernel's full
@@ -284,11 +280,14 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	offered := resolveOffer(machine, cfg.Limits)
+	offered := resolveOffer(machine, cfg.Limits, cfg.DatabaseHost)
 	diskErr := diskengine.Check()
 	offered.capacity.DiskSlots = diskSlots(diskErr)
 	dockerRefusal, dockerEnabled := dockerEnabledCheck(ctx, docker, cfg)
-	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker), dockerEnabled}, offered.checks...)
+	offered.checks = append([]*hostproto.PreflightCheck{dockerCheck(ctx, docker), snapshotterCheck(ctx, docker, cfg.DatabaseHost), dockerEnabled}, offered.checks...)
+	if cfg.DatabaseHost {
+		offered.checks = append(offered.checks, remapCheck(ctx, docker))
+	}
 	var metadata *imds.Client
 	if cfg.IMDSEndpoint != "" {
 		metadata = newIMDS(cfg.IMDSEndpoint)
@@ -347,8 +346,8 @@ func Run(ctx context.Context, cfg Config) error {
 		bootID:          bootID(),
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},
 		buildCaches:     newBuildCaches(filepath.Join(cfg.StateDir, "build-cache"), buildCacheBytes, cfg.Logger.With("component", "build-cache")),
-		images:          &imageCache{containerd: ctrd},
-		platform:        newPlatformImages(platformimages.All()...),
+		images:          newImageCache(ctrd, docker, cfg.DatabaseHost),
+		platform:        newPlatformImages(platformimages.Agent(cfg.DatabaseHost)...),
 		payload:         hostproto.NewHostServiceClient(payload),
 		control:         hostproto.NewHostServiceClient(control),
 		serverConns:     []*grpc.ClientConn{control, payload, traffic},
@@ -501,11 +500,14 @@ func dockerEnabledCheck(ctx context.Context, docker *client.Client, cfg Config) 
 	return "", check("docker-enabled", true, "docker_enabled containers run here", "")
 }
 
-func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost bool) *hostproto.PreflightCheck {
 	const socket = layersource.Socket
 	const remediation = "run lazycloud-agent install-service as root, which installs lazycloud-snapshotter and sets Docker's storage driver"
 	if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
 		return check("snapshotter", false, "lazycloud-snapshotter is not serving "+socket, remediation)
+	}
+	if databaseHost {
+		return check("snapshotter", true, "lazycloud-snapshotter serves volumes and disks; Docker stores images itself", "")
 	}
 	info, err := docker.Info(ctx, client.InfoOptions{})
 	if err != nil {
@@ -515,6 +517,22 @@ func snapshotterCheck(ctx context.Context, docker *client.Client) *hostproto.Pre
 		return check("snapshotter", false, fmt.Sprintf("Docker's storage driver is %q, not %q", driver, layersource.Snapshotter), remediation)
 	}
 	return check("snapshotter", true, "Docker stores images on lazycloud-snapshotter", "")
+}
+
+func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
+	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping and storage driver"
+	info, err := docker.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return check("userns-remap", false, "Docker's user namespace remapping is unknown: "+err.Error(), remediation)
+	}
+	if info.Info.Driver != "overlay2" {
+		return check("userns-remap", false, fmt.Sprintf("Docker's storage driver is %q, not overlay2", info.Info.Driver), remediation)
+	}
+	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
+	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
+		return check("userns-remap", false, fmt.Sprintf("Docker does not map container root to host id %d", hostproto.DatabaseRemapRoot), remediation)
+	}
+	return check("userns-remap", true, fmt.Sprintf("Docker maps container root to host id %d", hostproto.DatabaseRemapRoot), "")
 }
 
 func (a *Agent) tracer() trace.Tracer {

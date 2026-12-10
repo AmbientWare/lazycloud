@@ -63,7 +63,7 @@ func TestABoughtHostThatCannotTakeItsContainerCoolsItsOffer(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("first pass %+v, want one host", result)
 	}
-	bought := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container)
+	bought := *capacityHost(t, o, container)
 	first := dbtest.One[string](t, o.pool, "select region || '/' || instance_type || '/' || market from hosts where id = $1", bought)
 	if result := planCapacity(t, o); result.Requested != 0 {
 		t.Fatalf("pass while the host is on the way %+v, want nothing more bought", result)

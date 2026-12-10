@@ -1,17 +1,3 @@
-// Package databases owns managed databases: the databases table, what a
-// database is made of, its credentials, its backups and the status a user
-// sees. A database is a row here, a workload in the system app that runs its
-// engine, credentials whose URLs are workspace secrets and, when durable,
-// one block volume. Its name is a pod alias that routes to the workload of
-// its primary node; a replica is a second row that names the database's row
-// and has a workload and a volume of its own. A public database has its
-// aliases published on the TCP edge and each credential's URLs on them in
-// secrets of their own. The secrets are projections of the credentials and
-// the aliases, written in each transaction that changes either. Control owns the release,
-// execution the container and the alias, compute the host, storage the
-// volume and its snapshots, secrets the credentials, edge the public host
-// names and billing the admission; this package composes them and writes
-// none of their tables.
 package databases
 
 import (
@@ -113,24 +99,23 @@ type Volume struct {
 }
 
 type Database struct {
-	ID           ID
-	Workspace    identity.WorkspaceID
-	Name         string
-	Engine       apitypes.DatabaseEngine
-	MajorVersion int
-	Mode         Mode
-	Size         string
-	CPUMillis    cpu.Millis
-	MemoryBytes  int64
-	Volume       *Volume
-	Workload     control.WorkloadID
-	Container    *execution.ContainerID
-	Status       Status
-	RestoredFrom *uuid.UUID
-	CreatedAt    time.Time
-	Replicas     int
-	ReplicaZone  ReplicaZone
-	Primary      ID
+	ID               ID
+	Workspace        identity.WorkspaceID
+	Name             string
+	Engine           apitypes.DatabaseEngine
+	MajorVersion     int
+	Mode             Mode
+	Size             string
+	CPUMillis        cpu.Millis
+	MemoryBytes      int64
+	Volume           *Volume
+	Workload         control.WorkloadID
+	Container        *execution.ContainerID
+	Status           Status
+	RestoredFrom     *uuid.UUID
+	CreatedAt        time.Time
+	HighAvailability bool
+	Primary          ID
 	// SyncState is nil for Valkey, whose replication is asynchronous.
 	SyncState                  *SyncState
 	ClusterEpoch               int64
@@ -150,28 +135,25 @@ type CreateRequest struct {
 	Size   string
 	Mode   Mode
 	// VolumeGiB is nil for Config.DefaultVolumeGiB, and for a cache.
-	VolumeGiB   *int32
-	Replicas    int
-	ReplicaZone *ReplicaZone
-	Public      bool
+	VolumeGiB        *int32
+	HighAvailability bool
+	Public           bool
 }
 
 type RestoreRequest struct {
-	Backup      uuid.UUID
-	Name        string
-	Size        string
-	VolumeGiB   int32
-	Replicas    int
-	ReplicaZone *ReplicaZone
-	Public      bool
+	Backup           uuid.UUID
+	Name             string
+	Size             string
+	VolumeGiB        int32
+	HighAvailability bool
+	Public           bool
 }
 
 type UpdateRequest struct {
-	Size        *string
-	VolumeGiB   *int32
-	Replicas    *int
-	ReplicaZone *ReplicaZone
-	Public      *bool
+	Size             *string
+	VolumeGiB        *int32
+	HighAvailability *bool
+	Public           *bool
 }
 
 type Deleted struct {
@@ -182,32 +164,29 @@ type Deleted struct {
 type plan struct {
 	name      string
 	engine    engine
-	size      compute.DatabaseSize
+	size      billing.DatabaseSize
 	durable   bool
 	volumeGiB int32
 	restore   *uuid.UUID
-	replicas  int
-	zone      *ReplicaZone
+	ha        bool
 	public    bool
 }
 
-const MaxReplicas = 1
-
-func checkReplicas(replicas int) error {
-	if replicas < 0 || replicas > MaxReplicas {
-		return apitypes.Invalid("a database has at most %d replica", MaxReplicas)
+func nodeCount(ha bool) int64 {
+	if ha {
+		return 2
 	}
-	return nil
+	return 1
 }
 
 func nameTaken(name string) error {
 	return &apitypes.Error{Code: apitypes.Conflict, Message: "a database named " + name + " exists in this workspace"}
 }
 
-func sizeNamed(name string) (compute.DatabaseSize, error) {
-	size, ok := compute.DatabaseSizeNamed(name)
+func sizeNamed(name string) (billing.DatabaseSize, error) {
+	size, ok := billing.DatabaseSizeNamed(name)
 	if !ok {
-		return compute.DatabaseSize{}, apitypes.Invalid("unknown database size %q", name)
+		return billing.DatabaseSize{}, apitypes.Invalid("unknown database size %q", name)
 	}
 	return size, nil
 }
@@ -230,7 +209,7 @@ func (d *Databases) Create(ctx context.Context, workspace identity.WorkspaceID, 
 	}
 	p := plan{
 		name: req.Name, engine: e, size: size, durable: req.Mode == ModeDurable,
-		replicas: req.Replicas, zone: req.ReplicaZone, public: req.Public,
+		ha: req.HighAvailability, public: req.Public,
 	}
 	switch {
 	case req.Mode != ModeDurable && req.Mode != ModeCache:
@@ -279,12 +258,12 @@ func (d *Databases) Restore(ctx context.Context, workspace identity.WorkspaceID,
 	}
 	return d.create(ctx, workspace, plan{
 		name: req.Name, engine: e, size: size, durable: true, volumeGiB: arith.ClampInt32(volume), restore: &req.Backup,
-		replicas: req.Replicas, zone: req.ReplicaZone, public: req.Public,
+		ha: req.HighAvailability, public: req.Public,
 	})
 }
 
 func (d *Databases) supported(ctx context.Context, workspace identity.WorkspaceID) error {
-	if !d.storage.BlockVolumesSupported() {
+	if !d.storage.BlockVolumesSupported() || !d.compute.LaunchesDatabaseHosts() {
 		return ErrUnsupported
 	}
 	connection, err := d.queries.WorkspaceConnection(ctx, uuid.UUID(workspace))
@@ -320,15 +299,8 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 	if strings.Contains(p.name, "--") {
 		return Database{}, apitypes.Invalid("a database name cannot hold --, which parts a database's name from a credential's in its secrets")
 	}
-	if err := checkReplicas(p.replicas); err != nil {
-		return Database{}, err
-	}
-	zone, err := replicaZone(p.zone)
-	if err != nil {
-		return Database{}, err
-	}
-	if p.replicas > 0 && len(p.name) > maxReplicatedName {
-		return Database{}, ErrNameTooLongForReplica
+	if p.ha && len(p.name) > maxReplicatedName {
+		return Database{}, ErrNameTooLongForStandby
 	}
 	if err := d.supported(ctx, workspace); err != nil {
 		return Database{}, err
@@ -337,7 +309,7 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		return Database{}, err
 	}
 	var id uuid.UUID
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
 		if live, err := databaseLive(ctx, q, workspace, p.name); err != nil {
 			return err
@@ -346,7 +318,7 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		}
 		admit := billing.DatabaseRequest{Workspace: uuid.UUID(workspace)}
 		if p.durable {
-			admit.VolumeGiB = new(int64(p.volumeGiB) * int64(1+p.replicas))
+			admit.VolumeGiB = new(int64(p.volumeGiB) * nodeCount(p.ha))
 		}
 		if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 			return err
@@ -379,17 +351,17 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		if err := execution.AllocatePodAlias(ctx, tx, workspace, p.name, uuid.UUID(release.Workload)); err != nil {
 			return err
 		}
-		if p.replicas > 0 {
-			err := d.addReplica(ctx, tx, q, workspace, replica{
-				root: id, name: p.name, engine: p.engine, size: p.size, durable: p.durable, volumeGiB: p.volumeGiB, zone: zone,
-				primaryWorkload: uuid.UUID(release.Workload), primaryWorkloadName: p.name,
-			})
+		if p.ha {
+			err := d.turnOnHighAvailability(ctx, tx, q, workspace, standby{
+				root: id, name: p.name, engine: p.engine, size: p.size, durable: p.durable, volumeGiB: p.volumeGiB,
+				primaryWorkloadName: p.name,
+			}, uuid.UUID(release.Workload))
 			if err != nil {
 				return err
 			}
 		}
 		if p.public {
-			if err := d.setPublic(ctx, tx, q, workspace, p.name, true, p.replicas); err != nil {
+			if err := d.setPublic(ctx, tx, q, workspace, p.name, true, p.ha); err != nil {
 				return err
 			}
 		}
@@ -482,7 +454,7 @@ func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 		return Database{}, err
 	}
 	out := Database{
-		Replicas: int(root.Replicas), ReplicaZone: ReplicaZone(root.ReplicaZone), Primary: ID(primary.ID),
+		HighAvailability: root.HighAvailability, Primary: ID(primary.ID),
 		SyncState: (*SyncState)(root.SyncState), ClusterEpoch: root.ClusterEpoch,
 		ID: ID(root.ID), Workspace: identity.WorkspaceID(root.WorkspaceID), Name: root.Name, Engine: e.name,
 		MajorVersion: int(root.MajorVersion), Mode: Mode(root.Mode), Size: primary.Size, Workload: control.WorkloadID(primary.WorkloadID),
@@ -498,8 +470,8 @@ func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 			out.PublicReadHost = new(address.Host(*f.PublicReadID, e.port))
 		}
 	}
-	if size, ok := compute.DatabaseSizeNamed(out.Size); ok {
-		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.InstanceMemoryBytes
+	if size, ok := billing.DatabaseSizeNamed(out.Size); ok {
+		out.CPUMillis, out.MemoryBytes = size.CPUMillis, size.MemoryBytes
 	}
 	if primary.BlockVolumeID != nil {
 		out.Volume = &Volume{SizeGiB: int(primary.VolumeGib), TargetGiB: int(primary.VolumeTargetGib)}
@@ -536,16 +508,11 @@ func (d *Databases) change(ctx context.Context, workspace identity.WorkspaceID, 
 // changing unless billing admits the result, and leaves a stopped database
 // stopped.
 func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, id ID, req UpdateRequest) (Database, error) {
-	if req.Replicas != nil {
-		if err := checkReplicas(*req.Replicas); err != nil {
-			return Database{}, err
-		}
-	}
 	err := d.change(ctx, workspace, id, "update", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
 		if err := d.update(ctx, tx, q, row, req); err != nil {
 			return err
 		}
-		if req.Public == nil && req.Replicas == nil {
+		if req.Public == nil && req.HighAvailability == nil {
 			return nil
 		}
 		root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
@@ -604,31 +571,13 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 		volume = *req.VolumeGiB
 	}
-	replicas := int(row.Replicas)
-	if req.Replicas != nil {
-		replicas = *req.Replicas
+	ha := row.HighAvailability
+	if req.HighAvailability != nil {
+		ha = *req.HighAvailability
 	}
-	add, drop := replicas > int(row.Replicas), replicas < int(row.Replicas)
-	zone := ReplicaZone(row.ReplicaZone)
-	if req.ReplicaZone != nil {
-		asked, err := replicaZone(req.ReplicaZone)
-		if err != nil {
-			return err
-		}
-		if !add && asked != zone {
-			return apitypes.Invalid("a replica's zone is chosen when the replica is added")
-		}
-		zone = asked
-	} else if add {
-		zone = ReplicaZoneSame
-	}
-	if resize || add || drop || req.Public != nil {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
-	}
+	add, drop := ha && !row.HighAvailability, !ha && row.HighAvailability
 	if req.Public != nil {
-		if err := d.setPublic(ctx, tx, q, workspace, row.Name, *req.Public, min(replicas, int(row.Replicas))); err != nil {
+		if err := d.setPublic(ctx, tx, q, workspace, row.Name, *req.Public, ha && row.HighAvailability); err != nil {
 			return err
 		}
 	}
@@ -637,13 +586,13 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	}
 	admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
 	if c.primary.BlockVolumeID != nil && (grow || add) {
-		admit.VolumeGiB = new(int64(volume) * int64(1+replicas))
+		admit.VolumeGiB = new(int64(volume) * nodeCount(ha))
 	}
 	if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 		return err
 	}
 	if drop {
-		if err := d.removeReplica(ctx, tx, q, c); err != nil {
+		if err := d.turnOffHighAvailability(ctx, tx, q, c); err != nil {
 			return err
 		}
 		if err := reread(); err != nil {
@@ -669,17 +618,17 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		if err := d.deployNode(ctx, tx, c, c.primary, running); err != nil {
 			return err
 		}
-		err = d.addReplica(ctx, tx, q, workspace, replica{
-			root: row.ID, name: row.Name, engine: e, size: size, durable: Mode(row.Mode) == ModeDurable, volumeGiB: volume, zone: zone,
-			primaryWorkload: c.primary.WorkloadID, primaryWorkloadName: c.primary.WorkloadName,
-		})
+		err = d.turnOnHighAvailability(ctx, tx, q, workspace, standby{
+			root: row.ID, name: row.Name, engine: e, size: size, durable: Mode(row.Mode) == ModeDurable, volumeGiB: volume,
+			primaryWorkloadName: c.primary.WorkloadName,
+		}, c.primary.WorkloadID)
 		if err != nil {
 			return err
 		}
 		if err := reread(); err != nil {
 			return err
 		}
-		if _, err := d.placeReplica(ctx, tx, q, c); err != nil {
+		if _, err := d.placeStandby(ctx, tx, q, c); err != nil {
 			return err
 		}
 		if err := reread(); err != nil {
@@ -843,7 +792,7 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	if err := q.DeleteCredentials(ctx, row.ID); err != nil {
 		return Deleted{}, fmt.Errorf("delete the credentials: %w", err)
 	}
-	if err := d.setPublic(ctx, tx, q, workspace, row.Name, false, 0); err != nil {
+	if err := d.setPublic(ctx, tx, q, workspace, row.Name, false, false); err != nil {
 		return Deleted{}, err
 	}
 	for _, n := range c.nodes() {

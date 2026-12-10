@@ -5,7 +5,7 @@
 # It creates paid EC2 resources: one bake instance, terminated on every exit,
 # and the images.
 #
-# Usage: deploy/ami/bake.sh --variant cpu|gpu [--deployment lazycloud-prod]
+# Usage: deploy/ami/bake.sh --variant cpu|cpu-arm64|gpu [--deployment lazycloud-prod]
 #   [--regions us-east-1,us-east-2,us-west-1,us-west-2]
 #
 # The first region bakes, in a public subnet of the deployment's fleet
@@ -30,15 +30,19 @@ done
 # use their instance store.
 data_volume=()
 image_mappings=()
+base_arch=x86_64
 case "$variant" in
-  cpu)
+  cpu | cpu-arm64)
     instance_type=c7i.large volume_gib=16
     data_volume=("DeviceName=/dev/sdf,Ebs={VolumeSize=1,VolumeType=gp3,DeleteOnTermination=true}")
     image_mappings=(--block-device-mappings '[{"DeviceName": "/dev/sdf", "NoDevice": ""}]')
+    if [[ "$variant" == cpu-arm64 ]]; then
+      instance_type=r7g.large base_arch=arm64
+    fi
     ;;
   # A GPU bake must see a GPU to prove its driver.
   gpu) instance_type=g4dn.xlarge volume_gib=40 ;;
-  *) echo "--variant is cpu or gpu" >&2; exit 2 ;;
+  *) echo "--variant is cpu, cpu-arm64 or gpu" >&2; exit 2 ;;
 esac
 IFS=, read -r -a region_list <<<"$regions"
 bake_region="${region_list[0]}"
@@ -46,15 +50,9 @@ export AWS_PAGER=""
 
 log() { echo "$*" >&2; }
 
-# The recipe the instance runs: the pins, the variant, then node-setup.sh.
 user_data="$(mktemp)"
 trap 'rm -f "$user_data"' EXIT
-{
-  echo "#!/bin/bash"
-  sed '/^#/d' "$root/deploy/host-pins.sh"
-  echo "VARIANT=$variant"
-  sed 1d "$root/deploy/ami/node-setup.sh"
-} >"$user_data"
+"$root/deploy/ami/recipe.sh" "$variant" >"$user_data"
 recipe="$(sha256sum "$user_data" | cut -c1-16)"
 name="lazycloud-node-$variant-$recipe"
 log "recipe $recipe ($name)"
@@ -68,7 +66,7 @@ existing() {
 ami="$(existing "$bake_region")"
 if [[ "$ami" == None || -z "$ami" ]]; then
   base="$(aws ssm get-parameters --region "$bake_region" \
-    --names /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+    --names "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-$base_arch" \
     --query 'Parameters[0].Value' --output text)"
   # A public fleet subnet in a zone that offers the bake's instance type.
   zones="$(aws ec2 describe-instance-type-offerings --region "$bake_region" --location-type availability-zone \

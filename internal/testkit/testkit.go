@@ -3,10 +3,13 @@
 package testkit
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,4 +111,34 @@ func within(limit time.Duration, ok func() bool) bool {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return true
+}
+
+// Docker runs the docker CLI and returns what it printed, trimmed. It
+// outlives t's context so a cleanup can call it.
+func Docker(t testing.TB, args ...string) (string, error) {
+	t.Helper()
+	return DockerWithInput(t, "", args...)
+}
+
+// DockerWithInput is Docker with stdin as the command's standard input.
+func DockerWithInput(t testing.TB, stdin string, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), WaitLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // Tests name the docker arguments.
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// MustDocker is Docker that fails t when the command does.
+func MustDocker(t testing.TB, args ...string) string {
+	t.Helper()
+	out, err := Docker(t, args...)
+	if err != nil {
+		t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return out
 }

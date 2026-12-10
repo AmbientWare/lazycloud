@@ -62,7 +62,7 @@ func readOffers(ctx context.Context, q *Queries, p Policy, now time.Time, cooldo
 	return r, nil
 }
 
-func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) OfferInputs {
+func (r offerRead) inputs(fleet Fleet, a account, hosts []FleetHost) OfferInputs {
 	zones := map[string]int{}
 	for _, h := range hosts {
 		if h.State != FleetTerminating && h.ZoneID != "" {
@@ -70,22 +70,25 @@ func (r offerRead) inputs(storageRegion string, a account, hosts []FleetHost) Of
 		}
 	}
 	return OfferInputs{
-		Now: r.now, Catalog: FleetCatalog(), Networks: a.networks, Spot: r.spot, Cooldowns: offerCooldowns(r.cooldowns, a.key()),
-		ReportedMemory: r.reported, ZoneHosts: zones, ZoneTypes: r.zoneTypes, StorageRegion: storageRegion, Rates: r.rates,
+		Now: r.now, Catalog: Catalog(false), Networks: a.networks, Images: fleet.Images, Spot: r.spot, Cooldowns: offerCooldowns(r.cooldowns, a.key()),
+		ReportedMemory: r.reported, ZoneHosts: zones, ZoneTypes: r.zoneTypes, StorageRegion: fleet.StorageRegion, Rates: r.rates,
 		Quotas: vcpuQuotas(r.quotas[a.key()]), ReadBytes: readsByMarket(r.recent[a.key()]), OwnerPays: a.pays,
 	}
 }
 
 type fleetRead struct {
 	offerRead
-	atLossSpent    int64
-	pending        []PendingDemandRow
-	targets        map[uuid.UUID]DatabaseHostTargetsRow
-	launchFailures map[uuid.UUID]launchFailures
-	markets        map[string]storedMarket
-	accounts       []account
-	batchWaits     map[string]time.Duration
-	unreadable     []error
+	atLossSpent   int64
+	pending       []PendingDemandRow
+	poolStopped   map[uuid.UUID]time.Time
+	poolHeld      map[uuid.UUID][]PoolHostsHeldRow
+	poolFailed    map[poolKey]poolFailures
+	poolReclaimed map[poolKey]bool
+	poolSeekers   []PoolSpotSeekersRow
+	markets       map[string]storedMarket
+	accounts      []account
+	batchWaits    map[string]time.Duration
+	unreadable    []error
 }
 
 func (c *Compute) readFleet(ctx context.Context, q *Queries, p Policy, now time.Time) (fleetRead, error) {
@@ -111,21 +114,30 @@ func readMarkets(ctx context.Context, q *Queries, p Policy, now time.Time, coold
 	if r.pending, err = q.PendingDemand(ctx, demandBatch); err != nil {
 		return r, fmt.Errorf("read pending demand: %w", err)
 	}
-	targets, err := q.DatabaseHostTargets(ctx)
+	stopped, err := q.PoolHostsStopped(ctx)
 	if err != nil {
-		return r, fmt.Errorf("read what databases ask of their hosts: %w", err)
+		return r, fmt.Errorf("read when database pool hosts last ran a container: %w", err)
 	}
-	r.targets = make(map[uuid.UUID]DatabaseHostTargetsRow, len(targets))
-	for _, t := range targets {
-		r.targets[t.HostID] = t
+	r.poolStopped = make(map[uuid.UUID]time.Time, len(stopped))
+	for _, s := range stopped {
+		r.poolStopped[s.HostID] = s.StoppedAt
 	}
-	failures, err := q.DatabaseLaunchFailures(ctx, DatabaseLaunchFailuresParams{WindowSeconds: launchMemory.Seconds()})
+	held, err := q.PoolHostsHeld(ctx)
 	if err != nil {
-		return r, fmt.Errorf("read database host launch failures: %w", err)
+		return r, fmt.Errorf("read the containers packed onto database pool hosts: %w", err)
 	}
-	r.launchFailures = make(map[uuid.UUID]launchFailures, len(failures))
-	for _, f := range failures {
-		r.launchFailures[f.DatabaseID] = launchFailures{count: int(f.Failures), last: f.FailedAt}
+	r.poolHeld = map[uuid.UUID][]PoolHostsHeldRow{}
+	for _, h := range held {
+		r.poolHeld[h.HostID] = append(r.poolHeld[h.HostID], h)
+	}
+	if r.poolFailed, err = readPoolFailures(ctx, q); err != nil {
+		return r, err
+	}
+	if r.poolReclaimed, err = readSpotReclaims(ctx, q); err != nil {
+		return r, err
+	}
+	if r.poolSeekers, err = q.PoolSpotSeekers(ctx); err != nil {
+		return r, fmt.Errorf("read the database nodes on demand that may run on Spot: %w", err)
 	}
 	waits, err := q.BatchWaits(ctx, BatchWaitsParams{
 		SampleSize: demandBatch, QuietSeconds: p.Batch.Quiet.Seconds(), MaxSeconds: p.Batch.Max.Seconds(),
@@ -259,12 +271,20 @@ func pendingGroups(rows []PendingDemandRow) ([]pendingGroup, []databaseDemand, e
 	var out []pendingGroup
 	var databases []databaseDemand
 	for _, r := range rows {
-		if r.DatabaseID != nil {
+		if r.Database {
 			for n, id := range r.Ids {
-				databases = append(databases, databaseDemand{
-					connection: r.ConnectionID, container: id, database: *r.DatabaseID, size: r.DatabaseSize, since: r.Created[n],
+				d := databaseDemand{
+					connection: r.ConnectionID, container: id, size: r.DatabaseSize, since: r.Created[n],
 					region: r.Region, at: databasePlace{region: r.DatabaseRegion, zone: r.DatabaseZone, avoidZone: r.DatabaseAvoidZone},
-				})
+					spot: r.Preemptible, volume: poolVolume{held: r.Volumes[n], attached: r.Attached[n]},
+				}
+				if r.Bought[n] != uuid.Nil {
+					d.bought = &r.Bought[n]
+				}
+				if r.RanOn[n] != uuid.Nil {
+					d.ranOn = &r.RanOn[n]
+				}
+				databases = append(databases, d)
 			}
 			continue
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/control"
@@ -62,7 +63,7 @@ func newFixture(t *testing.T, options ...option) *fixture {
 	}
 	exec := execution.NewExecution(f.pool)
 	f.execution, f.tcp = exec, config.Public
-	comp := compute.NewCompute(f.pool, exec, compute.Config{})
+	comp := compute.NewCompute(f.pool, exec, compute.Config{Fleet: databasestest.ComputeFleet()})
 	f.storage = storage.NewStorage(f.pool, store, comp)
 	f.Fleet = &databasestest.Fleet{T: t, Pool: f.pool, Storage: f.storage, EC2: f.ec2}
 	f.secrets = secretstest.New(t, f.pool)
@@ -72,10 +73,10 @@ func newFixture(t *testing.T, options ...option) *fixture {
 	return f
 }
 
-func smallest() string { return compute.DatabaseSizes()[0].Name }
+func smallest() string { return billing.DatabaseSizes()[0].Name }
 
 func largest() string {
-	sizes := compute.DatabaseSizes()
+	sizes := billing.DatabaseSizes()
 	return sizes[len(sizes)-1].Name
 }
 

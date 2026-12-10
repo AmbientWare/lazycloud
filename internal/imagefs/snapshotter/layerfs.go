@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -159,19 +160,23 @@ func (n *node) Getattr(_ context.Context, _ gofs.FileHandle, out *fuse.AttrOut) 
 	return 0
 }
 
+func overlayControl(attr string) bool {
+	return strings.HasPrefix(attr, "trusted.overlay.") && attr != opaqueXattr
+}
+
 func (n *node) Getxattr(_ context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
 	v, ok := n.entry.Xattrs[attr]
 	if attr == opaqueXattr && n.entry.Opaque {
 		v, ok = []byte("y"), true
 	}
-	if !ok {
+	if !ok || overlayControl(attr) {
 		return 0, syscall.ENODATA
 	}
 	return xattrReply(dest, v)
 }
 
 func (n *node) Listxattr(_ context.Context, dest []byte) (uint32, syscall.Errno) {
-	names := slices.Collect(maps.Keys(n.entry.Xattrs))
+	names := slices.DeleteFunc(slices.Collect(maps.Keys(n.entry.Xattrs)), overlayControl)
 	if _, ok := n.entry.Xattrs[opaqueXattr]; n.entry.Opaque && !ok {
 		names = append(names, opaqueXattr)
 	}

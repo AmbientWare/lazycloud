@@ -46,7 +46,13 @@ def _options(**extra: object) -> dict[str, object]:
     return {
         "available": True,
         "sizes": [
-            {"name": name, "cpu_millis": cpu, "memory_bytes": memory}
+            {
+                "name": name,
+                "cpu_millis": cpu,
+                "memory_bytes": memory,
+                "monthly_nanos": cpu * 10**7,
+                "high_availability_monthly_nanos": cpu * 15 * 10**6,
+            }
             for name, (cpu, memory) in SIZES.items()
         ],
         "engines": [
@@ -81,28 +87,27 @@ def _database(index: int, body: dict[str, Any]) -> dict[str, Any]:
         record["volume"] = {"size_gib": gib, "target_gib": gib}
     if "restore_from" in body:
         record["restored_from"] = body["restore_from"]
-    _replicate(record, body.get("replicas", 0), body.get("replica_zone", "same"))
+    _replicate(record, body.get("high_availability", False))
     _publish(record, body.get("public", False))
     return record
 
 
-def _replicate(record: dict[str, Any], replicas: int, zone: str) -> None:
+def _replicate(record: dict[str, Any], high_availability: bool) -> None:
     name: str = record["name"]
-    record["replicas"] = replicas
+    record["high_availability"] = high_availability
     nodes: list[dict[str, Any]] = [{"role": "primary", "phase": "ready", "zone": "us-east-1a"}]
     record["nodes"] = nodes
     record.setdefault("public", False)
-    for key in ("replica_zone", "sync_state", "public_read_host"):
+    for key in ("sync_state", "public_read_host"):
         record.pop(key, None)
-    if replicas:
-        record["replica_zone"] = zone
+    if high_availability:
         if record["public"]:
             record["public_read_host"] = f"{name}-ro.db.example.test"
         nodes.append(
             {
                 "role": "standby",
                 "phase": "ready",
-                "zone": "us-east-1a" if zone == "same" else "us-east-1b",
+                "zone": "us-east-1b",
                 "streaming": True,
                 "lag_bytes": 2048,
             }
@@ -118,7 +123,7 @@ def _publish(record: dict[str, Any], public: bool) -> None:
     if public:
         record["public_host"] = f"{record['name']}.db.example.test"
         record["public_port"] = 5432
-        if record["replicas"]:
+        if record["high_availability"]:
             record["public_read_host"] = f"{record['name']}-ro.db.example.test"
 
 
@@ -138,7 +143,7 @@ def _credential(database: dict[str, Any], name: str, access: str) -> dict[str, A
     }
     if database["public"]:
         record["url_secret"] = f"{stem}_PUBLIC_URL"
-        if database["replicas"]:
+        if database["high_availability"]:
             record["read_url_secret"] = f"{stem}_RO_PUBLIC_URL"
     return record
 
@@ -222,8 +227,8 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
             record["cpu_millis"], record["memory_bytes"] = SIZES[body["size"]]
         if "volume_gib" in body:
             record["volume"]["target_gib"] = body["volume_gib"]
-        if "replicas" in body:
-            _replicate(record, body["replicas"], body.get("replica_zone", "same"))
+        if "high_availability" in body:
+            _replicate(record, body["high_availability"])
         if "public" in body:
             _publish(record, body["public"])
         return json_reply(record)
@@ -352,7 +357,7 @@ import lazycloud
 
 app = lazycloud.App("shop")
 orders = lazycloud.Postgres("orders", size="medium", disk="50Gi")
-sessions = lazycloud.Valkey("web-sessions", cache=True, replicas=1)
+sessions = lazycloud.Valkey("web-sessions", cache=True, high_availability=True)
 reports = orders.credential("reports", access="read_only")
 
 
@@ -382,8 +387,7 @@ def test_a_deploy_creates_missing_databases_before_it_plans_and_adds_their_secre
             "size": "small",
             "engine": "valkey",
             "mode": "cache",
-            "replicas": 1,
-            "replica_zone": "same",
+            "high_availability": True,
         }
     ]
     calls = [(request.method, request.path) for request in databases_api.requests]
@@ -476,18 +480,16 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
     assert orders.resize("large").cpu_millis == 4000
     grown = orders.grow("80Gi").volume
     assert grown is not None and (grown.size_gib, grown.target_gib) == (50, 80)
-    assert orders.update(replicas=1, replica_zone="different").replicas == 1
-    assert orders.update(public=True, replicas=0).public_host is not None
+    assert orders.update(high_availability=True).high_availability
+    assert orders.update(public=True, high_availability=False).public_host is not None
     assert [request.json() for request in databases_api.calls("PATCH", one)] == [
         {"size": "large"},
         {"volume_gib": 80},
-        {"replicas": 1, "replica_zone": "different"},
-        {"replicas": 0, "public": True},
+        {"high_availability": True},
+        {"high_availability": False, "public": True},
     ]
     with pytest.raises(ValueError):
         orders.update()
-    with pytest.raises(ValueError):
-        orders.update(replica_zone="different")
     assert orders.stop().status.phase.value == "stopping"
     assert orders.start().status.phase.value == "starting"
     assert [entry.data for entry in orders.logs(tail=5)] == ["ready to accept connections"]
@@ -502,15 +504,14 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
         "size": "medium",
         "restore_from": str(taken.id),
     }
-    ledger = Postgres("ledger", replicas=1, replica_zone="different", public=True)
+    ledger = Postgres("ledger", high_availability=True, public=True)
     served = ledger.create()
     assert databases_api.calls("POST", DATABASES)[-1].json() == {
         "name": "ledger",
         "size": "small",
         "engine": "postgres",
         "mode": "durable",
-        "replicas": 1,
-        "replica_zone": "different",
+        "high_availability": True,
         "public": True,
     }
     assert [node.role.value for node in served.nodes or []] == ["primary", "standby"]
@@ -625,8 +626,6 @@ def test_wait_returns_the_ready_database_or_raises_with_the_status_the_server_ga
         lambda: Postgres("orders").credential("reports_"),
         lambda: Postgres("orders").credential("r" * 32),
         lambda: Postgres("orders").credential("reports", access=cast(Any, "owner")),
-        lambda: Postgres("orders", replicas=2),
-        lambda: Valkey("cache", replicas=1, replica_zone=cast(Any, "elsewhere")),
     ],
 )
 def test_a_declaration_no_database_can_have_is_refused_where_it_is_written(declare: Any) -> None:
@@ -654,10 +653,7 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "--engine",
         "valkey",
         "--cache",
-        "--replicas",
-        "1",
-        "--replica-zone",
-        "different",
+        "--high-availability",
         "--public",
         "--wait",
     )
@@ -667,8 +663,7 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
         "size": "small",
         "engine": "valkey",
         "mode": "cache",
-        "replicas": 1,
-        "replica_zone": "different",
+        "high_availability": True,
         "public": True,
     }
     assert invoke_cli("database", "create", "orders", "--engine", "postgres").exit_code != 0
@@ -685,13 +680,10 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert isinstance(private.exception, ClientError)
     assert private.exception.details.type == "not_public"
     assert invoke_json("database", "options")["volume"] == _options()["volume"]
-    replicated = invoke_json(
-        "database", "update", "orders", "--replicas", "1", "--replica-zone", "different", "--public"
-    )
+    replicated = invoke_json("database", "update", "orders", "--high-availability", "--public")
     assert replicated["public_read_host"] == "orders-ro.db.example.test"
     assert databases_api.calls("PATCH", ONE)[-1].json() == {
-        "replicas": 1,
-        "replica_zone": "different",
+        "high_availability": True,
         "public": True,
     }
     shown = invoke_cli("database", "get", "orders").stdout
@@ -733,14 +725,12 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     }
     refused = invoke_cli("database", "credential", "delete", "orders", "default", "--yes")
     assert refused.exit_code != 0
-    assert invoke_json("database", "update", "orders", "--replicas", "0", "--no-public") == {
+    assert invoke_json("database", "update", "orders", "--no-high-availability", "--no-public") == {
         **created,
         "status": replicated["status"],
-        "replicas": 0,
         "public": False,
     }
-    for refused in (["--replica-zone", "different"], ["--replicas", "2"], []):
-        assert invoke_cli("database", "update", "orders", *refused).exit_code == 2
+    assert invoke_cli("database", "update", "orders").exit_code == 2
     assert len(databases_api.calls("PATCH", ONE)) == 2
     assert invoke_json("database", "resize", "orders", "large")["size"] == "large"
     assert invoke_json("database", "grow", "orders", "80Gi")["volume"]["target_gib"] == 80

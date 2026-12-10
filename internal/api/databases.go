@@ -21,25 +21,14 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 	}
 	out := GetDatabaseOptions200JSONResponse{
 		Available: options.Unavailable == nil,
-		Sizes:     make([]apitypes.DatabaseSize, len(options.Sizes)),
+		Sizes:     options.Sizes,
 		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
 		Volume: apitypes.DatabaseVolumeOptions{
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
 		},
 	}
-	counts, zones := make([]int, options.MaxReplicas+1), make([]apitypes.DatabaseReplicaZone, len(options.ReplicaZones))
-	for n := range counts {
-		counts[n] = n
-	}
-	for n, zone := range options.ReplicaZones {
-		zones[n] = apitypes.DatabaseReplicaZone(zone)
-	}
-	out.ReplicaCounts, out.ReplicaZones = &counts, &zones
 	if u := options.Unavailable; u != nil {
 		out.UnavailableReason, out.UnavailableMessage = new(apitypes.DatabaseUnavailableReason(u.Reason)), &u.Message
-	}
-	for n, size := range options.Sizes {
-		out.Sizes[n] = apitypes.DatabaseSize{Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.InstanceMemoryBytes}
 	}
 	for n, e := range options.Engines {
 		out.Engines[n] = apitypes.DatabaseEngineOption{Engine: e.Engine, MajorVersion: e.MajorVersion, Port: e.Port}
@@ -71,7 +60,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 	case body.RestoreFrom != nil:
 		db, err = s.owners.Databases.Restore(ctx, ws.ID, databases.RestoreRequest{
 			Backup: *body.RestoreFrom, Name: body.Name, Size: body.Size, VolumeGiB: pick.Value(body.VolumeGib),
-			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone), Public: pick.Value(body.Public),
+			HighAvailability: pick.Value(body.HighAvailability), Public: pick.Value(body.Public),
 		})
 	case body.Engine == nil:
 		return nil, fmt.Errorf("%w: name the engine of a new database, or the backup to restore from", errInvalidRequest)
@@ -79,7 +68,7 @@ func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestOb
 		db, err = s.owners.Databases.Create(ctx, ws.ID, databases.CreateRequest{
 			Name: body.Name, Engine: *body.Engine, Size: body.Size,
 			Mode: databases.Mode(pick.Or(body.Mode, apitypes.Durable)), VolumeGiB: body.VolumeGib,
-			Replicas: pick.Value(body.Replicas), ReplicaZone: (*databases.ReplicaZone)(body.ReplicaZone), Public: pick.Value(body.Public),
+			HighAvailability: pick.Value(body.HighAvailability), Public: pick.Value(body.Public),
 		})
 	}
 	if err != nil {
@@ -109,7 +98,7 @@ func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestOb
 	ws := workspaceFrom(ctx)
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
 		Size: req.Body.Size, VolumeGiB: req.Body.VolumeGib,
-		Replicas: req.Body.Replicas, ReplicaZone: (*databases.ReplicaZone)(req.Body.ReplicaZone), Public: req.Body.Public,
+		HighAvailability: req.Body.HighAvailability, Public: req.Body.Public,
 	})
 	if err != nil {
 		return nil, err
@@ -242,11 +231,10 @@ func databaseOut(db databases.Database) apitypes.Database {
 			Since: db.Status.Since, RetryAt: db.Status.RetryAt,
 		},
 		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
-		Replicas: &db.Replicas,
-		Public:   &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
+		HighAvailability: db.HighAvailability,
+		Public:           &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
 	}
-	if db.Replicas > 0 {
-		out.ReplicaZone = new(apitypes.DatabaseReplicaZone(db.ReplicaZone))
+	if db.HighAvailability {
 		out.SyncState = (*apitypes.DatabaseSyncState)(db.SyncState)
 	}
 	if db.Status.Reason != databases.ReasonNone {

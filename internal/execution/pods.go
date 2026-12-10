@@ -53,7 +53,7 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 		}
 		create := shape.create(row.WorkspaceID, 1)
 		if row.Database {
-			create.RateClass = string(billing.ClassNonPreemptible)
+			create.RateClass = string(billing.DatabaseClass(row.DatabaseStandby))
 		}
 		if !row.AlwaysOn {
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)
@@ -94,6 +94,16 @@ func podDesired(row PodReleasesRow, active int) int {
 		want = 1
 	}
 	return min(max(want, int(row.Warm)), max(limit, 1))
+}
+
+func BillDatabaseNode(ctx context.Context, tx pgx.Tx, workload uuid.UUID, standby bool) error {
+	err := New(tx).SetServeContainersRateClass(ctx, SetServeContainersRateClassParams{
+		WorkloadID: &workload, RateClass: string(billing.DatabaseClass(standby)),
+	})
+	if err != nil {
+		return fmt.Errorf("bill the containers of database workload %s by role: %w", workload, err)
+	}
+	return nil
 }
 
 func billingModels(models []string) []billing.GPUType {

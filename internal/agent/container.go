@@ -70,6 +70,7 @@ type container struct {
 	network        networkState
 	disks          diskSet
 	blockVolume    atomic.Pointer[heldBlockVolume]
+	blockDevice    string
 	resizing       atomic.Bool
 	stopGrace      time.Duration
 	detached       chan struct{}
@@ -164,6 +165,7 @@ func (c *container) dockerName() string   { return dockerName(c.id) }
 func (c *container) listenLink(ctx context.Context) (*link, error) {
 	return listenLink(ctx, c.linkDir(), linkInputs{
 		container:   c.id,
+		database:    c.pod.GetDatabaseNode() != nil,
 		log:         c.log,
 		payload:     c.a.payload,
 		configure:   c.configure,
@@ -314,7 +316,7 @@ func (h *pendingHolder) settle(prepareErr error) {
 
 var (
 	errDatabaseOnGeneralHost  = errors.New("a database container runs only on a database host")
-	errWorkloadOnDatabaseHost = errors.New("a database host runs its database's container and nothing else")
+	errWorkloadOnDatabaseHost = errors.New("a database pool host runs managed databases' containers and nothing else")
 )
 
 func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, databaseHost bool) error {
@@ -326,6 +328,10 @@ func startRefusal(spec *hostproto.StartContainer, dockerRefusal string, database
 		return errDatabaseOnGeneralHost
 	case !database && databaseHost:
 		return errWorkloadOnDatabaseHost
+	case database:
+		if err := databaseIdentityRefusal(spec.GetPod().GetDatabaseNode()); err != nil {
+			return err
+		}
 	}
 	if spec.GetDocker() && dockerRefusal != "" {
 		return errors.New(dockerRefusal)
@@ -690,10 +696,11 @@ func (c *container) cleanup(ctx context.Context) {
 		}
 	}
 	c.a.requestRelease()
-	for _, dir := range []string{c.dir, c.linkDir()} {
-		if err := os.RemoveAll(dir); err != nil {
-			c.log.Warn("removing container directory failed", "dir", dir, "error", err)
-		}
+	if err := os.RemoveAll(c.dir); err != nil {
+		c.log.Warn("removing container directory failed", "dir", c.dir, "error", err)
+	}
+	if err := removeLinkDir(c.linkDir()); err != nil {
+		c.log.Warn("removing link directory failed", "dir", c.linkDir(), "error", err)
 	}
 }
 

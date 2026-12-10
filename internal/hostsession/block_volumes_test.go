@@ -80,14 +80,19 @@ func (h *harness) databaseAs(host compute.HostID, spec string, engine apitypes.D
 	}
 	rows := dbtest.NewDatabase(h.t, h.pool, d)
 	db.id, db.volume = rows.ID, rows.Volume
-	h.bind(host, db.id)
+	sealed, err := h.secrets.Seal(h.t.Context(), "database-engine:"+rows.ID.String(), []byte("engine-password"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	dbtest.Exec(h.t, h.pool, "update databases set engine_password = $2 where id = $1", rows.ID, sealed)
+	h.bind(host)
 	return db
 }
 
-func (h *harness) bind(host compute.HostID, database uuid.UUID) {
+func (h *harness) bind(host compute.HostID) {
 	h.t.Helper()
-	dbtest.Exec(h.t, h.pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_id = $2 where id = $1`,
-		uuid.UUID(host), database)
+	dbtest.Exec(h.t, h.pool, `update hosts set kind = 'platform', account_id = null, market = 'on_demand', database_pool = true where id = $1`,
+		uuid.UUID(host))
 }
 
 func (h *harness) containerOf(db managedDatabase, host compute.HostID) uuid.UUID {
@@ -148,6 +153,11 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 			}
 			if node := pod.GetDatabaseNode(); len(node.GetStatus()) == 0 || len(node.GetApply()) == 0 {
 				t.Fatalf("database node %v, want the commands that read and change the engine's role", node)
+			}
+			uid := dbtest.One[int32](t, h.pool, "select engine_uid from databases where id = $1", db.id)
+			if node := pod.GetDatabaseNode(); int64(node.GetEngineUid()) != int64(uid) || node.GetPlatformUid() != databases.PlatformUID {
+				t.Fatalf("database node runs as engine %d and platform %d, want the database's %d and %d",
+					node.GetEngineUid(), node.GetPlatformUid(), uid, databases.PlatformUID)
 			}
 		})
 	}
@@ -270,7 +280,7 @@ func TestABlockVolumeHasOneHolderAndStaleOrLostLeasesAreRefused(t *testing.T) {
 	}
 }
 
-func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T) {
+func TestAnAgentHoldsABlockVolumeOnlyForADatabaseContainerOnItsHost(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
@@ -286,7 +296,6 @@ func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T)
 	general, generalCtx := h.enroll()
 	other, otherCtx := h.enroll()
 	otherDB := h.database(other)
-	misplaced := h.containerOf(db, other)
 	_, function := h.startingWith(general, `{"handler": "reports:summarize", "image": {"python_version": "3.12"}}`)
 	for _, c := range []struct {
 		name      string
@@ -295,7 +304,6 @@ func TestAnAgentHoldsABlockVolumeOnlyForAContainerOfItsOwnDatabase(t *testing.T)
 	}{
 		{"a host the container is not on", generalCtx, db.container},
 		{"the host of another database", otherCtx, db.container},
-		{"a container placed on the host of another database", otherCtx, misplaced},
 		{"a container of no database", generalCtx, function},
 	} {
 		if _, err := h.client.AcquireBlockVolume(c.ctx, &hostproto.AcquireBlockVolumeRequest{ContainerId: c.container.String()}); status.Code(err) != codes.NotFound {

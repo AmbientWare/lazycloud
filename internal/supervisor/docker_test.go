@@ -5,7 +5,6 @@ package supervisor
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -26,30 +25,13 @@ import (
 
 const busybox = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
 
-func docker(t *testing.T, args ...string) (string, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), testkit.WaitLimit)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
-
-func mustDocker(t *testing.T, args ...string) string {
-	t.Helper()
-	out, err := docker(t, args...)
-	if err != nil {
-		t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
-	}
-	return out
-}
-
 func dockerTest(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is not installed")
 	}
-	if _, err := docker(t, "image", "inspect", busybox); err != nil {
-		mustDocker(t, "pull", busybox)
+	if _, err := testkit.Docker(t, "image", "inspect", busybox); err != nil {
+		testkit.MustDocker(t, "pull", busybox)
 	}
 	bin, err := supervisortest.Build(t.Context(), t.TempDir())
 	if err != nil {
@@ -69,8 +51,8 @@ func runContainer(t *testing.T, args ...string) string {
 	if runtime == "" {
 		runtime = "runc"
 	}
-	t.Cleanup(func() { _, _ = docker(t, "rm", "-f", name) })
-	mustDocker(t, append([]string{"run", "-d", "--runtime", runtime, "--name", name}, args...)...)
+	t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", name) })
+	testkit.MustDocker(t, append([]string{"run", "-d", "--runtime", runtime, "--name", name}, args...)...)
 	return name
 }
 
@@ -78,19 +60,19 @@ func netfilter(t *testing.T, bin, container string) func(rules string) (string, 
 	t.Helper()
 	admin := runContainer(t, "--network", "container:"+container, "--cap-add", "NET_ADMIN",
 		"-v", bin+":/supervisor:ro", busybox, "sleep", "300")
-	hardware := mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}", container)
+	hardware := testkit.MustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}", container)
 	return func(rules string) (string, error) {
-		return docker(t, "exec", admin, "/supervisor", "netfilter", `{"interfaces":["`+hardware+`"],`+rules+`}`)
+		return testkit.Docker(t, "exec", admin, "/supervisor", "netfilter", `{"interfaces":["`+hardware+`"],`+rules+`}`)
 	}
 }
 
 func TestNetfilterBlocksAndAllowsEgressInAContainer(t *testing.T) {
 	bin := dockerTest(t)
 	target := runContainer(t, busybox, "sh", "-c", "echo ok > /tmp/index.html && exec httpd -f -p 8080 -h /tmp")
-	targetIP := mustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", target)
+	targetIP := testkit.MustDocker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", target)
 	subject := runContainer(t, busybox, "sleep", "300")
 	fetch := func() bool {
-		out, err := docker(t, "exec", subject, "wget", "-q", "-T", "1", "-O-", "http://"+targetIP+":8080/")
+		out, err := testkit.Docker(t, "exec", subject, "wget", "-q", "-T", "1", "-O-", "http://"+targetIP+":8080/")
 		return err == nil && out == "ok"
 	}
 	testkit.Eventually(t, "the target answers", fetch)
@@ -146,14 +128,14 @@ for _ in range(3):
 func rawFramesAreDropped(t *testing.T, bin string) {
 	t.Helper()
 	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := docker(t, "image", "inspect", python); err != nil {
-		mustDocker(t, "pull", python)
+	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
+		testkit.MustDocker(t, "pull", python)
 	}
 	target := runContainer(t, python, "python3", "-uc",
 		"import socket\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.bind(('0.0.0.0', 9999))\nwhile True: print(s.recv(100).decode(), flush=True)")
 	subject := runContainer(t, python, "sleep", "300")
 	send := func(payload string) {
-		out, err := docker(t, "exec", subject, "python3", "-c", rawFrame,
+		out, err := testkit.Docker(t, "exec", subject, "python3", "-c", rawFrame,
 			supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), supervisortest.NetworkField(t, subject, "IPAddress"), supervisortest.NetworkField(t, subject, "MacAddress"), payload)
 		if strings.Contains(out, "packet sockets refused") {
 			// gVisor offers no raw sockets unless configured to.
@@ -184,14 +166,14 @@ func rawFramesAreDropped(t *testing.T, bin string) {
 func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
 	bin := dockerTest(t)
 	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := docker(t, "image", "inspect", python); err != nil {
-		mustDocker(t, "pull", python)
+	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
+		testkit.MustDocker(t, "pull", python)
 	}
 	target := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
 	subject := runContainer(t, "--cap-add", "NET_ADMIN", python, "sleep", "300")
 	own := supervisortest.NetworkField(t, subject, "IPAddress")
 	send := func(kind, ip, hardware, payload string) {
-		if out, err := docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, kind, supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), ip, hardware, payload); err != nil {
+		if out, err := testkit.Docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, kind, supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), ip, hardware, payload); err != nil {
 			t.Fatalf("send a crafted %s frame: %v: %s", kind, err, out)
 		}
 	}
@@ -221,14 +203,14 @@ func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
 	observer := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
 	take := `import fcntl, socket, struct, sys
 fcntl.ioctl(socket.socket(), 0x8924, struct.pack("16sH14s", b"eth0", 1, bytes.fromhex(sys.argv[1].replace(":", ""))))`
-	mustDocker(t, "exec", subject, "python3", "-c", take, supervisortest.NetworkField(t, target, "MacAddress"))
-	if out, err := docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, "udp", supervisortest.NetworkField(t, observer, "IPAddress"), supervisortest.NetworkField(t, observer, "MacAddress"), own, "own", "taken"); err != nil {
+	testkit.MustDocker(t, "exec", subject, "python3", "-c", take, supervisortest.NetworkField(t, target, "MacAddress"))
+	if out, err := testkit.Docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, "udp", supervisortest.NetworkField(t, observer, "IPAddress"), supervisortest.NetworkField(t, observer, "MacAddress"), own, "own", "taken"); err != nil {
 		t.Fatalf("send with the taken hardware address: %v: %s", err, out)
 	}
-	mustDocker(t, "exec", observer, "python3", "-c",
+	testkit.MustDocker(t, "exec", observer, "python3", "-c",
 		"import socket, sys\nsocket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'still-delivered', (sys.argv[1], 9999))", supervisortest.NetworkField(t, target, "IPAddress"))
 	supervisortest.Arrived(t, target, "still-delivered")
-	if logs, _ := docker(t, "logs", observer); strings.Contains(logs, "taken") {
+	if logs, _ := testkit.Docker(t, "logs", observer); strings.Contains(logs, "taken") {
 		t.Fatalf("a frame left the container with another's hardware address: %s", logs)
 	}
 }
@@ -240,7 +222,7 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = docker(t, "run", "--rm", "-v", dir+":/cleanup", busybox, "rm", "-rf", "/cleanup/root", "/cleanup/link")
+		_, _ = testkit.Docker(t, "run", "--rm", "-v", dir+":/cleanup", busybox, "rm", "-rf", "/cleanup/root", "/cleanup/link")
 		_ = os.RemoveAll(dir)
 	})
 	link, root := filepath.Join(dir, "link"), filepath.Join(dir, "root")
@@ -350,8 +332,40 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	}
 
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Drain{Drain: &hostproto.Drain{}}})
-	if code := mustDocker(t, "wait", name); code != "0" {
-		logs, _ := docker(t, "logs", name)
+	if code := testkit.MustDocker(t, "wait", name); code != "0" {
+		logs, _ := testkit.Docker(t, "logs", name)
 		t.Fatalf("drained devbox exited %s: %s", code, logs)
+	}
+}
+
+func TestDatabaseStatusAndApplyRunAsThePlatformUidWithNoGroups(t *testing.T) {
+	bin := dockerTest(t)
+	link := testkit.ShortDir(t)
+	if err := os.Chmod(link, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, socket: filepath.Join(link, "agent.sock"), server: &linkServer{conns: make(chan *linkConn, 4), nodeCalls: make(chan *nodeCall)}}
+	h.listen()
+	t.Cleanup(h.grpc.Stop)
+	name := runContainer(t, "-v", bin+":/opt/lazycloud/bin/supervisor:ro", "-v", link+":/run/lazycloud",
+		"-e", SocketEnv+"=/run/lazycloud/agent.sock", "--entrypoint", "/opt/lazycloud/bin/supervisor", busybox)
+	record := func(file string) []string {
+		return []string{"sh", "-c", `echo "$(id -u) $(id -G)" > /tmp/` + file + `; echo role=primary`}
+	}
+	c := h.accept()
+	c.configurePod(t, &hostproto.PodProcess{
+		WorkingDirectory: "/",
+		Command:          []string{"sh", "-c", `echo "$(id -u) $(id -G)" > /tmp/command; echo engine started; exec sleep 600`},
+		DatabaseNode:     &hostproto.DatabaseNode{Status: record("status"), Apply: record("apply"), EngineUid: 4243, PlatformUid: 4242},
+	}, "")
+	h.nodeCall(t, "before it starts", anyReport).direct(&hostproto.DatabaseNodeDirective{Epoch: 1, Role: primary})
+	for file, want := range map[string]string{"status": "4242 4242", "apply": "4242 4242"} {
+		testkit.Eventually(t, file+" runs as "+want, func() bool {
+			out, _ := testkit.Docker(t, "exec", name, "cat", "/tmp/"+file)
+			return out == want
+		})
+	}
+	if out, _ := testkit.Docker(t, "exec", name, "cat", "/tmp/command"); !strings.HasPrefix(out, "0 ") {
+		t.Fatalf("the pod's command runs as %q, want root", out)
 	}
 }

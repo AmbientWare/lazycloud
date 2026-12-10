@@ -29,13 +29,18 @@ func BlockVolumes(t testing.TB) (storage.BlockVolumeConfig, *ec2fake.EC2) {
 	t.Helper()
 	emulator := ec2fake.NewEmulator(t)
 	return storage.BlockVolumeConfig{
-		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour,
+		Fleet: "lazycloud-test", Endpoint: emulator.URL(), BlockedGrace: time.Hour, DetachForceAfter: time.Hour,
 		AWS: &aws.Config{
 			Region:      "us-east-2",
 			Credentials: credentials.NewStaticCredentialsProvider("AKIAPLATFORM0000TEST", "platform-secret", ""),
 			Retryer:     func() aws.Retryer { return aws.NopRetryer{} },
 		},
 	}, ec2fake.New(emulator)
+}
+
+// ComputeFleet is the fleet whose region BlockVolumes keeps volumes in.
+func ComputeFleet() compute.Fleet {
+	return compute.Fleet{Regions: []string{"us-east-2"}, StorageRegion: "us-east-2"}
 }
 
 // Fleet runs engines on hosts of the fake EC2 that Storage was configured
@@ -83,17 +88,33 @@ func (f *Fleet) Run(db databases.Database) Engine {
 	return e
 }
 
-// Place puts the database's container on a new host that holds its volume.
 func (f *Fleet) Place(db databases.Database) Engine {
 	f.T.Helper()
+	e, err := f.TryPlace(db)
+	if err != nil {
+		f.T.Fatalf("acquire: %v", err)
+	}
+	return e
+}
+
+func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
+	f.T.Helper()
 	e := Engine{Instance: "i-00000000000000" + uuid.NewString()[:3], Durable: db.Volume != nil}
-	host := dbtest.One[uuid.UUID](f.T, f.Pool, `
-insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_id, agent_features)
-values ($1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2', 'us-east-2a', $1::text, 'first boot', 'on_demand', $2, array[$3::text])
-returning id`,
-		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseCredentials))
+	var host uuid.UUID
+	var zone string
+	err := f.Pool.QueryRow(f.T.Context(), `
+insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool, agent_features)
+select $1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2',
+       coalesce(p.zone, case when p.avoid_zone = 'us-east-2a' then 'us-east-2b' else 'us-east-2a' end),
+       $1::text, 'first boot', case when p.spot then 'spot' else 'on_demand' end, true, array[$3::text]
+from (select max(zone) as zone, max(avoid_zone) as avoid_zone, coalesce(bool_or(spot), false) as spot from database_places where database_id = $2) p
+returning id, availability_zone`,
+		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseIdentity)).Scan(&host, &zone)
+	if err != nil {
+		f.T.Fatal(err)
+	}
 	e.Host = compute.HostID(host)
-	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running"}, host.String())
+	f.EC2.Add(ec2fake.Instance{ID: e.Instance, State: "running", Zone: zone}, host.String())
 	e.Container = dbtest.One[uuid.UUID](f.T, f.Pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
 select a.workspace_id, w.active_release_id, w.id, 'starting', $2, 1, 1000, 1 << 30, now()
@@ -112,11 +133,21 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`,
 			f.Pass()
 		}
 		if err != nil {
-			f.T.Fatalf("acquire: %v", err)
+			return e, err
 		}
 		e.Epoch, e.Format = grant.Epoch, grant.FormatAllowed
 	}
-	return e
+	return e, nil
+}
+
+func (f *Fleet) HoldSpotRoom(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `
+with room as (
+    insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool)
+    select 'spot-room', sha256('spot-room'), 'online', 2000, 8::bigint << 30, region, availability_zone, 'i-spotroom', 'first boot', 'spot', true
+    from hosts where id = $2 returning id)
+update containers set spot_host_id = (select id from room) where id = $1`, e.Container, uuid.UUID(e.Host))
 }
 
 // Serve reports the engine's volume mounted and its container ready.
@@ -135,9 +166,7 @@ func (f *Fleet) StopContainer(e Engine) {
 	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, e.Container)
 }
 
-// End stops the engine's container, releases its volume and terminates its
-// host.
-func (f *Fleet) End(e Engine) {
+func (f *Fleet) Release(e Engine) {
 	f.T.Helper()
 	f.StopContainer(e)
 	if e.Durable {
@@ -146,8 +175,29 @@ func (f *Fleet) End(e Engine) {
 		}
 	}
 	f.Passes()
+}
+
+func (f *Fleet) Drain(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `update hosts set phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
+}
+
+func (f *Fleet) Lose(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `update containers set state = 'stopped', stop_reason = 'host_lost', stopped_at = now() where id = $1`, e.Container)
+	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'lost', phase = 'terminating' where id = $1`, uuid.UUID(e.Host))
+}
+
+func (f *Fleet) Terminate(e Engine) {
+	f.T.Helper()
 	dbtest.Exec(f.T, f.Pool, `update hosts set state = 'retired', phase = 'terminating', instance_terminated_at = now() where id = $1`, uuid.UUID(e.Host))
 	f.EC2.Set(e.Instance, func(i *ec2fake.Instance) { i.State = "terminated" })
 	f.EC2.Settle()
 	f.Passes()
+}
+
+func (f *Fleet) End(e Engine) {
+	f.T.Helper()
+	f.Release(e)
+	f.Terminate(e)
 }

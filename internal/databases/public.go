@@ -29,7 +29,7 @@ func (d *Databases) tcpEdge() (edge.TCPAddress, int, error) {
 	return *d.config.Public, port, nil
 }
 
-func (d *Databases) setPublic(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, name string, public bool, replicas int) error {
+func (d *Databases) setPublic(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, name string, public, ha bool) error {
 	aliases := []string{name, readAlias(name)}
 	if !public {
 		for _, alias := range aliases {
@@ -39,7 +39,7 @@ func (d *Databases) setPublic(ctx context.Context, tx pgx.Tx, q *Queries, worksp
 		}
 		return nil
 	}
-	if replicas == 0 {
+	if !ha {
 		aliases = aliases[:1]
 	}
 	for _, alias := range aliases {

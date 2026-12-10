@@ -42,13 +42,10 @@ type Fleet struct {
 	Images *NodeImages
 	// MaxHosts bounds the running and starting cloud hosts of each
 	// account, which may hold as many stopped reserves besides.
-	MaxHosts int
-	// MaxDatabaseHosts bounds the hosts of managed databases in each
-	// account, which MaxHosts does not count.
-	MaxDatabaseHosts int
-	// DatabasePlaceTimeout is how long a database's ready host may wait for
-	// its database's pending container before it ends as failed.
-	DatabasePlaceTimeout time.Duration
+	MaxHosts                   int
+	MaxDatabaseHosts           int
+	DatabasePlaceTimeout       time.Duration
+	DatabaseIOOversubscription int64
 	// BootTimeout is how long a launched instance may take to enroll.
 	BootTimeout time.Duration
 	// CapacityCooldown is how long an offer that lacked capacity is skipped.
@@ -79,8 +76,9 @@ type Network struct {
 }
 
 type NodeImages struct {
-	CPU map[string]string `json:"cpu"`
-	GPU map[string]string `json:"gpu"`
+	CPU      map[string]string `json:"cpu"`
+	GPU      map[string]string `json:"gpu"`
+	CPUArm64 map[string]string `json:"cpu_arm64"`
 }
 
 type Subnet struct {
@@ -101,6 +99,9 @@ func (f Fleet) withDefaults() Fleet {
 	}
 	if f.DatabasePlaceTimeout == 0 {
 		f.DatabasePlaceTimeout = 5 * time.Minute
+	}
+	if f.DatabaseIOOversubscription == 0 {
+		f.DatabaseIOOversubscription = 4
 	}
 	if f.BootTimeout == 0 {
 		f.BootTimeout = 10 * time.Minute

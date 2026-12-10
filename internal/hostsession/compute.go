@@ -85,8 +85,8 @@ func sessionOpenIn(hello *hostproto.Hello) compute.SessionOpen {
 	}
 	for _, feature := range hello.GetFeatures() {
 		switch feature {
-		case hostproto.AgentFeature_AGENT_FEATURE_DATABASE_CREDENTIALS:
-			open.AgentFeatures = append(open.AgentFeatures, compute.AgentDatabaseCredentials)
+		case hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY:
+			open.AgentFeatures = append(open.AgentFeatures, compute.AgentDatabaseIdentity)
 		case hostproto.AgentFeature_AGENT_FEATURE_UNSPECIFIED:
 		}
 	}

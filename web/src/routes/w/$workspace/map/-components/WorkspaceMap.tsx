@@ -14,7 +14,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import "../map.css";
 
-import { isEditableTarget } from "@/lib/utils";
+import { cn, isEditableTarget } from "@/lib/utils";
 
 import { MapFocusContext } from "./focus";
 import {
@@ -24,7 +24,9 @@ import {
   DEPTH_ZOOM,
   fitZoom,
   FRAME_PADDING,
+  LINK_EDGE,
   workspaceNodeId,
+  type LinkData,
   type MapDepth,
   type MapNode,
   type Size,
@@ -142,17 +144,52 @@ function MeasuredMap({
     frame(box ? root : "");
   }, [contents, depth, flow, frame, graph]);
 
+  const [pointed, setPointed] = useState<string | null>(null);
+  const [pointedGraph, setPointedGraph] = useState(graph);
+  if (pointedGraph !== graph) {
+    setPointedGraph(graph);
+    if (pointed !== null && !graph.nodes.some((node) => node.id === pointed)) setPointed(null);
+  }
   const shown = useMemo(() => {
-    if (!dimOutside || dimOutside === workspaceId) return graph;
+    const dim = dimOutside !== null && dimOutside !== workspaceId ? dimOutside : null;
+    const lit = new Set<string>();
+    const linkedResources = new Map<string, Set<string>>();
+    const edges = graph.edges.map((edge) => {
+      const linked =
+        edge.type === LINK_EDGE &&
+        pointed !== null &&
+        (edge.source === pointed || edge.target === pointed);
+      if (linked) {
+        lit.add(edge.source);
+        lit.add(edge.target);
+        const names = linkedResources.get(edge.target) ?? new Set<string>();
+        for (const name of (edge.data as LinkData).resources) names.add(name);
+        linkedResources.set(edge.target, names);
+      }
+      return {
+        ...edge,
+        className: cn(
+          edge.className,
+          linked && "map-lit",
+          dim !== null && !within(edge.target, dim) && "map-dim",
+        ),
+      };
+    });
     return {
-      nodes: graph.nodes.map((node) =>
-        within(node.id, dimOutside) ? node : { ...node, className: "map-dim" },
-      ),
-      edges: graph.edges.map((edge) =>
-        within(edge.target, dimOutside) ? edge : { ...edge, className: "map-dim" },
-      ),
+      edges,
+      nodes: graph.nodes.map((node): MapNode => {
+        const className = cn(
+          lit.has(node.id) && "map-lit",
+          dim !== null && !within(node.id, dim) && "map-dim",
+        );
+        const linked = linkedResources.get(node.id)?.size;
+        if (linked && (node.type === "data" || node.type === "kind" || node.type === "more")) {
+          return { ...node, className, data: { ...node.data, linked } } as MapNode;
+        }
+        return className ? { ...node, className } : node;
+      }),
     };
-  }, [workspaceId, dimOutside, graph]);
+  }, [workspaceId, dimOutside, graph, pointed]);
 
   const latestSettle = useRef(settle);
   const refit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -282,6 +319,11 @@ function MeasuredMap({
         onPointerLeave={() => {
           pointer.current = null;
         }}
+        onFocus={(event) => {
+          const node = event.target.closest(".react-flow__node");
+          setPointed(node?.getAttribute("data-id") ?? null);
+        }}
+        onBlur={() => setPointed(null)}
       >
         <ReactFlow
           className="workspace-map"
@@ -294,9 +336,11 @@ function MeasuredMap({
           onInit={setFlow}
           onNodeMouseEnter={(_, node) => {
             hovered.current = node.id;
+            setPointed(node.id);
           }}
           onNodeMouseLeave={() => {
             hovered.current = null;
+            setPointed(null);
             refitWhenQuiet();
           }}
           onPaneClick={() => frame("")}
@@ -326,7 +370,7 @@ function MeasuredMap({
           onlyRenderVisibleElements
           proOptions={{ hideAttribution: true }}
           ariaLabelConfig={{ "controls.fitView.ariaLabel": "Fit view (F)" }}
-          aria-label="Workspaces, apps, workloads and containers"
+          aria-label="Workspace map of apps, workloads, containers and data"
         >
           <Background variant={BackgroundVariant.Dots} gap={24} />
           <Controls

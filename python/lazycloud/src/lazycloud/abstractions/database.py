@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 
 DEFAULT_DATABASE_SIZE = "small"
 READY_POLL_SECONDS = 2.0
-REPLICA_COUNTS = (0, 1)
 
 _GIB = 1024**3
 
@@ -89,8 +88,7 @@ def database_request(
     mode: str | None = None,
     volume_gib: int | None = None,
     restore_from: UUID | None = None,
-    replicas: int = 0,
-    replica_zone: str = "same",
+    high_availability: bool = False,
     public: bool = False,
 ) -> api.CreateDatabaseRequest:
     """The request that creates a database; one restored from a backup takes its engine."""
@@ -103,9 +101,8 @@ def database_request(
     request = CreateDatabaseRequest(name=name, size=size)
     if volume_gib is not None:
         request.volume_gib = volume_gib
-    if replicas:
-        request.replicas = replicas
-        request.replica_zone = _replica_zone(replica_zone)
+    if high_availability:
+        request.high_availability = True
     if public:
         request.public = True
     if restore_from is not None:
@@ -119,20 +116,16 @@ def database_request(
 
 
 def database_update_request(
-    *, replicas: int | None = None, replica_zone: str | None = None, public: bool | None = None
+    *, high_availability: bool | None = None, public: bool | None = None
 ) -> api.UpdateDatabaseRequest:
-    """The request that adds or removes a replica, or opens or closes the public address."""
+    """The request that turns high availability on or off, or opens or closes the public address."""
     from lazycloud.contracts.api import UpdateDatabaseRequest
 
-    if replicas is None and public is None:
-        raise ValueError("a database update names replicas, public or both")
-    if replica_zone is not None and not replicas:
-        raise ValueError("a replica zone applies only when a replica is added")
+    if high_availability is None and public is None:
+        raise ValueError("a database update names high_availability, public or both")
     request = UpdateDatabaseRequest()
-    if replicas is not None:
-        request.replicas = _replica_count(replicas)
-    if replica_zone is not None:
-        request.replica_zone = _replica_zone(replica_zone)
+    if high_availability is not None:
+        request.high_availability = high_availability
     if public is not None:
         request.public = public
     return request
@@ -148,23 +141,22 @@ def status_text(database: api.Database) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ManagedDatabase:
-    """A managed database, named in the workspace, that runs on its own machine.
+    """A managed database, named in the workspace.
 
     A workload that lists it in ``databases=`` receives the default
     credential's secrets `url_secret` and `password_secret` as environment
     variables; ``databases=[db.credential("reporting")]`` gives it another
     credential's URL instead. Both URLs reach the database inside the
     platform. A deploy creates a declared database or credential the
-    workspace lacks. An existing database keeps its size, disk, replica and
-    public address; `resize`, `grow` and `update` change them.
+    workspace lacks. An existing database keeps its size, disk, high
+    availability and public address; `resize`, `grow` and `update` change them.
 
     `size` names one of `options().sizes`. `disk` is the disk's size in whole
     gibibytes, such as ``"50Gi"``; unset, the server's default applies.
 
-    ``replicas=1`` adds a standby on a second machine that takes over when the
-    primary fails and serves reads; the workload also receives
-    `read_url_secret`. `replica_zone` puts the standby in the primary's
-    availability zone (``"same"``) or another one (``"different"``).
+    ``high_availability=True`` adds a standby on a second machine in another
+    availability zone that takes over when the primary fails and serves
+    reads; the workload also receives `read_url_secret`.
     ``public=True`` also gives each credential a URL on the internet, over
     TLS, for clients outside LazyCloud.
     """
@@ -173,8 +165,7 @@ class ManagedDatabase:
 
     name: str
     size: str = DEFAULT_DATABASE_SIZE
-    replicas: int = field(default=0, kw_only=True)
-    replica_zone: Literal["same", "different"] = field(default="same", kw_only=True)
+    high_availability: bool = field(default=False, kw_only=True)
     public: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
@@ -189,8 +180,6 @@ class ManagedDatabase:
             raise ValueError(
                 "database name cannot end in -public, which names a public address's secret"
             )
-        _replica_count(self.replicas)
-        _replica_zone(self.replica_zone)
         self._disk_gib()
 
     @property
@@ -205,13 +194,13 @@ class ManagedDatabase:
 
     @property
     def read_url_secret(self) -> str:
-        """The secret that holds the read address's URL; it exists with a replica."""
+        """The secret that holds the read address's URL; it exists with high availability."""
         return f"{self._secret_stem()}_RO_URL"
 
     @property
     def secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the database receives."""
-        if self.replicas:
+        if self.high_availability:
             return self.url_secret, self.password_secret, self.read_url_secret
         return self.url_secret, self.password_secret
 
@@ -328,18 +317,12 @@ class ManagedDatabase:
     def update(
         self,
         *,
-        replicas: int | None = None,
-        replica_zone: Literal["same", "different"] | None = None,
+        high_availability: bool | None = None,
         public: bool | None = None,
         workspace: str | None = None,
     ) -> api.Database:
-        """Add or remove the replica, or open or close the public address.
-
-        `replica_zone` says where an added replica runs.
-        """
-        request = database_update_request(
-            replicas=replicas, replica_zone=replica_zone, public=public
-        )
+        """Turn high availability on or off, or open or close the public address."""
+        request = database_update_request(high_availability=high_availability, public=public)
         with _operation(f"update database {self.name}"):
             client = _client(workspace)
             return client.update_database(self._found(client).id, request)
@@ -459,8 +442,7 @@ class ManagedDatabase:
             mode=self._mode(),
             volume_gib=self._disk_gib(),
             restore_from=restore_from,
-            replicas=self.replicas,
-            replica_zone=self.replica_zone,
+            high_availability=self.high_availability,
             public=self.public,
         )
 
@@ -483,7 +465,7 @@ class DatabaseCredential:
     """A database credential a workload lists in ``databases=``.
 
     The workload receives `url_secret`, and `read_url_secret` when the
-    database declares a replica, but not the default credential's secrets.
+    database declares high availability, but not the default credential's secrets.
     """
 
     database: ManagedDatabase
@@ -500,13 +482,13 @@ class DatabaseCredential:
 
     @property
     def read_url_secret(self) -> str:
-        """The secret that holds this credential's read URL; it exists with a replica."""
+        """The secret that holds this credential's read URL; it exists with high availability."""
         return f"{self._secret_stem()}_RO_URL"
 
     @property
     def secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the credential receives."""
-        if self.database.replicas:
+        if self.database.high_availability:
             return self.url_secret, self.read_url_secret
         return (self.url_secret,)
 
@@ -577,11 +559,11 @@ def _ensure_database(
         found = client.find_database(database.name)
     if found is not None:
         database._checked(found)
-        if database.replicas and not found.replicas:
+        if database.high_availability and not found.high_availability:
             raise DatabaseOperationError(
-                f"database {database.name} has no replica, so the secret "
+                f"database {database.name} has no high availability, so the secret "
                 f"{database.read_url_secret} does not exist; `lazycloud database update "
-                f"{database.name} --replicas {database.replicas}` adds one"
+                f"{database.name} --high-availability` turns it on"
             )
         return found
     with (
@@ -656,22 +638,6 @@ def workload_secrets(
     names = [str(secret) for secret in secrets or ()]
     names += [secret for use in databases for secret in use.secrets]
     return builtins.list(dict.fromkeys(names))
-
-
-def _replica_count(replicas: int) -> int:
-    if replicas not in REPLICA_COUNTS:
-        raise ValueError(f"database replicas must be 0 or 1, not {replicas!r}")
-    return replicas
-
-
-def _replica_zone(zone: str) -> api.DatabaseReplicaZone:
-    from lazycloud.contracts.api import DatabaseReplicaZone
-
-    try:
-        return DatabaseReplicaZone(zone)
-    except ValueError:
-        choices = " or ".join(choice.value for choice in DatabaseReplicaZone)
-        raise ValueError(f"database replica zone must be {choices}, not {zone!r}") from None
 
 
 @contextmanager

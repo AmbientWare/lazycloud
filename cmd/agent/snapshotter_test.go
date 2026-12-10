@@ -8,8 +8,46 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 )
+
+func TestOnlyADatabaseHostsDockerRemapsUserNamespacesOnItsOwnStorage(t *testing.T) {
+	docker := filepath.Join(t.TempDir(), "daemon.json")
+	if err := os.WriteFile(docker, []byte(`{"runtimes": {"runsc": {"path": "/usr/local/bin/runsc"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		databaseHost   bool
+		remap, storage string
+		snapshotter    bool
+	}{
+		{databaseHost: true, remap: hostproto.DatabaseRemapUser, storage: "overlay2"},
+		{databaseHost: false, storage: layersource.Snapshotter, snapshotter: true},
+	} {
+		if _, err := setDockerStorage(docker, step.databaseHost); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(docker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			Runtimes map[string]struct{ Path string }
+			Remap    string `json:"userns-remap"`
+			Storage  string `json:"storage-driver"`
+			Features struct {
+				Snapshotter bool `json:"containerd-snapshotter"`
+			}
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		if d.Remap != step.remap || d.Storage != step.storage || d.Features.Snapshotter != step.snapshotter || d.Runtimes["runsc"].Path == "" {
+			t.Fatalf("a database host %v gets Docker configuration %s", step.databaseHost, raw)
+		}
+	}
+}
 
 func TestSnapshotterSettingsKeepTheHostsConfiguration(t *testing.T) {
 	dir := t.TempDir()
@@ -25,7 +63,7 @@ func TestSnapshotterSettingsKeepTheHostsConfiguration(t *testing.T) {
 		if changed, err := addContainerdProxy(containerd); err != nil || changed != wantChange {
 			t.Fatalf("run %d: containerd changed %v, %v", run, changed, err)
 		}
-		if changed, err := setDockerStorage(docker); err != nil || changed != wantChange {
+		if changed, err := setDockerStorage(docker, false); err != nil || changed != wantChange {
 			t.Fatalf("run %d: Docker changed %v, %v", run, changed, err)
 		}
 	}

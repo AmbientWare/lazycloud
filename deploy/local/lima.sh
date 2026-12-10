@@ -84,9 +84,10 @@ delete_vm() {
 shell() { "$limactl" shell --workdir / "$vm" sudo "$@"; }
 
 node_image() {
+  docker=$(sed -n 's/^DOCKER_VERSION=//p' internal/compute/docker.sh)
   if shell test -f /etc/lazycloud-node-image.json; then
-    shell grep -q '"runsc-docker"' /etc/lazycloud-node-image.json && return 0
-    echo "VM $vm was set up by an older node image recipe, without Docker's runsc-docker runtime; reset it and bring it up again" >&2
+    shell grep -q "\"docker\":\"$docker\"" /etc/lazycloud-node-image.json && return 0
+    echo "VM $vm was set up by a node image recipe with another Docker than $docker; reset it and bring it up again" >&2
     exit 1
   fi
   # The recipe mounts the data volume a fleet launch maps at /dev/sdf.
@@ -94,8 +95,7 @@ node_image() {
   shell udevadm control --reload
   shell udevadm trigger --action=add /sys/block/vdb
   shell udevadm settle
-  { echo "#!/bin/bash"; sed '/^#/d' deploy/host-pins.sh; echo VARIANT=cpu; sed 1d deploy/ami/node-setup.sh; } |
-    shell bash -s
+  deploy/ami/recipe.sh cpu | shell bash -s
 }
 
 # forward makes each port on the VM's addresses reach the same port on this

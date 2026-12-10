@@ -146,7 +146,16 @@ const (
 	ClassPinned               RateClass = "pinned"
 	ClassNonPreemptible       RateClass = "non_preemptible"
 	ClassPinnedNonPreemptible RateClass = "pinned_non_preemptible"
+	ClassDatabase             RateClass = "database"
+	ClassDatabaseStandby      RateClass = "database_standby"
 )
+
+func DatabaseClass(standby bool) RateClass {
+	if standby {
+		return ClassDatabaseStandby
+	}
+	return ClassDatabase
+}
 
 // RateClassFor is the class of a placement: a pinned region or zone and
 // preemptible capacity.
@@ -448,15 +457,44 @@ func placementRates(auto []ComputeRate, keep func(RateClass) bool) []ComputeRate
 		if !keep(p.Class) {
 			continue
 		}
-		for _, r := range auto {
-			r.Class = p.Class
-			if r.Owner == OwnerPlatformFleet {
-				r.CPUHour = multiplied(r.CPUHour, p.CPUMemoryTenths)
-				r.MemoryGiBHour = multiplied(r.MemoryGiBHour, p.CPUMemoryTenths)
-				r.GPUCardHour = multiplied(r.GPUCardHour, p.GPUTenths)
-			}
-			out = append(out, r)
+		out = append(out, classRates(auto, p.Class, p.CPUMemoryTenths, p.GPUTenths)...)
+	}
+	return out
+}
+
+// classRates is the automatic rates under class, the platform fleet's
+// multiplied by tenths.
+func classRates(auto []ComputeRate, class RateClass, cpuMemoryTenths, gpuTenths int64) []ComputeRate {
+	out := make([]ComputeRate, 0, len(auto))
+	for _, r := range auto {
+		r.Class = class
+		if r.Owner == OwnerPlatformFleet {
+			r.CPUHour = multiplied(r.CPUHour, cpuMemoryTenths)
+			r.MemoryGiBHour = multiplied(r.MemoryGiBHour, cpuMemoryTenths)
+			r.GPUCardHour = multiplied(r.GPUCardHour, gpuTenths)
 		}
+		out = append(out, r)
+	}
+	return out
+}
+
+type databaseNode struct {
+	Class           RateClass
+	Standby         bool
+	CPUMemoryTenths int64
+}
+
+func databaseNodes() []databaseNode {
+	return []databaseNode{
+		{Class: DatabaseClass(false), CPUMemoryTenths: 10},
+		{Class: DatabaseClass(true), Standby: true, CPUMemoryTenths: 5},
+	}
+}
+
+func databaseRates(auto []ComputeRate) []ComputeRate {
+	var out []ComputeRate
+	for _, n := range databaseNodes() {
+		out = append(out, classRates(auto, n.Class, n.CPUMemoryTenths, 10)...)
 	}
 	return out
 }
@@ -532,6 +570,10 @@ func rateHistory() []rateChange {
 		{
 			version: "2026-12-04.a", effectiveAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
 			platform: &PlatformRate{EgressGiB: 130_000_000, VolumeGiBMonth: 50_000_000, SeatMonth: 10 * NanosPerUSD},
+		},
+		{
+			version: "2026-12-09.a", effectiveAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+			compute: databaseRates(computeRates(september, nil)),
 		},
 	}
 }

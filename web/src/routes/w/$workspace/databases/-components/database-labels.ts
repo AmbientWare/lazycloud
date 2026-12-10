@@ -1,5 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes, formatCpu } from "@/lib/format";
+import { formatShare } from "@/lib/format";
+import { formatCostNanos } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
   postgres: "Postgres",
@@ -39,15 +40,6 @@ export function statusReasonLabel(reason: Schemas["DatabaseStatusReason"]): stri
   }
 }
 
-const REPLICA_ZONE_LABELS: Record<Schemas["DatabaseReplicaZone"], string> = {
-  same: "Same zone",
-  different: "Different zone",
-};
-
-export function replicaZoneLabel(zone: Schemas["DatabaseReplicaZone"]): string {
-  return REPLICA_ZONE_LABELS[zone];
-}
-
 export function engineLabel({
   engine,
   major_version,
@@ -55,11 +47,23 @@ export function engineLabel({
   return `${ENGINE_LABELS[engine]} ${major_version}`;
 }
 
-export function computeLabel({
-  cpu_millis,
-  memory_bytes,
-}: Pick<Schemas["DatabaseSize"], "cpu_millis" | "memory_bytes">): string {
-  return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
+type SizePrices = Pick<
+  Schemas["DatabaseSize"],
+  "monthly_nanos" | "high_availability_monthly_nanos"
+>;
+
+export function monthlyPrice(size: SizePrices, highAvailability: boolean): string {
+  return formatCostNanos(
+    highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos,
+  );
+}
+
+export function standbyMonthlyPrice(size: SizePrices): string {
+  return formatCostNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
+}
+
+export function standbyRateShare(size: SizePrices): string {
+  return formatShare(size.high_availability_monthly_nanos - size.monthly_nanos, size.monthly_nanos);
 }
 
 export function diskLabel(volume: Schemas["DatabaseVolume"]): string {

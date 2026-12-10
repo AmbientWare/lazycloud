@@ -9,7 +9,7 @@ import type { Schemas } from "@/lib/api/client";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
-import { DatabaseReplicaOptions } from "./DatabaseReplicaOptions";
+import { standbyMonthlyPrice } from "./database-labels";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -113,7 +113,9 @@ export function ResizeDatabaseDialog({
       description={
         database.status.phase === "stopped"
           ? "The database stays stopped and runs at the new size when it starts."
-          : "The engine restarts on a host of the new size. Connections drop until it is ready again."
+          : database.high_availability
+            ? "The standby moves to the new size, then takes over. Connections drop once, when it does."
+            : "The engine restarts at the new size. Connections drop until it is ready again."
       }
       confirmLabel="Resize"
       destructive={false}
@@ -122,7 +124,12 @@ export function ResizeDatabaseDialog({
       error={update.error}
       onConfirm={() => update.mutate({ size })}
     >
-      <DatabaseSizeOptions sizes={sizes} value={size} onChange={setSize} />
+      <DatabaseSizeOptions
+        sizes={sizes}
+        highAvailability={database.high_availability}
+        value={size}
+        onChange={setSize}
+      />
     </ConfirmDialog>
   );
 }
@@ -167,33 +174,32 @@ export function GrowDiskDialog({
   );
 }
 
-export function AddReplicaDialog({
-  zones,
+export function HighAvailabilityOnDialog({
+  size,
   ...props
-}: DialogProps & { zones: Schemas["DatabaseReplicaZone"][] }) {
+}: DialogProps & { size: Schemas["DatabaseSize"] | undefined }) {
   const { database, onClose } = props;
-  const [zone, setZone] = useState<Schemas["DatabaseReplicaZone"] | null>(zones[0] ?? null);
   const update = useUpdate(props);
+  const cost = size
+    ? `about ${standbyMonthlyPrice(size)} a month for the standby`
+    : "the standby's compute";
 
   return (
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Add a replica to ${database.name}`}
-      description="The standby copies the primary while the database runs. Connections stay open."
-      confirmLabel="Add replica"
+      title={`Turn on high availability for ${database.name}`}
+      description={`A standby in another zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It adds ${cost}, and a second disk. Connections stay open.`}
+      confirmLabel="Turn on"
       destructive={false}
       pending={update.isPending}
-      disabled={zone === null}
       error={update.error}
-      onConfirm={() => (zone ? update.mutate({ replicas: 1, replica_zone: zone }) : undefined)}
-    >
-      <DatabaseReplicaOptions zones={zones} value={zone} onChange={setZone} />
-    </ConfirmDialog>
+      onConfirm={() => update.mutate({ high_availability: true })}
+    />
   );
 }
 
-export function RemoveReplicaDialog(props: DialogProps) {
+export function HighAvailabilityOffDialog(props: DialogProps) {
   const { database, onClose } = props;
   const update = useUpdate(props);
 
@@ -201,13 +207,13 @@ export function RemoveReplicaDialog(props: DialogProps) {
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Remove the replica of ${database.name}?`}
+      title={`Turn off high availability for ${database.name}?`}
       description={`This deletes the standby and its disk. ${database.name} keeps running on the primary, and nothing takes over if that machine fails. Move workloads off the read address first.`}
-      confirmLabel="Remove replica"
+      confirmLabel="Turn off"
       icon={<Trash2 />}
       pending={update.isPending}
       error={update.error}
-      onConfirm={() => update.mutate({ replicas: 0 })}
+      onConfirm={() => update.mutate({ high_availability: false })}
     />
   );
 }

@@ -21,16 +21,10 @@ import {
 } from "@/components/ui/table";
 import type { Schemas } from "@/lib/api/client";
 import { workloadRouteParams } from "@/lib/workload-route";
-import { formatBytes } from "@/lib/format";
+import { diskStatusLabel, formatBytes } from "@/lib/format";
 import { selectInfiniteList } from "@/lib/queries/infinite-list";
 import { deleteDisk, disksQueryOptions } from "@/lib/queries/storage";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
-
-const STATUS_LABELS: Record<Schemas["DiskStatus"], string> = {
-  attached: "In use",
-  saving: "Saving",
-  detached: "Idle",
-};
 
 export function DisksTab({ workspace }: { workspace: string }) {
   const query = useInfiniteQuery(disksQueryOptions(workspace));
@@ -105,7 +99,7 @@ function DiskRow({ workspace, disk }: { workspace: string; disk: Schemas["Disk"]
       <TableCell className="font-mono text-right text-muted-foreground">
         {formatBytes(disk.stored_bytes)}
       </TableCell>
-      <TableCell className="text-muted-foreground">{STATUS_LABELS[disk.status]}</TableCell>
+      <TableCell className="text-muted-foreground">{diskStatusLabel(disk.status)}</TableCell>
       <TableCell
         className="text-right"
         title={deletable ? undefined : "Stop the workload using this disk to delete it"}

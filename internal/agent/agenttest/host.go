@@ -87,7 +87,7 @@ func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("docker is not reachable: %w", err)
 	}
-	if info.Info.Driver != layersource.Snapshotter {
+	if info.Info.Driver != layersource.Snapshotter && !slices.Contains(info.Info.SecurityOptions, "name=userns") {
 		return nil, fmt.Errorf("docker's storage driver is %q, not the %s snapshotter (deploy/local/install-snapshotter.sh)", info.Info.Driver, layersource.Snapshotter)
 	}
 	if err := reset(ctx, docker); err != nil {

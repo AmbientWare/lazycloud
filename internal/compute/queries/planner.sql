@@ -8,7 +8,7 @@ select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_s
        h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.hourly_micros,
        h.interruption_at, h.reserve_mode, h.hibernation_configured, h.spot_request_id, h.image_evidence,
        h.prepared_agent_version, h.rollout_bucket, h.updating_until, h.replaces,
-       h.rightsize_refused_at, h.hands_back_at, h.stopped_at, h.database_id,
+       h.rightsize_refused_at, h.hands_back_at, h.stopped_at, h.database_pool,
        coalesce(h.start_refused_at > now() - make_interval(secs => @cooldown_seconds::float8), false)::bool as start_refused,
        coalesce(used.cpu, 0)::bigint as used_cpu, coalesce(used.memory, 0)::bigint as used_memory,
        coalesce(used.gpus, 0)::int as used_gpus, coalesce(used.containers, 0)::int as containers,
@@ -18,7 +18,16 @@ select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_s
        coalesce(used.packed_ids, '{}')::uuid[] as packed_ids,
        coalesce(used.move_cpu, '{}')::bigint[] as move_cpu, coalesce(used.move_memory, '{}')::bigint[] as move_memory,
        coalesce(used.move_gpu_count, '{}')::int[] as move_gpu_count, coalesce(used.move_gpus, '{}')::text[] as move_gpus,
-       coalesce(used.move_region, '{}')::text[] as move_region
+       coalesce(used.move_region, '{}')::text[] as move_region,
+       (case when h.database_pool then (
+           select count(*) from (
+               select v.id from block_volumes v where v.attach_host_id = h.id
+               union
+               select d.block_volume_id from containers c
+               join databases d on d.workload_id = c.workload_id
+               where c.host_id = h.id and c.state <> 'stopped' and d.block_volume_id is not null
+           ) held
+       ) else 0 end)::int as block_volumes
 from hosts h
 left join lateral (
     select sum(c.cpu_millis) as cpu, sum(c.memory_bytes) as memory,
@@ -56,13 +65,13 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        coalesce(r.spec -> 'placement' ->> 'machine', '')::text as machine,
        coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
        coalesce(r.spec -> 'placement' ->> 'availability_zone', '')::text as zone,
-       coalesce((r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
+       coalesce(dp.spot, (r.spec -> 'placement' ->> 'preemptible')::boolean, true)::bool as preemptible,
        coalesce(r.spec -> 'resources' -> 'gpu', build_gpus(b.image_build_id), '[]'::jsonb)::jsonb as gpus,
        coalesce((r.spec -> 'resources' ->> 'gpu_count')::int, 0)::int as gpu_count,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes,
        coalesce(b.purpose = 'serve' and release_packs(r.spec), false)::bool as packs,
-       d.id as database_id,
+       (d.id is not null)::bool as database,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as database_size,
        coalesce(dp.region, '')::text as database_region,
        coalesce(dp.zone, '')::text as database_zone,
@@ -70,6 +79,9 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        array_agg(b.id order by b.id)::uuid[] as ids,
        array_agg(coalesce(b.capacity_host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[]
            as bought,
+       array_agg(coalesce(ran.host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[] as ran_on,
+       array_agg(d.block_volume_id is not null order by b.id)::bool[] as volumes,
+       array_agg(coalesce(v.attach_host_id, '00000000-0000-0000-0000-000000000000'::uuid) order by b.id)::uuid[] as attached,
        array_agg(coalesce(b.traceparent, '') order by b.id)::text[] as traceparents,
        array_agg(b.created_at order by b.id)::timestamptz[] as created
 from batch b
@@ -80,50 +92,93 @@ cross join lateral (select volume_read_bytes(b.workspace_id, r.spec -> 'volumes'
 left join workspace_buckets sb on sb.workspace_id = b.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = b.workload_id
 left join database_places dp on dp.database_id = d.id
+left join block_volumes v on v.id = d.block_volume_id
+left join lateral (
+    select c.host_id from containers c
+    where d.id is not null and c.workload_id = b.workload_id and c.id <> b.id and c.host_id is not null
+    order by c.id desc limit 1
+) ran on true
 where d.deleted_at is null
 group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 order by 4, 5, 6, 2 desc, 3 desc;
 
--- name: DatabaseHostTargets :many
-select h.id as host_id,
-       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
-       coalesce(dp.region, '')::text as region,
-       coalesce(dp.zone, '')::text as zone,
-       coalesce(dp.avoid_zone, '')::text as avoid_zone,
-       greatest(h.phase_at, ran.stopped_at)::timestamptz as idle_since
-from hosts h
-left join databases d on d.id = h.database_id and d.deleted_at is null
-left join workloads w on w.id = d.workload_id
-left join releases r on r.id = w.active_release_id
-left join database_places dp on dp.database_id = d.id
-left join lateral (select max(c.stopped_at) as stopped_at from containers c where c.host_id = h.id) ran on true
-where h.provider = 'aws' and h.database_id is not null
-  and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready')
-order by h.id;
+-- name: PoolHostsHeld :many
+select c.capacity_host_id::uuid as host_id, c.id, coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
+       (d.block_volume_id is not null)::bool as volume,
+       coalesce(v.attach_host_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid as attached
+from containers c
+join hosts h on h.id = c.capacity_host_id
+join releases r on r.id = c.release_id
+left join databases d on d.workload_id = c.workload_id
+left join block_volumes v on v.id = d.block_volume_id
+where c.state = 'pending' and h.database_pool and h.phase in ('requested', 'provisioning', 'booting', 'joining', 'ready');
 
--- name: DetachDatabaseHosts :many
-update hosts set database_id = null where database_id = @database_id returning id;
-
--- name: MoveDatabaseHosts :exec
-update hosts set database_id = @to_database_id::uuid where database_id = @from_database_id::uuid;
-
--- name: AttachDatabaseHosts :exec
-update hosts set database_id = @database_id::uuid where id = any(@ids::uuid[]);
-
--- name: DatabaseLaunchFailures :many
-select h.database_id::uuid as database_id, count(*)::int as failures, max(h.phase_at)::timestamptz as failed_at,
+-- name: PoolLaunchFailures :many
+select h.instance_type, h.region, h.availability_zone, h.market::text as market, count(*)::int as failures,
+       max(h.phase_at)::timestamptz as failed_at,
+       (array_agg(h.id order by h.phase_at desc))[1]::uuid as host_id,
        (array_agg(h.failure order by h.phase_at desc))[1]::text as failure,
        (array_agg(h.phase_message order by h.phase_at desc))[1]::text as message
 from hosts h
-where h.database_id is not null and h.failure is not null and h.phase in ('terminating', 'failed')
-  and (sqlc.narg(database_ids)::uuid[] is null or h.database_id = any(sqlc.narg(database_ids)::uuid[]))
+where h.database_pool and h.failure is not null and h.phase in ('terminating', 'failed')
   and h.phase_at > now() - make_interval(secs => @window_seconds::float8)
   and not exists (select 1 from containers c where c.host_id = h.id)
   and not exists (
       select 1 from hosts g
-      where g.database_id = h.database_id and g.id > h.id and exists (select 1 from containers c where c.host_id = g.id)
+      where g.database_pool and g.instance_type = h.instance_type and g.region = h.region
+        and g.availability_zone = h.availability_zone and g.market = h.market and g.id > h.id
+        and exists (select 1 from containers c where c.host_id = g.id)
   )
-group by h.database_id;
+group by h.instance_type, h.region, h.availability_zone, h.market;
+
+-- name: PoolSpotReclaims :many
+select h.instance_type, h.region, h.availability_zone
+from hosts h
+where h.database_pool and h.market = 'spot'
+  and h.interruption_at > now() - make_interval(secs => @window_seconds::float8)
+group by h.instance_type, h.region, h.availability_zone
+having count(*) >= @min_reclaims::int;
+
+-- name: PoolSpotSeekers :many
+select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks, c.spot_held_at,
+       coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
+       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
+       (d.block_volume_id is not null)::bool as volume,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, '')::text as database_zone,
+       coalesce(dp.avoid_zone, '')::text as database_avoid_zone
+from hosts h
+join containers c on c.host_id = h.id and c.state = 'ready'
+join releases r on r.id = c.release_id
+join workspaces ws on ws.id = c.workspace_id
+join databases d on d.workload_id = c.workload_id and d.deleted_at is null
+join database_places dp on dp.database_id = d.id
+where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
+  and (dp.spot or c.spot_host_id is not null or c.spot_held_at is not null);
+
+-- name: SetSpotHosts :exec
+update containers c
+set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid),
+    spot_held_at = case when w.held_at > 'epoch' then w.held_at end
+from (select unnest(@ids::uuid[]) as id, unnest(@hosts::uuid[]) as host, unnest(@held_at::timestamptz[]) as held_at) w
+where c.id = w.id
+  and (c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+       or c.spot_held_at is distinct from case when w.held_at > 'epoch' then w.held_at end);
+
+-- name: DatabasesCoolingHosts :many
+select d.id as database_id, h.instance_type, h.region, h.availability_zone, h.market::text as market
+from databases d
+join containers c on c.workload_id = d.workload_id and c.state = 'pending' and c.capacity_wait = 'cooldown'
+join hosts h on h.id = c.capacity_host_id and h.database_pool
+where d.id = any(@database_ids::uuid[]);
+
+-- name: PoolHostsStopped :many
+select h.id as host_id, max(c.stopped_at)::timestamptz as stopped_at
+from hosts h
+join containers c on c.host_id = h.id
+where h.provider = 'aws' and h.database_pool and h.phase = 'ready' and c.stopped_at is not null
+group by h.id;
+
 
 -- name: EndUnplacedHosts :many
 update hosts h
@@ -254,16 +309,16 @@ order by market;
 insert into hosts (id, name, state, kind, provider, connection_id, phase, phase_message, cpu_millis, memory_bytes,
                    gpu_type, gpu_count, region, availability_zone, availability_zone_id, instance_type, market,
                    hourly_micros, reserve_mode, replaces, holds_cpu_millis, holds_memory_bytes, holds_disks, margin_waived,
-                   database_id)
+                   database_pool)
 select v.id, 'lazycloud-' || split_part(v.id::text, '-', 5), 'offline', v.kind, 'aws', v.connection_id, 'requested',
        'Waiting for the machine to be launched', v.cpu_millis, v.memory_bytes, v.gpu_type, v.gpu_count, v.region,
        v.availability_zone, v.availability_zone_id, v.instance_type, v.market, v.hourly_micros, v.reserve_mode,
-       v.replaces, v.holds_cpu_millis, v.holds_memory_bytes, v.holds_disks, v.margin_waived, v.database_id
+       v.replaces, v.holds_cpu_millis, v.holds_memory_bytes, v.holds_disks, v.margin_waived, v.database_pool
 from jsonb_to_recordset(@hosts::jsonb) as v(
     id uuid, kind text, connection_id uuid, cpu_millis bigint, memory_bytes bigint, gpu_type text, gpu_count integer,
     region text, availability_zone text, availability_zone_id text, instance_type text, market text,
     hourly_micros bigint, reserve_mode text, replaces uuid, holds_cpu_millis bigint,
-    holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean, database_id uuid);
+    holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean, database_pool boolean);
 
 -- name: ResumeReserves :many
 update hosts

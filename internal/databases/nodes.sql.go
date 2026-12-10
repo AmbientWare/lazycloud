@@ -23,6 +23,10 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
+       serving.release_id as serving_release_id,
+       coalesce(h.market = 'spot', false)::bool as on_spot,
+       exists (select 1 from hosts s
+               where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
        coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $2::float8)
                 and host_silence_counts_at($3::float8, $4::float8) < now(), false)::bool as host_silent,
        coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $2::float8),
@@ -37,7 +41,7 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true
@@ -56,30 +60,33 @@ type ClusterNodesParams struct {
 }
 
 type ClusterNodesRow struct {
-	ID              uuid.UUID
-	Name            string
-	WorkloadID      uuid.UUID
-	WorkloadName    string
-	BlockVolumeID   *uuid.UUID
-	IsPrimary       bool
-	DesiredState    string
-	Size            string
-	VolumeState     string
-	VolumeTargetGib int32
-	Region          *string
-	Zone            *string
-	Replica         bool
-	Placed          bool
-	ReadsHere       bool
-	Running         bool
-	Serving         bool
-	Current         bool
-	HostSilent      bool
-	SilentInSeconds float64
-	ReportedRole    string
-	PeerConnected   bool
-	LagBytes        int64
-	Streamed        bool
+	ID               uuid.UUID
+	Name             string
+	WorkloadID       uuid.UUID
+	WorkloadName     string
+	BlockVolumeID    *uuid.UUID
+	IsPrimary        bool
+	DesiredState     string
+	Size             string
+	VolumeState      string
+	VolumeTargetGib  int32
+	Region           *string
+	Zone             *string
+	Replica          bool
+	Placed           bool
+	ReadsHere        bool
+	Running          bool
+	Serving          bool
+	Current          bool
+	ServingReleaseID *uuid.UUID
+	OnSpot           bool
+	SpotReady        bool
+	HostSilent       bool
+	SilentInSeconds  float64
+	ReportedRole     string
+	PeerConnected    bool
+	LagBytes         int64
+	Streamed         bool
 }
 
 func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
@@ -116,6 +123,9 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.Running,
 			&i.Serving,
 			&i.Current,
+			&i.ServingReleaseID,
+			&i.OnSpot,
+			&i.SpotReady,
 			&i.HostSilent,
 			&i.SilentInSeconds,
 			&i.ReportedRole,
@@ -135,10 +145,10 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 
 const clusters = `-- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.replicas, d.replica_zone, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
-  and (d.replicas > 0 or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null)
 order by d.id
 limit $2
 `
@@ -149,20 +159,19 @@ type ClustersParams struct {
 }
 
 type ClustersRow struct {
-	ID            uuid.UUID
-	WorkspaceID   uuid.UUID
-	Name          string
-	WorkloadID    uuid.UUID
-	BlockVolumeID *uuid.UUID
-	Engine        string
-	MajorVersion  int32
-	Mode          string
-	Replicas      int32
-	ReplicaZone   string
-	PrimaryID     uuid.UUID
-	SyncState     *string
-	ClusterEpoch  int64
-	ResizeTo      *string
+	ID               uuid.UUID
+	WorkspaceID      uuid.UUID
+	Name             string
+	WorkloadID       uuid.UUID
+	BlockVolumeID    *uuid.UUID
+	Engine           string
+	MajorVersion     int32
+	Mode             string
+	HighAvailability bool
+	PrimaryID        uuid.UUID
+	SyncState        *string
+	ClusterEpoch     int64
+	ResizeTo         *string
 }
 
 func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersRow, error) {
@@ -183,8 +192,7 @@ func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersR
 			&i.Engine,
 			&i.MajorVersion,
 			&i.Mode,
-			&i.Replicas,
-			&i.ReplicaZone,
+			&i.HighAvailability,
 			&i.PrimaryID,
 			&i.SyncState,
 			&i.ClusterEpoch,
@@ -201,7 +209,7 @@ func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersR
 }
 
 const containerNode = `-- name: ContainerNode :one
-select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.replicas,
+select node.id, root.id as root_id, root.workspace_id, root.name, root.engine, root.high_availability,
        root.primary_id::uuid as primary_id, root.sync_state, root.cluster_epoch, root.credentials_version,
        coalesce(pr.role = 'primary' and pr.peer_connected and pr.lag_bytes <= $1::bigint, false)::bool as standby_caught_up
 from containers c
@@ -223,7 +231,7 @@ type ContainerNodeRow struct {
 	WorkspaceID        uuid.UUID
 	Name               string
 	Engine             string
-	Replicas           int32
+	HighAvailability   bool
 	PrimaryID          uuid.UUID
 	SyncState          *string
 	ClusterEpoch       int64
@@ -240,7 +248,7 @@ func (q *Queries) ContainerNode(ctx context.Context, arg ContainerNodeParams) (C
 		&i.WorkspaceID,
 		&i.Name,
 		&i.Engine,
-		&i.Replicas,
+		&i.HighAvailability,
 		&i.PrimaryID,
 		&i.SyncState,
 		&i.ClusterEpoch,
@@ -290,8 +298,8 @@ func (q *Queries) ForgetStreaming(ctx context.Context, id uuid.UUID) error {
 }
 
 const insertReplica = `-- name: InsertReplica :one
-insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of)
-select root.workspace_id, $1, $2, $3, root.engine, root.major_version, root.mode, root.id
+insert into databases (workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, replica_of, engine_uid)
+select root.workspace_id, $1, $2, $3, root.engine, root.major_version, root.mode, root.id, null
 from databases root
 where root.id = $4 and root.replica_of is null and root.deleted_at is null
 returning id
@@ -346,24 +354,18 @@ func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeRep
 }
 
 const placeNode = `-- name: PlaceNode :exec
-update databases set place_region = $1::text, place_zone = $2, avoid_zone = $3
-where id = $4 and replica_of is not null
+update databases set place_region = $1::text, avoid_zone = $2::text
+where id = $3 and replica_of is not null
 `
 
 type PlaceNodeParams struct {
 	Region    string
-	Zone      *string
-	AvoidZone *string
+	AvoidZone string
 	ID        uuid.UUID
 }
 
 func (q *Queries) PlaceNode(ctx context.Context, arg PlaceNodeParams) error {
-	_, err := q.db.Exec(ctx, placeNode,
-		arg.Region,
-		arg.Zone,
-		arg.AvoidZone,
-		arg.ID,
-	)
+	_, err := q.db.Exec(ctx, placeNode, arg.Region, arg.AvoidZone, arg.ID)
 	return err
 }
 
@@ -373,6 +375,20 @@ update databases set block_volume_id = null where id = $1 and deleted_at is not 
 
 func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseDeletedNodeVolume, id)
+	return err
+}
+
+const setHighAvailability = `-- name: SetHighAvailability :exec
+update databases set high_availability = $1 where id = $2 and replica_of is null
+`
+
+type SetHighAvailabilityParams struct {
+	HighAvailability bool
+	ID               uuid.UUID
+}
+
+func (q *Queries) SetHighAvailability(ctx context.Context, arg SetHighAvailabilityParams) error {
+	_, err := q.db.Exec(ctx, setHighAvailability, arg.HighAvailability, arg.ID)
 	return err
 }
 
@@ -387,21 +403,6 @@ type SetNodeVolumeParams struct {
 
 func (q *Queries) SetNodeVolume(ctx context.Context, arg SetNodeVolumeParams) error {
 	_, err := q.db.Exec(ctx, setNodeVolume, arg.BlockVolumeID, arg.ID)
-	return err
-}
-
-const setReplicas = `-- name: SetReplicas :exec
-update databases set replicas = $1, replica_zone = $2 where id = $3 and replica_of is null
-`
-
-type SetReplicasParams struct {
-	Replicas    int32
-	ReplicaZone string
-	ID          uuid.UUID
-}
-
-func (q *Queries) SetReplicas(ctx context.Context, arg SetReplicasParams) error {
-	_, err := q.db.Exec(ctx, setReplicas, arg.Replicas, arg.ReplicaZone, arg.ID)
 	return err
 }
 

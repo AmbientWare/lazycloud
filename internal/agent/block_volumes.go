@@ -88,9 +88,13 @@ func (c *container) attachBlockVolume(ctx context.Context, spec *hostproto.Block
 	if err := c.confirmBlockVolume(); err != nil {
 		return mount.Mount{}, err
 	}
+	if err := ownBlockVolume(mountpoint); err != nil {
+		return mount.Mount{}, err
+	}
 	if err := c.reportBlockVolumeMounted(ctx, held); err != nil {
 		return mount.Mount{}, err
 	}
+	c.blockDevice = device
 	return mount.Mount{Type: mount.TypeBind, Source: mountpoint, Target: target}, nil
 }
 
@@ -306,6 +310,36 @@ func formatBlockVolume(ctx context.Context, device string) error {
 		return fmt.Errorf("format the block volume: %w", err)
 	}
 	return nil
+}
+
+func ownBlockVolume(mountpoint string) error {
+	root := int(hostproto.DatabaseRemapRoot)
+	for _, dir := range []string{mountpoint, filepath.Join(mountpoint, blockDataDir)} {
+		var stat unix.Stat_t
+		err := unix.Lstat(dir, &stat)
+		switch {
+		case errors.Is(err, unix.ENOENT) && dir != mountpoint:
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				return fmt.Errorf("create the block volume's engine directory: %w", err)
+			}
+		case err != nil:
+			return fmt.Errorf("stat %s: %w", dir, err)
+		case stat.Mode&unix.S_IFMT != unix.S_IFDIR:
+			return fmt.Errorf("%s on the block volume is not a directory", dir)
+		case dir != mountpoint && mapped(stat.Uid) && mapped(stat.Gid):
+			continue
+		case stat.Uid == hostproto.DatabaseRemapRoot && stat.Gid == hostproto.DatabaseRemapRoot:
+			continue
+		}
+		if err := os.Lchown(dir, root, root); err != nil {
+			return fmt.Errorf("give %s to container root: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+func mapped(id uint32) bool {
+	return id >= hostproto.DatabaseRemapRoot && id-hostproto.DatabaseRemapRoot < hostproto.DatabaseRemapIDs
 }
 
 func deviceNumber(device string) (string, error) {

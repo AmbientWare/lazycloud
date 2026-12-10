@@ -30,7 +30,7 @@ export function WorkspacePage({
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <h1 className="truncate text-xl font-semibold text-foreground">{title}</h1>
-              {description !== undefined || pending ? (
+              {description !== undefined ? (
                 <div className="mt-1.5 min-h-4 text-xs text-muted-foreground">{description}</div>
               ) : null}
             </div>

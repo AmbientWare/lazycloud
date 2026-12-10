@@ -185,7 +185,7 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 		if w := capacityWait(t, o, container); w != string(compute.WaitProvisioning) {
 			t.Fatalf("container waits %q, want provisioning", w)
 		}
-		if got := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", container); got != uuid.UUID(host) {
+		if got := *capacityHost(t, o, container); got != uuid.UUID(host) {
 			t.Fatalf("container waits for %s, want the resumed reserve", got)
 		}
 		if r := planCapacity(t, o); r.Resumed != 0 || r.Requested != 0 {
@@ -229,7 +229,7 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 		if r.Resumed != 1 || r.Requested != 0 {
 			t.Fatalf("plan %+v, want a Spot reserve resumed for the build and nothing bought", r)
 		}
-		if host := dbtest.One[uuid.UUID](t, o.pool, "select capacity_host_id from containers where id = $1", build); !slices.Contains(reserves, host) {
+		if host := *capacityHost(t, o, build); !slices.Contains(reserves, host) {
 			t.Fatalf("the build waits for %s, want one of the Spot reserves %v", host, reserves)
 		}
 		if r := plan(t, o); r.Requested != 0 {

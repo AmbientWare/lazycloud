@@ -37,6 +37,7 @@ MAX_MEMORY=""
 MAX_GPUS=""
 GPU_IDS=""
 AGENT_HOSTNAME=""
+DATABASE_HOST=0
 ARCH=""
 ROOT=""
 
@@ -60,6 +61,7 @@ main() {
   [ -z "$MAX_GPUS" ] || set -- "$@" --max-gpus "$MAX_GPUS"
   [ -z "$GPU_IDS" ] || set -- "$@" --gpu-ids "$GPU_IDS"
   [ -z "$AGENT_HOSTNAME" ] || set -- "$@" --hostname "$AGENT_HOSTNAME"
+  [ "$DATABASE_HOST" = 0 ] || set -- "$@" --database-host
   if [ "$BACKGROUND" = 1 ]; then
     install_service "$@"
   else
@@ -90,6 +92,7 @@ parse_args() {
       --max-gpus) need_value "$@"; MAX_GPUS="$2"; shift 2 ;;
       --gpu-ids) need_value "$@"; GPU_IDS="$2"; shift 2 ;;
       --hostname) need_value "$@"; AGENT_HOSTNAME="$2"; shift 2 ;;
+      --database-host) DATABASE_HOST=1; shift ;;
       *) fail "unknown argument: $1" 2 ;;
     esac
   done
@@ -253,7 +256,11 @@ file_sha256() {
 # the agent.
 run_foreground() {
   say "Installing lazycloud-snapshotter"
-  "$ROOT/current/lazycloud-agent" install-snapshotter || fail "installing the snapshotter failed" 1
+  if [ "$DATABASE_HOST" = 1 ]; then
+    "$ROOT/current/lazycloud-agent" install-snapshotter --database-host || fail "installing the snapshotter failed" 1
+  else
+    "$ROOT/current/lazycloud-agent" install-snapshotter || fail "installing the snapshotter failed" 1
+  fi
   say "Starting lazycloud-agent"
   exec "$ROOT/current/lazycloud-agent" join "$@" \
     --runtime-dir "$ROOT/current/runtime" --supervisor "$ROOT/current/supervisor"
