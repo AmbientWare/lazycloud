@@ -13,8 +13,8 @@ import (
 )
 
 type testDatabase struct {
-	name                               string
-	id, app, workload, release, volume uuid.UUID
+	name                          string
+	id, workload, release, volume uuid.UUID
 }
 
 func (f *fixture) database(workspace uuid.UUID, gib int) testDatabase {
@@ -33,7 +33,7 @@ func (f *fixture) databaseNode(workspace uuid.UUID, name string, replicaOf *uuid
 		Workspace: workspace, Name: name, ReplicaOf: replicaOf,
 		Volume: &dbtest.BlockVolume{Region: "us-east-1", Zone: "us-east-1a", EC2VolumeID: "vol-" + name, SizeGiB: int32(gib)},
 	})
-	return testDatabase{name: name, id: rows.ID, app: rows.App, workload: rows.Workload, release: rows.Release, volume: rows.Volume}
+	return testDatabase{name: name, id: rows.ID, workload: rows.Workload, release: rows.Release, volume: rows.Volume}
 }
 
 const owed = 2 * time.Hour
@@ -286,7 +286,7 @@ func TestAdmitDiskCountsDatabaseVolumes(t *testing.T) {
 	}
 }
 
-func TestADatabasesUsageIsListedUnderItAndSumsToItsCharges(t *testing.T) {
+func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	owner := f.user()
@@ -295,6 +295,11 @@ func TestADatabasesUsageIsListedUnderItAndSumsToItsCharges(t *testing.T) {
 	stopped := time.Now().UTC().Truncate(time.Microsecond)
 	f.container(containerSpec{
 		workspace: ws, host: f.host(time.Now()), release: &d.release, ready: stopped.Add(-10 * time.Minute), stopped: &stopped,
+		cpuMillis: 1000, memoryBytes: 1 << 30,
+	})
+	standby := f.replica(ws, d, 40)
+	f.container(containerSpec{
+		workspace: ws, host: f.host(time.Now()), release: &standby.release, ready: stopped.Add(-10 * time.Minute), stopped: &stopped,
 		cpuMillis: 1000, memoryBytes: 1 << 30,
 	})
 	dbtest.Exec(t, f.pool, `
@@ -306,7 +311,7 @@ values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, 
 	charged := dbtest.One[int64](t, f.pool, "select coalesce(sum(cost_nanos), 0)::bigint from ledger_entries where user_id = $1", owner)
 	kinds := dbtest.One[int](t, f.pool, "select count(distinct source_kind)::int from ledger_entries where user_id = $1 and cost_nanos > 0", owner)
 	if kinds != 3 {
-		t.Fatalf("charged %d over %d kinds of source, want the container, the volume and the backup", charged, kinds)
+		t.Fatalf("charged %d over %d kinds of source, want the containers, the volumes and the backup", charged, kinds)
 	}
 	for _, group := range []apitypes.UsageCostGroup{apitypes.UsageCostGroupApp, apitypes.UsageCostGroupWorkload} {
 		page, err := f.billing.Costs(t.Context(), owner, CostQuery{Start: stopped.Add(-6 * time.Hour), End: stopped.Add(time.Hour), GroupBy: group, Limit: 50})
@@ -317,12 +322,9 @@ values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, 
 			t.Fatalf("by %s: %d rows totalling %d, want one of %d: %+v", group, len(page.Rows), page.CostNanos, charged, page.Rows)
 		}
 		r := page.Rows[0]
-		if r.Category != nil || r.AppId == nil || *r.AppId != d.app {
-			t.Fatalf("by %s: the database's row %+v", group, r)
-		}
-		if group == apitypes.UsageCostGroupWorkload &&
-			(r.WorkloadId == nil || *r.WorkloadId != d.workload || r.WorkloadKind == nil || *r.WorkloadKind != "database") {
-			t.Fatalf("the database's workload row %+v", r)
+		if r.Category == nil || *r.Category != apitypes.UsageCostCategoryDatabase || r.DatabaseId == nil || *r.DatabaseId != d.id ||
+			r.DatabaseName == nil || r.DatabaseDeleted == nil || *r.DatabaseDeleted || r.AppId != nil || r.WorkloadId != nil {
+			t.Fatalf("by %s: the row %+v, want the database's own, named and under no app", group, r)
 		}
 		var components int64
 		for _, c := range r.Components {

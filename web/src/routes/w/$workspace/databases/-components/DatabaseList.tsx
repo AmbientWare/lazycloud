@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Database } from "lucide-react";
 
+import { CliHint } from "@/components/shared/CliHint";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Notice } from "@/components/shared/Notice";
 import { Panel } from "@/components/shared/Panel";
@@ -33,7 +35,7 @@ export function DatabaseList({ workspace }: { workspace: string }) {
   const kept = (backups.data ?? []).filter((b) => !live.has(b.database_id));
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-h-full flex-col gap-3">
       {unavailable && query.data.length > 0 ? (
         <Notice tone="warning">
           <p className="font-medium">New databases are not available in this workspace</p>
@@ -47,19 +49,25 @@ export function DatabaseList({ workspace }: { workspace: string }) {
           ))}
         </section>
       ) : (
-        <section className="panel rounded-md">
+        <section className="panel flex flex-1 flex-col items-center justify-center gap-3 rounded-md p-6">
           {unavailable ? (
             <PanelEmpty
+              icon={Database}
               message="Databases are not available in this workspace"
               detail={unavailable.unavailable_message}
-              className="p-6"
             />
           ) : (
-            <PanelEmpty
-              message="No databases"
-              detail="Create a Postgres or Valkey database for the workloads in this workspace."
-              className="p-6"
-            />
+            <>
+              <PanelEmpty
+                icon={Database}
+                message="No databases"
+                detail="A workload that lists a database gets its URL. Create a Postgres or Valkey database here or from the CLI."
+              />
+              <CliHint
+                command="lazycloud database create shop --engine postgres"
+                className="w-full max-w-md"
+              />
+            </>
           )}
         </section>
       )}

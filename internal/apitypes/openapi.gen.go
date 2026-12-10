@@ -2532,6 +2532,7 @@ func (e UsageCostBucket) Valid() bool {
 
 // Defines values for UsageCostCategory.
 const (
+	UsageCostCategoryDatabase     UsageCostCategory = "database"
 	UsageCostCategoryDisk         UsageCostCategory = "disk"
 	UsageCostCategoryImageBuild   UsageCostCategory = "image-build"
 	UsageCostCategorySeats        UsageCostCategory = "seats"
@@ -2542,6 +2543,8 @@ const (
 // Valid indicates whether the value is a known member of the UsageCostCategory enum.
 func (e UsageCostCategory) Valid() bool {
 	switch e {
+	case UsageCostCategoryDatabase:
+		return true
 	case UsageCostCategoryDisk:
 		return true
 	case UsageCostCategoryImageBuild:
@@ -6263,7 +6266,7 @@ type UsageBudget struct {
 // UsageCostBucket defines model for UsageCostBucket.
 type UsageCostBucket string
 
-// UsageCostCategory Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
+// UsageCostCategory Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
 type UsageCostCategory string
 
 // UsageCostComponent defines model for UsageCostComponent.
@@ -6322,10 +6325,17 @@ type UsageCostRow struct {
 	AppId      *openapi_types.UUID `json:"app_id,omitempty"`
 	AppName    *string             `json:"app_name,omitempty"`
 
-	// Category Usage no app explains: image builds, disks, volumes, other usage outside any app, and the account's seats.
+	// Category Usage no app explains: databases, image builds, disks, volumes, other usage outside any app, and the account's seats.
 	Category   *UsageCostCategory   `json:"category,omitempty"`
 	Components []UsageCostComponent `json:"components"`
 	CostNanos  int64                `json:"cost_nanos"`
+
+	// DatabaseDeleted Present with database_id.
+	DatabaseDeleted *bool `json:"database_deleted,omitempty"`
+
+	// DatabaseId On database rows, which hold all a database bills.
+	DatabaseId   *openapi_types.UUID `json:"database_id,omitempty"`
+	DatabaseName *string             `json:"database_name,omitempty"`
 
 	// DiskDeleted Present with disk_id.
 	DiskDeleted *bool               `json:"disk_deleted,omitempty"`

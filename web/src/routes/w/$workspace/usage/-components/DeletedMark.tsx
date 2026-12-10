@@ -1,7 +1,7 @@
 import { Trash2 } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-export type DeletedNoun = "workspace" | "app" | "workload" | "disk" | "volume";
+export type DeletedNoun = "workspace" | "app" | "workload" | "database" | "disk" | "volume";
 
 export function DeletedMark({ noun }: { noun: DeletedNoun }) {
   return (

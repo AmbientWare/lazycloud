@@ -2772,6 +2772,7 @@ class UsageCostGroup(StrEnum):
 
 
 class UsageCostCategory(StrEnum):
+    database = "database"
     image_build = "image-build"
     disk = "disk"
     volume = "volume"
@@ -2832,6 +2833,11 @@ class UsageCostRow(APIModel):
     volume_id: UUID | None = None
     volume_name: str | None = None
     volume_deleted: Annotated[bool | None, Field(description="Present with volume_id.")] = None
+    database_id: Annotated[
+        UUID | None, Field(description="On database rows, which hold all a database bills.")
+    ] = None
+    database_name: str | None = None
+    database_deleted: Annotated[bool | None, Field(description="Present with database_id.")] = None
     image_build_id: Annotated[
         UUID | None, Field(description="Present on image-build rows grouped by task.")
     ] = None

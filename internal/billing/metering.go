@@ -29,6 +29,7 @@ const (
 	cursorPruneBatch   = 5_000
 	stopHostLost       = "host_lost"
 	categoryImageBuild = "image-build"
+	categoryDatabase   = "database"
 	// buildBilledMemoryBytes is the most memory an image build bills as
 	// reserved. A build reserves the memory it may use, so it never takes
 	// memory a neighbour holds; that reservation places it and the

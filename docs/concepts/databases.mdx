@@ -367,8 +367,8 @@ would claim the same internal names.
 
 LazyCloud takes one backup of each durable database a day. A database keeps
 its newest three on Team and its newest seven on Business, manual backups
-included, so a new backup replaces the oldest once it is ready. Each kept
-backup bills at the storage rate:
+included, so a new backup replaces the oldest once it is ready. A database's
+backups bill as one, at the storage rate for the size of its data:
 
 ```bash
 uv run lazycloud database backup create shop

@@ -65,7 +65,7 @@ func (q *Queries) CostBuckets(ctx context.Context, arg CostBucketsParams) ([]Cos
 
 const costRows = `-- name: CostRows :many
 with entries as (
-    select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id
+    select e.id, e.source_kind, e.source_id, e.started_at, e.ended_at, e.user_id, e.workspace_id, e.app_id, e.workload_id, e.category, e.billing_owner, e.rate_class, e.gpu_type, e.gpu_count, e.cpu_millis, e.memory_bytes, e.pricing_version, e.container_nanos, e.cpu_nanos, e.memory_nanos, e.gpu_nanos, e.stored_bytes, e.attached_bytes, e.storage_nanos, e.attached_nanos, e.egress_bytes, e.egress_nanos, e.cost_nanos, e.seats, e.seat_nanos, e.image_build_id, e.database_id
     from ledger_entries e
     where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
       and ($4::uuid is null or e.workspace_id = $4::uuid)
@@ -76,6 +76,7 @@ with entries as (
            or ($7::text = 'disk' and e.category = 'disk')
            or ($7::text = 'volume' and e.category = 'volume')
            or ($7::text = 'seats' and e.category = 'seats')
+           or ($7::text = 'database' and e.database_id is not null)
            or ($7::text = 'unattributed' and e.app_id is null
                and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 ), attempt_spans as (
@@ -125,14 +126,17 @@ select g.workspace_key::uuid as workspace_key, g.app_key::uuid as app_key, g.wor
        sum(g.seat_seconds)::float8 as seat_seconds
 from (
     select coalesce(e.workspace_id, '00000000-0000-0000-0000-000000000000'::uuid) as workspace_key,
-           coalesce(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid) as app_key,
-           (case when $9::bool then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
+           (case when e.database_id is null then coalesce(e.app_id, '00000000-0000-0000-0000-000000000000'::uuid)
+                 else '00000000-0000-0000-0000-000000000000'::uuid end) as app_key,
+           (case when $9::bool and e.database_id is null then coalesce(e.workload_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as workload_key,
            coalesce(p.task_id, '00000000-0000-0000-0000-000000000000'::uuid) as task_key,
-           (case when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
+           (case when e.database_id is not null then 'database'
+                 when e.category in ('image-build', 'disk', 'volume', 'seats') then e.category
                  when e.category = 'artifacts' and $9::bool then 'artifacts'
                  else '' end)::text as category,
-           (case when e.category in ('disk', 'volume') then e.source_id
+           (case when e.database_id is not null then e.database_id
+                 when e.category in ('disk', 'volume') then e.source_id
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as storage_key,
            (case when $8::bool then coalesce(e.image_build_id, '00000000-0000-0000-0000-000000000000'::uuid)
                  else '00000000-0000-0000-0000-000000000000'::uuid end) as build_key,
@@ -168,7 +172,8 @@ limit $19
 )
 select pg.workspace_key, pg.app_key, pg.workload_key, pg.task_key, pg.category, pg.storage_key, pg.build_key, pg.cost_nanos, pg.container_nanos, pg.cpu_nanos, pg.memory_nanos, pg.gpu_nanos, pg.volume_nanos, pg.disk_nanos, pg.egress_nanos, pg.seat_nanos, pg.egress_gib, pg.seconds, pg.core_seconds, pg.gib_seconds, pg.card_seconds, pg.volume_gib_seconds, pg.disk_gib_seconds, pg.seat_seconds, wn.name as workspace_name, an.name as app_name,
        ln.name as workload_name, ln.workload_kind, sn.name as storage_name,
-       bn.name as image_id,
+       bn.name as image_id, dn.name as database_name,
+       coalesce(db.deleted_at is not null, true)::bool as database_deleted,
        coalesce(w.state <> 'active', true)::bool as workspace_deleted,
        coalesce(a.state = 'deleted', true)::bool as app_deleted,
        coalesce(wl.desired_state = 'deleted', true)::bool as workload_deleted,
@@ -179,6 +184,8 @@ left join apps a on a.id = pg.app_key
 left join workloads wl on wl.id = pg.workload_key
 left join disks d on d.id = pg.storage_key
 left join volumes v on v.id = pg.storage_key
+left join databases db on db.id = pg.storage_key and pg.category = 'database'
+left join billed_names dn on dn.id = pg.storage_key and pg.category = 'database'
 left join billed_names wn on wn.id = pg.workspace_key
 left join billed_names an on an.id = pg.app_key
 left join billed_names ln on ln.id = pg.workload_key
@@ -240,6 +247,8 @@ type CostRowsRow struct {
 	WorkloadKind     *string
 	StorageName      *string
 	ImageID          *string
+	DatabaseName     *string
+	DatabaseDeleted  bool
 	WorkspaceDeleted bool
 	AppDeleted       bool
 	WorkloadDeleted  bool
@@ -306,6 +315,8 @@ func (q *Queries) CostRows(ctx context.Context, arg CostRowsParams) ([]CostRowsR
 			&i.WorkloadKind,
 			&i.StorageName,
 			&i.ImageID,
+			&i.DatabaseName,
+			&i.DatabaseDeleted,
 			&i.WorkspaceDeleted,
 			&i.AppDeleted,
 			&i.WorkloadDeleted,
@@ -352,6 +363,7 @@ where e.user_id = $1 and e.started_at >= $2 and e.started_at < $3
        or ($7::text = 'disk' and e.category = 'disk')
        or ($7::text = 'volume' and e.category = 'volume')
        or ($7::text = 'seats' and e.category = 'seats')
+       or ($7::text = 'database' and e.database_id is not null)
        or ($7::text = 'unattributed' and e.app_id is null
            and coalesce(e.category, '') not in ('image-build', 'disk', 'volume', 'seats')))
 `
