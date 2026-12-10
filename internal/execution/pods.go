@@ -53,7 +53,14 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 		}
 		create := shape.create(row.WorkspaceID, 1)
 		if row.Database {
-			create.RateClass = string(billing.DatabaseClass(row.DatabaseStandby))
+			standby, err := e.queries.WithTx(tx).LockDatabaseStandby(ctx, shape.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("lock the role of database release %s: %w", shape.ID, err)
+			}
+			create.RateClass = string(billing.DatabaseClass(standby))
 		}
 		if !row.AlwaysOn {
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)

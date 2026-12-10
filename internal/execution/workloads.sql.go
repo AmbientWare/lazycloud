@@ -590,6 +590,24 @@ func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([
 	return items, nil
 }
 
+const lockDatabaseStandby = `-- name: LockDatabaseStandby :one
+select coalesce(root.primary_id <> node.id, false)::bool as standby
+from releases r
+join databases node on node.workload_id = r.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id)
+where r.id = $1
+for share of root
+`
+
+// A promotion holds the same row, so a container planned beside one is
+// billed by the role the node ends in.
+func (q *Queries) LockDatabaseStandby(ctx context.Context, releaseID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockDatabaseStandby, releaseID)
+	var standby bool
+	err := row.Scan(&standby)
+	return standby, err
+}
+
 const lockPodWorkload = `-- name: LockPodWorkload :one
 select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
@@ -755,11 +773,6 @@ select a.workspace_id,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        (database_of(w.id) is not null)::bool as database,
-       exists (
-           select 1 from databases node
-           join databases root on root.id = coalesce(node.replica_of, node.id)
-           where node.workload_id = w.id and node.deleted_at is null and root.primary_id <> node.id
-       )::bool as database_standby,
        (select count(*) from containers wc
         where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
@@ -816,7 +829,6 @@ type PodReleasesRow struct {
 	KeepWarmSeconds int32
 	HasDisks        bool
 	Database        bool
-	DatabaseStandby bool
 	WorkloadLive    int32
 	MaxContainers   int32
 	ReleaseShape    ReleaseShape
@@ -851,7 +863,6 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.KeepWarmSeconds,
 			&i.HasDisks,
 			&i.Database,
-			&i.DatabaseStandby,
 			&i.WorkloadLive,
 			&i.MaxContainers,
 			&i.ReleaseShape.ID,
