@@ -30,10 +30,54 @@ type dataLink struct {
 	a      *Agent
 	client hostproto.HostDataClient
 
-	mu      sync.Mutex
-	idle    int
-	total   int
-	streams sync.WaitGroup
+	mu       sync.Mutex
+	idle     int
+	total    int
+	inFlight int
+	closed   bool
+	quiet    chan struct{}
+	streams  sync.WaitGroup
+}
+
+// admit counts a request in flight unless the link is closed.
+func (d *dataLink) admit() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return false
+	}
+	d.inFlight++
+	return true
+}
+
+func (d *dataLink) done() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.inFlight--
+	if d.inFlight == 0 {
+		select {
+		case d.quiet <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// closeWhenIdle refuses every request from the moment none is in flight, or
+// once ctx ends, so a restart drops no request the agent took.
+func (d *dataLink) closeWhenIdle(ctx context.Context) {
+	for {
+		d.mu.Lock()
+		if d.inFlight == 0 || ctx.Err() != nil {
+			d.closed = true
+			d.mu.Unlock()
+			return
+		}
+		d.mu.Unlock()
+		select {
+		case <-d.quiet:
+		case <-ctx.Done():
+		}
+	}
 }
 
 func (d *dataLink) run(ctx context.Context) {
@@ -124,38 +168,11 @@ func (d *dataLink) forward(ctx context.Context) {
 	requestCtx, cancelRequest := context.WithCancel(streamCtx)
 	defer cancelRequest()
 	in := receive(stream, &d.streams, cancelRequest)
-	head := first.GetHead()
-	c := d.a.lookup(head.GetContainerId())
-	switch kind := head.GetKind().(type) {
-	case *hostproto.RequestHead_Http:
-		if c == nil || !c.servesHTTP() {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"))
-			break
-		}
-		forwardHTTP(requestCtx, stream, in, c.requests, "http://container", kind.Http, true)
-		c.served()
-	case *hostproto.RequestHead_Control:
-		if c == nil || !c.reachable() {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
-			break
-		}
-		forwardHTTP(requestCtx, stream, in, c.control, "http://container", kind.Control, false)
-	case *hostproto.RequestHead_Port:
-		port := kind.Port.GetPort()
-		if port < 1 || port > 65535 {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, fmt.Sprintf("port %d is not a TCP port", port)))
-			break
-		}
-		if c == nil || !c.reachable() {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
-			break
-		}
-		forwardHTTP(requestCtx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), false)
-		c.served()
-	case *hostproto.RequestHead_Sync:
-		d.serveSync(stream, in, c)
-	default:
-		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head"))
+	if d.admit() {
+		d.serve(requestCtx, stream, in, first.GetHead())
+		d.done()
+	} else {
+		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the agent is restarting"))
 	}
 	_ = stream.CloseSend()
 	in.stop()
@@ -166,6 +183,41 @@ func (d *dataLink) forward(ctx context.Context) {
 	case <-timer.C:
 		cancel()
 		<-in.ended
+	}
+}
+
+func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound, head *hostproto.RequestHead) {
+	c := d.a.lookup(head.GetContainerId())
+	switch kind := head.GetKind().(type) {
+	case *hostproto.RequestHead_Http:
+		if c == nil || !c.servesHTTP() {
+			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"))
+			break
+		}
+		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, true)
+		c.served()
+	case *hostproto.RequestHead_Control:
+		if c == nil || !c.reachable() {
+			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
+			break
+		}
+		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, false)
+	case *hostproto.RequestHead_Port:
+		port := kind.Port.GetPort()
+		if port < 1 || port > 65535 {
+			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, fmt.Sprintf("port %d is not a TCP port", port)))
+			break
+		}
+		if c == nil || !c.reachable() {
+			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
+			break
+		}
+		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), false)
+		c.served()
+	case *hostproto.RequestHead_Sync:
+		d.serveSync(stream, in, c)
+	default:
+		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head"))
 	}
 }
 

@@ -232,6 +232,12 @@ func (c *container) startingOrBuilding() bool {
 	return starting || c.isBuild && c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
 }
 
+func (c *container) relinking() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
+}
+
 func (c *container) reachable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
