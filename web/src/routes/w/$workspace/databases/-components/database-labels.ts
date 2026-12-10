@@ -61,6 +61,12 @@ export function standbyMonthlyPrice(size: SizePrices): string {
   return formatCostNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
 }
 
+/** What the standby's compute bills, as a share of the primary's. */
+export function standbyRateShare(size: SizePrices): string {
+  const standby = size.high_availability_monthly_nanos - size.monthly_nanos;
+  return `${Math.round((standby / size.monthly_nanos) * 100)}%`;
+}
+
 export function diskLabel(volume: Schemas["DatabaseVolume"]): string {
   return volume.target_gib > volume.size_gib
     ? `${volume.size_gib} GiB, growing to ${volume.target_gib} GiB`

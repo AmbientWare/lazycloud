@@ -8672,17 +8672,11 @@ components:
         What a node of a managed database bills while it runs: its size's
         CPU and memory at these rates, whatever its placement.
       type: object
-      required: [rate_class, effective_at, name, standby, cpu_memory_multiplier, month_hours, shape_rates]
+      required: [standby, month_hours, shape_rates]
       properties:
-        rate_class: { $ref: "#/components/schemas/RateClass" }
-        effective_at: { type: string, format: date-time }
-        name: { type: string }
         standby:
-          description: Whether a standby bills at the class, not a primary.
+          description: Whether a standby bills at these rates, not a primary.
           type: boolean
-        cpu_memory_multiplier:
-          description: Over automatic placement on the platform's fleet.
-          type: number
         month_hours:
           description: The hours in the month a DatabaseSize's monthly prices cover.
           type: integer

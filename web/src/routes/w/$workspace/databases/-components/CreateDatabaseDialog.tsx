@@ -27,7 +27,7 @@ import {
 } from "@/lib/queries/databases";
 
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
-import { engineLabel } from "./database-labels";
+import { engineLabel, standbyRateShare } from "./database-labels";
 
 type Options = Schemas["DatabaseOptions"];
 
@@ -118,6 +118,10 @@ function DatabaseForm({
   const highAvailabilityId = useId();
 
   const cache = !backup && engine === "valkey" && cacheChosen;
+  const chosen = options.sizes.find((offered) => offered.name === size);
+  const standbyCost = chosen
+    ? `The standby bills at ${standbyRateShare(chosen)} of the primary's rate, and its disk at the full rate.`
+    : "The standby and its disk bill on top.";
   const disk = diskGib.trim() === "" ? undefined : Number(diskGib);
   const diskValid =
     disk === undefined
@@ -275,7 +279,7 @@ function DatabaseForm({
             High availability
             <span className="block text-xs text-muted-foreground">
               {highAvailability
-                ? "A standby in another zone takes over when the primary fails and serves reads. The standby bills at half the primary's rate, and its disk at the full rate."
+                ? `A standby in another zone takes over when the primary fails and serves reads. ${standbyCost}`
                 : "One machine. Nothing takes over if it fails."}
             </span>
           </label>

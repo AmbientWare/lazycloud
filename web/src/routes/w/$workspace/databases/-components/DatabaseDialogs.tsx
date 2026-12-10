@@ -182,7 +182,7 @@ export function HighAvailabilityOnDialog({
   const update = useUpdate(props);
   const cost = size
     ? `about ${standbyMonthlyPrice(size)} a month for the standby`
-    : "half the primary's rate for the standby";
+    : "the standby's compute";
 
   return (
     <ConfirmDialog

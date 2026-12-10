@@ -4002,17 +4002,11 @@ type DatabasePhase string
 
 // DatabaseRate What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement.
 type DatabaseRate struct {
-	// CpuMemoryMultiplier Over automatic placement on the platform's fleet.
-	CpuMemoryMultiplier float32   `json:"cpu_memory_multiplier"`
-	EffectiveAt         time.Time `json:"effective_at"`
-
 	// MonthHours The hours in the month a DatabaseSize's monthly prices cover.
 	MonthHours int         `json:"month_hours"`
-	Name       string      `json:"name"`
-	RateClass  RateClass   `json:"rate_class"`
 	ShapeRates []ShapeRate `json:"shape_rates"`
 
-	// Standby Whether a standby bills at the class, not a primary.
+	// Standby Whether a standby bills at these rates, not a primary.
 	Standby bool `json:"standby"`
 }
 

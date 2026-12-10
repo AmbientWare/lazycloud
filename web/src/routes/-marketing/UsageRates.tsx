@@ -39,6 +39,28 @@ export function fleetShapeRate(placement: Schemas["PlacementRate"]) {
   );
 }
 
+function cpuAndMemoryLines(
+  shape: Pick<Schemas["ShapeRate"], "nanos_per_cpu_hour" | "nanos_per_memory_gib_hour">,
+  meter: Meter,
+): RateLine[] {
+  const per = perLabel(meter);
+  const fractionDigits = meter === "hour" ? 4 : 8;
+  return [
+    {
+      label: "CPU",
+      figure: metered(shape.nanos_per_cpu_hour, meter),
+      unit: `/ CPU / ${per}`,
+      fractionDigits,
+    },
+    {
+      label: "Memory",
+      figure: metered(shape.nanos_per_memory_gib_hour, meter),
+      unit: `/ GiB / ${per}`,
+      fractionDigits,
+    },
+  ];
+}
+
 export function platformFleetGroups(
   placement: Schemas["PlacementRate"],
   gpuRates: readonly Schemas["GpuRate"][],
@@ -55,20 +77,7 @@ export function platformFleetGroups(
   return [
     {
       heading: "CPU and memory",
-      lines: [
-        {
-          label: "CPU",
-          figure: metered(shape.nanos_per_cpu_hour, meter),
-          unit: `/ CPU / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
-        {
-          label: "Memory",
-          figure: metered(shape.nanos_per_memory_gib_hour, meter),
-          unit: `/ GiB / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
-      ],
+      lines: [...cpuAndMemoryLines(shape, meter)],
     },
     {
       heading: "GPU",
@@ -96,23 +105,11 @@ export function databaseGroups(
   const shape = fleetShape(primary);
   if (!primary || !shape) return [];
   const standby = fleetShape(rates.find((rate) => rate.standby));
-  const per = perLabel(meter);
   return [
     {
       heading: "Managed databases",
       lines: [
-        {
-          label: "CPU",
-          figure: metered(shape.nanos_per_cpu_hour, meter),
-          unit: `/ CPU / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
-        {
-          label: "Memory",
-          figure: metered(shape.nanos_per_memory_gib_hour, meter),
-          unit: `/ GiB / ${per}`,
-          fractionDigits: meter === "hour" ? 4 : 8,
-        },
+        ...cpuAndMemoryLines(shape, meter),
         ...(standby
           ? [
               {

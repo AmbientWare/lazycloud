@@ -165,7 +165,7 @@ func TestADatabaseSizesMonthlyPricesAreItsNodesPublishedRatesOverTheMonth(t *tes
 						return hour * int64(rate.MonthHours)
 					}
 				}
-				t.Fatalf("the %s rate has no %s rates", rate.RateClass, c.owner)
+				t.Fatalf("the database rate with standby %v has no %s rates", rate.Standby, c.owner)
 				return 0
 			}
 			var primary, standby apitypes.DatabaseRate
@@ -179,9 +179,8 @@ func TestADatabaseSizesMonthlyPricesAreItsNodesPublishedRatesOverTheMonth(t *tes
 			for _, size := range e.databaseOptions().Sizes {
 				single := month(primary, size)
 				if single <= 0 || size.MonthlyNanos != single || size.HighAvailabilityMonthlyNanos != single+month(standby, size) {
-					t.Errorf("size %s costs %d a month and %d with high availability, want %d and %d from the published %s and %s rates",
-						size.Name, size.MonthlyNanos, size.HighAvailabilityMonthlyNanos, single, single+month(standby, size),
-						primary.RateClass, standby.RateClass)
+					t.Errorf("size %s costs %d a month and %d with high availability, want %d and %d from the published rates",
+						size.Name, size.MonthlyNanos, size.HighAvailabilityMonthlyNanos, single, single+month(standby, size))
 				}
 			}
 			if sizes := e.databaseOptions().Sizes; c.owner == apitypes.PlatformFleet && !slices.Equal(catalog.DatabaseSizes, sizes) {

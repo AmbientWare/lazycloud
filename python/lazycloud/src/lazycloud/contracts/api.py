@@ -2575,14 +2575,8 @@ class PlacementRate(APIModel):
 
 
 class DatabaseRate(APIModel):
-    rate_class: RateClass
-    effective_at: AwareDatetime
-    name: str
     standby: Annotated[
-        bool, Field(description="Whether a standby bills at the class, not a primary.")
-    ]
-    cpu_memory_multiplier: Annotated[
-        float, Field(description="Over automatic placement on the platform's fleet.")
+        bool, Field(description="Whether a standby bills at these rates, not a primary.")
     ]
     month_hours: Annotated[
         int, Field(description="The hours in the month a DatabaseSize's monthly prices cover.")

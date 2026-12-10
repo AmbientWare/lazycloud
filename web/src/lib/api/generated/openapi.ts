@@ -6517,14 +6517,8 @@ export interface components {
         };
         /** @description What a node of a managed database bills while it runs: its size's CPU and memory at these rates, whatever its placement. */
         DatabaseRate: {
-            rate_class: components["schemas"]["RateClass"];
-            /** Format: date-time */
-            effective_at: string;
-            name: string;
-            /** @description Whether a standby bills at the class, not a primary. */
+            /** @description Whether a standby bills at these rates, not a primary. */
             standby: boolean;
-            /** @description Over automatic placement on the platform's fleet. */
-            cpu_memory_multiplier: number;
             /** @description The hours in the month a DatabaseSize's monthly prices cover. */
             month_hours: number;
             shape_rates: components["schemas"]["ShapeRate"][];

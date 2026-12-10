@@ -100,14 +100,10 @@ func (b *Billing) Catalog(t time.Time) (apitypes.PricingCatalog, error) {
 		out.PlacementRates = append(out.PlacementRates, published)
 	}
 	for _, node := range databaseNodes() {
-		since, ok := card.classSince[node.Class]
-		if !ok {
+		if _, ok := card.classSince[node.Class]; !ok {
 			continue
 		}
-		published := apitypes.DatabaseRate{
-			RateClass: apitypes.RateClass(node.Class), EffectiveAt: since, Name: node.Name, Standby: node.Standby,
-			CpuMemoryMultiplier: float32(node.CPUMemoryTenths) / 10, MonthHours: int(databaseMonth / time.Hour),
-		}
+		published := apitypes.DatabaseRate{Standby: node.Standby, MonthHours: int(databaseMonth / time.Hour)}
 		for _, owner := range billingOwners() {
 			rate, err := card.computeRate(owner, node.Class, noGPU)
 			if err != nil {

@@ -478,15 +478,14 @@ func placementRates(auto []ComputeRate, keep func(RateClass) bool) []ComputeRate
 // multiplier applies to the platform fleet only.
 type databaseNode struct {
 	Class           RateClass
-	Name            string
 	Standby         bool
 	CPUMemoryTenths int64
 }
 
 func databaseNodes() []databaseNode {
 	return []databaseNode{
-		{Class: DatabaseClass(false), Name: "Database", CPUMemoryTenths: 10},
-		{Class: DatabaseClass(true), Name: "Database standby", Standby: true, CPUMemoryTenths: 5},
+		{Class: DatabaseClass(false), CPUMemoryTenths: 10},
+		{Class: DatabaseClass(true), Standby: true, CPUMemoryTenths: 5},
 	}
 }
 
