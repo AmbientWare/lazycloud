@@ -233,7 +233,7 @@ func TestDatabasesPackOntoTheFullestPoolHostThatTakesThem(t *testing.T) {
 	}
 	fits := func(typ compute.CatalogType) int {
 		u := typ.Usable(0)
-		return int(min(int64(u.CPUMillis/small.CPUMillis), u.MemoryBytes/small.MemoryBytes, int64(typ.BlockVolumeSlots())))
+		return int(min(int64(u.CPUMillis/small.CPUMillis), u.MemoryBytes/small.MemoryBytes, int64(compute.BlockVolumeSlots)))
 	}
 
 	t.Run("the fullest host in the zone first, then the next fullest", func(t *testing.T) {
@@ -323,7 +323,7 @@ select $1, id, workload_id, 'pending', 1, 1000, 1 << 30, now() - interval '1 hou
 		types := compute.Catalog(true)
 		typ := types[len(types)-1]
 		host := poolHost(t, o, typ, east2a, newInstance())
-		for range typ.BlockVolumeSlots() {
+		for range compute.BlockVolumeSlots {
 			db := newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a")
 			dbtest.Exec(t, o.pool, "update containers set cpu_millis = 1, memory_bytes = 1 where id = $1", db.running(t, o, dev, host))
 		}
@@ -914,14 +914,16 @@ values ('platform', 'us-east-2', $2, $1, 'on_demand', now() + interval '1 day', 
 	})
 }
 
+const launchFailure = "no node image"
+
 // failedPoolHost is a pool host of typ in us-east-2a whose launch failed
 // ago.
 func failedPoolHost(t *testing.T, o owners, typ compute.CatalogType, ago time.Duration) {
 	t.Helper()
 	host := poolHost(t, o, typ, east2a, newInstance())
 	dbtest.Exec(t, o.pool, `
-update hosts set phase = 'failed', failure = 'unknown', phase_message = 'no node image for us-east-2', state = 'retired',
-    token_hash = null, phase_at = now() - make_interval(secs => $2) where id = $1`, uuid.UUID(host), ago.Seconds())
+update hosts set phase = 'failed', failure = 'unknown', phase_message = $3, state = 'retired',
+    token_hash = null, phase_at = now() - make_interval(secs => $2) where id = $1`, uuid.UUID(host), ago.Seconds(), launchFailure)
 }
 
 func hostFailure(t *testing.T, o owners, database uuid.UUID) (compute.DatabaseHostFailure, bool) {
@@ -970,7 +972,7 @@ func TestAFailedPoolLaunchBacksOffItsTypeAndZoneLongerEachTimeAndTheDatabaseSays
 			t.Fatalf("the database's container waits %q, want %q", got, compute.WaitCooldown)
 		}
 		f, failing := hostFailure(t, o, db.id)
-		if !failing || f.Failure != compute.FailureUnknown || f.Message != "no node image for us-east-2" {
+		if !failing || f.Failure != compute.FailureUnknown || f.Message != launchFailure {
 			t.Fatalf("the database reads the failure %+v (%v), want the failed launch it waits out", f, failing)
 		}
 		return f.RetryAt.Sub(f.FailedAt)
@@ -984,16 +986,26 @@ func TestAFailedPoolLaunchBacksOffItsTypeAndZoneLongerEachTimeAndTheDatabaseSays
 func TestADatabasesIOMaxIsItsMemoryShareOfTheHostsBaselineTimesTheRatioUpToItsVolume(t *testing.T) {
 	t.Parallel()
 	const ratio = 4
+	o := newOwners(t, fleetConfig(compute.Fleet{DatabaseIOOversubscription: ratio}))
 	roomy := compute.IOLimit{IOPS: 1 << 40, BytesPerSecond: 1 << 50}
+	tight := compute.IOLimit{IOPS: 3000, BytesPerSecond: 125 << 20}
+	ioMax := func(typ compute.CatalogType, size compute.DatabaseSize, volume compute.IOLimit) compute.IOLimit {
+		t.Helper()
+		limit, known := o.compute.DatabaseIOMax(typ.Name, size.Name, volume)
+		if !known {
+			t.Fatalf("a %s node on %s has no io.max", size.Name, typ.Name)
+		}
+		return limit
+	}
 	for _, typ := range compute.Catalog(true) {
 		var total compute.IOLimit
 		usable := typ.Usable(0).MemoryBytes
 		for _, size := range compute.DatabaseSizes() {
-			limit := compute.DatabaseIOMax(typ, size, ratio, roomy)
+			limit := ioMax(typ, size, roomy)
 			n := usable / size.MemoryBytes
 			total = compute.IOLimit{IOPS: max(total.IOPS, n*limit.IOPS), BytesPerSecond: max(total.BytesPerSecond, n*limit.BytesPerSecond)}
-			if capped := compute.DatabaseIOMax(typ, size, ratio, compute.IOLimit{IOPS: 3000, BytesPerSecond: 125 << 20}); capped.IOPS > 3000 || capped.BytesPerSecond > 125<<20 {
-				t.Errorf("a %s node on %s gets %+v, above its volume's 3000 IOPS and 125 MiB/s", size.Name, typ.Name, capped)
+			if capped := ioMax(typ, size, tight); capped.IOPS > tight.IOPS || capped.BytesPerSecond > tight.BytesPerSecond {
+				t.Errorf("a %s node on %s gets %+v, above its volume's %+v", size.Name, typ.Name, capped, tight)
 			}
 		}
 		if total.IOPS > ratio*typ.EBS.IOPS || total.BytesPerSecond > ratio*typ.EBS.BytesPerSecond || total.IOPS < typ.EBS.IOPS {

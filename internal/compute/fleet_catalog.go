@@ -39,11 +39,9 @@ type IOLimit struct {
 // interface take three of them.
 const nitroAttachments = 28
 
-// BlockVolumeSlots is how many database block volumes a host of the type
-// holds at once.
-func (t CatalogType) BlockVolumeSlots() int {
-	return nitroAttachments - 3
-}
+// BlockVolumeSlots is how many database block volumes a pool host holds at
+// once.
+const BlockVolumeSlots = nitroAttachments - 3
 
 func priceRegions() []string { return []string{"us-east-2", "us-west-1", "us-east-1", "us-west-2"} }
 

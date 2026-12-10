@@ -194,9 +194,9 @@ func (r poolRoom) less(s DatabaseSize) poolRoom {
 	return poolRoom{cpu: r.cpu - s.CPUMillis, memory: r.memory - s.MemoryBytes, slots: r.slots - 1}
 }
 
-// poolRoomOf is the whole room of a pool host of t offering usable.
-func poolRoomOf(t CatalogType, usable FleetCapacity) poolRoom {
-	return poolRoom{cpu: usable.CPUMillis, memory: usable.MemoryBytes, slots: t.BlockVolumeSlots()}
+// poolRoomOf is the whole room of a pool host offering usable.
+func poolRoomOf(usable FleetCapacity) poolRoom {
+	return poolRoom{cpu: usable.CPUMillis, memory: usable.MemoryBytes, slots: BlockVolumeSlots}
 }
 
 type poolHost struct {
@@ -212,6 +212,8 @@ type poolHost struct {
 	idleSince        time.Time
 	size, free       poolRoom
 }
+
+func (h poolHost) key() poolKey { return poolKey{h.instanceType, h.region, h.zone, h.market} }
 
 // open is whether new containers may be packed onto the host: one that
 // booted must be serving.
@@ -288,9 +290,12 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 	placed := map[uuid.UUID]int{}
 	waits := make([]ContainerWait, len(pending))
 	settled := make([]bool, len(pending))
-	place := func(n, i int, size DatabaseSize) {
+	take := func(i int, size DatabaseSize) {
 		hosts[i].free = hosts[i].free.less(size)
 		placed[hosts[i].id]++
+	}
+	place := func(n, i int, size DatabaseSize) {
+		take(i, size)
 		waits[n] = ContainerWait{Container: pending[n].container, Host: new(HostID(hosts[i].id))}
 		if !hosts[i].serving {
 			waits[n].Wait = new(WaitProvisioning)
@@ -317,7 +322,7 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 		best := -1
 		for i, h := range hosts {
 			if h.market != market || !h.open() || !takes(h, d, size) ||
-				d.seeks && limits.reclaimed[poolKey{h.instanceType, h.region, h.zone, h.market}] {
+				d.seeks && limits.reclaimed[h.key()] {
 				continue
 			}
 			if best < 0 || cmp.Or(boolOrder(h.id != pick.Value(d.ranOn), hosts[best].id != pick.Value(d.ranOn)),
@@ -343,7 +348,7 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 		}
 		in.QuotaUsed[offer.Quota] += offer.Type.VCPUs()
 		plan.buys = append(plan.buys, poolBuy{host: id, offer: offer})
-		room := poolRoomOf(offer.Type, offer.Usable)
+		room := poolRoomOf(offer.Usable)
 		hosts = append(hosts, poolHost{
 			id: id, instanceType: offer.Type.Name, region: offer.Region, zone: offer.Zone, zoneID: offer.ZoneID,
 			phase: PhaseRequested, market: offer.Market, size: room, free: room,
@@ -405,8 +410,7 @@ func planPool(p Policy, now time.Time, hosts []poolHost, demand []databaseDemand
 				return poolPlan{}, err
 			}
 		}
-		hosts[i].free = hosts[i].free.less(size)
-		placed[hosts[i].id]++
+		take(i, size)
 		if hosts[i].serving {
 			plan.spotRoom[d.container] = hosts[i].id
 		}
@@ -443,7 +447,7 @@ func poolOffer(p Policy, now time.Time, d databaseDemand, size DatabaseSize, in 
 	backingOff := func(o FleetOffer) bool { return now.Before(retryAt(o)) }
 	ranked := func(in OfferInputs) []FleetOffer {
 		offers := slices.DeleteFunc(RankOffers(p, need, false, in), func(o FleetOffer) bool {
-			return limits.reclaimed[poolKeyOf(o)] || !d.at.admits(o.Region, o.Zone, o.ZoneID) || !poolRoomOf(o.Type, o.Usable).fits(size)
+			return limits.reclaimed[poolKeyOf(o)] || !d.at.admits(o.Region, o.Zone, o.ZoneID) || !poolRoomOf(o.Usable).fits(size)
 		})
 		slices.SortStableFunc(offers, func(a, b FleetOffer) int {
 			return cmp.Or(cmp.Compare(a.Type.VCPUs(), b.Type.VCPUs()), boolOrder(a.Market != MarketSpot, b.Market != MarketSpot))
@@ -485,15 +489,14 @@ func (ps *fleetPass) pool(a account, rows []PlannerHostsRow, demand []databaseDe
 		if !slices.Contains([]Phase{PhaseRequested, PhaseProvisioning, PhaseBooting, PhaseJoining, PhaseReady}, Phase(row.Phase)) {
 			continue
 		}
-		t, _ := CatalogTypeNamed(row.InstanceType)
 		host := poolHost{
 			id: row.ID, instanceType: row.InstanceType, region: row.Region, zone: row.AvailabilityZone, zoneID: row.AvailabilityZoneID,
 			phase: Phase(row.Phase), market: h.Market, serving: h.State == FleetServing, containers: int(row.Containers),
-			idleSince: pick.Later(row.PhaseAt, ps.r.poolStopped[row.ID]), size: poolRoomOf(t, h.Usable),
+			idleSince: pick.Later(row.PhaseAt, ps.r.poolStopped[row.ID]), size: poolRoomOf(h.Usable),
 		}
 		host.free = host.size
 		host.free.cpu, host.free.memory = host.size.cpu-h.Load.CPUMillis, host.size.memory-h.Load.MemoryBytes
-		host.free.slots -= len(row.DatabaseSizes)
+		host.free.slots -= int(row.Databases)
 		for _, c := range ps.r.poolHeld[row.ID] {
 			if s, sold := DatabaseSizeNamed(c.Size); sold && !planned[c.ID] {
 				host.free, host.held = host.free.less(s), host.held+1

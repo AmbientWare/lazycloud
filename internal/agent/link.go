@@ -21,7 +21,6 @@ import (
 const (
 	maxLinkQueue       = 1024
 	anyUserLinkDirMode = os.ModeSticky | 0o777
-	anyUserSocketMode  = 0o666
 	// A link directory holds two sockets and no data.
 	databaseLinkDirBytes  = 64 << 10
 	databaseLinkDirInodes = 16
@@ -100,7 +99,7 @@ func (l *link) admit() error {
 		return fmt.Errorf("open link directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	mode := os.FileMode(anyUserSocketMode)
+	mode := hostproto.AnyUserSocketMode
 	if l.database {
 		mode = 0o600
 		if err := root.Lchown(linkSocketName, int(hostproto.DatabaseRemapRoot), int(hostproto.DatabaseRemapRoot)); err != nil {

@@ -25,7 +25,7 @@ func fleetRates(t *testing.T) []billing.ComputeRate {
 
 func offerInputs(t *testing.T) OfferInputs {
 	return OfferInputs{
-		Now: offerNow, Catalog: FleetCatalog(), Rates: fleetRates(t), StorageRegion: "us-east-1",
+		Now: offerNow, Catalog: Catalog(false), Rates: fleetRates(t), StorageRegion: "us-east-1",
 		Networks: map[string]Network{"us-east-2": oneZone("us-east-2a", "use2-az1")},
 	}
 }
@@ -35,6 +35,7 @@ func TestArm64PoolTypesAreOfferedOnlyToDatabasesAndDatabasesOnlyThem(t *testing.
 	in := offerInputs(t)
 	in.OwnerPays = true
 	for _, database := range []bool{false, true} {
+		in.Catalog = Catalog(database)
 		offers := RankOffers(DefaultPolicy(), Requirement{CPUMillis: 1000, MemoryBytes: 2 * gib, Database: database}, false, in)
 		if len(offers) == 0 {
 			t.Fatalf("a requirement with database %v got no offer", database)

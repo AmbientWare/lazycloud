@@ -162,7 +162,7 @@ func (f *httpFront) reopen(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen on http socket: %w", err)
 	}
-	if err := os.Chmod(f.path, anyUserSocketMode); err != nil {
+	if err := os.Chmod(f.path, hostproto.AnyUserSocketMode); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("chmod http socket: %w", err)
 	}

@@ -25,8 +25,6 @@ const APISocketEnv = "LAZYCLOUD_CONTAINER_API"
 const (
 	maxAPIBody  = 32 << 20
 	maxAPICalls = 32
-
-	anyUserSocketMode = 0o666
 )
 
 const identifiedBySocketNotCredential = "Authorization"
@@ -44,7 +42,7 @@ func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto
 	if err != nil {
 		return fmt.Errorf("listen on API socket: %w", err)
 	}
-	if err := os.Chmod(path, anyUserSocketMode); err != nil {
+	if err := os.Chmod(path, hostproto.AnyUserSocketMode); err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("chmod API socket: %w", err)
 	}

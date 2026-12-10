@@ -42,6 +42,9 @@ func PlaceFile(path string, r io.Reader, mode os.FileMode, place func(tmp, path 
 	return nil
 }
 
+// AnyUserSocketMode lets every user in a container connect to a socket.
+const AnyUserSocketMode os.FileMode = 0o666
+
 // WriteFile replaces path with data as PlaceFile does.
 func WriteFile(path string, data []byte, mode os.FileMode) error {
 	return PlaceFile(path, bytes.NewReader(data), mode, os.Rename)

@@ -184,7 +184,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	}
 	resources := containerResources(spec.GetResources(), a.capacity, a.topology, pidsLimit, gpus)
 	resources.CgroupParent = slice
-	if a.cfg.DatabaseHost {
+	if database {
 		// A database's memory is a hard limit: swapping its buffers out
 		// would slow every neighbour's IO on the host.
 		resources.MemorySwap = resources.Memory
