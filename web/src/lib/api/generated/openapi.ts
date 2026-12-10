@@ -4886,7 +4886,7 @@ export interface components {
             access: components["schemas"]["DatabaseCredentialAccess"];
             /** @description The database's first user; it is rotated and never deleted. */
             default: boolean;
-            /** @description Every secret the credential has now, the URL inside the workspace first. */
+            /** @description Every secret the credential has now, in the order to show them. */
             secrets: components["schemas"]["DatabaseCredentialSecret"][];
             /** @description The user the engine knows the credential by. */
             username: string;

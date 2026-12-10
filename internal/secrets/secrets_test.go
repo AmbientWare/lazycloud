@@ -3,9 +3,10 @@ package secrets_test
 import (
 	"bytes"
 	"errors"
-	"github.com/jackc/pgx/v5"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"

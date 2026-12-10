@@ -67,30 +67,41 @@ func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener,
 		}
 		return now.release != source.release, err
 	}
+	streams := postgresStreams{}
 	return d.execution.StreamReleaseLogs(ctx, listener, source.release, after, query.Follow, query.Heartbeat, done,
 		func(entries []execution.ContainerLogEntry) error {
 			for i := range entries {
-				entries[i].Stream = engineLogStream(entries[i])
+				entries[i].Stream = streams.of(entries[i])
 			}
 			return emit(entries)
 		})
 }
 
 // Postgres writes every line of its log to stderr, so a line in its format
-// is an error only at a level that says so.
-var postgresLogLevel = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \S+ \S+ \[\d+\] ([A-Z0-9]+): `)
+// is an error only at a level that says so, and a DETAIL, HINT, CONTEXT or
+// STATEMENT line belongs to the line its backend logged before it.
+var postgresLogLine = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \S+ \S+ \[(\d+)\] ([A-Z0-9]+): `)
 
-func engineLogStream(e execution.ContainerLogEntry) execution.LogStream {
+type postgresStreams map[string]execution.LogStream
+
+func (last postgresStreams) of(e execution.ContainerLogEntry) execution.LogStream {
 	if e.Stream != execution.LogStderr {
 		return e.Stream
 	}
-	level := postgresLogLevel.FindStringSubmatch(e.Data)
-	if level == nil {
+	line := postgresLogLine.FindStringSubmatch(e.Data)
+	if line == nil {
 		return e.Stream
 	}
-	switch level[1] {
+	backend, level := line[1], line[2]
+	switch level {
 	case "ERROR", "FATAL", "PANIC":
-		return execution.LogStderr
+		last[backend] = execution.LogStderr
+	case "DETAIL", "HINT", "CONTEXT", "STATEMENT", "QUERY", "LOCATION":
+		if _, logged := last[backend]; !logged {
+			last[backend] = execution.LogStdout
+		}
+	default:
+		last[backend] = execution.LogStdout
 	}
-	return execution.LogStdout
+	return last[backend]
 }

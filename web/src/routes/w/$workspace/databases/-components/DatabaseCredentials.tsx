@@ -61,8 +61,6 @@ const HOLDS: Record<Schemas["DatabaseCredentialSecretHolds"], string> = {
   password: "Password",
 };
 
-const HOLDS_ORDER = ["password", "url", "read_url", "public_url", "public_read_url"];
-
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]";
 
@@ -172,8 +170,10 @@ function CredentialRow({
     mutationFn: () => deleteDatabaseCredential(workspace, database.id, credential.name),
     onSuccess: () => refreshDatabaseCredentials(queryClient, workspace, database.id),
   });
-  const urlSecret = database.public ? credential.url_secret : undefined;
-  const urlHolder = credential.secrets.find((secret) => secret.holds === "url")?.name;
+  const holder = (holds: Schemas["DatabaseCredentialSecretHolds"]) =>
+    credential.secrets.find((secret) => secret.holds === holds)?.name;
+  const urlSecret = holder("public_url");
+  const urlHolder = holder("url");
 
   return (
     <li aria-label={`Credential ${credential.name}`} className={`interactive-row ${ROW_GRID}`}>
@@ -187,9 +187,6 @@ function CredentialRow({
         <span className="font-mono truncate text-sm font-medium text-foreground">
           {credential.name}
         </span>
-        {credential.default && credential.name !== "default" ? (
-          <span className="shrink-0 text-2xs text-muted-foreground">Default</span>
-        ) : null}
         <span className="shrink-0 text-xs text-muted-foreground">
           {ACCESS[credential.access].label}
         </span>
@@ -232,6 +229,7 @@ function CredentialRow({
       </div>
       {open ? (
         <ul
+          key={credential.rotated_at}
           aria-label={`Connection details of ${credential.name}`}
           className="col-span-full min-w-0 space-y-1.5 py-2 pl-5"
         >
@@ -245,17 +243,15 @@ function CredentialRow({
               }
             />
           )}
-          {[...credential.secrets]
-            .sort((a, b) => HOLDS_ORDER.indexOf(a.holds) - HOLDS_ORDER.indexOf(b.holds))
-            .map((secret) => (
-              <ConnectionField
-                key={secret.name}
-                label={HOLDS[secret.holds]}
-                owner={credential.name}
-                secret={secret.name}
-                read={() => revealSecretValue(workspace, secret.name)}
-              />
-            ))}
+          {credential.secrets.map((secret) => (
+            <ConnectionField
+              key={secret.name}
+              label={HOLDS[secret.holds]}
+              owner={credential.name}
+              secret={secret.name}
+              read={() => revealSecretValue(workspace, secret.name)}
+            />
+          ))}
         </ul>
       ) : null}
       {credential.state === "failed" && credential.message ? (

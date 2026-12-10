@@ -15,6 +15,7 @@ import { openStreamResponse, stubFetch } from "@/test/fetch";
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
+import { stubScrollIntoView } from "@/test/scroll-into-view";
 
 import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
 import { Route as StorageRoute } from "../../storage/index";
@@ -26,10 +27,7 @@ import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 const fetchMock = stubFetch();
 beforeEach(() => {
   stubResizeObserver();
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: () => undefined,
-  });
+  stubScrollIntoView();
 });
 
 const gib = 1024 ** 3;
@@ -308,7 +306,6 @@ it.each([
     shown: replicated,
     credentials: [
       credential({
-        url_secret: "ORDERS_PUBLIC_URL",
         secrets: [
           { name: "ORDERS_URL", holds: "url" },
           { name: "ORDERS_PUBLIC_URL", holds: "public_url" },
@@ -335,7 +332,7 @@ it.each([
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const list = await screen.findByRole("list", { name: "Credentials" });
-  expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
+  expect(list).toHaveTextContent(/orders.*Admin.*ready/);
   expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
   expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
     shown().public === true,

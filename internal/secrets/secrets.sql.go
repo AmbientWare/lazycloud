@@ -65,7 +65,7 @@ func (q *Queries) InsertSecret(ctx context.Context, arg InsertSecretParams) (Ins
 	return i, err
 }
 
-const listSecrets = `-- name: ListSecrets :many
+const listUserSecrets = `-- name: ListUserSecrets :many
 select name, created_at, updated_at
 from secrets
 where workspace_id = $1 and name > $2 and not starts_with(name, $3::text)
@@ -73,22 +73,21 @@ order by name
 limit $4
 `
 
-type ListSecretsParams struct {
+type ListUserSecretsParams struct {
 	WorkspaceID    uuid.UUID
 	After          string
 	DatabasePrefix string
 	MaxRows        int32
 }
 
-type ListSecretsRow struct {
+type ListUserSecretsRow struct {
 	Name      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
-// A database's secrets are shown as its credentials.
-func (q *Queries) ListSecrets(ctx context.Context, arg ListSecretsParams) ([]ListSecretsRow, error) {
-	rows, err := q.db.Query(ctx, listSecrets,
+func (q *Queries) ListUserSecrets(ctx context.Context, arg ListUserSecretsParams) ([]ListUserSecretsRow, error) {
+	rows, err := q.db.Query(ctx, listUserSecrets,
 		arg.WorkspaceID,
 		arg.After,
 		arg.DatabasePrefix,
@@ -98,9 +97,9 @@ func (q *Queries) ListSecrets(ctx context.Context, arg ListSecretsParams) ([]Lis
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListSecretsRow
+	var items []ListUserSecretsRow
 	for rows.Next() {
-		var i ListSecretsRow
+		var i ListUserSecretsRow
 		if err := rows.Scan(&i.Name, &i.CreatedAt, &i.UpdatedAt); err != nil {
 			return nil, err
 		}

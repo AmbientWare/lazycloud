@@ -590,24 +590,6 @@ func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([
 	return items, nil
 }
 
-const lockDatabaseStandby = `-- name: LockDatabaseStandby :one
-select coalesce(root.primary_id <> node.id, false)::bool as standby
-from releases r
-join databases node on node.workload_id = r.workload_id and node.deleted_at is null
-join databases root on root.id = coalesce(node.replica_of, node.id)
-where r.id = $1
-for share of root
-`
-
-// A promotion holds the same row, so a container planned beside one is
-// billed by the role the node ends in.
-func (q *Queries) LockDatabaseStandby(ctx context.Context, releaseID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, lockDatabaseStandby, releaseID)
-	var standby bool
-	err := row.Scan(&standby)
-	return standby, err
-}
-
 const lockPodWorkload = `-- name: LockPodWorkload :one
 select w.id, w.kind, w.desired_state, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
@@ -1119,6 +1101,41 @@ type SetServeContainersRateClassParams struct {
 func (q *Queries) SetServeContainersRateClass(ctx context.Context, arg SetServeContainersRateClassParams) error {
 	_, err := q.db.Exec(ctx, setServeContainersRateClass, arg.RateClass, arg.WorkloadID)
 	return err
+}
+
+const settledDatabaseRoles = `-- name: SettledDatabaseRoles :many
+select r.id as release_id, coalesce(root.primary_id <> node.id, false)::bool as standby
+from releases r
+join databases node on node.workload_id = r.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id)
+where r.id = any($1::uuid[])
+order by root.id
+for share of root
+`
+
+type SettledDatabaseRolesRow struct {
+	ReleaseID uuid.UUID
+	Standby   bool
+}
+
+func (q *Queries) SettledDatabaseRoles(ctx context.Context, releaseIds []uuid.UUID) ([]SettledDatabaseRolesRow, error) {
+	rows, err := q.db.Query(ctx, settledDatabaseRoles, releaseIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SettledDatabaseRolesRow
+	for rows.Next() {
+		var i SettledDatabaseRolesRow
+		if err := rows.Scan(&i.ReleaseID, &i.Standby); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const stopPendingServeContainersOfWorkload = `-- name: StopPendingServeContainersOfWorkload :many

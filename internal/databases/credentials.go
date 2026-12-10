@@ -57,7 +57,6 @@ type Credential struct {
 	CreatedAt, RotatedAt                 time.Time
 }
 
-// CredentialSecret is a secret a credential has and what it holds.
 type CredentialSecret struct {
 	Name  string
 	Holds SecretHolds
@@ -468,7 +467,10 @@ func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRo
 		}
 		c.State, c.Message = credentialState(reports, row.Version, c.Username)
 		names := SecretsOf(db.Name, name)
-		c.Secrets = []CredentialSecret{{names.URL, HoldsURL}}
+		if names.Password != nil {
+			c.Secrets = append(c.Secrets, CredentialSecret{*names.Password, HoldsPassword})
+		}
+		c.Secrets = append(c.Secrets, CredentialSecret{names.URL, HoldsURL})
 		if db.HighAvailability {
 			c.Secrets = append(c.Secrets, CredentialSecret{names.ReadURL, HoldsReadURL})
 		}
@@ -479,9 +481,6 @@ func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRo
 				c.PublicReadURLSecret = &names.PublicReadURL
 				c.Secrets = append(c.Secrets, CredentialSecret{names.PublicReadURL, HoldsPublicReadURL})
 			}
-		}
-		if names.Password != nil {
-			c.Secrets = append(c.Secrets, CredentialSecret{*names.Password, HoldsPassword})
 		}
 		out[n] = c
 	}

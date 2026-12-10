@@ -309,7 +309,7 @@ func credentialOut(c databases.Credential) apitypes.DatabaseCredential {
 	}
 	return apitypes.DatabaseCredential{
 		Secrets: held,
-		Name: string(c.Name), Access: apitypes.DatabaseCredentialAccess(c.Access), Default: c.Default, Username: c.Username,
+		Name:    string(c.Name), Access: apitypes.DatabaseCredentialAccess(c.Access), Default: c.Default, Username: c.Username,
 		State: apitypes.DatabaseCredentialState(c.State), Message: pick.NilIfZero(c.Message),
 		UrlSecret: c.PublicURLSecret, ReadUrlSecret: c.PublicReadURLSecret, CreatedAt: c.CreatedAt, RotatedAt: c.RotatedAt,
 	}

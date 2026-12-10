@@ -4063,9 +4063,7 @@ class DatabaseCredential(APIModel):
     ]
     secrets: Annotated[
         list[DatabaseCredentialSecret],
-        Field(
-            description="Every secret the credential has now, the URL inside the workspace first."
-        ),
+        Field(description="Every secret the credential has now, in the order to show them."),
     ]
     username: Annotated[str, Field(description="The user the engine knows the credential by.")]
     state: DatabaseCredentialState

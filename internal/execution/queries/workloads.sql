@@ -170,14 +170,13 @@ where id in (
   and state in ('starting', 'ready')
 returning id, host_id;
 
--- name: LockDatabaseStandby :one
--- A promotion holds the same row, so a container planned beside one is
--- billed by the role the node ends in.
-select coalesce(root.primary_id <> node.id, false)::bool as standby
+-- name: SettledDatabaseRoles :many
+select r.id as release_id, coalesce(root.primary_id <> node.id, false)::bool as standby
 from releases r
 join databases node on node.workload_id = r.workload_id and node.deleted_at is null
 join databases root on root.id = coalesce(node.replica_of, node.id)
-where r.id = @release_id
+where r.id = any(@release_ids::uuid[])
+order by root.id
 for share of root;
 
 -- name: SetServeContainersRateClass :exec

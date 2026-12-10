@@ -590,10 +590,13 @@ func TestADatabasesEngineOutputAndMetricsAreReadable(t *testing.T) {
 		"Server initialized\n",
 		"2026-12-10 16:58:14.406 UTC [110] LOG:  checkpoint starting: time\n",
 		"2026-12-10 16:58:15.001 UTC [212] FATAL:  password authentication failed for user \"reader\"\n",
+		"2026-12-10 16:58:15.001 UTC [212] DETAIL:  Connection matched file \"pg_hba.conf\" line 3\n",
+		"2026-12-10 16:58:15.200 UTC [110] DETAIL:  wrote 12 buffers\n",
 		"Ready to accept connections\n",
 	}
-	wrote := []execution.LogStream{execution.LogStdout, execution.LogStderr, execution.LogStderr, execution.LogStdout}
-	reads := []execution.LogStream{execution.LogStdout, execution.LogStdout, execution.LogStderr, execution.LogStdout}
+	out, bad := execution.LogStdout, execution.LogStderr
+	wrote := []execution.LogStream{out, bad, bad, bad, bad, out}
+	reads := []execution.LogStream{out, out, bad, bad, out, out}
 	logged := make([]execution.ContainerLogLine, len(lines))
 	for n, line := range lines {
 		logged[n] = execution.ContainerLogLine{LogLine: execution.LogLine{Stream: wrote[n], Data: line, Time: time.Now()}}

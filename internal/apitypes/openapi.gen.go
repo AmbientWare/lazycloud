@@ -3921,7 +3921,7 @@ type DatabaseCredential struct {
 	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
 	RotatedAt     time.Time `json:"rotated_at"`
 
-	// Secrets Every secret the credential has now, the URL inside the workspace first.
+	// Secrets Every secret the credential has now, in the order to show them.
 	Secrets []DatabaseCredentialSecret `json:"secrets"`
 
 	// State applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.

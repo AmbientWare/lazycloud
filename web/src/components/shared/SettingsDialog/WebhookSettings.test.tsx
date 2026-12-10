@@ -1,23 +1,18 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { WorkspaceContext } from "@/lib/workspace-context";
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
+import { stubScrollIntoView } from "@/test/scroll-into-view";
 
 import { WebhookSettings } from "./WebhookSettings";
 
 const workspaceValue = workspace("workspace-1", "acme");
 
 it("creates a webhook with the address, events and apps the form shows", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: () => undefined,
-  });
-  onTestFinished(() => {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-  });
+  stubScrollIntoView();
   stubResizeObserver();
   const created: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

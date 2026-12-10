@@ -6320,7 +6320,7 @@ components:
           description: The database's first user; it is rotated and never deleted.
           type: boolean
         secrets:
-          description: Every secret the credential has now, the URL inside the workspace first.
+          description: Every secret the credential has now, in the order to show them.
           type: array
           items: { $ref: "#/components/schemas/DatabaseCredentialSecret" }
         username:

@@ -33,14 +33,41 @@ import (
 //
 // Containers above the count drain, idle ones first.
 func (e *Execution) PlanPods(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
+	var standby map[uuid.UUID]bool
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PodReleasesRow, error) {
-			return q.PodReleases(ctx, PodReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
+			rows, err := q.PodReleases(ctx, PodReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
+			if err != nil {
+				return nil, err
+			}
+			var starting []uuid.UUID
+			for _, row := range rows {
+				if row.Database && podStarts(row) {
+					starting = append(starting, row.ReleaseShape.ID)
+				}
+			}
+			roles, err := q.SettledDatabaseRoles(ctx, starting)
+			if err != nil {
+				return nil, fmt.Errorf("settle the roles of database releases: %w", err)
+			}
+			standby = make(map[uuid.UUID]bool, len(roles))
+			for _, role := range roles {
+				standby[role.ReleaseID] = role.Standby
+			}
+			return rows, nil
 		},
-		func(r PodReleasesRow) ReleaseShape { return r.ReleaseShape }, e.planPod)
+		func(r PodReleasesRow) ReleaseShape { return r.ReleaseShape },
+		func(ctx context.Context, tx pgx.Tx, row PodReleasesRow, plan *releasePlan) error {
+			return e.planPod(ctx, tx, row, standby, plan)
+		})
 }
 
-func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, plan *releasePlan) error {
+func podStarts(row PodReleasesRow) bool {
+	active := int(row.Pending + row.Starting + row.Ready)
+	return active < podDesired(row, active) && (!row.Database || int(row.WorkloadLive) <= active)
+}
+
+func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, standby map[uuid.UUID]bool, plan *releasePlan) error {
 	shape := row.ReleaseShape
 	if shape.CpuMillis <= 0 || shape.MemoryBytes <= 0 {
 		return errors.New("release spec has no resources")
@@ -48,19 +75,16 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 	active := int(row.Pending + row.Starting + row.Ready)
 	desired := podDesired(row, active)
 	if active < desired {
-		if row.Database && int(row.WorkloadLive) > active {
+		if !podStarts(row) {
 			return nil
 		}
 		create := shape.create(row.WorkspaceID, 1)
 		if row.Database {
-			standby, err := e.queries.WithTx(tx).LockDatabaseStandby(ctx, shape.ID)
-			if errors.Is(err, pgx.ErrNoRows) {
+			role, live := standby[shape.ID]
+			if !live {
 				return nil
 			}
-			if err != nil {
-				return fmt.Errorf("lock the role of database release %s: %w", shape.ID, err)
-			}
-			create.RateClass = string(billing.DatabaseClass(standby))
+			create.RateClass = string(billing.DatabaseClass(role))
 		}
 		if !row.AlwaysOn {
 			create.KeepWarmSeconds = new(row.KeepWarmSeconds)

@@ -46,8 +46,6 @@ class DatabaseUnavailableError(DatabaseOperationError):
 
 
 class DatabaseNotListedError(DatabaseOperationError):
-    """Raised when code reads a database value its workload was not given."""
-
     def __init__(self, secret: str, listing: str) -> None:
         self.secret = secret
         super().__init__(f"{secret} is not set: list {listing} in this workload's databases=")
