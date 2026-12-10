@@ -151,6 +151,13 @@ then `get` shows the sync state `solo`, the primary commits alone, and the
 standby isn't promoted. A primary that fails in that state comes back on a new
 machine with the same disk, the way a database without high availability does.
 
+The primary always runs on a machine that isn't preempted. The standby may
+run on preemptible capacity (AWS Spot), which is why it costs half as much.
+When AWS takes that machine back, LazyCloud starts the standby again on
+another one with the same disk, and the primary keeps serving meanwhile. A
+standby promoted while it was on preemptible capacity hands over to a
+machine that isn't once the other node has caught up.
+
 ### Read from the standby
 
 The standby serves reads. A workload that lists a
@@ -311,14 +318,16 @@ default disk. It also says whether your workspace can have a database, and
 why not when it can't.
 
 `db.resize("medium")` or `lazycloud database resize` moves a database to
-another size, which restarts its engine. `db.grow("50Gi")` or
+another size, which restarts its engine. With high availability the standby
+moves first and then takes over, so connections drop once. `db.grow("50Gi")` or
 `lazycloud database grow` enlarges the disk while the database runs. A disk
 never shrinks.
 
 ## What you get
 
-- The CPU, memory and disk IO of its size, on a machine that isn't preempted.
-  The database runs until you stop it, and `stop` keeps its disk and backups.
+- The CPU, memory and disk IO of its size, with the primary on a machine that
+  isn't preempted. The database runs until you stop it, and `stop` keeps its
+  disk and backups.
 - A backup every day and one whenever you ask. See
   [Backups and restore](#backups-and-restore).
 - The engine's output through `lazycloud database logs` and on the database's
@@ -391,11 +400,12 @@ same way, and the [CLI reference](/cli/databases) lists the matching commands.
 
 A database bills the CPU and memory of its size at the base compute rate
 while it runs, plus its disk and its backup storage.
-[Plans and pricing](/platform/plans#compute-pricing) has the rates. A database
-is always placed in one region and never preempted, and neither adds a
-multiplier. With high availability the standby bills at half that rate, and
-its disk at the full storage rate, so the compute costs one and a half times
-as much.
+The [pricing page](https://lazycloud.dev/pricing) lists the rates under
+Managed databases, and [Plans and pricing](/platform/plans#compute-pricing)
+explains them. A database is always placed in one region and its primary is
+never preempted, and neither adds a multiplier. With high availability the
+standby bills at half that rate, and its disk at the full storage rate, so
+the compute costs one and a half times as much.
 
 `uv run lazycloud database options` and the dashboard's size picker show what
 each size costs over a 730-hour month, with and without high availability.
@@ -410,10 +420,9 @@ A managed database here keeps a daily backup and has no point-in-time
 recovery. High availability covers a failed machine, disk or zone. It doesn't cover a
 mistake such as a dropped table, which the standby copies too, and then the
 latest backup is what remains, and it can be a day old.
-PlanetScale runs Postgres and Redis Cloud runs Redis with point-in-time
-recovery. The connection URL they give
-you goes in a secret, and each workload that lists the secret reads it from
-its environment:
+A database service with point-in-time recovery fits that data. The
+connection URL it gives you goes in a secret, and each workload that lists
+the secret reads it from its environment:
 
 ```python
 import os
