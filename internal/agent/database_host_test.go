@@ -3,7 +3,6 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,12 +15,12 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func dockerExec(t *testing.T, id string, script string) (string, error) {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "docker", "exec", dockerName(id), "sh", "-c", script).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	return testkit.Docker(t, "exec", dockerName(id), "sh", "-c", script)
 }
 
 func asEngine(script string) string {
@@ -31,14 +30,8 @@ func asEngine(script string) string {
 // volumeImage is the test image declaring volumes, as engine images do.
 func volumeImage(t *testing.T) string {
 	t.Helper()
-	tag := "lazycloud-agent-test-volumes:" + strconv.Itoa(os.Getpid())
-	build := exec.CommandContext(t.Context(), "docker", "build", "-q", "-t", tag, "-")
-	build.Stdin = strings.NewReader("FROM " + copyOf(t, testImage) + "\nVOLUME /declared /var/declared/\n")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the image with volumes: %v: %s", err, out)
-	}
-	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rmi", "-f", tag).Run() })
-	return tag
+	return builtImage(t, "lazycloud-agent-test-volumes:"+strconv.Itoa(os.Getpid()),
+		"FROM "+copyOf(t, testImage)+"\nVOLUME /declared /var/declared/\n")
 }
 
 // The capability mask of hostproto.DatabaseCapabilities: CHOWN, DAC_OVERRIDE,

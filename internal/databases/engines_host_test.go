@@ -3,7 +3,6 @@
 package databases
 
 import (
-	"context"
 	"crypto/rand"
 	"fmt"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -62,30 +60,6 @@ type engineNode struct {
 	standby, durable bool
 }
 
-func dockerRun(ctx context.Context, stdin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
-
-func (b *engineBox) docker(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(b.t.Context()), 3*time.Minute)
-	defer cancel()
-	return dockerRun(ctx, "", args...)
-}
-
-func (b *engineBox) mustDocker(args ...string) string {
-	b.t.Helper()
-	out, err := b.docker(args...)
-	if err != nil {
-		b.t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
-	}
-	return out
-}
-
 func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -97,12 +71,12 @@ func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	}
 	b := &engineBox{t: t, e: e, prefix: "dbpriv-" + strings.ToLower(rand.Text()[:8]), password: rand.Text()}
 	b.replication = replicationPassword([]byte(b.password))
-	if _, err := b.docker("image", "inspect", e.image); err != nil {
-		b.mustDocker("pull", e.image)
+	if _, err := testkit.Docker(b.t, "image", "inspect", e.image); err != nil {
+		testkit.MustDocker(b.t, "pull", e.image)
 	}
 	b.network = b.prefix + "-net"
-	b.mustDocker("network", "create", b.network)
-	t.Cleanup(func() { _, _ = b.docker("network", "rm", b.network) })
+	testkit.MustDocker(b.t, "network", "create", b.network)
+	t.Cleanup(func() { _, _ = testkit.Docker(b.t, "network", "rm", b.network) })
 	b.dir = t.TempDir()
 	dir := b.dir
 	b.passwd, b.group = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
@@ -163,12 +137,12 @@ func (b *engineBox) dropCredential(name string) {
 
 func (b *engineBox) node(suffix string) *engineNode {
 	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, durable: true}
-	b.mustDocker("volume", "create", n.volume)
+	testkit.MustDocker(b.t, "volume", "create", n.volume)
 	b.t.Cleanup(func() {
-		_, _ = b.docker("rm", "-f", n.name+"-fwd", n.name)
-		_, _ = b.docker("volume", "rm", "-f", n.volume)
+		_, _ = testkit.Docker(b.t, "rm", "-f", n.name+"-fwd", n.name)
+		_, _ = testkit.Docker(b.t, "volume", "rm", "-f", n.volume)
 	})
-	b.mustDocker("run", "--rm", "--name", n.name+"-format", "-v", n.volume+":/volume", "--entrypoint", "mkdir", b.e.image, "-m", "0700", "/volume/data")
+	testkit.MustDocker(b.t, "run", "--rm", "--name", n.name+"-format", "-v", n.volume+":/volume", "--entrypoint", "mkdir", b.e.image, "-m", "0700", "/volume/data")
 	return n
 }
 
@@ -221,7 +195,7 @@ func (n *engineNode) run() {
 	t.Helper()
 	n.stop()
 	command := n.b.e.start(n.durable)
-	declared := n.b.mustDocker("image", "inspect", "-f", "{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}", n.b.e.image)
+	declared := testkit.MustDocker(n.b.t, "image", "inspect", "-f", "{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}", n.b.e.image)
 	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
 		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
 		"-v", filepath.Join(n.b.dir, "tools") + ":" + toolsDir + ":ro",
@@ -239,20 +213,20 @@ func (n *engineNode) run() {
 	}
 	args = append(append(args, envFlags(n.env())...), "-v", secrets+":/run/lazycloud-secrets:ro", "--entrypoint", "sh", n.b.e.image,
 		"-c", `exec "$0" -c "$1" < /run/lazycloud-secrets`, command[0], command[2])
-	n.b.mustDocker(args...)
+	testkit.MustDocker(n.b.t, args...)
 	n.await("the engine to listen", func() error {
 		if out, err := n.root("grep -q ':" + strings.ToUpper(strconv.FormatInt(int64(n.b.e.port), 16)) + " ' /proc/net/tcp"); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
 		}
 		return nil
 	})
-	n.b.mustDocker("run", "-d", "--name", n.name+"-fwd", "--network", "container:"+n.name, "--entrypoint", "perl", n.b.e.image,
+	testkit.MustDocker(n.b.t, "run", "-d", "--name", n.name+"-fwd", "--network", "container:"+n.name, "--entrypoint", "perl", n.b.e.image,
 		"-e", forwarder, strconv.Itoa(n.b.e.port+10000), strconv.Itoa(n.b.e.port))
 	n.await("status to answer", func() error { _, err := n.status(); return err })
 }
 
 func (n *engineNode) stop() {
-	_, _ = n.b.docker("rm", "-f", n.name+"-fwd", n.name)
+	_, _ = testkit.Docker(n.b.t, "rm", "-f", n.name+"-fwd", n.name)
 }
 
 func (n *engineNode) await(what string, check func() error) {
@@ -262,7 +236,7 @@ func (n *engineNode) await(what string, check func() error) {
 	met := false
 	defer func() {
 		if !met {
-			logs, _ := n.b.docker("logs", "--tail", "60", n.name)
+			logs, _ := testkit.Docker(n.b.t, "logs", "--tail", "60", n.name)
 			t.Logf("%s: waiting for %s: %v\n%s", n.name, what, err, logs)
 		}
 	}()
@@ -270,7 +244,7 @@ func (n *engineNode) await(what string, check func() error) {
 		if err = check(); err == nil {
 			return true
 		}
-		if running, _ := n.b.docker("inspect", "-f", "{{.State.Running}}", n.name); running != "true" {
+		if running, _ := testkit.Docker(n.b.t, "inspect", "-f", "{{.State.Running}}", n.name); running != "true" {
 			t.Fatalf("%s stopped running", n.name)
 		}
 		return false
@@ -280,7 +254,7 @@ func (n *engineNode) await(what string, check func() error) {
 
 func (n *engineNode) execAs(user string, env []string, args ...string) (string, error) {
 	full := append([]string{"exec", "-u", user}, envFlags(env)...)
-	return n.b.docker(append(append(full, n.name), args...)...)
+	return testkit.Docker(n.b.t, append(append(full, n.name), args...)...)
 }
 
 func (n *engineNode) runtime() Runtime {
@@ -292,11 +266,9 @@ func (n *engineNode) runtime() Runtime {
 }
 
 func (n *engineNode) platform(command []string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(n.b.t.Context()), 3*time.Minute)
-	defer cancel()
 	args := append(append([]string{"exec", "-i", "-u", strconv.Itoa(int(PlatformUID))}, envFlags(n.env())...), n.name)
 	recorded := []string{command[0], command[1], "PATH=" + toolsDir + ":$PATH\n" + command[2]}
-	return dockerRun(ctx, n.secrets(), append(args, recorded...)...)
+	return testkit.DockerWithInput(n.b.t, n.secrets(), append(args, recorded...)...)
 }
 
 // Status and apply find psql and valkey-cli in toolsDir, where each call
@@ -387,7 +359,7 @@ func (n *engineNode) checkIdentities(enginePID string) {
 	if out, err := n.root("stat -c %u /proc/" + enginePID); err != nil || out != engine {
 		t.Fatalf("the engine runs as %q (%v), want %s", out, err, engine)
 	}
-	if out, err := n.b.docker("exec", "-d", "-u", platform, "-e", "LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+n.b.password, n.name, "sleep", "120"); err != nil {
+	if out, err := testkit.Docker(n.b.t, "exec", "-d", "-u", platform, "-e", "LAZYCLOUD_DATABASE_ENGINE_PASSWORD="+n.b.password, n.name, "sleep", "120"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	pid, err := n.root(`for p in /proc/[0-9]*; do [ "$(stat -c %u "$p")" = ` + platform + ` ] && grep -q sleep "$p/cmdline" && echo "${p#/proc/}" && break; done`)
@@ -412,7 +384,7 @@ func (n *engineNode) checkIdentities(enginePID string) {
 }
 
 func (n *engineNode) psql(user, password, db, sql string) (string, error) {
-	return n.b.docker("exec", "-i", "-e", "PGPASSWORD="+password, n.name, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+	return testkit.Docker(n.b.t, "exec", "-i", "-e", "PGPASSWORD="+password, n.name, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
 		fmt.Sprintf("host=127.0.0.1 port=%d user=%s dbname=%s connect_timeout=5", n.b.e.port, user, db), "-c", sql)
 }
 
@@ -431,7 +403,7 @@ func (n *engineNode) mustAs(name, db, sql string) string {
 
 func (n *engineNode) platformSQL(db, sql string) string {
 	n.b.t.Helper()
-	out, err := n.b.docker("exec", "-u", strconv.Itoa(int(PlatformUID)), "-e", "PGPASSWORD="+n.b.password, n.name, "psql", "-XAtq",
+	out, err := testkit.Docker(n.b.t, "exec", "-u", strconv.Itoa(int(PlatformUID)), "-e", "PGPASSWORD="+n.b.password, n.name, "psql", "-XAtq",
 		"-v", "ON_ERROR_STOP=1", fmt.Sprintf("host=%s port=%d user=%s dbname=%s", postgresSocket, n.b.e.port, engineUser, db), "-c", sql)
 	if err != nil {
 		n.b.t.Fatalf("platform %q: %v: %s", sql, err, out)
@@ -483,7 +455,7 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		if out, err := first.as("reporting", "postgres", "insert into shop.orders (total) values (1)"); err == nil {
 			t.Errorf("read_only wrote: %s", out)
 		}
-		dump, err := b.docker("exec", "-e", "PGPASSWORD="+b.credential("postgres").password, first.name, "pg_dump",
+		dump, err := testkit.Docker(b.t, "exec", "-e", "PGPASSWORD="+b.credential("postgres").password, first.name, "pg_dump",
 			"host=127.0.0.1 port=5432 user=postgres dbname=postgres")
 		if err != nil || !strings.Contains(dump, "CREATE TABLE shop.orders") {
 			t.Fatalf("pg_dump: %v: %.400s", err, dump)
@@ -696,7 +668,7 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		if out := second.platformSQL("app", "select tableowner from pg_tables where tablename = 'kept'"); out != "postgres" {
 			t.Errorf("the deleted credential's table is owned by %s, want postgres", out)
 		}
-		logs, _ := b.docker("logs", first.name)
+		logs, _ := testkit.Docker(b.t, "logs", first.name)
 		t.Logf("the old primary rejoined: %s", lastLines(logs, "lazycloud:", 3))
 	})
 
@@ -746,7 +718,7 @@ func lastLines(logs, containing string, n int) string {
 
 func (n *engineNode) cli(user, password string, args ...string) (string, error) {
 	full := []string{"exec", "-e", "VALKEYCLI_AUTH=" + password, n.name, "valkey-cli", "-e", "--user", user, "-h", "127.0.0.1", "-p", strconv.Itoa(n.b.e.port)}
-	return n.b.docker(append(full, args...)...)
+	return testkit.Docker(n.b.t, append(full, args...)...)
 }
 
 func (n *engineNode) valkeyAs(name string, args ...string) (string, error) {
