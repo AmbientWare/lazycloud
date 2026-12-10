@@ -21,7 +21,7 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 	}
 	out := GetDatabaseOptions200JSONResponse{
 		Available: options.Unavailable == nil,
-		Sizes:     make([]apitypes.DatabaseSize, len(options.Sizes)),
+		Sizes:     databaseSizesOut(options.Sizes),
 		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
 		Volume: apitypes.DatabaseVolumeOptions{
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
@@ -30,16 +30,21 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 	if u := options.Unavailable; u != nil {
 		out.UnavailableReason, out.UnavailableMessage = new(apitypes.DatabaseUnavailableReason(u.Reason)), &u.Message
 	}
-	for n, size := range options.Sizes {
-		out.Sizes[n] = apitypes.DatabaseSize{
-			Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.MemoryBytes,
-			MonthlyNanos: size.MonthlyNanos, HighAvailabilityMonthlyNanos: size.HighAvailabilityMonthlyNanos,
-		}
-	}
 	for n, e := range options.Engines {
 		out.Engines[n] = apitypes.DatabaseEngineOption{Engine: e.Engine, MajorVersion: e.MajorVersion, Port: e.Port}
 	}
 	return out, nil
+}
+
+func databaseSizesOut(sizes []databases.SizeOption) []apitypes.DatabaseSize {
+	out := make([]apitypes.DatabaseSize, len(sizes))
+	for n, size := range sizes {
+		out[n] = apitypes.DatabaseSize{
+			Name: size.Name, CpuMillis: int(size.CPUMillis), MemoryBytes: size.MemoryBytes,
+			MonthlyNanos: size.MonthlyNanos, HighAvailabilityMonthlyNanos: size.HighAvailabilityMonthlyNanos,
+		}
+	}
+	return out
 }
 
 func (s *server) ListDatabases(ctx context.Context, req ListDatabasesRequestObject) (ListDatabasesResponseObject, error) {

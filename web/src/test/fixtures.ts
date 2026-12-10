@@ -139,6 +139,7 @@ export function pricingCatalog(
     gpu_rates: [],
     placement_rates: [],
     database_rates: [],
+    database_sizes: [],
     platform_rate: {
       nanos_per_egress_gib: 0,
       nanos_per_volume_gib_month: 50_000_000,

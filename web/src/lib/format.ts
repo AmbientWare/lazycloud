@@ -158,6 +158,16 @@ export function formatCpu(millicores: number): string {
   return `${Number((millicores / 1000).toFixed(3))} CPU`;
 }
 
+export function formatCompute({
+  cpu_millis,
+  memory_bytes,
+}: {
+  cpu_millis: number;
+  memory_bytes: number;
+}): string {
+  return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
+}
+
 export function resourceAllocation(
   request: number,
   limit: number | null | undefined,

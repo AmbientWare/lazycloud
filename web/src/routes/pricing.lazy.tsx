@@ -10,6 +10,7 @@ import { countLabel } from "@/lib/format";
 import { formatCostNanos, formatWholeDollars } from "@/lib/money";
 import { pricingCatalogQueryOptions } from "@/lib/queries/pricing";
 
+import { DatabasePrices } from "./-marketing/DatabasePrices";
 import { MarketingLayout } from "./-marketing/MarketingLayout";
 import { MarketingReveal } from "./-marketing/MarketingReveal";
 import {
@@ -157,6 +158,22 @@ function MarketingPricing() {
             </a>
           </MarketingCard>
         </MarketingHero>
+
+        {catalog && catalog.database_sizes.length > 0 ? (
+          <section className="border-b border-border bg-background py-6">
+            <div className={shell}>
+              <MarketingReveal className="mb-5 max-w-2xl">
+                <h2 className="text-heading text-balance">Managed Postgres and Valkey</h2>
+              </MarketingReveal>
+              <MarketingReveal className="max-w-3xl" delay={100}>
+                <DatabasePrices
+                  sizes={catalog.database_sizes}
+                  monthHours={catalog.database_rates[0].month_hours}
+                />
+              </MarketingReveal>
+            </div>
+          </section>
+        ) : null}
 
         <section
           className="pricing-plans border-b border-border bg-background-subtle py-6"

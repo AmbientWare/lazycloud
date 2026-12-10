@@ -3763,6 +3763,10 @@ class PricingCatalog(APIModel):
         list[DatabaseRate],
         Field(description="Empty at an instant before databases had their own rates."),
     ]
+    database_sizes: Annotated[
+        list[DatabaseSize],
+        Field(description="Smallest first, on the platform's fleet; empty when database_rates is."),
+    ]
     credit_purchase: CreditPurchaseTerms
 
 

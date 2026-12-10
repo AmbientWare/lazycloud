@@ -1,7 +1,8 @@
 import { RadioOption } from "@/components/shared/RadioOption";
 import type { Schemas } from "@/lib/api/client";
+import { formatCompute } from "@/lib/format";
 
-import { computeLabel, monthlyPrice } from "./database-labels";
+import { monthlyPrice } from "./database-labels";
 
 export function DatabaseSizeOptions({
   sizes,
@@ -24,7 +25,7 @@ export function DatabaseSizeOptions({
             selected={value === size.name}
             onSelect={() => onChange(size.name)}
             title={<span className="font-mono">{size.name}</span>}
-            detail={computeLabel(size)}
+            detail={formatCompute(size)}
             aside={
               <>
                 <span className="font-mono text-foreground">

@@ -184,6 +184,9 @@ func TestADatabaseSizesMonthlyPricesAreItsNodesPublishedRatesOverTheMonth(t *tes
 						primary.RateClass, standby.RateClass)
 				}
 			}
+			if sizes := e.databaseOptions().Sizes; c.owner == apitypes.PlatformFleet && !slices.Equal(catalog.DatabaseSizes, sizes) {
+				t.Errorf("the pricing catalog lists sizes %+v, want the workspace's %+v", catalog.DatabaseSizes, sizes)
+			}
 		})
 	}
 }

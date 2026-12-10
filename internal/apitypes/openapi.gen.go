@@ -5427,7 +5427,10 @@ type PricingCatalog struct {
 	Currency                           string              `json:"currency"`
 
 	// DatabaseRates Empty at an instant before databases had their own rates.
-	DatabaseRates           []DatabaseRate `json:"database_rates"`
+	DatabaseRates []DatabaseRate `json:"database_rates"`
+
+	// DatabaseSizes Smallest first, on the platform's fleet; empty when database_rates is.
+	DatabaseSizes           []DatabaseSize `json:"database_sizes"`
 	DiskRate                *DiskRate      `json:"disk_rate,omitempty"`
 	GpuRates                []GpuRate      `json:"gpu_rates"`
 	MeteredRatesEffectiveAt time.Time      `json:"metered_rates_effective_at"`

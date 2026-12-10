@@ -8752,6 +8752,7 @@ components:
         - platform_rate
         - placement_rates
         - database_rates
+        - database_sizes
         - credit_purchase
       properties:
         trial: { $ref: "#/components/schemas/TrialTerms" }
@@ -8780,6 +8781,10 @@ components:
           description: Empty at an instant before databases had their own rates.
           type: array
           items: { $ref: "#/components/schemas/DatabaseRate" }
+        database_sizes:
+          description: Smallest first, on the platform's fleet; empty when database_rates is.
+          type: array
+          items: { $ref: "#/components/schemas/DatabaseSize" }
         credit_purchase: { $ref: "#/components/schemas/CreditPurchaseTerms" }
 
     BillingStatus:

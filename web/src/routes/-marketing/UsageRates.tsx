@@ -23,8 +23,6 @@ type RateLine = {
 export type RateGroup = {
   heading?: string;
   lines: readonly RateLine[];
-  /** One sentence under the lines, for what they add up to. */
-  footnote?: string;
 };
 
 function perLabel(meter: Meter): string {
@@ -99,8 +97,6 @@ export function databaseGroups(
   if (!primary || !shape) return [];
   const standby = fleetShape(rates.find((rate) => rate.standby));
   const per = perLabel(meter);
-  const month = (nanosPerHour: number) =>
-    formatCostNanos(nanosPerHour * primary.month_hours, "USD", 2);
   return [
     {
       heading: "Managed databases",
@@ -127,7 +123,6 @@ export function databaseGroups(
             ]
           : []),
       ],
-      footnote: `A database that runs all month costs ${month(shape.nanos_per_cpu_hour)} per CPU and ${month(shape.nanos_per_memory_gib_hour)} per GiB of memory.`,
     },
   ];
 }
@@ -163,9 +158,6 @@ export function RateList({ groups }: { groups: readonly RateGroup[] }) {
               </div>
             ))}
           </dl>
-          {group.footnote ? (
-            <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">{group.footnote}</p>
-          ) : null}
         </MarketingCard>
       ))}
     </div>

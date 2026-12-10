@@ -1,5 +1,4 @@
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes, formatCpu } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
@@ -45,13 +44,6 @@ export function engineLabel({
   major_version,
 }: Pick<Schemas["Database"], "engine" | "major_version">): string {
   return `${ENGINE_LABELS[engine]} ${major_version}`;
-}
-
-export function computeLabel({
-  cpu_millis,
-  memory_bytes,
-}: Pick<Schemas["DatabaseSize"], "cpu_millis" | "memory_bytes">): string {
-  return `${formatCpu(cpu_millis)}, ${formatBytes(memory_bytes)}`;
 }
 
 type SizePrices = Pick<

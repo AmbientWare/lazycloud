@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/table";
 import type { Schemas } from "@/lib/api/client";
 import { Notice } from "@/components/shared/Notice";
+import { formatCompute } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   databaseBackupsQueryOptions,
@@ -25,7 +26,7 @@ import {
 } from "@/lib/queries/databases";
 
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
-import { computeLabel, diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
+import { diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
 
 export function DatabaseList({ workspace }: { workspace: string }) {
   const query = useQuery(databasesQueryOptions(workspace));
@@ -120,7 +121,7 @@ function DatabaseRow({
       <TableCell>
         <span className="font-mono text-foreground">{database.size}</span>
         <span className="mt-0.5 block text-2xs text-muted-foreground">
-          {computeLabel(database)}
+          {formatCompute(database)}
         </span>
       </TableCell>
       <TableCell

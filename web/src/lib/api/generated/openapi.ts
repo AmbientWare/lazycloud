@@ -6581,6 +6581,8 @@ export interface components {
             placement_rates: components["schemas"]["PlacementRate"][];
             /** @description Empty at an instant before databases had their own rates. */
             database_rates: components["schemas"]["DatabaseRate"][];
+            /** @description Smallest first, on the platform's fleet; empty when database_rates is. */
+            database_sizes: components["schemas"]["DatabaseSize"][];
             credit_purchase: components["schemas"]["CreditPurchaseTerms"];
         };
         /**

@@ -83,8 +83,8 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 	return out, nil
 }
 
-// sizeOptions prices each size at the rates in force now for whoever owns
-// the hosts the workspace's databases run on.
+// sizeOptions prices each size for whoever owns the hosts the workspace's
+// databases run on.
 func (d *Databases) sizeOptions(ctx context.Context, workspace identity.WorkspaceID) ([]SizeOption, error) {
 	owner := billing.OwnerPlatformFleet
 	switch connection, err := d.queries.WorkspaceConnection(ctx, uuid.UUID(workspace)); {
@@ -95,15 +95,28 @@ func (d *Databases) sizeOptions(ctx context.Context, workspace identity.Workspac
 	case connection != nil:
 		owner = billing.OwnerConnectedCloud
 	}
-	now := time.Now()
+	return SizePrices(time.Now(), owner)
+}
+
+// SizePrices prices each size, smallest first, at the rates in force at t
+// on owner's hosts. It is empty at a t before databases had their own
+// rates.
+func SizePrices(t time.Time, owner billing.BillingOwner) ([]SizeOption, error) {
+	priced, err := billing.DatabasesPriced(t)
+	if err != nil {
+		return nil, apitypes.Invalid("%s", err)
+	}
+	if !priced {
+		return []SizeOption{}, nil
+	}
 	sizes := compute.DatabaseSizes()
 	out := make([]SizeOption, len(sizes))
 	for n, size := range sizes {
-		primary, err := billing.DatabaseMonthNanos(now, owner, false, size.CPUMillis, size.MemoryBytes)
+		primary, err := billing.DatabaseMonthNanos(t, owner, false, size.CPUMillis, size.MemoryBytes)
 		if err != nil {
 			return nil, err
 		}
-		standby, err := billing.DatabaseMonthNanos(now, owner, true, size.CPUMillis, size.MemoryBytes)
+		standby, err := billing.DatabaseMonthNanos(t, owner, true, size.CPUMillis, size.MemoryBytes)
 		if err != nil {
 			return nil, err
 		}

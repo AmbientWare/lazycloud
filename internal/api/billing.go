@@ -11,14 +11,21 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
+	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 func (s *server) GetPricing(_ context.Context, req GetPricingRequestObject) (GetPricingResponseObject, error) {
-	catalog, err := s.owners.Billing.Catalog(pick.Or(req.Params.At, time.Now()))
+	at := pick.Or(req.Params.At, time.Now())
+	catalog, err := s.owners.Billing.Catalog(at)
 	if err != nil {
 		return nil, err
 	}
+	sizes, err := databases.SizePrices(at, billing.OwnerPlatformFleet)
+	if err != nil {
+		return nil, err
+	}
+	catalog.DatabaseSizes = databaseSizesOut(sizes)
 	cache := "public, max-age=300"
 	return GetPricing200JSONResponse{Body: catalog, Headers: GetPricing200ResponseHeaders{CacheControl: &cache}}, nil
 }

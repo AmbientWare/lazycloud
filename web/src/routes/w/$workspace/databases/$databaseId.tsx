@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatCompute } from "@/lib/format";
 import {
   createDatabaseBackup,
   databaseBackupsQueryOptions,
@@ -42,12 +42,7 @@ import {
   PublicAddressDialog,
   ResizeDatabaseDialog,
 } from "./-components/DatabaseDialogs";
-import {
-  computeLabel,
-  diskLabel,
-  engineLabel,
-  statusReasonLabel,
-} from "./-components/database-labels";
+import { diskLabel, engineLabel, statusReasonLabel } from "./-components/database-labels";
 
 type Database = Schemas["Database"];
 
@@ -294,7 +289,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
         }
       >
         <span className="font-mono">{database.size}</span>
-        <span className="ml-2 text-muted-foreground">{computeLabel(database)}</span>
+        <span className="ml-2 text-muted-foreground">{formatCompute(database)}</span>
       </FactRow>
       <FactRow
         label="Disk"
