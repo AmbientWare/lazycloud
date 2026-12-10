@@ -198,8 +198,18 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		DatabaseHost:          a.cfg.DatabaseHost,
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,
-		Features:              []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY},
+		Features:              a.features(),
 	}}}, exited
+}
+
+// features names database identity only on a database host. Run opens no
+// session there unless remapCheck passed, so the feature means this host's
+// Docker runs each engine as its own unprivileged host id.
+func (a *Agent) features() []hostproto.AgentFeature {
+	if !a.cfg.DatabaseHost {
+		return nil
+	}
+	return []hostproto.AgentFeature{hostproto.AgentFeature_AGENT_FEATURE_DATABASE_IDENTITY}
 }
 
 func (a *Agent) report(m *hostproto.HostMessage) {

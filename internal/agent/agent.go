@@ -526,13 +526,19 @@ func snapshotterCheck(ctx context.Context, docker *client.Client, databaseHost b
 }
 
 // remapCheck requires a database host's Docker to run containers in the user
-// namespace hostproto.DatabaseRemapRoot describes; Docker names its data
-// directory after the ids it maps root to.
+// namespace hostproto.DatabaseRemapRoot describes and to store images on
+// overlay2, as install-service --database-host sets both; Docker names its
+// data directory after the ids it maps root to. Run opens no session when
+// this fails, so an agent that updated itself on a host installed without
+// them is given no database container.
 func remapCheck(ctx context.Context, docker *client.Client) *hostproto.PreflightCheck {
-	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping"
+	const remediation = "run lazycloud-agent install-service --database-host as root, which sets Docker's user namespace remapping and storage driver"
 	info, err := docker.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return check("userns-remap", false, "Docker's user namespace remapping is unknown: "+err.Error(), remediation)
+	}
+	if info.Info.Driver != "overlay2" {
+		return check("userns-remap", false, fmt.Sprintf("Docker's storage driver is %q, not overlay2", info.Info.Driver), remediation)
 	}
 	root := fmt.Sprintf("%d.%d", hostproto.DatabaseRemapRoot, hostproto.DatabaseRemapRoot)
 	if !slices.Contains(info.Info.SecurityOptions, "name=userns") || filepath.Base(info.Info.DockerRootDir) != root {
