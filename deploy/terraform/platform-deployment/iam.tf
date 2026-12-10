@@ -257,7 +257,7 @@ data "aws_iam_policy_document" "control_plane" {
 
   statement {
     sid       = "UseTaggedVolumes"
-    actions   = ["ec2:AttachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"]
+    actions   = ["ec2:AttachVolume", "ec2:DetachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume", "ec2:CreateSnapshot"]
     resources = ["${local.ec2_arn}:volume/*"]
     condition {
       test     = "StringEquals"
@@ -268,7 +268,7 @@ data "aws_iam_policy_document" "control_plane" {
 
   statement {
     sid       = "AttachToTaggedInstances"
-    actions   = ["ec2:AttachVolume"]
+    actions   = ["ec2:AttachVolume", "ec2:DetachVolume"]
     resources = ["${local.ec2_arn}:instance/*"]
     condition {
       test     = "StringEquals"
