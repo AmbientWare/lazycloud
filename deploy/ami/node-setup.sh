@@ -1,15 +1,17 @@
 #!/bin/bash
 # The fleet node image recipe, run as root on a fresh Amazon Linux 2023
-# instance. deploy/ami/bake.sh prepends deploy/host-pins.sh and VARIANT (cpu
-# or gpu) and passes the result as user data; it images the instance once
-# the console shows LAZYCLOUD_BAKE_OK. The image carries Docker with gVisor's
-# runsc as a runtime and lazycloud-snapshotter as its storage driver, FUSE,
-# the disk engine's tools, the nbd module and the unit that mounts the disk
-# data volume; the agent release, which installs and starts the snapshotter,
-# arrives at boot through the launcher's user data.
+# instance of either architecture. deploy/ami/bake.sh prepends
+# deploy/host-pins.sh and VARIANT (cpu, cpu-arm64 or gpu) and passes the
+# result as user data; it images the instance once the console shows
+# LAZYCLOUD_BAKE_OK. The image carries Docker with gVisor's runsc as a
+# runtime and lazycloud-snapshotter as its storage driver, FUSE, the disk
+# engine's tools, the nbd module and the unit that mounts the disk data
+# volume; the agent release, which installs and starts the snapshotter,
+# arrives at boot through the launcher's user data. On a database pool host
+# the agent then moves Docker to its own storage (cmd/agent/snapshotter.go).
 set -Eeuo pipefail
 
-: "${VARIANT:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"
+: "${VARIANT:?}" "${DOCKER_VERSION:?}" "${CONTAINERD_VERSION:?}" "${DOCKER_KEY_SHA256:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"
 
 # The instance has neither SSH nor an instance profile, so the console is
 # the only place its progress shows.
@@ -25,7 +27,20 @@ fetch() {
 work=$(mktemp -d)
 cd "$work"
 
-dnf install -y docker e2fsprogs amazon-ssm-agent iptables-nft
+dnf install -y e2fsprogs amazon-ssm-agent iptables-nft
+# Docker's packages are signed by the pinned key and installed at the pinned
+# versions, without the build, compose and rootless plugins they recommend.
+fetch /etc/pki/rpm-gpg/RPM-GPG-KEY-docker https://download.docker.com/linux/centos/gpg "$DOCKER_KEY_SHA256"
+cat >/etc/yum.repos.d/docker-ce.repo <<'REPO'
+[docker-ce-stable]
+name=Docker CE Stable
+baseurl=https://download.docker.com/linux/centos/9/$basearch/stable
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-docker
+REPO
+dnf install -y --setopt=install_weak_deps=False \
+  "docker-ce-$DOCKER_VERSION" "docker-ce-cli-$DOCKER_VERSION" "containerd.io-$CONTAINERD_VERSION"
 systemctl enable docker amazon-ssm-agent
 
 # Volume mounters run GeeseFS in containers given /dev/fuse and
@@ -36,6 +51,7 @@ printf 'fuse\n' >/etc/modules-load.d/lazycloud-fuse.conf
 modprobe fuse
 test -c /dev/fuse
 systemctl start docker
+[ "$(docker version --format '{{.Server.Version}}')" = "${DOCKER_VERSION%%-*}" ]
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined "$FUSE_CHECK_IMAGE" sh -c \
   'mkdir /m && exec 3<>/dev/fuse && mount -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 fuse /m && grep -q " /m fuse " /proc/mounts && umount -l /m'
 docker rmi "$FUSE_CHECK_IMAGE"
@@ -240,7 +256,7 @@ systemctl enable hibinit-agent.service acpid.service
 systemctl mask update-motd.service update-motd.timer systemd-boot-update.service
 
 cat >/etc/lazycloud-node-image.json <<MARKER
-{"variant":"$VARIANT","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION","runtimes":["runsc","runsc-docker"]}
+{"variant":"$VARIANT","docker":"$DOCKER_VERSION","containerd":"$CONTAINERD_VERSION","gvisor":"$GVISOR_RELEASE","qemu":"$QEMU_VERSION","nbd":"$NBD_VERSION","runtimes":["runsc","runsc-docker"]}
 MARKER
 cd /
 rm -rf "$work"

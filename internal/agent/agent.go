@@ -349,7 +349,7 @@ func Run(ctx context.Context, cfg Config) error {
 		sources:         &sourceCache{dir: filepath.Join(cfg.StateDir, "sources"), http: httpClient},
 		buildCaches:     newBuildCaches(filepath.Join(cfg.StateDir, "build-cache"), buildCacheBytes, cfg.Logger.With("component", "build-cache")),
 		images:          newImageCache(ctrd, docker, cfg.DatabaseHost),
-		platform:        newPlatformImages(platformimages.All()...),
+		platform:        newPlatformImages(platformimages.Agent(cfg.DatabaseHost)...),
 		payload:         hostproto.NewHostServiceClient(payload),
 		control:         hostproto.NewHostServiceClient(control),
 		serverConns:     []*grpc.ClientConn{control, payload, traffic},

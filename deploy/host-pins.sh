@@ -2,8 +2,15 @@
 # Releases and digests of what hosts carry beside the agent bundle.
 # deploy/ami/bake.sh prepends them to the node image recipe, and
 # deploy/local/host-vm.sh runs that recipe, so the local host VM and fleet
-# images run the same gVisor.
+# images run the same Docker and gVisor.
 # shellcheck disable=SC2034 # read by the scripts that source this file
+
+# Docker Engine and containerd, from Docker's Enterprise Linux 9 packages:
+# Amazon Linux 2023 packages an older Docker. DOCKER_KEY_SHA256 is the sha256
+# of the key file that signs them.
+DOCKER_VERSION=29.10.1-1.el9
+CONTAINERD_VERSION=2.4.2-4.el9
+DOCKER_KEY_SHA256=e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423
 
 # gVisor: runsc, its containerd shim and gvisor-bin/, as one tarball per
 # architecture, sha512.
