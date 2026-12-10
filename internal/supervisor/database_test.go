@@ -92,9 +92,10 @@ echo "$LAZYCLOUD_DATABASE_ROLE" > "$0/role"; echo $$ > "$0/pid"
 echo "engine $LAZYCLOUD_DATABASE_ROLE epoch=$LAZYCLOUD_DATABASE_EPOCH sync=$LAZYCLOUD_DATABASE_SYNC primary=$LAZYCLOUD_DATABASE_PRIMARY_HOST:$LAZYCLOUD_DATABASE_PRIMARY_PORT"
 exec sleep 1000`, e.dir},
 		DatabaseNode: &hostproto.DatabaseNode{
-			Status: []string{"sh", "-c", `{ cat "$0/status.$LAZYCLOUD_DATABASE_EPOCH" 2>/dev/null || cat "$0/status"; } && echo "role=$(cat "$0/role")"`, e.dir},
+			PlatformUid: uint32(os.Getuid()),
+			Status:      []string{"sh", "-c", `{ cat "$0/status.$LAZYCLOUD_DATABASE_EPOCH" 2>/dev/null || cat "$0/status"; } && echo "role=$(cat "$0/role")"`, e.dir},
 			Apply: []string{"sh", "-c", `echo "$LAZYCLOUD_DATABASE_ROLE $LAZYCLOUD_DATABASE_EPOCH" >> "$0/applied"
-echo "$LAZYCLOUD_DATABASE_CREDENTIALS" > "$0/credentials"; cat "$0/refuse" 2>/dev/null; echo credentials_applied=1
+{ read -r _; read -r _; cat; } > "$0/credentials"; tr "\\0" "\\n" < /proc/$$/environ > "$0/environ"; cat "$0/refuse" 2>/dev/null; echo credentials_applied=1
 [ "$LAZYCLOUD_DATABASE_ROLE" = "$(cat "$0/role")" ] || exit 75`, e.dir},
 		},
 	}
@@ -281,6 +282,13 @@ func TestDatabaseNodeReportsTheCredentialsItTookRetriesTheRefusedAndNeverEchoesT
 	}
 	if want := "postgres admin first-verifier first-id\netl read_only second-verifier second-id\n"; string(credentials) != want {
 		t.Errorf("apply was given credentials %q, want %q", credentials, want)
+	}
+	environ, err := os.ReadFile(filepath.Join(engine.dir, "environ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(environ), "engine-password") || strings.Contains(string(environ), "verifier") {
+		t.Errorf("apply's environment holds a secret:\n%s", environ)
 	}
 	if err := os.Remove(filepath.Join(engine.dir, "refuse")); err != nil {
 		t.Fatal(err)

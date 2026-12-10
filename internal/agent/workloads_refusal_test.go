@@ -38,7 +38,7 @@ func TestAHostRunsOnlyTheWorkloadsOfItsRole(t *testing.T) {
 	t.Parallel()
 	function := &hostproto.StartContainer{Function: &hostproto.FunctionWorkload{Handler: "app:handler"}}
 	pod := &hostproto.StartContainer{Pod: &hostproto.PodWorkload{Command: []string{"true"}}}
-	database := &hostproto.StartContainer{Pod: &hostproto.PodWorkload{Database: true}}
+	database := &hostproto.StartContainer{Pod: databasePod("true")}
 	for _, c := range []struct {
 		name         string
 		spec         *hostproto.StartContainer
@@ -59,4 +59,32 @@ func TestAHostRunsOnlyTheWorkloadsOfItsRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADatabaseEngineRunsOnlyAsAUidOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		node *hostproto.DatabaseNode
+		want error
+	}{
+		{name: "an engine uid apart from the platform's", node: databasePod().GetDatabaseNode()},
+		{name: "no uids", node: &hostproto.DatabaseNode{}, want: errDatabaseIdentity},
+		{name: "an engine running as root", node: &hostproto.DatabaseNode{PlatformUid: 1 << 20}, want: errDatabaseIdentity},
+		{name: "an engine running as the platform's uid", node: &hostproto.DatabaseNode{EngineUid: 1 << 20, PlatformUid: 1 << 20}, want: errDatabaseIdentity},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			spec := &hostproto.StartContainer{Pod: &hostproto.PodWorkload{Database: true, DatabaseNode: c.node}}
+			if err := startRefusal(spec, "", true); !errors.Is(err, c.want) || (c.want == nil && err != nil) {
+				t.Fatalf("refusal %v, want %v", err, c.want)
+			}
+		})
+	}
+}
+
+func databasePod(command ...string) *hostproto.PodWorkload {
+	return &hostproto.PodWorkload{Command: command, Database: true, DatabaseNode: &hostproto.DatabaseNode{
+		Status: []string{"true"}, Apply: []string{"true"}, EngineUid: 1<<20 + 1, PlatformUid: 1 << 20,
+	}}
 }

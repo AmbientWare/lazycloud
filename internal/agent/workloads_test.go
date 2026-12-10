@@ -666,13 +666,18 @@ func TestPublishFilesystemPushesAnImage(t *testing.T) {
 
 func readableImage(t *testing.T, label string) string {
 	t.Helper()
-	tag := "lazycloud-agent-test-fs:" + uuid.NewString()[:8]
-	build := exec.CommandContext(t.Context(), "docker", "build", "-q", "--label", label, "-t", tag, "-")
-	build.Stdin = strings.NewReader("FROM " + copyOf(t, platformimages.Mount) + "\nRUN chmod a+r /etc/shadow && chmod a+rx /root && mkdir -p /srv\nWORKDIR /srv\n")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build test image: %v: %s", err, out)
+	return builtImage(t, "lazycloud-agent-test-fs:"+uuid.NewString()[:8],
+		"FROM "+copyOf(t, platformimages.Mount)+"\nRUN chmod a+r /etc/shadow && chmod a+rx /root && mkdir -p /srv\nWORKDIR /srv\n", "--label", label)
+}
+
+// builtImage builds dockerfile as tag and removes the image when t ends.
+func builtImage(t *testing.T, tag, dockerfile string, flags ...string) string {
+	t.Helper()
+	args := append(append([]string{"build", "-q"}, flags...), "-t", tag, "-")
+	if out, err := testkit.DockerWithInput(t, dockerfile, args...); err != nil {
+		t.Fatalf("build test image %s: %v: %s", tag, err, out)
 	}
-	t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rmi", "-f", tag).Run() })
+	t.Cleanup(func() { _, _ = testkit.Docker(t, "rmi", "-f", tag) })
 	return tag
 }
 

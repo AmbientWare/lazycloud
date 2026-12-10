@@ -25,14 +25,15 @@ import (
 )
 
 const (
-	kindNetfilter      = "netfilter"
-	netfilterTimeout   = time.Minute
-	maxNetfilterRuns   = 8
-	networkPendingFile = "network.json"
-	netfilterMemory    = 64 << 20
-	netfilterPids      = 64
-	maxNetfilterOutput = 2 << 10
-	stopUnheldEvery    = 5 * time.Second
+	kindNetfilter         = "netfilter"
+	netfilterTimeout      = time.Minute
+	maxNetfilterRuns      = 8
+	networkPendingFile    = "network.json"
+	netfilterMemory       = 64 << 20
+	netfilterPids         = 64
+	maxNetfilterOutput    = 2 << 10
+	stopUnheldEvery       = 5 * time.Second
+	adoptedFilterAttempts = 8
 )
 
 type networkState struct {
@@ -65,10 +66,22 @@ func restricts(policy *hostproto.NetworkPolicy) bool {
 	return policy.GetBlock() || len(policy.GetAllow()) > 0
 }
 
+func databaseEgress() *hostproto.NetworkPolicy {
+	return &hostproto.NetworkPolicy{Allow: []string{hostproto.PodAddresses().String()}}
+}
+
+func (c *container) egress(policy *hostproto.NetworkPolicy) *hostproto.NetworkPolicy {
+	if c.a.cfg.DatabaseHost {
+		return databaseEgress()
+	}
+	return policy
+}
+
 func (c *container) applyStartNetwork(ctx context.Context, policy *hostproto.NetworkPolicy) error {
 	if err := c.a.isolate(ctx, c); err != nil {
 		return err
 	}
+	policy = c.egress(policy)
 	n := &c.network
 	n.mu.Lock()
 	if n.progress.wantedGeneration == 0 && (restricts(policy) || c.holdsRawSockets()) {
@@ -84,6 +97,7 @@ func (c *container) updateNetwork(policy *hostproto.NetworkPolicy, version int32
 		c.log.Info("ignoring a network policy update for an exited container")
 		return
 	}
+	policy = c.egress(policy)
 	n := &c.network
 	n.mu.Lock()
 	if version > 0 && version <= n.progress.reportedVersion {
@@ -184,14 +198,38 @@ func (c *container) resumeNetwork() {
 func (c *container) holdsRawSockets() bool { return c.docker }
 
 func (c *container) holdAdopted(ctx context.Context) {
-	err := c.a.isolate(ctx, c)
-	if err == nil && c.holdsRawSockets() {
-		err = c.a.runNetfilter(ctx, c, nil)
+	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
+	for attempt := 1; ; attempt++ {
+		err := c.reapplyFilter(ctx)
+		switch {
+		case err == nil, c.hasExited(), ctx.Err() != nil:
+			return
+		case attempt == adoptedFilterAttempts:
+			c.failUnheld(ctx, err)
+			return
+		}
+		c.log.Warn("re-applying an adopted container's network filter failed; trying again", "error", err)
+		if !hostproto.Sleep(ctx, retry.Next()) {
+			return
+		}
 	}
-	if err == nil || c.hasExited() || ctx.Err() != nil {
-		return
+}
+
+func (c *container) reapplyFilter(ctx context.Context) error {
+	if err := c.a.isolate(ctx, c); err != nil {
+		return err
 	}
-	c.log.Error("an adopted container could not be isolated and held to its own address; stopping it", "error", err)
+	switch {
+	case c.a.cfg.DatabaseHost:
+		return c.a.runNetfilter(ctx, c, databaseEgress())
+	case c.holdsRawSockets():
+		return c.a.runNetfilter(ctx, c, nil)
+	}
+	return nil
+}
+
+func (c *container) failUnheld(ctx context.Context, err error) {
+	c.log.Error("an adopted container could not be isolated and held to its network filter; stopping it", "error", err)
 	retry := time.NewTicker(stopUnheldEvery)
 	defer retry.Stop()
 	for {
@@ -251,6 +289,7 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 		},
 		HostConfig: &containertypes.HostConfig{
 			NetworkMode: containertypes.NetworkMode("container:" + c.networkTarget()),
+			UsernsMode:  hostUserNamespace,
 			CapDrop:     []string{"ALL"},
 			CapAdd:      []string{"NET_ADMIN"},
 			SecurityOpt: []string{"no-new-privileges"},

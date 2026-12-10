@@ -15,6 +15,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/blkiodev"
 	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -63,6 +64,8 @@ func httpFromLabels(labels map[string]string) *hostproto.HttpServing {
 }
 
 const pidsLimit = 4096
+
+const hostUserNamespace containertypes.UsernsMode = "host"
 
 const (
 	// relinkWait outlasts the longest a supervisor waits between attempts
@@ -133,6 +136,23 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	mounts = append(mounts, cacheMounts...)
 	workingDir, user := containerWorkspace, ""
 	var capAdd, securityOpt []string
+	capDrop := []string{"NET_RAW"}
+	database := spec.GetPod().GetDatabase()
+	if database {
+		identity, err := c.databaseIdentity(spec.GetPod().GetDatabaseNode())
+		if err != nil {
+			return err
+		}
+		mounts = append(mounts, identity...)
+		mounts = append(mounts, mount.Mount{Type: mount.TypeTmpfs, Target: "/tmp", TmpfsOptions: &mount.TmpfsOptions{SizeBytes: hostproto.DatabaseTmpBytes, Mode: 0o1777}})
+		covers, err := a.databaseImageVolumes(ctx, spec.GetImage(), append(slices.Clone(mounts), binds...))
+		if err != nil {
+			return err
+		}
+		mounts = append(mounts, covers...)
+		capDrop, capAdd = []string{"ALL"}, hostproto.DatabaseCapabilities()
+		securityOpt = append(securityOpt, "no-new-privileges")
+	}
 	if spec.GetPod().GetDevbox() {
 		// The supervisor binds the system directories into the root disk
 		// and switches into it, which takes root and CAP_SYS_ADMIN, and an
@@ -144,7 +164,6 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: c.workspaceDir(), Target: containerWorkspace})
 	}
 	privileged := false
-	capDrop := []string{"NET_RAW"}
 	if c.holdsRawSockets() {
 		capDrop = nil
 		// A Docker daemon needs mounts, cgroups and device nodes. Under
@@ -162,6 +181,12 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	}
 	resources := containerResources(spec.GetResources(), a.capacity, a.topology, pidsLimit, gpus)
 	resources.CgroupParent = slice
+	if database {
+		withoutSwap(&resources)
+	}
+	if limit := spec.GetBlockVolume().GetIoMax(); limit != nil && c.blockDevice != "" {
+		limitIO(&resources, c.blockDevice, limit)
+	}
 	options := client.ContainerCreateOptions{
 		Name: c.dockerName(),
 		Config: &containertypes.Config{
@@ -174,15 +199,16 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 			User:       user,
 		},
 		HostConfig: &containertypes.HostConfig{
-			NetworkMode: networkMode(c),
-			Runtime:     a.ociRuntimeOf(c),
-			Privileged:  privileged,
-			CapAdd:      capAdd,
-			CapDrop:     capDrop,
-			SecurityOpt: securityOpt,
-			Mounts:      append(mounts, binds...),
-			Resources:   resources,
-			StorageOpt:  a.diskLimit(spec.GetResources()),
+			NetworkMode:    networkMode(c),
+			Runtime:        a.ociRuntimeOf(c),
+			Privileged:     privileged,
+			CapAdd:         capAdd,
+			CapDrop:        capDrop,
+			SecurityOpt:    securityOpt,
+			ReadonlyRootfs: database,
+			Mounts:         append(mounts, binds...),
+			Resources:      resources,
+			StorageOpt:     a.diskLimit(spec.GetResources()),
 		},
 	}
 	id, err := a.createContainer(ctx, c.dockerName(), options)
@@ -403,6 +429,19 @@ func networkMode(c *container) containertypes.NetworkMode {
 		return containertypes.NetworkMode("container:" + c.holderName())
 	}
 	return ""
+}
+
+func withoutSwap(r *containertypes.Resources) { r.MemorySwap = r.Memory }
+
+func limitIO(r *containertypes.Resources, device string, limit *hostproto.IOMax) {
+	throttle := func(rate int64) []*blkiodev.ThrottleDevice {
+		if rate <= 0 {
+			return nil
+		}
+		return []*blkiodev.ThrottleDevice{{Path: device, Rate: uint64(rate)}}
+	}
+	r.BlkioDeviceReadIOps, r.BlkioDeviceWriteIOps = throttle(limit.GetIops()), throttle(limit.GetIops())
+	r.BlkioDeviceReadBps, r.BlkioDeviceWriteBps = throttle(limit.GetBytesPerSecond()), throttle(limit.GetBytesPerSecond())
 }
 
 func containerResources(r *hostproto.Resources, host *hostproto.Capacity, topology cpu.Topology, pids int64, gpus []string) containertypes.Resources {

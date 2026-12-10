@@ -257,9 +257,11 @@ message Hello {
 
 enum AgentFeature {
   AGENT_FEATURE_UNSPECIFIED = 0;
-  // The supervisor gives a database node the engine password and
-  // credentials its directive carries.
-  AGENT_FEATURE_DATABASE_CREDENTIALS = 1;
+  reserved 1;
+  reserved "AGENT_FEATURE_DATABASE_CREDENTIALS";
+  // The agent runs a database node as DatabaseNode's engine and platform
+  // uids and gives it the engine and replication passwords.
+  AGENT_FEATURE_DATABASE_IDENTITY = 2;
 }
 
 enum ContainerPhase {
@@ -652,10 +654,15 @@ message PodWorkload {
 // pod's command with the directive in LAZYCLOUD_DATABASE_ROLE (primary or
 // standby), LAZYCLOUD_DATABASE_EPOCH, LAZYCLOUD_DATABASE_SYNC (1 or 0),
 // LAZYCLOUD_DATABASE_PRIMARY_HOST, LAZYCLOUD_DATABASE_PRIMARY_PORT,
-// LAZYCLOUD_DATABASE_STANDBY (1 or 0), LAZYCLOUD_DATABASE_REBUILD (1 or 0),
-// LAZYCLOUD_DATABASE_ENGINE_PASSWORD and LAZYCLOUD_DATABASE_CREDENTIALS, one
-// "username access verifier" line per credential, and gives status and apply
-// the same variables.
+// LAZYCLOUD_DATABASE_STANDBY (1 or 0) and LAZYCLOUD_DATABASE_REBUILD (1 or
+// 0), and gives status and apply the same variables. Each reads the
+// directive's secrets from its standard input, which no environment holds:
+// the engine password, the replication password, then one "username access
+// verifier id" line per credential.
+// The command starts as root and runs the engine as engine_uid. The agent
+// names engine_uid "engine" and platform_uid "lazycloud" in the container's
+// /etc/passwd and /etc/group, which hold no other users but root and nobody,
+// and refuses a node whose uids are zero or equal.
 // A command that exits 77 has changed nothing and cannot run as the
 // directive asks without replacing or rewriting its data. The supervisor
 // then reports rebuild and runs the command again: with
@@ -671,6 +678,14 @@ message DatabaseNode {
   // means the engine holds the directive's credentials but those named in
   // credential_failed=<username> lines.
   repeated string apply = 2;
+  // The uid the engine runs as and owns its data with: no two live
+  // databases share one, and it is from 1048577 to 2097151, above every uid an image or
+  // a distribution assigns. A host that remaps user namespaces maps
+  // container ids up to 2097151.
+  uint32 engine_uid = 3;
+  // The uid status and apply run as, with no supplementary groups, so the
+  // engine cannot read the passwords they hold.
+  uint32 platform_uid = 4;
 }
 
 enum DatabaseRole {
@@ -704,11 +719,14 @@ message DatabaseNodeDirective {
 }
 
 message DatabaseNodeSecrets {
-  // The password of the engine's own user, which status, apply and
-  // replication sign in as.
+  // The password of the platform's own user, which status and apply sign in
+  // as over the engine's local socket.
   string engine_password = 1;
   // Every credential the engine must hold, and no other.
   repeated DatabaseCredential credentials = 2;
+  // The password a standby streams from its primary with. The engine holds
+  // it, so it signs in to nothing else.
+  string replication_password = 3;
 }
 
 enum DatabaseAccess {
@@ -827,6 +845,14 @@ message DiskAttachment {
 
 message BlockVolumeMount {
   string mount_path = 1;
+  // The container's io.max on the volume, each direction alike; unset
+  // leaves the volume's IO unlimited.
+  IOMax io_max = 2;
+}
+
+message IOMax {
+  int64 iops = 1;
+  int64 bytes_per_second = 2;
 }
 
 message ResizeBlockVolume {

@@ -117,6 +117,7 @@ func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
 	var removed, added []nftables.SetElement
+	var gone []string
 	var finals []*hostproto.EgressCounter
 	next := make(map[string]egressCounter, len(want))
 	for id, counter := range counting {
@@ -136,6 +137,16 @@ func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {
 		if total, isCounter := final.(*nftables.CounterObj); err == nil && isCounter {
 			finals = append(finals, &hostproto.EgressCounter{ContainerId: id, CounterId: counter.id.String(), Bytes: total.Bytes})
 		}
+		gone = append(gone, id)
+	}
+	// The kernel refuses to delete a chain a map element still jumps to, so
+	// the batch removes the elements first.
+	if len(removed) > 0 {
+		if err := conn.SetDeleteElements(e.set, removed); err != nil {
+			return fmt.Errorf("remove egress counters: %w", err)
+		}
+	}
+	for _, id := range gone {
 		chain := &nftables.Chain{Name: egressPrefix + id, Table: f.table}
 		conn.FlushChain(chain)
 		conn.DelChain(chain)
@@ -154,11 +165,6 @@ func (f *bridgeFilter) count(sources map[netip.Addr]*container) error {
 		addRule(conn, chain, []expr.Any{&expr.Objref{Type: unix.NFT_OBJECT_COUNTER, Name: egressPrefix + id}})
 		added = append(added, jumpTo(id, address))
 		next[id] = egressCounter{id: counterID, address: address}
-	}
-	if len(removed) > 0 {
-		if err := conn.SetDeleteElements(e.set, removed); err != nil {
-			return fmt.Errorf("remove egress counters: %w", err)
-		}
 	}
 	if len(added) > 0 {
 		if err := conn.SetAddElements(e.set, added); err != nil {

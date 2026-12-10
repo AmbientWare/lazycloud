@@ -42,6 +42,7 @@ type hostServer struct {
 	answerBuild    func(*hostproto.CompleteImageBuildRequest) *hostproto.CompleteImageBuildResponse
 	answerPlatform func(named []string) []*hostproto.PlatformImage
 	blockVolumes   map[string]blockGrant
+	onNodeReport   func(*hostproto.DatabaseNodeReport)
 }
 
 func newHostServer() *hostServer {
@@ -785,8 +786,9 @@ type blockGrant struct {
 }
 
 type blockRelease struct {
-	request *hostproto.ReleaseBlockVolumeRequest
-	mounted bool
+	request      *hostproto.ReleaseBlockVolumeRequest
+	mounted      bool
+	exitReported bool
 }
 
 func (s *hostServer) grantBlockVolume(container string, grant blockGrant) {
@@ -806,10 +808,25 @@ func (s *hostServer) blockGrant(container string) (blockGrant, error) {
 }
 
 func (s *hostServer) databaseDirective() *hostproto.DatabaseNodeDirective {
-	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY}
+	return &hostproto.DatabaseNodeDirective{Epoch: 1, Role: hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY, Secrets: &hostproto.DatabaseNodeSecrets{
+		EnginePassword: testEnginePassword, ReplicationPassword: testReplicationPassword,
+		Credentials: []*hostproto.DatabaseCredential{{Username: "postgres", Access: hostproto.DatabaseAccess_DATABASE_ACCESS_ADMIN, Verifier: testVerifier, Id: "test"}},
+	}}
 }
 
+const (
+	testEnginePassword      = "TESTENGINEPASSWORD"
+	testReplicationPassword = "TESTREPLICATIONPASSWORD"
+	testVerifier            = "TESTVERIFIER"
+)
+
 func (s *hostServer) DatabaseNode(ctx context.Context, r *hostproto.DatabaseNodeReport) (*hostproto.DatabaseNodeDirective, error) {
+	s.mu.Lock()
+	seen := s.onNodeReport
+	s.mu.Unlock()
+	if seen != nil {
+		seen(r)
+	}
 	s.view.fold(func() { s.view.nodeReports = append(s.view.nodeReports, r) })
 	if r.GetHeld().GetEpoch() == s.databaseDirective().GetEpoch() {
 		<-ctx.Done()
@@ -838,7 +855,11 @@ func (s *hostServer) ReleaseBlockVolume(_ context.Context, r *hostproto.ReleaseB
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	s.view.fold(func() {
-		s.view.blockReleases = append(s.view.blockReleases, blockRelease{request: r, mounted: mounted})
+		exited := false
+		for _, session := range s.view.sessions {
+			exited = exited || session.containers[r.GetContainerId()].reached(hostproto.ContainerPhase_CONTAINER_PHASE_EXITED) != nil
+		}
+		s.view.blockReleases = append(s.view.blockReleases, blockRelease{request: r, mounted: mounted, exitReported: exited})
 	})
 	return &hostproto.ReleaseBlockVolumeResponse{}, nil
 }

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,11 +55,16 @@ type gpuDevice struct {
 	Model string
 }
 
+// workloadArchitecture is the one whose agent release carries the workload
+// runtime; the others' carry only what a database pool host runs.
+const workloadArchitecture = "amd64"
+
 type detected struct {
-	topology    cpu.Topology
-	cpuMillis   cpu.Millis
-	memoryBytes int64
-	gpus        []gpuDevice
+	architecture string
+	topology     cpu.Topology
+	cpuMillis    cpu.Millis
+	memoryBytes  int64
+	gpus         []gpuDevice
 }
 
 func detect(ctx context.Context) (detected, error) {
@@ -70,7 +76,7 @@ func detect(ctx context.Context) (detected, error) {
 	if err != nil {
 		return detected{}, err
 	}
-	return detected{topology: topology, cpuMillis: topology.CPUMillis(), memoryBytes: memory, gpus: detectGPUs(ctx)}, nil
+	return detected{architecture: runtime.GOARCH, topology: topology, cpuMillis: topology.CPUMillis(), memoryBytes: memory, gpus: detectGPUs(ctx)}, nil
 }
 
 const cpuRoot = "/sys/devices/system/cpu"
@@ -108,11 +114,16 @@ func (o offer) failed() []*hostproto.PreflightCheck {
 	return failed
 }
 
-func resolveOffer(machine detected, limits Limits) offer {
+func resolveOffer(machine detected, limits Limits, databaseHost bool) offer {
 	o := offer{capacity: &hostproto.Capacity{
 		CpuMillis:   int64(machine.cpuMillis),
 		MemoryBytes: max(0, machine.memoryBytes-reservedMemory(machine.memoryBytes)),
 	}}
+	if !databaseHost {
+		o.checks = append(o.checks, check("architecture", machine.architecture == workloadArchitecture,
+			fmt.Sprintf("workloads run on %s hosts; this host is %s", workloadArchitecture, machine.architecture),
+			"join a "+workloadArchitecture+" machine"))
+	}
 	if limits.CPUMillis > 0 {
 		ok := limits.CPUMillis <= machine.cpuMillis
 		message := "requested CPU exceeds detected CPU"

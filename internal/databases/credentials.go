@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
@@ -234,7 +232,7 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		return err
 	}
 	readHost := ""
-	if root.Replicas > 0 {
+	if root.HighAvailability {
 		if readHost, err = hostOf(readAlias(root.Name)); err != nil {
 			return err
 		}
@@ -250,7 +248,7 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		publicHost, port = address.Host(*public, e.port), edgePort
 		if read, err := d.publicID(ctx, q, workspace, readAlias(root.Name)); err != nil {
 			return err
-		} else if read != nil && root.Replicas > 0 {
+		} else if read != nil && root.HighAvailability {
 			publicReadHost = address.Host(*read, e.port)
 		}
 	}
@@ -343,10 +341,7 @@ func databaseLive(ctx context.Context, q *Queries, workspace identity.WorkspaceI
 
 var (
 	ErrCredentialNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "credential not found"}
-	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the engine's own user; rotate it instead"}
-	ErrCredentialsPending error = &apitypes.Error{
-		Code: apitypes.Unavailable, Message: "the database's machines are updating before it can change; try again in a few minutes",
-	}
+	ErrDefaultCredential  error = &apitypes.Error{Code: apitypes.Conflict, Message: "the default credential is the database's first user; rotate it instead"}
 )
 
 func credentialTaken(name CredentialName) error {
@@ -458,7 +453,7 @@ func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRo
 		names := SecretsOf(db.Name, name)
 		if db.Public {
 			c.PublicURLSecret = &names.PublicURL
-			if db.PublicRead && db.Replicas > 0 {
+			if db.PublicRead && db.HighAvailability {
 				c.PublicReadURLSecret = &names.PublicReadURL
 			}
 		}
@@ -475,9 +470,6 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 		return Credential{}, err
 	}
 	err := d.change(ctx, workspace, id, "add a credential to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
@@ -509,9 +501,6 @@ func (d *Databases) CreateCredential(ctx context.Context, workspace identity.Wor
 func (d *Databases) RotateCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) (Rotation, error) {
 	var out Rotation
 	err := d.change(ctx, workspace, id, "rotate a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
 		if err != nil {
 			return err
@@ -599,9 +588,6 @@ func (d *Databases) restartReceivers(ctx context.Context, tx pgx.Tx, q *Queries,
 
 func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) error {
 	return d.change(ctx, workspace, id, "delete a credential of", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		if err := credentialsTaken(ctx, q, row.ID); err != nil {
-			return err
-		}
 		c, err := namedCredential(ctx, q, row.ID, name)
 		if err != nil {
 			return err
@@ -628,13 +614,16 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 	})
 }
 
+func derivedReplicationPassword(enginePassword []byte) string {
+	mac := hmac.New(sha256.New, enginePassword)
+	mac.Write([]byte("replication"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID, e engine) (NodeSecrets, error) {
 	sealed, err := q.EnginePassword(ctx, root)
 	if err != nil {
 		return NodeSecrets{}, fmt.Errorf("read the engine password of database %s: %w", root, err)
-	}
-	if sealed == nil {
-		return NodeSecrets{}, nil
 	}
 	password, err := d.secrets.Open(ctx, engineBinding(root), sealed)
 	if err != nil {
@@ -644,73 +633,11 @@ func (d *Databases) nodeSecrets(ctx context.Context, q *Queries, root uuid.UUID,
 	if err != nil {
 		return NodeSecrets{}, fmt.Errorf("read the credentials of database %s: %w", root, err)
 	}
-	out := NodeSecrets{EnginePassword: string(password), Credentials: make([]NodeCredential, len(rows))}
+	out := NodeSecrets{
+		EnginePassword: string(password), ReplicationPassword: derivedReplicationPassword(password), Credentials: make([]NodeCredential, len(rows)),
+	}
 	for n, row := range rows {
 		out.Credentials[n] = NodeCredential{ID: row.ID, Username: e.username(CredentialName(row.Name)), Access: Access(row.Access), Verifier: row.Verifier}
 	}
 	return out, nil
-}
-
-func (d *Databases) TakeUpCredentials(ctx context.Context, logger *slog.Logger) (int, error) {
-	taken := 0
-	var after uuid.UUID
-	for ctx.Err() == nil {
-		rows, err := d.queries.DatabasesWithoutCredentials(ctx, DatabasesWithoutCredentialsParams{
-			After: after, Feature: string(compute.AgentDatabaseCredentials), MaxRows: passBatch,
-		})
-		if err != nil {
-			return taken, fmt.Errorf("read databases without credentials: %w", err)
-		}
-		for _, row := range rows {
-			switch err := d.takeUpCredentials(ctx, identity.WorkspaceID(row.WorkspaceID), ID(row.ID)); {
-			case err == nil:
-				taken++
-			case ctx.Err() != nil:
-				return taken, err
-			default:
-				logger.WarnContext(ctx, "giving a database its credentials failed", "database", row.ID.String(), "error", err)
-			}
-		}
-		if len(rows) < passBatch {
-			break
-		}
-		after = rows[len(rows)-1].ID
-	}
-	return taken, nil
-}
-
-func (d *Databases) takeUpCredentials(ctx context.Context, workspace identity.WorkspaceID, id ID) error {
-	return d.change(ctx, workspace, id, "give credentials to", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
-		switch _, err := namedCredential(ctx, q, row.ID, DefaultCredential); {
-		case err == nil:
-			return nil
-		case !errors.Is(err, ErrCredentialNotFound):
-			return err
-		}
-		e, err := runnableEngine(row.Engine, row.MajorVersion)
-		if err != nil {
-			return err
-		}
-		_, password, err := d.secrets.Reveal(ctx, workspace, *SecretsOf(row.Name, DefaultCredential).Password)
-		if err != nil {
-			return fmt.Errorf("read the password of database %s: %w", row.Name, err)
-		}
-		if err := d.setUpCredentials(ctx, q, row.ID, e, password); err != nil {
-			return err
-		}
-		c, err := d.cluster(ctx, q, row)
-		if err != nil {
-			return err
-		}
-		for _, n := range c.nodes() {
-			size, err := sizeNamed(n.Size)
-			if err != nil {
-				return err
-			}
-			if err := d.deployNode(ctx, tx, c, n, size); err != nil {
-				return err
-			}
-		}
-		return d.project(ctx, tx, q, row)
-	})
 }
