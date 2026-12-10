@@ -4143,7 +4143,7 @@ type DatabaseNode struct {
 	// container ids up to 2097151.
 	EngineUid uint32 `protobuf:"varint,3,opt,name=engine_uid,json=engineUid,proto3" json:"engine_uid,omitempty"`
 	// The uid status and apply run as, with no supplementary groups, so the
-	// engine cannot read the passwords in their environment.
+	// engine cannot read the passwords they hold.
 	PlatformUid   uint32 `protobuf:"varint,4,opt,name=platform_uid,json=platformUid,proto3" json:"platform_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

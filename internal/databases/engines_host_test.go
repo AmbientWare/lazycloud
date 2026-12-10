@@ -258,19 +258,24 @@ func (n *engineNode) stop() {
 func (n *engineNode) await(what string, check func() error) {
 	t := n.b.t
 	t.Helper()
-	deadline := time.Now().Add(3 * testkit.WaitLimit)
-	for {
-		err := check()
-		if err == nil {
-			return
-		}
-		running, _ := n.b.docker("inspect", "-f", "{{.State.Running}}", n.name)
-		if running != "true" || time.Now().After(deadline) {
+	var err error
+	met := false
+	defer func() {
+		if !met {
 			logs, _ := n.b.docker("logs", "--tail", "60", n.name)
-			t.Fatalf("%s: waiting for %s: %v\n%s", n.name, what, err, logs)
+			t.Logf("%s: waiting for %s: %v\n%s", n.name, what, err, logs)
 		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	}()
+	testkit.EventuallyWithin(t, 3*testkit.WaitLimit, n.name+" has "+what, func() bool {
+		if err = check(); err == nil {
+			return true
+		}
+		if running, _ := n.b.docker("inspect", "-f", "{{.State.Running}}", n.name); running != "true" {
+			t.Fatalf("%s stopped running", n.name)
+		}
+		return false
+	})
+	met = true
 }
 
 func (n *engineNode) execAs(user string, env []string, args ...string) (string, error) {

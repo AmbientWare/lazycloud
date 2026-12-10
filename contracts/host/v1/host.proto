@@ -684,7 +684,7 @@ message DatabaseNode {
   // container ids up to 2097151.
   uint32 engine_uid = 3;
   // The uid status and apply run as, with no supplementary groups, so the
-  // engine cannot read the passwords in their environment.
+  // engine cannot read the passwords they hold.
   uint32 platform_uid = 4;
 }
 

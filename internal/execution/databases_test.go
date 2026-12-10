@@ -443,16 +443,17 @@ func TestADatabaseContainerStartsWithItsReservedMemoryAsAHardLimitAndItsHostsTyp
 	planPods(t, e)
 	reserved := dbtest.One[int64](t, pool, "select memory_bytes from containers where release_id = $1", f.release)
 	host := dbtest.NewHost(t, pool, 2000, reserved-1<<20)
-	dbtest.Exec(t, pool, "update hosts set instance_type = 'r7g.large' where id = $1", host)
+	hostType := compute.Catalog(true)[0].Name
+	dbtest.Exec(t, pool, "update hosts set instance_type = $2 where id = $1", host, hostType)
 	dbtest.Exec(t, pool, "update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1", f.release, host)
 	commands, err := e.HostCommands(t.Context(), compute.HostID(host))
 	if err != nil || len(commands.Start) != 1 {
 		t.Fatalf("start commands %+v, %v; want one", commands.Start, err)
 	}
 	start := commands.Start[0]
-	if start.MemoryBytes != reserved || start.MemoryLimitBytes != reserved || start.Database == nil || start.Database.HostType != "r7g.large" {
-		t.Errorf("the start reserves %d bytes with a limit of %d on %+v, want both %d on r7g.large",
-			start.MemoryBytes, start.MemoryLimitBytes, start.Database, reserved)
+	if start.MemoryBytes != reserved || start.MemoryLimitBytes != reserved || start.Database == nil || start.Database.HostType != hostType {
+		t.Errorf("the start reserves %d bytes with a limit of %d on %+v, want both %d on %s",
+			start.MemoryBytes, start.MemoryLimitBytes, start.Database, reserved, hostType)
 	}
 }
 

@@ -180,7 +180,7 @@ func (f *fixture) workload(id control.WorkloadID) control.WorkloadState {
 	return control.WorkloadState(dbtest.One[string](f.t, f.pool, `select desired_state from workloads where id = $1`, uuid.UUID(id)))
 }
 
-func TestAReplicaIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
+func TestAStandbyIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
@@ -494,7 +494,7 @@ func TestAStandbyLostWhileRequiredLeavesThePrimaryCommittingAlone(t *testing.T) 
 	}
 }
 
-func TestAReplicaIsAddedAndRemoved(t *testing.T) {
+func TestHighAvailabilityTurnsOnAndOff(t *testing.T) {
 	t.Parallel()
 	on, off := true, false
 	for _, tc := range []struct {
@@ -616,7 +616,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 	}
 }
 
-func TestAReplicaNeedsANameItsReadAddressFits(t *testing.T) {
+func TestHighAvailabilityNeedsANameItsReadAddressFits(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	long := strings.Repeat("a", 61)
@@ -820,12 +820,7 @@ func TestAStandbyOnDemandGoesBackToSpotOnlyOnceRoomIsHeldAndItHoldsEveryCommit(t
 	if again := f.settle(); again.Settled != 0 {
 		t.Fatalf("a pass settled %d databases while no Spot host holds room for the standby, want it left on demand", again.Settled)
 	}
-	dbtest.Exec(t, f.pool, `
-with room as (
-    insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool)
-    select 'spot-room', sha256('spot-room'), 'online', 2000, 8::bigint << 30, region, availability_zone, 'i-spotroom', 'first boot', 'spot', true
-    from hosts where id = $2 returning id)
-update containers set spot_host_id = (select id from room) where id = $1`, p.standby.engine.Container, uuid.UUID(p.standby.engine.Host))
+	f.HoldSpotRoom(p.standby.engine)
 	if f.settle(); f.containerState(p.standby) != "ready" {
 		t.Fatalf("the standby's container is %s while it is not yet required for every commit, want it ready", f.containerState(p.standby))
 	}

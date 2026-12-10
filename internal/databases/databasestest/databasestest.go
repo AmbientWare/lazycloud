@@ -140,6 +140,18 @@ from workloads w join apps a on a.id = w.app_id where w.id = $1 returning id`,
 	return e, nil
 }
 
+// HoldSpotRoom records room held for the engine's container on a new
+// serving Spot pool host in its host's zone, as compute's planner does.
+func (f *Fleet) HoldSpotRoom(e Engine) {
+	f.T.Helper()
+	dbtest.Exec(f.T, f.Pool, `
+with room as (
+    insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool)
+    select 'spot-room', sha256('spot-room'), 'online', 2000, 8::bigint << 30, region, availability_zone, 'i-spotroom', 'first boot', 'spot', true
+    from hosts where id = $2 returning id)
+update containers set spot_host_id = (select id from room) where id = $1`, e.Container, uuid.UUID(e.Host))
+}
+
 // Serve reports the engine's volume mounted and its container ready.
 func (f *Fleet) Serve(e Engine) {
 	f.T.Helper()
