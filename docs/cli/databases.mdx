@@ -21,13 +21,14 @@ uv run lazycloud database start NAME [--wait]
 uv run lazycloud database stop NAME
 uv run lazycloud database resize NAME SIZE
 uv run lazycloud database grow NAME DISK
-uv run lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public]
+uv run lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public] [--disk-limit SIZE] [--no-auto-grow]
 uv run lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
 uv run lazycloud database delete NAME [-y] [--no-final-backup]
 ```
 
 `options` prints the sizes and what each costs a month, the engine versions
-and ports, the disk range and default, and how to turn on high availability.
+and ports, the disk range and default, the rule disk auto growth follows, and
+how to turn on high availability.
 It also says whether the workspace can have a database, and `create` stops
 with that reason when it can't.
 
@@ -51,7 +52,9 @@ TLS and its password.
 
 `update` changes those on a database that exists. `--high-availability` adds
 the standby and `--no-high-availability` removes it with its disk. `--public`
-opens the public address and `--no-public` closes it.
+opens the public address and `--no-public` closes it. `--disk-limit 200Gi`
+lets the disk [grow by itself](/concepts/databases#sizes) as it fills, never
+past that size, and `--no-auto-grow` stops that.
 
 ```bash
 uv run lazycloud database update shop --high-availability

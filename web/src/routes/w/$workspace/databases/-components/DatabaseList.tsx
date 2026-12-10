@@ -18,7 +18,7 @@ import {
 } from "@/lib/queries/databases";
 
 import { DatabaseBackupTable } from "./DatabaseBackupTable";
-import { diskLabel, engineLabel, statusReasonLabel } from "./database-labels";
+import { diskUsageLabel, engineLabel, statusReasonLabel } from "./database-labels";
 
 export function DatabaseList({ workspace }: { workspace: string }) {
   const query = useQuery(databasesQueryOptions(workspace));
@@ -107,7 +107,7 @@ function DatabaseCard({
             <span className="ml-2 text-muted-foreground">{formatCompute(database)}</span>
           </CardFact>
           <CardFact label="Disk">
-            {volume ? diskLabel(volume) : <span className="text-muted-foreground">None</span>}
+            {volume ? diskUsageLabel(volume) : <span className="text-muted-foreground">None</span>}
           </CardFact>
           <CardFact label="High availability">
             {database.high_availability ? (

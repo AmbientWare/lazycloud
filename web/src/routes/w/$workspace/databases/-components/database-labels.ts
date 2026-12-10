@@ -1,6 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
-import { formatShare } from "@/lib/format";
-import { formatCostNanos } from "@/lib/money";
+import { formatBytes, formatShare } from "@/lib/format";
+import { formatWholeDollars } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
   postgres: "Postgres",
@@ -53,21 +53,30 @@ type SizePrices = Pick<
 >;
 
 export function monthlyPrice(size: SizePrices, highAvailability: boolean): string {
-  return formatCostNanos(
+  return formatWholeDollars(
     highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos,
   );
 }
 
 export function standbyMonthlyPrice(size: SizePrices): string {
-  return formatCostNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
+  return formatWholeDollars(size.high_availability_monthly_nanos - size.monthly_nanos);
 }
 
 export function standbyRateShare(size: SizePrices): string {
   return formatShare(size.high_availability_monthly_nanos - size.monthly_nanos, size.monthly_nanos);
 }
 
+export function diskUsageLabel(volume: Schemas["DatabaseVolume"]): string {
+  return volume.used_bytes === undefined
+    ? `${volume.size_gib} GiB`
+    : `${formatBytes(volume.used_bytes).replace(/ GiB$/, "")} of ${volume.size_gib} GiB used`;
+}
+
 export function diskLabel(volume: Schemas["DatabaseVolume"]): string {
-  return volume.target_gib > volume.size_gib
-    ? `${volume.size_gib} GiB, growing to ${volume.target_gib} GiB`
-    : `${volume.size_gib} GiB`;
+  const parts = [diskUsageLabel(volume)];
+  if (volume.target_gib > volume.size_gib) parts.push(`growing to ${volume.target_gib} GiB`);
+  if (volume.auto_grow_limit_gib !== undefined) {
+    parts.push(`auto grows to ${volume.auto_grow_limit_gib} GiB`);
+  }
+  return parts.join(", ");
 }

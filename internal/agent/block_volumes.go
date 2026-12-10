@@ -692,6 +692,26 @@ func (a *Agent) resizeBlockVolume(command string, resize *hostproto.ResizeBlockV
 	})
 }
 
+// ext4 reserves blocks for root that an unprivileged writer cannot fill, so
+// they count as used.
+func (c *container) blockVolumeUsage() (used, total int64) {
+	if c.blockVolume.Load() == nil {
+		return 0, 0
+	}
+	mountpoint := c.a.blockMount(c.id)
+	if !mounted(mountpoint) {
+		return 0, 0
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(mountpoint, &st); err != nil || st.Bsize <= 0 {
+		return 0, 0
+	}
+	total = statfsBytes(&st)
+	st.Blocks = min(st.Bavail, st.Blocks)
+	free := statfsBytes(&st)
+	return total - free, total
+}
+
 func (c *container) growBlockVolume(ctx context.Context, resize *hostproto.ResizeBlockVolume) error {
 	held := c.blockVolume.Load()
 	if held == nil || held.Epoch != resize.GetEpoch() || c.hasExited() {

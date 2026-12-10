@@ -37,5 +37,7 @@ func (d *databaseLoops) loops(t ticks) []loop {
 			}),
 		{name: "database_backups", cadence: cadence{every: t.reconcile}, watch: tracked,
 			pass: steps(d.logger, step{what: "database backup pass", do: discard(d.databases.TakeBackups)})},
+		{name: "database_volumes", cadence: cadence{every: t.reconcile}, watch: tracked,
+			pass: steps(d.logger, step{what: "database volume pass", do: discard(d.databases.GrowFullVolumes)})},
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -70,9 +71,7 @@ type Pass struct {
 }
 
 // TakeBackups asks storage for a backup of every serving durable database
-// whose latest is older than Config.BackupEvery, then ends each backup a
-// newer ready one replaces unless the database is failed, whose newer
-// backup may hold what broke it. Each request runs under its database's row
+// whose latest is older than Config.BackupEvery. Each request runs under its database's row
 // lock and reads again there whether one is still due, which holds two
 // invariants however many schedulers run: a database is asked for one
 // backup per interval, and for none after its deletion. The pass holds no
@@ -102,21 +101,39 @@ func (d *Databases) TakeBackups(ctx context.Context, logger *slog.Logger) (Pass,
 		}
 		after = due[len(due)-1].ID
 	}
+	keeps := map[uuid.UUID]int{}
+	after = uuid.Nil
 	for ctx.Err() == nil {
 		superseded, err := d.queries.DatabasesWithSupersededBackups(ctx, DatabasesWithSupersededBackupsParams{
-			StartFailureLimit: execution.StartFailureLimit, MaxRows: passBatch,
+			After: after, StartFailureLimit: execution.StartFailureLimit, MaxRows: passBatch,
 		})
 		if err != nil {
 			return out, fmt.Errorf("read databases with superseded backups: %w", err)
 		}
-		expired, err := d.storage.ExpireSupersededDatabaseBackups(ctx, superseded)
-		if err != nil {
-			return out, err
+		byKeep := map[int][]uuid.UUID{}
+		for _, row := range superseded {
+			keep, known := keeps[row.WorkspaceID]
+			if !known {
+				if keep, err = billing.DatabaseBackups(ctx, d.pool, row.WorkspaceID); err != nil {
+					logger.WarnContext(ctx, "reading the backups a plan keeps failed", "workspace", row.WorkspaceID.String(), "error", err)
+				}
+				keeps[row.WorkspaceID] = keep
+			}
+			if keep > 0 {
+				byKeep[keep] = append(byKeep[keep], row.ID)
+			}
 		}
-		out.Expired += expired
-		if len(superseded) < passBatch || expired == 0 {
+		for keep, databases := range byKeep {
+			expired, err := d.storage.ExpireSupersededDatabaseBackups(ctx, databases, keep)
+			if err != nil {
+				return out, err
+			}
+			out.Expired += expired
+		}
+		if len(superseded) < passBatch {
 			break
 		}
+		after = superseded[len(superseded)-1].ID
 	}
 	return out, nil
 }

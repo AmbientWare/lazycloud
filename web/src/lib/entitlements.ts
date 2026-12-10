@@ -79,6 +79,12 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
       figure: size,
       phrase: `${size} of disks per workspace`,
     });
+    points.push({
+      key: "database-backups",
+      label: "Backups kept per database",
+      figure: e.database_backups.toLocaleString(),
+      phrase: `${countLabel(e.database_backups, "backup")} kept per database`,
+    });
   }
   const capabilities = [
     {

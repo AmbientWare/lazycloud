@@ -84,6 +84,7 @@ function planEntitlements(): Schemas["PlanEntitlements"] {
     self_hosted: true,
     region_selection: false,
     retention_days: 1,
+    database_backups: 1,
     max_workspace_disk_gib: 0,
   };
 }
@@ -130,6 +131,7 @@ export function pricingCatalog(
           extra_members: true,
           region_selection: true,
           retention_days: 30,
+          database_backups: 3,
           custom_domains: true,
         },
         terms: [],

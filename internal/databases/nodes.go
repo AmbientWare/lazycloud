@@ -29,15 +29,16 @@ type NodeDirective struct {
 }
 
 type NodeReport struct {
-	Sequence           uint64
-	Held               *NodeDirective
-	Role               *Role
-	PeerConnected      bool
-	PeerSync           bool
-	LagBytes           int64
-	Rebuild            bool
-	CredentialsApplied int64
-	CredentialsFailed  []string
+	Sequence                          uint64
+	Held                              *NodeDirective
+	Role                              *Role
+	PeerConnected                     bool
+	PeerSync                          bool
+	LagBytes                          int64
+	Rebuild                           bool
+	CredentialsApplied                int64
+	CredentialsFailed                 []string
+	VolumeUsedBytes, VolumeTotalBytes int64
 }
 
 type NodeCredential struct {
@@ -198,6 +199,7 @@ func (d *Databases) keepReport(ctx context.Context, q *Queries, node ContainerNo
 		DatabaseID: node.ID, ContainerID: uuid.UUID(container), Sequence: sequence, Role: (*string)(report.Role),
 		PeerConnected: report.PeerConnected, PeerSync: report.PeerSync, LagBytes: report.LagBytes, Rebuilds: rebuilds,
 		CredentialsApplied: report.CredentialsApplied, CredentialsFailed: report.CredentialsFailed,
+		VolumeUsedBytes: report.VolumeUsedBytes, VolumeTotalBytes: report.VolumeTotalBytes,
 	}
 	if params.CredentialsFailed == nil {
 		params.CredentialsFailed = []string{}

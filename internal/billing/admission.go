@@ -466,25 +466,37 @@ func admitCapability(ctx context.Context, q *Queries, user uuid.UUID, has func(E
 // Retention is how long logs and artifacts of the workspace are kept, from
 // its owner's plan.
 func Retention(ctx context.Context, db DBTX, workspace uuid.UUID) (time.Duration, error) {
+	e, err := workspaceEntitlements(ctx, db, workspace)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(e.RetentionDays) * 24 * time.Hour, nil
+}
+
+func DatabaseBackups(ctx context.Context, db DBTX, workspace uuid.UUID) (int, error) {
+	e, err := workspaceEntitlements(ctx, db, workspace)
+	if err != nil {
+		return 0, err
+	}
+	return e.DatabaseBackups, nil
+}
+
+func workspaceEntitlements(ctx context.Context, db DBTX, workspace uuid.UUID) (Entitlements, error) {
 	q := New(db)
 	owner, err := q.WorkspaceOwner(ctx, workspace)
 	if err != nil {
-		return 0, fmt.Errorf("read workspace owner: %w", err)
+		return Entitlements{}, fmt.Errorf("read workspace owner: %w", err)
 	}
 	row, err := q.AccountStanding(ctx, owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		row, err = AccountStandingRow{TermsVersion: string(TermsFree)}, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read billing account: %w", err)
+		return Entitlements{}, fmt.Errorf("read billing account: %w", err)
 	}
 	plan, err := planOfTerms(TermsVersion(row.TermsVersion))
 	if err != nil {
-		return 0, err
+		return Entitlements{}, err
 	}
-	e, err := accountEntitlements(plan, row.PaymentMethodAttachedAt != nil, row.ComplimentarySince != nil)
-	if err != nil {
-		return 0, err
-	}
-	return time.Duration(e.RetentionDays) * 24 * time.Hour, nil
+	return accountEntitlements(plan, row.PaymentMethodAttachedAt != nil, row.ComplimentarySince != nil)
 }

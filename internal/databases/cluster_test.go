@@ -865,6 +865,106 @@ func TestEveryNodeGrowsWithItsDatabase(t *testing.T) {
 	}
 }
 
+func (n *node) fills(usedBytes, totalBytes int64) {
+	n.f.t.Helper()
+	n.last.VolumeUsedBytes, n.last.VolumeTotalBytes = usedBytes, totalBytes
+	n.next(n.last)
+}
+
+func (f *fixture) growFullVolumes() int {
+	f.t.Helper()
+	pass, err := f.databases.GrowFullVolumes(f.t.Context(), f.logger)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return pass.Requested
+}
+
+func TestAVolumeWithALimitGrowsAStepWhenANodeReportsItFull(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rule := databases.DefaultConfig().AutoGrow
+	p := f.streaming(apitypes.Postgres)
+	size := int32(p.db.Volume.TargetGiB)
+	step := max(rule.StepMinGiB, (size*rule.StepPercent+99)/100)
+	limit := size + step + 1
+	total := int64(size) << 30
+	full := total * int64(rule.AtPercent) / 100
+	update := func(req databases.UpdateRequest) error {
+		_, err := f.databases.Update(t.Context(), f.ws, p.db.ID, req)
+		return err
+	}
+	target := func() int32 {
+		t.Helper()
+		nodes := f.nodes(p.db.ID)
+		for _, n := range nodes {
+			if n.Volume.TargetGiB != nodes[0].Volume.TargetGiB {
+				t.Fatalf("the nodes' volumes grow to %d and %d GiB, want one size", nodes[0].Volume.TargetGiB, n.Volume.TargetGiB)
+			}
+		}
+		return int32(nodes[0].Volume.TargetGiB)
+	}
+	waited := func() {
+		dbtest.Exec(t, f.pool, "update databases set volume_grown_at = volume_grown_at - make_interval(secs => $2) where id = $1",
+			uuid.UUID(p.db.ID), rule.Wait.Seconds())
+	}
+
+	for name, req := range map[string]databases.UpdateRequest{
+		"no limit":                 {VolumeAutoGrow: new(true)},
+		"a limit below the volume": {VolumeAutoGrow: new(true), VolumeAutoGrowLimitGiB: new(size - 1)},
+		"a limit and turned off":   {VolumeAutoGrow: new(false), VolumeAutoGrowLimitGiB: &limit},
+	} {
+		if err := update(req); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+			t.Fatalf("growing by itself with %s = %v, want it refused as invalid", name, err)
+		}
+	}
+	p.standby.fills(full, total)
+	if grown := f.growFullVolumes(); grown != 0 || target() != size {
+		t.Fatalf("a full volume without a limit grew %d times to %d GiB, want it left at %d", grown, target(), size)
+	}
+	if err := update(databases.UpdateRequest{VolumeAutoGrowLimitGiB: &limit}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get(p.db.ID).Volume; got.AutoGrowLimitGiB == nil || *got.AutoGrowLimitGiB != int(limit) || got.UsedBytes != full {
+		t.Fatalf("the database's volume reads %+v, want the limit of %d GiB and the fullest node's %d bytes", got, limit, full)
+	}
+	p.standby.fills(full-1, total)
+	if grown := f.growFullVolumes(); grown != 0 {
+		t.Fatalf("a volume just under %d%% full grew, want it left alone", rule.AtPercent)
+	}
+	p.standby.fills(full, total)
+	if grown := f.growFullVolumes(); grown != 1 || target() != size+step {
+		t.Fatalf("the full volume grew %d times to %d GiB, want one step to %d on every node", grown, target(), size+step)
+	}
+	if grown := f.growFullVolumes(); grown != 0 {
+		t.Fatalf("the volume grew again %d times before its wait of %s passed", grown, rule.Wait)
+	}
+	if err := update(databases.UpdateRequest{VolumeGiB: new(limit + 1)}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("growing past the limit by hand = %v, want it refused until the limit is raised", err)
+	}
+	waited()
+	if grown := f.growFullVolumes(); grown != 0 {
+		t.Fatalf("a volume whose last step no node holds yet grew %d times more", grown)
+	}
+	f.Passes()
+	p.standby.fills(full, total)
+	if grown := f.growFullVolumes(); grown != 1 || target() != limit {
+		t.Fatalf("after the wait the volume grew %d times to %d GiB, want it to stop at its limit of %d", grown, target(), limit)
+	}
+	waited()
+	f.Passes()
+	p.standby.fills(full, total)
+	if grown := f.growFullVolumes(); grown != 0 {
+		t.Fatalf("a volume at its limit grew %d times", grown)
+	}
+	if err := update(databases.UpdateRequest{VolumeAutoGrow: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get(p.db.ID).Volume; got.AutoGrowLimitGiB != nil {
+		t.Fatalf("with growing turned off the volume still names a limit: %+v", got)
+	}
+}
+
 func TestBackupsFollowThePrimaryAndBelongToTheDatabase(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -883,11 +983,14 @@ func TestBackupsFollowThePrimaryAndBelongToTheDatabase(t *testing.T) {
 		second.State != storage.BlockVolumeSnapshotReady {
 		t.Fatalf("after the failover the backup %+v is not of the promoted node's volume under the database", second)
 	}
+	for range f.keptBackups() - 1 {
+		f.backUp(p.db)
+	}
 	if pass := f.takeBackups(); pass.Expired != 1 {
-		t.Fatalf("the backup pass expired %d backups, want the old primary's, which the promoted node's replaces", pass.Expired)
+		t.Fatalf("the backup pass expired %d backups, want the old primary's, which the promoted node's replace", pass.Expired)
 	}
 	if got := f.backup(first.ID); got.ExpiresAt == nil {
-		t.Fatalf("the old primary's backup %+v was kept after a newer backup of the database", got)
+		t.Fatalf("the old primary's backup %+v was kept after as many newer backups of the database as its plan keeps", got)
 	}
 	if got := f.backup(second.ID); got.ExpiresAt != nil {
 		t.Fatalf("the database's latest backup %+v was expired", got)

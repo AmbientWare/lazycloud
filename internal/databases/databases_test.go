@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
@@ -55,6 +56,15 @@ func (f *fixture) backUp(db databases.Database) databases.Backup {
 	}
 	f.Passes()
 	return f.backup(backup.ID)
+}
+
+func (f *fixture) keptBackups() int {
+	f.t.Helper()
+	keep, err := billing.DatabaseBackups(f.t.Context(), f.pool, uuid.UUID(f.ws))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return keep
 }
 
 func (f *fixture) backup(id uuid.UUID) databases.Backup {
@@ -591,7 +601,7 @@ func (f *fixture) takeBackups() databases.Pass {
 	return pass
 }
 
-func TestADatabaseKeepsOnlyItsLatestBackup(t *testing.T) {
+func TestADatabaseKeepsTheNewestBackupsItsPlanAllows(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	db := f.postgres()
@@ -648,19 +658,27 @@ func TestADatabaseKeepsOnlyItsLatestBackup(t *testing.T) {
 		t.Fatalf("a second backup while one is being taken = %v, want a conflict", err)
 	}
 	f.Passes()
+	keep := f.keptBackups()
+	for len(f.backups()) <= keep {
+		if pass := f.takeBackups(); pass.Expired != 0 {
+			t.Fatalf("with %d backups of the %d its plan keeps the pass = %+v, want none expired", len(f.backups()), keep, pass)
+		}
+		f.backUp(db)
+	}
 	if pass := f.takeBackups(); pass.Expired != 1 {
-		t.Fatalf("with a newer backup ready the pass = %+v, want the older one expired", pass)
+		t.Fatalf("with one backup more than the %d its plan keeps the pass = %+v, want the oldest expired", keep, pass)
 	}
 	f.Passes()
 	latest := f.backups()
-	if len(latest) != 1 || latest[0].Kind != storage.BlockVolumeSnapshotManual || len(f.ec2.Snapshots()) != 1 {
-		t.Fatalf("backups = %+v and EC2 snapshots %+v, want only the manual backup that replaced the scheduled one", latest, f.ec2.Snapshots())
+	if len(latest) != keep || len(f.ec2.Snapshots()) != keep ||
+		slices.ContainsFunc(latest, func(b databases.Backup) bool { return b.ID == scheduled[0].ID }) {
+		t.Fatalf("backups = %+v and EC2 snapshots %+v, want the %d newest, without the scheduled one they replaced", latest, f.ec2.Snapshots(), keep)
 	}
 	of, err := f.databases.ListBackups(t.Context(), f.ws, &db.ID, "", 100)
 	other := databases.ID(uuid.New())
 	none, otherErr := f.databases.ListBackups(t.Context(), f.ws, &other, "", 100)
-	if err != nil || otherErr != nil || len(of.Snapshots) != 1 || of.Snapshots[0].ID != latest[0].ID || len(none.Snapshots) != 0 {
-		t.Fatalf("the database's backups = %+v, %v and another's = %+v, %v, want its one and none", of.Snapshots, err, none.Snapshots, otherErr)
+	if err != nil || otherErr != nil || len(of.Snapshots) != keep || len(none.Snapshots) != 0 {
+		t.Fatalf("the database's backups = %+v, %v and another's = %+v, %v, want the ones it keeps and none", of.Snapshots, err, none.Snapshots, otherErr)
 	}
 }
 
@@ -693,10 +711,12 @@ func TestABackupThatFailedOrIsOfAFailedDatabaseReplacesNothing(t *testing.T) {
 			}
 		}},
 		{name: "a newer backup of a database that is failed", run: func(t *testing.T, f *fixture, db databases.Database, earlier databases.Backup) {
-			f.backUp(db)
+			for range f.keptBackups() {
+				f.backUp(db)
+			}
 			f.failVolume(db, true)
 			if pass := f.takeBackups(); pass.Expired != 0 {
-				t.Fatalf("a failed database's newer backup expired %d", pass.Expired)
+				t.Fatalf("a failed database's newer backups expired %d", pass.Expired)
 			}
 			if got := f.backup(earlier.ID); got.ExpiresAt != nil {
 				t.Fatalf("the earlier backup of a failed database is %+v, want it kept", got)

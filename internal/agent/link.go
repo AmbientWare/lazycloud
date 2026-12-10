@@ -28,6 +28,7 @@ const (
 type linkInputs struct {
 	container   string
 	database    bool
+	volumeUsage func() (used, total int64)
 	log         *slog.Logger
 	payload     hostproto.HostServiceClient
 	configure   func() *hostproto.Configure

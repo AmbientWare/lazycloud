@@ -111,7 +111,11 @@ func (q *Queries) BackupInProgress(ctx context.Context, databaseID uuid.UUID) (b
 }
 
 const databaseFacts = `-- name: DatabaseFacts :one
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id,
+       d.volume_auto_grow_limit_gib,
+       coalesce((select max(rep.volume_used_bytes) from database_facts n
+                 join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
+                 where coalesce(n.replica_of, n.id) = f.id), 0)::bigint as volume_used_bytes
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -127,11 +131,13 @@ type DatabaseFactsParams struct {
 }
 
 type DatabaseFactsRow struct {
-	DatabaseFact   DatabaseFact
-	DatabaseFact_2 DatabaseFact
-	ResizeTo       *string
-	PublicID       *uuid.UUID
-	PublicReadID   *uuid.UUID
+	DatabaseFact           DatabaseFact
+	DatabaseFact_2         DatabaseFact
+	ResizeTo               *string
+	PublicID               *uuid.UUID
+	PublicReadID           *uuid.UUID
+	VolumeAutoGrowLimitGib *int32
+	VolumeUsedBytes        int64
 }
 
 func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (DatabaseFactsRow, error) {
@@ -207,6 +213,8 @@ func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (D
 		&i.ResizeTo,
 		&i.PublicID,
 		&i.PublicReadID,
+		&i.VolumeAutoGrowLimitGib,
+		&i.VolumeUsedBytes,
 	)
 	return i, err
 }
@@ -399,40 +407,120 @@ func (q *Queries) DatabasesDueForBackup(ctx context.Context, arg DatabasesDueFor
 	return items, nil
 }
 
+const databasesWithFullVolumes = `-- name: DatabasesWithFullVolumes :many
+select d.id, d.workspace_id, volumes.target_gib, d.volume_auto_grow_limit_gib::integer as limit_gib
+from databases d
+cross join lateral (
+    select coalesce(max(v.target_gib), 0)::integer as target_gib,
+           coalesce(bool_and(v.size_gib = v.target_gib and v.failure_code is null and v.state <> 'lost'), false)::boolean as settled
+    from databases n
+    join block_volumes v on v.id = n.block_volume_id
+    where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
+where d.replica_of is null and d.deleted_at is null and d.id > $1
+  and ($2::uuid is null or d.id = $2::uuid)
+  and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
+  and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => $3::float8))
+  and exists (
+      select from databases n
+      join containers c on c.workload_id = n.workload_id and c.state = 'ready'
+      join database_node_reports rep on rep.database_id = n.id and rep.container_id = c.id
+      where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
+        and rep.reported_at > now() - make_interval(secs => $4::float8)
+        and rep.volume_total_bytes > 0
+        and rep.volume_used_bytes::numeric * 100 >= rep.volume_total_bytes::numeric * $5::int)
+order by d.id
+limit $6
+`
+
+type DatabasesWithFullVolumesParams struct {
+	After        uuid.UUID
+	DatabaseID   *uuid.UUID
+	WaitSeconds  float64
+	FreshSeconds float64
+	AtPercent    int32
+	MaxRows      int32
+}
+
+type DatabasesWithFullVolumesRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	TargetGib   int32
+	LimitGib    int32
+}
+
+// A volume grows a step only once every node's volume holds the last one.
+func (q *Queries) DatabasesWithFullVolumes(ctx context.Context, arg DatabasesWithFullVolumesParams) ([]DatabasesWithFullVolumesRow, error) {
+	rows, err := q.db.Query(ctx, databasesWithFullVolumes,
+		arg.After,
+		arg.DatabaseID,
+		arg.WaitSeconds,
+		arg.FreshSeconds,
+		arg.AtPercent,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DatabasesWithFullVolumesRow
+	for rows.Next() {
+		var i DatabasesWithFullVolumesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TargetGib,
+			&i.LimitGib,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const databasesWithSupersededBackups = `-- name: DatabasesWithSupersededBackups :many
-select root.id
+select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null
-  and v.state <> 'lost' and v.failure_code is null and f.start_failures < $1::integer
+where root.id > $1 and root.replica_of is null and root.deleted_at is null
+  and v.state <> 'lost' and v.failure_code is null and f.start_failures < $2::integer
   and exists (
       select 1 from block_volume_snapshots s
       join block_volume_snapshots newer on newer.database_id = s.database_id and newer.id > s.id
       where s.database_id = root.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
         and newer.kind <> 'final' and newer.state = 'ready')
 order by root.id
-limit $2
+limit $3
 `
 
 type DatabasesWithSupersededBackupsParams struct {
+	After             uuid.UUID
 	StartFailureLimit int32
 	MaxRows           int32
 }
 
-func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg DatabasesWithSupersededBackupsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, databasesWithSupersededBackups, arg.StartFailureLimit, arg.MaxRows)
+type DatabasesWithSupersededBackupsRow struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg DatabasesWithSupersededBackupsParams) ([]DatabasesWithSupersededBackupsRow, error) {
+	rows, err := q.db.Query(ctx, databasesWithSupersededBackups, arg.After, arg.StartFailureLimit, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []DatabasesWithSupersededBackupsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i DatabasesWithSupersededBackupsRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -619,6 +707,15 @@ func (q *Queries) MarkDatabaseDeleted(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const markVolumeGrown = `-- name: MarkVolumeGrown :exec
+update databases set volume_grown_at = now() where id = $1
+`
+
+func (q *Queries) MarkVolumeGrown(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markVolumeGrown, id)
+	return err
+}
+
 const setPrimary = `-- name: SetPrimary :one
 update databases d
 set primary_id = n.id, sync_state = case when d.sync_state is not null then 'solo' end, cluster_epoch = d.cluster_epoch + 1
@@ -674,6 +771,31 @@ func (q *Queries) SetSyncState(ctx context.Context, arg SetSyncStateParams) (int
 	return cluster_epoch, err
 }
 
+const setVolumeAutoGrowLimit = `-- name: SetVolumeAutoGrowLimit :exec
+update databases set volume_auto_grow_limit_gib = $1 where id = $2
+`
+
+type SetVolumeAutoGrowLimitParams struct {
+	LimitGib *int32
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetVolumeAutoGrowLimit(ctx context.Context, arg SetVolumeAutoGrowLimitParams) error {
+	_, err := q.db.Exec(ctx, setVolumeAutoGrowLimit, arg.LimitGib, arg.ID)
+	return err
+}
+
+const volumeAutoGrowLimit = `-- name: VolumeAutoGrowLimit :one
+select volume_auto_grow_limit_gib from databases where id = $1
+`
+
+func (q *Queries) VolumeAutoGrowLimit(ctx context.Context, id uuid.UUID) (*int32, error) {
+	row := q.db.QueryRow(ctx, volumeAutoGrowLimit, id)
+	var volume_auto_grow_limit_gib *int32
+	err := row.Scan(&volume_auto_grow_limit_gib)
+	return volume_auto_grow_limit_gib, err
+}
+
 const workspaceConnection = `-- name: WorkspaceConnection :one
 select connection_id from workspaces where id = $1
 `
@@ -686,7 +808,11 @@ func (q *Queries) WorkspaceConnection(ctx context.Context, id uuid.UUID) (*uuid.
 }
 
 const workspaceDatabaseFacts = `-- name: WorkspaceDatabaseFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, p.id, p.workspace_id, p.name, p.workload_id, p.block_volume_id, p.engine, p.major_version, p.mode, p.restored_from, p.created_at, p.announced_phase, p.announced_reason, p.desired_state, p.size, p.start_failures, p.container_id, p.container_state, p.superseded, p.draining, p.served, p.start_failure, p.volume_state, p.volume_gib, p.volume_target_gib, p.volume_failure_code, p.volume_failure_message, p.replica_of, p.high_availability, p.primary_id, p.sync_state, p.cluster_epoch, p.region, p.zone, d.resize_to, pub.public_id, ro.public_id as public_read_id,
+       d.volume_auto_grow_limit_gib,
+       coalesce((select max(rep.volume_used_bytes) from database_facts n
+                 join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
+                 where coalesce(n.replica_of, n.id) = f.id), 0)::bigint as volume_used_bytes
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -707,11 +833,13 @@ type WorkspaceDatabaseFactsParams struct {
 }
 
 type WorkspaceDatabaseFactsRow struct {
-	DatabaseFact   DatabaseFact
-	DatabaseFact_2 DatabaseFact
-	ResizeTo       *string
-	PublicID       *uuid.UUID
-	PublicReadID   *uuid.UUID
+	DatabaseFact           DatabaseFact
+	DatabaseFact_2         DatabaseFact
+	ResizeTo               *string
+	PublicID               *uuid.UUID
+	PublicReadID           *uuid.UUID
+	VolumeAutoGrowLimitGib *int32
+	VolumeUsedBytes        int64
 }
 
 func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatabaseFactsParams) ([]WorkspaceDatabaseFactsRow, error) {
@@ -799,6 +927,8 @@ func (q *Queries) WorkspaceDatabaseFacts(ctx context.Context, arg WorkspaceDatab
 			&i.ResizeTo,
 			&i.PublicID,
 			&i.PublicReadID,
+			&i.VolumeAutoGrowLimitGib,
+			&i.VolumeUsedBytes,
 		); err != nil {
 			return nil, err
 		}

@@ -4758,6 +4758,13 @@ export interface components {
             size_gib: number;
             /** @description Larger than size_gib while the volume is growing. */
             target_gib: number;
+            /**
+             * Format: int64
+             * @description What the fullest node's data fills; absent until a node has reported it.
+             */
+            used_bytes?: number;
+            /** @description Present while the volume grows by itself; it never grows past this. */
+            auto_grow_limit_gib?: number;
         };
         /**
          * @description sync: every commit waits for the standby, so a failover loses no confirmed write. solo: the primary commits alone and the standby is not promoted.
@@ -4864,6 +4871,13 @@ export interface components {
              * @description At least the volume's current size.
              */
             volume_gib?: number;
+            /** @description True grows the volume by itself as it fills; false stops that. */
+            volume_auto_grow?: boolean;
+            /**
+             * Format: int32
+             * @description Where growing by itself stops; needed to turn it on, at least the size.
+             */
+            volume_auto_grow_limit_gib?: number;
             /** @description True adds a standby in another availability zone; false removes it. */
             high_availability?: boolean;
             /** @description Open or close the address on the internet. */
@@ -4965,6 +4979,18 @@ export interface components {
             max_gib: number;
             /** @description The volume of a durable database created without one. */
             default_gib: number;
+            auto_grow: components["schemas"]["DatabaseVolumeAutoGrow"];
+        };
+        /** @description How a volume that grows by itself does. */
+        DatabaseVolumeAutoGrow: {
+            /** @description How full a node's volume is when it grows. */
+            at_percent: number;
+            /** @description How much of its size one growth adds. */
+            step_percent: number;
+            /** @description The least one growth adds. */
+            step_min_gib: number;
+            /** @description How long after any growth the volume cannot grow again. */
+            wait_hours: number;
         };
         /**
          * @description no_cloud_fleet: the server runs no cloud fleet. account_lacks_volumes: the workspace's connected AWS account does not let LazyCloud keep database volumes. account_not_authorized: that account's connection has no working authorization.
@@ -6462,6 +6488,8 @@ export interface components {
             self_hosted: boolean;
             /** @description Log and artifact retention. */
             retention_days: number;
+            /** @description Backups a database keeps, newest first. */
+            database_backups: number;
             region_selection: boolean;
             /** @description Declared disk size one workspace may hold; 0 is no disks. */
             max_workspace_disk_gib: number;

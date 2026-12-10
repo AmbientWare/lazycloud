@@ -166,6 +166,7 @@ func (c *container) listenLink(ctx context.Context) (*link, error) {
 	return listenLink(ctx, c.linkDir(), linkInputs{
 		container:   c.id,
 		database:    c.pod.GetDatabaseNode() != nil,
+		volumeUsage: c.blockVolumeUsage,
 		log:         c.log,
 		payload:     c.a.payload,
 		configure:   c.configure,

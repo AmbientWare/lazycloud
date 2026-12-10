@@ -1,6 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
 import { formatCompute } from "@/lib/format";
-import { formatCostNanos } from "@/lib/money";
+import { formatWholeDollars } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
 
@@ -15,10 +15,10 @@ export function DatabasePrices({ sizes }: { sizes: readonly Schemas["DatabaseSiz
                 Size
               </th>
               <th className="px-3 py-2 text-right font-medium" scope="col">
-                Single node
+                Single node, a month*
               </th>
               <th className="py-2 pl-3 text-right font-medium" scope="col">
-                With high availability
+                With high availability*
               </th>
             </tr>
           </thead>
@@ -32,16 +32,20 @@ export function DatabasePrices({ sizes }: { sizes: readonly Schemas["DatabaseSiz
                   </span>
                 </th>
                 <td className="px-3 py-2 text-right font-mono font-medium text-brand">
-                  {formatCostNanos(size.monthly_nanos)}
+                  {formatWholeDollars(size.monthly_nanos)}
                 </td>
                 <td className="py-2 pl-3 text-right font-mono">
-                  {formatCostNanos(size.high_availability_monthly_nanos)}
+                  {formatWholeDollars(size.high_availability_monthly_nanos)}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </MarketingCard>
+      <p className="mt-3 text-left text-xs text-muted-foreground">
+        * Estimated for a 730 hour month. Databases bill by the second while they run, so a total
+        varies with the month's length and uptime. Disks and backups bill separately.
+      </p>
     </MarketingCard>
   );
 }

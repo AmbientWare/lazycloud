@@ -113,6 +113,11 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
         ],
         "disk": f"{volume.min_gib}Gi to {volume.max_gib}Gi, {volume.default_gib}Gi when unset",
     }
+    rule = volume.auto_grow
+    rows["disk auto growth"] = (
+        f"at {rule.at_percent}% full, by {rule.step_percent}% of its size and at least "
+        f"{rule.step_min_gib}Gi, up to its limit, once in {rule.wait_hours} hours"
+    )
     rows["high availability"] = "a standby in another zone, with --high-availability"
     emit(
         ctx,
@@ -282,7 +287,8 @@ def database_grow(
 
 @database_app.command(
     "update",
-    help="Turn a database's high availability on or off, or open or close its public address.",
+    help="Turn a database's high availability or disk auto growth on or off, "
+    "or open or close its public address.",
 )
 def database_update(
     ctx: typer.Context,
@@ -300,10 +306,25 @@ def database_update(
             "--public/--no-public", help="Open or close the database's address on the internet."
         ),
     ] = None,
+    disk_limit: Annotated[
+        str | None,
+        typer.Option(
+            "--disk-limit",
+            help="Let the disk grow by itself as it fills, never past this size in whole Gi.",
+        ),
+    ] = None,
+    no_auto_grow: Annotated[
+        bool, typer.Option("--no-auto-grow", help="Stop the disk growing by itself.")
+    ] = False,
     workspace: WorkspaceOption = None,
 ) -> None:
     try:
-        request = database_update_request(high_availability=high_availability, public=public)
+        request = database_update_request(
+            high_availability=high_availability,
+            public=public,
+            auto_grow=False if no_auto_grow else None,
+            disk_limit=disk_limit,
+        )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
     client = workspace_databases(workspace=workspace)
@@ -315,6 +336,10 @@ def database_update(
         )
     if public is not None:
         changes.append("opening its public address" if public else "closing its public address")
+    if request.volume_auto_grow_limit_gib is not None:
+        changes.append(f"turning disk auto growth on up to {request.volume_auto_grow_limit_gib}Gi")
+    elif no_auto_grow:
+        changes.append("turning disk auto growth off")
     _changed(ctx, database, f"Changing {database.name}, {' and '.join(changes)}")
 
 
@@ -600,9 +625,14 @@ def _disk(database: api.Database) -> str:
     volume = database.volume
     if volume is None:
         return ""
+    parts = [f"{volume.size_gib}Gi"]
     if volume.target_gib > volume.size_gib:
-        return f"{volume.size_gib}Gi, growing to {volume.target_gib}Gi"
-    return f"{volume.size_gib}Gi"
+        parts.append(f"growing to {volume.target_gib}Gi")
+    if volume.used_bytes is not None:
+        parts.append(f"{_binary_size(volume.used_bytes)} used")
+    if volume.auto_grow_limit_gib is not None:
+        parts.append(f"grows by itself to {volume.auto_grow_limit_gib}Gi")
+    return ", ".join(parts)
 
 
 def _replication(database: api.Database) -> dict[str, JsonValue]:
@@ -668,7 +698,7 @@ def _binary_size(size_bytes: int) -> str:
 
 
 def _dollars(nanos: int) -> str:
-    return f"${nanos / 1_000_000_000:,.2f}"
+    return f"${nanos / 1_000_000_000:,.0f}"
 
 
 def _gibibytes(size_bytes: int) -> str:

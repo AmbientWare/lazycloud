@@ -41,6 +41,7 @@ SIZES = {
 }
 ENGINES = {"postgres": (17, 5432), "valkey": (8, 6379)}
 DEFAULT_GIB = 20
+AUTO_GROW = {"at_percent": 75, "step_percent": 15, "step_min_gib": 12, "wait_hours": 7}
 
 
 def _options(**extra: object) -> dict[str, object]:
@@ -60,7 +61,12 @@ def _options(**extra: object) -> dict[str, object]:
             {"engine": engine, "major_version": major, "port": port}
             for engine, (major, port) in ENGINES.items()
         ],
-        "volume": {"min_gib": 10, "max_gib": 16384, "default_gib": DEFAULT_GIB},
+        "volume": {
+            "min_gib": 10,
+            "max_gib": 16384,
+            "default_gib": DEFAULT_GIB,
+            "auto_grow": AUTO_GROW,
+        },
         **extra,
     }
 
@@ -85,7 +91,7 @@ def _database(index: int, body: dict[str, Any]) -> dict[str, Any]:
     }
     if record["mode"] == "durable":
         gib = body.get("volume_gib", DEFAULT_GIB)
-        record["volume"] = {"size_gib": gib, "target_gib": gib}
+        record["volume"] = {"size_gib": gib, "target_gib": gib, "used_bytes": 3 * 1024**3}
     if "restore_from" in body:
         record["restored_from"] = body["restore_from"]
     _replicate(record, body.get("high_availability", False))
@@ -230,6 +236,10 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
             record["cpu_millis"], record["memory_bytes"] = SIZES[body["size"]]
         if "volume_gib" in body:
             record["volume"]["target_gib"] = body["volume_gib"]
+        if body.get("volume_auto_grow"):
+            record["volume"]["auto_grow_limit_gib"] = body["volume_auto_grow_limit_gib"]
+        elif "volume_auto_grow" in body:
+            del record["volume"]["auto_grow_limit_gib"]
         if "high_availability" in body:
             _replicate(record, body["high_availability"])
         if "public" in body:
@@ -483,14 +493,26 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
     assert grown is not None and (grown.size_gib, grown.target_gib) == (50, 80)
     assert orders.update(high_availability=True).high_availability
     assert orders.update(public=True, high_availability=False).public_host is not None
+    limited = orders.update(disk_limit="200Gi").volume
+    assert limited is not None and limited.auto_grow_limit_gib == 200
+    fixed = orders.update(auto_grow=False).volume
+    assert fixed is not None and fixed.auto_grow_limit_gib is None
     assert [request.json() for request in databases_api.calls("PATCH", one)] == [
         {"size": "large"},
         {"volume_gib": 80},
         {"high_availability": True},
         {"high_availability": False, "public": True},
+        {"volume_auto_grow": True, "volume_auto_grow_limit_gib": 200},
+        {"volume_auto_grow": False},
     ]
-    with pytest.raises(ValueError):
-        orders.update()
+    for refused in (
+        orders.update,
+        lambda: orders.update(disk_limit="big"),
+        lambda: orders.update(disk_limit="200Gi", auto_grow=False),
+        lambda: orders.update(auto_grow=True),
+    ):
+        with pytest.raises(ValueError):
+            refused()
     assert orders.stop().status.phase.value == "stopping"
     assert orders.start().status.phase.value == "starting"
     assert [entry.data for entry in orders.logs(tail=5)] == ["ready to accept connections"]
@@ -701,14 +723,24 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     assert isinstance(private.exception, ClientError)
     assert private.exception.details.type == "not_public"
     assert invoke_json("database", "options")["volume"] == _options()["volume"]
+    rule = invoke_cli("database", "options").stdout
+    assert all(str(number) in rule for number in AUTO_GROW.values())
     replicated = invoke_json("database", "update", "orders", "--high-availability", "--public")
     assert replicated["public_read_host"] == "orders-ro.db.example.test"
     assert databases_api.calls("PATCH", ONE)[-1].json() == {
         "high_availability": True,
         "public": True,
     }
+    limited = invoke_json("database", "update", "orders", "--disk-limit", "200Gi")
+    assert limited["volume"]["auto_grow_limit_gib"] == 200
+    assert databases_api.calls("PATCH", ONE)[-1].json() == {
+        "volume_auto_grow": True,
+        "volume_auto_grow_limit_gib": 200,
+    }
     shown = invoke_cli("database", "get", "orders").stdout
     for part in (
+        "3.0 GiB used",
+        "200Gi",
         "orders.db.example.test:5432",
         "orders-ro.db.example.test:5432",
         "us-east-1b",
@@ -746,13 +778,21 @@ def test_cli_database_commands_address_a_database_by_name_and_print_what_the_api
     }
     refused = invoke_cli("database", "credential", "delete", "orders", "default", "--yes")
     assert refused.exit_code != 0
-    assert invoke_json("database", "update", "orders", "--no-high-availability", "--no-public") == {
+    assert invoke_json(
+        "database", "update", "orders", "--no-high-availability", "--no-public", "--no-auto-grow"
+    ) == {
         **created,
         "status": replicated["status"],
         "public": False,
     }
+    assert databases_api.calls("PATCH", ONE)[-1].json() == {
+        "high_availability": False,
+        "public": False,
+        "volume_auto_grow": False,
+    }
     assert invoke_cli("database", "update", "orders").exit_code == 2
-    assert len(databases_api.calls("PATCH", ONE)) == 2
+    assert invoke_cli("database", "update", "orders", "--disk-limit", "big").exit_code == 2
+    assert len(databases_api.calls("PATCH", ONE)) == 3
     assert invoke_json("database", "resize", "orders", "large")["size"] == "large"
     assert invoke_json("database", "grow", "orders", "80Gi")["volume"]["target_gib"] == 80
     assert invoke_json("database", "stop", "orders")["status"]["phase"] == "stopping"

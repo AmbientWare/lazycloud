@@ -117,6 +117,7 @@ func (l *link) DatabaseNode(ctx context.Context, report *hostproto.DatabaseNodeR
 		close(call.returned)
 	}()
 	report.ContainerId = l.container
+	report.VolumeUsedBytes, report.VolumeTotalBytes = l.volumeUsage()
 	return l.payload.DatabaseNode(ctx, report)
 }
 

@@ -856,6 +856,16 @@ class DatabaseVolume(APIModel):
     target_gib: Annotated[
         int, Field(description="Larger than size_gib while the volume is growing.")
     ]
+    used_bytes: Annotated[
+        int | None,
+        Field(
+            description="What the fullest node's data fills; absent until a node has reported it."
+        ),
+    ] = None
+    auto_grow_limit_gib: Annotated[
+        int | None,
+        Field(description="Present while the volume grows by itself; it never grows past this."),
+    ] = None
 
 
 class DatabaseSyncState(StrEnum):
@@ -964,6 +974,16 @@ class UpdateDatabaseRequest(APIModel):
     volume_gib: Annotated[int | None, Field(description="At least the volume's current size.")] = (
         None
     )
+    volume_auto_grow: Annotated[
+        bool | None,
+        Field(description="True grows the volume by itself as it fills; false stops that."),
+    ] = None
+    volume_auto_grow_limit_gib: Annotated[
+        int | None,
+        Field(
+            description="Where growing by itself stops; needed to turn it on, at least the size."
+        ),
+    ] = None
     high_availability: Annotated[
         bool | None,
         Field(description="True adds a standby in another availability zone; false removes it."),
@@ -1031,11 +1051,12 @@ class DatabaseEngineOption(APIModel):
     port: int
 
 
-class DatabaseVolumeOptions(APIModel):
-    min_gib: int
-    max_gib: int
-    default_gib: Annotated[
-        int, Field(description="The volume of a durable database created without one.")
+class DatabaseVolumeAutoGrow(APIModel):
+    at_percent: Annotated[int, Field(description="How full a node's volume is when it grows.")]
+    step_percent: Annotated[int, Field(description="How much of its size one growth adds.")]
+    step_min_gib: Annotated[int, Field(description="The least one growth adds.")]
+    wait_hours: Annotated[
+        int, Field(description="How long after any growth the volume cannot grow again.")
     ]
 
 
@@ -1043,19 +1064,6 @@ class DatabaseUnavailableReason(StrEnum):
     DatabasesNoCloudFleet = "no_cloud_fleet"
     DatabasesAccountLacksVolumes = "account_lacks_volumes"
     DatabasesAccountNotAuthorized = "account_not_authorized"
-
-
-class DatabaseOptions(APIModel):
-    available: Annotated[bool, Field(description="Whether the workspace can create a database.")]
-    unavailable_reason: Annotated[
-        DatabaseUnavailableReason | None, Field(description="Present when not available.")
-    ] = None
-    unavailable_message: Annotated[
-        str | None, Field(description="The reason in words, for people.")
-    ] = None
-    sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
-    engines: list[DatabaseEngineOption]
-    volume: DatabaseVolumeOptions
 
 
 class DatabasePage(APIModel):
@@ -2500,6 +2508,7 @@ class PlanEntitlements(APIModel):
     custom_domains: bool
     self_hosted: bool
     retention_days: Annotated[int, Field(description="Log and artifact retention.")]
+    database_backups: Annotated[int, Field(description="Backups a database keeps, newest first.")]
     region_selection: bool
     max_workspace_disk_gib: Annotated[
         int, Field(description="Declared disk size one workspace may hold; 0 is no disks.")
@@ -3427,6 +3436,28 @@ class DatabaseCredentialSecret(APIModel):
         ),
     ]
     holds: DatabaseCredentialSecretHolds
+
+
+class DatabaseVolumeOptions(APIModel):
+    min_gib: int
+    max_gib: int
+    default_gib: Annotated[
+        int, Field(description="The volume of a durable database created without one.")
+    ]
+    auto_grow: DatabaseVolumeAutoGrow
+
+
+class DatabaseOptions(APIModel):
+    available: Annotated[bool, Field(description="Whether the workspace can create a database.")]
+    unavailable_reason: Annotated[
+        DatabaseUnavailableReason | None, Field(description="Present when not available.")
+    ] = None
+    unavailable_message: Annotated[
+        str | None, Field(description="The reason in words, for people.")
+    ] = None
+    sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
+    engines: list[DatabaseEngineOption]
+    volume: DatabaseVolumeOptions
 
 
 class AppPage(APIModel):

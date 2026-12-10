@@ -33,7 +33,11 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+       d.volume_auto_grow_limit_gib,
+       coalesce((select max(rep.volume_used_bytes) from database_facts n
+                 join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
+                 where coalesce(n.replica_of, n.id) = f.id), 0)::bigint as volume_used_bytes
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -82,7 +86,11 @@ where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and
   and w.active_release_id is not null;
 
 -- name: WorkspaceDatabaseFacts :many
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+       d.volume_auto_grow_limit_gib,
+       coalesce((select max(rep.volume_used_bytes) from database_facts n
+                 join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
+                 where coalesce(n.replica_of, n.id) = f.id), 0)::bigint as volume_used_bytes
 from database_facts f
 join databases d on d.id = f.id
 join database_facts p on p.id = f.primary_id
@@ -128,11 +136,11 @@ order by root.id
 limit @max_rows;
 
 -- name: DatabasesWithSupersededBackups :many
-select root.id
+select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null
+where root.id > @after and root.replica_of is null and root.deleted_at is null
   and v.state <> 'lost' and v.failure_code is null and f.start_failures < @start_failure_limit::integer
   and exists (
       select 1 from block_volume_snapshots s
@@ -140,4 +148,38 @@ where root.replica_of is null and root.deleted_at is null
       where s.database_id = root.id and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
         and newer.kind <> 'final' and newer.state = 'ready')
 order by root.id
+limit @max_rows;
+
+-- name: VolumeAutoGrowLimit :one
+select volume_auto_grow_limit_gib from databases where id = @id;
+
+-- name: SetVolumeAutoGrowLimit :exec
+update databases set volume_auto_grow_limit_gib = sqlc.narg(limit_gib) where id = @id;
+
+-- name: MarkVolumeGrown :exec
+update databases set volume_grown_at = now() where id = @id;
+
+-- name: DatabasesWithFullVolumes :many
+-- A volume grows a step only once every node's volume holds the last one.
+select d.id, d.workspace_id, volumes.target_gib, d.volume_auto_grow_limit_gib::integer as limit_gib
+from databases d
+cross join lateral (
+    select coalesce(max(v.target_gib), 0)::integer as target_gib,
+           coalesce(bool_and(v.size_gib = v.target_gib and v.failure_code is null and v.state <> 'lost'), false)::boolean as settled
+    from databases n
+    join block_volumes v on v.id = n.block_volume_id
+    where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
+where d.replica_of is null and d.deleted_at is null and d.id > @after
+  and (sqlc.narg(database_id)::uuid is null or d.id = sqlc.narg(database_id)::uuid)
+  and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
+  and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => @wait_seconds::float8))
+  and exists (
+      select from databases n
+      join containers c on c.workload_id = n.workload_id and c.state = 'ready'
+      join database_node_reports rep on rep.database_id = n.id and rep.container_id = c.id
+      where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null
+        and rep.reported_at > now() - make_interval(secs => @fresh_seconds::float8)
+        and rep.volume_total_bytes > 0
+        and rep.volume_used_bytes::numeric * 100 >= rep.volume_total_bytes::numeric * @at_percent::int)
+order by d.id
 limit @max_rows;

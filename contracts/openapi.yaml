@@ -6141,6 +6141,15 @@ components:
         target_gib:
           description: Larger than size_gib while the volume is growing.
           type: integer
+        used_bytes:
+          description: >-
+            What the fullest node's data fills; absent until a node has
+            reported it.
+          type: integer
+          format: int64
+        auto_grow_limit_gib:
+          description: Present while the volume grows by itself; it never grows past this.
+          type: integer
 
     DatabaseSyncState:
       description: >-
@@ -6271,6 +6280,13 @@ components:
           type: string
         volume_gib:
           description: At least the volume's current size.
+          type: integer
+          format: int32
+        volume_auto_grow:
+          description: True grows the volume by itself as it fills; false stops that.
+          type: boolean
+        volume_auto_grow_limit_gib:
+          description: Where growing by itself stops; needed to turn it on, at least the size.
           type: integer
           format: int32
         high_availability:
@@ -6423,12 +6439,31 @@ components:
 
     DatabaseVolumeOptions:
       type: object
-      required: [min_gib, max_gib, default_gib]
+      required: [min_gib, max_gib, default_gib, auto_grow]
       properties:
         min_gib: { type: integer }
         max_gib: { type: integer }
         default_gib:
           description: The volume of a durable database created without one.
+          type: integer
+        auto_grow: { $ref: "#/components/schemas/DatabaseVolumeAutoGrow" }
+
+    DatabaseVolumeAutoGrow:
+      description: How a volume that grows by itself does.
+      type: object
+      required: [at_percent, step_percent, step_min_gib, wait_hours]
+      properties:
+        at_percent:
+          description: How full a node's volume is when it grows.
+          type: integer
+        step_percent:
+          description: How much of its size one growth adds.
+          type: integer
+        step_min_gib:
+          description: The least one growth adds.
+          type: integer
+        wait_hours:
+          description: How long after any growth the volume cannot grow again.
           type: integer
 
     DatabaseUnavailableReason:
@@ -8570,6 +8605,7 @@ components:
         - custom_domains
         - self_hosted
         - retention_days
+        - database_backups
         - region_selection
         - max_workspace_disk_gib
       properties:
@@ -8593,6 +8629,9 @@ components:
         self_hosted: { type: boolean }
         retention_days:
           description: Log and artifact retention.
+          type: integer
+        database_backups:
+          description: Backups a database keeps, newest first.
           type: integer
         region_selection: { type: boolean }
         max_workspace_disk_gib:

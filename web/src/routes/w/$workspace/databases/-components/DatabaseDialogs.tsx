@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { Schemas } from "@/lib/api/client";
+import { countLabel } from "@/lib/format";
 import { deleteDatabase, refreshDatabases, updateDatabase } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
@@ -134,42 +135,102 @@ export function ResizeDatabaseDialog({
   );
 }
 
-export function GrowDiskDialog({
+export function ConfigureDiskDialog({
   volume,
-  maxGib,
+  options,
   ...props
-}: DialogProps & { volume: Schemas["DatabaseVolume"]; maxGib: number }) {
+}: DialogProps & {
+  volume: Schemas["DatabaseVolume"];
+  options: Schemas["DatabaseVolumeOptions"];
+}) {
   const { database, onClose } = props;
-  const [value, setValue] = useState("");
+  const { max_gib: maxGib, auto_grow: rule } = options;
+  const autoGrowId = useId();
+  const [size, setSize] = useState(String(volume.target_gib));
+  const [autoGrow, setAutoGrow] = useState(volume.auto_grow_limit_gib !== undefined);
+  const [limit, setLimit] = useState(String(volume.auto_grow_limit_gib ?? ""));
   const update = useUpdate(props);
-  const gib = Number(value);
-  const valid = Number.isInteger(gib) && gib > volume.target_gib && gib <= maxGib;
+
+  const gib = Number(size);
+  const sizeValid = Number.isInteger(gib) && gib >= volume.target_gib && gib <= maxGib;
+  const limitGib = Number(limit);
+  const limitValid = Number.isInteger(limitGib) && limitGib >= gib && limitGib <= maxGib;
+
+  const body: Schemas["UpdateDatabaseRequest"] = {};
+  if (gib > volume.target_gib) body.volume_gib = gib;
+  if (autoGrow && limitGib !== volume.auto_grow_limit_gib) {
+    body.volume_auto_grow = true;
+    body.volume_auto_grow_limit_gib = limitGib;
+  }
+  if (!autoGrow && volume.auto_grow_limit_gib !== undefined) body.volume_auto_grow = false;
+  const ready = sizeValid && (!autoGrow || limitValid) && Object.keys(body).length > 0;
 
   return (
     <ConfirmDialog
       open
       onCancel={onClose}
-      title={`Grow the disk of ${database.name}`}
+      title={`Configure the disk of ${database.name}`}
       description={`The disk holds ${volume.target_gib} GiB and can grow to ${maxGib.toLocaleString()} GiB. It grows while the database runs and never shrinks.`}
-      confirmLabel="Grow disk"
+      confirmLabel="Save"
       destructive={false}
       pending={update.isPending}
-      disabled={!valid}
+      disabled={!ready}
       error={update.error}
-      onConfirm={() => update.mutate({ volume_gib: gib })}
+      onConfirm={() => update.mutate(body)}
     >
-      <label className="block text-xs font-medium text-muted-foreground">
-        New size in GiB
-        <Input
-          autoFocus
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          inputMode="numeric"
-          disabled={update.isPending}
-          aria-invalid={value.trim() !== "" && !valid}
-          className="font-mono mt-1"
-        />
-      </label>
+      <fieldset disabled={update.isPending} className="flex flex-col gap-3">
+        <label className="block text-xs font-medium text-muted-foreground">
+          Disk size in GiB
+          <Input
+            autoFocus
+            value={size}
+            onChange={(event) => setSize(event.target.value)}
+            inputMode="numeric"
+            aria-invalid={!sizeValid}
+            className="font-mono mt-1"
+          />
+        </label>
+        <div className="flex items-start gap-2.5 text-sm">
+          <Checkbox
+            id={autoGrowId}
+            className="mt-0.5"
+            checked={autoGrow}
+            onCheckedChange={(checked) => {
+              setAutoGrow(checked === true);
+              if (checked === true && limit.trim() === "") {
+                setLimit(String(Math.min((sizeValid ? gib : volume.target_gib) * 2, maxGib)));
+              }
+            }}
+          />
+          <label htmlFor={autoGrowId} className="min-w-0">
+            Auto growth
+            <span className="block text-xs text-muted-foreground">
+              At {rule.at_percent}% full the disk grows by {rule.step_percent}% of its size, at
+              least {rule.step_min_gib} GiB, at most once every{" "}
+              {countLabel(rule.wait_hours, "hour")}.
+            </span>
+          </label>
+        </div>
+        {autoGrow ? (
+          <label className="block text-xs font-medium text-muted-foreground">
+            Grow up to, GiB
+            <Input
+              value={limit}
+              onChange={(event) => setLimit(event.target.value)}
+              inputMode="numeric"
+              aria-invalid={!limitValid}
+              className="font-mono mt-1"
+            />
+            <span
+              className={
+                limitValid ? "mt-1 block font-normal" : "mt-1 block font-normal text-destructive"
+              }
+            >
+              Between the disk size and {maxGib.toLocaleString()} GiB.
+            </span>
+          </label>
+        ) : null}
+      </fieldset>
     </ConfirmDialog>
   );
 }

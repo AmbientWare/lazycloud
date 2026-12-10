@@ -35,8 +35,8 @@ import { useWorkspace } from "@/lib/workspace-context";
 import { DatabaseBackupTable } from "./-components/DatabaseBackupTable";
 import { DatabaseCredentials } from "./-components/DatabaseCredentials";
 import {
+  ConfigureDiskDialog,
   DeleteDatabaseDialog,
-  GrowDiskDialog,
   HighAvailabilityOffDialog,
   HighAvailabilityOnDialog,
   PublicAddressDialog,
@@ -310,7 +310,7 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
               disabled={!options}
               onClick={() => setEditing("disk")}
             >
-              Grow disk
+              Configure
             </Button>
           ) : null
         }
@@ -371,11 +371,11 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
         />
       ) : null}
       {editing === "disk" && volume && options ? (
-        <GrowDiskDialog
+        <ConfigureDiskDialog
           workspace={workspace}
           database={database}
           volume={volume}
-          maxGib={options.volume.max_gib}
+          options={options.volume}
           onClose={close}
         />
       ) : null}
