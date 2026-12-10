@@ -202,7 +202,7 @@ it.each([
   {
     name: "a Postgres with high availability",
     fill: async () => {
-      const priced = async (price: string) => {
+      const priced = async (price: RegExp) => {
         fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "Enter" });
         const small = within(await screen.findByRole("listbox")).getByRole("option", {
           name: /small/,
@@ -210,9 +210,9 @@ it.each([
         expect(small).toHaveTextContent(price);
         fireEvent.click(small);
       };
-      await priced("$40.00");
+      await priced(/\$40\s*a month/);
       fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
-      await priced("$60.00");
+      await priced(/\$60\s*a month/);
     },
     body: {
       name: "orders",

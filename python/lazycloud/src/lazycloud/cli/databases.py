@@ -668,7 +668,7 @@ def _binary_size(size_bytes: int) -> str:
 
 
 def _dollars(nanos: int) -> str:
-    return f"${nanos / 1_000_000_000:,.2f}"
+    return f"${nanos / 1_000_000_000:,.0f}"
 
 
 def _gibibytes(size_bytes: int) -> str:
