@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
@@ -87,51 +88,50 @@ function DatabaseCard({
         aria-label={database.name}
         className="flex h-full flex-col rounded-md p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
-        <header className="min-w-0">
-          <div className="flex min-w-0 items-center gap-2">
+        <header className="flex min-w-0 items-start justify-between gap-3">
+          <div className="min-w-0">
             <h3 className="font-mono truncate text-base font-semibold text-foreground">
               {database.name}
             </h3>
-            <StatusChip status={status.phase} />
+            <p className="mt-1 truncate text-xs text-muted-foreground" title={status.message}>
+              {engineLabel(database)}
+              {status.reason ? `, ${statusReasonLabel(status.reason).toLowerCase()}` : null}
+            </p>
           </div>
-          <p className="mt-1.5 truncate text-xs text-muted-foreground" title={status.message}>
-            {engineLabel(database)}
-            {status.reason ? `, ${statusReasonLabel(status.reason).toLowerCase()}` : null}
-          </p>
+          <StatusChip status={status.phase} />
         </header>
 
-        <div className="mt-6">
-          <div className="micro-label">Size</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="readout text-figure text-foreground">{database.size}</span>
-            <span className="text-xs text-muted-foreground">{formatCompute(database)}</span>
-          </div>
-        </div>
-
-        <dl className="mt-5 grid grid-cols-2 gap-x-4 text-xs">
-          <div className="min-w-0">
-            <dt className="micro-label">Disk</dt>
-            <dd className="mt-1 truncate text-foreground">
-              {volume ? diskLabel(volume) : <span className="text-muted-foreground">None</span>}
-            </dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="micro-label">High availability</dt>
-            <dd className="mt-1 truncate text-foreground">
-              {database.high_availability ? (
-                "Standby in another zone"
-              ) : (
-                <span className="text-muted-foreground">Off</span>
-              )}
-            </dd>
-          </div>
+        <dl className="mt-4 divide-y divide-border/60 border-t border-border/60 text-xs">
+          <CardFact label="Size">
+            <span className="font-mono">{database.size}</span>
+            <span className="ml-2 text-muted-foreground">{formatCompute(database)}</span>
+          </CardFact>
+          <CardFact label="Disk">
+            {volume ? diskLabel(volume) : <span className="text-muted-foreground">None</span>}
+          </CardFact>
+          <CardFact label="High availability">
+            {database.high_availability ? (
+              "Standby in another zone"
+            ) : (
+              <span className="text-muted-foreground">Off</span>
+            )}
+          </CardFact>
         </dl>
 
-        <p className="mt-5 text-xs text-muted-foreground">
+        <p className="mt-auto pt-3 text-xs text-muted-foreground">
           Created <LiveRelativeTime value={database.created_at} />
         </p>
       </Link>
     </article>
+  );
+}
+
+function CardFact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-baseline justify-between gap-3 py-2">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-right text-foreground">{children}</dd>
+    </div>
   );
 }
 
@@ -142,9 +142,8 @@ function DatabaseCardsSkeleton() {
         <div key={index} className="panel rounded-md p-4">
           <Skeleton className="h-4 w-36" />
           <Skeleton className="mt-2 h-3 w-24" />
-          <Skeleton className="mt-6 h-8 w-28" />
-          <Skeleton className="mt-5 h-8 w-full" />
-          <Skeleton className="mt-5 h-3 w-32" />
+          <Skeleton className="mt-5 h-20 w-full" />
+          <Skeleton className="mt-4 h-3 w-32" />
         </div>
       ))}
     </div>

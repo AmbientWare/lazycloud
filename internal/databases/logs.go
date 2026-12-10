@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,5 +67,30 @@ func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener,
 		}
 		return now.release != source.release, err
 	}
-	return d.execution.StreamReleaseLogs(ctx, listener, source.release, after, query.Follow, query.Heartbeat, done, emit)
+	return d.execution.StreamReleaseLogs(ctx, listener, source.release, after, query.Follow, query.Heartbeat, done,
+		func(entries []execution.ContainerLogEntry) error {
+			for i := range entries {
+				entries[i].Stream = engineLogStream(entries[i])
+			}
+			return emit(entries)
+		})
+}
+
+// Postgres writes every line of its log to stderr, so a line in its format
+// is an error only at a level that says so.
+var postgresLogLevel = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \S+ \S+ \[\d+\] ([A-Z0-9]+): `)
+
+func engineLogStream(e execution.ContainerLogEntry) execution.LogStream {
+	if e.Stream != execution.LogStderr {
+		return e.Stream
+	}
+	level := postgresLogLevel.FindStringSubmatch(e.Data)
+	if level == nil {
+		return e.Stream
+	}
+	switch level[1] {
+	case "ERROR", "FATAL", "PANIC":
+		return execution.LogStderr
+	}
+	return execution.LogStdout
 }

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -585,10 +586,17 @@ func TestADatabasesEngineOutputAndMetricsAreReadable(t *testing.T) {
 		Name: "sessions", Engine: new(apitypes.Valkey), Mode: new(apitypes.Cache), Size: e.databaseOptions().Sizes[0].Name,
 	})
 	engine := e.runEngine(db)
-	lines := []string{"Server initialized\n", "Ready to accept connections\n"}
+	lines := []string{
+		"Server initialized\n",
+		"2026-12-10 16:58:14.406 UTC [110] LOG:  checkpoint starting: time\n",
+		"2026-12-10 16:58:15.001 UTC [212] FATAL:  password authentication failed for user \"reader\"\n",
+		"Ready to accept connections\n",
+	}
+	wrote := []execution.LogStream{execution.LogStdout, execution.LogStderr, execution.LogStderr, execution.LogStdout}
+	reads := []execution.LogStream{execution.LogStdout, execution.LogStdout, execution.LogStderr, execution.LogStdout}
 	logged := make([]execution.ContainerLogLine, len(lines))
 	for n, line := range lines {
-		logged[n] = execution.ContainerLogLine{LogLine: execution.LogLine{Stream: execution.LogStdout, Data: line, Time: time.Now()}}
+		logged[n] = execution.ContainerLogLine{LogLine: execution.LogLine{Stream: wrote[n], Data: line, Time: time.Now()}}
 	}
 	if err := e.execution.AppendContainerLogs(t.Context(), engine.Host, execution.ContainerID(engine.Container), logged); err != nil {
 		t.Fatal(err)
@@ -604,8 +612,8 @@ func TestADatabasesEngineOutputAndMetricsAreReadable(t *testing.T) {
 	}
 	dbtest.Exec(t, e.pool, "update containers set state = 'stopped', stop_reason = 'start_failed', stopped_at = now() where id = $1", engine.Container)
 	var last apitypes.ContainerLogEntry
-	if status := e.do("GET", path+"/logs?tail=1", e.owner, nil, &last); status != 200 || last.Data != lines[1] {
-		t.Errorf("the last line after the container stopped: %d %+v, want %q", status, last, lines[1])
+	if status := e.do("GET", path+"/logs?tail=1", e.owner, nil, &last); status != 200 || last.Data != lines[len(lines)-1] {
+		t.Errorf("the last line after the container stopped: %d %+v, want %q", status, last, lines[len(lines)-1])
 	}
 	resp, err := e.send("GET", path+"/logs", e.owner, nil, nil)
 	if err != nil {
@@ -614,6 +622,12 @@ func TestADatabasesEngineOutputAndMetricsAreReadable(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	all, err := io.ReadAll(resp.Body)
 	if err != nil || bytes.Count(all, []byte{10}) != len(lines) || !strings.Contains(string(all), strings.TrimSpace(lines[0])) {
-		t.Errorf("all lines after the container stopped: %q %v, want both", all, err)
+		t.Errorf("all lines after the container stopped: %q %v, want each", all, err)
+	}
+	for n, raw := range bytes.Split(bytes.TrimSpace(all), []byte{10}) {
+		var entry apitypes.ContainerLogEntry
+		if err := json.Unmarshal(raw, &entry); err != nil || n >= len(reads) || string(entry.Stream) != string(reads[n]) {
+			t.Errorf("line %d reads as %+v %v, want an engine's own log level to decide its stream: %s", n, entry, err, reads[min(n, len(reads)-1)])
+		}
 	}
 }
