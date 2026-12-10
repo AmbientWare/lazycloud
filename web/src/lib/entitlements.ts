@@ -81,9 +81,9 @@ function planPoints(e: Entitlements, seatNanos: number): PlanPoint[] {
     });
     points.push({
       key: "database-backups",
-      label: "Daily backups kept per database",
+      label: "Backups kept per database",
       figure: e.database_backups.toLocaleString(),
-      phrase: `${countLabel(e.database_backups, "daily backup")} kept per database`,
+      phrase: `${countLabel(e.database_backups, "backup")} kept per database`,
     });
   }
   const capabilities = [

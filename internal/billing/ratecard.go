@@ -192,15 +192,13 @@ type Entitlements struct {
 	// MaxMembers is how many people the plan includes across the account's
 	// workspaces, the owner among them. ExtraMembers lets the account go
 	// past it, each further member a seat billed at the seat rate.
-	MaxMembers      int
-	ExtraMembers    bool
-	ConnectedCloud  bool
-	CustomDomains   bool
-	SelfHosted      bool
-	RegionSelection bool
-	RetentionDays   int
-	// DatabaseBackups is how many scheduled and manual backups a database
-	// keeps, the newest first.
+	MaxMembers          int
+	ExtraMembers        bool
+	ConnectedCloud      bool
+	CustomDomains       bool
+	SelfHosted          bool
+	RegionSelection     bool
+	RetentionDays       int
 	DatabaseBackups     int
 	MaxWorkspaceDiskGiB int
 }

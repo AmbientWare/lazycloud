@@ -4489,12 +4489,10 @@ type DatabaseNodeReport struct {
 	// the container started, and the usernames it could not apply.
 	CredentialsApplied int64    `protobuf:"varint,10,opt,name=credentials_applied,json=credentialsApplied,proto3" json:"credentials_applied,omitempty"`
 	CredentialsFailed  []string `protobuf:"bytes,11,rep,name=credentials_failed,json=credentialsFailed,proto3" json:"credentials_failed,omitempty"`
-	// What the data volume holds and its filesystem's size, as an
-	// unprivileged writer sees them; zero from a node without a volume.
-	VolumeUsedBytes  int64 `protobuf:"varint,12,opt,name=volume_used_bytes,json=volumeUsedBytes,proto3" json:"volume_used_bytes,omitempty"`
-	VolumeTotalBytes int64 `protobuf:"varint,13,opt,name=volume_total_bytes,json=volumeTotalBytes,proto3" json:"volume_total_bytes,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	VolumeUsedBytes    int64    `protobuf:"varint,12,opt,name=volume_used_bytes,json=volumeUsedBytes,proto3" json:"volume_used_bytes,omitempty"`
+	VolumeTotalBytes   int64    `protobuf:"varint,13,opt,name=volume_total_bytes,json=volumeTotalBytes,proto3" json:"volume_total_bytes,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *DatabaseNodeReport) Reset() {

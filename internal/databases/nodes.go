@@ -29,17 +29,15 @@ type NodeDirective struct {
 }
 
 type NodeReport struct {
-	Sequence           uint64
-	Held               *NodeDirective
-	Role               *Role
-	PeerConnected      bool
-	PeerSync           bool
-	LagBytes           int64
-	Rebuild            bool
-	CredentialsApplied int64
-	CredentialsFailed  []string
-	// What the node's volume holds and its filesystem's size; zero from a
-	// node without one.
+	Sequence                          uint64
+	Held                              *NodeDirective
+	Role                              *Role
+	PeerConnected                     bool
+	PeerSync                          bool
+	LagBytes                          int64
+	Rebuild                           bool
+	CredentialsApplied                int64
+	CredentialsFailed                 []string
 	VolumeUsedBytes, VolumeTotalBytes int64
 }
 

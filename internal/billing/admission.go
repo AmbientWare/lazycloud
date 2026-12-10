@@ -473,8 +473,6 @@ func Retention(ctx context.Context, db DBTX, workspace uuid.UUID) (time.Duration
 	return time.Duration(e.RetentionDays) * 24 * time.Hour, nil
 }
 
-// DatabaseBackups is how many backups a database of the workspace keeps,
-// from its owner's plan.
 func DatabaseBackups(ctx context.Context, db DBTX, workspace uuid.UUID) (int, error) {
 	e, err := workspaceEntitlements(ctx, db, workspace)
 	if err != nil {

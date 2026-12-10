@@ -64,18 +64,16 @@ type Config struct {
 	// one.
 	DefaultVolumeGiB             int32
 	VolumeIOPS, VolumeThroughput int32
-	// AutoGrow is how a volume with a limit grows by itself.
-	AutoGrow                 AutoGrow
-	BackupEvery, BackupRetry time.Duration
-	SyncLagBytes             int64
-	Public                   *edge.TCPAddress
-	MaxCredentials           int
+	AutoGrow                     AutoGrow
+	BackupEvery, BackupRetry     time.Duration
+	SyncLagBytes                 int64
+	Public                       *edge.TCPAddress
+	MaxCredentials               int
 }
 
-// AutoGrow grows a volume once a node's is AtPercent full, by StepPercent of
-// its size and at least StepMinGiB. EC2 refuses a second change to a volume
-// within six hours of the last, so Wait is no shorter and one step has to
-// hold what the database writes in that time.
+// EC2 refuses a second change to a volume within six hours of the last, so
+// Wait is no shorter and one step has to hold what the database writes in
+// that time.
 type AutoGrow struct {
 	AtPercent, StepPercent, StepMinGiB int32
 	Wait                               time.Duration
@@ -106,12 +104,9 @@ func NewDatabases(pool *pgxpool.Pool, store *storage.Storage, comp *compute.Comp
 }
 
 type Volume struct {
-	SizeGiB   int
-	TargetGiB int
-	// UsedBytes is what the fullest node's data fills; zero until a node
-	// has reported it.
-	UsedBytes int64
-	// AutoGrowLimitGiB is set while the volume grows by itself.
+	SizeGiB          int
+	TargetGiB        int
+	UsedBytes        int64
 	AutoGrowLimitGiB *int
 }
 
@@ -167,10 +162,8 @@ type RestoreRequest struct {
 }
 
 type UpdateRequest struct {
-	Size      *string
-	VolumeGiB *int32
-	// VolumeAutoGrow turns growing by itself on or off;
-	// VolumeAutoGrowLimitGiB is the size it stops at.
+	Size                   *string
+	VolumeGiB              *int32
 	VolumeAutoGrow         *bool
 	VolumeAutoGrowLimitGiB *int32
 	HighAvailability       *bool
@@ -595,7 +588,8 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 		volume = *req.VolumeGiB
 	}
-	if err := d.setVolumeAutoGrow(ctx, q, row, req, volume); err != nil {
+	limit, err := d.setVolumeAutoGrow(ctx, q, row, req, volume)
+	if err != nil {
 		return err
 	}
 	ha := row.HighAvailability
@@ -608,15 +602,18 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 			return err
 		}
 	}
-	if !resize && !grow && !add && !drop {
+	if !resize && !grow && !add && !drop && limit == 0 {
 		return nil
 	}
 	admit := billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}
-	if c.primary.BlockVolumeID != nil && (grow || add) {
-		admit.VolumeGiB = new(int64(volume) * nodeCount(ha))
+	if c.primary.BlockVolumeID != nil && (grow || add || limit > 0) {
+		admit.VolumeGiB = new(int64(max(volume, limit)) * nodeCount(ha))
 	}
 	if err := billing.AdmitDatabase(ctx, tx, admit); err != nil {
 		return err
+	}
+	if !resize && !grow && !add && !drop {
+		return nil
 	}
 	if drop {
 		if err := d.turnOffHighAvailability(ctx, tx, q, c); err != nil {

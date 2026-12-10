@@ -692,16 +692,14 @@ func (a *Agent) resizeBlockVolume(command string, resize *hostproto.ResizeBlockV
 	})
 }
 
-// blockVolumeUsage is what the container's volume holds and its
-// filesystem's size as an unprivileged writer sees them, so the blocks ext4
-// reserves for root count as used. Both are zero without a mounted volume.
+// ext4 reserves blocks for root that an unprivileged writer cannot fill, so
+// they count as used.
 func (c *container) blockVolumeUsage() (used, total int64) {
 	if c.blockVolume.Load() == nil {
 		return 0, 0
 	}
 	mountpoint := c.a.blockMount(c.id)
-	var at, above unix.Stat_t
-	if unix.Stat(mountpoint, &at) != nil || unix.Stat(filepath.Dir(mountpoint), &above) != nil || at.Dev == above.Dev {
+	if !mounted(mountpoint) {
 		return 0, 0
 	}
 	var st unix.Statfs_t
@@ -709,7 +707,8 @@ func (c *container) blockVolumeUsage() (used, total int64) {
 		return 0, 0
 	}
 	total = statfsBytes(&st)
-	free := int64(min(st.Bavail, st.Blocks)) * st.Bsize //nolint:gosec // no more than the filesystem's size, which fits
+	st.Blocks = min(st.Bavail, st.Blocks)
+	free := statfsBytes(&st)
 	return total - free, total
 }
 

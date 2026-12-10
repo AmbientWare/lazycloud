@@ -150,8 +150,8 @@ where root.id > @after and root.replica_of is null and root.deleted_at is null
 order by root.id
 limit @max_rows;
 
--- name: VolumeGrowth :one
-select volume_auto_grow_limit_gib, volume_grown_at from databases where id = @id;
+-- name: VolumeAutoGrowLimit :one
+select volume_auto_grow_limit_gib from databases where id = @id;
 
 -- name: SetVolumeAutoGrowLimit :exec
 update databases set volume_auto_grow_limit_gib = sqlc.narg(limit_gib) where id = @id;
@@ -160,12 +160,18 @@ update databases set volume_auto_grow_limit_gib = sqlc.narg(limit_gib) where id 
 update databases set volume_grown_at = now() where id = @id;
 
 -- name: DatabasesWithFullVolumes :many
-select d.id, d.workspace_id
+-- A volume grows a step only once every node's volume holds the last one.
+select d.id, d.workspace_id, volumes.target_gib, d.volume_auto_grow_limit_gib::integer as limit_gib
 from databases d
-join block_volumes v on v.id = d.block_volume_id
+cross join lateral (
+    select coalesce(max(v.target_gib), 0)::integer as target_gib,
+           coalesce(bool_and(v.size_gib = v.target_gib and v.failure_code is null and v.state <> 'lost'), false)::boolean as settled
+    from databases n
+    join block_volumes v on v.id = n.block_volume_id
+    where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
 where d.replica_of is null and d.deleted_at is null and d.id > @after
   and (sqlc.narg(database_id)::uuid is null or d.id = sqlc.narg(database_id)::uuid)
-  and v.target_gib < d.volume_auto_grow_limit_gib
+  and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
   and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => @wait_seconds::float8))
   and exists (
       select from databases n

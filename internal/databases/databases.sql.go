@@ -7,7 +7,6 @@ package databases
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -409,12 +408,17 @@ func (q *Queries) DatabasesDueForBackup(ctx context.Context, arg DatabasesDueFor
 }
 
 const databasesWithFullVolumes = `-- name: DatabasesWithFullVolumes :many
-select d.id, d.workspace_id
+select d.id, d.workspace_id, volumes.target_gib, d.volume_auto_grow_limit_gib::integer as limit_gib
 from databases d
-join block_volumes v on v.id = d.block_volume_id
+cross join lateral (
+    select coalesce(max(v.target_gib), 0)::integer as target_gib,
+           coalesce(bool_and(v.size_gib = v.target_gib and v.failure_code is null and v.state <> 'lost'), false)::boolean as settled
+    from databases n
+    join block_volumes v on v.id = n.block_volume_id
+    where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
 where d.replica_of is null and d.deleted_at is null and d.id > $1
   and ($2::uuid is null or d.id = $2::uuid)
-  and v.target_gib < d.volume_auto_grow_limit_gib
+  and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
   and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => $3::float8))
   and exists (
       select from databases n
@@ -440,8 +444,11 @@ type DatabasesWithFullVolumesParams struct {
 type DatabasesWithFullVolumesRow struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
+	TargetGib   int32
+	LimitGib    int32
 }
 
+// A volume grows a step only once every node's volume holds the last one.
 func (q *Queries) DatabasesWithFullVolumes(ctx context.Context, arg DatabasesWithFullVolumesParams) ([]DatabasesWithFullVolumesRow, error) {
 	rows, err := q.db.Query(ctx, databasesWithFullVolumes,
 		arg.After,
@@ -458,7 +465,12 @@ func (q *Queries) DatabasesWithFullVolumes(ctx context.Context, arg DatabasesWit
 	var items []DatabasesWithFullVolumesRow
 	for rows.Next() {
 		var i DatabasesWithFullVolumesRow
-		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TargetGib,
+			&i.LimitGib,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -773,20 +785,15 @@ func (q *Queries) SetVolumeAutoGrowLimit(ctx context.Context, arg SetVolumeAutoG
 	return err
 }
 
-const volumeGrowth = `-- name: VolumeGrowth :one
-select volume_auto_grow_limit_gib, volume_grown_at from databases where id = $1
+const volumeAutoGrowLimit = `-- name: VolumeAutoGrowLimit :one
+select volume_auto_grow_limit_gib from databases where id = $1
 `
 
-type VolumeGrowthRow struct {
-	VolumeAutoGrowLimitGib *int32
-	VolumeGrownAt          *time.Time
-}
-
-func (q *Queries) VolumeGrowth(ctx context.Context, id uuid.UUID) (VolumeGrowthRow, error) {
-	row := q.db.QueryRow(ctx, volumeGrowth, id)
-	var i VolumeGrowthRow
-	err := row.Scan(&i.VolumeAutoGrowLimitGib, &i.VolumeGrownAt)
-	return i, err
+func (q *Queries) VolumeAutoGrowLimit(ctx context.Context, id uuid.UUID) (*int32, error) {
+	row := q.db.QueryRow(ctx, volumeAutoGrowLimit, id)
+	var volume_auto_grow_limit_gib *int32
+	err := row.Scan(&volume_auto_grow_limit_gib)
+	return volume_auto_grow_limit_gib, err
 }
 
 const workspaceConnection = `-- name: WorkspaceConnection :one

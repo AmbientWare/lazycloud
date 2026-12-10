@@ -71,9 +71,7 @@ type Pass struct {
 }
 
 // TakeBackups asks storage for a backup of every serving durable database
-// whose latest is older than Config.BackupEvery, then ends each backup past
-// the newest its owner's plan keeps unless the database is failed, whose
-// newer backups may hold what broke it. Each request runs under its database's row
+// whose latest is older than Config.BackupEvery. Each request runs under its database's row
 // lock and reads again there whether one is still due, which holds two
 // invariants however many schedulers run: a database is asked for one
 // backup per interval, and for none after its deletion. The pass holds no
@@ -117,11 +115,13 @@ func (d *Databases) TakeBackups(ctx context.Context, logger *slog.Logger) (Pass,
 			keep, known := keeps[row.WorkspaceID]
 			if !known {
 				if keep, err = billing.DatabaseBackups(ctx, d.pool, row.WorkspaceID); err != nil {
-					return out, fmt.Errorf("read the backups a plan keeps: %w", err)
+					logger.WarnContext(ctx, "reading the backups a plan keeps failed", "workspace", row.WorkspaceID.String(), "error", err)
 				}
 				keeps[row.WorkspaceID] = keep
 			}
-			byKeep[keep] = append(byKeep[keep], row.ID)
+			if keep > 0 {
+				byKeep[keep] = append(byKeep[keep], row.ID)
+			}
 		}
 		for keep, databases := range byKeep {
 			expired, err := d.storage.ExpireSupersededDatabaseBackups(ctx, databases, keep)

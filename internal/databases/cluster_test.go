@@ -912,6 +912,7 @@ func TestAVolumeWithALimitGrowsAStepWhenANodeReportsItFull(t *testing.T) {
 	for name, req := range map[string]databases.UpdateRequest{
 		"no limit":                 {VolumeAutoGrow: new(true)},
 		"a limit below the volume": {VolumeAutoGrow: new(true), VolumeAutoGrowLimitGiB: new(size - 1)},
+		"a limit and turned off":   {VolumeAutoGrow: new(false), VolumeAutoGrowLimitGiB: &limit},
 	} {
 		if err := update(req); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 			t.Fatalf("growing by itself with %s = %v, want it refused as invalid", name, err)
@@ -921,7 +922,7 @@ func TestAVolumeWithALimitGrowsAStepWhenANodeReportsItFull(t *testing.T) {
 	if grown := f.growFullVolumes(); grown != 0 || target() != size {
 		t.Fatalf("a full volume without a limit grew %d times to %d GiB, want it left at %d", grown, target(), size)
 	}
-	if err := update(databases.UpdateRequest{VolumeAutoGrow: new(true), VolumeAutoGrowLimitGiB: &limit}); err != nil {
+	if err := update(databases.UpdateRequest{VolumeAutoGrowLimitGiB: &limit}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.get(p.db.ID).Volume; got.AutoGrowLimitGiB == nil || *got.AutoGrowLimitGiB != int(limit) || got.UsedBytes != full {
@@ -942,10 +943,17 @@ func TestAVolumeWithALimitGrowsAStepWhenANodeReportsItFull(t *testing.T) {
 		t.Fatalf("growing past the limit by hand = %v, want it refused until the limit is raised", err)
 	}
 	waited()
+	if grown := f.growFullVolumes(); grown != 0 {
+		t.Fatalf("a volume whose last step no node holds yet grew %d times more", grown)
+	}
+	f.Passes()
+	p.standby.fills(full, total)
 	if grown := f.growFullVolumes(); grown != 1 || target() != limit {
 		t.Fatalf("after the wait the volume grew %d times to %d GiB, want it to stop at its limit of %d", grown, target(), limit)
 	}
 	waited()
+	f.Passes()
+	p.standby.fills(full, total)
 	if grown := f.growFullVolumes(); grown != 0 {
 		t.Fatalf("a volume at its limit grew %d times", grown)
 	}

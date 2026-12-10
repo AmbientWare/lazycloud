@@ -189,8 +189,6 @@ func wakeBlockVolumes(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	return database.Notify(ctx, tx, database.ChannelBlockVolume, id.String())
 }
 
-// ExpireSupersededDatabaseBackups ends each backup of the databases that has
-// keep newer ready ones, and each failed one a newer ready one follows.
 func (s *Storage) ExpireSupersededDatabaseBackups(ctx context.Context, databases []uuid.UUID, keep int) (int, error) {
 	if len(databases) == 0 {
 		return 0, nil
