@@ -98,19 +98,3 @@ it("clears revealed values on rotation and ignores responses for the previous ve
   expect(screen.queryByText("test-only-stale-value")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reveal secret API_KEY" })).toBeEnabled();
 });
-
-it("leaves a database's secrets to the database's own page", () => {
-  const client = testQueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  client.setQueryData(workspaceQueryKeys.storage.secrets("workspace"), [
-    secret,
-    { ...secret, name: "LAZYCLOUD_DB_ORDERS_URL" },
-  ]);
-  render(<SecretList workspace="workspace" />, {
-    wrapper: queryClientWrapper(client),
-  });
-
-  expect(screen.getByRole("listitem", { name: "Secret API_KEY" })).toBeVisible();
-  expect(
-    screen.queryByRole("listitem", { name: "Secret LAZYCLOUD_DB_ORDERS_URL" }),
-  ).not.toBeInTheDocument();
-});

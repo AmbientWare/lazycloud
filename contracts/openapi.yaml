@@ -1206,6 +1206,7 @@ paths:
       operationId: listSecrets
       tags: [secrets]
       summary: Secret names and update times, without values
+      description: A database's secrets are left out; its credentials name them.
       parameters:
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"

@@ -68,15 +68,16 @@ func (q *Queries) InsertSecret(ctx context.Context, arg InsertSecretParams) (Ins
 const listSecrets = `-- name: ListSecrets :many
 select name, created_at, updated_at
 from secrets
-where workspace_id = $1 and name > $2
+where workspace_id = $1 and name > $2 and not starts_with(name, $3::text)
 order by name
-limit $3
+limit $4
 `
 
 type ListSecretsParams struct {
-	WorkspaceID uuid.UUID
-	After       string
-	MaxRows     int32
+	WorkspaceID    uuid.UUID
+	After          string
+	DatabasePrefix string
+	MaxRows        int32
 }
 
 type ListSecretsRow struct {
@@ -85,8 +86,14 @@ type ListSecretsRow struct {
 	UpdatedAt time.Time
 }
 
+// A database's secrets are shown as its credentials.
 func (q *Queries) ListSecrets(ctx context.Context, arg ListSecretsParams) ([]ListSecretsRow, error) {
-	rows, err := q.db.Query(ctx, listSecrets, arg.WorkspaceID, arg.After, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listSecrets,
+		arg.WorkspaceID,
+		arg.After,
+		arg.DatabasePrefix,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

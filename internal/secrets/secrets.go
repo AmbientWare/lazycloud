@@ -324,7 +324,7 @@ func (s *Secrets) List(ctx context.Context, workspace identity.WorkspaceID, curs
 		return nil, "", err
 	}
 	size := database.PageSize[int32](limit)
-	rows, err := s.queries.ListSecrets(ctx, ListSecretsParams{WorkspaceID: uuid.UUID(workspace), After: after, MaxRows: size + 1})
+	rows, err := s.queries.ListSecrets(ctx, ListSecretsParams{WorkspaceID: uuid.UUID(workspace), After: after, DatabasePrefix: DatabasePrefix, MaxRows: size + 1})
 	if err != nil {
 		return nil, "", fmt.Errorf("list secrets: %w", err)
 	}

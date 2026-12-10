@@ -30,9 +30,10 @@ from secrets
 where workspace_id = @workspace_id and name = any(@names::text[]);
 
 -- name: ListSecrets :many
+-- A database's secrets are shown as its credentials.
 select name, created_at, updated_at
 from secrets
-where workspace_id = @workspace_id and name > @after
+where workspace_id = @workspace_id and name > @after and not starts_with(name, @database_prefix::text)
 order by name
 limit @max_rows;
 

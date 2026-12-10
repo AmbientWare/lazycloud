@@ -3,6 +3,7 @@ package secrets_test
 import (
 	"bytes"
 	"errors"
+	"github.com/jackc/pgx/v5"
 	"slices"
 	"testing"
 
@@ -61,6 +62,12 @@ func TestSecretLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return s.SetDatabaseSecret(ctx, tx, ws, secrets.DatabasePrefix+"ORDERS_URL", "v")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var names []string
 	cursor := ""
 	for range 10 {
@@ -77,7 +84,7 @@ func TestSecretLifecycle(t *testing.T) {
 		cursor = next
 	}
 	if !slices.Equal(names, []string{"A", "API_TOKEN", "B", "C", "D"}) {
-		t.Fatalf("paged names = %v", names)
+		t.Fatalf("paged names = %v, want the user's own and none a database keeps", names)
 	}
 
 	other := identity.WorkspaceID(dbtest.NewWorkspace(t, pool, "other"))

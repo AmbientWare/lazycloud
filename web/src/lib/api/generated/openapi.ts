@@ -1109,7 +1109,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Secret names and update times, without values */
+        /**
+         * Secret names and update times, without values
+         * @description A database's secrets are left out; its credentials name them.
+         */
         get: operations["listSecrets"];
         put?: never;
         post?: never;
