@@ -1181,6 +1181,67 @@ where id = $1`, uuid.UUID(spotPoolHost(t, o, typ, east2b)))
 	}
 }
 
+func TestAStandbyOnDemandIsHeldRoomOnASpotHostOnlyWhereSpotCanHostIt(t *testing.T) {
+	t.Parallel()
+	size := compute.DatabaseSizes()[0]
+	typ := smallestPoolType(t, size)
+	for _, c := range []struct {
+		name string
+		// setup returns the Spot host that must hold the standby's room.
+		setup  func(t *testing.T, o owners) *compute.HostID
+		bought int
+	}{
+		{name: "on a serving Spot host with room in its zone", setup: func(t *testing.T, o owners) *compute.HostID {
+			spotPoolHost(t, o, typ, east2a)
+			return new(spotPoolHost(t, o, typ, east2b))
+		}},
+		{name: "on none until the Spot host bought for it serves", bought: 1},
+		{name: "on none, and no host is bought, while Spot refuses capacity in its zone", setup: func(t *testing.T, o owners) *compute.HostID {
+			for _, typ := range compute.Catalog(true) {
+				dbtest.Exec(t, o.pool, `
+insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason, walk)
+values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', interval '1 day', 'refused', gen_random_uuid())`, typ.Name, east2b.zoneID)
+			}
+			return nil
+		}},
+		{name: "on none, and no host is bought, while Spot keeps taking its hosts back", setup: func(t *testing.T, o owners) *compute.HostID {
+			for range compute.SpotReclaims {
+				reclaim(t, o, spotPoolHost(t, o, typ, east2b))
+			}
+			spotPoolHost(t, o, typ, east2b)
+			return nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOwners(t, fleetConfig(compute.Fleet{}))
+			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+			primary := newDatabase(t, o, dev, size.Name, "us-east-2", east2a.zone)
+			standby := newStandby(t, o, dev, primary, "us-east-2", east2b.zone)
+			serving := primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
+			fellBack := standby.running(t, o, dev, poolHost(t, o, typ, east2b, newInstance()))
+			var want *uuid.UUID
+			if c.setup != nil {
+				want = (*uuid.UUID)(c.setup(t, o))
+			}
+			room := func(container uuid.UUID) *uuid.UUID {
+				return dbtest.One[*uuid.UUID](t, o.pool, "select spot_host_id from containers where id = $1", container)
+			}
+
+			spotPrices(t, o)
+			plan(t, o)
+			bought := dbtest.One[int](t, o.pool, "select count(*)::int from hosts where database_pool and phase = 'requested'")
+			spot := dbtest.One[int](t, o.pool, "select count(*)::int from hosts where database_pool and phase = 'requested' and market = 'spot' and availability_zone = $1", east2b.zone)
+			if got := room(fellBack); bought != c.bought || spot != c.bought || (got == nil) != (want == nil) || got != nil && *got != *want {
+				t.Fatalf("the standby is held room on %v with %d pool hosts requested, %d of them on Spot in its zone; want %v and %d", got, bought, spot, want, c.bought)
+			}
+			if got := room(serving); got != nil {
+				t.Fatalf("the primary is held room on Spot host %s, want none", got)
+			}
+		})
+	}
+}
+
 func TestASpotInterruptionOfAStandbysHostRebuildsTheStandbyElsewhereAndLeavesThePrimaryRunning(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))

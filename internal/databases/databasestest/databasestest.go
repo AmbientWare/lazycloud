@@ -106,8 +106,8 @@ func (f *Fleet) TryPlace(db databases.Database) (Engine, error) {
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, region, availability_zone, instance_id, boot_id, market, database_pool, agent_features)
 select $1::text, sha256($1::text::bytea), 'online', 2000, 8::bigint << 30, 'us-east-2',
        coalesce(p.zone, case when p.avoid_zone = 'us-east-2a' then 'us-east-2b' else 'us-east-2a' end),
-       $1::text, 'first boot', 'on_demand', true, array[$3::text]
-from (select max(zone) as zone, max(avoid_zone) as avoid_zone from database_places where database_id = $2) p
+       $1::text, 'first boot', case when p.spot then 'spot' else 'on_demand' end, true, array[$3::text]
+from (select max(zone) as zone, max(avoid_zone) as avoid_zone, coalesce(bool_or(spot), false) as spot from database_places where database_id = $2) p
 returning id, availability_zone`,
 		e.Instance, uuid.UUID(db.ID), string(compute.AgentDatabaseIdentity)).Scan(&host, &zone)
 	if err != nil {

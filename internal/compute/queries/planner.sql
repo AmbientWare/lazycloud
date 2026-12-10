@@ -131,6 +131,30 @@ where h.database_pool and h.market = 'spot'
 group by h.instance_type, h.region, h.availability_zone
 having count(*) >= @min_reclaims::int;
 
+-- name: PoolSpotSeekers :many
+-- The database nodes that run on an on-demand pool host and may run on
+-- Spot, and those held room on a Spot host that may no longer.
+select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks,
+       coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
+       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, '')::text as database_zone,
+       coalesce(dp.avoid_zone, '')::text as database_avoid_zone
+from hosts h
+join containers c on c.host_id = h.id and c.state = 'ready'
+join releases r on r.id = c.release_id
+join workspaces ws on ws.id = c.workspace_id
+join databases d on d.workload_id = c.workload_id and d.deleted_at is null
+join database_places dp on dp.database_id = d.id
+where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
+  and (dp.spot or c.spot_host_id is not null);
+
+-- name: SetSpotHosts :exec
+update containers c
+set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+from (select unnest(@ids::uuid[]) as id, unnest(@hosts::uuid[]) as host) w
+where c.id = w.id and c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid);
+
 -- name: DatabasesCoolingHosts :many
 -- The failed pool host each database's pending container waits out.
 select d.id as database_id, h.instance_type, h.region, h.availability_zone, h.market::text as market

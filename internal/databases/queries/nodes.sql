@@ -51,6 +51,8 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
        coalesce(h.market = 'spot', false)::bool as on_spot,
+       exists (select 1 from hosts s
+               where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
        coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => @silent_seconds::float8)
                 and host_silence_counts_at(@heartbeat_seconds::float8, @serving_seconds::float8) < now(), false)::bool as host_silent,
        coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => @silent_seconds::float8),
@@ -65,7 +67,7 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true

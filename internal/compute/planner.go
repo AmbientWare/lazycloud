@@ -177,6 +177,7 @@ type fleetPass struct {
 	r         fleetRead
 	rows      map[HostID]PlannerHostsRow
 	waits     map[uuid.UUID]waitRow
+	spotRoom  map[uuid.UUID]uuid.UUID
 	traces    map[uuid.UUID]pendingTrace
 	w         fleetWrites
 	reasons   map[uuid.UUID]ActionReason
@@ -246,7 +247,7 @@ type coolRow struct {
 }
 
 func newFleetPass(c *Compute, p Policy, r fleetRead) *fleetPass {
-	ps := &fleetPass{c: c, p: p, r: r, rows: map[HostID]PlannerHostsRow{}, waits: map[uuid.UUID]waitRow{}, reasons: map[uuid.UUID]ActionReason{}}
+	ps := &fleetPass{c: c, p: p, r: r, rows: map[HostID]PlannerHostsRow{}, waits: map[uuid.UUID]waitRow{}, spotRoom: map[uuid.UUID]uuid.UUID{}, reasons: map[uuid.UUID]ActionReason{}}
 	for _, h := range r.hosts {
 		ps.rows[HostID(h.ID)] = h
 	}
@@ -273,6 +274,16 @@ func (ps *fleetPass) decide() error {
 				ps.traces[id] = pendingTrace{traceparent: r.Traceparents[n], bought: r.Bought[n]}
 			}
 		}
+	}
+	for _, s := range ps.r.poolSeekers {
+		if !s.Seeks {
+			continue
+		}
+		databases = append(databases, databaseDemand{
+			connection: s.ConnectionID, container: s.ID, size: s.Size, since: s.CreatedAt, region: s.Region,
+			at:   databasePlace{region: s.DatabaseRegion, zone: s.DatabaseZone, avoidZone: s.DatabaseAvoidZone},
+			spot: true, seeks: true,
+		})
 	}
 	for _, a := range ps.r.accounts {
 		if !a.hosting {
@@ -677,6 +688,9 @@ func (ps *fleetPass) write(ctx context.Context, tx pgx.Tx, q *Queries) error {
 	if err := ps.writeWaits(ctx, q); err != nil {
 		return err
 	}
+	if err := ps.writeSpotRoom(ctx, q); err != nil {
+		return err
+	}
 	for _, c := range ps.w.cools {
 		if err := q.InsertCooldown(ctx, InsertCooldownParams{
 			ConnectionKey: c.connectionKey, Region: c.region, InstanceType: c.instanceType, Market: string(c.market),
@@ -712,6 +726,20 @@ func (ps *fleetPass) evictPacked(ctx context.Context, tx pgx.Tx, hosts []uuid.UU
 		return nil
 	}
 	return ps.c.containers.EvictContainers(ctx, tx, ids)
+}
+
+func (ps *fleetPass) writeSpotRoom(ctx context.Context, q *Queries) error {
+	if len(ps.r.poolSeekers) == 0 {
+		return nil
+	}
+	ids, hosts := make([]uuid.UUID, len(ps.r.poolSeekers)), make([]uuid.UUID, len(ps.r.poolSeekers))
+	for n, s := range ps.r.poolSeekers {
+		ids[n], hosts[n] = s.ID, ps.spotRoom[s.ID]
+	}
+	if err := q.SetSpotHosts(ctx, SetSpotHostsParams{Ids: ids, Hosts: hosts}); err != nil {
+		return fmt.Errorf("record the Spot hosts that hold room for database nodes on demand: %w", err)
+	}
+	return nil
 }
 
 func (ps *fleetPass) writeWaits(ctx context.Context, q *Queries) error {

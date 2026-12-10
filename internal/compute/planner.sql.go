@@ -826,6 +826,67 @@ func (q *Queries) PoolSpotReclaims(ctx context.Context, arg PoolSpotReclaimsPara
 	return items, nil
 }
 
+const poolSpotSeekers = `-- name: PoolSpotSeekers :many
+select c.id, ws.connection_id, c.created_at, coalesce(dp.spot, false)::bool as seeks,
+       coalesce(r.spec -> 'placement' ->> 'region', '')::text as region,
+       coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as size,
+       coalesce(dp.region, '')::text as database_region,
+       coalesce(dp.zone, '')::text as database_zone,
+       coalesce(dp.avoid_zone, '')::text as database_avoid_zone
+from hosts h
+join containers c on c.host_id = h.id and c.state = 'ready'
+join releases r on r.id = c.release_id
+join workspaces ws on ws.id = c.workspace_id
+join databases d on d.workload_id = c.workload_id and d.deleted_at is null
+join database_places dp on dp.database_id = d.id
+where h.database_pool and h.market = 'on_demand' and h.phase = 'ready'
+  and (dp.spot or c.spot_host_id is not null)
+`
+
+type PoolSpotSeekersRow struct {
+	ID                uuid.UUID
+	ConnectionID      *uuid.UUID
+	CreatedAt         time.Time
+	Seeks             bool
+	Region            string
+	Size              string
+	DatabaseRegion    string
+	DatabaseZone      string
+	DatabaseAvoidZone string
+}
+
+// The database nodes that run on an on-demand pool host and may run on
+// Spot, and those held room on a Spot host that may no longer.
+func (q *Queries) PoolSpotSeekers(ctx context.Context) ([]PoolSpotSeekersRow, error) {
+	rows, err := q.db.Query(ctx, poolSpotSeekers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PoolSpotSeekersRow
+	for rows.Next() {
+		var i PoolSpotSeekersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.CreatedAt,
+			&i.Seeks,
+			&i.Region,
+			&i.Size,
+			&i.DatabaseRegion,
+			&i.DatabaseZone,
+			&i.DatabaseAvoidZone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recentShapes = `-- name: RecentShapes :many
 with recent as (
     select c.id, c.created_at, c.cpu_millis, c.memory_bytes, c.gpu_count, c.gpu_type, c.rate_class,
@@ -1107,6 +1168,23 @@ func (q *Queries) SetHandsBack(ctx context.Context, arg SetHandsBackParams) ([]u
 		return nil, err
 	}
 	return items, nil
+}
+
+const setSpotHosts = `-- name: SetSpotHosts :exec
+update containers c
+set spot_host_id = nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+from (select unnest($1::uuid[]) as id, unnest($2::uuid[]) as host) w
+where c.id = w.id and c.spot_host_id is distinct from nullif(w.host, '00000000-0000-0000-0000-000000000000'::uuid)
+`
+
+type SetSpotHostsParams struct {
+	Ids   []uuid.UUID
+	Hosts []uuid.UUID
+}
+
+func (q *Queries) SetSpotHosts(ctx context.Context, arg SetSpotHostsParams) error {
+	_, err := q.db.Exec(ctx, setSpotHosts, arg.Ids, arg.Hosts)
+	return err
 }
 
 const upsertFleetMarkets = `-- name: UpsertFleetMarkets :exec
