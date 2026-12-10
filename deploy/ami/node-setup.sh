@@ -1,17 +1,18 @@
 #!/bin/bash
 # The fleet node image recipe, run as root on a fresh Amazon Linux 2023
-# instance of either architecture. deploy/ami/bake.sh prepends
-# deploy/host-pins.sh and VARIANT (cpu, cpu-arm64 or gpu) and passes the
-# result as user data; it images the instance once the console shows
-# LAZYCLOUD_BAKE_OK. The image carries Docker with gVisor's runsc as a
-# runtime and lazycloud-snapshotter as its storage driver, FUSE, the disk
-# engine's tools, the nbd module and the unit that mounts the disk data
-# volume; the agent release, which installs and starts the snapshotter,
-# arrives at boot through the launcher's user data. On a database pool host
-# the agent then moves Docker to its own storage (cmd/agent/snapshotter.go).
+# instance of either architecture. deploy/ami/recipe.sh prepends
+# deploy/host-pins.sh, VARIANT (cpu, cpu-arm64 or gpu) and install_docker;
+# deploy/ami/bake.sh passes the result as user data and images the instance
+# once the console shows LAZYCLOUD_BAKE_OK. The image carries Docker with
+# gVisor's runsc as a runtime and lazycloud-snapshotter as its storage
+# driver, FUSE, the disk engine's tools, the nbd module and the unit that
+# mounts the disk data volume; the agent release, which installs and starts
+# the snapshotter, arrives at boot through the launcher's user data. On a
+# database pool host the agent then moves Docker to its own storage
+# (cmd/agent/snapshotter.go).
 set -Eeuo pipefail
 
-: "${VARIANT:?}" "${DOCKER_VERSION:?}" "${CONTAINERD_VERSION:?}" "${DOCKER_KEY_SHA256:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"
+: "${VARIANT:?}" "${GVISOR_RELEASE:?}" "${QEMU_VERSION:?}" "${NBD_VERSION:?}" "${FUSE_CHECK_IMAGE:?}"
 
 # The instance has neither SSH nor an instance profile, so the console is
 # the only place its progress shows.
@@ -28,19 +29,7 @@ work=$(mktemp -d)
 cd "$work"
 
 dnf install -y e2fsprogs amazon-ssm-agent iptables-nft
-# Docker's packages are signed by the pinned key and installed at the pinned
-# versions, without the build, compose and rootless plugins they recommend.
-fetch /etc/pki/rpm-gpg/RPM-GPG-KEY-docker https://download.docker.com/linux/centos/gpg "$DOCKER_KEY_SHA256"
-cat >/etc/yum.repos.d/docker-ce.repo <<'REPO'
-[docker-ce-stable]
-name=Docker CE Stable
-baseurl=https://download.docker.com/linux/centos/9/$basearch/stable
-enabled=1
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-docker
-REPO
-dnf install -y --setopt=install_weak_deps=False \
-  "docker-ce-$DOCKER_VERSION" "docker-ce-cli-$DOCKER_VERSION" "containerd.io-$CONTAINERD_VERSION"
+install_docker
 systemctl enable docker amazon-ssm-agent
 
 # Volume mounters run GeeseFS in containers given /dev/fuse and

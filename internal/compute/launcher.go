@@ -685,7 +685,9 @@ func (c *Compute) bootstrap(host uuid.UUID, release AgentRelease, architecture s
 		"#!/bin/sh",
 		"set -eu",
 		"exec >>/var/log/lazycloud-bootstrap.log 2>&1",
-		"command -v docker >/dev/null 2>&1 || dnf install -y docker",
+		"if ! command -v docker >/dev/null 2>&1; then",
+		strings.TrimSpace(dockerInstall),
+		"fi",
 		"systemctl enable --now docker",
 	}
 	return strings.Join(append(lines,

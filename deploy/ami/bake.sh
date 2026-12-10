@@ -50,15 +50,9 @@ export AWS_PAGER=""
 
 log() { echo "$*" >&2; }
 
-# The recipe the instance runs: the pins, the variant, then node-setup.sh.
 user_data="$(mktemp)"
 trap 'rm -f "$user_data"' EXIT
-{
-  echo "#!/bin/bash"
-  sed '/^#/d' "$root/deploy/host-pins.sh"
-  echo "VARIANT=$variant"
-  sed 1d "$root/deploy/ami/node-setup.sh"
-} >"$user_data"
+"$root/deploy/ami/recipe.sh" "$variant" >"$user_data"
 recipe="$(sha256sum "$user_data" | cut -c1-16)"
 name="lazycloud-node-$variant-$recipe"
 log "recipe $recipe ($name)"

@@ -1,10 +1,11 @@
 name: Node images
 
 # Bakes the fleet's amd64 CPU, arm64 CPU and GPU node images (deploy/ami) and
-# copies them to every fleet region. Images change only with
-# deploy/ami/node-setup.sh or deploy/host-pins.sh; an unchanged recipe reuses
-# the existing images. The summary holds the LAZYCLOUD_FLEET_IMAGES value to
-# commit into the deployment's environment file, which the next Ship deploys.
+# copies them to every fleet region. Images change only with deploy/ami,
+# deploy/host-pins.sh or internal/compute/docker.sh; an unchanged recipe
+# reuses the existing images. The summary holds the LAZYCLOUD_FLEET_IMAGES
+# value to commit into the deployment's environment file, which the next
+# Ship deploys.
 on:
   workflow_dispatch:
 

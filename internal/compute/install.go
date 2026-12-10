@@ -12,6 +12,12 @@ import (
 //go:embed install.sh
 var installScript string
 
+// dockerInstall installs the pinned Docker on Amazon Linux 2023; a host
+// launched from a stock image runs it before the agent installs.
+//
+//go:embed docker.sh
+var dockerInstall string
+
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // ValidVersion reports whether v can name a release.
