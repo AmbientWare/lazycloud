@@ -460,15 +460,23 @@ func placementRates(auto []ComputeRate, keep func(RateClass) bool) []ComputeRate
 		if !keep(p.Class) {
 			continue
 		}
-		for _, r := range auto {
-			r.Class = p.Class
-			if r.Owner == OwnerPlatformFleet {
-				r.CPUHour = multiplied(r.CPUHour, p.CPUMemoryTenths)
-				r.MemoryGiBHour = multiplied(r.MemoryGiBHour, p.CPUMemoryTenths)
-				r.GPUCardHour = multiplied(r.GPUCardHour, p.GPUTenths)
-			}
-			out = append(out, r)
+		out = append(out, classRates(auto, p.Class, p.CPUMemoryTenths, p.GPUTenths)...)
+	}
+	return out
+}
+
+// classRates is the automatic rates under class, the platform fleet's
+// multiplied by tenths.
+func classRates(auto []ComputeRate, class RateClass, cpuMemoryTenths, gpuTenths int64) []ComputeRate {
+	out := make([]ComputeRate, 0, len(auto))
+	for _, r := range auto {
+		r.Class = class
+		if r.Owner == OwnerPlatformFleet {
+			r.CPUHour = multiplied(r.CPUHour, cpuMemoryTenths)
+			r.MemoryGiBHour = multiplied(r.MemoryGiBHour, cpuMemoryTenths)
+			r.GPUCardHour = multiplied(r.GPUCardHour, gpuTenths)
 		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -494,14 +502,7 @@ func databaseNodes() []databaseNode {
 func databaseRates(auto []ComputeRate) []ComputeRate {
 	var out []ComputeRate
 	for _, n := range databaseNodes() {
-		for _, r := range auto {
-			r.Class = n.Class
-			if r.Owner == OwnerPlatformFleet {
-				r.CPUHour = multiplied(r.CPUHour, n.CPUMemoryTenths)
-				r.MemoryGiBHour = multiplied(r.MemoryGiBHour, n.CPUMemoryTenths)
-			}
-			out = append(out, r)
-		}
+		out = append(out, classRates(auto, n.Class, n.CPUMemoryTenths, 10)...)
 	}
 	return out
 }
