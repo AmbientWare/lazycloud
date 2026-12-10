@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import os
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -42,6 +43,12 @@ class DatabaseUnavailableError(DatabaseOperationError):
     def __init__(self, options: api.DatabaseOptions) -> None:
         self.reason = options.unavailable_reason
         super().__init__(options.unavailable_message or "this workspace cannot create databases")
+
+
+class DatabaseNotListedError(DatabaseOperationError):
+    def __init__(self, secret: str, listing: str) -> None:
+        self.secret = secret
+        super().__init__(f"{secret} is not set: list {listing} in this workload's databases=")
 
 
 class DatabaseNotReadyError(DatabaseOperationError):
@@ -145,7 +152,8 @@ class ManagedDatabase:
 
     A workload that lists it in ``databases=`` receives the default
     credential's secrets `url_secret` and `password_secret` as environment
-    variables; ``databases=[db.credential("reporting")]`` gives it another
+    variables, which `url` and `password` read;
+    ``databases=[db.credential("reporting")]`` gives it another
     credential's URL instead. Both URLs reach the database inside the
     platform. A deploy creates a declared database or credential the
     workspace lacks. An existing database keeps its size, disk, high
@@ -156,7 +164,7 @@ class ManagedDatabase:
 
     ``high_availability=True`` adds a standby on a second machine in another
     availability zone that takes over when the primary fails and serves
-    reads; the workload also receives `read_url_secret`.
+    reads; the workload also receives `read_url_secret`, which `read_url` reads.
     ``public=True`` also gives each credential a URL on the internet, over
     TLS, for clients outside LazyCloud.
     """
@@ -196,6 +204,21 @@ class ManagedDatabase:
     def read_url_secret(self) -> str:
         """The secret that holds the read address's URL; it exists with high availability."""
         return f"{self._secret_stem()}_RO_URL"
+
+    @property
+    def url(self) -> str:
+        """The connection URL, inside a workload that lists the database."""
+        return _listed(self.url_secret, self.name)
+
+    @property
+    def password(self) -> str:
+        """The password, inside a workload that lists the database."""
+        return _listed(self.password_secret, self.name)
+
+    @property
+    def read_url(self) -> str:
+        """The read address's URL, inside a workload that lists the database."""
+        return _listed(self.read_url_secret, f"{self.name}, declared with high_availability=True,")
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -465,7 +488,8 @@ class DatabaseCredential:
     """A database credential a workload lists in ``databases=``.
 
     The workload receives `url_secret`, and `read_url_secret` when the
-    database declares high availability, but not the default credential's secrets.
+    database declares high availability, but not the default credential's
+    secrets. `url` and `read_url` read them.
     """
 
     database: ManagedDatabase
@@ -486,6 +510,18 @@ class DatabaseCredential:
         return f"{self._secret_stem()}_RO_URL"
 
     @property
+    def url(self) -> str:
+        """This credential's URL, inside a workload that lists it."""
+        return _listed(self.url_secret, self._listing())
+
+    @property
+    def read_url(self) -> str:
+        """This credential's read URL, inside a workload that lists it."""
+        return _listed(
+            self.read_url_secret, f"{self._listing()}, declared with high_availability=True,"
+        )
+
+    @property
     def secrets(self) -> tuple[str, ...]:
         """The secrets a workload that lists the credential receives."""
         if self.database.high_availability:
@@ -494,6 +530,16 @@ class DatabaseCredential:
 
     def _secret_stem(self) -> str:
         return f"{self.database._secret_stem()}__{self.name.upper()}"
+
+    def _listing(self) -> str:
+        return f"{self.database.name}'s credential {self.name}"
+
+
+def _listed(secret: str, listing: str) -> str:
+    value = os.environ.get(secret)
+    if value is None:
+        raise DatabaseNotListedError(secret, listing)
+    return value
 
 
 DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential

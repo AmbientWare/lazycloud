@@ -115,11 +115,6 @@ select a.workspace_id,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        (database_of(w.id) is not null)::bool as database,
-       exists (
-           select 1 from databases node
-           join databases root on root.id = coalesce(node.replica_of, node.id)
-           where node.workload_id = w.id and node.deleted_at is null and root.primary_id <> node.id
-       )::bool as database_standby,
        (select count(*) from containers wc
         where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
@@ -174,6 +169,15 @@ where id in (
 )
   and state in ('starting', 'ready')
 returning id, host_id;
+
+-- name: SettledDatabaseRoles :many
+select r.id as release_id, coalesce(root.primary_id <> node.id, false)::bool as standby
+from releases r
+join databases node on node.workload_id = r.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id)
+where r.id = any(@release_ids::uuid[])
+order by root.id
+for share of root;
 
 -- name: SetServeContainersRateClass :exec
 update containers set rate_class = @rate_class

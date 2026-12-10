@@ -755,11 +755,6 @@ select a.workspace_id,
        coalesce(nullif((r.spec ->> 'keep_warm_seconds')::int, -1), 600)::int as keep_warm_seconds,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        (database_of(w.id) is not null)::bool as database,
-       exists (
-           select 1 from databases node
-           join databases root on root.id = coalesce(node.replica_of, node.id)
-           where node.workload_id = w.id and node.deleted_at is null and root.primary_id <> node.id
-       )::bool as database_standby,
        (select count(*) from containers wc
         where wc.workload_id = w.id and wc.state <> 'stopped' and wc.purpose = 'serve')::int as workload_live,
        coalesce((r.spec -> 'autoscaler' ->> 'max_containers')::int, 1)::int as max_containers,
@@ -816,7 +811,6 @@ type PodReleasesRow struct {
 	KeepWarmSeconds int32
 	HasDisks        bool
 	Database        bool
-	DatabaseStandby bool
 	WorkloadLive    int32
 	MaxContainers   int32
 	ReleaseShape    ReleaseShape
@@ -851,7 +845,6 @@ func (q *Queries) PodReleases(ctx context.Context, arg PodReleasesParams) ([]Pod
 			&i.KeepWarmSeconds,
 			&i.HasDisks,
 			&i.Database,
-			&i.DatabaseStandby,
 			&i.WorkloadLive,
 			&i.MaxContainers,
 			&i.ReleaseShape.ID,
@@ -1108,6 +1101,41 @@ type SetServeContainersRateClassParams struct {
 func (q *Queries) SetServeContainersRateClass(ctx context.Context, arg SetServeContainersRateClassParams) error {
 	_, err := q.db.Exec(ctx, setServeContainersRateClass, arg.RateClass, arg.WorkloadID)
 	return err
+}
+
+const settledDatabaseRoles = `-- name: SettledDatabaseRoles :many
+select r.id as release_id, coalesce(root.primary_id <> node.id, false)::bool as standby
+from releases r
+join databases node on node.workload_id = r.workload_id and node.deleted_at is null
+join databases root on root.id = coalesce(node.replica_of, node.id)
+where r.id = any($1::uuid[])
+order by root.id
+for share of root
+`
+
+type SettledDatabaseRolesRow struct {
+	ReleaseID uuid.UUID
+	Standby   bool
+}
+
+func (q *Queries) SettledDatabaseRoles(ctx context.Context, releaseIds []uuid.UUID) ([]SettledDatabaseRolesRow, error) {
+	rows, err := q.db.Query(ctx, settledDatabaseRoles, releaseIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SettledDatabaseRolesRow
+	for rows.Next() {
+		var i SettledDatabaseRolesRow
+		if err := rows.Scan(&i.ReleaseID, &i.Standby); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const stopPendingServeContainersOfWorkload = `-- name: StopPendingServeContainersOfWorkload :many

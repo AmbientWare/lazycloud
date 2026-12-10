@@ -2,8 +2,9 @@ import { deferred } from "@/test/deferred";
 import { billingAccount, pricingCatalog } from "@/test/fixtures";
 import { queryClientWrapper, testQueryClient } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
+import { stubScrollIntoView } from "@/test/scroll-into-view";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
 import { billingAccountQueryOptions } from "@/lib/queries/billing";
@@ -16,13 +17,7 @@ const account = (preferences: Schemas["BillingPreferences"]) =>
   billingAccount({ payment_method_on_file: true, preferences });
 
 it("saves preset and custom amounts without changing untouched settings or confusing zero with no limit", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-  onTestFinished(() => {
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-  });
+  stubScrollIntoView();
   stubResizeObserver();
   const client = testQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },

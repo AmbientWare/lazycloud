@@ -769,6 +769,33 @@ func (e DatabaseCredentialAccess) Valid() bool {
 	}
 }
 
+// Defines values for DatabaseCredentialSecretHolds.
+const (
+	Password      DatabaseCredentialSecretHolds = "password"
+	PublicReadUrl DatabaseCredentialSecretHolds = "public_read_url"
+	PublicUrl     DatabaseCredentialSecretHolds = "public_url"
+	ReadUrl       DatabaseCredentialSecretHolds = "read_url"
+	Url           DatabaseCredentialSecretHolds = "url"
+)
+
+// Valid indicates whether the value is a known member of the DatabaseCredentialSecretHolds enum.
+func (e DatabaseCredentialSecretHolds) Valid() bool {
+	switch e {
+	case Password:
+		return true
+	case PublicReadUrl:
+		return true
+	case PublicUrl:
+		return true
+	case ReadUrl:
+		return true
+	case Url:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DatabaseCredentialState.
 const (
 	CredentialApplying DatabaseCredentialState = "applying"
@@ -3894,6 +3921,9 @@ type DatabaseCredential struct {
 	ReadUrlSecret *string   `json:"read_url_secret,omitempty"`
 	RotatedAt     time.Time `json:"rotated_at"`
 
+	// Secrets Every secret the credential has now, in the order to show them.
+	Secrets []DatabaseCredentialSecret `json:"secrets"`
+
 	// State applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
 	State DatabaseCredentialState `json:"state"`
 
@@ -3924,6 +3954,18 @@ type DatabaseCredentialRotation struct {
 	// RestartedWorkloads Workloads that restart with the new password once the nodes take it.
 	RestartedWorkloads []WorkloadRef `json:"restarted_workloads"`
 }
+
+// DatabaseCredentialSecret defines model for DatabaseCredentialSecret.
+type DatabaseCredentialSecret struct {
+	// Holds url and read_url connect inside the workspace, public_url and public_read_url from the internet. The read URLs reach the standby.
+	Holds DatabaseCredentialSecretHolds `json:"holds"`
+
+	// Name An environment variable name; the LAZYCLOUD_ prefix is reserved.
+	Name SecretName `json:"name"`
+}
+
+// DatabaseCredentialSecretHolds url and read_url connect inside the workspace, public_url and public_read_url from the internet. The read URLs reach the standby.
+type DatabaseCredentialSecretHolds string
 
 // DatabaseCredentialState applying: the engine does not take the latest change yet; a stopped database takes it when it starts. failed: the engine refused it, and the message says why.
 type DatabaseCredentialState string

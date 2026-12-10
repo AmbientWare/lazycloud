@@ -53,8 +53,24 @@ type Credential struct {
 	State                                CredentialState
 	Message                              string
 	PublicURLSecret, PublicReadURLSecret *string
+	Secrets                              []CredentialSecret
 	CreatedAt, RotatedAt                 time.Time
 }
+
+type CredentialSecret struct {
+	Name  string
+	Holds SecretHolds
+}
+
+type SecretHolds string
+
+const (
+	HoldsURL           SecretHolds = "url"
+	HoldsReadURL       SecretHolds = "read_url"
+	HoldsPublicURL     SecretHolds = "public_url"
+	HoldsPublicReadURL SecretHolds = "public_read_url"
+	HoldsPassword      SecretHolds = "password"
+)
 
 type CredentialPage struct {
 	Credentials []Credential
@@ -451,10 +467,19 @@ func (d *Databases) credentialViews(ctx context.Context, db CredentialDatabaseRo
 		}
 		c.State, c.Message = credentialState(reports, row.Version, c.Username)
 		names := SecretsOf(db.Name, name)
+		if names.Password != nil {
+			c.Secrets = append(c.Secrets, CredentialSecret{*names.Password, HoldsPassword})
+		}
+		c.Secrets = append(c.Secrets, CredentialSecret{names.URL, HoldsURL})
+		if db.HighAvailability {
+			c.Secrets = append(c.Secrets, CredentialSecret{names.ReadURL, HoldsReadURL})
+		}
 		if db.Public {
 			c.PublicURLSecret = &names.PublicURL
+			c.Secrets = append(c.Secrets, CredentialSecret{names.PublicURL, HoldsPublicURL})
 			if db.PublicRead && db.HighAvailability {
 				c.PublicReadURLSecret = &names.PublicReadURL
+				c.Secrets = append(c.Secrets, CredentialSecret{names.PublicReadURL, HoldsPublicReadURL})
 			}
 		}
 		out[n] = c

@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -332,7 +333,7 @@ func TestADatabaseContainerBillsAsItsNodesRole(t *testing.T) {
 	})
 	class := func(release uuid.UUID) billing.RateClass {
 		t.Helper()
-		return billing.RateClass(dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1", release))
+		return billing.RateClass(dbtest.One[string](t, pool, "select rate_class from containers where release_id = $1 and state <> 'stopped'", release))
 	}
 
 	planPods(t, e)
@@ -350,6 +351,34 @@ func TestADatabaseContainerBillsAsItsNodesRole(t *testing.T) {
 	if p, s := class(primary.release), class(standby.Release); p != billing.DatabaseClass(true) || s != billing.DatabaseClass(false) {
 		t.Fatalf("after the nodes exchanged roles the old primary's container bills as %s and the new one's as %s, want %s and %s",
 			p, s, billing.DatabaseClass(true), billing.DatabaseClass(false))
+	}
+
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where release_id = $1", primary.release)
+	promotion, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = promotion.Rollback(context.WithoutCancel(t.Context())) })
+	if _, err := promotion.Exec(t.Context(), "select 1 from databases where id = $1 for update", root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := promotion.Exec(t.Context(), "update databases set primary_id = $2 where id = $1", root, standby.ID); err != nil {
+		t.Fatal(err)
+	}
+	planned := make(chan error, 1)
+	go func() {
+		_, err := e.PlanPods(t.Context(), slog.New(slog.DiscardHandler))
+		planned <- err
+	}()
+	dbtest.WaitForLockWaitsOr(t, pool, 1, func() bool { return len(planned) > 0 })
+	if err := promotion.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-planned; err != nil {
+		t.Fatal(err)
+	}
+	if p := class(primary.release); p != billing.DatabaseClass(true) {
+		t.Fatalf("the old primary's container planned beside the promotion bills as %s, want %s", p, billing.DatabaseClass(true))
 	}
 }
 

@@ -6,7 +6,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -15,6 +15,7 @@ import { openStreamResponse, stubFetch } from "@/test/fetch";
 import { workspace } from "@/test/fixtures";
 import { queryClientWrapper } from "@/test/query-client";
 import { stubResizeObserver } from "@/test/resize-observer";
+import { stubScrollIntoView } from "@/test/scroll-into-view";
 
 import { Route as StorageDatabaseRoute } from "../../storage/databases.$databaseId";
 import { Route as StorageRoute } from "../../storage/index";
@@ -24,7 +25,10 @@ import { Route as DatabasesRoute } from "../index";
 import { DeleteDatabaseDialog } from "./DatabaseDialogs";
 
 const fetchMock = stubFetch();
-beforeEach(stubResizeObserver);
+beforeEach(() => {
+  stubResizeObserver();
+  stubScrollIntoView();
+});
 
 const gib = 1024 ** 3;
 
@@ -101,6 +105,7 @@ function credential(
     default: true,
     username: "orders",
     state: "ready",
+    secrets: [{ name: "LAZYCLOUD_DB_ORDERS_URL", holds: "url" }],
     created_at: "2026-09-07T00:00:00Z",
     rotated_at: "2026-09-07T00:00:00Z",
     ...overrides,
@@ -112,6 +117,7 @@ const reporting = credential({
   access: "read_only",
   default: false,
   username: "reporting",
+  secrets: [{ name: "LAZYCLOUD_DB_ORDERS__REPORTING_URL", holds: "url" }],
 });
 
 function addressedByName(url: URL): boolean {
@@ -161,11 +167,11 @@ function serve(
   return { reads, writes };
 }
 
-async function createWith(fill: () => void) {
+async function createWith(fill: () => void | Promise<void>) {
   await renderDatabases("/w/dev/databases");
   fireEvent.click(await screen.findByRole("button", { name: "New database" }));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "orders" } });
-  fill();
+  await fill();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create database" })));
 }
 
@@ -173,24 +179,40 @@ it.each([
   {
     name: "a durable Postgres on the disk size the server suggests",
     fill: () => {},
-    body: { name: "orders", size: "small", engine: "postgres", mode: "durable", volume_gib: 25 },
+    body: {
+      name: "orders",
+      size: "small",
+      engine: "postgres",
+      mode: "durable",
+      volume_gib: 25,
+      public: true,
+    },
   },
   {
-    name: "a Valkey cache with no disk",
-    fill: () => {
+    name: "a private Valkey cache with no disk",
+    fill: async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Valkey 8/ }));
       fireEvent.click(screen.getByRole("radio", { name: /Cache/ }));
-      fireEvent.click(screen.getByRole("radio", { name: /medium/ }));
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "Enter" });
+      fireEvent.click(await screen.findByRole("option", { name: /medium/ }));
     },
     body: { name: "orders", size: "medium", engine: "valkey", mode: "cache" },
   },
   {
-    name: "a Postgres with high availability and a public address",
-    fill: () => {
-      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$40.00 a month");
+    name: "a Postgres with high availability",
+    fill: async () => {
+      const priced = async (price: string) => {
+        fireEvent.keyDown(screen.getByRole("combobox", { name: "Size" }), { key: "Enter" });
+        const small = within(await screen.findByRole("listbox")).getByRole("option", {
+          name: /small/,
+        });
+        expect(small).toHaveTextContent(price);
+        fireEvent.click(small);
+      };
+      await priced("$40.00");
       fireEvent.click(screen.getByRole("checkbox", { name: /High availability/ }));
-      expect(screen.getByRole("radio", { name: /small/ })).toHaveTextContent("$60.00 a month");
-      fireEvent.click(screen.getByRole("checkbox", { name: /Public address/ }));
+      await priced("$60.00");
     },
     body: {
       name: "orders",
@@ -216,9 +238,9 @@ it.each(["9", "1001", "12.5"])(
   async (size) => {
     const { writes } = serve(options());
 
-    await createWith(() =>
-      fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: size } }),
-    );
+    await createWith(() => {
+      fireEvent.change(screen.getByLabelText(/Disk size/), { target: { value: size } });
+    });
 
     expect(screen.getByRole("button", { name: "Create database" })).toBeDisabled();
     expect(writes).toEqual([]);
@@ -280,44 +302,54 @@ it("a database page shows each node", async () => {
 
 it.each([
   {
-    name: "a public database reveals each credential's internet URL and read URL",
+    name: "a public database reveals each of a credential's secrets",
     shown: replicated,
     credentials: [
-      credential({ url_secret: "ORDERS_URL", read_url_secret: "ORDERS_READ_URL" }),
+      credential({
+        secrets: [
+          { name: "ORDERS_URL", holds: "url" },
+          { name: "ORDERS_PUBLIC_URL", holds: "public_url" },
+        ],
+      }),
       reporting,
     ],
-    reveals: ["Reveal url of orders", "Reveal read url of orders"],
-    text: ["postgres://ORDERS_URL", "postgres://ORDERS_READ_URL"],
+    expand: "orders",
+    reveals: ["Reveal url of orders", "Reveal public url of orders"],
+    held: ["postgres://ORDERS_URL", "postgres://ORDERS_PUBLIC_URL"],
+    connect: "use a credential's public URL",
   },
   {
-    name: "a private database says only listing workloads reach the credential",
+    name: "a private database says only listing workloads reach it",
     shown: () => database({ public: false }),
     credentials: [credential(), reporting],
-    select: "reporting",
-    reveals: [],
-    text: [
-      'databases=[orders.credential("reporting")]',
-      "Only workloads that list the database can reach reporting.",
-    ],
+    expand: "reporting",
+    reveals: ["Reveal url of reporting"],
+    held: ["Username", "reporting", "postgres://LAZYCLOUD_DB_ORDERS__REPORTING_URL"],
+    connect: "Only workloads that list it can connect",
   },
-])("$name", async ({ shown, credentials, select, reveals, text }) => {
+])("$name", async ({ shown, credentials, expand, reveals, held, connect }) => {
   serve(options(), undefined, shown(), credentials);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
 
   const list = await screen.findByRole("list", { name: "Credentials" });
-  expect(list).toHaveTextContent(/orders.*Default.*Admin.*ready/);
+  expect(list).toHaveTextContent(/orders.*Admin.*ready/);
   expect(list).toHaveTextContent(/reporting.*Read-only.*ready/);
-  if (select) fireEvent.click(screen.getByRole("button", { name: select }));
-  for (const label of reveals) {
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
-  }
-
-  const panel = list.closest("section");
-  for (const line of text) await waitFor(() => expect(panel).toHaveTextContent(line));
-  expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
   expect(Boolean(screen.queryByRole("button", { name: "Copy URL of orders" }))).toBe(
     shown().public === true,
   );
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${expand}`) }));
+  for (const label of reveals) {
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: label })));
+  }
+  const secrets = screen.getByRole("list", { name: `Connection details of ${expand}` });
+  for (const line of held) await waitFor(() => expect(secrets).toHaveTextContent(line));
+  expect(screen.queryByText("orders.db.example.test", { exact: false })).not.toBeInTheDocument();
+
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Connect" }));
+  const panel = screen.getByRole("tabpanel", { name: "Connect" });
+  expect(panel).toHaveTextContent("databases=[orders]");
+  expect(panel).toHaveTextContent("psycopg.connect(orders.url)");
+  expect(panel).toHaveTextContent(connect);
 });
 
 it("rotating a credential says which workloads restarted", async () => {

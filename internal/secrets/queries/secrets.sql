@@ -29,10 +29,10 @@ select name, key_id, wrapped_key, nonce, ciphertext, created_at, updated_at
 from secrets
 where workspace_id = @workspace_id and name = any(@names::text[]);
 
--- name: ListSecrets :many
+-- name: ListUserSecrets :many
 select name, created_at, updated_at
 from secrets
-where workspace_id = @workspace_id and name > @after
+where workspace_id = @workspace_id and name > @after and not starts_with(name, @database_prefix::text)
 order by name
 limit @max_rows;
 

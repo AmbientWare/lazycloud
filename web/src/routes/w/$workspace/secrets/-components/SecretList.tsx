@@ -27,8 +27,6 @@ import { SecretDialog } from "./SecretDialog";
 
 type Secret = Schemas["Secret"];
 
-const DATABASE_PREFIX = "LAZYCLOUD_DB_";
-
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_10rem_8.5rem] md:gap-x-4";
 
@@ -40,8 +38,6 @@ export function SecretList({ workspace }: { workspace: string }) {
   const all = query.data ?? [];
   const term = search.trim().toLowerCase();
   const shown = term ? all.filter((secret) => matches(secret, term)) : all;
-  const own = shown.filter((secret) => !secret.name.startsWith(DATABASE_PREFIX));
-  const kept = shown.filter((secret) => secret.name.startsWith(DATABASE_PREFIX));
 
   return (
     <ContentTransition pending={query.isPending} className="flex min-h-full flex-col">
@@ -82,9 +78,9 @@ export function SecretList({ workspace }: { workspace: string }) {
               className="flex-1 p-6"
             />
           ) : null}
-          {own.length > 0 ? (
-            <ul aria-label="Your secrets" className="divide-y divide-border">
-              {own.map((secret) => (
+          {shown.length > 0 ? (
+            <ul aria-label="Secrets" className="divide-y divide-border">
+              {shown.map((secret) => (
                 <SecretRow
                   key={rowKey(workspace, secret)}
                   workspace={workspace}
@@ -93,35 +89,6 @@ export function SecretList({ workspace }: { workspace: string }) {
                 />
               ))}
             </ul>
-          ) : null}
-          {own.length === 0 && kept.length > 0 && !term ? (
-            <PanelEmpty
-              message="No secrets of your own"
-              detail="Create one for an API key or token a workload needs."
-              className="p-6"
-            />
-          ) : null}
-          {kept.length > 0 ? (
-            <section aria-labelledby="database-secrets" className="border-t border-border">
-              <div className="bg-muted/25 px-3 py-2">
-                <h2 id="database-secrets" className="text-sm font-medium text-foreground">
-                  Database secrets
-                </h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  LazyCloud keeps these for your databases and deletes them with the database. You
-                  can reveal and copy them, not change them.
-                </p>
-              </div>
-              <ul aria-label="Database secrets" className="divide-y divide-border border-t">
-                {kept.map((secret) => (
-                  <SecretRow
-                    key={rowKey(workspace, secret)}
-                    workspace={workspace}
-                    secret={secret}
-                  />
-                ))}
-              </ul>
-            </section>
           ) : null}
         </>
       )}
@@ -173,7 +140,7 @@ function SecretRow({
 }: {
   workspace: string;
   secret: Secret;
-  onRotate?: () => void;
+  onRotate: () => void;
 }) {
   const queryClient = useQueryClient();
   const [revealedValue, setRevealedValue] = useState<string | null>(null);
@@ -246,30 +213,26 @@ function SecretRow({
           aria-label={`${revealed ? "Hide" : "Reveal"} secret ${secret.name}`}
           title={revealed ? "Hide value" : "Reveal value"}
         />
-        {onRotate ? (
-          <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={remove.isPending}
-              onClick={() => {
-                hideValue();
-                onRotate();
-              }}
-              aria-label={`Rotate secret ${secret.name}`}
-              title="Rotate secret"
-            >
-              <Pencil />
-            </Button>
-            <ConfirmButton
-              label={`Delete secret ${secret.name}`}
-              icon={Trash2}
-              onArm={hideValue}
-              pending={remove.isPending}
-              onConfirm={() => remove.mutate()}
-            />
-          </>
-        ) : null}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={remove.isPending}
+          onClick={() => {
+            hideValue();
+            onRotate();
+          }}
+          aria-label={`Rotate secret ${secret.name}`}
+          title="Rotate secret"
+        >
+          <Pencil />
+        </Button>
+        <ConfirmButton
+          label={`Delete secret ${secret.name}`}
+          icon={Trash2}
+          onArm={hideValue}
+          pending={remove.isPending}
+          onConfirm={() => remove.mutate()}
+        />
       </div>
       {revealed ? (
         <div className="col-span-full mt-1 flex h-9 min-w-0 items-center rounded-md border border-input bg-muted pl-3">

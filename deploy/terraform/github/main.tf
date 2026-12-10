@@ -1,6 +1,6 @@
 # The repository's release machinery: its environments and their
 # protections, the main branch and v* tag rules, the OIDC subject template,
-# and the AWS roles Ship and Node images run as. Apply after platform-core
+# and the AWS roles Ship, Node images and the Go checks run as. Apply after platform-core
 # and platform-deployment, with a repository administrator's GITHUB_TOKEN.
 
 data "terraform_remote_state" "core" {
@@ -238,6 +238,45 @@ resource "aws_iam_role_policy" "ship" {
       },
     ]
   })
+}
+
+# The Go checks sign in to the public registry, whose limit on anonymous
+# pulls a shared runner address exhausts. Pull requests have no environment,
+# so the role trusts the workflow file on any pull request or branch and may
+# only fetch that login.
+resource "aws_iam_role" "test_images" {
+  name = "${var.name}-test-images"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
+        StringLike = { "token.actions.githubusercontent.com:sub" = [
+          "repo:${var.github_repository}:pull_request:job_workflow_ref:${var.github_repository}/.github/workflows/go.yml@refs/pull/*/merge",
+          "repo:${var.github_repository}:ref:refs/heads/*:job_workflow_ref:${var.github_repository}/.github/workflows/go.yml@refs/heads/*",
+        ] }
+      }
+    }]
+  })
+  depends_on = [github_actions_repository_oidc_subject_claim_customization_template.repository]
+}
+
+resource "aws_iam_role_policy" "test_images" {
+  name = "public-registry-login"
+  role = aws_iam_role.test_images.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["ecr-public:GetAuthorizationToken", "sts:GetServiceBearerToken"], Resource = "*" }]
+  })
+}
+
+resource "github_actions_variable" "test_images_role" {
+  repository    = local.repository
+  variable_name = "AWS_TEST_IMAGES_ROLE_ARN"
+  value         = aws_iam_role.test_images.arn
 }
 
 # Node images launches one tagged bake instance, images it once it has

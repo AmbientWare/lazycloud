@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 from lazycloud.abstractions.database import (
     DatabaseNotFoundError,
+    DatabaseNotListedError,
     DatabaseNotReadyError,
     DatabaseOperationError,
     DatabaseUnavailableError,
@@ -140,9 +141,11 @@ def _credential(database: dict[str, Any], name: str, access: str) -> dict[str, A
         "state": "ready",
         "created_at": NOW,
         "rotated_at": NOW,
+        "secrets": [{"name": f"{stem}_URL", "holds": "url"}],
     }
     if database["public"]:
         record["url_secret"] = f"{stem}_PUBLIC_URL"
+        record["secrets"].append({"name": f"{stem}_PUBLIC_URL", "holds": "public_url"})
         if database["high_availability"]:
             record["read_url_secret"] = f"{stem}_RO_PUBLIC_URL"
     return record
@@ -351,8 +354,6 @@ def databases_api(fake_api: FakeApi) -> FakeApi:
 
 
 SHOP = """\
-import os
-
 import lazycloud
 
 app = lazycloud.App("shop")
@@ -363,7 +364,7 @@ reports = orders.credential("reports", access="read_only")
 
 @app.function(databases=[orders, sessions], secrets=["STRIPE_KEY"])
 def count_orders() -> str:
-    return os.environ[orders.url_secret]
+    return orders.url
 
 
 worker = app.pod(name="worker", databases=[reports, sessions.credential("worker")])
@@ -546,6 +547,26 @@ def test_the_sdk_finds_a_database_by_name_and_sends_each_change_the_contract_def
     ]
     Postgres.delete_backup(taken.id)
     assert databases_api.calls("DELETE", f"{BACKUPS}/{taken.id}")
+
+
+def test_a_handle_reads_what_its_workload_was_given_and_says_what_to_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = Postgres("ledger", high_availability=True)
+    reports = ledger.credential("reports", access="read_only")
+    held = {
+        "LAZYCLOUD_DB_LEDGER_URL": "postgres://ledger",
+        "LAZYCLOUD_DB_LEDGER_PASSWORD": "hunter2",
+        "LAZYCLOUD_DB_LEDGER_RO_URL": "postgres://ledger-ro",
+        "LAZYCLOUD_DB_LEDGER__REPORTS_URL": "postgres://reports",
+    }
+    for name, value in held.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LAZYCLOUD_DB_LEDGER__REPORTS_RO_URL", raising=False)
+
+    assert (ledger.url, ledger.password, ledger.read_url, reports.url) == tuple(held.values())
+    with pytest.raises(DatabaseNotListedError, match="ledger's credential reports"):
+        _ = reports.read_url
 
 
 def test_a_database_operation_fails_with_a_typed_error_that_keeps_its_cause(

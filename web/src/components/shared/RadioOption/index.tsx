@@ -7,13 +7,11 @@ export function RadioOption({
   onSelect,
   title,
   detail,
-  aside,
 }: {
   selected: boolean;
   onSelect: () => void;
   title: ReactNode;
   detail?: ReactNode;
-  aside?: ReactNode;
 }) {
   return (
     <button
@@ -30,7 +28,6 @@ export function RadioOption({
         <span className="block font-medium">{title}</span>
         {detail ? <span className="block text-muted-foreground">{detail}</span> : null}
       </span>
-      {aside ? <span className="shrink-0 text-right text-muted-foreground">{aside}</span> : null}
     </button>
   );
 }

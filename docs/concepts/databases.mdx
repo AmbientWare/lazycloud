@@ -16,8 +16,6 @@ point-in-time recovery, see
 Save this as `shop.py`:
 
 ```python
-import os
-
 from lazycloud import App, Image, Postgres
 
 app = App("shop")
@@ -31,7 +29,7 @@ db = Postgres("shop")
 def add_note(body: str) -> int:
     import psycopg
 
-    with psycopg.connect(os.environ[db.url_secret], connect_timeout=10) as connection:
+    with psycopg.connect(db.url, connect_timeout=10) as connection:
         connection.execute("create table if not exists notes (body text)")
         connection.execute("insert into notes values (%s)", (body,))
         return connection.execute("select count(*) from notes").fetchone()[0]
@@ -61,8 +59,6 @@ empty after a restart, which fits data you can rebuild. Save this as
 `hits.py`:
 
 ```python
-import os
-
 from lazycloud import App, Image, Valkey
 
 app = App("hits")
@@ -73,7 +69,7 @@ cache = Valkey("hits", cache=True)
 def count_hit(page: str) -> int:
     import valkey
 
-    client = valkey.Valkey.from_url(os.environ[cache.url_secret], socket_timeout=5)
+    client = valkey.Valkey.from_url(cache.url, socket_timeout=5)
     return client.incr(f"hits:{page}")
 ```
 
@@ -92,8 +88,8 @@ a database at all.
 workload two [secrets](/concepts/secrets) as environment variables. For a
 database named `shop` they are `LAZYCLOUD_DB_SHOP_URL`, the connection URL
 with the password in it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen in the
-name becomes an underscore. `db.url_secret` and `db.password_secret` return
-the two names.
+name becomes an underscore. Inside the workload `db.url` and `db.password`
+read them, and `db.url_secret` and `db.password_secret` return the two names.
 
 That URL reaches the database inside the platform and works only from the
 workspace's containers. Without a [public address](#public-address), your own
@@ -162,12 +158,10 @@ machine that isn't once the other node has caught up.
 
 The standby serves reads. A workload that lists a
 database declared with `high_availability=True` gets a third secret,
-`LAZYCLOUD_DB_SHOP_RO_URL`, and `db.read_url_secret` returns its name. Save
+`LAZYCLOUD_DB_SHOP_RO_URL`, which `db.read_url` reads. Save
 this as `reads.py`:
 
 ```python
-import os
-
 from lazycloud import App, Image, Postgres
 
 app = App("reads")
@@ -181,7 +175,7 @@ db = Postgres("shop", high_availability=True)
 def count_notes() -> int:
     import psycopg
 
-    with psycopg.connect(os.environ[db.read_url_secret], connect_timeout=10) as connection:
+    with psycopg.connect(db.read_url, connect_timeout=10) as connection:
         return connection.execute("select count(*) from notes").fetchone()[0]
 ```
 
@@ -204,8 +198,6 @@ password is the one in `LAZYCLOUD_DB_SHOP_URL`. More credentials give a client a
 password of its own, such as a read-only user for a reporting job:
 
 ```python
-import os
-
 from lazycloud import App, Image, Postgres
 
 app = App("reports")
@@ -220,7 +212,7 @@ reports = db.credential("reports", access="read_only")
 def count_notes() -> int:
     import psycopg
 
-    with psycopg.connect(os.environ[reports.url_secret], connect_timeout=10) as connection:
+    with psycopg.connect(reports.url, connect_timeout=10) as connection:
         return connection.execute("select count(*) from notes").fetchone()[0]
 ```
 
@@ -261,8 +253,10 @@ secrets. `default` can be rotated but not deleted. In Python,
 
 ## Public address
 
-A database has no address outside its workspace unless you ask for one.
-`public=True` puts it on the internet, behind TLS and its password:
+A database made from code or the CLI has no address outside its workspace
+unless you ask for one. The dashboard's create dialog asks for one unless you
+clear **Public address**. `public=True` puts a database on the internet,
+behind TLS and its password:
 
 ```python
 from lazycloud import Postgres
@@ -401,7 +395,7 @@ same way, and the [CLI reference](/cli/databases) lists the matching commands.
 A database bills the CPU and memory of its size at the base compute rate
 while it runs, plus its disk and its backup storage.
 The [pricing page](https://lazycloud.dev/pricing) lists what each size costs
-a month and the rates behind it, and
+a month, and
 [Plans and pricing](/platform/plans#compute-pricing) explains them. A database is always placed in one region and its primary is
 never preempted, and neither adds a multiplier. With high availability the
 standby bills at half that rate, and its disk at the full storage rate, so

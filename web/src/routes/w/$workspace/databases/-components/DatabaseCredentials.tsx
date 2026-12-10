@@ -7,9 +7,10 @@ import { ActionError } from "@/components/shared/ActionError";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { CopyButton } from "@/components/shared/CopyButton";
+import { DisclosureChevron } from "@/components/shared/DisclosureChevron";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { NewButton } from "@/components/shared/NewButton";
-import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { RadioOption } from "@/components/shared/RadioOption";
@@ -27,6 +28,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
 import {
   createDatabaseCredential,
@@ -36,9 +38,8 @@ import {
   rotateDatabaseCredential,
 } from "@/lib/queries/databases";
 import { revealSecretValue } from "@/lib/queries/storage";
+import { cn } from "@/lib/utils";
 import { workloadRouteParams } from "@/lib/workload-route";
-
-import { PublicAddressDialog } from "./DatabaseDialogs";
 
 type Database = Schemas["Database"];
 type Credential = Schemas["DatabaseCredential"];
@@ -52,46 +53,65 @@ const ACCESS: Record<Access, { label: string; detail: string }> = {
 
 const ACCESS_ORDER: Access[] = ["read_write", "read_only", "admin"];
 
+const HOLDS: Record<Schemas["DatabaseCredentialSecretHolds"], string> = {
+  url: "URL",
+  read_url: "Read URL",
+  public_url: "Public URL",
+  public_read_url: "Public read URL",
+  password: "Password",
+};
+
 const ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_7.5rem_auto]";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 py-2 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]";
 
 export function DatabaseCredentials({
   workspace,
   database,
+  className,
 }: {
   workspace: string;
   database: Database;
+  className?: string;
 }) {
   const query = useQuery(databaseCredentialsQueryOptions(workspace, database.id));
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [view, setView] = useState("credentials");
+  const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [rotating, setRotating] = useState<Credential | null>(null);
   const credentials = query.data ?? [];
-  const selected = credentials.find((c) => c.name === chosen) ?? credentials[0];
 
   return (
-    <Panel
-      title="Credentials"
-      action={
-        <NewButton
-          label="New credential"
-          disabled={!query.isSuccess}
-          onClick={() => setCreating(true)}
-        />
-      }
+    <Tabs
+      value={view}
+      onValueChange={setView}
+      className={cn("panel flex min-h-0 flex-col overflow-hidden rounded-md", className)}
     >
-      {query.isPending ? (
-        <RowsSkeleton rows={2} height="h-9" />
-      ) : query.isError ? (
-        <PanelError message={query.error.message} />
-      ) : !selected ? (
-        <PanelEmpty
-          message="No credentials yet"
-          detail="The database gets its default credential once it is created."
-          className="h-40"
-        />
-      ) : (
-        <>
+      <LinearTabsList
+        ariaLabel="Credential views"
+        className="min-h-11 shrink-0 bg-card px-2"
+        action={
+          <NewButton
+            label="New credential"
+            disabled={!query.isSuccess}
+            onClick={() => setCreating(true)}
+          />
+        }
+      >
+        <LinearTab value="credentials">Credentials</LinearTab>
+        <LinearTab value="connect">Connect</LinearTab>
+      </LinearTabsList>
+      <TabsContent value="credentials" className="m-0 min-h-0 flex-1 overflow-y-auto">
+        {query.isPending ? (
+          <RowsSkeleton rows={2} height="h-9" />
+        ) : query.isError ? (
+          <PanelError message={query.error.message} />
+        ) : credentials.length === 0 ? (
+          <PanelEmpty
+            message="No credentials yet"
+            detail="The database gets its default credential once it is created."
+            className="h-40"
+          />
+        ) : (
           <ul aria-label="Credentials" className="divide-y divide-border/60">
             {credentials.map((credential) => (
               <CredentialRow
@@ -99,20 +119,22 @@ export function DatabaseCredentials({
                 workspace={workspace}
                 database={database}
                 credential={credential}
-                selected={credential.name === selected.name}
-                onSelect={() => setChosen(credential.name)}
+                open={credential.name === open}
+                onToggle={() => setOpen(credential.name === open ? null : credential.name)}
                 onRotate={() => setRotating(credential)}
               />
             ))}
           </ul>
-          <CredentialConnect workspace={workspace} database={database} credential={selected} />
-        </>
-      )}
+        )}
+      </TabsContent>
+      <TabsContent value="connect" className="m-0 min-h-0 flex-1 data-[state=active]:flex">
+        <DatabaseConnect database={database} />
+      </TabsContent>
       {creating ? (
         <CreateCredentialDialog
           workspace={workspace}
           database={database}
-          onCreated={(credential) => setChosen(credential.name)}
+          onCreated={(credential) => setOpen(credential.name)}
           onClose={() => setCreating(false)}
         />
       ) : null}
@@ -124,7 +146,7 @@ export function DatabaseCredentials({
           onClose={() => setRotating(null)}
         />
       ) : null}
-    </Panel>
+    </Tabs>
   );
 }
 
@@ -132,15 +154,15 @@ function CredentialRow({
   workspace,
   database,
   credential,
-  selected,
-  onSelect,
+  open,
+  onToggle,
   onRotate,
 }: {
   workspace: string;
   database: Database;
   credential: Credential;
-  selected: boolean;
-  onSelect: () => void;
+  open: boolean;
+  onToggle: () => void;
   onRotate: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -148,36 +170,35 @@ function CredentialRow({
     mutationFn: () => deleteDatabaseCredential(workspace, database.id, credential.name),
     onSuccess: () => refreshDatabaseCredentials(queryClient, workspace, database.id),
   });
-  const urlSecret = database.public ? credential.url_secret : undefined;
+  const holder = (holds: Schemas["DatabaseCredentialSecretHolds"]) =>
+    credential.secrets.find((secret) => secret.holds === holds)?.name;
+  const urlSecret = holder("public_url");
+  const urlHolder = holder("url");
 
   return (
-    <li
-      aria-label={`Credential ${credential.name}`}
-      data-selected={selected}
-      className={`interactive-row ${ROW_GRID}`}
-    >
+    <li aria-label={`Credential ${credential.name}`} className={`interactive-row ${ROW_GRID}`}>
       <button
         type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
+        aria-expanded={open}
+        onClick={onToggle}
         className="flex min-w-0 items-baseline gap-2 text-left"
       >
+        <DisclosureChevron open={open} className="self-center" />
         <span className="font-mono truncate text-sm font-medium text-foreground">
           {credential.name}
         </span>
-        {credential.default ? (
-          <span className="shrink-0 text-2xs text-muted-foreground">Default</span>
-        ) : null}
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {ACCESS[credential.access].label}
+        </span>
       </button>
       <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 md:contents">
-        <span className="text-xs text-muted-foreground">{ACCESS[credential.access].label}</span>
         <StatusChip status={credential.state} />
-        <span className="text-2xs text-muted-foreground">
+        <span className="text-2xs whitespace-nowrap text-muted-foreground">
           {credential.rotated_at === credential.created_at ? "Created" : "Rotated"}{" "}
           <LiveRelativeTime value={credential.rotated_at} />
         </span>
       </div>
-      <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-5">
+      <div className="col-start-2 row-start-1 flex items-center justify-end gap-1 md:col-start-4">
         {urlSecret ? (
           <CopyButton
             value={() => revealSecretValue(workspace, urlSecret)}
@@ -186,6 +207,14 @@ function CredentialRow({
             className="shrink-0"
           />
         ) : null}
+        {credential.default ? null : (
+          <ConfirmButton
+            label={`Delete credential ${credential.name}`}
+            icon={Trash2}
+            pending={remove.isPending}
+            onConfirm={() => remove.mutate()}
+          />
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -197,17 +226,34 @@ function CredentialRow({
         >
           <RotateCw />
         </Button>
-        {credential.default ? (
-          <span className="size-8" aria-hidden="true" />
-        ) : (
-          <ConfirmButton
-            label={`Delete credential ${credential.name}`}
-            icon={Trash2}
-            pending={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
-        )}
       </div>
+      {open ? (
+        <ul
+          key={credential.rotated_at}
+          aria-label={`Connection details of ${credential.name}`}
+          className="col-span-full min-w-0 space-y-1.5 py-2 pl-5"
+        >
+          <ConnectionField label="Username" owner={credential.name} value={credential.username} />
+          {credential.default || !urlHolder ? null : (
+            <ConnectionField
+              label="Password"
+              owner={credential.name}
+              read={async () =>
+                decodeURIComponent(new URL(await revealSecretValue(workspace, urlHolder)).password)
+              }
+            />
+          )}
+          {credential.secrets.map((secret) => (
+            <ConnectionField
+              key={secret.name}
+              label={HOLDS[secret.holds]}
+              owner={credential.name}
+              secret={secret.name}
+              read={() => revealSecretValue(workspace, secret.name)}
+            />
+          ))}
+        </ul>
+      ) : null}
       {credential.state === "failed" && credential.message ? (
         <p className="col-span-full text-xs text-destructive">{credential.message}</p>
       ) : null}
@@ -216,96 +262,138 @@ function CredentialRow({
   );
 }
 
-function CredentialConnect({
-  workspace,
-  database,
-  credential,
-}: {
-  workspace: string;
-  database: Database;
-  credential: Credential;
-}) {
-  const [opening, setOpening] = useState(false);
+type ConnectClient = { name: string; packages: string; body: (handle: string) => string };
+
+const CONNECT_CLIENTS: Record<Database["engine"], ConnectClient[]> = {
+  postgres: [
+    {
+      name: "psycopg",
+      packages: '"psycopg[binary]"',
+      body: (handle) => `def query():
+    import psycopg
+
+    with psycopg.connect(${handle}.url) as connection:
+        return connection.execute("select now()").fetchone()`,
+    },
+    {
+      name: "SQLAlchemy",
+      packages: '"sqlalchemy", "psycopg2-binary"',
+      body: (handle) => `def query():
+    from sqlalchemy import create_engine, text
+
+    with create_engine(${handle}.url).connect() as connection:
+        return connection.execute(text("select now()")).scalar()`,
+    },
+    {
+      name: "asyncpg",
+      packages: '"asyncpg"',
+      body: (handle) => `async def query():
+    import asyncpg
+
+    connection = await asyncpg.connect(${handle}.url)
+    try:
+        return await connection.fetchval("select now()")
+    finally:
+        await connection.close()`,
+    },
+  ],
+  valkey: [
+    {
+      name: "valkey",
+      packages: '"valkey"',
+      body: (handle) => `def query():
+    import valkey
+
+    return valkey.Valkey.from_url(${handle}.url).ping()`,
+    },
+    {
+      name: "redis",
+      packages: '"redis"',
+      body: (handle) => `def query():
+    import redis
+
+    return redis.Redis.from_url(${handle}.url).ping()`,
+    },
+  ],
+};
+
+function DatabaseConnect({ database }: { database: Database }) {
+  const clients = CONNECT_CLIENTS[database.engine];
+  const [chosen, setChosen] = useState(clients[0].name);
+  const client = clients.find((item) => item.name === chosen) ?? clients[0];
   const handle = database.name.replaceAll("-", "_");
   const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
-  const listed = credential.default ? handle : `${handle}.credential("${credential.name}")`;
 
   return (
-    <div className="min-w-0 space-y-3 border-t border-border p-3">
-      <CodeBlock bodyClassName="p-3">
-        {`${handle} = ${kind}("${database.name}")\n\n@app.function(databases=[${listed}])\ndef query():\n    url = os.environ[${listed}.url_secret]`}
-      </CodeBlock>
-      {database.public ? (
-        <div className="min-w-0 space-y-2">
-          {credential.url_secret ? (
-            <SecretUrl
-              key={`${credential.name}-url`}
-              workspace={workspace}
-              label="URL"
-              secret={credential.url_secret}
-              owner={credential.name}
-            />
-          ) : null}
-          {credential.read_url_secret ? (
-            <SecretUrl
-              key={`${credential.name}-read`}
-              workspace={workspace}
-              label="Read URL"
-              secret={credential.read_url_secret}
-              owner={credential.name}
-            />
-          ) : null}
-          <p className="text-xs leading-5 text-muted-foreground">
-            Workloads that list the database connect inside the workspace. Anyone on the internet
-            who has this URL can connect too, over TLS only.
-          </p>
-        </div>
-      ) : (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-          <p className="max-w-prose text-xs leading-5 text-muted-foreground">
-            Only workloads that list the database can reach {credential.name}. Make the database
-            public to connect from the internet.
-          </p>
-          {database.public === false ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpening(true)}>
-              Make public
-            </Button>
-          ) : null}
-        </div>
-      )}
-      {opening ? (
-        <PublicAddressDialog
-          workspace={workspace}
-          database={database}
-          onClose={() => setOpening(false)}
-        />
-      ) : null}
-    </div>
+    <Tabs
+      value={client.name}
+      onValueChange={setChosen}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3"
+    >
+      <TabsContent value={client.name} className="m-0 flex min-h-0 flex-1 flex-col">
+        <CodeBlock
+          className="min-h-0 flex-1"
+          bodyClassName="p-3"
+          header={
+            <LinearTabsList ariaLabel="Client library" className="bg-card px-1">
+              {clients.map((item) => (
+                <LinearTab key={item.name} value={item.name} className="h-8 text-xs">
+                  {item.name}
+                </LinearTab>
+              ))}
+            </LinearTabsList>
+          }
+        >
+          {`from lazycloud import App, Image, ${kind}
+
+app = App("${database.name}")
+${handle} = ${kind}("${database.name}")
+
+@app.function(
+    image=Image().add_python_packages([${client.packages}]),
+    databases=[${handle}],
+)
+${client.body(handle)}`}
+        </CodeBlock>
+      </TabsContent>
+      <p className="shrink-0 text-xs leading-5 text-muted-foreground">
+        <code className="font-mono text-foreground">{`${handle}.credential("name")`}</code> connects
+        as another credential.{" "}
+        {database.public
+          ? "Outside a workload, use a credential's public URL."
+          : "Only workloads that list it can connect."}
+      </p>
+    </Tabs>
   );
 }
 
-function SecretUrl({
-  workspace,
+function ConnectionField({
   label,
-  secret,
   owner,
+  secret,
+  value: shown,
+  read,
 }: {
-  workspace: string;
   label: string;
-  secret: string;
   owner: string;
+  secret?: string;
+  value?: string;
+  read?: () => Promise<string>;
 }) {
-  const [value, setValue] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<string | null>(null);
   const reveal = useMutation({
-    mutationFn: () => revealSecretValue(workspace, secret),
-    onSuccess: setValue,
+    mutationFn: async () => (read ? read() : ""),
+    onSuccess: setRevealed,
   });
+  const value = shown ?? revealed;
   const name = `${label.toLowerCase()} of ${owner}`;
 
   return (
-    <div className="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-3">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="flex h-9 min-w-0 items-center gap-1 rounded-md border border-input bg-muted pl-3">
+    <li className="grid min-w-0 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-3">
+      <span className="truncate text-xs text-muted-foreground" title={secret}>
+        {label}
+      </span>
+      <div className="flex h-8 min-w-0 items-center gap-1 rounded-md border border-input bg-muted pl-3">
         <code
           aria-live="polite"
           className="font-mono min-w-0 flex-1 truncate text-xs text-foreground"
@@ -313,32 +401,30 @@ function SecretUrl({
         >
           {value ?? "••••••••••••••••"}
         </code>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          pending={reveal.isPending}
-          icon={value === null ? <Eye /> : <EyeOff />}
-          onClick={() => {
-            if (value === null) reveal.mutate();
-            else setValue(null);
-          }}
-          aria-label={`${value === null ? "Reveal" : "Hide"} ${name}`}
-          title={value === null ? "Reveal" : "Hide"}
-        />
-        {value === null ? (
-          <CopyButton
-            value={() => revealSecretValue(workspace, secret)}
-            label={name}
+        {read ? (
+          <Button
+            type="button"
+            variant="ghost"
             size="icon-sm"
-            className="shrink-0"
+            pending={reveal.isPending}
+            icon={revealed === null ? <Eye /> : <EyeOff />}
+            onClick={() => {
+              if (revealed === null) reveal.mutate();
+              else setRevealed(null);
+            }}
+            aria-label={`${revealed === null ? "Reveal" : "Hide"} ${name}`}
+            title={revealed === null ? "Reveal" : "Hide"}
           />
-        ) : (
-          <CopyButton value={value} label={name} size="icon-sm" className="mr-1 shrink-0" />
-        )}
+        ) : null}
+        <CopyButton
+          value={value ?? read ?? ""}
+          label={name}
+          size="icon-sm"
+          className="mr-1 shrink-0"
+        />
       </div>
       <ActionError error={reveal.error} className="col-span-full text-right" />
-    </div>
+    </li>
   );
 }
 

@@ -1,5 +1,4 @@
 import type { Schemas } from "@/lib/api/client";
-import { formatShare } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
@@ -89,37 +88,6 @@ export function platformFleetGroups(
         fractionDigits: meter === "hour" ? 2 : 6,
         note: enabled.has(rate.gpuType) ? undefined : "Coming soon",
       })),
-    },
-  ];
-}
-
-function fleetShape(rate: Schemas["DatabaseRate"] | undefined) {
-  return rate?.shape_rates.find((shape) => shape.billing_owner === "platform_fleet");
-}
-
-export function databaseGroups(
-  rates: readonly Schemas["DatabaseRate"][],
-  meter: Meter,
-): readonly RateGroup[] {
-  const primary = rates.find((rate) => !rate.standby);
-  const shape = fleetShape(primary);
-  if (!primary || !shape) return [];
-  const standby = fleetShape(rates.find((rate) => rate.standby));
-  return [
-    {
-      heading: "Managed databases",
-      lines: [
-        ...cpuAndMemoryLines(shape, meter),
-        ...(standby
-          ? [
-              {
-                label: "Standby",
-                figure: formatShare(standby.nanos_per_cpu_hour, shape.nanos_per_cpu_hour),
-                unit: "of these rates",
-              },
-            ]
-          : []),
-      ],
     },
   ];
 }

@@ -1,4 +1,10 @@
-import { RadioOption } from "@/components/shared/RadioOption";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
 import { formatCompute } from "@/lib/format";
 
@@ -18,25 +24,21 @@ export function DatabaseSizeOptions({
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">Size</span>
-      <div role="radiogroup" aria-label="Size" className="grid gap-1.5">
-        {sizes.map((size) => (
-          <RadioOption
-            key={size.name}
-            selected={value === size.name}
-            onSelect={() => onChange(size.name)}
-            title={<span className="font-mono">{size.name}</span>}
-            detail={formatCompute(size)}
-            aside={
-              <>
-                <span className="font-mono text-foreground">
-                  {monthlyPrice(size, highAvailability)}
-                </span>{" "}
-                a month
-              </>
-            }
-          />
-        ))}
-      </div>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger aria-label="Size" className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {sizes.map((size) => (
+            <SelectItem key={size.name} value={size.name}>
+              <span className="font-mono">{size.name}</span>
+              <span className="text-muted-foreground">{formatCompute(size)}</span>
+              <span className="font-mono">{monthlyPrice(size, highAvailability)}</span>
+              <span className="text-muted-foreground">a month</span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       <span className="text-xs text-muted-foreground">
         About what {highAvailability ? "the primary and its standby cost" : "the database costs"}{" "}
         running all month. The disk and backups bill on top.

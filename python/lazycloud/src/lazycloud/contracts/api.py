@@ -985,34 +985,12 @@ class DatabaseCredentialState(StrEnum):
     CredentialFailed = "failed"
 
 
-class DatabaseCredential(APIModel):
-    name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
-    access: DatabaseCredentialAccess
-    default: Annotated[
-        bool, Field(description="The database's first user; it is rotated and never deleted.")
-    ]
-    username: Annotated[str, Field(description="The user the engine knows the credential by.")]
-    state: DatabaseCredentialState
-    message: Annotated[
-        str | None, Field(description="Why a failed credential failed, for people.")
-    ] = None
-    url_secret: Annotated[
-        str | None,
-        Field(description="The secret of the URL on the internet; present while public."),
-    ] = None
-    read_url_secret: Annotated[
-        str | None,
-        Field(
-            description="The secret of the read URL on the internet; also needs high availability."
-        ),
-    ] = None
-    created_at: AwareDatetime
-    rotated_at: AwareDatetime
-
-
-class DatabaseCredentialPage(APIModel):
-    credentials: list[DatabaseCredential]
-    next_cursor: str | None = None
+class DatabaseCredentialSecretHolds(StrEnum):
+    url = "url"
+    read_url = "read_url"
+    public_url = "public_url"
+    public_read_url = "public_read_url"
+    password = "password"
 
 
 class CreateDatabaseCredentialRequest(APIModel):
@@ -3440,12 +3418,15 @@ class DiskPage(APIModel):
     next_cursor: str | None = None
 
 
-class DatabaseCredentialRotation(APIModel):
-    credential: DatabaseCredential
-    restarted_workloads: Annotated[
-        list[WorkloadRef],
-        Field(description="Workloads that restart with the new password once the nodes take it."),
+class DatabaseCredentialSecret(APIModel):
+    name: Annotated[
+        str,
+        Field(
+            description="An environment variable name; the LAZYCLOUD_ prefix is reserved.",
+            pattern="^[A-Za-z_][A-Za-z0-9_]{0,239}$",
+        ),
     ]
+    holds: DatabaseCredentialSecretHolds
 
 
 class AppPage(APIModel):
@@ -4072,6 +4053,48 @@ class SecretPage(APIModel):
     next_cursor: Annotated[str | None, Field(description="Present when more secrets follow.")] = (
         None
     )
+
+
+class DatabaseCredential(APIModel):
+    name: Annotated[str, Field(pattern="^[a-z](?:[a-z0-9_]{0,29}[a-z0-9])?$")]
+    access: DatabaseCredentialAccess
+    default: Annotated[
+        bool, Field(description="The database's first user; it is rotated and never deleted.")
+    ]
+    secrets: Annotated[
+        list[DatabaseCredentialSecret],
+        Field(description="Every secret the credential has now, in the order to show them."),
+    ]
+    username: Annotated[str, Field(description="The user the engine knows the credential by.")]
+    state: DatabaseCredentialState
+    message: Annotated[
+        str | None, Field(description="Why a failed credential failed, for people.")
+    ] = None
+    url_secret: Annotated[
+        str | None,
+        Field(description="The secret of the URL on the internet; present while public."),
+    ] = None
+    read_url_secret: Annotated[
+        str | None,
+        Field(
+            description="The secret of the read URL on the internet; also needs high availability."
+        ),
+    ] = None
+    created_at: AwareDatetime
+    rotated_at: AwareDatetime
+
+
+class DatabaseCredentialPage(APIModel):
+    credentials: list[DatabaseCredential]
+    next_cursor: str | None = None
+
+
+class DatabaseCredentialRotation(APIModel):
+    credential: DatabaseCredential
+    restarted_workloads: Annotated[
+        list[WorkloadRef],
+        Field(description="Workloads that restart with the new password once the nodes take it."),
+    ]
 
 
 class DeploymentPlanRequest(APIModel):
