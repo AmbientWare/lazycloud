@@ -784,6 +784,11 @@ func TestAResizeMovesTheStandbyFirstAndSwitchesOverOnceOntoANodeOnDemand(t *test
 	if got := f.get(p.db.ID); got.Primary != p.db.ID {
 		t.Fatalf("the database switched to %s before its primary stopped", got.Primary)
 	}
+	f.HoldSpotRoom(p.standby.engine)
+	f.settle()
+	if f.settle(); f.containerState(p.standby) != "ready" {
+		t.Fatalf("the standby's container is %s while the primary still runs its old size, want it ready to be promoted", f.containerState(p.standby))
+	}
 
 	f.StopContainer(p.primary.engine)
 	f.settle()
@@ -810,26 +815,41 @@ func TestAResizeMovesTheStandbyFirstAndSwitchesOverOnceOntoANodeOnDemand(t *test
 	}
 }
 
-func TestAStandbyOnDemandGoesBackToSpotOnlyOnceRoomIsHeldAndItHoldsEveryCommit(t *testing.T) {
+func TestAStandbyOnDemandGoesBackToSpotOnlyOnceRoomIsHeldAndItHoldsEveryCommitOfAPrimaryThatServes(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	p := f.cluster(apitypes.Postgres)
-	dbtest.Exec(t, f.pool, "update hosts set market = 'on_demand' where id = $1", uuid.UUID(p.standby.engine.Host))
-	p.standby.asStandby(true)
-	p.primary.asPrimary(true, false)
-	if again := f.settle(); again.Settled != 0 {
-		t.Fatalf("a pass settled %d databases while no Spot host holds room for the standby, want it left on demand", again.Settled)
+	held := func(t *testing.T) (*fixture, pair) {
+		f := newFixture(t)
+		p := f.cluster(apitypes.Postgres)
+		dbtest.Exec(t, f.pool, "update hosts set market = 'on_demand' where id = $1", uuid.UUID(p.standby.engine.Host))
+		p.standby.asStandby(true)
+		p.primary.asPrimary(true, false)
+		if again := f.settle(); again.Settled != 0 {
+			t.Fatalf("a pass settled %d databases while no Spot host holds room for the standby, want it left on demand", again.Settled)
+		}
+		f.HoldSpotRoom(p.standby.engine)
+		if f.settle(); f.containerState(p.standby) != "ready" {
+			t.Fatalf("the standby's container is %s while it is not yet required for every commit, want it ready", f.containerState(p.standby))
+		}
+		p.primary.asPrimary(true, true)
+		return f, p
 	}
-	f.HoldSpotRoom(p.standby.engine)
-	if f.settle(); f.containerState(p.standby) != "ready" {
-		t.Fatalf("the standby's container is %s while it is not yet required for every commit, want it ready", f.containerState(p.standby))
-	}
-	p.primary.asPrimary(true, true)
-	f.settle()
-	if got := f.get(p.db.ID); f.containerState(p.standby) != "draining" || f.containerState(p.primary) != "ready" || got.Primary != p.db.ID {
-		t.Fatalf("with room held on Spot the standby's container is %s and the primary's %s under primary %s, want only the standby replaced",
-			f.containerState(p.standby), f.containerState(p.primary), got.Primary)
-	}
+	t.Run("it moves while the primary serves", func(t *testing.T) {
+		t.Parallel()
+		f, p := held(t)
+		f.settle()
+		if got := f.get(p.db.ID); f.containerState(p.standby) != "draining" || f.containerState(p.primary) != "ready" || got.Primary != p.db.ID {
+			t.Fatalf("with room held on Spot the standby's container is %s and the primary's %s under primary %s, want only the standby replaced",
+				f.containerState(p.standby), f.containerState(p.primary), got.Primary)
+		}
+	})
+	t.Run("it stays while the primary drains", func(t *testing.T) {
+		t.Parallel()
+		f, p := held(t)
+		dbtest.Exec(t, f.pool, "update containers set state = 'draining' where id = $1", p.primary.engine.Container)
+		if f.settle(); f.containerState(p.standby) != "ready" {
+			t.Fatalf("the standby's container is %s while the primary's drains, want it ready so the database keeps a node that serves", f.containerState(p.standby))
+		}
+	})
 }
 
 func TestEveryNodeGrowsWithItsDatabase(t *testing.T) {

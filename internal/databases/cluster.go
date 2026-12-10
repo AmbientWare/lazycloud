@@ -218,11 +218,12 @@ func (c cluster) leavesSpot() bool {
 // A standby that fell back to on demand goes back to Spot once compute
 // holds room for it on a serving Spot host, and only while it holds every
 // commit of a primary that runs on demand, so the move leaves the database
-// a node that serves.
+// a node that serves. That primary serves its current release: one that
+// drains, or that a resize is about to replace, hands over to this standby.
 func (c cluster) returnsToSpot() bool {
 	p := c.primary
 	return c.root.ResizeTo == nil && c.switchable() && c.standby.SpotReady && !c.standby.OnSpot &&
-		p.Running && !p.HostSilent && !p.OnSpot
+		p.Serving && p.Current && !p.HostSilent && !p.OnSpot
 }
 
 func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
